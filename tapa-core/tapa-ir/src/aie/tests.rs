@@ -535,6 +535,22 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
         AiePartition::derive(&g, TopFrames::Gmio),
         Ok(Some(partition))
     );
+
+    // Simulator transfers on both PLIOs must span a leaf frame even
+    // though Pipe forwards plain streams.
+    let inc = g.tasks.get_mut("Inc").expect("leaf");
+    inc.ports[0].frame = Some(2);
+    inc.ports[1].frame = Some(2);
+    g.validate().expect("forwarded frames");
+    let partition = partition_of(&g);
+    for name in ["a_q", "c_q"] {
+        let stream = partition
+            .streams
+            .iter()
+            .find(|s| s.fifo == name)
+            .expect(name);
+        assert_eq!(stream.frame_words(), Ok(Some(4)), "{name}");
+    }
 }
 
 #[test]

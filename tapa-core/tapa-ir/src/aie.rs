@@ -1865,10 +1865,11 @@ impl<'g> Builder<'g> {
             let kind = if port.cat.is_stream() {
                 let mut stream = |channel: &str| match bindings.get(channel) {
                     Some(&Binding::Stream(index)) => {
-                        // A GMIO or ring takes the frame of the leaf it
-                        // reaches, even through intervening upper tasks.
+                        // A PLIO, GMIO or ring takes its frame from the leaf,
+                        // even through upper tasks. Nets have two kernel ends.
                         let stream = &mut self.streams[index].0;
-                        if stream.is_top_frame() && port.frame.is_some() {
+                        if port.frame.is_some() && !matches!(stream.kind, AieStreamKind::Net { .. })
+                        {
                             stream.frame = port.frame;
                         }
                         Ok(index)

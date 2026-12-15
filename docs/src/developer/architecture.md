@@ -602,6 +602,8 @@ wrapper assigns ADF port indices as it declares kernel parameters.
 `tapa-xilinx/templates/aie_graph.cpp.j2` renders port declarations,
 constructors and nets from the same ordered connections. The GMIO burst choice
 and simulator transfers use the same checked frame length.
+For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
+even when upper tasks forward the stream.
 The runtime writes `rtp.txt` in the order the simulator entry point reads
 host arguments.
 
