@@ -48,11 +48,9 @@ pub use crate::plan::{
 #[doc(hidden)]
 pub use crate::plan::fingerprint::fingerprint_plan_models_json;
 
-/// Widening conversion of the small exact integers the formulations scale
-/// into `f64` solver coefficients.
-///
-/// Every converted value is a physical count or grid coordinate far below
-/// 2^53, so the cast is exact.
+/// Embedded device counts and coordinates fit exactly in `f64` solver
+/// coefficients. For arbitrary devices, compare counts before converting
+/// them to a reported utilization ratio.
 pub(crate) trait ExactInt: Copy {
     /// The value widened to `f64`.
     fn as_f64(self) -> f64;
@@ -60,7 +58,7 @@ pub(crate) trait ExactInt: Copy {
 
 #[allow(
     clippy::cast_precision_loss,
-    reason = "converted values are physical counts and grid coordinates far below 2^53"
+    reason = "embedded counts fit in 53 bits, and utilization reports check integer capacity first"
 )]
 impl ExactInt for u64 {
     fn as_f64(self) -> f64 {

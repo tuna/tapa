@@ -341,15 +341,16 @@ fn realized_utilization(
         })?;
         for resource in device.placement_resources() {
             let used = resource.amount(usage);
-            let available = resource.amount(&slot.area);
-            if available == 0 {
-                if used != 0 {
-                    return Err(DseError::InvalidFloorplan(format!(
-                        "{region} uses {used} {} with zero available",
-                        resource.name()
-                    )));
-                }
+            if used == 0 {
                 continue;
+            }
+            // Distinct u64 counts may round to the same reported ratio.
+            let available = resource.amount(&slot.area);
+            if used > available {
+                return Err(DseError::InvalidFloorplan(format!(
+                    "{region} uses {used} {}, exceeding its capacity of {available}",
+                    resource.name()
+                )));
             }
             let ratio = resource_ratio(used, available);
             let group = if resource.is_logic() {
@@ -359,12 +360,6 @@ fn realized_utilization(
             };
             *group = group.max(ratio);
         }
-    }
-    if utilization.maximum() > 1.0 {
-        return Err(DseError::InvalidFloorplan(format!(
-            "maximum realized utilization {} exceeds device capacity",
-            utilization.maximum()
-        )));
     }
     Ok(utilization)
 }
@@ -683,15 +678,16 @@ mod tests {
 
     #[test]
     fn realized_utilization_uses_every_slot_and_resource() {
-        let device = select_device("u280").expect("u280");
+        let mut device = select_device("u280").expect("u280");
         let slot = &device.slots[0];
-        let floorplan = FloorplanResult {
+        let key = (slot.x, slot.y);
+        let mut floorplan = FloorplanResult {
             device: device.key.clone(),
             grid: (device.cols, device.rows),
             regions: BTreeMap::new(),
             routes: Vec::new(),
             slot_usage: BTreeMap::from([(
-                (slot.x, slot.y),
+                key,
                 Area {
                     lut: slot.area.lut / 2,
                     ff: slot.area.ff / 4,
@@ -718,5 +714,13 @@ mod tests {
         let wrong_device = select_device("u250").expect("u250");
         maximum_realized_utilization(&floorplan, &wrong_device)
             .expect_err("mismatched device must fail");
+
+        // The two largest counts round to the same f64.
+        for capacity in [0, u64::MAX - 1] {
+            device.slots[0].area.lut = capacity;
+            floorplan.slot_usage.get_mut(&key).expect("placed slot").lut = capacity + 1;
+            assert!(matches!(maximum_realized_utilization(&floorplan, &device),
+                Err(DseError::InvalidFloorplan(reason)) if reason.contains("LUT")));
+        }
     }
 }
