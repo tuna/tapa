@@ -274,6 +274,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
       invokes.push_back(
           {Bind(callee),
            PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
+           invoke->getNumArgs(),
            InvokeArguments(invoke, func, callee, positions)});
     }
     if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
@@ -455,8 +456,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
         for (const auto& [port, arg] :
              llvm::zip(edge.callee.ports, edge.args.ports)) {
           if (!framed(port)) continue;
-          if (const auto* source =
-                  std::get_if<InvokeArguments::Named>(&arg.binding)) {
+          if (const auto* source = std::get_if<InvokeArguments::Named>(&arg)) {
             if (const auto* parent = source->parameter())
               forwarded.insert(&task.ports.at(*parent));
           }

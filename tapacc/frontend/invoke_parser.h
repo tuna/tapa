@@ -17,13 +17,16 @@
 
 namespace tapa::cc {
 
-// Store call semantics without AST pointers. The owner's fresh parse
-// must agree before its argument positions can feed the graph.
+// Store bindings in child-port order. Names and host executables can
+// shift the source positions between TUs. Only replay needs the original
+// expressions for type checks and diagnostics.
 struct InvokeArguments {
   using Positions = std::map<const clang::VarDecl*, int64_t>;
+  using Operands = llvm::SmallVector<const clang::Expr*>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
-                  const clang::FunctionDecl* callee, Positions& positions);
+                  const clang::FunctionDecl* callee, Positions& positions,
+                  Operands* operands = nullptr);
 
   // A parent parameter is identified by position, a local channel by its
   // declaration in the upper body. A fixed lane belongs to that endpoint.
@@ -68,23 +71,13 @@ struct InvokeArguments {
   struct Error;
   using Binding = std::variant<const Error*, Named, Constant>;
 
-  struct PortArg {
-    unsigned index;
-    Binding binding;
-    // Names and host executables may shift the C++ argument position.
-    bool operator==(const PortArg& other) const {
-      return binding == other.binding;
-    }
-  };
-
-  unsigned arity;
   int64_t step = 0;
   // An explicit repeat count names each lane, even the only lane.
   std::optional<int64_t> repeat;
   std::optional<std::string> name;
   // Empty and omitted names agree. An unsupported expression is distinct.
   const Error* name_error = nullptr;
-  std::vector<PortArg> ports;
+  std::vector<Binding> ports;
   // The host loops over [0, n) for both named and unnamed replicas.
   int64_t Count() const { return std::max<int64_t>(0, repeat.value_or(1)); }
   bool operator==(const InvokeArguments& other) const {

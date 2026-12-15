@@ -360,9 +360,11 @@ signature to local Clang declarations. Only a primary template needs
 a local signature to keep its unexpanded parameters. Unselected upper
 tasks keep their middle HLS interface. Only the translation unit defining
 the selected invoker emits the wrapper. The rewriter checks selected calls
-in every visible definition. The owner pairs each direct call with
-its indexed edge and verifies the callee, argument count and bindings
-before expanding the replicas. A whole `mmaps` preserves its region
+in every visible definition. The owner rechecks each direct call against
+its indexed callee, C++ argument count and hardware bindings before
+expanding replicas. Empty names and host-only executables can shift
+positions between translation units. Replay borrows the owner's expressions
+for type checks and diagnostics. A whole `mmaps` preserves its region
 indices, while a single memory port takes the next region. The parser
 tracks accesses by parameter position or local handle name. Stream arrays
 advance independently for readers and writers. A reference shares its

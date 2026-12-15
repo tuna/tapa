@@ -197,8 +197,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
                                  const clang::FunctionDecl* callee,
-                                 Positions& positions)
-    : arity(invoke->getNumArgs()) {
+                                 Positions& positions, Operands* operands) {
+  const unsigned arity = invoke->getNumArgs();
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
   const auto* spec = method->getTemplateSpecializationArgs();
@@ -254,24 +254,25 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
   }
   std::map<const clang::VarDecl*, std::vector<Sequence*>> uses;
   // Keep sequence pointers stable even if the call has too many arguments.
-  ports.reserve(arity);
+  ports.reserve(arity - first);
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;
+    if (operands) operands->push_back(arg);
     const unsigned index = ports.size();
-    auto& port = ports.emplace_back(PortArg{i, &kUnbound});
-    // Keep the original arity for diagnostics even for an ill-formed call.
+    auto& binding = ports.emplace_back(&kUnbound);
+    // Count even malformed operands for the port count diagnostic.
     if (index >= callee->getNumParams() || arg->isValueDependent()) continue;
     const auto type = callee->getParamDecl(index)->getType();
     if (type->isDependentType()) continue;
     const bool stream = IsStreamInterface(ClassifyTapaType(type));
     if (stream || kind != TapaKind::kSeq) {
-      port.binding = ResolveBinding(arg, stream, caller, type);
+      binding = ResolveBinding(arg, stream, caller, type);
       continue;
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
-    auto& value = port.binding.emplace<Constant>(
+    auto& value = binding.emplace<Constant>(
         Constant{ScalarType(caller->getASTContext(), type).Width(),
                  std::nullopt,
                  {{start}}});
@@ -294,9 +295,9 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
 // same bits after conversion. Check these only for lanes we actually emit.
 void InvokeArguments::IncludeSequences(const InvokeArguments& other) {
   for (auto [a, b] : llvm::zip(ports, other.ports)) {
-    auto* value = std::get_if<Constant>(&a.binding);
+    auto* value = std::get_if<Constant>(&a);
     if (!value || value->sequences.empty()) continue;
-    for (const auto& seq : std::get<Constant>(b.binding).sequences)
+    for (const auto& seq : std::get<Constant>(b).sequences)
       if (!llvm::is_contained(value->sequences, seq))
         value->sequences.push_back(seq);
   }
@@ -592,8 +593,9 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
 
 // The owner has already checked the call against its indexed edge.
 void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
-                    const InvokeArguments& args, const TaskModel& child,
-                    bool returning_pl_leaf) {
+                    const InvokeArguments& args,
+                    const InvokeArguments::Operands& operands,
+                    const TaskModel& child, bool returning_pl_leaf) {
   const auto& [invoke, task_fn] = call;
   if (args.ports.size() != task_fn->getNumParams()) {
     ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
@@ -630,10 +632,9 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
     if (instance.name && args.repeat)
       *instance.name += "_" + std::to_string(lane);
     for (unsigned i = 0; i < args.ports.size(); ++i) {
-      const auto& source = args.ports[i];
       BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), source.binding,
-               invoke->getArg(source.index), lane);
+               task_fn->getParamDecl(i)->getType(), args.ports[i], operands[i],
+               lane);
       if (uc.HasFatalError()) return;
     }
   }
@@ -743,15 +744,17 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   for (const auto& call : source.calls) {
     if (!complete || uc.HasFatalError()) break;
     if (!call.callee) continue;
-    InvokeArguments args(call.invoke, source.decl, call.callee, positions);
+    InvokeArguments::Operands operands;
+    InvokeArguments args(call.invoke, source.decl, call.callee, positions,
+                         &operands);
     if (next == edges.end() || &next->callee != tu.Lookup(call.callee) ||
-        next->args.arity != args.arity || !(next->args == args)) {
+        next->arity != call.invoke->getNumArgs() || !(next->args == args)) {
       complete = false;
       break;
     }
     args.IncludeSequences(next->args);
     const auto& child = (next++)->callee;
-    BindInvocation(uc, call, args, child,
+    BindInvocation(uc, call, args, operands, child,
                    task.issues_calls && child.returns &&
                        child.level == TaskLevel::kLower &&
                        child.target == SynthTarget::HLS);

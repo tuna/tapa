@@ -119,6 +119,7 @@ class ProgramBuilder {
   struct InvokeEdge {
     Function& callee;
     std::string loc;
+    unsigned arity;  // Owner's C++ argument count, including host-only args.
     InvokeArguments args;
 
     bool operator==(const InvokeEdge& other) const {

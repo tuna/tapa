@@ -73,7 +73,9 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
           "task 'probe' changed its invokes between compiler passes");
   const std::string call =
       "void Worker(int n) {} void probe() { tapa::task().invoke";
-  for (const auto* after : {"<0, 2>(Worker, 1);}", "(Worker, 2);}"})
+  // An empty name keeps the same bindings but changes the owner's arity.
+  for (const auto* after :
+       {"<0, 2>(Worker, 1);}", "(Worker, 2);}", R"((Worker, "", 1);})"})
     check(call + "(Worker, 1);}", call + after,
           "task 'probe' changed its invokes between compiler passes");
 }
