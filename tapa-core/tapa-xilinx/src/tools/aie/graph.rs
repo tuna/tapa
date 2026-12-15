@@ -231,7 +231,8 @@ struct KernelParams<'a> {
     /// ADF numbers inputs, outputs and inouts separately in declaration order.
     inputs: usize,
     outputs: usize,
-    decls: Vec<String>,
+    signature: String,
+    arguments: usize,
     ports: KernelPorts,
 }
 
@@ -253,9 +254,11 @@ impl<'a> KernelParams<'a> {
         self.push(ty, what)
     }
 
-    fn push(&mut self, ty: &str, what: &str) -> String {
-        let name = format!("tapa_arg{}", self.decls.len());
-        self.decls.push(format!("{ty} {name} /* {what} */"));
+    fn push(&mut self, ty: impl std::fmt::Display, what: &str) -> String {
+        let name = format!("tapa_arg{}", self.arguments);
+        let separator = if self.arguments == 0 { "" } else { ", " };
+        self.arguments += 1;
+        let _ = write!(self.signature, "{separator}{ty} {name} /* {what} */");
         name
     }
 
@@ -292,11 +295,11 @@ impl<'a> KernelParams<'a> {
             self.ports.pins.push(port.clone());
         }
         connection.bind(!input, port, words.is_some())?;
-        let ty = match words {
-            Some(n) => format!("tapa::aie::{ty}_frame<int32, {n}>&"),
-            None => format!("{ty}_stream<int32>*"),
+        let param = match words {
+            Some(n) => self.push(format_args!("tapa::aie::{ty}_frame<int32, {n}>&"), what),
+            None => self.push(format_args!("{ty}_stream<int32>*"), what),
         };
-        Ok((self.push(&ty, what), connection.stream))
+        Ok((param, connection.stream))
     }
 
     /// Finish the wrapper in ADF parameter order. Declare each frame
@@ -344,13 +347,9 @@ impl<'a> KernelParams<'a> {
                 let _ = writeln!(body, "  {report} = {local};");
             }
         }
-        let signature = format!(
-            "void {}({})",
-            kernel_function(&self.kernel.name),
-            self.decls.join(", ")
-        );
+        self.signature.push(')');
         graph.kernels.push((self.kernel, self.ports));
-        Ok((signature, body))
+        Ok((self.signature, body))
     }
 
     /// A write request and its data share one port. A channel the task
@@ -395,7 +394,8 @@ fn kernel_wrapper<'a>(
         kernel,
         inputs: 0,
         outputs: 0,
-        decls: Vec::new(),
+        signature: format!("void {}(", kernel_function(&kernel.name)),
+        arguments: 0,
         ports: KernelPorts::default(),
     };
     for port in &kernel.ports {
