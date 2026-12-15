@@ -14,13 +14,12 @@
 use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
-use tapa_ir::{
-    floorplanned_fifo_storage_depth, Area, ControlChannel, PipelineRoute, PipelineScheme,
-    RoutedChannel,
-};
+use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel};
 
 use crate::device::model::{Coor, Device, Resource};
-use crate::graph::floor_graph::{fifo_area, AxiNet, ControlNet, FloorGraph, Stream};
+use crate::graph::floor_graph::{
+    fifo_area, handshake_payload_width, stream_storage_area, AxiNet, ControlNet, FloorGraph, Stream,
+};
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
 use crate::partition::ilp::{resource_limit, scaled_amount};
@@ -359,10 +358,9 @@ impl Channel<'_> {
         // Only a stream has storage already charged to its destination.
         let storage = match self {
             Self::Stream(stream) => {
-                let original = fifo_area(
-                    stream.data_width,
-                    floorplanned_fifo_storage_depth(stream.depth),
-                );
+                let payload = handshake_payload_width(width)
+                    .ok_or_else(|| self.error("inconsistent stream width metadata"))?;
+                let original = stream_storage_area(payload, stream.depth);
                 let current = usage
                     .get_mut(&dst)
                     .ok_or_else(|| self.error(&format!("missing baseline usage for `{dst:?}`")))?;
@@ -371,7 +369,7 @@ impl Channel<'_> {
                         "baseline usage in `{dst:?}` does not contain its FIFO estimate"
                     ))
                 })?;
-                Some((stream.data_width, stream.depth))
+                Some((payload, stream.depth))
             }
             Self::Axi(net) => Some((net.payload_width, AXI_PIPELINE_DEPTH)),
             Self::Control(_) => None,
@@ -393,9 +391,6 @@ impl Channel<'_> {
             let real_depth = handshake_tail_depth(depth, level)
                 .ok_or_else(|| self.error("Tail depth overflows u32"))?;
             add(dst, fifo_area(payload, real_depth))?;
-            if matches!(self, Self::Stream(_)) && payload.checked_add(2) != Some(width) {
-                return Err(self.error("inconsistent stream width metadata"));
-            }
         }
         let registers = Area {
             ff: u64::from(width),
@@ -464,7 +459,7 @@ mod tests {
     use super::*;
     use crate::device::select::select_device;
     use crate::graph::fixtures::{mmap_graph, mmap_interface, stream_graph};
-    use tapa_ir::global_controller_instance_name;
+    use tapa_ir::{floorplanned_fifo_storage_depth, global_controller_instance_name};
 
     fn scaled_area(area: Area, limit: f64) -> Area {
         Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))

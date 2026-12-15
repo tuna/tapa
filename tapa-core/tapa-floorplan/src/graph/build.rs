@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
-    floorplanned_fifo_storage_depth, global_controller_instance_name, Area, ControlChannel,
-    FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
+    global_controller_instance_name, Area, ControlChannel, FifoBindings, FifoEndpoint, MemoryBank,
+    TaskGraph,
 };
 
 use crate::graph::floor_graph::{
-    fifo_area, ram_area, AxiNet, CoLocatedInstance, ControlInterface, ControlNet,
-    ExpectedMemoryEndpoint, FloorGraph, GraphError, MemoryInterface, PlacementEdge, Stream, Vertex,
+    handshake_payload_width, ram_area, stream_storage_area, AxiNet, CoLocatedInstance,
+    ControlInterface, ControlNet, ExpectedMemoryEndpoint, FloorGraph, GraphError, MemoryInterface,
+    PlacementEdge, Stream, Vertex,
 };
 
 use super::control_channels;
@@ -213,11 +214,7 @@ impl FloorGraphBuilder<'_> {
             // A frame channel on the top's own stream has one end, the frame
             // port it sits with.
             if let Some(depth) = depth {
-                self.charge(
-                    host,
-                    fifo_area(data_width, floorplanned_fifo_storage_depth(depth)),
-                    fifo_name,
-                )?;
+                self.charge(host, stream_storage_area(data_width, depth), fifo_name)?;
             }
             self.co_located.push(CoLocatedInstance {
                 name: fifo_name.to_owned(),
@@ -232,7 +229,6 @@ impl FloorGraphBuilder<'_> {
                         src,
                         dst,
                         width: physical_width,
-                        data_width,
                         depth,
                     });
                     self.add_placement_width(src, dst, physical_width)
@@ -286,7 +282,7 @@ impl FloorGraphBuilder<'_> {
             };
 
             for (channel, width) in enabled_channels {
-                let Some(payload_width) = width.checked_sub(2).filter(|width| *width > 0) else {
+                let Some(payload_width) = handshake_payload_width(width) else {
                     return Err(GraphError::InvalidAxiWidth {
                         instance: endpoint.instance.clone(),
                         port: endpoint.port.clone(),
@@ -488,7 +484,8 @@ fn resolve_fifo_data_width(fifo: &FifoBindings<'_>, fifo_name: &str) -> Result<u
 mod tests {
     use super::*;
     use crate::graph::fixtures::vadd_graph;
-    use crate::graph::floor_graph::FloorGraph;
+    use crate::graph::floor_graph::{fifo_area, FloorGraph};
+    use tapa_ir::floorplanned_fifo_storage_depth;
 
     #[test]
     fn producer_consumer_width_mismatch_fails_closed() {

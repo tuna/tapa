@@ -89,8 +89,6 @@ pub struct Stream {
     pub dst: usize,
     /// Physical stream width: payload + eot + forward and reverse handshake.
     pub width: u32,
-    /// FIFO storage width: payload + eot.
-    pub(crate) data_width: u32,
     /// Requested FIFO depth before pipeline in-flight capacity is added.
     pub(crate) depth: u32,
 }
@@ -270,12 +268,21 @@ pub enum GraphError {
     },
 }
 
+/// Removing VALID and READY must leave at least one data bit.
+pub(crate) fn handshake_payload_width(width: u32) -> Option<u32> {
+    width.checked_sub(2).filter(|&payload| payload > 0)
+}
+
+/// The consumer-side FIFO charged at placement and replaced upon routing.
+pub(crate) fn stream_storage_area(data_width: u32, depth: u32) -> Area {
+    fifo_area(data_width, tapa_ir::floorplanned_fifo_storage_depth(depth))
+}
+
 /// Analytic FIFO area used by the placement resource model.
 ///
-/// It follows the storage `fifo.v` and `relay_station.v` select: a FIFO at
-/// least 36 bits wide and 4096 deep is pinned to URAM
-/// (`ram_style = "ultra"`), any other is [`ram_area`]. `width` is the full
-/// data width (payload + eot bit).
+/// `fifo.v` and `relay_station.v` pin a FIFO at least 36 bits wide and
+/// 4096 deep to URAM. The full data width includes the stream's EOT bit
+/// and excludes the handshake signals.
 #[must_use]
 pub fn fifo_area(width: u32, depth: u32) -> Area {
     let area = ram_area(width, depth);
@@ -301,29 +308,21 @@ pub fn fifo_area(width: u32, depth: u32) -> Area {
 pub(crate) fn ram_area(width: u32, depth: u32) -> Area {
     let width = u64::from(width);
     let depth = u64::from(depth);
-    let log2 = depth.max(1).ilog2();
-    let log_term = 3 * u64::from(log2);
-
     if depth < 128 {
+        let log_term = 3 * u64::from(depth.max(1).ilog2());
         // lut_ram = floor(width·((depth-1)/16 + 1)) = width + width·(depth-1)/16
         let lut_ram = width + width * depth.saturating_sub(1) / 16;
-        let lut_logic = 15 + log_term;
         Area {
-            lut: lut_ram + lut_logic,
+            lut: lut_ram + 15 + log_term,
             ff: 7 + log_term,
-            bram_18k: 0,
-            dsp: 0,
-            uram: 0,
+            ..Area::default()
         }
     } else {
-        let count = depth / 512 + 1;
+        let bank_bits = width * (depth / 512 + 1);
         Area {
-            lut: width * count,
-            ff: 0,
-            // int(width/36 · 2 · count) == width·count/18
-            bram_18k: width * count / 18,
-            dsp: 0,
-            uram: 0,
+            lut: bank_bits,
+            bram_18k: bank_bits / 18,
+            ..Area::default()
         }
     }
 }
@@ -331,7 +330,6 @@ pub(crate) fn ram_area(width: u32, depth: u32) -> Area {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_ir::floorplanned_fifo_storage_depth;
 
     #[test]
     fn srl_fifo_area_matches_upstream() {
@@ -352,12 +350,9 @@ mod tests {
 
     #[test]
     fn floorplanned_shallow_fifo_area_includes_ready_feedback_capacity() {
+        assert_eq!(stream_storage_area(33, 64), fifo_area(33, 69));
         assert_eq!(
-            fifo_area(33, floorplanned_fifo_storage_depth(64)),
-            fifo_area(33, 69),
-        );
-        assert_eq!(
-            fifo_area(33, floorplanned_fifo_storage_depth(65)),
+            stream_storage_area(33, 65),
             fifo_area(33, 65),
             "deep co-located FIFOs retain their existing implementation",
         );
