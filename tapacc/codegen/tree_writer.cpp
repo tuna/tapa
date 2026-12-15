@@ -1,7 +1,6 @@
 #include "tree_writer.h"
 
 #include <cassert>
-#include <filesystem>
 #include <set>
 #include <utility>
 
@@ -189,6 +188,20 @@ void TreeLayout::IndexBuckets() {
   buckets_.clear();
 }
 
+// Mirror keys are normalized paths. Walk up to the common directory
+// lexically, before any of the destination files exist.
+static std::string RelativeKey(llvm::StringRef key, llvm::StringRef dir) {
+  llvm::SmallString<128> path;
+  while (!dir.empty() && dir != key && !Under(dir, key)) {
+    llvm::sys::path::append(path, "..");
+    dir = llvm::sys::path::parent_path(dir);
+  }
+  if (dir != key)
+    llvm::sys::path::append(path,
+                            dir.empty() ? key : key.substr(dir.size() + 1));
+  return path.empty() ? "." : path.str().str();
+}
+
 std::string TreeLayout::IncludeReplacement(
     const IncludeDirective& record) const {
   if (record.resolved.empty() || record.from_system_search) return {};
@@ -207,13 +220,11 @@ std::string TreeLayout::IncludeReplacement(
       return {};
     // A quoted key tries the includer's directory before the tree root.
     // If that finds a different mirrored file, name the target directly.
-    const auto dir =
-        std::filesystem::path(TreeKey(record.writing_file)).parent_path();
+    const auto writer = TreeKey(record.writing_file);
+    const auto dir = llvm::sys::path::parent_path(writer);
     if (!record.include_next && !dir.empty() &&
-        search_.count((dir / key).generic_string())) {
-      const auto target = std::filesystem::path(key).lexically_relative(dir);
-      return "\"" + target.generic_string() + "\"";
-    }
+        search_.count((dir + "/" + key).str()))
+      return "\"" + RelativeKey(key, dir) + "\"";
   }
   if (in_root) {
     if (resolves_from(src_root_)) return {};
