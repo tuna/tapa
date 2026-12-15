@@ -126,34 +126,15 @@ template <typename T, int N,
           bool Native = internal::is_native_vector<T, N>::value>
 struct vec_t;
 
-// Keep scalar and vector updates distinct from the fused product overloads.
-#define TAPA_AIE_COMPOUND(op)                                 \
-  TAPA_AIE_INLINE vec_t& operator op## = (const vec_t& rhs) { \
-    return *this = *this op rhs;                              \
-  }                                                           \
-  TAPA_AIE_INLINE vec_t& operator op## = (T rhs) {            \
-    return *this = *this op rhs;                              \
-  }
-
 template <typename T, int N>
 struct vec_t<T, N, true> {
-  static constexpr int length = N;
-  static constexpr int width = widthof<T>() * N;
-  using value_type = T;
   using lane_type = internal::native_lane_t<T>;
   using vector_type = ::aie::vector<lane_type, N>;
   template <typename Left = vector_type>
   using product = internal::native_product<lane_type, N, Left>;
 
-  vector_type v;
+#include "tapa/aie/vec_ops.inc"
 
-  vec_t() = default;
-  TAPA_AIE_INLINE vec_t(const vector_type& x) : v(x) {}
-  template <typename Left>
-  TAPA_AIE_INLINE vec_t(const product<Left>& p) : v(p.eval()) {}
-  TAPA_AIE_INLINE operator vector_type() const { return v; }
-
-  TAPA_AIE_INLINE T operator[](int pos) const { return get(pos); }
   TAPA_AIE_INLINE auto operator[](int pos) {
     if constexpr (std::is_same_v<T, lane_type>) {
       return v[pos];
@@ -165,20 +146,13 @@ struct vec_t<T, N, true> {
   TAPA_AIE_INLINE void set(int pos, T value) {
     v.set(static_cast<lane_type>(value), pos);
   }
-  TAPA_AIE_INLINE void set(T value) {
-    v = ::aie::broadcast<lane_type, N>(static_cast<lane_type>(value));
-  }
-  TAPA_AIE_INLINE vec_t& operator=(T value) {
-    set(value);
-    return *this;
-  }
+  TAPA_AIE_INLINE void set(T value) { v = broadcast(value); }
 
   TAPA_AIE_INLINE bool has(T value) const {
     return !::aie::eq(v, static_cast<lane_type>(value)).empty();
   }
   TAPA_AIE_INLINE void shift(T value) {
-    v = ::aie::shuffle_down_fill(
-        v, ::aie::broadcast<lane_type, N>(static_cast<lane_type>(value)), 1);
+    v = ::aie::shuffle_down_fill(v, broadcast(value), 1);
   }
 
   friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
@@ -192,15 +166,6 @@ struct vec_t<T, N, true> {
   }
   friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, T b) {
     return ::aie::sub(a.v, static_cast<lane_type>(b));
-  }
-  friend TAPA_AIE_INLINE product<> operator*(const vec_t& a, const vec_t& b) {
-    return {a.v, b.v};
-  }
-  friend TAPA_AIE_INLINE product<> operator*(const vec_t& a, T b) {
-    return {a.v, ::aie::broadcast<lane_type, N>(static_cast<lane_type>(b))};
-  }
-  friend TAPA_AIE_INLINE product<> operator*(T a, const vec_t& b) {
-    return {::aie::broadcast<lane_type, N>(static_cast<lane_type>(a)), b.v};
   }
   template <unsigned M>
   friend TAPA_AIE_INLINE auto operator*(::aie::vector_elem_ref<lane_type, M> a,
@@ -225,44 +190,25 @@ struct vec_t<T, N, true> {
   }
   TAPA_AIE_INLINE vec_t operator-() const { return ::aie::neg(v); }
 
-  TAPA_AIE_COMPOUND(+)
-  TAPA_AIE_COMPOUND(-)
-  TAPA_AIE_COMPOUND(*)
-  template <typename Left>
-  TAPA_AIE_INLINE vec_t& operator+=(const product<Left>& p) {
-    v = p.mac(v, /*sub=*/false);
-    return *this;
-  }
-  template <typename Left>
-  TAPA_AIE_INLINE vec_t& operator-=(const product<Left>& p) {
-    v = p.mac(v, /*sub=*/true);
-    return *this;
+ private:
+  static TAPA_AIE_INLINE vector_type broadcast(T value) {
+    return ::aie::broadcast<lane_type, N>(static_cast<lane_type>(value));
   }
 };
 
 template <typename T, int N>
 struct vec_t<T, N, false> {
-  static constexpr int length = N;
-  static constexpr int width = widthof<T>() * N;
-  using value_type = T;
   using vector_type = std::array<T, N>;
 
-  vector_type v;
+  template <typename = vector_type>
+  using product = internal::vec_product<T, N>;
 
-  vec_t() = default;
-  TAPA_AIE_INLINE vec_t(const vector_type& x) : v(x) {}
-  TAPA_AIE_INLINE vec_t(const internal::vec_product<T, N>& p) : v(p.eval()) {}
-  TAPA_AIE_INLINE operator vector_type() const { return v; }
+#include "tapa/aie/vec_ops.inc"
 
-  TAPA_AIE_INLINE T operator[](int pos) const { return v[pos]; }
   TAPA_AIE_INLINE T& operator[](int pos) { return v[pos]; }
   TAPA_AIE_INLINE T get(int pos) const { return v[pos]; }
   TAPA_AIE_INLINE void set(int pos, T value) { v[pos] = value; }
   TAPA_AIE_INLINE void set(T value) { v.fill(value); }
-  TAPA_AIE_INLINE vec_t& operator=(T value) {
-    set(value);
-    return *this;
-  }
 
   TAPA_AIE_INLINE bool has(T value) const {
     for (const auto lane : v) {
@@ -297,42 +243,19 @@ struct vec_t<T, N, false> {
     for (int i = 0; i < N; ++i) out.v[i] = internal::lane_bits(a.v[i], b) - b;
     return out;
   }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(const vec_t& a,
-                                                               const vec_t& b) {
-    return {a.v, b.v};
-  }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(const vec_t& a,
-                                                               T b) {
-    vec_t broadcast;
-    broadcast.set(b);
-    return {a.v, broadcast.v};
-  }
-  friend TAPA_AIE_INLINE internal::vec_product<T, N> operator*(T a,
-                                                               const vec_t& b) {
-    vec_t broadcast;
-    broadcast.set(a);
-    return {broadcast.v, b.v};
-  }
   TAPA_AIE_INLINE vec_t operator-() const {
     vec_t out;
     for (int i = 0; i < N; ++i) out.v[i] = -internal::lane_bits(v[i], v[i]);
     return out;
   }
 
-  TAPA_AIE_COMPOUND(+)
-  TAPA_AIE_COMPOUND(-)
-  TAPA_AIE_COMPOUND(*)
-  TAPA_AIE_INLINE vec_t& operator+=(const internal::vec_product<T, N>& p) {
-    v = p.mac(v, /*sub=*/false);
-    return *this;
-  }
-  TAPA_AIE_INLINE vec_t& operator-=(const internal::vec_product<T, N>& p) {
-    v = p.mac(v, /*sub=*/true);
-    return *this;
+ private:
+  static TAPA_AIE_INLINE vector_type broadcast(T value) {
+    vector_type out;
+    out.fill(value);
+    return out;
   }
 };
-
-#undef TAPA_AIE_COMPOUND
 
 template <typename To, typename From>
 TAPA_AIE_INLINE

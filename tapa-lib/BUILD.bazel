@@ -33,6 +33,7 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/aie/stream.h",
     "tapa/aie/tapa.h",
     "tapa/aie/vec.h",
+    "tapa/aie/vec_ops.inc",
     "tapa/base/axis.h",
     "tapa/base/invoke.inc",
     "tapa/base/istream.inc",
