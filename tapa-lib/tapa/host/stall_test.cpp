@@ -40,9 +40,12 @@ TEST(ParseStallWarnSeconds, ZeroDisablesAndFractionsAreKept) {
 
 TEST(ParseStallWarnSeconds, GarbageWarnsAndFallsBackToTheDefault) {
   tapa_testing::ScopedLogSinkMock log;
-  EXPECT_CALL(log, Warning(HasSubstr("TAPA_STALL_WARN_SECONDS"))).Times(2);
+  EXPECT_CALL(log, Warning(HasSubstr("TAPA_STALL_WARN_SECONDS"))).Times(3);
   EXPECT_EQ(tapa::internal::parse_stall_warn_seconds("10s"), 10000000000ULL);
   EXPECT_EQ(tapa::internal::parse_stall_warn_seconds("-1"), 10000000000ULL);
+  // This double rounds to exactly 2^64 nanoseconds.
+  EXPECT_EQ(tapa::internal::parse_stall_warn_seconds("18446744073.709552"),
+            10000000000ULL);
 }
 
 TEST(NoteBlockedPoll, ChannelBlockedPastTheThresholdWarnsExactlyOnce) {

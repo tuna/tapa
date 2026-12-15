@@ -197,24 +197,20 @@ uint64_t parse_stall_warn_seconds(const char* text) {
   // Ten seconds sits far below the multi-hour hangs this exists to catch and
   // far above any legitimate gap between two stream operations in software
   // simulation, where a blocked channel normally clears in microseconds.
-  constexpr double kDefaultSeconds = 10.;
+  constexpr uint64_t kDefaultNs = 10000000000ULL;
+  if (!text || !*text) return kDefaultNs;
 
-  double seconds = kDefaultSeconds;
-  if (text != nullptr && *text != '\0') {
-    char* end = nullptr;
-    const double parsed = std::strtod(text, &end);
-    // UINT64_MAX nanoseconds; also rejects inf and NaN, whose conversion to
-    // uint64_t is undefined behavior.
-    constexpr double kMaxSeconds = static_cast<double>(UINT64_MAX) / 1e9;
-    if (end != text && *end == '\0' && parsed >= 0. && parsed <= kMaxSeconds) {
-      seconds = parsed;
-    } else {
-      LOG(WARNING) << "ignoring TAPA_STALL_WARN_SECONDS='" << text
-                   << "'; expected a nonnegative number of seconds"
-                   << " (at most " << kMaxSeconds << ")";
-    }
-  }
-  return static_cast<uint64_t>(seconds * 1e9);
+  char* end;
+  const double seconds = std::strtod(text, &end);
+  // UINT64_MAX rounds up to 2^64 as a double. Exclude that endpoint
+  // before converting, along with NaN and infinities.
+  constexpr double kLimitSeconds = 0x1p64 / 1e9;
+  if (end != text && !*end && seconds >= 0 && seconds < kLimitSeconds)
+    return static_cast<uint64_t>(seconds * 1e9);
+  LOG(WARNING) << "ignoring TAPA_STALL_WARN_SECONDS='" << text
+               << "'; expected a nonnegative number of seconds"
+               << " (less than " << kLimitSeconds << ")";
+  return kDefaultNs;
 }
 
 namespace {
