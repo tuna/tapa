@@ -35,6 +35,24 @@ pub fn generate_manifest(state: &mut TopologyWithRtl) -> ArtifactManifest {
     generate_rtl(state).expect("generate_rtl should succeed for this fixture")
 }
 
+/// A rejected graph must leave the original HLS interfaces intact.
+#[track_caller]
+pub fn reject_preserving_modules(mut state: TopologyWithRtl, expected: &[&str]) {
+    let before = state.module_map.clone();
+    let diagnostic = generate_rtl(&mut state).unwrap_err().to_string();
+    for fragment in expected {
+        assert!(
+            diagnostic.contains(fragment),
+            "expected '{fragment}' (floorplanned={}), got {diagnostic}",
+            state.floorplan.is_some()
+        );
+    }
+    assert_eq!(
+        state.module_map, before,
+        "rejected generation changed the HLS interfaces"
+    );
+}
+
 /// Read `rtl/<name>`, listing the design files in the failure message.
 pub fn rtl_file<'m>(manifest: &'m ArtifactManifest, name: &str) -> &'m String {
     let path = format!("rtl/{name}");

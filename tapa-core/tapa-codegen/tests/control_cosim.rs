@@ -4,7 +4,7 @@ mod common;
 
 use common::control_floorplan;
 use common::graph::{design, plain, task};
-use common::run_manifest::{generate_manifest, prepare, rtl_file};
+use common::run_manifest::{generate_manifest, prepare, reject_preserving_modules, rtl_file};
 use common::verilator::run_cosim;
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -482,15 +482,8 @@ fn flattened_detached_scope_preserves_its_joined_children() {
 fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
     let graph = scope_design(-1, &json!({}));
     for floorplanned in [false, true] {
-        let mut state = scope_state(graph.clone(), SCOPE_NEVER, floorplanned);
-        let before = state.module_map.clone();
-        let error = tapa_codegen::generate_rtl(&mut state)
-            .expect_err("a missing original upper scalar argument must be rejected");
-        assert!(
-            error.to_string().contains("captured") && error.to_string().contains("scalar"),
-            "floorplanned={floorplanned}: {error}"
-        );
-        assert_eq!(state.module_map, before);
+        let state = scope_state(graph.clone(), SCOPE_NEVER, floorplanned);
+        reject_preserving_modules(state, &["captured", "scalar"]);
     }
 }
 

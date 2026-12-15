@@ -3,7 +3,9 @@
 mod common;
 
 use common::graph::{design, plain, task};
-use common::run_manifest::{generate_manifest, prepare, rtl_file, run_manifest};
+use common::run_manifest::{
+    generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
+};
 use common::{
     module_src, narrow_axi_id_module_src, parse_module, stream_consumer_module_src,
     stream_producer_module_src, stub, wide_axi_id_module_src, HANDSHAKE,
@@ -176,27 +178,20 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
         (Some("worker"), Some("worker"), "worker"),
         (None, Some("child_0"), "child_0"),
     ] {
-        let mut state = prepare(
+        let state = prepare(
             child_design(json!([{"name": first, "args": {}}, {"name": second, "args": {}}])),
             &[&stub("top"), &stub("child")],
         );
-        let before = state.module_map.clone();
-
-        let Err(error) = generate_rtl(&mut state) else {
-            panic!("colliding child instances must not share RTL identifiers");
-        };
-        let diagnostic = error.to_string();
-        assert!(
-            diagnostic.contains(&format!(
-                "task `top`: `{}` and `{}`",
-                first.unwrap_or("child_0"),
-                second.unwrap_or("child_1")
-            )) && diagnostic.contains(&format!("RTL identifier `{identifier}`")),
-            "{diagnostic}"
-        );
-        assert_eq!(
-            state.module_map, before,
-            "reject the collision before changing the attached interfaces"
+        reject_preserving_modules(
+            state,
+            &[
+                &format!(
+                    "task `top`: `{}` and `{}`",
+                    first.unwrap_or("child_0"),
+                    second.unwrap_or("child_1")
+                ),
+                &format!("RTL identifier `{identifier}`"),
+            ],
         );
     }
 }
@@ -633,14 +628,8 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
                 {"cat": "ostream", "name": "out", "type": "T", "width": width}
             ]);
         });
-        let mut state = prepare(design("top", target, [top]), &[&stub("top")]);
-        let before = state.module_map.clone();
-        let error = generate_rtl(&mut state).unwrap_err().to_string();
-        assert!(
-            error.contains("top.out") && error.contains("exceeds u32"),
-            "{error}"
-        );
-        assert_eq!(state.module_map, before);
+        let state = prepare(design("top", target, [top]), &[&stub("top")]);
+        reject_preserving_modules(state, &["top.out", "exceeds u32"]);
     }
 }
 
@@ -901,23 +890,14 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         .push((1, 1));
     let mut local = crossing(16);
     local.floorplan.as_mut().unwrap().routes[0].route[1] = (0, 0);
-    for (mut invalid, reason) in [
+    for (invalid, reason) in [
         (crossing(u32::MAX), "Tail depth overflows u32"),
         (duplicate, "more than one route"),
         (stale, "unknown internal FIFO"),
         (outside, "Body region `SLOT_X1Y1` is not on its route"),
         (local, "co-located endpoints"),
     ] {
-        let before = invalid.module_map.clone();
-        let Err(error) = generate_rtl(&mut invalid) else {
-            panic!("expected {reason}")
-        };
-        let diagnostic = error.to_string();
-        assert!(
-            diagnostic.contains("fifo_0") && diagnostic.contains(reason),
-            "{diagnostic}"
-        );
-        assert_eq!(invalid.module_map, before);
+        reject_preserving_modules(invalid, &["fifo_0", reason]);
     }
 }
 
@@ -1136,70 +1116,59 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
                 plain("empty", "upper"),
             ],
         );
-        let mut state = TopologyWithRtl::new(source);
+        let mut state = prepare(source, &[&module_src("top", &[HANDSHAKE])]);
         state.flat_projection =
             Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
         state.floorplan = Some(empty_plan.clone());
-        state
-            .attach_module("top", parse_module(&module_src("top", &[HANDSHAKE])))
-            .unwrap();
-        let before = state.module_map.clone();
         if has_scope {
-            let error = generate_rtl(&mut state).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("missing global controller placement"),
-                "{error}"
-            );
-            assert_eq!(state.module_map, before);
+            reject_preserving_modules(state, &["missing global controller placement"]);
         } else {
             let manifest = generate_rtl(&mut state)
                 .expect("empty source top has no distributed controller to place");
             assert!(manifest.files().contains_key("rtl/top_fsm.v"));
         }
     }
-    let mut cases = Vec::new();
 
     // Matching RTL widths cannot turn a stream declaration into a scalar.
     let mut stream = distributed_control_state();
     stream.design.tasks.get_mut("worker").unwrap().ports[0].cat = tapa_ir::ArgCategory::Istream;
     let mismatch = "a scalar argument cannot bind the `istream` port `worker.count`";
-    cases.push((stream.clone(), mismatch));
+    reject_preserving_modules(stream.clone(), &[mismatch]);
     stream.floorplan = None;
-    cases.push((stream, mismatch));
+    reject_preserving_modules(stream, &[mismatch]);
 
     let mut missing = distributed_control_state();
     // Preparing a custom RTL shell before this failure must leave no header behind.
     missing.design.tasks.get_mut("worker").unwrap().synth = tapa_ir::SynthTarget::Ignore;
     missing.module_map.remove("worker");
     missing.floorplan.as_mut().unwrap().routes.remove(1);
-    cases.push((missing, "missing its Reset route"));
+    reject_preserving_modules(missing, &["missing its Reset route"]);
 
-    let mut duplicate = distributed_control_state();
-    let route = duplicate.floorplan.as_ref().unwrap().routes[0].clone();
-    duplicate.floorplan.as_mut().unwrap().routes.push(route);
-    cases.push((duplicate, "more than one Launch route"));
-
-    let mut reversed = distributed_control_state();
-    reversed.floorplan.as_mut().unwrap().routes[0]
-        .route
-        .reverse();
-    cases.push((reversed, "inconsistent direction"));
-
+    let reject_plan = |change: fn(&mut tapa_ir::FloorplanResult), expected| {
+        let mut state = distributed_control_state();
+        change(state.floorplan.as_mut().unwrap());
+        reject_preserving_modules(state, &[expected]);
+    };
+    reject_plan(
+        |plan| plan.routes.push(plan.routes[0].clone()),
+        "more than one Launch route",
+    );
+    reject_plan(
+        |plan| plan.routes[0].route.reverse(),
+        "inconsistent direction",
+    );
     // Equal latencies and endpoints do not imply equal register placement.
-    let mut mismatched = distributed_control_state();
-    mismatched.floorplan.as_mut().unwrap().routes[1].reg_regions[0] = (1, 0);
-    cases.push((mismatched, "Launch and Reset routes must be identical"));
-
-    let mut unexpected_s_axi = distributed_control_state();
-    unexpected_s_axi
-        .floorplan
-        .as_mut()
-        .unwrap()
-        .regions
-        .insert("control_s_axi_U".to_string(), tapa_ir::Coor::slot(0, 0));
-    cases.push((unexpected_s_axi, "unexpected control_s_axi_U placement"));
+    reject_plan(
+        |plan| plan.routes[1].reg_regions[0] = (1, 0),
+        "Launch and Reset routes must be identical",
+    );
+    reject_plan(
+        |plan| {
+            plan.regions
+                .insert("control_s_axi_U".into(), tapa_ir::Coor::slot(0, 0));
+        },
+        "unexpected control_s_axi_U placement",
+    );
 
     let mut missing_s_axi = distributed_control_state();
     missing_s_axi.module_map.insert(
@@ -1214,17 +1183,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         ))
         .into(),
     );
-    cases.push((missing_s_axi, "missing placement 'control_s_axi_U'"));
-
-    for (mut state, expected) in cases {
-        let before = state.module_map.clone();
-        let error = generate_rtl(&mut state).unwrap_err();
-        assert!(
-            error.to_string().contains(expected),
-            "expected '{expected}', got {error}"
-        );
-        assert_eq!(state.module_map, before);
-    }
+    reject_preserving_modules(missing_s_axi, &["missing placement 'control_s_axi_U'"]);
 }
 
 #[test]
@@ -1241,15 +1200,10 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
         state
             .module_map
             .insert("worker".to_string(), parse_module(&rtl).into());
-        let before = state.module_map.clone();
-        let error = generate_rtl(&mut state).unwrap_err();
-        assert!(
-            error.to_string().contains(
-                "scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"
-            ),
-            "got {error}"
+        reject_preserving_modules(
+            state,
+            &["scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"],
         );
-        assert_eq!(state.module_map, before);
     }
 }
 
@@ -1459,20 +1413,16 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     for floorplan in [None, Some(Vec::new())] {
         let child =
             reader_module(128).replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
-        let mut state = direct_axi_state_with(floorplan, 96, &child);
-        let before = state.module_map.clone();
-        let error = generate_rtl(&mut state).expect_err("inconsistent physical widths");
-        check(
-            &error.to_string(),
+        let state = direct_axi_state_with(floorplan, 96, &child);
+        reject_preserving_modules(
+            state,
             &[
                 "conflicting data widths",
                 "m_axi_data_WDATA",
                 "64 bits",
                 "128",
             ],
-            &[],
         );
-        assert_eq!(state.module_map, before);
     }
 }
 
