@@ -72,8 +72,11 @@ struct elem_t {
 #define TAPA_FRAME_FUNC inline
 #endif
 
-template <typename T, typename Frame>
+template <typename T, typename Frame, typename Port>
 class frame_output : private Frame {
+  // Older HLS compilers check access to inherited constructors here as
+  // well as on Frame. Only the port can construct either kind of view.
+  friend Port;
   using Frame::Frame;
 
  public:

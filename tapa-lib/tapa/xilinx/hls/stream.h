@@ -257,7 +257,7 @@ class tapa_frames {
 
  public:
   using iview = frame;
-  using oview = internal::frame_output<T, frame>;
+  using oview = internal::frame_output<T, frame, tapa_frames>;
   using view = std::conditional_t<kWrites, oview, iview>;
 
   // The acquire polls, which keeps HLS from flattening or pipelining the

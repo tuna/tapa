@@ -674,7 +674,8 @@ class frame_port : virtual public basic_stream<T> {
   };
 
  public:
-  using view = std::conditional_t<Writes, frame_output<T, frame>, frame>;
+  using view =
+      std::conditional_t<Writes, frame_output<T, frame, frame_port>, frame>;
 
   view acquire() {
     CHECK(!live_) << "frame port '" << this->get_name()

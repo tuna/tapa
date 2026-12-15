@@ -313,7 +313,8 @@ class frame_port {
   };
 
  public:
-  using view = std::conditional_t<Writes, frame_output<T, frame>, frame>;
+  using view =
+      std::conditional_t<Writes, frame_output<T, frame, frame_port>, frame>;
 
   TAPA_AIE_INLINE explicit frame_port(buffer& buf, int32* released = nullptr)
       : buf_(buf), released_(released) {}
