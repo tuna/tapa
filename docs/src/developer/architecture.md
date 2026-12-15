@@ -571,9 +571,11 @@ readers check that each GMIO transfer carries one frame of whole elements.
 The simulator checks that PLIO transfers contain whole 32-, 64- or
 128-bit beats before starting either input or output workers. The AI Engine
 wrapper assigns ADF port indices as it declares kernel parameters.
-`tapa-xilinx/templates/aie_graph.cpp.j2` uses those bindings for the graph
-and its simulator entry point. The runtime writes `rtp.txt` in the order
-the entry point reads host arguments.
+`tapa-xilinx/templates/aie_graph.cpp.j2` renders port declarations,
+constructors and nets from the same ordered connections. The GMIO burst choice
+and simulator transfers use the same checked frame length.
+The runtime writes `rtp.txt` in the order the simulator entry point reads
+host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. PLIO width requests follow the

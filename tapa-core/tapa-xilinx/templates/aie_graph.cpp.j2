@@ -23,8 +23,10 @@ class TapaAieGraph : public adf::graph {
   adf::pktcontrol control_{{ kernel.name }};
 {%- endfor %}
 {%- endif %}
-{%- for port in external %}
-  adf::{{ port.class }} {{ port.id }};
+{%- for channel in connections %}
+{%- if let Some((class, prefix, _)) = channel.interface() %}
+  adf::{{ class }} {{ prefix }}_{{ channel.stream.name }};
+{%- endif %}
 {%- endfor %}
 
   TapaAieGraph() {
@@ -68,10 +70,25 @@ class TapaAieGraph : public adf::graph {
     adf::location<adf::stack>(k_{{ k }}) = adf::location<adf::kernel>(k_{{ k }});
 {%- endfor %}
 {%- endif %}
-{%- for port in external %}
-    {{ port.id }} = adf::{{ port.class }}::create("{{ port.name }}", {{ port.args }});
+{%- for channel in connections %}
+{%- if let Some((class, prefix, _)) = channel.interface() %}
+{%- let name = channel.stream.name %}
+    {{ prefix }}_{{ name }} = adf::{{ class }}::create("{{ name }}",
+{%- if let AieStreamKind::Plio { width, .. } = channel.stream.kind %} adf::plio_{{ width }}_bits, "data/{{ name }}.txt"{{ freq }}
+{%- else if let Some(burst) = channel.gmio_words.map(self::gmio_burst) %} {{ burst }}, {{ self::GMIO_MBPS }}
+{%- endif %});
+{%- endif %}
 {%- endfor %}
-{{- nets }}
+{%- for channel in connections %}
+{%- let src = channel.producer.as_ref().expect("bound producer") %}
+{%- let dst = channel.consumer.as_ref().expect("bound consumer") %}
+    adf::connect{% if !channel.frame %}<adf::stream>{% endif %} n_{{ channel.stream.name }}({{ src }}, {{ dst }});
+{%- if let AieStreamKind::Net { depth_words } = channel.stream.kind %}
+{%- if !channel.frame && *depth_words > 0 %}
+    adf::fifo_depth(n_{{ channel.stream.name }}) = {{ depth_words }};
+{%- endif %}
+{%- endif %}
+{%- endfor %}
 {%- for (kernel, ports) in kernels %}
 {%- for port in ports.pins %}
     adf::location<adf::buffer>({{ port }}) = adf::location<adf::kernel>(k_{{ kernel.name }});
@@ -87,7 +104,8 @@ TapaAieGraph {{ graph }};
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-{%- if !gmios.is_empty() %}
+{%- let have_gmios = self.gmios().next().is_some() %}
+{%- if have_gmios %}
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -177,12 +195,12 @@ int main() {
 {%- if run_forever %}
   {{ graph }}.run();
   {{ graph }}.wait({{ main.cycles }});
-{%- else if gmios.is_empty() %}
+{%- else if !have_gmios %}
   {{ graph }}.run(1);
 {%- else %}
 {#- x86sim transfers frames live and leaves workers blocked after the last frame. #}
 #if defined(__X86SIM__)
-{%- for (name, input, words) in gmios %}
+{%- for (name, input, words) in self.gmios() %}
 {%- if input %}
   std::thread(tapa_feed, std::ref({{ graph }}.g_{{ name }}), "data/{{ name }}.txt", size_t{ {{- words -}} }).detach();
 {%- else %}
@@ -192,7 +210,7 @@ int main() {
 {%- endfor %}
   {{ graph }}.run(1);
   {{ graph }}.wait();
-{%- for (name, input, _) in gmios if !input %}
+{%- for (name, input, _) in self.gmios() if !input %}
   {
     int32 frames = 0;
     {{ graph }}.read({{ graph }}.frames_{{ name }}, frames);
@@ -204,7 +222,7 @@ int main() {
 #else
 {#- aiesim posts all inputs and space for the recorded outputs before running. #}
   std::ifstream expected("{{ self::GMIO_FRAMES_FILE }}");
-{%- for (name, input, words) in gmios %}
+{%- for (name, input, words) in self.gmios() %}
 {%- if input %}
   tapa_feed({{ graph }}.g_{{ name }}, "data/{{ name }}.txt");
 {%- else %}
@@ -220,7 +238,7 @@ int main() {
 {%- endfor %}
   {{ graph }}.run(1);
   {{ graph }}.wait();
-{%- for (name, input, words) in gmios if !input %}
+{%- for (name, input, words) in self.gmios() if !input %}
   {
     int32 frames = 0;
     {{ graph }}.read({{ graph }}.frames_{{ name }}, frames);

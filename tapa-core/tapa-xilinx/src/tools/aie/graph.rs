@@ -50,8 +50,8 @@ pub struct KernelSource {
 
 /// The simulator entry point of a graph built for x86sim or aiesim. It
 /// reads the runtime parameters from `rtp.txt` in the directory the
-/// simulator runs in: one line per [`runtime_parameters`] entry, in order,
-/// holding the value's bits as a decimal 64-bit integer.
+/// simulator runs in: one line per [`GraphSources::runtime_parameters`] entry,
+/// in order, holding the value's bits as a decimal 64-bit integer.
 #[derive(Debug, Clone, Default)]
 pub struct SimMain {
     /// Cycles a run-forever graph runs before the host ends it.
@@ -138,6 +138,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
             producer: None,
             consumer: None,
             frame: false,
+            gmio_words: None,
         });
     }
 
@@ -162,7 +163,6 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
     }
     files.insert("kernels.h".to_string(), decls);
     graph.bind_external()?;
-    graph.connect()?;
     let source =
         askama::Template::render(&graph).map_err(|e| XilinxError::Template(e.to_string()))?;
     files.insert("graph.cpp".to_string(), source);
@@ -503,9 +503,22 @@ struct Connection<'a> {
     consumer: Option<String>,
     /// A frame at either end selects a buffer connection.
     frame: bool,
+    /// One checked transfer size for both the NoC burst and simulator.
+    gmio_words: Option<u32>,
 }
 
 impl Connection<'_> {
+    /// ADF class, port prefix and direction for both the member and its wiring.
+    fn interface(&self) -> Option<(&'static str, char, bool)> {
+        let (input, prefix, input_class, output_class) = match self.stream.kind {
+            AieStreamKind::Net { .. } => return None,
+            AieStreamKind::Plio { input, .. } => (input, 'p', "input_plio", "output_plio"),
+            AieStreamKind::Gmio { input } => (input, 'g', "input_gmio", "output_gmio"),
+        };
+        let class = if input { input_class } else { output_class };
+        Some((class, prefix, input))
+    }
+
     fn bind(&mut self, produces: bool, port: String, frame: bool) -> Result<()> {
         let (slot, role) = if produces {
             (&mut self.producer, "producers")
@@ -524,14 +537,6 @@ impl Connection<'_> {
     }
 }
 
-/// The external port declaration and the corresponding ADF constructor.
-struct External<'a> {
-    name: &'a str,
-    class: String,
-    id: String,
-    args: String,
-}
-
 /// The ADF graph, with kernels and interface bindings in declaration order.
 /// Simulation packages also replay scalar bindings and drive GMIO frames.
 #[derive(Default, askama::Template)]
@@ -546,85 +551,54 @@ struct AdfGraph<'s> {
     counts: BTreeMap<&'s str, usize>,
     drain: bool,
     kernels: Vec<(&'s AieKernel, KernelPorts)>,
-    external: Vec<External<'s>>,
-    nets: String,
     rtp_names: BTreeSet<String>,
     /// The simulation entry point writes each runtime parameter in graph order.
     rtps: Vec<(String, &'static str, ScalarArg)>,
-    /// GMIO name, direction and transfer size in declaration order.
-    gmios: Vec<(&'s str, bool, u64)>,
 }
 
 impl AdfGraph<'_> {
+    /// GMIO name, direction and transfer size in declaration order.
+    fn gmios(&self) -> impl Iterator<Item = (&str, bool, u64)> {
+        self.connections.iter().filter_map(|channel| {
+            let words = channel.gmio_words?;
+            let input = matches!(channel.stream.kind, AieStreamKind::Gmio { input: true });
+            Some((channel.stream.name.as_str(), input, u64::from(words)))
+        })
+    }
+
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
     fn bind_external(&mut self) -> Result<()> {
-        let freq = &self.freq;
         for connection in &mut self.connections {
+            let Some((_, prefix, input)) = connection.interface() else {
+                continue;
+            };
             let stream = connection.stream;
             let name = &stream.name;
-            let (input, kind, id, args, frame) = match stream.kind {
-                AieStreamKind::Net { .. } => continue,
-                AieStreamKind::Plio { width, .. } if !PLIO_WIDTHS.contains(&width) => {
+            if let AieStreamKind::Plio { width, .. } = stream.kind {
+                if !PLIO_WIDTHS.contains(&width) {
                     return Err(XilinxError::AieGraph(format!(
                         "PLIO `{name}` has unsupported width {width}, expected 32, 64 or 128"
                     )));
                 }
-                AieStreamKind::Plio { input, width } => (
-                    input,
-                    "plio",
-                    format!("p_{name}"),
-                    format!("adf::plio_{width}_bits, \"data/{name}.txt\"{freq}"),
-                    false,
-                ),
-                AieStreamKind::Gmio { input } => {
-                    let words = stream
-                        .frame_words()
-                        .map_err(|err| XilinxError::AieGraph(err.0))?
-                        .unwrap_or(stream.words);
-                    self.gmios.push((name, input, u64::from(words)));
-                    (
-                        input,
-                        "gmio",
-                        format!("g_{name}"),
-                        format!("{}, {GMIO_MBPS}", gmio_burst(words)),
-                        true,
-                    )
-                }
-            };
-            let (direction, end) = if input {
-                ("input", "out")
             } else {
-                ("output", "in")
-            };
-            connection.bind(input, format!("{id}.{end}[0]"), frame)?;
-            self.external.push(External {
-                name,
-                class: format!("{direction}_{kind}"),
-                id,
-                args,
-            });
+                let words = stream
+                    .frame_words()
+                    .map_err(|err| XilinxError::AieGraph(err.0))?
+                    .unwrap_or(stream.words);
+                connection.gmio_words = Some(words);
+            }
+            let end = if input { "out" } else { "in" };
+            let frame = connection.gmio_words.is_some();
+            connection.bind(input, format!("{prefix}_{name}.{end}[0]"), frame)?;
         }
-        Ok(())
-    }
 
-    /// All external ports must be bound before checking for missing endpoints.
-    fn connect(&mut self) -> Result<()> {
-        for connection in self.connections.drain(..) {
-            let stream = connection.stream;
-            let (Some(src), Some(dst)) = (connection.producer, connection.consumer) else {
+        // All external ports must be bound before checking for missing endpoints.
+        for connection in &self.connections {
+            if connection.producer.is_none() || connection.consumer.is_none() {
                 return Err(XilinxError::AieGraph(format!(
                     "AI Engine stream `{}` lacks a producer or a consumer",
-                    stream.fifo
+                    connection.stream.fifo
                 )));
-            };
-            let net = format!("n_{}", stream.name);
-            let frame = connection.frame;
-            let kind = if frame { "" } else { "<adf::stream>" };
-            let _ = write!(self.nets, "\n    adf::connect{kind} {net}({src}, {dst});");
-            if let AieStreamKind::Net { depth_words } = stream.kind {
-                if !frame && depth_words > 0 {
-                    let _ = write!(self.nets, "\n    adf::fifo_depth({net}) = {depth_words};");
-                }
             }
         }
         Ok(())
