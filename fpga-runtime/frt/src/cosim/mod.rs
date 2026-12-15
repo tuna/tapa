@@ -91,12 +91,7 @@ impl CosimDevice {
         let (spec, extract_dir) = frt_cosim::metadata::load_spec(path)?;
         let opts = runtime_options()?;
         let tb_dir = make_tb_dir(opts.work_dir.as_deref(), opts.work_dir_parallel)?;
-        let rings = if opts.resume_from_post_sim {
-            Vec::new()
-        } else {
-            CosimRing::of(&spec)?
-        };
-        let ctx = if opts.resume_from_post_sim {
+        let (ctx, rings) = if opts.resume_from_post_sim {
             let config_path = tb_dir.path().join("dpi_config.json");
             let json = std::fs::read_to_string(&config_path).map_err(|e| {
                 FrtError::MetadataParse(format!(
@@ -111,9 +106,10 @@ impl CosimDevice {
                 ))
             })?;
             validate_resume_stream_bindings(&spec.args, &config)?;
-            CosimContext::open_from_config(&spec, &config)?
+            (CosimContext::open_from_config(&spec, &config)?, Vec::new())
         } else {
-            CosimContext::new(&spec)?
+            let rings = CosimRing::of(&spec)?;
+            (CosimContext::new(&spec)?, rings)
         };
 
         let runner: Box<dyn SimRunner + Send> = match sim {

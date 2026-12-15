@@ -71,7 +71,8 @@ impl CosimRing {
     /// The rings of `spec`, each at its memory argument, with its registers
     /// at the offsets the control slave gives them.
     pub(super) fn of(spec: &KernelSpec) -> Result<Vec<Self>> {
-        let registers = frt_cosim::metadata::ring_args(&spec.args);
+        // Only kernels with rings need to resolve register aliases in the XML.
+        let registers = std::cell::LazyCell::new(|| frt_cosim::metadata::ring_args(&spec.args));
         spec.rings
             .iter()
             .map(|(id, ring)| {
