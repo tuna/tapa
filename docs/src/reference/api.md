@@ -568,6 +568,11 @@ different results for mixed signed and unsigned operands.
   low part is written last.
 - Assigning to a single bit tests the whole source for a nonzero value.
   Both `x[0] = 2` and `x[0] = 0.5` set the bit.
+  For a writable concatenation, first convert it to its full unsigned
+  width. With two 67-bit operands, use
+  `x[0] = tapa::u<134>(tapa::concat(hi, lo))`. Direct assignment of the
+  proxy fails in software simulation and `tapa analyze`. Vitis HLS 2025.2
+  accepts it but tests only the low 64 bits.
 
 Vitis HLS 2025.2 can reduce an unsigned comparison to a signed one if
 both inputs come from narrower signed values. For example, when both
