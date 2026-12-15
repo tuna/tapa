@@ -426,28 +426,18 @@ mod tests {
     use super::*;
     use crate::builder::{Expr, PortArg};
     use crate::port::Width;
-    use crate::signal::SignalKind::{Reg, Wire};
+    use crate::signal::SignalKind::Reg;
 
-    fn parse_fixture(name: &str) -> VerilogModule {
-        let path = format!("{}/../testdata/rtl/{name}", env!("CARGO_MANIFEST_DIR"));
-        let source =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
-        VerilogModule::parse(&source).unwrap_or_else(|e| panic!("failed to parse {path}: {e}"))
-    }
-
-    #[test]
-    fn mutable_module_preserves_interface() {
-        let module = parse_fixture("LowerLevelTask.v");
-        assert!(!module.ports.is_empty(), "should have ports");
-        let mm = MutableModule::from_parsed(module);
-        assert!(!mm.inner.ports.is_empty());
-        assert!(!mm.body_text.is_empty(), "should have body text");
+    fn mutable(source: &str) -> MutableModule {
+        MutableModule::from_parsed(VerilogModule::parse(source).unwrap())
     }
 
     #[test]
     fn fresh_declarations_reject_duplicates_in_both_namespaces() {
         use BuilderError::{DuplicatePort, DuplicateSignal, EmptyName};
-        let mut mm = MutableModule::from_parsed(parse_fixture("LowerLevelTask.v"));
+        let mut mm = mutable(
+            "module Leaf(ap_clk,ap_done); input ap_clk; output ap_done; reg ap_done; endmodule",
+        );
         let port = |name| Port::new(name, Direction::Input, None);
         let reg = |name| Signal::new(name, Reg, None);
         assert!(matches!(mm.add_port(port("ap_clk")), Err(DuplicatePort(_))));
@@ -479,7 +469,7 @@ mod tests {
     fn generated_wiring_preserves_compatible_hls_ranges_and_rejects_truncation() {
         let source = r"module Top #(parameter W=32)(input [0:0] \flag , output [W-1:0] data);
                       wire [W-1:0] addr; wire [2*W-1:0] opaque; reg busy; endmodule";
-        let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        let mut mm = mutable(source);
         let before = mm.emit().unwrap();
         mm.require_port(Port::new("flag", Direction::Input, None))
             .unwrap();
@@ -542,16 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn emit_produces_valid_module() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mm = MutableModule::from_parsed(module);
-        let emitted = mm.emit().unwrap();
-        assert!(emitted.contains("module LowerLevelTask"), "got:\n{emitted}");
-        assert!(emitted.contains("endmodule"), "got:\n{emitted}");
-        assert!(emitted.contains("ap_clk"), "should contain port ap_clk");
-    }
-
-    #[test]
     fn emit_preserves_instances_before_procedural_body() {
         let source = "
 module HasAdapter (
@@ -575,8 +555,7 @@ end
 assign out = internal;
 endmodule
 ";
-        let module = VerilogModule::parse(source).unwrap();
-        let mm = MutableModule::from_parsed(module);
+        let mm = mutable(source);
         let emitted = mm.emit().unwrap();
         assert!(
             emitted.contains("adapter_U"),
@@ -607,8 +586,7 @@ end
 assign ap_ready = ap_done;
 endmodule
 ";
-        let module = VerilogModule::parse(source).unwrap();
-        let mm = MutableModule::from_parsed(module);
+        let mm = mutable(source);
         let emitted = mm.emit().unwrap();
         assert!(
             emitted.contains("output reg ap_done"),
@@ -637,8 +615,7 @@ wire[3:0] tmp;
 assign tmp = out;
 endmodule
 ";
-        let module = VerilogModule::parse(source).unwrap();
-        let mm = MutableModule::from_parsed(module);
+        let mm = mutable(source);
 
         assert!(
             !mm.body_text.contains("reg[3:0] out;"),
@@ -677,8 +654,7 @@ endmodule
                 "\ninitial $display(\"endmodule\");\n",
             ),
         ] {
-            let module = VerilogModule::parse(source).unwrap();
-            let mm = MutableModule::from_parsed(module);
+            let mm = mutable(source);
             assert_eq!(
                 mm.body_text, expected_body,
                 "body extraction must preserve source slices:\n{source}"
@@ -703,9 +679,7 @@ endmodule
     fn emit_keeps_a_leading_localparam_in_the_body() {
         let source = "module LeadLocal(input a, output o);\nwire w;\nlocalparam L = 1;\n\
                       assign o = a;\nendmodule\n";
-        let emitted = MutableModule::from_parsed(VerilogModule::parse(source).unwrap())
-            .emit()
-            .unwrap();
+        let emitted = mutable(source).emit().unwrap();
         assert_eq!(emitted.matches("localparam L").count(), 1, "{emitted}");
         assert_eq!(emitted.matches("wire w;").count(), 1, "{emitted}");
         VerilogModule::parse(&emitted).unwrap_or_else(|e| panic!("{e}\n{emitted}"));
@@ -748,7 +722,7 @@ endmodule
                 "W",
             ),
         ] {
-            let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+            let mut mm = mutable(source);
             let err = mm.emit().unwrap_err();
             assert!(
                 matches!(&err, BuilderError::DeclaredInBody { name, .. } if name == late),
@@ -761,9 +735,7 @@ endmodule
         let scoped = "module Scoped(input clk);\nwire own;\n\
                       always @(posedge clk) begin : blk\n  reg local_r;\nend\n\
                       generate\nif (1) begin : g\n  wire gen_w;\nend\nendgenerate\nendmodule\n";
-        let emitted = MutableModule::from_parsed(VerilogModule::parse(scoped).unwrap())
-            .emit()
-            .unwrap();
+        let emitted = mutable(scoped).emit().unwrap();
         for decl in ["wire own;", "reg local_r;", "wire gen_w;"] {
             assert_eq!(emitted.matches(decl).count(), 1, "{decl}:\n{emitted}");
         }
@@ -853,8 +825,7 @@ output out_read;
 reg out_read;
 endmodule
 ";
-        let module = VerilogModule::parse(source).unwrap();
-        let mut mm = MutableModule::from_parsed(module);
+        let mut mm = mutable(source);
         mm.demote_output_port_regs_to_wires();
 
         let emitted = mm.emit().unwrap();
@@ -866,48 +837,6 @@ endmodule
             !emitted.contains("output reg out_read"),
             "stale output reg should not remain:\n{emitted}"
         );
-    }
-
-    #[test]
-    fn emit_with_additions() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(Port::new("new_port", Direction::Output, None))
-            .unwrap();
-        mm.add_signal(Signal::new("new_wire", Wire, None)).unwrap();
-        mm.add_instance(
-            ModuleInstance::new("sub_mod", "sub_inst")
-                .with_ports(vec![PortArg::new("clk", Expr::ident("ap_clk"))]),
-        );
-        mm.add_assign(ContinuousAssign::new(
-            Expr::ident("new_wire"),
-            Expr::ident("ap_clk"),
-        ));
-
-        let emitted = mm.emit().unwrap();
-        assert!(emitted.contains("new_port"), "should contain added port");
-        assert!(
-            emitted.contains("wire new_wire;"),
-            "should contain added signal"
-        );
-        assert!(
-            emitted.contains("sub_mod sub_inst"),
-            "should contain added instance"
-        );
-        assert!(
-            emitted.contains("assign new_wire = ap_clk;"),
-            "should contain added assign"
-        );
-    }
-
-    #[test]
-    fn cleanup_removes_hls_artifacts() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.cleanup_hls_artifacts();
-        assert!(!mm.body_text.contains("ap_ST_fsm_state1_blk"));
-        assert!(!mm.body_text.contains("always"));
-        assert!(mm.body_text.contains("assign istream_peek_read = 1'b0;"));
     }
 
     #[test]
@@ -924,7 +853,7 @@ assign ap_idle = 1, data = data_blk_count; assign ready = ap_CS_fsmuser;
 user u(.ap_rst_n_inv(data));
 initial begin_call(); // ap_rst_n_inv
 endmodule"#;
-        let mut mm = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        let mut mm = mutable(source);
         mm.cleanup_hls_artifacts();
         assert_eq!(
             mm.inner
@@ -939,43 +868,6 @@ endmodule"#;
             "assign data = data_blk_count; assign ready = ap_CS_fsmuser;
 user u(.ap_rst_n_inv(data));
 initial begin_call(); // ap_rst_n_inv"
-        );
-    }
-
-    #[test]
-    fn remove_port_excludes_from_declaration() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.remove_port("ostreams_peek");
-        let emitted = mm.emit().unwrap();
-        // Port should not appear in the port declaration list
-        // (it may still appear in body text as raw assign references)
-        let decl_section = emitted.split(");").next().unwrap_or("");
-        assert!(
-            !decl_section.contains("ostreams_peek"),
-            "removed port should not appear in port declaration section"
-        );
-    }
-
-    #[test]
-    fn emit_then_reparse() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(Port::new("test_out", Direction::Output, None))
-            .unwrap();
-        mm.add_signal(Signal::new("test_wire", Wire, None)).unwrap();
-
-        let emitted = mm.emit().unwrap();
-        let reparsed = VerilogModule::parse(&emitted);
-        assert!(
-            reparsed.is_ok(),
-            "emitted module should reparse successfully, error: {:?}\nemitted:\n{emitted}",
-            reparsed.err()
-        );
-        let reparsed = reparsed.unwrap();
-        assert!(
-            reparsed.find_port("test_out").is_some(),
-            "should find added port"
         );
     }
 
@@ -1034,7 +926,7 @@ endmodule
     fn instances_share_the_declaration_namespace_even_when_escaped() {
         let source =
             "module parent #(parameter COUNT=2) (input clk, output q); wire data; endmodule";
-        let mut module = MutableModule::from_parsed(VerilogModule::parse(source).unwrap());
+        let mut module = mutable(source);
         module.add_signal(Signal::new("q", Reg, None)).unwrap();
         module.add_instance(ModuleInstance::new("Child", "child"));
         module.emit().expect("an output can own its backing reg");
@@ -1047,126 +939,5 @@ endmodule
                 "expected an instance conflict for {name}, got {error}"
             );
         }
-    }
-
-    #[test]
-    fn upper_level_task_parse_and_emit() {
-        let module = parse_fixture("UpperLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(Port::new("extra_out", Direction::Output, None))
-            .unwrap();
-        let emitted = mm.emit().unwrap();
-        let reparsed = VerilogModule::parse(&emitted);
-        assert!(
-            reparsed.is_ok(),
-            "UpperLevelTask emit should reparse, error: {:?}\nemitted:\n{emitted}",
-            reparsed.err()
-        );
-    }
-
-    #[test]
-    fn cleanup_removes_fsm_params_and_signals() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.cleanup_hls_artifacts();
-        // FSM parameter should be removed
-        assert!(
-            !mm.inner
-                .parameters
-                .iter()
-                .any(|p| p.name.starts_with("ap_ST_fsm")),
-            "FSM parameters should be removed by cleanup"
-        );
-        // _blk signal should be removed
-        assert!(
-            !mm.inner.signals.iter().any(|s| s.name.contains("_blk")),
-            "_blk signals should be removed by cleanup"
-        );
-        // ap_CS_fsm* should be removed
-        assert!(
-            !mm.inner
-                .signals
-                .iter()
-                .any(|s| s.name.starts_with("ap_CS_fsm")),
-            "ap_CS_fsm signals should be removed by cleanup"
-        );
-        // Body should not contain initial blocks
-        assert!(
-            !mm.body_text.contains("initial begin"),
-            "initial blocks should be removed"
-        );
-    }
-
-    /// Regression for a `vadd_xo` seed failure: Vivado's HDL
-    /// Parser rejected the native top-level RTL because parameters
-    /// like `C_S_AXI_CONTROL_ADDR_WIDTH` were emitted *after* the
-    /// port list used them. `emit()` must now hoist every parameter
-    /// into a `#(parameter ...)` header block before the port list,
-    /// and the resulting module must still re-parse cleanly.
-    #[test]
-    fn emit_hoists_parameters_into_header_before_ports() {
-        use crate::expression::tokenize_expression;
-        use crate::param::Parameter;
-
-        let module = parse_fixture("UpperLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.inner.parameters.push(Parameter {
-            name: "C_S_AXI_CONTROL_ADDR_WIDTH".to_string(),
-            default: tokenize_expression("6"),
-            width: None,
-        });
-        mm.add_port(Port::new(
-            "s_axi_control_AWADDR",
-            Direction::Input,
-            Some(Width::new("C_S_AXI_CONTROL_ADDR_WIDTH-1", "0")),
-        ))
-        .unwrap();
-
-        let emitted = mm.emit().unwrap();
-        let header_idx = emitted.find("module ").expect("module keyword present");
-        let param_idx = emitted
-            .find("parameter C_S_AXI_CONTROL_ADDR_WIDTH")
-            .expect("parameter must be emitted");
-        let port_idx = emitted
-            .find("s_axi_control_AWADDR")
-            .expect("port using parameter must be emitted");
-        assert!(
-            param_idx > header_idx && param_idx < port_idx,
-            "parameter must appear between `module` and the port that \
-             references it; got param={param_idx} port={port_idx}:\n{emitted}",
-        );
-        assert!(
-            emitted.contains("#("),
-            "parameters must live in the ANSI `#(...)` header block:\n{emitted}",
-        );
-
-        // Round-trip: the emitted module must still re-parse cleanly.
-        let reparsed = VerilogModule::parse(&emitted);
-        assert!(
-            reparsed.is_ok(),
-            "hoisted-parameter emit must reparse, error: {:?}\nemitted:\n{emitted}",
-            reparsed.err(),
-        );
-    }
-
-    #[test]
-    fn cleanup_then_emit_then_reparse() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        mm.cleanup_hls_artifacts();
-        mm.add_port(Port::new("new_sig", Direction::Output, None))
-            .unwrap();
-        mm.add_signal(Signal::new("added_wire", Wire, None))
-            .unwrap();
-        let emitted = mm.emit().unwrap();
-        let reparsed = VerilogModule::parse(&emitted);
-        assert!(
-            reparsed.is_ok(),
-            "cleanup + mutate + emit should reparse, error: {:?}\nemitted:\n{emitted}",
-            reparsed.err()
-        );
-        let reparsed = reparsed.unwrap();
-        assert!(reparsed.find_port("new_sig").is_some());
-        assert!(reparsed.signals.iter().any(|s| s.name == "added_wire"));
     }
 }

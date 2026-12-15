@@ -1,158 +1,187 @@
-//! Conformance tests for `tapa-rtl` against real HLS-generated Verilog.
+//! Round trips of actual HLS interfaces through the public RTL API.
 
-use tapa_rtl::module::VerilogModule;
-use tapa_rtl::port::Direction;
-use tapa_rtl::signal::SignalKind;
+use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
+use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::param::Parameter;
+use tapa_rtl::port::{Direction, Port, Width};
+use tapa_rtl::signal::{Signal, SignalKind};
+use tapa_rtl::{ParseError, VerilogModule};
 
-fn fixture(name: &str) -> String {
-    let path = format!("{}/../testdata/rtl/{name}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+const LEAF: &str = include_str!("../../testdata/rtl/LowerLevelTask.v");
+const UPPER: &str = include_str!("../../testdata/rtl/UpperLevelTask.v");
+
+fn mutable(source: &str) -> MutableModule {
+    MutableModule::from_parsed(VerilogModule::parse(source).unwrap())
 }
 
-// ── Leaf task parsing ───────────────────────────────────────────────
-
-#[test]
-fn parse_lower_level_task() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse leaf");
-    assert_eq!(m.name, "LowerLevelTask", "module name");
-    assert_eq!(m.ports.len(), 17, "port count");
-    assert_eq!(m.parameters.len(), 1, "parameter count");
-}
-
-#[test]
-fn lower_level_port_directions() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse");
-    let clk = m.find_port("ap_clk").expect("ap_clk");
-    assert_eq!(clk.direction, Direction::Input);
-
-    let done = m.find_port("ap_done").expect("ap_done");
-    assert_eq!(done.direction, Direction::Output);
-
-    let istream_dout = m.find_port("istream_s_dout").expect("istream_s_dout");
-    assert_eq!(istream_dout.direction, Direction::Input);
-    assert!(istream_dout.width.is_some(), "istream_s_dout has width");
+fn round_trip(module: &MutableModule) -> VerilogModule {
+    let rtl = module.emit().unwrap();
+    let parsed = VerilogModule::parse(&rtl).unwrap_or_else(|e| panic!("{e}\n{rtl}"));
+    assert_eq!(parsed.name, module.inner.name, "module name after emission");
+    assert_eq!(
+        parsed.ports, module.inner.ports,
+        "ordered port declarations in {rtl}"
+    );
+    assert_eq!(
+        parsed.parameters, module.inner.parameters,
+        "parameter defaults in {rtl}"
+    );
+    parsed
 }
 
 #[test]
-fn lower_level_parameter_defaults() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse");
-    assert_eq!(m.parameters[0].name, "ap_ST_fsm_state1");
-    assert!(!m.parameters[0].default.is_empty(), "has default tokens");
+fn hls_headers_preserve_handshakes_streams_and_state_parameters() {
+    for (source, name, states) in [(LEAF, "LowerLevelTask", 1), (UPPER, "UpperLevelTask", 2)] {
+        let module = mutable(source);
+        let m = &module.inner;
+        assert_eq!(m.source(), source);
+        assert_eq!(m.name, name);
+        assert_eq!(m.ports.len(), 17);
+        assert_eq!(m.parameters.len(), states);
+        for (i, param) in m.parameters.iter().enumerate() {
+            assert_eq!(param.name, format!("ap_ST_fsm_state{}", i + 1));
+            assert_eq!(param.default, [format!("{states}'d{}", i + 1)]);
+        }
+
+        let port = |name| m.find_port(name).unwrap();
+        assert_eq!(port("ap_clk").direction, Direction::Input);
+        assert_eq!(port("ap_done").direction, Direction::Output);
+        assert!(m.signals.len() >= 2);
+        assert_eq!(
+            m.signals.iter().find(|s| s.name == "ap_done").unwrap().kind,
+            SignalKind::Reg
+        );
+        let input = port("istream_s_dout");
+        assert_eq!(input.direction, Direction::Input);
+        assert_eq!(m.find_port_by_affixes("istream_s", "_dout"), Some(input));
+        let width = input.width.as_ref().unwrap();
+        assert_eq!(width.msb, ["64"]);
+        assert_eq!(width.lsb, ["0"]);
+        assert_eq!(port("ostreams_s_din").direction, Direction::Output);
+        assert_eq!(port("ostreams_s_din").width, input.width);
+        assert!(!module.body_text.is_empty());
+        let emitted = round_trip(&module);
+        assert!(emitted.source().contains("endmodule"));
+    }
 }
 
 #[test]
-fn lower_level_signals() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse");
-    assert!(m.signals.len() >= 2, "at least 2 signals");
-    let ap_done_sig = m.signals.iter().find(|s| s.name == "ap_done");
-    assert!(ap_done_sig.is_some(), "ap_done signal exists");
-    assert_eq!(ap_done_sig.unwrap().kind, SignalKind::Reg);
+fn leaf_edits_survive_emission_with_and_without_hls_cleanup() {
+    for cleanup in [false, true] {
+        let mut module = mutable(LEAF);
+        if cleanup {
+            module.cleanup_hls_artifacts();
+            assert!(module.inner.parameters.is_empty());
+            for signal in &module.inner.signals {
+                assert!(
+                    !signal.name.contains("_blk") && !signal.name.starts_with("ap_CS_fsm"),
+                    "{signal}"
+                );
+            }
+            for stale in ["ap_ST_fsm_state1_blk", "always", "initial begin"] {
+                assert!(!module.body_text.contains(stale), "{stale}");
+            }
+            assert!(module
+                .body_text
+                .contains("assign istream_peek_read = 1'b0;"));
+        }
+        module
+            .add_port(Port::new("new_port", Direction::Output, None))
+            .unwrap();
+        module
+            .add_signal(Signal::new("new_wire", SignalKind::Wire, None))
+            .unwrap();
+        module.add_instance(
+            ModuleInstance::new("sub_mod", "sub_inst")
+                .with_ports(vec![PortArg::signal("clk", "ap_clk")]),
+        );
+        module.drive("new_wire", Expr::ident("ap_clk"));
+        let edited = round_trip(&module);
+        assert!(edited.find_port("new_port").is_some());
+        assert!(edited.signals.iter().any(|s| s.name == "new_wire"));
+        for text in [
+            "wire new_wire;",
+            "sub_mod sub_inst",
+            "assign new_wire = ap_clk;",
+        ] {
+            assert_eq!(edited.source().matches(text).count(), 1, "{text}");
+        }
+    }
 }
 
 #[test]
-fn lower_level_source_preserved() {
-    let src = fixture("LowerLevelTask.v");
-    let m = VerilogModule::parse(&src).expect("parse");
-    assert_eq!(m.source(), src, "source preserved verbatim");
+fn remove_port_excludes_it_from_the_emitted_interface() {
+    let mut module = mutable(LEAF);
+    module.remove_port("ostreams_peek");
+    assert!(round_trip(&module).find_port("ostreams_peek").is_none());
 }
 
-// ── Upper task parsing ──────────────────────────────────────────────
-
+/// Vivado rejects a width parameter declared after a port that uses it.
 #[test]
-fn parse_upper_level_task() {
-    let m = VerilogModule::parse(&fixture("UpperLevelTask.v")).expect("parse upper");
-    assert_eq!(m.name, "UpperLevelTask", "module name");
-    assert_eq!(m.ports.len(), 17, "port count");
-    assert_eq!(m.parameters.len(), 2, "parameter count");
-}
-
-#[test]
-fn upper_level_has_stream_ports() {
-    let m = VerilogModule::parse(&fixture("UpperLevelTask.v")).expect("parse");
-    let istream = m.find_port("istream_s_dout").expect("istream data port");
-    assert_eq!(istream.direction, Direction::Input);
-
-    let ostream = m.find_port("ostreams_s_din").expect("ostream data port");
-    assert_eq!(ostream.direction, Direction::Output);
-}
-
-// ── Port lookup ─────────────────────────────────────────────────────
-
-#[test]
-fn find_port_by_affixes() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse");
-    let found = m.find_port_by_affixes("istream_s", "_dout");
-    assert!(found.is_some(), "find istream data port");
-    assert_eq!(found.unwrap().name, "istream_s_dout");
-}
-
-// ── Width expressions ───────────────────────────────────────────────
-
-#[test]
-fn width_as_token_sequence() {
-    let m = VerilogModule::parse(&fixture("LowerLevelTask.v")).expect("parse");
-    let istream = m.find_port("istream_s_dout").expect("port");
-    let w = istream.width.as_ref().expect("has width");
-    // Width is [64:0]
-    assert!(!w.msb.is_empty(), "msb has tokens");
-    assert!(!w.lsb.is_empty(), "lsb has tokens");
-    assert_eq!(w.msb[0], "64");
-    assert_eq!(w.lsb[0], "0");
-}
-
-// ── Negative tests ──────────────────────────────────────────────────
-
-#[test]
-fn empty_input_returns_error() {
-    let err = VerilogModule::parse("").unwrap_err();
-    assert!(err.to_string().contains("empty"), "error: {err}");
-}
-
-#[test]
-fn non_verilog_returns_error() {
-    let err = VerilogModule::parse("this is not verilog code").unwrap_err();
-    assert!(!err.to_string().is_empty(), "error: {err}");
-}
-
-#[test]
-fn malformed_port_declaration_rejected() {
-    let src = "module Broken (a);\ninput [31:0 a\nendmodule\n";
-    let err = VerilogModule::parse(src).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("Broken"), "error includes module name: {msg}");
+fn upper_header_declares_parameters_before_their_uses() {
+    let mut module = mutable(UPPER);
+    let name = "C_S_AXI_CONTROL_ADDR_WIDTH";
+    module.inner.parameters.push(Parameter {
+        name: name.into(),
+        default: vec!["6".into()],
+        width: None,
+    });
+    let addr = "s_axi_control_AWADDR";
+    module
+        .add_port(Port::new(
+            addr,
+            Direction::Input,
+            Some(Width::new(&format!("{name}-1"), "0")),
+        ))
+        .unwrap();
+    module
+        .add_port(Port::new("extra_out", Direction::Output, None))
+        .unwrap();
+    let edited = round_trip(&module);
+    let rtl = edited.source();
+    let header = rtl.find("module UpperLevelTask").unwrap();
+    let params = rtl.find("#(").unwrap();
+    let declaration = rtl.find(&format!("parameter {name}")).unwrap();
+    let port = rtl.find(addr).unwrap();
     assert!(
-        msg.contains("malformed port"),
-        "error describes malformed port: {msg}"
+        header < params && params < declaration && declaration < port,
+        "{rtl}"
+    );
+    assert_eq!(
+        edited
+            .find_port(addr)
+            .unwrap()
+            .bit_width_with_parameters(&edited.parameters),
+        Some(6)
     );
 }
 
 #[test]
-fn malformed_parameter_rejected() {
-    let src = "module BadParam (a);\nparameter = ;\ninput a;\nendmodule\n";
-    let err = VerilogModule::parse(src).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("BadParam"),
-        "error includes module name: {msg}"
-    );
-    assert!(
-        msg.contains("malformed parameter"),
-        "error describes malformed param: {msg}"
-    );
-}
+fn malformed_interfaces_locate_the_module_and_bad_declaration() {
+    let empty = VerilogModule::parse("").unwrap_err();
+    assert!(matches!(empty, ParseError::EmptyInput) && empty.to_string().contains("empty"));
+    let missing = VerilogModule::parse("this is not verilog code").unwrap_err();
+    assert!(matches!(missing, ParseError::NoModuleFound) && !missing.to_string().is_empty());
 
-#[test]
-fn undeclared_port_rejected() {
-    let src = "module Missing (a, b);\ninput a;\nendmodule\n";
-    let err = VerilogModule::parse(src).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains('b'), "error mentions undeclared port: {msg}");
-}
-
-#[test]
-fn header_parse_error_includes_module_name() {
-    let src = "module Broken (a\n";
-    let err = VerilogModule::parse(src).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("Broken"), "error includes module name: {msg}");
+    for (rtl, module, problem) in [
+        (
+            "module Broken (a);\ninput [31:0 a\nendmodule\n",
+            "Broken",
+            "malformed port",
+        ),
+        (
+            "module BadParam (a);\nparameter = ;\ninput a;\nendmodule\n",
+            "BadParam",
+            "malformed parameter",
+        ),
+        (
+            "module Missing (a, b);\ninput a;\nendmodule\n",
+            "Missing",
+            "port `b`",
+        ),
+        ("module Broken (a\n", "Broken", "module header"),
+    ] {
+        let error = VerilogModule::parse(rtl).unwrap_err().to_string();
+        assert!(error.contains(module) && error.contains(problem), "{error}");
+    }
 }
