@@ -926,17 +926,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_schema_version_is_rejected_as_pre_versioning() {
-        // A pre-versioning graph's invoke constants are strings that this
-        // schema would silently read as wire names; refuse it like the
-        // WorkState v4 bump refuses stale work states.
-        let err = TaskGraph::from_json(r#"{"top": "T", "target": "xilinx-hls", "tasks": {}}"#)
-            .expect_err("pre-versioning graph must be rejected");
+    fn graph_version_is_checked_before_the_task_hierarchy() {
+        let mut doc = hls("T", json!({"T": {"level": "lower", "srcs": []}}));
+        doc["schema_version"] = json!(4);
+        assert_eq!(parse(&doc).unwrap().schema_version, SCHEMA_VERSION);
+
+        // A pre-versioning graph spells constants like wire names.
+        doc["tasks"] = json!({});
+        doc.as_object_mut().unwrap().remove("schema_version");
+        let old = parse(&doc).expect_err("pre-versioning graph");
         assert!(
-            matches!(err, ParseError::OutdatedSchemaVersion { found: 1, .. }),
-            "{err}"
+            matches!(old, ParseError::OutdatedSchemaVersion { found: 1, .. }),
+            "{old}"
         );
-        assert!(err.to_string().contains("regenerate"), "{err}");
+        assert!(old.to_string().contains("regenerate"), "{old}");
+
+        doc["schema_version"] = json!(999);
+        let new = parse(&doc).expect_err("future graph").to_string();
+        assert!(new.contains("999") && new.contains("regenerate"), "{new}");
     }
 
     fn constant_graph(ctype: &str, width: u32, value: u64) -> Value {
@@ -1004,13 +1011,11 @@ mod tests {
             .remove("A");
         reject(&missing_task, path, "no declared child port");
 
-        let mut missing_port = valid.clone();
-        missing_port["tasks"]["A"]["ports"] = json!([]);
-        reject(&missing_port, path, "no declared child port");
-
-        let mut wrong_port = valid.clone();
-        wrong_port["tasks"]["A"]["ports"][0]["name"] = json!("other");
-        reject(&wrong_port, path, "no declared child port");
+        for ports in [json!([]), json!([port("other", "scalar")])] {
+            let mut missing = valid.clone();
+            missing["tasks"]["A"]["ports"] = ports;
+            reject(&missing, path, "no declared child port");
+        }
 
         let mut wrong_width = valid.clone();
         wrong_width["tasks"]["T"]["tasks"]["A"][0]["args"]["n"]["arg"]["width"] = json!(8);
@@ -1029,57 +1034,31 @@ mod tests {
     }
 
     #[test]
-    fn current_schema_version_is_accepted() {
-        let g = TaskGraph::from_json(
-            r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "tasks": {
-                "T": {"level": "lower", "srcs": [], "include_dirs": [], "defines": [],
-                      "readable_name": "T", "synth": "hls"}
-            }}"#,
-        )
-        .unwrap();
-        assert_eq!(g.schema_version, SCHEMA_VERSION);
-    }
-
-    #[test]
     fn declared_top_must_name_a_task() {
         reject(&hls("T", json!({})), "top", "top task `T` is not declared");
     }
 
     #[test]
-    fn newer_schema_version_is_rejected_with_regenerate_message() {
-        let err = TaskGraph::from_json(
-            r#"{"schema_version": 999, "top": "T", "target": "xilinx-hls", "tasks": {}}"#,
-        )
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("999") && msg.contains("regenerate"), "{msg}");
-    }
-
-    #[test]
-    fn parses_named_child_instances() {
-        let graph = hls(
+    fn zero_argument_invokes_keep_their_name_and_require_a_definition() {
+        let mut graph = hls(
             "Top",
             json!({
                 "Leaf": {"level": "lower", "ports": [], "tasks": {}, "fifos": {}},
                 "Top": {"level": "upper", "ports": [], "fifos": {},
-                    "tasks": {"Leaf": [{"name": "Leaf_0", "args": {}, "step": 0}]}}
+                    "tasks": {"Leaf": [{"name": "reader", "args": {}, "step": 0}]}}
             }),
         );
-        parse(&graph).expect("graph parses");
-    }
-
-    #[test]
-    fn every_invoked_task_must_be_declared_even_without_arguments() {
-        let graph = hls(
-            "Top",
-            json!({
-                "Top": {"level": "upper", "tasks": {"Missing": [{"args": {}}]}}
-            }),
+        let parsed = parse(&graph).expect("named call");
+        assert_eq!(
+            parsed.tasks["Top"].tasks["Leaf"][0].name.as_deref(),
+            Some("reader")
         );
+        graph["tasks"]["Top"]["tasks"]["Leaf"] = json!([{"args": {}}]);
+        graph["tasks"].as_object_mut().unwrap().remove("Leaf");
         reject(
             &graph,
-            "tasks.Top.tasks.Missing",
-            "task `Top` invokes undeclared task `Missing`",
+            "tasks.Top.tasks.Leaf",
+            "task `Top` invokes undeclared task `Leaf`",
         );
     }
 
@@ -1158,16 +1137,10 @@ mod tests {
 
     #[test]
     fn missing_root_target_rejected() {
-        // The flow target is required at the root now that it is the single
-        // home for the vendor flow (analyze injects it before parsing).
-        let err = TaskGraph::from_json(
-            r#"{"schema_version":4,"cflags":[],"top":"T","tasks":{"T":{"srcs":["T.cpp"],"include_dirs":[],"defines":[],"level":"upper","synth":"hls","readable_name":"T","ports":[],"tasks":{},"fifos":{}}}}"#,
-        )
-        .expect_err("missing root `target` must fail");
-        assert!(
-            err.to_string().contains("target"),
-            "error must point at the missing target field; got {err}",
-        );
+        let mut graph = hls("T", json!({"T": {"level": "upper"}}));
+        graph.as_object_mut().unwrap().remove("target");
+        let err = parse(&graph).expect_err("missing root target");
+        assert!(err.to_string().contains("target"), "{err}");
     }
 
     #[test]
@@ -1280,13 +1253,10 @@ mod tests {
                 "a `ostream` argument cannot bind the `istream` parent port `T.s`",
             ),
         ] {
-            let message = parse(&graph(port, bound, cat, Some(2)))
-                .expect_err(port)
-                .to_string();
-            assert!(
-                message.contains(&format!("tasks.T.tasks.Child.args.{port}"))
-                    && message.contains(problem),
-                "{message}"
+            reject(
+                &graph(port, bound, cat, Some(2)),
+                &format!("tasks.T.tasks.Child.args.{port}"),
+                problem,
             );
         }
     }
@@ -1403,24 +1373,18 @@ mod tests {
 
     #[test]
     fn a_port_of_width_zero_is_rejected() {
-        let graph = |width: u32| {
-            hls(
-                "T",
-                json!({
-                    "T": {"level": "lower", "ports": [
-                        {"cat": "scalar", "name": "n", "type": "int", "width": width}]}
-                }),
-            )
-        };
-        let error = parse(&graph(0)).expect_err("a zero-width port cannot be represented in RTL");
-        assert!(
-            error.to_string().contains("at tasks.T.ports[0].width")
-                && error
-                    .to_string()
-                    .contains("port `n` of task `T` has width 0"),
-            "{error}"
+        let mut doc = hls(
+            "T",
+            json!({"T": {"level": "lower", "ports": [port("n", "scalar")]}}),
         );
-        parse(&graph(1)).expect("a one-bit port");
+        doc["tasks"]["T"]["ports"][0]["width"] = json!(0);
+        reject(
+            &doc,
+            "tasks.T.ports[0].width",
+            "port `n` of task `T` has width 0",
+        );
+        doc["tasks"]["T"]["ports"][0]["width"] = json!(1);
+        parse(&doc).expect("a one-bit port");
     }
 
     #[test]
@@ -1444,50 +1408,50 @@ mod tests {
         assert_eq!(valid.tasks["T"].ports[0].plio_axis_width(), Some(32));
     }
 
+    /// T streams q from Src to Dst. Derive both argument categories
+    /// from the declarations, including frame views on either side.
+    fn stream_pair(out: &Value, input: &Value, synth: &str) -> Value {
+        let bound = |p: &Value| json!({(p["name"].as_str().unwrap()): {"arg":"q","cat":p["cat"]}});
+        json!({
+            "T": {"level": "upper", "tasks": {
+                "Src": [{"args": bound(out)}],
+                "Dst": [{"args": bound(input)}]
+            }, "fifos": {"q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}}},
+            "Src": {"level": "lower", "ports": [out]},
+            "Dst": {"level": "lower", "synth": synth, "ports": [input]}
+        })
+    }
+
+    fn frame_channel(graph: &TaskGraph) -> Option<FrameChannel> {
+        let ports = PortDeclarations::of_tasks(&graph.tasks);
+        ports.fifo_bindings(graph, &graph.top, &graph.tasks[&graph.top])["q"].frame
+    }
+
     #[test]
     fn a_stream_of_depth_zero_is_rejected() {
-        let graph = |depth: u32| {
-            hls(
-                "T",
-                json!({
-                    "T": {"level": "upper", "ports": [port("s", "scalar")],
-                        "tasks": {"P": [{"args": {"s": arg("q", "ostream")}}],
-                                  "C": [{"args": {"s": arg("q", "istream")}}]},
-                        "fifos": {"q": {"depth": depth, "produced_by": ["P", 0], "consumed_by": ["C", 0]}}},
-                    "P": {"level": "lower", "ports": [port("s", "ostream")]},
-                    "C": {"level": "lower", "ports": [port("s", "istream")]}
-                }),
-            )
-        };
-        let message = parse(&graph(0))
-            .expect_err("a stream of depth 0")
-            .to_string();
-        assert!(
-            message.contains("tasks.T.fifos.q.depth") && message.contains("depth 0"),
-            "{message}"
+        let mut graph = hls(
+            "T",
+            stream_pair(&port("s", "ostream"), &port("s", "istream"), "hls"),
         );
-        parse(&graph(1)).expect("a stream of depth 1");
+        graph["tasks"]["T"]["ports"] = json!([port("s", "scalar")]);
+        graph["tasks"]["T"]["fifos"]["q"]["depth"] = json!(0);
+        reject(&graph, "tasks.T.fifos.q.depth", "depth 0");
+        graph["tasks"]["T"]["fifos"]["q"]["depth"] = json!(1);
+        parse(&graph).expect("a stream of depth 1");
     }
 
     #[test]
     fn a_frame_size_belongs_to_a_leaf_and_is_required_for_frame_views() {
         let graph = |frame: u32| {
-            hls(
-                "T",
-                json!({
-                    "T": {"level": "upper",
-                        "tasks": {"P": [{"args": {"o": arg("q", "oframes")}}],
-                                  "C": [{"args": {"i": arg("q", "istream")}}]},
-                        "fifos": {"q": {"depth": 2, "produced_by": ["P", 0], "consumed_by": ["C", 0]}}},
-                    "P": {"level": "lower", "ports": [framed("o", "oframes", frame)]},
-                    "C": {"level": "lower", "ports": [port("i", "istream")]}
-                }),
-            )
+            let mut tasks =
+                stream_pair(&framed("o", "oframes", frame), &port("i", "istream"), "hls");
+            tasks["T"]["fifos"]["q"]["depth"] = json!(2);
+            hls("T", tasks)
         };
-        let field = "tasks.P.ports[0].frame";
+        let field = "tasks.Src.ports[0].frame";
         reject(&graph(0), field, "moves frames of 0 elements");
         let mut missing = graph(2);
-        missing["tasks"]["P"]["ports"][0]["frame"] = Value::Null;
+        missing["tasks"]["Src"]["ports"][0]["frame"] = Value::Null;
         reject(&missing, field, "has no frame size");
         for (level, cat) in [
             ("upper", "oframes"),
@@ -1497,18 +1461,12 @@ mod tests {
             ("lower", "mmap"),
         ] {
             let mut misplaced = graph(2);
-            misplaced["tasks"]["P"]["level"] = json!(level);
-            misplaced["tasks"]["P"]["ports"][0]["cat"] = json!(cat);
+            misplaced["tasks"]["Src"]["level"] = json!(level);
+            misplaced["tasks"]["Src"]["ports"][0]["cat"] = json!(cat);
             reject(&misplaced, field, "only a leaf's frame port");
         }
         let graph = parse(&graph(2)).expect("a frame of 2");
-        let channel = crate::task::PortDeclarations::of_tasks(&graph.tasks).fifo_bindings(
-            &graph,
-            "T",
-            &graph.tasks["T"],
-        )["q"]
-            .frame
-            .expect("a channel");
+        let channel = frame_channel(&graph).expect("a channel");
         assert_eq!((channel.frame, channel.banks), (2, 2));
     }
 
@@ -1611,23 +1569,18 @@ mod tests {
                 }),
             )
         };
+        let path = "tasks.L.ports[0].width";
         for (width, padded) in [(96, 128), (24, 32), (1, 8)] {
-            let message = parse(&graph(width))
-                .expect_err("not a power of two of bytes")
-                .to_string();
-            assert!(
-                message.contains("tasks.L.ports[0].width")
-                    && message.contains(&format!("pad the element type to {padded} bits")),
-                "{message}"
+            reject(
+                &graph(width),
+                path,
+                &format!("pad the element type to {padded} bits"),
             );
         }
-        let message = parse(&graph(u32::MAX))
-            .expect_err("an unrepresentable next power of two must be rejected without a panic")
-            .to_string();
-        assert!(
-            message.contains("tasks.L.ports[0].width")
-                && message.contains("power-of-two width representable in 32 bits"),
-            "{message}"
+        reject(
+            &graph(u32::MAX),
+            path,
+            "power-of-two width representable in 32 bits",
         );
         for width in [8, 128, 512] {
             parse(&graph(width)).expect("a power of two of bytes");
@@ -1653,12 +1606,7 @@ mod tests {
         };
         let mixed = parse(&graph(ArgCategory::Istream, None)).expect("feedback");
         assert_eq!(
-            crate::task::PortDeclarations::of_tasks(&mixed.tasks).fifo_bindings(
-                &mixed,
-                "Top",
-                &mixed.tasks["Top"]
-            )["q"]
-                .frame,
+            frame_channel(&mixed),
             Some(FrameChannel {
                 frame: 8,
                 banks: 2,
@@ -1713,39 +1661,28 @@ mod tests {
 
     #[test]
     fn a_frame_port_reaches_a_frame_channel_whose_ends_agree_on_the_frame() {
-        // T streams `q` from `Src.out` to `Dst.in`.
-        let pair = |out: Value, input: Value, synth: &str| {
-            json!({
-                "T": {"level": "upper", "tasks": {
-                    "Src": [{"args": {"out": {"arg": "q", "cat": out["cat"]}}}],
-                    "Dst": [{"args": {"in": {"arg": "q", "cat": input["cat"]}}}]
-                }, "fifos": {"q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}}},
-                "Src": {"level": "lower", "ports": [out]},
-                "Dst": {"level": "lower", "synth": synth, "ports": [input]}
-            })
-        };
         let check = |tasks| parse(&hls("T", tasks));
         let rejects = |tasks, needle: &str| {
             let message = check(tasks).expect_err("rejected").to_string();
             assert!(message.contains(needle), "{message}");
         };
-        let writer = || framed("out", "oframes", 8);
-        let reader = || framed("in", "iframes", 8);
-        check(pair(writer(), port("in", "istream"), "hls")).expect("view to stream");
-        check(pair(port("out", "ostream"), reader(), "aie")).expect("PLIO into an AIE view");
+        let writer = framed("out", "oframes", 8);
+        let reader = framed("in", "iframes", 8);
+        check(stream_pair(&writer, &port("in", "istream"), "hls")).expect("view to stream");
+        check(stream_pair(&port("out", "ostream"), &reader, "aie")).expect("PLIO into an AIE view");
         rejects(
-            pair(writer(), framed("in", "iframes", 4), "hls"),
+            stream_pair(&writer, &framed("in", "iframes", 4), "hls"),
             "stream `q` of task `T` cannot be a frame channel: its producer moves frames of 8 \
              elements and its consumer frames of 4",
         );
         // Missing metadata cannot hide an incompatible frame. An
         // explicit endpoint must identify the instance that binds it.
-        let mut partial = pair(writer(), reader(), "hls");
+        let mut partial = stream_pair(&writer, &reader, "hls");
         partial["T"]["fifos"]["q"]["consumed_by"] = Value::Null;
         check(partial.clone()).expect("matching frames with partial metadata");
         partial["Dst"]["ports"][0]["frame"] = json!(4);
         rejects(partial, "consumer frames of 4");
-        let mut stale = pair(writer(), reader(), "hls");
+        let mut stale = stream_pair(&writer, &reader, "hls");
         stale["T"]["fifos"]["q"]["produced_by"] = json!(["Src", 1]);
         reject(
             &hls("T", stale),
@@ -1754,14 +1691,14 @@ mod tests {
         );
 
         // A PL frame port at a PLIO gets its channel in the PL kernel's top.
-        check(pair(writer(), port("in", "istream"), "aie")).expect("PL view into a PLIO");
+        check(stream_pair(&writer, &port("in", "istream"), "aie")).expect("PL view into a PLIO");
 
         // `Dst` hands its own port to `View`, or a stream it never declares.
         let through = |stream: &str| {
-            let mut tasks = pair(port("out", "ostream"), port("in", "istream"), "hls");
+            let mut tasks = stream_pair(&port("out", "ostream"), &port("in", "istream"), "hls");
             tasks["Dst"]["level"] = json!("upper");
             tasks["Dst"]["tasks"] = json!({"View": [{"args": {"in": arg(stream, "iframes")}}]});
-            tasks["View"] = json!({"level": "lower", "ports": [reader()]});
+            tasks["View"] = json!({"level": "lower", "ports": [reader]});
             tasks
         };
         let g = check(through("in")).expect("a view through an upper task");
@@ -1774,7 +1711,7 @@ mod tests {
 
         // A leaf top has no task to hold a frame channel.
         rejects(
-            json!({"T": {"level": "lower", "ports": [reader()]}}),
+            json!({"T": {"level": "lower", "ports": [reader]}}),
             "a top task's frame port has no task to hold its frame channel",
         );
     }
