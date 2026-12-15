@@ -94,8 +94,9 @@ in the design, so two instances of one task never share a file:
 
 The names are the same on every run and with either scheduler. A task's
 name is that of the function whose body declares the stream or makes the
-invokes. Unnamed streams are not logged. The format depends on the element
-type:
+invokes. A parent counts its calls to the same host function object together,
+even if the object overloads unary `&`. Unnamed streams are not logged.
+The element type determines the log format.
 
 - **Primitive types** (`int`, `float`, …) are logged as human-readable text, one value per line. For example, writing `42` to a `tapa::stream<int>` produces `42\n`.
 - **Non-primitive types without `operator<<`** are logged as raw object bytes

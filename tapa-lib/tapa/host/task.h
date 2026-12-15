@@ -464,13 +464,11 @@ struct invoker {
     return top_value<Param>(arg);
   }
 
-  // Which task an invoke makes, to number the parent's invokes of it.
+  // Number the parent's invokes by the function or functor's own address.
+  // The key is never dereferenced, even for a volatile functor.
   static const void* task_key(F& f) {
-    if constexpr (std::is_pointer<FuncType>::value) {
-      return reinterpret_cast<const void*>(static_cast<FuncType>(f));
-    } else {
-      return static_cast<const void*>(&f);
-    }
+    return const_cast<const void*>(
+        reinterpret_cast<const volatile void*>(std::addressof(f)));
   }
 };
 

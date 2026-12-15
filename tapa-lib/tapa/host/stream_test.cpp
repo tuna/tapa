@@ -219,6 +219,15 @@ TEST_F(StreamLogTest, InstancesLogUnderTheirPaths) {
   EXPECT_EQ(GetLogContent("named.LogMid_1.mid"), "210\n211\n");
   EXPECT_EQ(GetLogContent("4.1.write_data"), "7\n");
   EXPECT_EQ(GetLogContent("copy.1.write_data"), "7\n");
+
+  // A named call still counts toward the next call of the same functor.
+  struct {
+    int count = 0;
+    const void* operator&() { return count++ ? nullptr : this; }
+    void operator()(int base) const { LogMid(base); }
+  } mid;
+  tapa::task().invoke(mid, "first", 30).invoke(mid, 40);
+  EXPECT_EQ(GetLogContent("LogMid_1.mid"), "40\n41\n");
 }
 
 TEST_F(StreamLogTest, LoggingToNonexistentDirFails) {
