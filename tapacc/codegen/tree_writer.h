@@ -2,6 +2,7 @@
 #define TAPA_CODEGEN_TREE_WRITER_H_
 
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -37,6 +38,8 @@ struct IncludeDirective {
   std::string resolved;
   // True for <...>, which a rewrite keeps.
   bool angled = false;
+  // #include_next resumes after the directory that supplied the includer.
+  bool include_next = false;
   // True when the resolution went through a system search entry (-isystem
   // or a system framework dir): such targets are not mirrored, per the
   // "include closure reached through a non-isystem include" rule.
@@ -106,11 +109,13 @@ class TreeLayout {
   // The tree key of a mirrored file, in or out of the root.
   std::string TreeKey(llvm::StringRef abs_path) const;
 
-  // Whether the mirror resolves a mirrored include's spelling, as written,
-  // to the mirrored copy of the file it resolved to; a directive it does
-  // not must be respelled with the target's tree key, or the original
-  // file behind a user `-I` would win.
-  bool ResolvesAsWritten(const IncludeDirective& record) const;
+  // Search keys cover the entire input closure before rewriting starts.
+  // Indexing a file grants no permission to write it.
+  void Index(llvm::StringRef abs_path);
+  void IndexBuckets();
+
+  // Empty if the original spelling can stay, otherwise the new operand.
+  std::string IncludeReplacement(const IncludeDirective& record) const;
 
   // Registers a mirrored path and reports its tree key. A second distinct
   // path mapping to an already-owned key (a truncated-digest collision, or
@@ -126,6 +131,9 @@ class TreeLayout {
 
  private:
   std::string src_root_;
+  // Spelling -> first matching include directory (root, then sorted buckets).
+  std::map<std::string, std::string> search_;
+  std::set<std::string> buckets_;
   std::map<std::string, std::string> key_to_path_;
 };
 
@@ -148,6 +156,9 @@ class TreeWriter {
 
   const std::string& out_root() const { return out_root_; }
   const std::vector<std::string>& main_files() const { return main_files_; }
+
+  // Record the tree keys seen by both passes and return this TU's FileIDs.
+  std::set<clang::FileID> Index(const MirroredFiles& files);
 
   // Finish macro edits and include rewrites in the declaration buffers,
   // then merge the rendered files. Call once per TU, in input order.

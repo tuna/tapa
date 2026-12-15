@@ -1,6 +1,7 @@
 #include "tree_writer.h"
 
 #include <cassert>
+#include <filesystem>
 #include <set>
 #include <utility>
 
@@ -54,7 +55,7 @@ void IncludeRecorder::LexedFileChanged(clang::FileID file,
 }
 
 void IncludeRecorder::InclusionDirective(
-    clang::SourceLocation hash_loc, const clang::Token&,
+    clang::SourceLocation hash_loc, const clang::Token& include_tok,
     llvm::StringRef file_name, bool is_angled,
     clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
     llvm::StringRef, llvm::StringRef, const clang::Module*, bool,
@@ -74,6 +75,8 @@ void IncludeRecorder::InclusionDirective(
   record.offset = sm_.getFileOffset(hash_loc);
   record.spelling = file_name.str();
   record.angled = is_angled;
+  if (const auto* id = include_tok.getIdentifierInfo())
+    record.include_next = id->getPPKeywordID() == clang::tok::pp_include_next;
   // The characteristic kind is the include lookup's own verdict on the
   // search entry used: C_User for -I and includer-relative quoted
   // lookups, C_System/C_ExternCSystem for -isystem-style entries.
@@ -168,29 +171,61 @@ std::string TreeLayout::TreeKey(llvm::StringRef abs_path) const {
   return InRoot(abs_path) ? InRootKey(abs_path) : ExternalKey(abs_path);
 }
 
-bool TreeLayout::ResolvesAsWritten(const IncludeDirective& record) const {
-  const auto joined = [](llvm::StringRef dir, llvm::StringRef spelling) {
+void TreeLayout::Index(llvm::StringRef abs_path) {
+  const auto [entry, fresh] = search_.try_emplace(TreeKey(abs_path));
+  if (fresh && !InRoot(abs_path))
+    buckets_.insert(llvm::sys::path::parent_path(entry->first).str());
+}
+
+void TreeLayout::IndexBuckets() {
+  if (buckets_.empty()) return;
+  // Tree keys are already in bucket order. Add bare names only after all
+  // root keys, including any user files inside a bucket, are known.
+  for (const auto& [key, dir] : search_) {
+    const auto bucket = llvm::sys::path::parent_path(key).str();
+    if (buckets_.count(bucket))
+      search_.try_emplace(llvm::sys::path::filename(key).str(), bucket);
+  }
+  buckets_.clear();
+}
+
+std::string TreeLayout::IncludeReplacement(
+    const IncludeDirective& record) const {
+  if (record.resolved.empty() || record.from_system_search) return {};
+  const auto resolves_from = [&](llvm::StringRef dir) {
     llvm::SmallString<256> path(dir);
-    llvm::sys::path::append(path, spelling);
+    llvm::sys::path::append(path, record.spelling);
     llvm::sys::path::remove_dots(path, /*remove_dot_dot=*/true);
-    return path.str().str();
+    return path.str() == record.resolved;
   };
-  if (!InRoot(record.resolved)) {
-    // A quoted spelling always moves to the bucket's key; an angled one
-    // resolves through the bucket directory the manifest lists, which
-    // holds the file under its bare name.
-    return record.angled &&
-           record.spelling == llvm::sys::path::filename(record.resolved);
+  const bool in_root = InRoot(record.resolved);
+  const auto key = TreeKey(record.resolved);
+  if (!record.angled) {
+    // Two in-root files keep their positions relative to each other.
+    if (in_root && InRoot(record.writing_file) &&
+        resolves_from(llvm::sys::path::parent_path(record.writing_file)))
+      return {};
+    // A quoted key tries the includer's directory before the tree root.
+    // If that finds a different mirrored file, name the target directly.
+    const auto dir =
+        std::filesystem::path(TreeKey(record.writing_file)).parent_path();
+    if (!record.include_next && !dir.empty() &&
+        search_.count((dir / key).generic_string())) {
+      const auto target = std::filesystem::path(key).lexically_relative(dir);
+      return "\"" + target.generic_string() + "\"";
+    }
   }
-  // In the root, both files keep their relative position, and the tree
-  // root itself is on the include path; a directory the user's own `-I`
-  // reached is neither.
-  if (!record.angled && InRoot(record.writing_file) &&
-      joined(llvm::sys::path::parent_path(record.writing_file),
-             record.spelling) == record.resolved) {
-    return true;
+  if (in_root) {
+    if (resolves_from(src_root_)) return {};
+  } else if (record.angled &&
+             record.spelling == llvm::sys::path::filename(key)) {
+    // #include_next resumes a search instead of starting at the root.
+    const auto first = search_.find(record.spelling);
+    if (record.include_next || first == search_.end() ||
+        first->second == llvm::sys::path::parent_path(key))
+      return {};
   }
-  return joined(src_root_, record.spelling) == record.resolved;
+  return record.angled ? "<" + key + ">" : "\"" + key + "\"";
 }
 
 [[nodiscard]] static bool Fail(std::string* error, std::string message) {
@@ -225,28 +260,26 @@ TreeWriter::TreeWriter(std::string out_root,
       main_files_(std::move(main_files)),
       layout_(TreeLayout::SrcRoot(main_files_)) {}
 
+std::set<clang::FileID> TreeWriter::Index(const MirroredFiles& files) {
+  std::set<clang::FileID> ids;
+  for (const auto& [path, entries] : files) {
+    layout_.Index(path);
+    ids.insert(entries.begin(), entries.end());
+  }
+  return ids;
+}
+
 bool TreeWriter::AddTu(EditSink& edits,
                        const std::vector<IncludeDirective>& log,
                        std::string* error) {
+  if (rendered_.empty()) layout_.IndexBuckets();
   edits.FlushMacroSplices();
   const auto& sm = edits.getSourceMgr();
-  // Include-line rewriting: an include of a mirrored file whose spelling
-  // the mirror does not resolve as written moves to the file's tree key
-  // (the tree root is on the include path, so it resolves), keeping its
-  // quotes or brackets: every quoted include of an out-of-root mirror, and
-  // any include that reached its target through a user `-I` directory. The
-  // rest keep what the user wrote. These edits share the same per-file
-  // buffers as the caller's decl rewrites.
   std::map<std::pair<llvm::StringRef, unsigned>, std::string> sites;
   for (const auto& record : log) {
     TreeFileBuffer* const buffer = edits.BufferForPath(record.writing_file);
     if (!buffer) continue;
-    std::string replacement;
-    if (!record.resolved.empty() && !record.from_system_search &&
-        !layout_.ResolvesAsWritten(record)) {
-      const auto key = layout_.TreeKey(record.resolved);
-      replacement = record.angled ? "<" + key + ">" : "\"" + key + "\"";
-    }
+    const auto replacement = layout_.IncludeReplacement(record);
     // A repeated macro include can resolve to several headers. All can
     // keep the original macro, or all must need the same replacement.
     const auto [it, first] =

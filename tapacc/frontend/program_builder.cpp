@@ -89,13 +89,6 @@ std::string MoverName(const std::string& task, const std::string& port,
   return name;
 }
 
-std::set<clang::FileID> FileIds(const MirroredFiles& files) {
-  std::set<clang::FileID> ids;
-  for (const auto& entry : files)
-    ids.insert(entry.second.begin(), entry.second.end());
-  return ids;
-}
-
 }  // namespace
 
 ProgramBuilder::ProgramBuilder(std::string top, FlowTarget flow,
@@ -312,7 +305,7 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
   const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  TuIndex(*this, ctx, FileIds(files), /*index=*/true, check);
+  TuIndex(*this, ctx, tree_writer_->Index(files), /*index=*/true, check);
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -896,7 +889,7 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
                                    const std::vector<IncludeDirective>& log,
                                    const TokenRecording* recording) {
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  TuIndex tu(*this, ctx, FileIds(files), /*index=*/false);
+  TuIndex tu(*this, ctx, tree_writer_->Index(files), /*index=*/false);
   BindTasks(tu);
   if (!FillOwnedTasks(tu)) return;
 

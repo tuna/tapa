@@ -441,7 +441,19 @@ Before writing the rewritten tree, `tapacc` serializes the graph as UTF-8
 JSON. A serialization error leaves the previous tree intact. The CLI
 prints the graph only after the source files have been written.
 
+The index collects mirror paths across translation units. HLS and AI Engine
+search the mirror root before the sorted external include directories.
+If a bare angle include would find another header first, the rewriter
+names the target's external directory explicitly. Quoted includes try
+the including file's directory first. If a rewritten tree key would select
+another file there, the rewriter uses the target's relative path from
+that directory. These shadow checks skip `#include_next` because its search
+resumes after the directory that supplied the including file.
+
 Each translation unit rewrites one buffer per mirrored source path.
+All visits to a computed include such as `#include HEADER` must keep
+the macro or require the same replacement. Use separate include lines
+when the expansions need different rewrites.
 Repeated inclusions can contribute disjoint edits. Overlapping edits
 must agree, and all translation units that share a header must produce
 identical bytes. Backend variants share the recorded macro tokens but

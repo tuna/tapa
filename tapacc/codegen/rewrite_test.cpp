@@ -120,6 +120,58 @@ void Top(int x) {}
   }
 }
 
+TEST(Rewrite, QuotedTreeKeysDoNotSelectACloserHeader) {
+  // Only the second TU brings sub/inc/leaf.h into the mirror. Writing
+  // "inc/leaf.h" in sub/entry.h would pick that file before the root.
+  // #include_next skips the includer's directory and keeps the tree key.
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/src/top.cpp", "#include <sub/entry.h>\nvoid Top() {}\n"},
+       {"/proj/src/other.cpp", "#include \"sub/inc/leaf.h\"\n"}},
+      "Top", {}, {"-std=c++17", "-I/proj/src", "-I/proj/src/inc"},
+      {{"/proj/src/sub/entry.h",
+        "#include \"leaf.h\"\n#include_next \"leaf.h\"\n"},
+       {"/proj/src/inc/leaf.h", "#pragma once\nconstexpr int bias = 43;\n"},
+       {"/proj/src/sub/inc/leaf.h", "constexpr int bias = 11;\n"}});
+  ASSERT_TRUE(run.ok);
+  EXPECT_EQ(run.files.at("sub/entry.h"),
+            "#line 1 \"/proj/src/sub/entry.h\"\n#include \"../inc/leaf.h\"\n"
+            "#include_next \"inc/leaf.h\"\n");
+}
+
+TEST(Rewrite, ShadowedAngleIncludesUseTheirOriginalHeader) {
+  constexpr char code[] = R"tapa(
+#include "same.h"
+#define HEADER <same.h>
+#include "site.h"
+#undef HEADER
+#define HEADER SECOND
+#include "site.h"
+void Top() {}
+)tapa";
+  const auto run = [&](const std::string& second) {
+    return test_support::RunTreePipeline(
+        {{"/proj/src/top.cpp", code}}, "Top", {},
+        {"-std=c++17", "-I/proj/vendor", "-DSECOND=<" + second + ">"},
+        {{"/proj/src/same.h", "constexpr int local = 7;\n"},
+         {"/proj/src/site.h", "#include HEADER\n"},
+         {"/proj/vendor/same.h",
+          "#pragma once\nconstexpr int external = 99;\n"},
+         {"/proj/vendor/other.h", "constexpr int other = 43;\n"}});
+  };
+  const auto same = run("same.h");
+  ASSERT_TRUE(same.ok);
+  const auto dirs = same.Graph()["tasks"]["Top"]["include_dirs"];
+  ASSERT_EQ(dirs.size(), 2u);
+  EXPECT_EQ(same.files.at("site.h"),
+            "#line 1 \"/proj/src/site.h\"\n#include <" +
+                dirs[1].get<std::string>() + "/same.h>\n");
+
+  const auto conflict = run("other.h");
+  ASSERT_FALSE(conflict.ok);
+  ASSERT_FALSE(conflict.diags.empty());
+  EXPECT_THAT(conflict.diags.front(), HasSubstr("different rewrites"));
+}
+
 TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   const TreePipelineRun run = test_support::RunTreePipeline(
       {{"/proj/src/stream.cpp", R"cpp(
