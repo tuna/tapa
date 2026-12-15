@@ -261,6 +261,15 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
 
 /// Parse a Vivado hierarchical utilization `.rpt`.
 pub fn parse_utilization_rpt(text: &str) -> Result<UtilizationReport> {
+    parse_utilization(text, true)
+}
+
+/// Validate the full report and return only the top instance and its totals.
+pub fn parse_utilization_root(text: &str) -> Result<UtilizationReport> {
+    parse_utilization(text, false)
+}
+
+fn parse_utilization(text: &str, hierarchy: bool) -> Result<UtilizationReport> {
     let mut device = "";
     let mut lines = text.lines().map(str::trim).filter_map(|line| {
         let mut words = line.split_whitespace();
@@ -277,26 +286,33 @@ pub fn parse_utilization_rpt(text: &str) -> Result<UtilizationReport> {
     // final row names the metrics. Preserve indentation on the instance.
     let is_row = |(_, line): &(&str, &str)| !is_ascii_table_rule(line);
     lines.find(|line| !is_row(line));
-    let mut schema = Vec::new();
-    for (_, header) in lines.by_ref().take_while(is_row) {
-        schema = split_row(header).1.collect();
-    }
+    let header = lines
+        .by_ref()
+        .take_while(is_row)
+        .last()
+        .map_or("", |(_, line)| line.trim_matches('|'));
+    let schema: Vec<_> = header.split('|').skip(1).map(str::trim).collect();
     let mut stack = Vec::new();
     for (device, line) in lines.take_while(is_row) {
-        let (instance, mut cells) = split_row(line);
-        let mismatch =
-            || XilinxError::HlsReportParse("utilization.rpt: column count mismatch".into());
-        let mut metrics = HashMap::with_capacity(schema.len());
-        for &column in &schema {
-            let value = cells.next().ok_or_else(mismatch)?;
-            metrics.insert(column.to_owned(), value.to_owned());
+        // The first cell names the instance. Each interior separator
+        // introduces one metric, including on rows we do not store.
+        let row = line.trim_matches('|');
+        if row.bytes().filter(|&b| b == b'|').count() != schema.len() {
+            return Err(XilinxError::HlsReportParse(
+                "utilization.rpt: column count mismatch".into(),
+            ));
         }
-        if cells.next().is_some() {
-            return Err(mismatch());
-        }
-
+        let mut cells = row.split('|');
+        let instance = cells.next().unwrap_or_default();
         let depth = (instance.len() - instance.trim_start_matches(' ').len()) / 2;
         finish_rows(&mut stack, depth);
+        if !hierarchy && !stack.is_empty() {
+            continue;
+        }
+        let mut metrics = HashMap::with_capacity(schema.len());
+        for (&column, value) in schema.iter().zip(cells) {
+            metrics.insert(column.to_owned(), value.trim().to_owned());
+        }
         stack.push((
             depth,
             UtilizationReport {
@@ -327,14 +343,8 @@ fn finish_rows(
     None
 }
 
-fn split_row(line: &str) -> (&str, impl Iterator<Item = &str>) {
-    let mut cells = line.trim_matches('|').split('|');
-    (cells.next().unwrap_or_default(), cells.map(str::trim))
-}
-
 fn is_ascii_table_rule(line: &str) -> bool {
-    !line.is_empty()
-        && line.starts_with('+')
+    line.starts_with('+')
         && line
             .chars()
             .all(|c| c == '+' || c == '-' || c.is_ascii_whitespace())
@@ -462,6 +472,12 @@ mod tests {
         assert_eq!(r.children.len(), 1);
         assert_eq!(r.children[0].instance, "sub");
         assert_eq!(r.children[0].metrics.get("REG").unwrap(), "40");
+
+        let root = parse_utilization_root(RPT).unwrap();
+        assert!(root.children.is_empty());
+        assert_eq!(root.metrics, r.metrics);
+        let truncated = RPT.replace("30    | 40", "30");
+        parse_utilization_root(&truncated).expect_err("validate omitted children too");
     }
 
     #[test]

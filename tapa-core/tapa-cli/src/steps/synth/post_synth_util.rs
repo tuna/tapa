@@ -8,7 +8,7 @@
 //! entries without that digest.
 //!
 //! A fresh [`run_vivado`] call must advance the report timestamp. A successful
-//! [`parse_utilization_rpt`] supplies the task's `total_area` and certifies the
+//! [`parse_utilization_root`] supplies the task's `total_area` and certifies the
 //! cache. [`total_area`] counts a RAMB36 as two 18K blocks.
 
 use std::fs;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{Area, Design};
-use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
+use tapa_xilinx::{parse_utilization_root, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
 
 use crate::error::{CliError, Result};
 
@@ -112,7 +112,7 @@ fn measure_module(
     // cache miss even if its timestamp and displayed top both look right.
     let read = || -> Result<_> {
         let text = fs::read_to_string(&rpt_path)?;
-        let report = parse_utilization_rpt(&text)?;
+        let report = parse_utilization_root(&text)?;
         let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(text)));
         Ok((stamp, report))
     };
