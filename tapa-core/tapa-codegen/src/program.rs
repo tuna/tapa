@@ -1,4 +1,4 @@
-//! Clocked state transitions shared by the global and joined child controllers.
+//! Clocked state transitions for the global and child controllers.
 
 use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_RST_N,
@@ -43,39 +43,45 @@ impl StateRegister {
     }
 
     pub fn set(&self, value: State) -> Statement {
-        Statement::NonblockingAssign {
-            lhs: self.0.clone(),
-            rhs: value.into(),
-        }
+        assign(self.0.clone(), value.into())
     }
 
     /// The first true guard wins. Hold the state if none match.
     pub fn transitions<const N: usize>(&self, from: State, guards: [(Expr, State); N]) -> CaseItem {
         let mut body = Vec::new();
         for (cond, next) in guards.into_iter().rev() {
-            body = vec![Statement::If {
-                cond,
-                then_body: vec![self.set(next)],
-                else_body: body,
-            }];
+            body = branch(cond, vec![self.set(next)], body);
         }
         CaseItem::new(from.into(), body)
     }
 
     pub fn clock(&self, items: Vec<CaseItem>, default: Option<State>) -> AlwaysBlock {
-        AlwaysBlock::posedge(
-            HANDSHAKE_CLK,
-            vec![Statement::If {
-                cond: Expr::ident(HANDSHAKE_RST),
-                then_body: vec![self.set(State::Idle)],
-                else_body: vec![Statement::Case {
-                    expr: self.0.clone(),
-                    items,
-                    default: default.map(|state| self.set(state)).into_iter().collect(),
-                }],
-            }],
-        )
+        let transitions = Statement::Case {
+            expr: self.0.clone(),
+            items,
+            default: default.map(|state| self.set(state)).into_iter().collect(),
+        };
+        clocked(vec![self.set(State::Idle)], vec![transitions])
     }
+}
+
+pub fn assign(lhs: Expr, rhs: Expr) -> Statement {
+    Statement::NonblockingAssign { lhs, rhs }
+}
+
+pub fn branch(cond: Expr, then_body: Vec<Statement>, else_body: Vec<Statement>) -> Vec<Statement> {
+    vec![Statement::If {
+        cond,
+        then_body,
+        else_body,
+    }]
+}
+
+pub fn clocked(reset: Vec<Statement>, body: Vec<Statement>) -> AlwaysBlock {
+    AlwaysBlock::posedge(
+        HANDSHAKE_CLK,
+        branch(Expr::ident(HANDSHAKE_RST), reset, body),
+    )
 }
 
 /// Wire names for the start and done handshake nets.

@@ -19,7 +19,7 @@ use std::ops::Bound::{Included, Unbounded};
 use tapa_ir::floorplan::Slot;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::{Arg, ArgSource, Task};
-use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
+use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::Width;
@@ -283,10 +283,7 @@ fn add_wire(
 fn register(output: &str, value: Expr) -> AlwaysBlock {
     AlwaysBlock::posedge(
         tapa_protocol::HANDSHAKE_CLK,
-        vec![Statement::NonblockingAssign {
-            lhs: Expr::ident(output),
-            rhs: value,
-        }],
+        vec![crate::program::assign(Expr::ident(output), value)],
     )
 }
 

@@ -1,12 +1,11 @@
 //! Per-instance child FSM blocks and their start/done assigns.
 
-use tapa_protocol::{
-    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_READY, HANDSHAKE_RST, HANDSHAKE_START,
-};
-use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr, Statement};
+use tapa_protocol::{HANDSHAKE_DONE, HANDSHAKE_READY, HANDSHAKE_START};
+use tapa_rtl::builder::{AlwaysBlock, ContinuousAssign, Expr};
 
 use crate::instance_signals::InstanceSignals;
 use crate::program::State::{Done, Idle, Running, Waiting};
+use crate::program::{assign, branch, clocked};
 
 /// A joined child can finish when it accepts a start, or later. Hold DONE
 /// until the global controller releases every joined child together.
@@ -49,41 +48,22 @@ pub fn generate_is_done_assign(sig: &InstanceSignals) -> ContinuousAssign {
 pub fn generate_autorun_start(sig: &InstanceSignals, launch: Expr) -> AlwaysBlock {
     let start = sig.expr(HANDSHAKE_START);
     let pending = Expr::ident(sig.start_pending_name());
-    let assign = |lhs: &Expr, rhs: Expr| Statement::NonblockingAssign {
-        lhs: lhs.clone(),
-        rhs,
-    };
-    AlwaysBlock::posedge(
-        HANDSHAKE_CLK,
-        vec![Statement::If {
-            cond: Expr::ident(HANDSHAKE_RST),
-            then_body: vec![
-                assign(&start, Expr::lit("1'b0")),
-                assign(&pending, Expr::lit("1'b0")),
-            ],
-            else_body: vec![Statement::If {
-                // The child takes the held start: a launch in the same cycle
-                // keeps it held, else a queued launch does.
-                cond: Expr::logical_and(start.clone(), sig.expr(HANDSHAKE_READY)),
-                then_body: vec![Statement::If {
-                    cond: launch.clone(),
-                    then_body: vec![assign(&start, Expr::lit("1'b1"))],
-                    else_body: vec![
-                        assign(&start, pending.clone()),
-                        assign(&pending, Expr::lit("1'b0")),
-                    ],
-                }],
-                else_body: vec![Statement::If {
-                    cond: launch,
-                    then_body: vec![
-                        assign(&start, Expr::lit("1'b1")),
-                        assign(&pending, start.clone()),
-                    ],
-                    else_body: vec![],
-                }],
-            }],
-        }],
-    )
+    let accepted = Expr::logical_and(start.clone(), sig.expr(HANDSHAKE_READY));
+    let clear_pending = assign(pending.clone(), Expr::lit("1'b0"));
+    let raise_start = assign(start.clone(), Expr::lit("1'b1"));
+    let reset = vec![
+        assign(start.clone(), Expr::lit("1'b0")),
+        clear_pending.clone(),
+    ];
+    // A simultaneous launch holds start high and leaves any queued
+    // launch alone. Otherwise move the queued launch to start.
+    let on_accept = branch(
+        launch.clone(),
+        vec![raise_start.clone()],
+        vec![assign(start.clone(), pending.clone()), clear_pending],
+    );
+    let otherwise = branch(launch, vec![raise_start, assign(pending, start)], vec![]);
+    clocked(reset, branch(accepted, on_accept, otherwise))
 }
 
 pub fn generate_start_assign(sig: &InstanceSignals) -> ContinuousAssign {
