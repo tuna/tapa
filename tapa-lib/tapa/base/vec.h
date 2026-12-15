@@ -10,23 +10,10 @@
 
 #include "tapa/base/util.h"
 
-// The host, Xilinx HLS and parse-only stub share this `vec_t`; the AI Engine
-// has a native-vector implementation in tapa/aie/vec.h. HLS pragmas live in
-// macros here and expand to nothing elsewhere, so no non-HLS compiler sees an
-// unrecognized `#pragma`.
-//
-// Including this header requires the target's `CHECK_GE`/`CHECK_LE` to already
-// be defined; each target's `vec.h` includes its own `logging.h` first.
-#if defined(TAPA_TARGET_XILINX_HLS_)
-#define TAPA_VEC_INLINE _Pragma("HLS inline")
-#define TAPA_VEC_UNROLL _Pragma("HLS unroll")
-#define TAPA_VEC_AGGREGATE _Pragma("HLS aggregate variable = this bit")
-#else
-#define TAPA_VEC_INLINE
-#define TAPA_VEC_UNROLL
-#define TAPA_VEC_AGGREGATE
-#endif
+#include "tapa/base/directives.inc"
 
+// Host, Xilinx HLS and the parse-only stub share this vector. Each target's
+// logging header must provide CHECK_GE and CHECK_LE before including it.
 namespace tapa {
 
 template <int W, bool S>
@@ -87,7 +74,7 @@ struct vec_operand : lane_value<T> {
   static constexpr bool scalar = !std::is_base_of<std::ios_base, T>::value;
   template <typename U>
   static const U& lane(const U& value, int) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     return value;
   }
 };
@@ -98,7 +85,7 @@ struct vec_operand<vec_t<T, N>, N> {
     const vec_t<T, N>& value;
   };
   static const T& lane(const vec_t<T, N>& v, int i) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     return v[i];
   }
 };
@@ -127,21 +114,21 @@ struct vec_t : protected std::array<T, N> {
   using typename base_type::value_type;
 
   constexpr const_reference operator[](size_type pos) const {
-    TAPA_VEC_INLINE;
-    TAPA_VEC_AGGREGATE;
+    TAPA_PRAGMA(HLS inline);
+    TAPA_PRAGMA(HLS aggregate variable = this bit);
     return base_type::operator[](pos);
   }
   reference operator[](size_type pos) {
-    TAPA_VEC_INLINE;
-    TAPA_VEC_AGGREGATE;
+    TAPA_PRAGMA(HLS inline);
+    TAPA_PRAGMA(HLS aggregate variable = this bit);
     return base_type::operator[](pos);
   }
   constexpr const_reference get(size_type pos) const {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     return (*this)[pos];
   }
   void set(size_type pos, const T& value) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     (*this)[pos] = value;
   }
 
@@ -153,7 +140,7 @@ struct vec_t : protected std::array<T, N> {
 
   template <typename U>
   explicit operator vec_t<U, N>() const {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     vec_t<U, N> result;
     for (size_type i = 0; i < N; ++i) {
       result.set(i, static_cast<U>(get(i)));
@@ -163,14 +150,14 @@ struct vec_t : protected std::array<T, N> {
 
   /// Sets every element to @p val.
   void set(T val) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     *this = val;
   }
 
   vec_t& operator=(T val) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     for (size_type i = 0; i < N; ++i) {
-      TAPA_VEC_UNROLL;
+      TAPA_PRAGMA(HLS unroll);
       set(i, val);
     }
     return *this;
@@ -179,10 +166,10 @@ struct vec_t : protected std::array<T, N> {
 // Unary operators build a new vector: `-v` must not negate `v` in place.
 #define TAPA_VEC_DEFINE_OP(op)                     \
   vec_t<T, N> operator op() const {                \
-    TAPA_VEC_INLINE;                               \
+    TAPA_PRAGMA(HLS inline);                       \
     vec_t<T, N> result;                            \
     for (size_type i = 0; i < N; ++i) {            \
-      TAPA_VEC_UNROLL;                             \
+      TAPA_PRAGMA(HLS unroll);                     \
       const auto& x = get(i);                      \
       result.set(i, op internal::lane_bits(x, x)); \
     }                                              \
@@ -208,10 +195,10 @@ struct vec_t : protected std::array<T, N> {
 #define TAPA_VEC_DEFINE_OP(op, expr)                             \
   template <typename U>                                          \
   vec_t operator op(const U& rhs) const {                        \
-    TAPA_VEC_INLINE;                                             \
+    TAPA_PRAGMA(HLS inline);                                     \
     vec_t result;                                                \
     for (size_type i = 0; i < N; ++i) {                          \
-      TAPA_VEC_UNROLL;                                           \
+      TAPA_PRAGMA(HLS unroll);                                   \
       const auto& x = get(i);                                    \
       const auto& y = internal::vec_operand<U, N>::lane(rhs, i); \
       result.set(i, expr);                                       \
@@ -220,11 +207,11 @@ struct vec_t : protected std::array<T, N> {
   }                                                              \
   template <typename U>                                          \
   vec_t& operator op## = (const U& rhs) {                        \
-    TAPA_VEC_INLINE;                                             \
+    TAPA_PRAGMA(HLS inline);                                     \
     using Operand = internal::vec_operand<U, N>;                 \
     const typename Operand::snapshot copy{rhs};                  \
     for (size_type i = 0; i < N; ++i) {                          \
-      TAPA_VEC_UNROLL;                                           \
+      TAPA_PRAGMA(HLS unroll);                                   \
       const auto& x = get(i);                                    \
       const auto& y = Operand::lane(copy.value, i);              \
       set(i, expr);                                              \
@@ -236,10 +223,10 @@ struct vec_t : protected std::array<T, N> {
 
   /// Shifts all elements left by 1, discarding [0] and placing @p val at [N-1].
   void shift(const T& val) {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     const T value = val;
     for (size_type i = 1; i < N; ++i) {
-      TAPA_VEC_UNROLL;
+      TAPA_PRAGMA(HLS unroll);
       set(i - 1, get(i));
     }
     set(N - 1, value);
@@ -250,10 +237,10 @@ struct vec_t : protected std::array<T, N> {
   /// Scans all N elements rather than returning early so HLS can unroll this
   /// into an OR tree; N is a compile-time constant, so nothing is lost on host.
   bool has(const T& val) const {
-    TAPA_VEC_INLINE;
+    TAPA_PRAGMA(HLS inline);
     bool result = false;
     for (size_type i = 0; i < N; ++i) {
-      TAPA_VEC_UNROLL;
+      TAPA_PRAGMA(HLS unroll);
       if (val == get(i)) result = true;
     }
     return result;
@@ -265,10 +252,10 @@ struct vec_t : protected std::array<T, N> {
   template <typename T, int N, typename T2,                                    \
             typename = std::enable_if_t<internal::vec_operand<T2, N>::scalar>> \
   vec_t<T, N> operator op(const T2& lhs, const vec_t<T, N>& rhs) {             \
-    TAPA_VEC_INLINE;                                                           \
+    TAPA_PRAGMA(HLS inline);                                                   \
     vec_t<T, N> result;                                                        \
     for (int i = 0; i < N; ++i) {                                              \
-      TAPA_VEC_UNROLL;                                                         \
+      TAPA_PRAGMA(HLS unroll);                                                 \
       const auto& x = lhs;                                                     \
       const auto& y = rhs[i];                                                  \
       result.set(i, expr);                                                     \
@@ -282,9 +269,9 @@ TAPA_VEC_BINARY_OPS(TAPA_VEC_DEFINE_OP)
 #define TAPA_VEC_DEFINE_FUNC(func)    \
   template <typename T, int N>        \
   vec_t<T, N> func(vec_t<T, N> vec) { \
-    TAPA_VEC_INLINE;                  \
+    TAPA_PRAGMA(HLS inline);          \
     for (int i = 0; i < N; ++i) {     \
-      TAPA_VEC_UNROLL;                \
+      TAPA_PRAGMA(HLS unroll);        \
       vec.set(i, std::func(vec[i]));  \
     }                                 \
     return vec;                       \
@@ -312,6 +299,7 @@ inline auto operator<<(std::ostream& os, const vec_t<T, N>& obj)
 
 }  // namespace tapa
 
-#undef TAPA_VEC_AGGREGATE
+#undef TAPA_FUNC
+#undef TAPA_PRAGMA
 
 #include "tapa/base/vec_lanes.h"

@@ -35,6 +35,7 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/aie/vec.h",
     "tapa/aie/vec_ops.inc",
     "tapa/base/axis.h",
+    "tapa/base/directives.inc",
     "tapa/base/invoke.inc",
     "tapa/base/istream.inc",
     "tapa/base/logging.h",

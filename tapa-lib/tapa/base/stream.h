@@ -13,17 +13,7 @@
 
 #include "tapa/base/util.h"
 
-// The pragmas of the bulk transfers below; like `base/vec.h`'s, they expand
-// to nothing on every target but Xilinx HLS.
-#if defined(TAPA_TARGET_XILINX_HLS_)
-#define TAPA_STREAM_INLINE _Pragma("HLS inline")
-#define TAPA_STREAM_PIPELINE _Pragma("HLS pipeline II = 1")
-#define TAPA_STREAM_UNROLL _Pragma("HLS unroll")
-#else
-#define TAPA_STREAM_INLINE
-#define TAPA_STREAM_PIPELINE
-#define TAPA_STREAM_UNROLL
-#endif
+#include "tapa/base/directives.inc"
 
 namespace tapa {
 
@@ -66,12 +56,6 @@ struct elem_t {
 
 // An output view shares the target's frame lifetime but exposes only
 // writes. Save the address immediately so a slot survives moving its view.
-#if defined(TAPA_TARGET_AIE_)
-#define TAPA_FRAME_FUNC inline __attribute__((always_inline))
-#else
-#define TAPA_FRAME_FUNC inline
-#endif
-
 template <typename T, typename Frame, typename Port>
 class frame_output : private Frame {
   // Older HLS compilers check access to inherited constructors here as
@@ -85,25 +69,23 @@ class frame_output : private Frame {
   class slot {
    public:
     // Pass the assigned value through a chain without reading the slot.
-    TAPA_FRAME_FUNC const T& operator=(const T& value) {
-      TAPA_STREAM_INLINE
+    TAPA_FUNC const T& operator=(const T& value) {
+      TAPA_PRAGMA(HLS inline)
       Frame::store(at_, value);
       return value;
     }
 
    private:
     friend class frame_output;
-    TAPA_FRAME_FUNC explicit slot(typename Frame::address at) : at_(at) {}
+    TAPA_FUNC explicit slot(typename Frame::address at) : at_(at) {}
     const typename Frame::address at_;
   };
 
-  TAPA_FRAME_FUNC slot operator[](int i) {
-    TAPA_STREAM_INLINE
+  TAPA_FUNC slot operator[](int i) {
+    TAPA_PRAGMA(HLS inline)
     return slot(this->locate(i));
   }
 };
-
-#undef TAPA_FRAME_FUNC
 
 // One iteration moves the smallest group of whole stream elements (T)
 // and whole buffer values (U) covering the same bytes.
@@ -123,10 +105,10 @@ struct bulk_layout {
 // Copy through array indices so HLS preserves the banks of every dimension.
 template <typename U>
 void bulk_copy(U& dst, const U& src) {
-  TAPA_STREAM_INLINE
+  TAPA_PRAGMA(HLS inline)
   if constexpr (std::is_array<U>::value) {
     for (size_t i = 0; i < std::extent<U>::value; ++i) {
-      TAPA_STREAM_UNROLL
+      TAPA_PRAGMA(HLS unroll)
       bulk_copy(dst[i], src[i]);
     }
   } else {
@@ -137,21 +119,21 @@ void bulk_copy(U& dst, const U& src) {
 // `istream<T>::read(dst, n)` on every target with a stream port.
 template <typename T, typename U, typename Stream>
 void bulk_read(Stream& s, U* dst, int n) {
-  TAPA_STREAM_INLINE
+  TAPA_PRAGMA(HLS inline)
   using layout = bulk_layout<T, U>;
   for (int i = 0; i < n; i += layout::kValues) {
-    TAPA_STREAM_PIPELINE
+    TAPA_PRAGMA(HLS pipeline II = 1)
     if constexpr (std::is_same<T, U>::value) {
       dst[i] = s.read();
     } else {
       typename layout::elements parts;
       for (int k = 0; k < layout::kElements; ++k) {
-        TAPA_STREAM_UNROLL
+        TAPA_PRAGMA(HLS unroll)
         parts[k] = s.read();
       }
       const auto values = ::tapa::bit_cast<typename layout::values>(parts);
       for (int k = 0; k < layout::kValues; ++k) {
-        TAPA_STREAM_UNROLL
+        TAPA_PRAGMA(HLS unroll)
         bulk_copy(dst[i + k], values[k]);
       }
     }
@@ -161,21 +143,21 @@ void bulk_read(Stream& s, U* dst, int n) {
 // `ostream<T>::write(src, n)` on every target with a stream port.
 template <typename T, typename U, typename Stream>
 void bulk_write(Stream& s, const U* src, int n) {
-  TAPA_STREAM_INLINE
+  TAPA_PRAGMA(HLS inline)
   using layout = bulk_layout<T, U>;
   for (int i = 0; i < n; i += layout::kValues) {
-    TAPA_STREAM_PIPELINE
+    TAPA_PRAGMA(HLS pipeline II = 1)
     if constexpr (std::is_same<T, U>::value) {
       s.write(src[i]);
     } else {
       typename layout::values values;
       for (int k = 0; k < layout::kValues; ++k) {
-        TAPA_STREAM_UNROLL
+        TAPA_PRAGMA(HLS unroll)
         bulk_copy(values[k], src[i + k]);
       }
       const auto parts = ::tapa::bit_cast<typename layout::elements>(values);
       for (int k = 0; k < layout::kElements; ++k) {
-        TAPA_STREAM_UNROLL
+        TAPA_PRAGMA(HLS unroll)
         s.write(parts[k]);
       }
     }
@@ -195,7 +177,5 @@ void fence();
 
 }  // namespace tapa
 
-// Expansion already happened above; nothing downstream should see these.
-#undef TAPA_STREAM_INLINE
-#undef TAPA_STREAM_PIPELINE
-#undef TAPA_STREAM_UNROLL
+#undef TAPA_FUNC
+#undef TAPA_PRAGMA
