@@ -12,6 +12,7 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget};
 use tapa_rtl::VerilogModule;
 
+use super::hls_run::{list_hdl_files, task_hls_dir, HDL_DIR};
 use crate::error::{CliError, Result};
 
 use camino::Utf8PathBuf;
@@ -46,7 +47,7 @@ pub fn prepare_rtl_state(
                  top module file `{task_name}.v`; run `synth` again",
             ))
         })?;
-        let source = fs::read_to_string(&module_path)?;
+        let source = fs::read_to_string(module_path)?;
         let parsed = VerilogModule::parse(&source).map_err(|e| {
             CliError::Codegen(format!(
                 "cannot parse HLS Verilog `{}` for task `{task_name}`: {e}",
@@ -176,15 +177,12 @@ pub fn collect_hdl_inputs(work_dir: &Path, design: &Design) -> Result<TaskHdlInp
         if task.synth != SynthTarget::Hls {
             continue;
         }
-        let layout = super::hls_run::TaskHlsLayout::new(work_dir, task_name);
-        let files = super::hls_run::list_hdl_files(&layout.hdl_dir)?;
+        let dir = task_hls_dir(work_dir, task_name).join(HDL_DIR);
+        let files = list_hdl_files(&dir)?;
         if pick_top_verilog(&files, task_name).is_none() {
             return Err(CliError::MissingState {
                 name: format!("HLS top module `{task_name}.v` (run `synth` again)"),
-                path: layout
-                    .hdl_dir
-                    .join(format!("{task_name}.v"))
-                    .into_std_path_buf(),
+                path: dir.join(format!("{task_name}.v")).into_std_path_buf(),
             });
         }
         inputs.insert(task_name.clone(), files);
@@ -208,12 +206,11 @@ pub fn write_templates_info(work_dir: &Path, design: &Design) -> Result<()> {
     Ok(())
 }
 
-fn pick_top_verilog(files: &[Utf8PathBuf], task_name: &str) -> Option<Utf8PathBuf> {
+fn pick_top_verilog<'a>(files: &'a [Utf8PathBuf], task_name: &str) -> Option<&'a Utf8PathBuf> {
     let expected = format!("{task_name}.v");
     files
         .iter()
         .find(|path| path.file_name() == Some(expected.as_str()))
-        .cloned()
 }
 
 #[cfg(test)]

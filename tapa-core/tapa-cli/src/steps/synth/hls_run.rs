@@ -22,20 +22,12 @@ use super::{resolve_worker_count, SynthArgs};
 /// so the retry wrapper keys off that substring.
 const HLS_MAX_ATTEMPTS: u32 = 3;
 
-#[derive(Debug)]
-pub struct TaskHlsLayout {
-    pub reports_dir: Utf8PathBuf,
-    pub hdl_dir: Utf8PathBuf,
-}
+pub(super) const HDL_DIR: &str = "verilog";
+const REPORT_DIR: &str = "report";
+const SETTINGS: &str = "settings";
 
-impl TaskHlsLayout {
-    pub fn new(work_dir: &Path, task_name: &str) -> Self {
-        let base = work_dir.join("hls").join(task_name);
-        Self {
-            reports_dir: crate::util::utf8(base.join("report")),
-            hdl_dir: crate::util::utf8(base.join("verilog")),
-        }
-    }
+pub(super) fn task_hls_dir(work_dir: &Path, task: &str) -> Utf8PathBuf {
+    crate::util::utf8(work_dir.join("hls").join(task))
 }
 
 /// The common tail shared by all HLS jobs in this build.
@@ -100,7 +92,7 @@ pub fn run_hls_for_tasks(
         if task.synth == SynthTarget::Ignore {
             continue;
         }
-        let layout = TaskHlsLayout::new(work_dir, task_name);
+        let dir = task_hls_dir(work_dir, task_name);
 
         let job = HlsJob::builder()
             .task_name(task_name.clone())
@@ -109,12 +101,12 @@ pub fn run_hls_for_tasks(
             .target_part(device.part_num.clone())
             .top_name(task_name.clone())
             .clock_period(device.clock_period)
-            .reports_out_dir(layout.reports_dir)
-            .hdl_out_dir(layout.hdl_dir)
+            .reports_out_dir(dir.join(REPORT_DIR))
+            .hdl_out_dir(dir.join(HDL_DIR))
             .other_configs(args.other_hls_configs.clone())
             .build();
         let cache_key = job.cache_key()?;
-        let settings = job.hdl_out_dir.with_file_name("settings");
+        let settings = dir.join(SETTINGS);
         if args.hls_fixtures
             || (check_settings
                 && fs::read(&settings).is_ok_and(|saved| saved == cache_key.as_bytes()))
@@ -147,9 +139,7 @@ pub fn run_hls_for_tasks(
 
         // Retries share one diagnostic project. Never let a previous run's
         // report or RTL stand in for output the fresh run did not produce.
-        let stage = args
-            .keep_hls_work_dir
-            .then(|| job.hdl_out_dir.with_file_name("project"));
+        let stage = args.keep_hls_work_dir.then(|| dir.join("project"));
         if let Some(path) = &stage {
             if path.exists() {
                 fs_err::remove_dir_all(path)?;
@@ -194,13 +184,13 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
         {
             continue;
         }
-        for name in ["report", "verilog"] {
+        for name in [REPORT_DIR, HDL_DIR] {
             let path = entry.path().join(name);
             if path.exists() {
                 fs::remove_dir_all(path)?;
             }
         }
-        let settings = entry.path().join("settings");
+        let settings = entry.path().join(SETTINGS);
         if settings.exists() {
             fs::remove_file(settings)?;
         }
