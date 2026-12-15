@@ -4,7 +4,7 @@
 //! conventions shared across the TAPA toolchain.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // ── Handshake port names ────────────────────────────────────────────
 
@@ -562,6 +562,7 @@ impl<'a> HlsPins<'a> {
             .is_some()
         };
         let repeated = pins.bind_buses(parameters.clone(), &buses);
+        let mut spelling = String::new();
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = if pins.scalars[name].is_some() {
                 if ![false, true].into_iter().any(|writes| {
@@ -575,10 +576,11 @@ impl<'a> HlsPins<'a> {
                 }
                 pins.renamed_scalar(name)
             } else {
+                let mut probe = |n| pins.unclaimed_alias(hls_spelling(&mut spelling, name, n));
+                let repeated = repeated.get(name).copied();
                 repeated
-                    .get(name)
-                    .and_then(|alias| pins.unclaimed_alias(alias))
-                    .or_else(|| pins.renamed_input(name))
+                    .and_then(&mut probe)
+                    .or_else(|| probe(1))
                     .or_else(|| pins.control_alias(name))
             };
             let Some(alias) = alias else { continue };
@@ -616,42 +618,49 @@ impl<'a> HlsPins<'a> {
         &mut self,
         parameters: impl Iterator<Item = (&'a str, bool)>,
         buses: &BTreeSet<&'a str>,
-    ) -> BTreeMap<&'a str, String> {
+    ) -> BTreeMap<&'a str, usize> {
         let mut repeated = BTreeMap::new();
         if self.memories.is_empty() && self.scalars.values().all(Option::is_some) {
             return repeated;
         }
-        let mut taken = BTreeSet::new();
+        // Key each spelling by its case-folded stem and trailing _r count.
+        // Each occupied slot points to its next candidate. Advance it on
+        // each visit because that candidate is now taken or will be claimed.
+        let mut taken = HashMap::with_capacity(self.scalars.len() + 2 * self.memories.len());
         let mut claim = |name: &str| {
-            let mut key = name.to_ascii_lowercase();
-            while taken.contains(&key) {
-                key.push_str("_r");
+            let mut stem = name.to_ascii_lowercase();
+            stem.truncate(stem.trim_end_matches("_r").len());
+            let start = (name.len() - stem.len()) / 2;
+            let mut key = (stem.into_boxed_str(), start);
+            while let Some(next) = taken.get_mut(&key) {
+                key.1 = *next;
+                *next += 1;
             }
-            let alias = format!("{name}{}", &key[name.len()..]);
-            taken.insert(key);
-            alias
+            let assigned = key.1;
+            taken.insert(key, assigned + 1);
+            assigned - start
         };
+        let mut buf = String::new();
         for (name, memory) in parameters {
-            let alias = claim(name);
+            let count = claim(name);
             if !memory {
-                if alias.len() > name.len() + "_r".len() {
-                    repeated.insert(name, alias);
+                if count > 1 {
+                    repeated.insert(name, count);
                 }
                 continue;
             }
             let mut address = claim(name);
             let bus = buses
-                .get(alias.as_str())
+                .get(hls_spelling(&mut buf, name, count))
                 .or_else(|| buses.get(name))
-                .copied();
-            let bus = bus.or_else(|| {
-                // A reserved HDL identifier shifts the entire pair.
-                let bus = *buses.get(address.as_str())?;
-                address = claim(name);
-                Some(bus)
-            });
-            if let Some(bus) = bus {
-                let offset = self.unclaimed_alias(&address);
+                .or_else(|| {
+                    // A reserved HDL identifier shifts the entire pair.
+                    let bus = buses.get(hls_spelling(&mut buf, name, address))?;
+                    address = claim(name);
+                    Some(bus)
+                });
+            if let Some(&bus) = bus {
+                let offset = self.unclaimed_alias(hls_spelling(&mut buf, name, address));
                 self.memories.insert(name, (bus, offset));
             }
         }
@@ -778,6 +787,13 @@ impl<'a> HlsPins<'a> {
     pub fn logical_fifo<'b>(&'b self, base: &'b str) -> &'b str {
         self.logical_fifos.get(base).copied().unwrap_or(base)
     }
+}
+
+fn hls_spelling<'a>(pin: &'a mut String, name: &str, count: usize) -> &'a str {
+    pin.clear();
+    pin.push_str(name);
+    pin.extend(std::iter::repeat_n("_r", count));
+    pin
 }
 
 fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
