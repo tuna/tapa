@@ -189,8 +189,10 @@ An invocation with zero instances consumes none.
 Each stream argument connects to a port of the enclosing task or to a channel
 declared in that task. A global object with the same spelling has no such
 endpoint. A local reference (`auto& ref = q`) shares the array's positions
-for reads and writes. A copy (`auto copy = q`) refers to the same channels
-and advances its own positions. Selecting a lane (`auto lane = q[2]`) leaves
+for reads and writes. A directional reference such as
+`tapa::istreams<int, 3>& in = q` shares the read position too.
+A copy (`auto copy = q`) refers to the same channels and advances
+its own positions. Selecting a lane (`auto lane = q[2]`) leaves
 both positions unchanged. Each channel still has one reader and one writer
 across all aliases.
 

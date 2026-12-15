@@ -346,18 +346,17 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   internal::recorded_invoke call{};
   size_t param = 0;
   int index = 0;
-  using InputAccessor =
-      internal::accessor<tapa::istreams<int, 2>&, tapa::streams<int, 4>&>;
-  using OutputAccessor =
-      internal::accessor<tapa::ostreams<int, 2>&, tapa::streams<int, 4>&>;
+  using In = tapa::istreams<int, 2>&;
+  using Out = tapa::ostreams<int, 2>&;
   auto bind = [&](auto accessor) {
     accessor.access(instance, index, data_q);
     internal::record_argument(call, 4, param++, accessor.access(software));
   };
-  bind(InputAccessor{});
-  bind(InputAccessor{});
-  bind(OutputAccessor{});
-  bind(OutputAccessor{});
+  // Alternate the concrete array and references to its directional bases.
+  bind(internal::accessor<In, decltype(data_q)&>{});
+  bind(internal::accessor<In, tapa::istreams<int, 4>&>{});
+  bind(internal::accessor<Out, tapa::ostreams<int, 4>&>{});
+  bind(internal::accessor<Out, decltype(data_q)&>{});
 
   ASSERT_EQ(instance.streams.size(), 8);
   ASSERT_EQ(call.uses.size(), 8);

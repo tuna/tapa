@@ -767,6 +767,8 @@ class stream_array : virtual public basic_streams<T> {
   friend class basic_streams<T>;
   template <typename View, typename Arg>
   friend struct stream_accessor;
+  // A concrete array inherits one cursor per direction. References to
+  // that direction advance it too. A new slice starts at its first lane.
   uint64_t next_ = 0;
 };
 
@@ -802,15 +804,6 @@ class streams : public istreams<T, S>, public ostreams<T, S> {
   stream<T, N> operator[](int pos) const {
     return internal::basic_streams<T>::operator[](pos);
   }
-
- private:
-  template <typename View, typename Arg>
-  friend struct internal::stream_accessor;
-
-  // Passing the concrete array and passing a directional slice each have
-  // their own cursor. An explicit index advances neither.
-  uint64_t next_input_ = 0;
-  uint64_t next_output_ = 0;
 };
 
 namespace internal {
@@ -1000,15 +993,12 @@ struct stream_accessor {
   static View access(Arg&& arg) {
     using A = std::decay_t<Arg>;
     if constexpr (std::is_base_of_v<basic_streams<T>, A>) {
-      constexpr bool reads = Port::reads;
-      static_assert(std::is_base_of_v<stream_array<T, A::length, reads>, A>,
+      using Direction = stream_array<T, A::length, Port::reads>;
+      static_assert(std::is_base_of_v<Direction, A>,
                     "array and stream port directions must agree");
-      if constexpr (stream_port<A>::value) {
-        return arg.template select<View>(arg.next_, reads, true);
-      } else {
-        auto& pos = reads ? arg.next_input_ : arg.next_output_;
-        return arg.template select<View>(pos, reads, false);
-      }
+      Direction& side = arg;
+      return side.template select<View>(side.next_, Port::reads,
+                                        stream_port<A>::value);
     } else {
       return arg;
     }
