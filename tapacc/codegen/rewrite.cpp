@@ -18,7 +18,6 @@
 #include "backend.h"
 #include "conventions.h"
 #include "emit.h"
-#include "macro_splice.h"
 #include "tree_writer.h"
 
 #include "frontend/build_program.h"
@@ -356,12 +355,9 @@ std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
   // The declaration stub has no body to hold pragmas. Consume its
   // signature attributes before copying the text shared by both branches.
   CleanSignature(func, edits, &task);
-  clang::SourceLocation end = func->getBody()->getBeginLoc();
-  if (end.isMacroID()) {
-    // The body is spelled by a macro invocation; the signature text ends
-    // where that invocation begins (the splice replaces the rest).
-    end = OutermostInvocation(edits.getSourceMgr(), end).getBegin();
-  }
+  // A macro body starts at the invocation spelling it.
+  const auto end =
+      edits.getSourceMgr().getExpansionLoc(func->getBody()->getBeginLoc());
   auto signature = clang::CharSourceRange::getCharRange(begin, end);
   return edits.getRewrittenText(signature) + ";";
 }
@@ -389,11 +385,9 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
   // invocation spelling the whole definition owns it.
   const clang::SourceLocation end = func->getEndLoc();
   if (begin.isMacroID()) {
-    const clang::CharSourceRange invocation = OutermostInvocation(sm, begin);
-    if (end.isFileID() ||
-        OutermostInvocation(sm, end).getBegin() != invocation.getBegin()) {
-      begin = invocation.getBegin();
-    }
+    const auto invocation = sm.getExpansionLoc(begin);
+    if (end.isFileID() || sm.getExpansionLoc(end) != invocation)
+      begin = invocation;
   }
   return {begin, end};
 }
@@ -420,7 +414,7 @@ void GuardVariants(EditSink& edits, const std::vector<SkippedAttr>& attrs,
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
   const auto& sm = edits.getSourceMgr();
-  const auto source = sm.getExpansionRange(definition);
+  const auto source = edits.SpelledRange(definition);
   const auto render = [&](const auto& apply) {
     EditSink sink(edits, sm.getFileID(source.getBegin()));
     for (const auto& attr : attrs) {

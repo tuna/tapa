@@ -415,9 +415,11 @@ Each translation unit rewrites one buffer per mirrored source path.
 Repeated inclusions can contribute disjoint edits. Overlapping edits
 must agree, and all translation units that share a header must produce
 identical bytes. Backend variants share the recorded macro tokens but
-compose their edits independently. Inside a macro expansion, insertions
-and replacements share token boundaries. Each original token can be
-replaced once, and the expansion retains its `_Pragma` operators.
+compose their edits independently. Guards and edits use Clang's full
+spelling of an expansion, including arguments after a macro alias.
+Insertions and replacements share token boundaries inside an expansion.
+Each original token can be replaced once, and the expansion retains its
+`_Pragma` operators.
 Generated `#line` directives preserve user locations and identify
 inserted lines with a `tapa:` prefix.
 

@@ -407,6 +407,19 @@ std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
                     clang::CharSourceRange::getCharRange(cursor, end));
 }
 
+clang::CharSourceRange EditSink::SpelledRange(clang::SourceRange range) const {
+  const auto& sm = getSourceMgr();
+  if (splices_ && range.getEnd().isMacroID()) {
+    // A guard may end in the prefix of a splice covering several helpers.
+    if (auto expansion = splices_->recording().ExpansionAt(
+            sm.getExpansionLoc(range.getEnd())))
+      return clang::CharSourceRange::getTokenRange(
+          sm.getExpansionLoc(range.getBegin()),
+          expansion->Spelled.back().location());
+  }
+  return sm.getExpansionRange(range);
+}
+
 clang::SourceManager& EditSink::getSourceMgr() const {
   return rewriter_.getSourceMgr();
 }

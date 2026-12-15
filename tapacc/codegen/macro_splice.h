@@ -45,6 +45,13 @@ struct TokenRecording {
   clang::syntax::TokenBuffer tokens;
   std::vector<clang::SourceRange> skipped;
   std::multimap<clang::SourceLocation, ExpansionPragma> pragmas;
+
+  // An alias can name another macro whose arguments follow in the file.
+  // Clang records the entire invocation even for an edit in the prefix.
+  auto ExpansionAt(clang::SourceLocation begin) const {
+    const auto* first = tokens.spelledTokenContaining(begin);
+    return first ? tokens.expansionStartingAt(first) : std::nullopt;
+  }
 };
 
 struct RecordedDirectives;
@@ -61,13 +68,6 @@ class TokenRecorder {
   std::shared_ptr<RecordedDirectives> directives_;
   std::optional<TokenRecording> recording_;
 };
-
-// The outermost spelled invocation owning `loc` (a macro location): each
-// getImmediateExpansionRange step lands where that expansion was invoked,
-// so the walk ends at the invocation spelled in a file -- the user-level
-// spelling, not a nested macro's.
-clang::CharSourceRange OutermostInvocation(const clang::SourceManager& sm,
-                                           clang::SourceLocation loc);
 
 enum class SpliceEdit { kBefore, kAfter, kReplace };
 

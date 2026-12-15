@@ -132,6 +132,7 @@ class EditSink {
                                                 bool expanded = false);
 
   clang::ASTContext& getASTContext() const { return ctx_; }
+  clang::CharSourceRange SpelledRange(clang::SourceRange range) const;
   std::string getRewrittenText(clang::SourceRange range) const;
   std::string getRewrittenText(clang::CharSourceRange range) const;
   clang::SourceManager& getSourceMgr() const;

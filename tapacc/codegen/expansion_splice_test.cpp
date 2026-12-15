@@ -39,7 +39,6 @@
 namespace tapa::cc {
 namespace {
 
-using clang::CharSourceRange;
 using clang::SourceLocation;
 
 using RecordedBody =
@@ -108,12 +107,10 @@ constexpr char kForEachExpansion[] =
 ExpansionSplice SpliceOf(const TokenRecording& recording,
                          clang::SourceLocation loc) {
   const auto& sm = recording.tokens.sourceManager();
-  const CharSourceRange invocation = OutermostInvocation(sm, loc);
   std::string why;
   MacroSplices splices(recording);
   ExpansionSplice* splice = splices.SpliceFor(loc, &why);
-  return splice == nullptr ? ExpansionSplice(sm, invocation, {})
-                           : std::move(*splice);
+  return splice == nullptr ? ExpansionSplice(sm, {}, {}) : std::move(*splice);
 }
 
 // A macro construct nested in a user macro resolves to the USER-level
@@ -131,8 +128,8 @@ void Task(Fifo& fifo) {
         const auto* loop = MacroStatements(ctx).loop;
         if (loop == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
-        const CharSourceRange invocation =
-            OutermostInvocation(sm, loop->getBeginLoc());
+        const auto splice = SpliceOf(recording, loop->getBeginLoc());
+        const auto invocation = splice.invocation();
         if (!invocation.getBegin().isFileID()) return false;
         // NOT_EOT is spelled inside FOR_EACH's body; the outermost
         // invocation is the user-level spelling.
@@ -140,8 +137,7 @@ void Task(Fifo& fifo) {
             clang::Lexer::getSourceText(invocation, sm, ctx.getLangOpts())
                 .str();
         if (spelled != "FOR_EACH(fifo)") return false;
-        return SpliceOf(recording, loop->getBeginLoc()).Render() ==
-               kForEachExpansion;
+        return splice.Render() == kForEachExpansion;
       });
   EXPECT_TRUE(ok);
 }
@@ -278,13 +274,10 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
         const auto* invoke = MacroStatements(ctx).member;
         if (invoke == nullptr) return false;
         const clang::SourceManager& sm = ctx.getSourceManager();
-        const std::string spelled =
-            clang::Lexer::getSourceText(
-                OutermostInvocation(sm, invoke->getExprLoc()), sm,
-                ctx.getLangOpts())
-                .str();
-        if (spelled != "INVOKE_CONSUME(q, c, n)") return false;
         ExpansionSplice splice = SpliceOf(recording, invoke->getExprLoc());
+        const auto spelled = clang::Lexer::getSourceText(splice.invocation(),
+                                                         sm, ctx.getLangOpts());
+        if (spelled != "INVOKE_CONSUME(q, c, n)") return false;
         std::string why;
         if (!splice.Apply(SpliceEdit::kBefore, invoke->getExprLoc(),
                           "/*rewritten*/", &why))

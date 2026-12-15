@@ -204,7 +204,6 @@ cc_library(
         "//tapacc/codegen:backend",
         "//tapacc/codegen:conventions",
         "//tapacc/codegen:edit_sink",
-        "//tapacc/codegen:macro_splice",
         "//tapacc/codegen:tree_writer",
         "@nlohmann_json//:json",
         "@tapa-llvm-project//clang:unified_symbol_resolution",

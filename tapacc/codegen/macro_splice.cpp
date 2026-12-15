@@ -84,39 +84,11 @@ const TokenRecording& TokenRecorder::Consume() {
     collector_.reset();
     const auto& sm = input.tokens.sourceManager();
     for (auto& pragma : directives_->pragmas) {
-      const auto key = OutermostInvocation(sm, pragma.loc).getBegin();
-      input.pragmas.emplace(key, std::move(pragma));
+      input.pragmas.emplace(sm.getExpansionLoc(pragma.loc), std::move(pragma));
     }
     directives_->pragmas.clear();
   }
   return *recording_;
-}
-
-// ── The owning invocation ─────────────────────────────────────────────────
-
-clang::CharSourceRange OutermostInvocation(const clang::SourceManager& sm,
-                                           clang::SourceLocation loc) {
-  clang::CharSourceRange range = sm.getImmediateExpansionRange(loc);
-  while (range.getBegin().isMacroID()) {
-    range = sm.getImmediateExpansionRange(range.getBegin());
-  }
-  return range;
-}
-
-// The expanded tokens of one outermost invocation, straight from the token
-// buffer's own mapping: it records only outermost expansions, so macros used
-// inside a macro body or in an argument fold into the outer one -- exactly
-// the semantics selective expansion asks for.
-static llvm::ArrayRef<clang::syntax::Token> ExpansionOf(
-    const clang::syntax::TokenBuffer& tokens, const clang::SourceManager& sm,
-    const clang::CharSourceRange& invocation) {
-  const clang::syntax::Token* first =
-      tokens.spelledTokenContaining(sm.getExpansionLoc(invocation.getBegin()));
-  if (first == nullptr) return {};
-  const std::optional<clang::syntax::TokenBuffer::Expansion> expansion =
-      tokens.expansionStartingAt(first);
-  if (!expansion) return {};
-  return expansion->Expanded;
 }
 
 // ── One invocation's splice ───────────────────────────────────────────────
@@ -207,17 +179,18 @@ std::string ExpansionSplice::Render() const {
 
 ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
                                          std::string* why) {
-  const auto& tokens = input_.tokens;
-  const auto& sm = tokens.sourceManager();
-  const auto invocation = OutermostInvocation(sm, loc);
-  const clang::SourceLocation key = invocation.getBegin();
+  const auto& sm = input_.tokens.sourceManager();
+  const auto key = sm.getExpansionLoc(loc);
   const auto it = splices_.find(key);
   if (it != splices_.end()) return &it->second;
-  ExpansionSplice splice(sm, invocation, ExpansionOf(tokens, sm, invocation));
-  if (splice.tokens().empty()) {
+  const auto expansion = input_.ExpansionAt(key);
+  if (!expansion || expansion->Expanded.empty()) {
     *why = "the token stream records no expansion for its invocation";
     return nullptr;
   }
+  const auto invocation = clang::CharSourceRange::getTokenRange(
+      key, expansion->Spelled.back().location());
+  ExpansionSplice splice(sm, invocation, expansion->Expanded);
   for (const auto& [site, pragma] :
        llvm::make_range(input_.pragmas.equal_range(key))) {
     if (!pragma.text) {

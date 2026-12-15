@@ -910,6 +910,30 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
   EXPECT_EQ(CountOccurrences(tu, "Counter() : value(Sum()) {"), 2u) << tu;
 }
 
+// Both a guard over multiple helpers and a splice of a loop must include
+// the arguments following the alias. A partial splice runs ++next twice.
+TEST(AieTest, MacroAliasesConsumeTheirArgumentsOnce) {
+  const auto run = Analyze("alias", Design(R"tapa(
+#define VALUE(name) int name() { return 1; }
+#define PAIR VALUE(First) VALUE
+        PAIR(Second)
+#define LOOP(x) for (int i = 0; i < n; ++i) { c.write(a.read() + x); }
+#define STEP [[tapa::pipeline]] LOOP
+        [[tapa::target("aie")]]
+        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+          int next = First() + Second();
+          STEP(++next);
+        }
+      )tapa"));
+  ASSERT_TRUE(run.ok);
+  const auto& tu = run.files.at("alias.cpp");
+  EXPECT_THAT(tu, HasSubstr("#ifdef TAPA_TARGET_AIE_\nPAIR(Second)"));
+  EXPECT_THAT(tu, HasSubstr("int Second ( ) {"));
+  EXPECT_THAT(tu, HasSubstr("chess_prepare_for_pipelining"));
+  EXPECT_THAT(tu, HasSubstr("+ ++ next"));
+  EXPECT_THAT(tu, Not(HasSubstr("(++next)")));
+}
+
 TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
   const std::string add = R"cpp(
     [[tapa::target("aie")]]
