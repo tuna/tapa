@@ -488,24 +488,81 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
     }
 }
 
+/// Direct crossbar scenarios start with an idle memory and two reset clocks.
+fn run_crossbar(params: &[(&str, u32)], scenario: &str) {
+    let bench = format!(
+        r#"
+#include "Vaxi_crossbar.h"
+#include <cstdio>
+int main() {{
+  Vaxi_crossbar d;
+  auto tick = [&] {{ d.clk = 1; d.eval(); d.clk = 0; d.eval(); }};
+  d.m_axi_awready = d.m_axi_arready = d.m_axi_wready = 0;
+  d.m_axi_rvalid = d.m_axi_bvalid = 0;
+  d.clk = 0; d.rst = 1; d.eval(); tick(); tick(); d.rst = 0;
+{scenario}
+  std::puts("PASS");
+}}
+"#
+    );
+    run_cosim("axi_crossbar", params, &[], &bench);
+}
+
+#[test]
+fn next_grant_respects_the_last_free_memory_slot() {
+    run_crossbar(
+        &[
+            ("S_COUNT", 2),
+            ("M_COUNT", 1),
+            ("M_ISSUE", 1),
+            ("M_AR_REG_TYPE", 0),
+            ("M_AW_REG_TYPE", 0),
+        ],
+        "
+  // Two sources contend for one slot on each channel. Accept the write
+  // data before the address, so a second grant could follow immediately.
+  d.s_axi_arvalid = d.s_axi_awvalid = d.s_axi_wvalid = d.s_axi_wlast = 3;
+  d.s_axi_rready = d.s_axi_bready = 3;
+  d.s_axi_araddr = d.s_axi_awaddr = 0;
+  d.s_axi_arid = d.s_axi_awid = d.s_axi_arlen = d.s_axi_awlen = 0;
+  d.s_axi_arsize = d.s_axi_awsize = 0x12;
+  d.s_axi_arburst = d.s_axi_awburst = 5;
+  d.s_axi_wstrb = 0xff;
+  d.m_axi_arready = d.m_axi_wready = d.m_axi_rlast = 1;
+  int reads = 0, writes = 0, beats = 0;
+  for (int i = 0; i < 48; ++i) {
+    d.m_axi_awready = i >= 8;
+    // Hold off both responses until the contenders have had time to issue.
+    if (i == 24) d.m_axi_rvalid = d.m_axi_bvalid = 1;
+    d.eval();
+    if (d.m_axi_arvalid) { ++reads; d.m_axi_rid = d.m_axi_arid; }
+    if (d.m_axi_awvalid && d.m_axi_awready) { ++writes; d.m_axi_bid = d.m_axi_awid; }
+    beats += d.m_axi_wvalid;
+    if (i == 23 && (reads != 1 || writes != 1 || beats != 1)) return 1;
+    int ar = d.s_axi_arready, aw = d.s_axi_awready, w = d.s_axi_wready;
+    bool r = d.m_axi_rready, b = d.m_axi_bready;
+    tick();
+    d.s_axi_arvalid &= ~ar;
+    d.s_axi_awvalid &= ~aw;
+    d.s_axi_wvalid &= ~w;
+    if (r) d.m_axi_rvalid = 0;
+    if (b) d.m_axi_bvalid = 0;
+  }
+  if (reads != 2 || writes != 2 || beats != 2) return 2;
+",
+    );
+}
+
 #[test]
 fn maximum_limits_keep_same_id_reads_in_order() {
-    run_cosim(
-        "axi_crossbar",
+    run_crossbar(
         &[
             ("S_COUNT", 1),
             ("M_COUNT", 1),
             ("S_ACCEPT", u32::MAX),
             ("M_ISSUE", u32::MAX),
         ],
-        &[],
-        r#"
-#include "Vaxi_crossbar.h"
-#include <cstdio>
-int main() {
-  Vaxi_crossbar d;
-  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
-  d.clk = 0; d.rst = 1; d.eval(); tick(); tick(); d.rst = 0;
+        "
   d.m_axi_arready = d.m_axi_rlast = d.s_axi_rready = 1;
   d.s_axi_arlen = d.s_axi_arid = d.m_axi_rid = d.m_axi_rresp = 0;
   d.s_axi_arburst = 1; d.s_axi_arsize = 2;
@@ -528,39 +585,26 @@ int main() {
     if (i == 31 && issued != 4) return 2;
   }
   if (issued != 4 || received != 5) return 3;
-  std::puts("PASS");
-}
-"#,
+",
     );
 }
 
 #[test]
 fn unmapped_bursts_consume_their_data_and_release_their_id() {
-    run_cosim(
-        "axi_crossbar",
+    run_crossbar(
         &[
             ("S_COUNT", 2),
             ("M_COUNT", 1),
             ("S_ID_WIDTH", 2),
             ("M_ADDR_WIDTH", 12),
         ],
-        &[],
-        r#"
-#include "Vaxi_crossbar.h"
-#include <cstdio>
-int main() {
-  Vaxi_crossbar d;
-  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
+        "
   auto advance = [&] {
     const bool aw = d.s_axi_awready & 1, ar = d.s_axi_arready & 1;
     tick();
     if (aw) d.s_axi_awvalid = 0;
     if (ar) d.s_axi_arvalid = 0;
   };
-  d.m_axi_awready = d.m_axi_arready = d.m_axi_wready = 0;
-  d.m_axi_rvalid = d.m_axi_bvalid = 0;
-  d.clk = 0; d.rst = 1; d.eval(); tick(); tick();
-  d.rst = 0;
   // Only the first 4 KiB are mapped. Lane zero uses ID 1 on both channels.
   d.s_axi_awid = d.s_axi_arid = 1;
   d.s_axi_awaddr = d.s_axi_araddr = 0x1000;
@@ -595,26 +639,15 @@ int main() {
   for (int i = 0; i < 32; ++i) { d.eval(); advance(); }
   if (!d.m_axi_awvalid || !d.m_axi_arvalid ||
       d.m_axi_awaddr != 0x20 || d.m_axi_araddr != 0x20) return 5;
-  std::puts("PASS");
-}
-"#,
+",
     );
 }
 
 #[test]
 fn interleaved_reads_can_cross_between_two_busy_memories() {
-    run_cosim(
-        "axi_crossbar",
+    run_crossbar(
         &[("S_COUNT", 2), ("M_COUNT", 2), ("S_ID_WIDTH", 1)],
-        &[],
-        r#"
-#include "Vaxi_crossbar.h"
-#include <cstdio>
-int main() {
-  Vaxi_crossbar d;
-  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
-  d.clk = d.m_axi_rvalid = 0;
-  d.rst = 1; d.eval(); tick(); tick(); d.rst = 0;
+        "
   d.s_axi_arburst = 5; d.s_axi_arsize = 18;
   d.s_axi_rready = d.m_axi_arready = 3;
   // Both inputs request two beats from their own memory on ID 0,
@@ -659,8 +692,6 @@ int main() {
     d.m_axi_rvalid &= ~accepted;
   }
   if (seen[0] != 3 || seen[1] != 3) return 3;
-  std::puts("PASS");
-}
-"#,
+",
     );
 }

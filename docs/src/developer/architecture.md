@@ -209,6 +209,9 @@ take that grant. A stalled valid beat keeps its grant until accepted.
 
 The address decoder holds each command valid until its own handshake.
 It acknowledges the input once all commands for that address have left.
+Each master limits reads and writes independently. Its arbiter accounts
+for the address accepted this cycle before granting the next one. A final
+read beat or write response frees a slot for that grant in the same cycle.
 An active ID stays on one destination until its outstanding count reaches
 zero. A new ID takes the first free slot.
 An unmapped address selects the local decode-error responder. It consumes

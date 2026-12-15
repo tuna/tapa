@@ -454,14 +454,17 @@ generate
         wire trans_complete;
         localparam Limit = M_ISSUE[n*32 +: 32];
         localparam Width = Limit > 0 ? $clog2({1'b0, Limit} + 1'b1) : 1;
-        reg [Width-1:0] outstanding = 0;
-        wire trans_limit = outstanding >= Limit[Width-1:0] && !trans_complete;
+        // A grant chosen now issues next cycle. Reserve this cycle's
+        // address first, reusing a slot if a response also retires.
+        localparam [Width-1:0] Capacity = Limit[Width-1:0];
+        reg [Width-1:0] available = Capacity;
+        wire trans_limit = !trans_complete && available <= {{(Width-1){1'b0}}, trans_start};
 
         always @(posedge clk) begin
             if (rst)
-                outstanding <= 0;
+                available <= Capacity;
             else if (trans_start != trans_complete)
-                outstanding <= outstanding + {{(Width-1){trans_complete}}, 1'b1};
+                available <= available + {{(Width-1){trans_start}}, 1'b1};
         end
 
         // address arbitration
