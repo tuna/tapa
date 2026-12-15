@@ -473,19 +473,22 @@ pub(crate) fn run_from(
     let connectivity = connectivity.as_deref();
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
         let candidates = plan_implementation_candidates(&state, &options, &inputs, dse)?;
-        let (plan, winner) = ctx.with_tool_runner(|runner| {
-            implementation::Implementation {
-                runner,
-                work_dir: &ctx.work_dir,
-                state: &implementation::package_state(&state),
-                partition: partition.as_ref(),
-                rtl: &rtl_state,
-                hdl_inputs: &hdl_inputs,
-                connectivity,
-                target,
-            }
-            .run(candidates, args.dse_jobs)
+        let (restored, (plan, winner)) = implementation::with_package_state(state, |state| {
+            ctx.with_tool_runner(|runner| {
+                implementation::Implementation {
+                    runner,
+                    work_dir: &ctx.work_dir,
+                    state,
+                    partition: partition.as_ref(),
+                    rtl: &rtl_state,
+                    hdl_inputs: &hdl_inputs,
+                    connectivity,
+                    target,
+                }
+                .run(candidates, args.dse_jobs)
+            })
         })?;
+        state = restored;
         (plan, Some(winner))
     } else {
         let plan = plan_with_inputs(&state, &options, &inputs)

@@ -1,6 +1,5 @@
 //! Isolated implementation and frequency selection for floorplan candidates.
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -163,13 +162,25 @@ fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usiz
     requested_jobs.min(candidate_count)
 }
 
-/// SLASH embeds a cosim checkpoint in every ZIP. Stamp one copy per
-/// sweep without changing the state published after selection.
-pub(super) fn package_state(state: &WorkState) -> Cow<'_, WorkState> {
-    match state.graph.target {
-        Target::XilinxSlash => Cow::Owned(stamp_cosim_port_metadata(state.clone())),
-        Target::XilinxVitis | Target::XilinxHls => Cow::Borrowed(state),
+/// Only the top's ports differ in the SLASH cosim checkpoint. All candidates
+/// borrow the same stamped state. Publish the original ports after selection.
+pub(super) fn with_package_state<T>(
+    mut state: WorkState,
+    run: impl FnOnce(&WorkState) -> Result<T>,
+) -> Result<(WorkState, T)> {
+    let graph = &state.graph;
+    let mut original = None;
+    if graph.target == Target::XilinxSlash {
+        original = graph.tasks.get(&graph.top).map(|top| top.ports.clone());
+        state = stamp_cosim_port_metadata(state);
     }
+    let result = run(&state)?;
+    if let Some(ports) = original {
+        let graph = &mut state.graph;
+        let top = graph.tasks.get_mut(&graph.top).expect("unchanged top");
+        top.ports = ports;
+    }
+    Ok((state, result))
 }
 
 /// Each worker borrows the same design and parsed modules. Only the
@@ -975,18 +986,23 @@ ap_clk              0.400        0.000
         .unwrap();
         fs_err::write(paths.constraints.join(FLOORPLAN_XDC), "constraints").unwrap();
         let (partition, projected) = crate::aie::split(state).unwrap();
-        Implementation {
-            runner,
-            work_dir,
-            state: &package_state(state),
-            partition: partition.as_ref(),
-            rtl: &TopologyWithRtl::new(projected.unwrap_or_else(|| state.graph.clone())),
-            hdl_inputs: &TaskHdlInputs::new(),
-            connectivity: (state.graph.target == Target::XilinxSlash).then_some(b""),
-            target,
-        }
-        .prepare_link(paths, &floorplan())
-        .unwrap()
+        let rtl = TopologyWithRtl::new(projected.unwrap_or_else(|| state.graph.clone()));
+        let (restored, plan) = with_package_state(state.clone(), |state| {
+            Implementation {
+                runner,
+                work_dir,
+                state,
+                partition: partition.as_ref(),
+                rtl: &rtl,
+                hdl_inputs: &TaskHdlInputs::new(),
+                connectivity: (state.graph.target == Target::XilinxSlash).then_some(b""),
+                target,
+            }
+            .prepare_link(paths, &floorplan())
+        })
+        .unwrap();
+        assert_eq!(&restored, state);
+        plan
     }
 
     #[test]
