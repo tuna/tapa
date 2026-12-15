@@ -124,6 +124,9 @@ share the same ordered scalar and address inputs. The slave adds ring
 counters at the end. Each module can assign different aliases to those
 inputs. Resolve each against its own declarations before wiring the task.
 The slave drives internal address wires with their logical names.
+Packaging and cosimulation both resolve the full sequence of scalar,
+address and ring registers. This keeps a counter distinct from an earlier
+scalar when the slave's address constants fold their names to the same case.
 A kernel-written counter tied to a constant in the HLS shell retains its
 physical name on the corresponding `_ap_vld` signal.
 Handshake pins and AXI-Lite pins keep their protocol names. HLS can

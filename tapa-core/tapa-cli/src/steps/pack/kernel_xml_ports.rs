@@ -136,6 +136,7 @@ pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(St
 pub(super) fn ring_register_ports(
     rings: &[tapa_ir::Ring],
     ports: &[Port],
+    args: &[KernelXmlPort],
     control_s_axi: &str,
 ) -> Result<Vec<KernelXmlPort>, String> {
     let controls = tapa_ir::port::ControlNames::of_ports(ports);
@@ -143,7 +144,17 @@ pub(super) fn ring_register_ports(
         .iter()
         .flat_map(|r| controls.ring_registers(&r.port))
         .collect();
-    let names = registers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    // HLS folds case in its register constants. Recover the counter aliases
+    // in the same order as the slave, including every live memory lane.
+    let names = args
+        .iter()
+        .filter_map(|arg| match arg.category {
+            PortCategory::MAxi => Some(controls.offset(&arg.name)),
+            PortCategory::Scalar | PortCategory::Register { .. } => Some(arg.name.clone()),
+            PortCategory::IStream | PortCategory::OStream => None,
+        })
+        .chain(registers.iter().map(|r| r.name.clone()))
+        .collect::<Vec<_>>();
     let offsets = tapa_protocol::control_register_bindings(control_s_axi, &names);
     let mut out = Vec::new();
     for register in registers {
@@ -169,6 +180,36 @@ mod tests {
     use super::*;
 
     use crate::testutil::port;
+
+    #[test]
+    fn ring_counter_skips_a_case_colliding_scalar_in_the_control_slave() {
+        let ports = [
+            port("Q_host_frames", ArgCategory::Scalar, "int", 32),
+            Port {
+                ring: Some(4),
+                ..port("q", ArgCategory::Istream, "int", 32)
+            },
+        ];
+        let ring = tapa_ir::Ring {
+            port: "q".into(),
+            input: true,
+            frame: 8,
+            slots: 4,
+        };
+        let args = build_kernel_xml_ports(&ports, &BTreeMap::new());
+        let slave = "localparam
+            ADDR_Q_HOST_FRAMES_DATA_0   = 6'h10,
+            ADDR_Q_OFFSET_DATA_0        = 6'h18,
+            ADDR_Q_HOST_FRAMES_R_DATA_0 = 6'h24,
+            ADDR_Q_KERNEL_FRAMES_DATA_0 = 6'h2c,
+            ADDR_Q_RING_SHAPE_DATA_0    = 6'h34;";
+        let registers = ring_register_ports(&[ring], &ports, &args, slave).unwrap();
+        assert_eq!(registers[0].name, "q_host_frames");
+        assert_eq!(
+            registers[0].category,
+            PortCategory::Register { offset: 0x24 }
+        );
+    }
 
     #[test]
     fn build_kernel_xml_ports_translates_categories() {
