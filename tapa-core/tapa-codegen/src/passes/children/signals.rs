@@ -30,7 +30,7 @@ pub fn connect(
     pipelines: &[AxiPipeline<'_>],
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
-    let graph = interfaces.state.data_design();
+    let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let ports = interfaces.get(task_name);
     let source = ControlSource::Parent(connections, ports);

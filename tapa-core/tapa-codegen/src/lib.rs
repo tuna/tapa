@@ -64,7 +64,8 @@ fn build_rtl(
     candidate: Option<&FloorplanResult>,
 ) -> Result<(ArtifactManifest, state::ModuleTable), CodegenError> {
     let mut artifacts = ArtifactManifest::new();
-    let graph = state.data_design();
+    let physical = state.data_design().explicit_stream_bindings()?;
+    let graph = physical.as_ref();
     let mut shells = state::ModuleTable::new();
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
@@ -113,8 +114,9 @@ fn build_rtl(
     }
     // Use the authoritative shell headers for planning, but publish them
     // only once every task has generated successfully.
-    let mut interfaces =
-        state.with_inputs(candidate, |name| signatures.get(name).map(Vec::as_slice));
+    let mut interfaces = state.with_inputs(graph, candidate, |name| {
+        signatures.get(name).map(Vec::as_slice)
+    });
     for (name, rtl) in &shells {
         interfaces.insert(name, rtl, None);
     }

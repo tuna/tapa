@@ -518,7 +518,31 @@ fn frame_views_forward_only_their_own_array_channels() {
         output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, i_1_release_write,
         output wire [32:0] i_1_release_din
     ); endmodule";
-    let manifest = run_manifest(prog, &[&stub("top"), rtl]);
+    let sources = [&*stub("top"), rtl];
+    let manifest = run_manifest(prog.clone(), &sources);
+    let top = prog.tasks.get_mut("top").unwrap();
+    top.tasks.get_mut("relay").unwrap()[0].args = serde_json::from_value(json!({
+        "i": {"arg": "q[0]", "cat": "istreams"},
+        "i_1_release": {"arg": "q[0]", "cat": "ostreams"},
+        "i_1_release[0]": {"arg": "q[1]", "cat": "ostream"}
+    }))
+    .unwrap();
+    prog.validate().unwrap();
+    assert_eq!(
+        manifest.files(),
+        run_manifest(prog.clone(), &sources).files()
+    );
+
+    // Direct codegen must not invent a one-bit wire past the last channel.
+    let top = prog.tasks.get_mut("top").unwrap();
+    top.tasks.get_mut("relay").unwrap()[0].args.insert(
+        "i".into(),
+        tapa_ir::Arg::named("q[1]", tapa_ir::ArgCategory::Istreams),
+    );
+    reject_preserving_modules(
+        prepare(prog, &sources),
+        &["i[1]", "q[2]", "declares no port or FIFO"],
+    );
     check(
         rtl_file(&manifest, "top.v"),
         &[

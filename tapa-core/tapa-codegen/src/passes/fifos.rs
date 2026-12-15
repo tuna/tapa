@@ -232,8 +232,7 @@ pub(super) fn instantiate_fifos<'a>(
     task_name: &str,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
-    let state = modules.state;
-    let graph = state.data_design();
+    let graph = modules.graph;
     let floorplanned = modules.floorplan.is_some();
     let task = &graph.tasks[task_name];
     let mut rings = BTreeMap::new();

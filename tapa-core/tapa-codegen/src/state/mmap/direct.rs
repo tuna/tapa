@@ -176,17 +176,12 @@ fn direct_slave<'a>(
             connection.slave_count()
         )));
     };
-    let child = interfaces
-        .state
-        .data_design()
-        .tasks
-        .get(&slave.task)
-        .ok_or_else(|| {
-            invalid(&format!(
-                "references missing child task definition `{}`",
-                slave.task
-            ))
-        })?;
+    let child = interfaces.graph.tasks.get(&slave.task).ok_or_else(|| {
+        invalid(&format!(
+            "references missing child task definition `{}`",
+            slave.task
+        ))
+    })?;
     if child.level != TaskLevel::Lower {
         return Err(invalid(&format!(
             "reaches upper-level child task `{}`; catalog a flattened design",

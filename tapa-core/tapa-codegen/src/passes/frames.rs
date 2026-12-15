@@ -227,7 +227,7 @@ pub(super) fn thread_views(
     source: &ModulePorts<'_>,
     view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), BuilderError> {
-    let task = &interfaces.state.data_design().tasks[name];
+    let task = &interfaces.graph.tasks[name];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = HashMap::<&str, Vec<_>>::new();

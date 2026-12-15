@@ -323,10 +323,10 @@ indexed channel zero unless the binding specifies another offset. For
 parents with port or FIFO declarations, each inferred channel must name
 a declared stream.
 `TaskGraph::explicit_stream_bindings` resolves just the lanes the children
-use. Validation, frame and ring inference, flattening, AI Engine partitioning
-and host scheduling share this interpretation. The checkpoint retains its
-original bindings. Graphs emitted by `tapacc` already name each lane, so the
-compiler borrows them directly.
+use. Validation, frame and ring inference, flattening, AI Engine partitioning,
+host scheduling and RTL generation share this interpretation. The checkpoint
+retains its original bindings. Graphs emitted by `tapacc` already name each
+lane, so the compiler borrows them directly.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within

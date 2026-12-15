@@ -129,7 +129,7 @@ impl<'a> DistributedControlPlan<'a> {
             root_completion_signals: Vec::new(),
             flush_cycles: 0,
         };
-        let graph = interfaces.state.data_design();
+        let graph = interfaces.graph;
         let source = ControlSource::Parent(mmap_connections, interfaces.get(&graph.top));
         if let Some(projection) = &interfaces.state.flat_projection {
             plan.retain_scopes(interfaces, projection, source, &wires.child)?;

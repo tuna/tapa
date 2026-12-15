@@ -66,7 +66,7 @@ pub(super) fn instantiate_rings(
     mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     channels: &BTreeMap<&str, RingChannel>,
 ) -> Result<(), CodegenError> {
-    let graph = interfaces.state.data_design();
+    let graph = interfaces.graph;
     for ring in rings {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.

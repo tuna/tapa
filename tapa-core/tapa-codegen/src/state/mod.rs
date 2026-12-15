@@ -42,6 +42,7 @@ pub fn control_inputs(
 /// floorplan query. Retained scopes still have their source definitions.
 pub struct Interfaces<'a> {
     pub state: &'a rtl_state::TopologyWithRtl,
+    pub graph: &'a tapa_ir::Design,
     pub floorplan: Option<&'a tapa_ir::FloorplanResult>,
     pub declarations: Arc<PortDeclarations<'a>>,
     modules: BTreeMap<&'a str, ModulePorts<'a>>,
@@ -49,16 +50,18 @@ pub struct Interfaces<'a> {
 
 impl rtl_state::TopologyWithRtl {
     pub(crate) fn interfaces(&self) -> Interfaces<'_> {
-        self.with_inputs(None, |_| None)
+        self.with_inputs(self.data_design(), None, |_| None)
     }
 
     pub(crate) fn with_inputs<'a>(
         &'a self,
+        graph: &'a tapa_ir::Design,
         candidate: Option<&'a tapa_ir::FloorplanResult>,
         inputs: impl Fn(&str) -> Option<&'a [(String, u32)]>,
     ) -> Interfaces<'a> {
         let mut interfaces = Interfaces {
             state: self,
+            graph,
             floorplan: candidate.or(self.floorplan.as_ref()),
             declarations: Arc::new(PortDeclarations::of_tasks(&self.design.tasks)),
             modules: BTreeMap::new(),

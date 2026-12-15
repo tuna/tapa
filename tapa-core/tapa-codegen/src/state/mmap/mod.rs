@@ -274,8 +274,7 @@ impl crate::state::Interfaces<'_> {
         // A child's physical port and nested fanout are the same for
         // every instance, even when several different parents invoke it.
         let mut summaries = BTreeMap::new();
-        self.state
-            .data_design()
+        self.graph
             .try_summarize_hierarchy(roots, |name, task, done| {
                 self.task_mmaps(name, task, done, &mut summaries)
             })
@@ -344,8 +343,7 @@ impl crate::state::Interfaces<'_> {
         done: &MmapPlans<'_>,
     ) -> Result<MmapSummary, CodegenError> {
         let upper = self
-            .state
-            .data_design()
+            .graph
             .tasks
             .get(child_task_name)
             .filter(|task| task.level == TaskLevel::Upper)

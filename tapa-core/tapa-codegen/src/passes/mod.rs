@@ -39,7 +39,7 @@ fn checked_children(
     task_name: &str,
 ) -> Result<WirePrefixes, CodegenError> {
     let state = interfaces.state;
-    let graph = state.data_design();
+    let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let mut instance_names = BTreeMap::new();
     for (child_name, index, instance) in task.invocations() {
@@ -184,7 +184,7 @@ pub fn instrument_task(
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let state = interfaces.state;
-    let graph = state.data_design();
+    let graph = interfaces.graph;
     let task = &graph.tasks[name];
     let top = name == graph.top;
     let wires = checked_children(interfaces, name)?;
