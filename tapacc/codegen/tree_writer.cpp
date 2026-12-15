@@ -27,17 +27,8 @@ std::string CanonicalPath(llvm::StringRef name) {
 
 IncludeRecorder::IncludeRecorder(clang::SourceManager& sm,
                                  std::vector<IncludeDirective>* log)
-    : pending_(log->size()), sm_(sm), log_(log) {
-  for (size_t i = 0; i < log_->size(); ++i) Remember((*log_)[i], i);
-}
-
-// A repeated header can resolve the same macro include differently.
-size_t IncludeRecorder::Remember(const IncludeDirective& record, size_t index) {
-  return sites_
-      .try_emplace({record.offset, record.writing_file, record.spelling,
-                    record.resolved, record.angled},
-                   index)
-      .first->second;
+    : sites_(ByResolution{*log}), pending_(log->size()), sm_(sm), log_(log) {
+  for (size_t i = 0; i < log_->size(); ++i) sites_.insert(i);
 }
 
 void IncludeRecorder::LexedFileChanged(clang::FileID file,
@@ -69,7 +60,7 @@ void IncludeRecorder::InclusionDirective(
     if (fresh) it->second = CanonicalPath(name);
     return it->second;
   };
-  IncludeDirective record;
+  auto& record = log_->emplace_back();
   record.writing_file = path(writing->getName());
   record.offset = sm_.getFileOffset(hash_loc);
   record.spelling = file_name.str();
@@ -88,8 +79,9 @@ void IncludeRecorder::InclusionDirective(
     record.resolved = path(file->getName());
     record.resolved_entry = file;
   }
-  pending_ = Remember(record, log_->size());
-  if (pending_ == log_->size()) log_->push_back(std::move(record));
+  const auto [it, fresh] = sites_.insert(log_->size() - 1);
+  if (!fresh) log_->pop_back();
+  pending_ = *it;
 }
 
 MirroredFiles MirrorFiles(clang::ASTContext& ctx,

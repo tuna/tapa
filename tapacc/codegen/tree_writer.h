@@ -77,10 +77,18 @@ class IncludeRecorder : public clang::PPCallbacks {
                         clang::SourceLocation) override;
 
  private:
-  size_t Remember(const IncludeDirective& record, size_t index);
-  using Site =
-      std::tuple<unsigned, std::string, std::string, std::string, bool>;
-  std::map<Site, size_t> sites_;
+  // A repeated header can resolve the same macro include differently.
+  // Indices survive log growth. Only entries change after indexing.
+  struct ByResolution {
+    const std::vector<IncludeDirective>& log;
+    auto Key(size_t index) const {
+      const auto& r = log[index];
+      return std::tie(r.offset, r.writing_file, r.spelling, r.resolved,
+                      r.angled);
+    }
+    bool operator()(size_t a, size_t b) const { return Key(a) < Key(b); }
+  };
+  std::set<size_t, ByResolution> sites_;
   size_t pending_;
   std::map<std::string, std::string> paths_;
   clang::SourceManager& sm_;
