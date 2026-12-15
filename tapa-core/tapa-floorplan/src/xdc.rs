@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
+use std::rc::Rc;
 
 use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
@@ -70,18 +71,73 @@ pub enum XdcError {
     },
 }
 
-struct CellMatch {
-    /// Path relative to any platform prefix, without hierarchy anchors.
-    path: String,
-    description: String,
-    user_sll_reg: bool,
+/// A hierarchy match relative to any platform prefix. All stages
+/// of a pipeline share the same escaped instance path.
+enum CellMatch<'a> {
+    Instance(&'a str, String),
+    Head(&'a RoutedChannel, Rc<str>),
+    Body(&'a PipelineRoute, Rc<str>, usize),
+    Tail(&'a RoutedChannel, Rc<str>),
 }
 
-fn region_matches(
-    result: &FloorplanResult,
+impl fmt::Display for CellMatch<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Instance(_, path) => f.write_str(path),
+            // The combinational gate may retain its own hierarchy.
+            Self::Head(_, path) => write!(f, "{path}/TAPA_HS_HEAD(_GATE)?"),
+            // Vivado separates a named generate scope with `/` or `.`.
+            Self::Body(_, path, i) => write!(f, r"{path}/TAPA_HS_BODY\[{i}\].*TAPA_HS_BODY_REG"),
+            Self::Tail(_, path) => write!(f, "{path}/TAPA_HS_TAIL"),
+        }
+    }
+}
+
+impl CellMatch<'_> {
+    /// Guide both Body groups around a vertical transition on Double
+    /// and Single-H/Double-V routes. Single intentionally has no guidance.
+    fn user_sll_reg(&self) -> bool {
+        let Self::Body(route, _, index) = *self else {
+            return false;
+        };
+        let regions = &route.reg_regions;
+        let y = regions[index].1;
+        route.scheme != PipelineScheme::Single
+            && ((index > 0 && regions[index - 1].1 != y)
+                || regions.get(index + 1).is_some_and(|&(_, next)| y != next))
+    }
+
+    /// Batch checks only need paths. Format labels for individual queries.
+    fn diagnostic_name(&self) -> String {
+        let (channel, stage) = match self {
+            Self::Instance(name, _) => return tcl_double_quote_escape(name),
+            Self::Head(channel, _) => (*channel, format_args!("Head")),
+            Self::Body(route, _, index) => (&route.channel, format_args!("Body {}", *index)),
+            Self::Tail(channel, _) => (*channel, format_args!("Tail")),
+        };
+        let label = match channel {
+            RoutedChannel::Stream { fifo } => format!("{fifo} {stage}"),
+            RoutedChannel::Axi {
+                endpoint, channel, ..
+            } => format!(
+                "{}.{} {} {stage}",
+                endpoint.instance,
+                endpoint.port,
+                channel.rtl_name()
+            ),
+            RoutedChannel::Control { instance, channel } => {
+                format!("{instance} {} {stage}", channel.rtl_name())
+            }
+        };
+        tcl_double_quote_escape(&label)
+    }
+}
+
+fn region_matches<'a>(
+    result: &'a FloorplanResult,
     flat_top: Option<&tapa_ir::Task>,
     routed_streams: &BTreeSet<&str>,
-) -> Result<BTreeMap<Coor, Vec<CellMatch>>, XdcError> {
+) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
     // A task and a FIFO can share a sanitized stem, e.g. q_0_Top and
     // q[0]_Top. Only the FIFO owns the suffixed hierarchy. Routes identify
     // split FIFOs even when rendering a persisted result without the graph.
@@ -112,14 +168,8 @@ fn region_matches(
     }
 
     // Group cell matches by physical region so each placement constraint is emitted once.
-    let mut by_region: BTreeMap<Coor, Vec<CellMatch>> = BTreeMap::new();
-    let mut add_cell = |region: Coor, path, description, user_sll_reg| {
-        by_region.entry(region).or_default().push(CellMatch {
-            path,
-            description,
-            user_sll_reg,
-        });
-    };
+    let mut by_region: BTreeMap<Coor, Vec<_>> = BTreeMap::new();
+    let mut add = |region, cell| by_region.entry(region).or_default().push(cell);
     for (instance, region) in &result.regions {
         if routed_streams.contains(instance.as_str()) {
             continue;
@@ -127,59 +177,31 @@ fn region_matches(
         let path = exact
             .remove(instance)
             .unwrap_or_else(|| cell_path(instance));
-        add_cell(*region, path, instance.clone(), false);
+        add(*region, CellMatch::Instance(instance, path));
     }
 
+    let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
     for route in &result.routes {
-        let (pipeline_instance, description) = match &route.channel {
-            RoutedChannel::Stream { fifo } => {
-                (format!("{}_fifo", sanitize_array_name(fifo)), fifo.clone())
-            }
+        let pipeline_instance = match &route.channel {
+            RoutedChannel::Stream { fifo } => format!("{}_fifo", sanitize_array_name(fifo)),
             RoutedChannel::Axi {
                 endpoint, channel, ..
-            } => (
-                axi_pipeline_instance_name(endpoint, *channel),
-                format!(
-                    "{}.{} {}",
-                    endpoint.instance,
-                    endpoint.port,
-                    channel.rtl_name()
-                ),
-            ),
-            RoutedChannel::Control { instance, channel } => (
-                control_pipeline_instance_name(instance, *channel),
-                format!("{instance} {}", channel.rtl_name()),
-            ),
+            } => axi_pipeline_instance_name(endpoint, *channel),
+            RoutedChannel::Control { instance, channel } => {
+                control_pipeline_instance_name(instance, *channel)
+            }
         };
-        let path = regex_escape(&pipeline_instance);
-        let (head_region, tail_region) = route
+        let path: Rc<str> = regex_escape(&pipeline_instance).into();
+        let (head, tail) = route
             .route
             .first()
             .zip(route.route.last())
             .expect("validate_result rejects a route with no slots");
-
-        add_cell(
-            Coor::slot(head_region.0, head_region.1),
-            // The combinational gate may retain its own hierarchy.
-            format!("{path}/TAPA_HS_HEAD(_GATE)?"),
-            format!("{description} Head"),
-            false,
-        );
+        stage(head, CellMatch::Head(&route.channel, Rc::clone(&path)));
         for (index, region) in route.reg_regions.iter().enumerate() {
-            add_cell(
-                Coor::slot(region.0, region.1),
-                // Vivado separates a named generate scope with `/` or `.`.
-                format!(r"{path}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG"),
-                format!("{description} Body {index}"),
-                user_sll_body(route, index),
-            );
+            stage(region, CellMatch::Body(route, Rc::clone(&path), index));
         }
-        add_cell(
-            Coor::slot(tail_region.0, tail_region.1),
-            format!("{path}/TAPA_HS_TAIL"),
-            format!("{description} Tail"),
-            false,
-        );
+        stage(tail, CellMatch::Tail(&route.channel, path));
     }
 
     Ok(by_region)
@@ -369,17 +391,23 @@ impl CellQuery<'_> {
     /// Query the whole region once, then require a match per path. Repeated
     /// hierarchy searches can cost an hour on a large Versal shell. Keep both
     /// anchors outside the alternation so Vivado scans each prefix only once.
-    fn batch(self, xdc: &mut String, matches: &[CellMatch]) {
+    fn batch(self, xdc: &mut String, matches: &[CellMatch<'_>]) {
         let sequential = matches!(self, Self::Sequential);
         let paths = matches
             .iter()
-            .filter(|cell| !sequential || cell.user_sll_reg)
-            .map(|cell| cell.path.as_str())
-            .collect::<Vec<_>>();
-        if paths.is_empty() {
-            return;
-        }
-        self.select(xdc, format_args!("({})", paths.join("|")));
+            .filter(|cell| !sequential || cell.user_sll_reg());
+        let mut rest = paths.clone();
+        let Some(first) = rest.next() else { return };
+        self.select(
+            xdc,
+            fmt::from_fn(|f| {
+                write!(f, "({first}")?;
+                for path in rest.clone() {
+                    write!(f, "|{path}")?;
+                }
+                f.write_str(")")
+            }),
+        );
         if sequential {
             xdc.push_str(r#"if {![llength $sll_regs]} { error "TAPA floorplan ERROR: expected sequential pipeline cells were not found" }
 set sll_reg_parent_set [dict create]
@@ -417,7 +445,7 @@ foreach pattern $expected_patterns {
     }
 }
 
-fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &[CellMatch], device: &Device) {
+fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &[CellMatch<'_>], device: &Device) {
     let region = &coor.region_name();
     // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
     line!(
@@ -443,7 +471,7 @@ set_property IS_SOFT 1 [get_pblocks {region}]"
     }
 }
 
-fn add_cell_matches(xdc: &mut String, matches: &[CellMatch], placement: CellQuery<'_>) {
+fn add_cell_matches(xdc: &mut String, matches: &[CellMatch<'_>], placement: CellQuery<'_>) {
     if matches.len() >= BATCHED_CELL_MATCH_THRESHOLD {
         placement.batch(xdc, matches);
         CellQuery::Sequential.batch(xdc, matches);
@@ -451,15 +479,15 @@ fn add_cell_matches(xdc: &mut String, matches: &[CellMatch], placement: CellQuer
     }
 
     for cell in matches {
-        placement.select(xdc, &cell.path);
-        let description = tcl_double_quote_escape(&cell.description);
+        placement.select(xdc, cell);
+        let description = cell.diagnostic_name();
         line!(
             xdc,
             r#"if {{![llength $cells]}} {{ error "TAPA floorplan ERROR: expected cell `{description}` was not found" }}"#
         );
-        if cell.user_sll_reg {
+        if cell.user_sll_reg() {
             if matches!(placement, CellQuery::Slr(_)) {
-                CellQuery::Sequential.select(xdc, &cell.path);
+                CellQuery::Sequential.select(xdc, cell);
             } else {
                 xdc.push_str("set sll_regs [filter $cells {IS_SEQUENTIAL == 1}]\n");
             }
@@ -471,20 +499,6 @@ fn add_cell_matches(xdc: &mut String, matches: &[CellMatch], placement: CellQuer
         }
         placement.apply(xdc);
     }
-}
-
-/// Body stages immediately before and after each vertical (SLR) transition.
-///
-/// Double and Single-H/Double-V routes emit one Body group on each side of a
-/// vertical boundary. Guiding both groups lets Vivado choose the eligible
-/// forward and backward crossing registers without changing their pblocks.
-/// Single routes intentionally retain their existing unconstrained behavior.
-fn user_sll_body(route: &PipelineRoute, index: usize) -> bool {
-    let regions = &route.reg_regions;
-    let y = regions[index].1;
-    route.scheme != PipelineScheme::Single
-        && ((index > 0 && regions[index - 1].1 != y)
-            || regions.get(index + 1).is_some_and(|&(_, next)| y != next))
 }
 
 /// Escape text embedded in a Tcl double-quoted diagnostic without changing
@@ -847,12 +861,18 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn batched_sll_matches_are_marked_after_sequential_cell_validation() {
-        let matches = (0..20)
-            .map(|index| CellMatch {
-                path: format!("fifo_{index}/TAPA_HS_BODY\\[0\\]"),
-                description: format!("fifo_{index} Body 0"),
-                user_sll_reg: true,
+        let routes = (0..20)
+            .map(|i| PipelineRoute {
+                channel: stream(&format!("fifo_{i}")),
+                route: vec![(0, 1), (0, 2)],
+                scheme: PipelineScheme::Double,
+                reg_regions: vec![(0, 1), (0, 2)],
             })
+            .collect::<Vec<_>>();
+        let matches = routes
+            .iter()
+            .enumerate()
+            .map(|(i, route)| CellMatch::Body(route, format!("fifo_{i}").into(), 0))
             .collect::<Vec<_>>();
         let mut xdc = String::new();
         add_cell_matches(
