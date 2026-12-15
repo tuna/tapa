@@ -104,9 +104,10 @@ type:
   little-endian host.
 - **Non-primitive types with `operator<<` defined** are logged using that operator, producing human-readable text.
 
-The built-in `tapa::vec_t` formatter prints each lane when its type supports
-`operator<<`. Otherwise the stream log shows the whole vector in hex, as
-for a vector of scoped enum values without a formatter.
+TAPA logs a value through a const reference. The built-in formatters for
+`tapa::vec_t`, `tapa::packet` and `tapa::axis` print text when all lanes or
+fields support `operator<<` through that reference. Otherwise the log shows
+the whole value in hex, as for a vector of scoped enums without a formatter.
 
 ## What software simulation does—and does not—model
 

@@ -431,19 +431,16 @@ class basic_streams {
 };
 
 template <typename T, typename = void>
-struct has_ostream_overload : std::false_type {};
-
+inline constexpr bool has_ostream_overload = false;
 template <typename T>
-struct has_ostream_overload<
-    T,
-    std::void_t<decltype(std::declval<std::ostream&>() << std::declval<T>())>>
-    : std::true_type {};
+inline constexpr bool has_ostream_overload<
+    T, std::void_t<decltype(std::declval<std::ostream&>()
+                            << std::declval<const T&>())>> = true;
 
 template <typename T>
 std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
-  if (elem.eot) {
-    // EoT: nothing to display for the value.
-  } else if constexpr (has_ostream_overload<T>::value) {
+  if (elem.eot) return os;
+  if constexpr (has_ostream_overload<T>) {
     os << elem.val;
   } else {
     auto bytes =

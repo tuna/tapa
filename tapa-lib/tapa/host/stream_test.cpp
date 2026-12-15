@@ -113,6 +113,30 @@ TEST_F(StreamLogTest, VectorLoggingDependsOnLaneInsertion) {
   EXPECT_EQ(GetLogContent(numbers.get_name()), "{[0]: {[0]: 17, [1]: 17}}\n");
 }
 
+TEST_F(StreamLogTest, CompositeFormattingRequiresPrintableFields) {
+  struct Code {
+    uint8_t byte;
+    operator int() && { return byte; }  // Logging cannot consume the value.
+  };
+  tapa::stream<Code> codes("codes");
+  codes.write({42});
+  codes.read();
+  EXPECT_EQ(GetLogContent("codes"), "0x2a\n");
+
+  tapa::stream<packet<Code, uint8_t>> packets("packets");
+  packets.write({{42}, 1});
+  packets.read();
+  EXPECT_EQ(GetLogContent("packets"), "0x2a01\n");
+
+  using Word = axis<packet<uint8_t, Code>>;
+  tapa::stream<Word> words("words");
+  Word word;
+  word.set_data({42, {1}});
+  words.write(word);
+  words.read();
+  EXPECT_EQ(GetLogContent("words").substr(0, 6), "0x2a01");
+}
+
 // If the value type overloads `operator<<`, values are logged in text format.
 struct Bar {
   int bar;

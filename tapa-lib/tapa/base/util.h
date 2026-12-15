@@ -101,9 +101,11 @@ struct packet {
 
 #if !defined(TAPA_TARGET_AIE_)
 template <typename Addr, typename Payload>
-inline std::ostream& operator<<(std::ostream& os,
-                                const packet<Addr, Payload>& obj) {
-  return os << "{addr: " << obj.addr << ", payload: " << obj.payload << "}";
+inline auto operator<<(std::ostream& os, const packet<Addr, Payload>& obj)
+    -> decltype(void(os << obj.addr), void(os << obj.payload), os) {
+  os << "{addr: " << obj.addr;
+  os << ", payload: " << obj.payload;
+  return os << "}";
 }
 #endif
 

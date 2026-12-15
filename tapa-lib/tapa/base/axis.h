@@ -199,10 +199,11 @@ inline bool operator!=(const axis<T, WUser, WId, WDest>& lhs,
 }
 
 template <typename T, int WUser, int WId, int WDest>
-inline std::ostream& operator<<(std::ostream& os,
-                                const axis<T, WUser, WId, WDest>& obj) {
-  os << "{data: " << obj.data << ", keep: " << obj.keep
-     << ", strb: " << obj.strb << ", last: " << obj.last;
+inline auto operator<<(std::ostream& os, const axis<T, WUser, WId, WDest>& obj)
+    -> decltype(void(os << obj.data), os) {
+  os << "{data: " << obj.data;
+  os << ", keep: " << obj.keep << ", strb: " << obj.strb
+     << ", last: " << obj.last;
   if (obj.has_user) os << ", user: " << obj.get_user();
   if (obj.has_id) os << ", id: " << obj.get_id();
   if (obj.has_dest) os << ", dest: " << obj.get_dest();
