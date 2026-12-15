@@ -5,6 +5,8 @@
 #include <tapa.h>
 
 struct Pair {
+  // Metadata independent of the 128-bit stream payload.
+  static constexpr int width = 32;
   uint64_t x = 0;
   uint64_t y = 0;
 };

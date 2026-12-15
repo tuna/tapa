@@ -43,5 +43,9 @@ using is_builtin_int =
     std::conditional_t<(bitint_width<T>::value != 0), std::is_integral<T>,
                        native_integer<T>>;
 
+// Zero denotes an ordinary object whose storage determines the wire size.
+template <typename T, typename = void>
+struct IntegerWidth : bitint_width<T> {};
+
 }  // namespace internal
 }  // namespace tapa

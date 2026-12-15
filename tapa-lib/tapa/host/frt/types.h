@@ -23,36 +23,20 @@ struct ap_int;
 namespace tapa {
 
 namespace internal {
-namespace frt {
 
-template <typename T, typename = void>
-struct IntegerWidth : bitint_width<T> {};
 template <typename T>
 struct IntegerWidth<
     T, std::enable_if_t<is_builtin_int<T>::value && !std::is_same_v<T, bool>>>
     : std::integral_constant<int, tapa::widthof<T>()> {};
 template <int W>
-struct IntegerWidth<tapa::u<W>> : std::integral_constant<int, W> {};
-template <int W>
-struct IntegerWidth<tapa::i<W>> : std::integral_constant<int, W> {};
-template <int W>
 struct IntegerWidth<ap_uint<W>> : std::integral_constant<int, W> {};
 template <int W>
 struct IntegerWidth<ap_int<W>> : std::integral_constant<int, W> {};
 
-template <typename T, typename = void>
-struct StreamWidth : IntegerWidth<T> {};
+namespace frt {
 
-// The vendor's unscoped mode enums cannot be forward declared. Match the
-// fixed-point signature and its format constants for both implementations.
-template <template <int, int, auto, auto, int> class F, int W, int I, auto Q,
-          auto O, int N>
-struct StreamWidth<
-    F<W, I, Q, O, N>,
-    std::enable_if_t<
-        F<W, I, Q, O, N>::width == W && F<W, I, Q, O, N>::iwidth == I &&
-        F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
-    : std::integral_constant<int, W> {};
+using ::tapa::internal::IntegerWidth;
+using ::tapa::internal::StreamWidth;
 
 // The wire omits padding. Some ap_int operations, including division,
 // widen the underlying word directly. Reassign the sign bit through the

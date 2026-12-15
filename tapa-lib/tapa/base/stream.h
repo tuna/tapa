@@ -21,8 +21,11 @@ inline constexpr uint64_t kStreamDefaultDepth = 2;
 inline constexpr uint64_t kStreamInfiniteDepth =
     std::numeric_limits<uint64_t>::max();
 
-#if !defined(TAPA_TARGET_AIE_)
+#if defined(TAPA_TARGET_AIE_)
+template <typename T, int N, bool Native>
+#else
 template <typename T, int N>
+#endif
 struct vec_t;
 
 namespace internal {
@@ -32,15 +35,33 @@ struct StreamLanes {
   using Lane = T;
   static constexpr size_t count = 1;
 };
+#if defined(TAPA_TARGET_AIE_)
+template <typename T, int N, bool Native>
+struct StreamLanes<vec_t<T, N, Native>> : StreamLanes<T> {
+#else
 template <typename T, int N>
 struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
+#endif
   static constexpr size_t count = N * StreamLanes<T>::count;
 };
 
-}  // namespace internal
-#endif
+// Only the host and AI Engine codecs need this C++17 matcher. This
+// header is also used by the C++14 HLS compiler.
+#if __cplusplus >= 201703L
+template <typename T, typename = void>
+struct StreamWidth : IntegerWidth<T> {};
 
-namespace internal {
+// The vendor's unscoped mode enums cannot be forward declared. Match the
+// fixed-point signature and its format constants for both implementations.
+template <template <int, int, auto, auto, int> class F, int W, int I, auto Q,
+          auto O, int N>
+struct StreamWidth<
+    F<W, I, Q, O, N>,
+    std::enable_if_t<
+        F<W, I, Q, O, N>::width == W && F<W, I, Q, O, N>::iwidth == I &&
+        F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
+    : std::integral_constant<int, W> {};
+#endif
 
 // The device consumes a packed FIFO word. Host queues keep T aligned
 // even in an array of tokens. StreamCodec packs the transport bytes.

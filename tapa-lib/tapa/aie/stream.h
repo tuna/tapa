@@ -27,9 +27,17 @@ namespace tapa {
 namespace internal {
 namespace aie {
 
-// 32-bit words one element occupies on an ADF port or in a frame buffer.
+// Match the graph and host codec. Only numeric lanes have a declared
+// width. A record's width member can describe unrelated metadata.
 template <typename T>
-inline constexpr int kWords = (::tapa::widthof<T>() + 31) / 32;
+inline constexpr int kWords = [] {
+  using Lanes = StreamLanes<std::remove_cv_t<T>>;
+  using Lane = std::remove_cv_t<typename Lanes::Lane>;
+  constexpr auto width = StreamWidth<Lane>::value;
+  constexpr auto bits =
+      width && Lanes::count ? width * Lanes::count : sizeof(T) * 8;
+  return (bits + 31) / 32;
+}();
 
 // Word-wise fallback for any trivially copyable whole-word element. Native
 // vector specializations below retain their single-instruction fast path.

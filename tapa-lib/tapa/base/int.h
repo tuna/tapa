@@ -68,6 +68,11 @@ struct rtype {
 
 namespace internal {
 
+template <int W>
+struct IntegerWidth<tapa::u<W>> : std::integral_constant<int, W> {};
+template <int W>
+struct IntegerWidth<tapa::i<W>> : std::integral_constant<int, W> {};
+
 // A finite double is exactly a signed integer times a power of two.
 inline std::pair<int64_t, int> binary_parts(double x) {
   constexpr int digits = std::numeric_limits<double>::digits;
