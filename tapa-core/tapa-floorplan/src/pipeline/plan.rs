@@ -1125,31 +1125,21 @@ mod tests {
                 "tapa_hs_pipeline.v: {parameter}"
             );
         }
-        for (name, source) in [
-            (
-                "fifo.v",
-                include_str!("../../../tapa-codegen/assets/verilog/fifo.v"),
-            ),
-            (
-                "relay_station.v",
-                include_str!("../../../tapa-codegen/assets/verilog/relay_station.v"),
-            ),
-        ] {
-            let source = squeeze(source);
-            let branch = |text: &str| {
-                source
-                    .find(text)
-                    .unwrap_or_else(|| panic!("{name}: no `{text}`"))
-            };
-            let uram = branch("if(DATA_WIDTH>=36&&DEPTH>=4096)begin:uram");
-            let bram = branch("elseif(DEPTH>=128)begin:bram");
-            let srl = branch("endelsebegin:srl");
-            assert!(uram < bram && bram < srl, "{name}: branch order");
-            assert!(
-                source[uram..bram].contains(r#".MEM_STYLE("ultra")"#),
-                "{name}: URAM style"
-            );
-        }
+        let relay = squeeze(include_str!(
+            "../../../tapa-codegen/assets/verilog/relay_station.v"
+        ));
+        assert!(relay.contains(concat!(
+            "fifo#(.DATA_WIDTH(DATA_WIDTH),.ADDR_WIDTH(ADDR_WIDTH),.DEPTH(DEPTH),",
+            ".EARLY_BACKPRESSURE(1),.GRACE_PERIOD(GRACE_PERIOD))storage("
+        )));
+        let fifo = squeeze(include_str!("../../../tapa-codegen/assets/verilog/fifo.v"));
+        assert!(fifo.contains("if(DEPTH==1&&EARLY_BACKPRESSURE==0)begin:d1fifo_fwd#("));
+        assert!(fifo.contains(concat!(
+            "elseif(DEPTH>=128)begin:ram",
+            r#"localparamStyle=DATA_WIDTH>=36&&DEPTH>=4096?"ultra":"block";"#,
+            "fifo_bram#(.MEM_STYLE(Style),"
+        )));
+        assert!(fifo.contains("endelsebegin:srlfifo_srl#("));
         (body_level * 2 + 2) + depth + 4
     }
 
@@ -1160,7 +1150,7 @@ mod tests {
     ///   `REAL_DEPTH = GRACE_PERIOD + DEPTH + 4` entries, with
     ///   `GRACE_PERIOD = BODY_LEVEL * 2 + 2`; AXI channels instantiate it
     ///   with `DEPTH` 2;
-    /// - `fifo.v` and `relay_station.v` store a FIFO in URAM from 36 bits by
+    /// - both kinds of FIFO use `fifo.v` to select URAM from 36 bits by
     ///   4096 entries, else in block RAM from 128 entries, else in SRLs.
     #[test]
     fn storage_model_matches_the_codegen_rtl() {

@@ -227,9 +227,12 @@ route stages are individual `Slot` coordinates. The state file encodes them
 as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
-Ordinary FIFOs and pipeline tails share `fifo_bram` for block RAM and
-UltraRAM. A tail lowers ready early to cover the return path. It still
-stores writes already in flight until the RAM reaches physical capacity.
+Ordinary FIFOs and pipeline tails share the storage selection in `fifo.v`.
+A one-entry ordinary FIFO uses a forwarding register. Deeper FIFOs use
+shift registers below 128 entries, then block RAM, with UltraRAM from
+36 bits by 4,096 entries. A tail lowers ready early to cover the return
+path and stores writes already in flight. Its shift-register read address
+has a separate fanout-limited register.
 
 The CLI writes the state file and its small JSON side artifacts atomically
 through `tapa-core/tapa-cli/src/state/json.rs`. Vendor tools still write their

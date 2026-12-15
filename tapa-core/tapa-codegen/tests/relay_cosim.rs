@@ -104,7 +104,7 @@ const SCENARIO: &str = r#"
 
 #[test]
 fn srl_tail_address_is_retimed_and_fanout_limited() {
-    let source = String::from_utf8(asset_source("relay_station.v")).expect("relay RTL is UTF-8");
+    let source = String::from_utf8(asset_source("fifo_srl.v")).expect("SRL RTL is UTF-8");
     assert!(source.contains("(* max_fanout = 128 *) reg [REAL_ADDR_WIDTH - 1:0] shiftReg_addr;"));
     assert!(source.contains("shiftReg_addr <= mOutPtrMinusOne[REAL_ADDR_WIDTH]"));
     assert!(source.contains("shiftReg_addr <= mOutPtrPlusOne[REAL_ADDR_WIDTH]"));

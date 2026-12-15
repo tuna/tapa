@@ -47,7 +47,9 @@ localparam DepthM1 = DEPTH[ADDR_WIDTH-1:0] - 1'd1;
 
 // A relay must still accept the writes already in flight when it reports
 // almost full. Only the upstream ready signal uses the earlier threshold.
-assign if_full_n  = EARLY_BACKPRESSURE ? ~(used >= DEPTH - 1 - GRACE_PERIOD) : full_n;
+localparam CountWidth = ADDR_WIDTH < 32 ? 32 : ADDR_WIDTH;
+wire [CountWidth-1:0] occupancy = {{(CountWidth-ADDR_WIDTH){1'b0}}, used};
+assign if_full_n  = EARLY_BACKPRESSURE != 0 ? ~(occupancy >= DEPTH - 1 - GRACE_PERIOD) : full_n;
 assign if_empty_n = dout_valid;
 assign if_dout    = dout_buf;
 assign push       = full_n & if_write_ce & if_write;

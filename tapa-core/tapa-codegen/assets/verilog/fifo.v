@@ -4,7 +4,9 @@
 module fifo #(
   parameter DATA_WIDTH = 32,
   parameter ADDR_WIDTH = 5,
-  parameter DEPTH      = 32
+  parameter DEPTH      = 32,
+  parameter EARLY_BACKPRESSURE = 0,
+  parameter GRACE_PERIOD = 0
 ) (
   input wire clk,
   input wire reset,
@@ -23,7 +25,7 @@ module fifo #(
 );
 
 generate
-  if (DEPTH == 1) begin : d1
+  if (DEPTH == 1 && EARLY_BACKPRESSURE == 0) begin : d1
     fifo_fwd #(
       .DATA_WIDTH(DATA_WIDTH)
     ) unit (
@@ -40,32 +42,15 @@ generate
       .if_read   (if_read),
       .if_dout   (if_dout)
     );
-  end else if (DATA_WIDTH >= 36 && DEPTH >= 4096) begin : uram
+  end else if (DEPTH >= 128) begin : ram
+    localparam Style = DATA_WIDTH >= 36 && DEPTH >= 4096 ? "ultra" : "block";
     fifo_bram #(
-      .MEM_STYLE ("ultra"),
+      .MEM_STYLE(Style),
       .DATA_WIDTH(DATA_WIDTH),
       .ADDR_WIDTH(ADDR_WIDTH),
-      .DEPTH     (DEPTH)
-    ) unit (
-      .clk  (clk),
-      .reset(reset),
-
-      .if_full_n  (if_full_n),
-      .if_write_ce(if_write_ce),
-      .if_write   (if_write),
-      .if_din     (if_din),
-
-      .if_empty_n(if_empty_n),
-      .if_read_ce(if_read_ce),
-      .if_read   (if_read),
-      .if_dout   (if_dout)
-    );
-  end else if (DEPTH >=128) begin : bram
-    fifo_bram #(
-      .MEM_STYLE ("block"),
-      .DATA_WIDTH(DATA_WIDTH),
-      .ADDR_WIDTH(ADDR_WIDTH),
-      .DEPTH     (DEPTH)
+      .DEPTH     (DEPTH),
+      .EARLY_BACKPRESSURE(EARLY_BACKPRESSURE),
+      .GRACE_PERIOD(GRACE_PERIOD)
     ) unit (
       .clk  (clk),
       .reset(reset),
@@ -84,7 +69,9 @@ generate
     fifo_srl #(
       .DATA_WIDTH(DATA_WIDTH),
       .ADDR_WIDTH(ADDR_WIDTH),
-      .DEPTH     (DEPTH)
+      .DEPTH     (DEPTH),
+      .EARLY_BACKPRESSURE(EARLY_BACKPRESSURE),
+      .GRACE_PERIOD(GRACE_PERIOD)
     ) unit (
       .clk  (clk),
       .reset(reset),
