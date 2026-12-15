@@ -5,7 +5,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -265,7 +264,8 @@ class async_mmap : public mmap<T> {
     };
     const auto send = [&](const auto& value) {
       using beat = internal::write_beat<T>;
-      using parts = std::array<beat, sizeof(value) / sizeof(beat)>;
+      using item = std::remove_reference_t<decltype(value)>;
+      using parts = typename internal::bulk_layout<beat, item>::elements;
       for (const auto& part : ::tapa::bit_cast<parts>(value)) {
         while (!requests.try_write(part)) drain();
       }

@@ -1,21 +1,17 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 
 #include "tapa/base/mmap.h"
+#include "tapa/base/stream.h"
 #include "tapa/base/util.h"
+
+#include "tapa/base/directives.inc"
 
 // The PL movers that serve an AI Engine task's async_mmap. TAPA instantiates
 // one per direction a port uses, bound to the memory the port is bound to;
 // the AI Engine task's requests and data reach them over PLIO. The same code
 // runs in software when the AI Engine side is simulated.
-#if defined(TAPA_TARGET_XILINX_HLS_)
-#define TAPA_MOVER_PIPELINE _Pragma("HLS pipeline II = 1")
-#else
-#define TAPA_MOVER_PIPELINE
-#endif
-
 namespace tapa {
 namespace internal {
 
@@ -30,7 +26,7 @@ void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
   int64_t sent = 0;       // elements sent back
   bool ending = false;
   for (;;) {
-    TAPA_MOVER_PIPELINE
+    TAPA_PRAGMA(HLS pipeline II = 1)
     // Decided on the last iteration's state, off this iteration's path.
     if (ending && sent == requested) break;
     burst request;
@@ -67,18 +63,16 @@ void forward_writes(tapa::async_mmap<T>& mem,
                     tapa::istream<write_beat<T>>& requests,
                     Responses& responses) {
   using beat = write_beat<T>;
-  constexpr int kHeader = sizeof(burst) / sizeof(beat);
-  constexpr int kData = sizeof(T) / sizeof(beat);
-  std::array<beat, kHeader> header;
-  std::array<beat, kData> data;
-  int part = 0;           // beats of the current header or element
+  typename bulk_layout<beat, burst>::elements header;
+  typename bulk_layout<beat, T>::elements data;
+  unsigned part = 0;      // beats of the current header or element
   int64_t left = 0;       // elements of data still to come for it
   int64_t requested = 0;  // elements requested
   int64_t acked = 0;      // elements the memory acknowledged
   uint16_t pending = 0;   // count from the last response, up to 256
   bool ending = false;
   for (bool done = false; !done;) {
-    TAPA_MOVER_PIPELINE
+    TAPA_PRAGMA(HLS pipeline II = 1)
     // Keep the 64-bit comparison off the FIFO enables.
     done = ending && acked == requested;
     beat value;
@@ -87,16 +81,16 @@ void forward_writes(tapa::async_mmap<T>& mem,
       if (left > 0) {
         // Fixed indices let HLS shift in a beat each cycle. A write at
         // data[part] can infer a RAM that stalls the whole loop.
-        for (int i = 1; i < kData; ++i) data[i - 1] = data[i];
-        data[kData - 1] = value;
-        if (++part == kData) {
+        for (unsigned i = 1; i < data.size(); ++i) data[i - 1] = data[i];
+        data.back() = value;
+        if (++part == data.size()) {
           part = 0;
           mem.write_data.write(::tapa::bit_cast<T>(data));
           --left;
         }
       } else {
         header[part] = value;
-        if (++part == kHeader) {
+        if (++part == header.size()) {
           part = 0;
           const burst request = ::tapa::bit_cast<burst>(header);
           if (ends_requests(request)) {
@@ -137,5 +131,5 @@ void serve_writes(tapa::async_mmap<T>& mem,
 }  // namespace internal
 }  // namespace tapa
 
-// Expansion already happened above; nothing downstream should see these.
-#undef TAPA_MOVER_PIPELINE
+#undef TAPA_FUNC
+#undef TAPA_PRAGMA
