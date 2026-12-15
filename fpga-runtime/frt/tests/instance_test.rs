@@ -1,4 +1,8 @@
 use frt::{BufferAccess, HostBuffer, Simulator};
+#[cfg(target_os = "linux")]
+use frt_cosim::{context::CosimContext, metadata::KernelSpec};
+#[cfg(target_os = "linux")]
+use frt_shm::control::{Reply, Request, REPLY_BYTES};
 use frt_shm::SharedMemoryQueue;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,10 +36,14 @@ fn ensure_verilator() -> bool {
         );
         return true;
     }
-    Command::new("verilator")
+    let found = Command::new("verilator")
         .arg("--version")
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if !found {
+        eprintln!("skipping: verilator not found in PATH");
+    }
+    found
 }
 
 fn dpi_library_name(package: &str) -> String {
@@ -152,17 +160,11 @@ fn check_manual_stream_output(queue: &SharedMemoryQueue) {
     assert!(queue.is_empty(), "output stream contains duplicate tokens");
 }
 
-#[test]
-fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
-    if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
-        return;
-    }
-    ensure_dpi_lib_built("frt-dpi-verilator");
+const INITIAL_WORD: u32 = 10;
 
-    let zip_path = make_manual_zip();
-    let mut mmap_word = [10u32];
-    let mut instance = frt::open(&zip_path, &Simulator::Verilator).expect("open cosim instance");
+fn run_manual_mmap(path: &Path, bind: impl FnOnce(&mut dyn frt::Device)) -> u32 {
+    let mut mmap_word = [INITIAL_WORD];
+    let mut instance = frt::open(path, &Simulator::Verilator).expect("open cosim instance");
 
     // SAFETY: the array outlives the instance and is idle during transfers.
     let buffer = unsafe {
@@ -175,36 +177,46 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     .expect("mmap word");
     instance.set_buffer_arg(0, buffer).expect("set mmap arg");
 
-    let loopback = manual_loopback();
-    for index in [1, 3] {
-        instance
-            .set_stream_arg(index, &loopback.path().to_string_lossy())
-            .expect("bind loopback");
-    }
-
-    let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
-    end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
-    instance
-        .set_stream_arg(2, &end_queue.path().to_string_lossy())
-        .expect("bind 7-bit input");
-
+    bind(instance.as_mut());
     instance.write_to_device().expect("write_to_device");
     instance.exec().expect("exec");
     instance.read_from_device().expect("read_from_device");
     instance.finish().expect("finish");
 
-    assert_eq!(mmap_word[0], 17);
+    mmap_word[0]
+}
+
+#[test]
+fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
+    if !ensure_verilator() {
+        return;
+    }
+    ensure_dpi_lib_built("frt-dpi-verilator");
+
+    let zip_path = make_manual_zip();
+    let loopback = manual_loopback();
+    let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
+    end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
+    let result = run_manual_mmap(&zip_path, |instance| {
+        for index in [1, 3] {
+            instance
+                .set_stream_arg(index, &loopback.path().to_string_lossy())
+                .expect("bind loopback");
+        }
+        instance
+            .set_stream_arg(2, &end_queue.path().to_string_lossy())
+            .expect("bind 7-bit input");
+    });
+    assert_eq!(result, 17);
     assert!(end_queue.is_empty(), "7-bit EoT was not consumed");
     check_manual_stream_output(&loopback);
 }
 
 #[cfg(target_os = "linux")]
 fn run_xsim_manual_roundtrip(monitor: &str) {
-    use frt_cosim::context::CosimContext;
     use frt_cosim::metadata::load_spec;
 
     if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
         return;
     }
     let (spec, _extracted) = load_spec(&make_manual_zip()).expect("load manual kernel");
@@ -214,7 +226,7 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
         .get_mut("a")
         .expect("mmap")
         .as_mut_slice()
-        .copy_from_slice(&10u32.to_le_bytes());
+        .copy_from_slice(&INITIAL_WORD.to_le_bytes());
     let loopback = manual_loopback();
     for index in [1, 3] {
         ctx.bind_stream_path(&spec.args[index].name, &loopback.path().to_string_lossy())
@@ -274,11 +286,7 @@ fn libcxx_archive(dist: &Path, name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_xsim_testbench(
-    spec: &frt_cosim::metadata::KernelSpec,
-    ctx: &frt_cosim::context::CosimContext,
-    monitor: &str,
-) -> Result<(), String> {
+fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> Result<(), String> {
     use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
 
     let dpi_lib = ensure_dpi_lib_built("frt-dpi-xsim");
@@ -383,7 +391,7 @@ fn run_xsim_testbench(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("run Xsim testbench");
-    let run = finish_testbench(child, ctx);
+    let run = finish_testbench(child, ctx, None);
     if run.status.success() {
         return Ok(());
     }
@@ -454,20 +462,56 @@ end
 }
 
 #[cfg(target_os = "linux")]
+const CONTROL_REPLIES: [Reply; 2] = [Reply::Value(2), Reply::Done];
+
+#[cfg(target_os = "linux")]
+fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<(), String> {
+    use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
+
+    if xsim {
+        return run_xsim_testbench(spec, ctx, "");
+    }
+    let runner = VerilatorRunner {
+        dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
+    };
+    let dir = tempfile::tempdir().expect("testbench directory");
+    runner
+        .prepare(spec, ctx, dir.path())
+        .expect("prepare Verilator");
+    let child = runner
+        .spawn(spec, ctx, dir.path())
+        .expect("start Verilator");
+    let status = finish_testbench(child, ctx, Some(10)).status;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Verilator failed: {status}"))
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn finish_testbench(
     mut child: std::process::Child,
-    ctx: &frt_cosim::context::CosimContext,
+    ctx: &CosimContext,
+    default_timeout_secs: Option<u64>,
 ) -> std::process::Output {
-    if let Some(control) = &ctx.control {
-        // Wait for the queued read and kernel completion, in either order.
+    let control = ctx.control.as_ref().map(|control| {
         let replies = SharedMemoryQueue::open(&control.entry().replies).expect("replies");
+        (control, replies)
+    });
+    // Rings need host-driven shutdown within 5s on both backends. Otherwise
+    // Xsim uses its cycle limit and Verilator supplies a wall clock limit.
+    if let Some(seconds) = control.as_ref().map(|_| 5).or(default_timeout_secs) {
         let start = std::time::Instant::now();
         let mut finished = false;
         while child.try_wait().expect("poll simulator").is_none() {
-            if !finished && replies.head_tail().1 >= 2 {
-                finished = control.try_finish();
+            // Wait for the queued read and kernel completion, in either order.
+            if let Some((control, replies)) = &control {
+                if !finished && replies.head_tail().1 >= CONTROL_REPLIES.len() as u64 {
+                    finished = control.try_finish();
+                }
             }
-            if start.elapsed().as_secs() >= 5 {
+            if start.elapsed().as_secs() >= seconds {
                 child.kill().expect("stop stalled simulator");
                 break;
             }
@@ -480,10 +524,7 @@ fn finish_testbench(
 #[test]
 #[cfg(target_os = "linux")]
 fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
-    use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
-    use frt_shm::control::{Reply, Request, REPLY_BYTES};
     if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
         return;
     }
     let (mut spec, _dir) =
@@ -499,7 +540,7 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
         },
     ));
     for xsim in [true, false] {
-        let mut ctx = frt_cosim::context::CosimContext::new(&spec).expect("create cosim context");
+        let mut ctx = CosimContext::new(&spec).expect("create cosim context");
         ctx.resize_buffer("a", 4).expect("resize mmap");
         ctx.streams["s"]
             .try_push(&pack_stream_elem_u32(7, false))
@@ -510,24 +551,17 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
             .expect("requests")
             .try_push(&Request::Read { offset: 0x1c }.encode())
             .expect("queue read");
-        if xsim {
-            run_xsim_testbench(&spec, &ctx, "").expect("Xsim control transfers");
-        } else {
-            let runner = VerilatorRunner {
-                dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
-            };
-            let dir = tempfile::tempdir().expect("testbench directory");
-            runner.prepare(&spec, &ctx, dir.path()).expect("prepare");
-            let child = runner.spawn(&spec, &ctx, dir.path()).expect("spawn");
-            assert!(finish_testbench(child, &ctx).status.success());
-        }
+        run_testbench(&spec, &ctx, xsim).expect("control transfers");
         let replies = SharedMemoryQueue::open(&queues.replies).expect("replies");
         let mut reply = [0; REPLY_BYTES];
-        let values = [(); 2].map(|()| {
+        let values = CONTROL_REPLIES.map(|_| {
             assert!(replies.pop_into(&mut reply));
             Reply::decode(&reply).expect("valid reply")
         });
-        assert!(values.contains(&Reply::Value(2)) && values.contains(&Reply::Done));
+        assert!(
+            CONTROL_REPLIES.iter().all(|event| values.contains(event)),
+            "{values:?}"
+        );
         assert!(replies.is_empty());
         assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
     }
@@ -536,51 +570,30 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
 #[test]
 fn open_cosim_verilator_xo_mmap_axis_roundtrip() {
     if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
         return;
     }
     ensure_dpi_lib_built("frt-dpi-verilator");
 
     let xo_path = make_manual_xo();
-    let mut mmap_word = [10u32];
-    let mut instance = frt::open(&xo_path, &Simulator::Verilator).expect("open cosim instance");
-
-    // SAFETY: the array outlives the instance and is idle during transfers.
-    let buffer = unsafe {
-        HostBuffer::from_raw_parts(
-            mmap_word.as_mut_ptr().cast(),
-            std::mem::size_of_val(&mmap_word),
-            BufferAccess::ReadWrite,
-        )
-    }
-    .expect("mmap word");
-    instance.set_buffer_arg(0, buffer).expect("set mmap arg");
-    instance
-        .set_scalar_arg(2, &2u64.to_le_bytes())
-        .expect("set scalar arg");
-
-    let stream_name = format!("manual_axis_{}_{}", std::process::id(), mmap_word[0]);
+    let stream_name = format!("manual_axis_{}_{}", std::process::id(), INITIAL_WORD);
     let stream_q = SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
     stream_q
         .try_push(&pack_stream_elem_u32(7, false))
         .expect("push stream word");
-    let stream_path = stream_q.path().to_string_lossy().to_string();
-    instance
-        .set_stream_arg(1, &stream_path)
-        .expect("set stream shm path");
-
-    instance.write_to_device().expect("write_to_device");
-    instance.exec().expect("exec");
-    instance.read_from_device().expect("read_from_device");
-    instance.finish().expect("finish");
-
-    assert_eq!(mmap_word[0], 19);
+    let result = run_manual_mmap(&xo_path, |instance| {
+        instance
+            .set_scalar_arg(2, &2u64.to_le_bytes())
+            .expect("set scalar arg");
+        instance
+            .set_stream_arg(1, &stream_q.path().to_string_lossy())
+            .expect("set stream shm path");
+    });
+    assert_eq!(result, 19);
 }
 
 #[test]
 fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
     if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
         return;
     }
     ensure_dpi_lib_built("frt-dpi-verilator");
@@ -654,13 +667,10 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
 #[test]
 #[cfg(target_os = "linux")]
 fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
-    use frt_cosim::context::CosimContext;
-    use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec, Mode};
-    use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
+    use frt_cosim::metadata::{ArgKind, ArgSpec, Mode};
     use std::collections::HashMap;
 
     if !ensure_verilator() {
-        eprintln!("skipping: verilator not found in PATH");
         return;
     }
     let spec = KernelSpec {
@@ -703,37 +713,7 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
             .as_mut_slice()
             .copy_from_slice(&initial);
         let name = if xsim { "Xsim" } else { "Verilator" };
-        let result = if xsim {
-            run_xsim_testbench(&spec, &ctx, "")
-        } else {
-            let runner = VerilatorRunner {
-                dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
-            };
-            let tmp = tempfile::tempdir().expect("Verilator work directory");
-            runner
-                .prepare(&spec, &ctx, tmp.path())
-                .expect("prepare Verilator");
-            let mut child = runner
-                .spawn(&spec, &ctx, tmp.path())
-                .expect("start Verilator");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let status = loop {
-                if let Some(status) = child.try_wait().expect("poll Verilator") {
-                    break status;
-                }
-                if std::time::Instant::now() >= deadline {
-                    child.kill().expect("stop timed-out Verilator");
-                    break child.wait().expect("reap Verilator");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            };
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!("{name} failed: {status}"))
-            }
-        };
-        if let Err(error) = result {
+        if let Err(error) = run_testbench(&spec, &ctx, xsim) {
             failures.push(error);
         } else if ctx.buffers["a"].as_slice() != expected {
             failures.push(format!(
