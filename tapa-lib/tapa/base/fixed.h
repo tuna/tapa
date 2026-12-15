@@ -413,25 +413,6 @@ inline auto operator/(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
       internal::aligned<f1 + internal::imax(f2, 0)>(lhs) / rhs.V);
 }
 
-#define TAPA_FIXED_COMPARE(op)                                             \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, \
-            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
-  inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,   \
-                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) { \
-    constexpr int f = internal::imax(W1 - I1, W2 - I2);                    \
-    using internal::alignment;                                             \
-    return internal::aligned<f, alignment::compare_left>(lhs)              \
-        op internal::aligned<f, alignment::compare_right>(rhs);            \
-  }
-
-TAPA_FIXED_COMPARE(==)
-TAPA_FIXED_COMPARE(!=)
-TAPA_FIXED_COMPARE(<)
-TAPA_FIXED_COMPARE(<=)
-TAPA_FIXED_COMPARE(>)
-TAPA_FIXED_COMPARE(>=)
-#undef TAPA_FIXED_COMPARE
-
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline auto operator-(const fixed_base<W, I, S, Q, O, N>& x) {
   return internal::with_fraction<W - I>(decltype(x.V)(0) - x.V);
@@ -477,13 +458,6 @@ TAPA_FIXED_MIXED_OP(+, true)
 TAPA_FIXED_MIXED_OP(-, true)
 TAPA_FIXED_MIXED_OP(*, true)
 TAPA_FIXED_MIXED_OP(/, !internal::is_builtin_int<T>::value)
-TAPA_FIXED_MIXED_OP(==, true)
-TAPA_FIXED_MIXED_OP(!=, true)
-TAPA_FIXED_MIXED_OP(<, true)
-TAPA_FIXED_MIXED_OP(<=, true)
-TAPA_FIXED_MIXED_OP(>, true)
-TAPA_FIXED_MIXED_OP(>=, true)
-#undef TAPA_FIXED_MIXED_OP
 
 // A plain integer dividend: the vendor types the quotient as if the integer
 // were the divisor. The raw quotient converts to that type, so
@@ -497,7 +471,17 @@ inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
 
 // Only floating comparisons use double. Converting integral operands
 // through double would lose bits beyond the mantissa.
-#define TAPA_FIXED_FLOAT_COMPARE(op)                                        \
+#define TAPA_FIXED_COMPARE(op)                                              \
+  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2,  \
+            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                  \
+  inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,    \
+                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {  \
+    constexpr int f = internal::imax(W1 - I1, W2 - I2);                     \
+    using internal::alignment;                                              \
+    return internal::aligned<f, alignment::compare_left>(lhs)               \
+        op internal::aligned<f, alignment::compare_right>(rhs);             \
+  }                                                                         \
+  TAPA_FIXED_MIXED_OP(op, true)                                             \
   template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,    \
             typename = internal::enable_if_floating<T>>                     \
   inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs, T rhs) { \
@@ -509,13 +493,14 @@ inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
     return static_cast<double>(lhs) op rhs.to_double();                     \
   }
 
-TAPA_FIXED_FLOAT_COMPARE(==)
-TAPA_FIXED_FLOAT_COMPARE(!=)
-TAPA_FIXED_FLOAT_COMPARE(<)
-TAPA_FIXED_FLOAT_COMPARE(<=)
-TAPA_FIXED_FLOAT_COMPARE(>)
-TAPA_FIXED_FLOAT_COMPARE(>=)
-#undef TAPA_FIXED_FLOAT_COMPARE
+TAPA_FIXED_COMPARE(==)
+TAPA_FIXED_COMPARE(!=)
+TAPA_FIXED_COMPARE(<)
+TAPA_FIXED_COMPARE(<=)
+TAPA_FIXED_COMPARE(>)
+TAPA_FIXED_COMPARE(>=)
+#undef TAPA_FIXED_COMPARE
+#undef TAPA_FIXED_MIXED_OP
 
 // The vendor's ap_fixed text (Vitis 2025.2), quirks included.
 //
