@@ -1,5 +1,6 @@
 //! Enriched topology, attached RTL and memory connection plans.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -93,7 +94,7 @@ pub struct ModulePorts<'a> {
     pub async_fifos: crate::passes::async_mmap::FifoMembers<'a>,
     pub task: Option<&'a tapa_ir::Task>,
     declarations: Option<(&'a str, Arc<PortDeclarations<'a>>)>,
-    by_name: HashMap<&'a str, &'a Port>,
+    by_name: HashMap<&'a str, (&'a Port, OnceCell<Option<u32>>)>,
 }
 
 impl<'a> ModulePorts<'a> {
@@ -108,7 +109,7 @@ impl<'a> ModulePorts<'a> {
             .ports
             .iter()
             .rev()
-            .map(|p| (p.name.as_str(), p))
+            .map(|p| (p.name.as_str(), (p, OnceCell::new())))
             .collect();
         let mut header = Self {
             module,
@@ -146,15 +147,19 @@ impl<'a> ModulePorts<'a> {
         if self.task?.level != tapa_ir::TaskLevel::Upper {
             return None;
         }
-        self.scalar(&self.controls.offset(base))
+        self.scalar(&self.controls.offset(base)).map(|(pin, _)| pin)
     }
 
     pub fn pin(&self, name: &str) -> Option<&'a Port> {
-        self.by_name.get(name).copied()
+        self.by_name.get(name).map(|entry| entry.0)
     }
 
-    pub fn scalar(&self, name: &str) -> Option<&'a Port> {
-        self.pin(self.pins.scalar(name).unwrap_or(name))
+    /// Resolve parameter bounds at most once per physical scalar,
+    /// regardless of how many times the task is instantiated.
+    pub fn scalar(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
+        let (pin, width) = self.by_name.get(self.pins.scalar(name).unwrap_or(name))?;
+        let bits = width.get_or_init(|| pin.bit_width_with_parameters(&self.module.parameters));
+        Some((pin, *bits))
     }
 
     pub fn bus_pin(&self, name: &str) -> Option<&'a Port> {

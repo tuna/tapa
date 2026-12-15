@@ -722,11 +722,6 @@ fn resolve_scalar_width(
     declaration: Option<&tapa_ir::Port>,
     port_name: &str,
 ) -> Result<u32, CodegenError> {
-    let rtl_width = ports.and_then(|ports| {
-        ports
-            .scalar(port_name)?
-            .bit_width_with_parameters(&ports.module.parameters)
-    });
     let topology_width = declaration
         .filter(|port| port.cat.is_scalar() && port.width > 0)
         .map(|port| port.width)
@@ -735,7 +730,7 @@ fn resolve_scalar_width(
                 "cannot resolve topology scalar width for `{child_name}.{port_name}`",
             ))
         })?;
-    if let Some(rtl_width) = rtl_width {
+    if let Some((_, Some(rtl_width))) = ports.and_then(|p| p.scalar(port_name)) {
         if rtl_width != topology_width {
             return Err(invalid_floorplan(format!(
                 "scalar width mismatch for `{child_name}.{port_name}`: topology is {topology_width} bits but RTL is {rtl_width} bits",

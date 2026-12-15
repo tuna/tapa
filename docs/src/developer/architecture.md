@@ -108,9 +108,11 @@ projection and parsed HLS modules. A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per
-original module. Upper ports and child connections share each resolved
-frame path. An upper task drops the replaced FIFO pins together before
-adding any frame ports. This lets a frame signal reuse the name of
+original module. When a controller needs a scalar pin's width, the pin
+index resolves its parameter bounds once for all invocations.
+Upper ports and child connections share each resolved frame path.
+An upper task drops the replaced FIFO pins together before adding
+any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
 Both bridge wiring and floorplanning use the same index of
 `async_mmap` FIFO pins by memory and AXI channel. Only unconditional constant

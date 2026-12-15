@@ -184,19 +184,15 @@ impl LocalControl<'_> {
         port_name: &str,
         declaration: Option<&tapa_ir::Port>,
     ) -> Option<Width> {
-        if let Some(ports) = ports {
-            if let Some(port) = ports.scalar(port_name) {
-                // A child's parameters are out of scope in the parent and FSM.
-                // Preserve literal ranges and opaque HLS expressions verbatim.
-                return match port.bit_width_with_parameters(&ports.module.parameters) {
-                    Some(width) if port.bit_width().is_none() => Width::bits(width),
-                    _ => port.width.clone(),
-                };
-            }
+        match ports.and_then(|p| p.scalar(port_name)) {
+            // A child's parameters are out of scope in the parent and FSM.
+            // Preserve literal ranges and opaque HLS expressions verbatim.
+            Some((pin, Some(bits))) if pin.bit_width().is_none() => Width::bits(bits),
+            Some((pin, _)) => pin.width.clone(),
+            None => declaration
+                .filter(|port| port.cat.is_scalar())
+                .and_then(|port| Width::bits(port.width)),
         }
-        declaration
-            .filter(|port| port.cat.is_scalar())
-            .and_then(|port| Width::bits(port.width))
     }
 }
 
