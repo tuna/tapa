@@ -897,6 +897,12 @@ struct stream_access {
   static stream_use use(const basic_stream<T>& stream, bool task_reads) {
     return {task_reads, CHECK_NOTNULL(stream.queue)};
   }
+
+  // Borrow the checked backing lane only until the use owns its queue.
+  template <typename T>
+  static stream_use lane(const basic_streams<T>& view, int i, bool reads) {
+    return use(view[i], reads);
+  }
 };
 
 template <typename T>
@@ -962,7 +968,7 @@ struct stream_direction : std::true_type {
   static void visit(const View& view, Fn fn) {
     if constexpr (is_stream_array<View>) {
       for (uint64_t i = 0; i < View::length; ++i)
-        fn(stream_access::use<T>(view[i], Reads));
+        fn(stream_access::lane(view, i, Reads));
     } else {
       fn(stream_access::use<T>(view, Reads));
     }
