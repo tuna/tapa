@@ -11,7 +11,7 @@
 //! objective. A lexicographic second solve then pins the achieved objective
 //! and minimizes the sum of candidate-path indices to break ties.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::device::model::Device;
@@ -81,35 +81,6 @@ pub enum RouteError {
     /// capacity-respecting selected-path assignment.
     #[error("invalid routing solution: {0}")]
     InvalidSolution(String),
-}
-
-/// Check endpoint, grid, simplicity, and adjacency invariants for a route.
-fn validate_path(
-    net_index: usize,
-    net: &RouteNet,
-    path: &[Cell],
-    device: &Device,
-) -> Result<(), RouteError> {
-    let invalid = |reason| Err(RouteError::InvalidPath { net_index, reason });
-    if path.first().copied() != Some(net.src) {
-        return invalid(format!("path must start at {:?}", net.src));
-    }
-    if path.last().copied() != Some(net.dst) {
-        return invalid(format!("path must end at {:?}", net.dst));
-    }
-    if let Some(&cell) = path.iter().find(|&&(x, y)| device.slot(x, y).is_none()) {
-        return invalid(format!("slot {cell:?} is outside the device"));
-    }
-    if path.iter().copied().collect::<BTreeSet<_>>().len() != path.len() {
-        return invalid("path revisits a slot".to_string());
-    }
-    if let Some([from, to]) = path
-        .windows(2)
-        .find(|hop| hop[0].0.abs_diff(hop[1].0) + hop[0].1.abs_diff(hop[1].1) != 1)
-    {
-        return invalid(format!("non-adjacent hop {from:?} -> {to:?}"));
-    }
-    Ok(())
 }
 
 /// Validate net endpoints before candidate generation.
@@ -193,12 +164,16 @@ fn candidates_for(
                 net.src, net.dst,
             )));
         }
-        // Every invariant `validate_path` checks — endpoints, in-grid, simple,
-        // adjacent — depends only on the pair and the device, so validating the
-        // first net that uses a set covers every later net that shares it.
         let mut set = Vec::with_capacity(routes.len());
         for cells in routes {
-            validate_path(net_index, net, &cells, device)?;
+            // enumerate_paths guarantees the endpoints, adjacency and no
+            // revisits. A caller can pass an unvalidated device with holes.
+            if let Some(&cell) = cells.iter().find(|&&(x, y)| device.slot(x, y).is_none()) {
+                return Err(RouteError::InvalidPath {
+                    net_index,
+                    reason: format!("slot {cell:?} is outside the device"),
+                });
+            }
             let bodies = budget.map_or_else(Vec::new, |b| (b.bodies)(&cells));
             let loads = limits
                 .iter()
