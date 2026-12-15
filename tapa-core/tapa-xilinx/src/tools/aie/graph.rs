@@ -653,15 +653,31 @@ mod tests {
         }
     }
 
-    fn plio(name: &str, input: bool, width: u32) -> AieStream {
+    fn kernel(task: &str) -> AieKernel {
+        AieKernel {
+            name: format!("{task}_0"),
+            task: task.into(),
+            call: task.into(),
+            ports: Vec::new(),
+            location: None,
+            stack_bytes: None,
+            ordered: false,
+        }
+    }
+
+    fn channel(name: &str, kind: AieStreamKind, words: u32) -> AieStream {
         AieStream {
             name: name.into(),
             fifo: name.into(),
-            words: width / 32,
+            words,
             frame: None,
-            kind: AieStreamKind::Plio { input, width },
+            kind,
             ring: None,
         }
+    }
+
+    fn plio(name: &str, input: bool, width: u32) -> AieStream {
+        channel(name, AieStreamKind::Plio { input, width }, width / 32)
     }
 
     fn source(task: &str) -> KernelSource {
@@ -674,31 +690,17 @@ mod tests {
     /// PL → `Fan` (a frame in, two channels out) → `Join` (runtime `n`,
     /// constant `k`) → PL; `Join` is pinned.
     fn partition() -> AiePartition {
-        let net = |name: &str| AieStream {
-            name: name.into(),
-            fifo: name.into(),
-            words: 4,
-            frame: None,
-            kind: AieStreamKind::Net { depth_words: 32 },
-            ring: None,
-        };
+        let net = |name| channel(name, AieStreamKind::Net { depth_words: 32 }, 4);
         AiePartition {
             kernels: vec![
                 AieKernel {
-                    name: "Fan_0".into(),
-                    task: "Fan".into(),
-                    call: "Fan".into(),
                     ports: vec![
                         port("in", streams(true, vec![0], Some(64))),
                         port("out", streams(false, vec![1, 2], None)),
                     ],
-                    location: None,
-                    stack_bytes: None,
-                    ordered: false,
+                    ..kernel("Fan")
                 },
                 AieKernel {
-                    name: "Join_0".into(),
-                    task: "Join".into(),
                     call: "Join<2>".into(),
                     ports: vec![
                         port("in", streams(true, vec![1, 2], None)),
@@ -726,6 +728,7 @@ mod tests {
                     location: Some(AieTile { column: 10, row: 1 }),
                     stack_bytes: Some(100),
                     ordered: true,
+                    ..kernel("Join")
                 },
             ],
             streams: vec![
@@ -752,13 +755,9 @@ mod tests {
         };
         let partition = AiePartition {
             kernels: vec![AieKernel {
-                name: "Scale_0".into(),
-                task: "Scale".into(),
-                call: "Scale".into(),
                 ports: vec![port("mem", AiePortKind::Memory(memory))],
-                location: None,
-                stack_bytes: None,
                 ordered: true,
+                ..kernel("Scale")
             }],
             streams: vec![
                 plio("Scale_0_mem_read_addr", false, 128),
@@ -1006,26 +1005,17 @@ mod tests {
     }
 
     fn frame_pass() -> (AiePartition, GraphOptions) {
-        let gmio = |name: &str, input| AieStream {
-            name: name.into(),
-            fifo: name.into(),
-            words: 4,
+        let gmio = |name, input| AieStream {
             frame: Some(16),
-            kind: AieStreamKind::Gmio { input },
-            ring: None,
+            ..channel(name, AieStreamKind::Gmio { input }, 4)
         };
         let partition = AiePartition {
             kernels: vec![AieKernel {
-                name: "Pass_0".into(),
-                task: "Pass".into(),
-                call: "Pass".into(),
                 ports: vec![
                     port("in", streams(true, vec![0], Some(16))),
                     port("out", streams(false, vec![1], Some(16))),
                 ],
-                location: None,
-                stack_bytes: None,
-                ordered: false,
+                ..kernel("Pass")
             }],
             streams: vec![gmio("src", true), gmio("dst", false)],
             run_forever: false,
@@ -1184,13 +1174,11 @@ mod tests {
     /// the output's count PLIO once its task returns: no drain run.
     #[test]
     fn a_ring_feeds_a_frame_buffer_and_its_writer_sends_the_count() {
-        let ring = |name: &str, fifo: &str, input, frame, role| AieStream {
-            name: name.into(),
+        let ring = |name, fifo: &str, input, frame, role| AieStream {
             fifo: fifo.into(),
-            words: 1,
             frame,
-            kind: AieStreamKind::Plio { input, width: 32 },
             ring: Some(role),
+            ..plio(name, input, 32)
         };
         let (mut partition, mut options) = frame_pass();
         partition.streams = vec![
