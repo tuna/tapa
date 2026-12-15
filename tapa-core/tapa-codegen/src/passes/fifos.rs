@@ -324,19 +324,18 @@ fn resolve_fifo_width(
 ) -> Result<u32, CodegenError> {
     let rtl = modules.get(&producer.reference.0).and_then(|header| {
         let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
-        let width =
-            |port: &tapa_rtl::port::Port| port.bit_width_with_parameters(&header.module.parameters);
         if let Some(binding) = producer.binding {
-            data.into_iter()
-                .filter_map(|suffix| header.stream(binding.port_name, suffix, false))
-                .find_map(width)
+            data.into_iter().find_map(|suffix| {
+                let pin = header.stream(binding.port_name, suffix, false)?;
+                header.pin_with_width(&pin.name)?.1
+            })
         } else {
             // Incomplete external topology may lack a logical port. Use
             // the first stream data signal with a known width.
             header
                 .bus_ports()
                 .filter(|(name, _)| data.iter().any(|suffix| name.ends_with(suffix)))
-                .find_map(|(_, pin)| width(pin))
+                .find_map(|(_, pin)| pin.bit_width_with_parameters(&header.module.parameters))
         }
     });
     rtl.or_else(|| {

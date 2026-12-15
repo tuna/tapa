@@ -294,10 +294,10 @@ impl Bridge {
             if !group.present {
                 continue;
             }
-            if let Some(pin) = group.request {
-                request_width =
-                    request_width.max(pin.bit_width_with_parameters(&module.module.parameters));
-            }
+            let bits = group
+                .request
+                .and_then(|pin| module.pin_with_width(&pin.name)?.1);
+            request_width = request_width.max(bits);
             channels.push(channel);
             if READ.contains(&channel) {
                 enabled.read |= group.idle != Some(true);
