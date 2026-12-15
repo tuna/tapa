@@ -401,9 +401,7 @@ impl Device for AieSimDevice {
     }
 
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        let mut bits = [0u8; 8];
-        let len = value.len().min(8);
-        bits[..len].copy_from_slice(&value[..len]);
+        let bits = frt_cosim::metadata::scalar_word(value);
         self.scalars.insert(index, u64::from_le_bytes(bits));
         Ok(())
     }

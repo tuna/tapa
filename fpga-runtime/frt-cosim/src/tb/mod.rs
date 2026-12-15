@@ -11,7 +11,9 @@ use std::sync::LazyLock;
 use tapa_protocol::{HlsPins, PortDir};
 
 use crate::error::{CosimError, Result};
-use crate::metadata::{memory_groups, normalized_scalar_bytes, ArgKind, ArgSpec, KernelSpec, Mode};
+use crate::metadata::{
+    memory_groups, normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode,
+};
 
 /// AXI-Lite channels as (testbench output, DUT acceptance).
 /// Each offered transfer is held independently until its own rising edge.
@@ -775,12 +777,10 @@ struct ScalarArg {
 impl ScalarArg {
     /// Only Vitis writes the little-endian value as AXI-Lite words.
     fn words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        let values = self.bytes.chunks(4).map(|chunk| {
-            let mut word = [0; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
-            u32::from_le_bytes(word)
-        });
-        self.registers.clone().step_by(4).zip(values)
+        self.registers
+            .clone()
+            .step_by(4)
+            .zip(scalar_words(&self.bytes))
     }
 }
 

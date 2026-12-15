@@ -7,7 +7,7 @@ use super::rings::{self, XrtRing};
 use crate::device::{bind_scalar, mmap_name, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
-use frt_cosim::metadata::{normalized_scalar_bytes, ArgKind, ArgSpec};
+use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::{HashMap, HashSet};
@@ -218,18 +218,15 @@ impl XrtDevice {
         self.rings.get(at)
     }
 
-    /// Starts the AI Engine graph, if any, with each runtime parameter set
-    /// to the low bytes of the scalar argument it carries (`values`, by
-    /// argument index): one iteration, or forever when some kernel never
-    /// returns.
-    fn start_graph(&mut self, values: &HashMap<u32, Vec<u8>>) -> Result<()> {
+    /// Start the graph with the same scalar bindings the PL kernel sees.
+    fn start_graph(&mut self) -> Result<()> {
         let Some(graph) = &mut self.graph else {
             return Ok(());
         };
         let (handle, has_run) = match &mut graph.control {
             Control::Pl(control) => {
                 return control.execute(
-                    &pl_control::start(&graph.meta, values)?,
+                    &pl_control::start(&graph.meta, &self.scalars)?,
                     graph.meta.run_forever,
                 )
             }
@@ -240,7 +237,7 @@ impl XrtDevice {
             let rc = unsafe { (self.api.graph_reset)(handle) };
             check(rc, "reset the AI Engine graph")?;
         }
-        update_rtps(self.api, handle, &graph.meta.rtps, values)?;
+        update_rtps(self.api, handle, &graph.meta.rtps, &self.scalars)?;
         let iterations = if graph.meta.run_forever { -1 } else { 1 };
         // SAFETY: live graph handle.
         let rc = unsafe { (self.api.graph_run)(handle, iterations) };
@@ -337,19 +334,15 @@ enum VaScalar {
 }
 
 fn va_scalar(id: u32, host_type: &str, bytes: &[u8]) -> Result<VaScalar> {
-    let le = |n: usize| {
-        let mut word = [0u8; 8];
-        word[..n.min(bytes.len())].copy_from_slice(&bytes[..n.min(bytes.len())]);
-        u64::from_le_bytes(word)
-    };
-    let low32 = || u32::try_from(le(4)).expect("le(4) reads at most four bytes");
+    let low32 = || u32::from_le_bytes(scalar_word(bytes));
+    let low64 = || u64::from_le_bytes(scalar_word(bytes));
     Ok(match host_type {
         "int" | "uint" => VaScalar::U32(low32()),
         "float" => VaScalar::Double(f64::from(f32::from_bits(low32()))),
-        "double" => VaScalar::Double(f64::from_bits(le(8))),
+        "double" => VaScalar::Double(f64::from_bits(low64())),
         _ => match bytes.len() {
             4 => VaScalar::U32(low32()),
-            n if n <= 8 => VaScalar::U64(le(8)),
+            n if n <= 8 => VaScalar::U64(low64()),
             n => {
                 return Err(FrtError::Xrt(format!(
                     "scalar argument {id} is {n} bytes wide; XRT passes scalars of at \
@@ -596,19 +589,17 @@ impl Device for XrtDevice {
     fn exec(&mut self) -> Result<()> {
         self.execution_state
             .ensure_not_running("start the kernel again", "XRT")?;
-        let mut values = HashMap::new();
         for arg in &self.args {
             match arg.kind {
                 ArgKind::Scalar { width } => {
-                    let raw = normalized_scalar_bytes(
-                        width,
-                        self.scalars.get(&arg.id).map(std::vec::Vec::as_slice),
-                    );
+                    // Missing scalars default to zero, including on the graph.
+                    let raw = self.scalars.entry(arg.id).or_default();
+                    *raw = normalized_scalar_bytes(width, Some(raw));
                     let index = c_int::try_from(arg.id)
                         .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", arg.id)))?;
                     // Each value has the type XRT reads for this argument
                     // (see `va_scalar`).
-                    let rc = match va_scalar(arg.id, &arg.host_type, &raw)? {
+                    let rc = match va_scalar(arg.id, &arg.host_type, raw)? {
                         // SAFETY: live run handle; XRT reads a 32-bit word.
                         VaScalar::U32(v) => unsafe {
                             (self.api.run_set_arg)(self.run.raw(), index, v)
@@ -623,7 +614,6 @@ impl Device for XrtDevice {
                         },
                     };
                     check(rc, format_args!("set scalar argument {}", arg.id))?;
-                    values.insert(arg.id, raw);
                 }
                 ArgKind::Mmap { .. } => {
                     // Already bound by `set_buffer_arg` or `set_stream_arg`;
@@ -642,7 +632,7 @@ impl Device for XrtDevice {
             }
         }
         // The graph runs first: it consumes the PL kernel's streams.
-        if let Err(error) = self.start_graph(&values) {
+        if let Err(error) = self.start_graph() {
             self.abort_graph()?;
             return Err(error);
         }

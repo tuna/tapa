@@ -166,10 +166,7 @@ impl AieRtp {
                 self.alias, self.arg
             ))
         })?;
-        let mut value = vec![0; self.bytes];
-        let n = scalar.len().min(self.bytes);
-        value[..n].copy_from_slice(&scalar[..n]);
-        Ok(value)
+        Ok(frt_cosim::metadata::scalar_word::<8>(scalar)[..self.bytes].to_vec())
     }
 }
 

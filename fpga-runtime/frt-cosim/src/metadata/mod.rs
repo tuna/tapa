@@ -279,6 +279,16 @@ impl KernelSpec {
     }
 }
 
+/// Low bytes of a little-endian scalar, zero-filled through a whole word.
+pub fn scalar_word<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    std::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0))
+}
+
+/// Control registers and AI Engine runtime parameters receive 32-bit words.
+pub fn scalar_words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    bytes.chunks(4).map(scalar_word).map(u32::from_le_bytes)
+}
+
 /// Normalize a scalar argument's raw bytes to exactly the width declared
 /// in the kernel metadata.
 ///

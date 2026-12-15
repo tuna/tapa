@@ -128,9 +128,7 @@ impl Kernel {
                 arg.address
             )));
         }
-        let mut padded = [0; 8];
-        padded[..value.len()].copy_from_slice(value);
-        Ok(u64::from_le_bytes(padded))
+        Ok(u64::from_le_bytes(frt_cosim::metadata::scalar_word(value)))
     }
 
     /// Reject an invalid buffer binding and resolve its memory target and

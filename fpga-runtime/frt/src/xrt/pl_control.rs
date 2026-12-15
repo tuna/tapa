@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use frt_cosim::metadata::scalar_words;
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 
 use super::api::{check, Api, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
@@ -152,13 +153,11 @@ pub(super) fn start(graph: &AieGraph, values: &HashMap<u32, Vec<u8>>) -> Result<
     let mut writes = Vec::new();
     for rtp in &graph.rtps {
         let value = rtp.scalar_value(values)?;
-        for (offset, chunk) in (0..).step_by(4).zip(value.chunks(4)) {
+        for (offset, word) in (0..).step_by(4).zip(scalar_words(&value)) {
             let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
                 FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
             })?;
-            let mut word = [0u8; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
-            writes.push((rtp.tile, address, u32::from_le_bytes(word)));
+            writes.push((rtp.tile, address, word));
         }
     }
     let count = if graph.run_forever { u32::MAX } else { 1 };
