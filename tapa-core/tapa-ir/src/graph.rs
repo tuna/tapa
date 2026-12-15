@@ -273,10 +273,10 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         };
-        let ports = self.validate_declarations()?;
+        let mut ports = PortDeclarations::default();
         self.try_summarize_hierarchy(
             self.tasks.keys().map(String::as_str),
-            |name, task, frames| task.validate_bindings(name, &ports, frames),
+            |name, task, frames| self.validate_task(name, task, &mut ports, frames),
         )?;
         crate::port::checked_kernel_arg_count(&top.ports, self.target).map_err(|message| {
             ParseError::Schema {
@@ -287,88 +287,90 @@ impl TaskGraph {
         Ok(())
     }
 
-    /// Check the schema in declaration order and index the ports once for
-    /// the child-first binding checks.
-    fn validate_declarations(&self) -> Result<PortDeclarations<'_>, ParseError> {
-        let mut ports = PortDeclarations::default();
-        let mut ring_frame = self.frame_lookup(true);
-        for (name, task) in &self.tasks {
-            if is_support_module(name) {
+    /// Resolve each task against its already indexed children. Check rings
+    /// against the same frames that determine the required FIFO depths.
+    fn validate_task<'g>(
+        &self,
+        name: &'g str,
+        task: &'g Task,
+        ports: &mut PortDeclarations<'g>,
+        children: &PortFrames<'g>,
+    ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
+        if is_support_module(name) {
+            return Err(ParseError::Schema {
+                path: format!("tasks.{name}"),
+                message: format!(
+                    "task `{name}` has the name of the Verilog module `{name}` that TAPA \
+                     ships with the generated RTL; rename the task"
+                ),
+            });
+        }
+        let issue = |index: usize, field: &str, message| ParseError::Schema {
+            path: format!("tasks.{name}.ports[{index}].{field}"),
+            message,
+        };
+        if let Some((index, port)) = ports.add(name, task) {
+            return Err(issue(
+                index,
+                "name",
+                format!("task `{name}` declares port `{}` twice", port.name),
+            ));
+        }
+        for (index, port) in task.ports.iter().enumerate() {
+            if let Some(message) = port.width_problem(name, task) {
+                return Err(issue(index, "width", message));
+            }
+            if let Err(error) = port.requested_plio(name, &port.name) {
+                return Err(issue(index, "aie_plio", error.0));
+            }
+        }
+        // A writer to a zero-depth FIFO could never write.
+        for (stream, fifo) in &task.fifos {
+            if fifo.depth == Some(0) {
                 return Err(ParseError::Schema {
-                    path: format!("tasks.{name}"),
+                    path: format!("tasks.{name}.fifos.{stream}.depth"),
                     message: format!(
-                        "task `{name}` has the name of the Verilog module `{name}` that TAPA \
-                         ships with the generated RTL; rename the task"
+                        "stream `{stream}` of task `{name}` has depth 0; a \
+                         stream holds at least one element"
                     ),
                 });
             }
-            let issue = |index: usize, field: &str, message| ParseError::Schema {
-                path: format!("tasks.{name}.ports[{index}].{field}"),
-                message,
-            };
-            if let Some((index, port)) = ports.add(name, task) {
-                return Err(issue(
-                    index,
-                    "name",
-                    format!("task `{name}` declares port `{}` twice", port.name),
-                ));
-            }
-            for (index, port) in task.ports.iter().enumerate() {
-                if let Some(message) = port.width_problem(name, task) {
-                    return Err(issue(index, "width", message));
-                }
-                if let Err(error) = port.requested_plio(name, &port.name) {
-                    return Err(issue(index, "aie_plio", error.0));
-                }
-                // The channel's bank count divides by its frame size.
-                if port.frame == Some(0) {
-                    let message = format!(
-                        "port `{}` of task `{name}` moves frames of 0 elements; a frame \
-                         holds at least one",
-                        port.name
-                    );
-                    return Err(issue(index, "frame", message));
-                }
-                if let Some(message) = self.ring_problem(name, task, port, &mut ring_frame) {
-                    return Err(issue(index, "ring", message));
-                }
-                if name == &self.top && port.cat.is_frames() {
-                    return Err(ParseError::FrameChannel {
-                        task: name.clone(),
-                        stream: port.name.clone(),
-                        problem: "a top task's frame port has no task to hold its frame \
-                                  channel; invoke the leaf from an upper top task"
-                            .to_string(),
-                    });
-                }
-                // Only the PL projection annotates a ring's upper port.
-                // In the input graph the frame size belongs to the leaf.
-                let accepts_frame = task.level == TaskLevel::Lower
-                    && (port.cat.is_frames() || port.cat.is_single_stream());
-                let problem = match port.frame {
-                    None if port.cat.is_frames() => "has no frame size",
-                    Some(_) if !accepts_frame => {
-                        "has a frame size, but only a leaf's frame port or single stream can declare one"
-                    }
-                    _ => continue,
-                };
-                let message = format!("port `{}` of task `{name}` {problem}", port.name);
-                return Err(issue(index, "frame", message));
-            }
-            // A writer to a zero-depth FIFO could never write.
-            for (stream, fifo) in &task.fifos {
-                if fifo.depth == Some(0) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{name}.fifos.{stream}.depth"),
-                        message: format!(
-                            "stream `{stream}` of task `{name}` has depth 0; a \
-                             stream holds at least one element"
-                        ),
-                    });
-                }
-            }
         }
-        Ok(ports)
+        let mut frames = task.validate_bindings(name, ports, children)?;
+        for (index, port) in task.ports.iter().enumerate() {
+            if let Some(message) = self.ring_problem(name, task, port, &frames) {
+                return Err(issue(index, "ring", message));
+            }
+            if name == self.top && port.cat.is_frames() {
+                return Err(ParseError::FrameChannel {
+                    task: name.to_owned(),
+                    stream: port.name.clone(),
+                    problem: "a top task's frame port has no task to hold its frame \
+                              channel; invoke the leaf from an upper top task"
+                        .to_string(),
+                });
+            }
+            // Only the PL projection annotates a ring's upper port.
+            // In the input graph the frame size belongs to the leaf.
+            let accepts_frame = task.level == TaskLevel::Lower
+                && (port.cat.is_frames() || port.cat.is_single_stream());
+            let problem = match port.frame {
+                Some(0) => "moves frames of 0 elements; a frame holds at least one",
+                None if port.cat.is_frames() => "has no frame size",
+                Some(_) if !accepts_frame => {
+                    "has a frame size, but only a leaf's frame port or single stream \
+                     can declare one"
+                }
+                Some(frame) => {
+                    frames.insert(port.name.as_str(), frame);
+                    continue;
+                }
+                None => continue,
+            };
+            let message = format!("port `{}` of task `{name}` {problem}", port.name);
+            return Err(issue(index, "frame", message));
+        }
+        Ok(frames)
     }
 
     /// A ring belongs to a Vitis top stream reaching a frame port, including
@@ -381,7 +383,7 @@ impl TaskGraph {
         name: &str,
         task: &Task,
         port: &Port,
-        frame: &mut impl FnMut(&str, &str, Option<&Port>) -> Option<u32>,
+        frames: &BTreeMap<&str, u32>,
     ) -> Option<String> {
         let slots = port.ring?;
         if self.target != Target::XilinxVitis {
@@ -399,7 +401,7 @@ impl TaskGraph {
                     && port.stream_channels().is_some_and(|n| n > 0)))
             && port
                 .stream_names()
-                .all(|lane| frame(name, &lane, Some(port)).is_some());
+                .all(|lane| frames.contains_key(lane.as_ref()));
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -780,11 +782,7 @@ impl Task {
         ports: &PortDeclarations<'g>,
         children: &PortFrames<'g>,
     ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
-        let mut frames: BTreeMap<_, _> = self
-            .ports
-            .iter()
-            .filter_map(|port| Some((port.name.as_str(), port.frame?)))
-            .collect();
+        let mut frames: BTreeMap<_, u32> = BTreeMap::new();
         let child_frames = |child: &str| {
             children.get(child).ok_or_else(|| ParseError::Schema {
                 path: format!("tasks.{task}.tasks.{child}"),
