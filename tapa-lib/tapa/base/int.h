@@ -804,6 +804,25 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
 
 // ── Slice, bit and concatenation proxies ─────────────────────────────────
 
+// A slice and a concatenation both assign from a whole integer. Read every
+// proxy before writing, including for overlapping operands. The explicit
+// copy assignment is needed because both proxies hold references.
+#define TAPA_INT_PROXY_ASSIGN(Proxy)                                \
+  template <typename T, typename = internal::enable_if_integral<T>> \
+  Proxy& operator=(T value) {                                       \
+    return *this = internal::integer_operand<T>(value);             \
+  }                                                                 \
+  Proxy& operator=(uint64_t bits) { return *this = u<64>(bits); }   \
+  Proxy& operator=(const Proxy& x) { return *this = x.value(); }    \
+  template <int A, bool SA>                                         \
+  Proxy& operator=(const range_ref<A, SA>& x) {                     \
+    return *this = x.value();                                       \
+  }                                                                 \
+  template <int A, bool SA, int B, bool SB>                         \
+  Proxy& operator=(const concat_ref<A, SA, B, SB>& x) {             \
+    return *this = x.value();                                       \
+  }
+
 // Bits [lo, hi] of an int_base, as an lvalue. A read yields the selected
 // bits right-aligned in the parent width, matching the vendor range
 // reference (which converts to ap_int_base<parent width, false>, not to a
@@ -825,11 +844,7 @@ class range_ref {
     return int_base<W2, S2>(value());
   }
 
-  template <typename T, typename = internal::enable_if_integral<T>>
-  range_ref& operator=(T value) {
-    return *this = internal::integer_operand<T>(value);
-  }
-  range_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
+  TAPA_INT_PROXY_ASSIGN(range_ref)
   template <int W2, bool S2>
   range_ref& operator=(const int_base<W2, S2>& x) {
     // Widen or truncate once, before writing any bit. In x(7, 1) = x,
@@ -837,14 +852,6 @@ class range_ref {
     const u<W> bits(x);
     for (int b = lo_; b <= hi_; ++b) ref_.set_bit(b, bits.get_bit(b - lo_));
     return *this;
-  }
-  // Both spellings of a proxy-to-proxy copy go through the full-width
-  // value(), never through uint64_t: `a(255, 0) = b(255, 0)` must copy
-  // all 256 bits, as the vendor's ap_range_ref does.
-  range_ref& operator=(const range_ref& o) { return *this = o.value(); }
-  template <int W2, bool S2>
-  range_ref& operator=(const range_ref<W2, S2>& o) {
-    return *this = o.value();
   }
   template <int W2, bool S2>
   range_ref& operator|=(const int_base<W2, S2>& x) {
@@ -921,24 +928,22 @@ class concat_ref {
 
   u<W1 + W2> value() const { return concat_value(hi_, lo_); }
 
-  template <typename T, typename = internal::enable_if_integral<T>>
-  concat_ref& operator=(T value) {
-    return *this = internal::integer_operand<T>(value);
-  }
-  concat_ref& operator=(uint64_t bits) { return *this = u<64>(bits); }
+  TAPA_INT_PROXY_ASSIGN(concat_ref)
   template <int W3, bool S3>
   concat_ref& operator=(const int_base<W3, S3>& x) {
     const u<W1 + W2> bits(x);
-    lo_ = bits;
+    // HLS writes the low part last, observable in (x, x) = bits.
     hi_ = bits >> W2;
+    lo_ = bits;
     return *this;
   }
-  concat_ref& operator=(const concat_ref& o) { return *this = o.value(); }
 
  private:
   int_base<W1, S1>& hi_;
   int_base<W2, S2>& lo_;
 };
+
+#undef TAPA_INT_PROXY_ASSIGN
 
 /// Concatenation, hi bits from @p hi and lo bits from @p lo: a writable
 /// proxy for lvalues, a value for const or temporary operands.

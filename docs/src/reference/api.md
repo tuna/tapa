@@ -548,8 +548,11 @@ different results for mixed signed and unsigned operands.
   comparison, HLS converts the slice to an unsigned 64-bit word. For
   `tapa::u<8> x = 3`, `-19 < x(7, 0)` is false and `x(7, 0) > -19` is
   true. Compare two explicitly typed TAPA integers to avoid this asymmetry.
-- Slice assignments read the entire source before writing. If a
-  `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
+- Slice and concatenation assignments read the entire source before writing.
+  If a `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
+  With two 80-bit destinations, `(hi, lo) = wide(159, 0)` copies all 160 bits
+  of the selected range. When both destinations are the same variable, the
+  low part is written last.
 - Assigning to a single bit tests the whole source for a nonzero value.
   Both `x[0] = 2` and `x[0] = 0.5` set the bit.
 

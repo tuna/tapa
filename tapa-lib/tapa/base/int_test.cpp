@@ -291,6 +291,8 @@ TEST(IntTest, Concatenation) {
   tapa::u<4> a = 0xf, b = 0x0;
   tapa::u<8> w = tapa::concat(a, b);
   EXPECT_EQ(w, 0xf0);
+  (hi, hi) = tapa::u<16>(0x1234);
+  EXPECT_EQ(hi, 0x34);
 }
 
 TEST(IntTest, CompoundTruncates) {
@@ -416,6 +418,22 @@ TEST(IntTest, ConcatWideningFromNarrowSource) {
   EXPECT_EQ(hi[64], 1);
   EXPECT_EQ(lo.to_uint64(), 0xffffffffffffffffULL);
   EXPECT_EQ(lo[64], 1);
+}
+
+TEST(IntTest, WideSliceAndConcatenationAssignmentsUseTheWholeSource) {
+  tapa::u<192> src = 0;
+  src[165] = src[86] = src[6] = true;
+  tapa::u<79> hi;
+  tapa::u<81> lo;
+  (hi, lo) = src(165, 6);
+  EXPECT_EQ(hi, tapa::u<79>(1) << 78);
+  EXPECT_EQ(lo, (tapa::u<81>(1) << 80) | 1);
+
+  // Both destinations overlap the source, with a different split.
+  (hi, lo) = (lo, hi);
+  src(159, 0) = (hi, lo);
+  EXPECT_EQ((src.range<159, 0>()),
+            (tapa::u<160>(1) << 159) | (tapa::u<160>(3) << 78));
 }
 
 TEST(IntTest, RangeWriteClearsAllSelectedBits) {
