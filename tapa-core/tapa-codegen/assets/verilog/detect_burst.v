@@ -74,7 +74,9 @@ module detect_burst #(
   reg addr_empty_n_q;
   reg [BurstLenWidth+AddrWidth-1:0] addr_dout_q;
   always @(posedge clk) begin
-    if (ready) begin
+    if (rst) begin
+      addr_empty_n_q <= 1'b0;
+    end else if (ready) begin
       addr_empty_n_q <= addr_empty_n;
       addr_dout_q <= addr_dout;
     end

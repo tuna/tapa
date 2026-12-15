@@ -494,6 +494,17 @@ static bool run(uint64_t seed) {
   for (int i = 0; i < 4; ++i) tick();
   dut->rst = 0;
 
+  // Reset as both request FIFOs present their first piece. Neither address
+  // nor its write lengths may leak into the transfers checked below.
+  set(dut->read_addr_din, Val{0x1000, 7, 2});
+  set(dut->write_addr_din, Val{0x2000, 7, 2});
+  dut->read_addr_write = dut->write_addr_write = 1;
+  tick();
+  dut->read_addr_write = dut->write_addr_write = 0;
+  dut->rst = 1;
+  tick();
+  dut->rst = 0;
+
   size_t ri = 0, wi = 0, wdi = 0, rgot = 0;
   uint64_t acked = 0, b_beats = 0;
   std::deque<Burst> aw, ar;
