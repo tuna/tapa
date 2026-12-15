@@ -15,6 +15,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/Mangle.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include "build_program.h"
@@ -24,8 +25,6 @@
 
 namespace tapa::cc {
 
-struct FunctionName;
-class FunctionNames;
 struct IncludeDirective;
 struct TokenRecording;
 class StreamCloses;
@@ -156,7 +155,7 @@ class ProgramBuilder {
   // The first sighting owns the ports and body analysis. A shared
   // definition has one task name, target and template binding.
   struct Function : Sighting {
-    explicit Function(const FunctionName& id);
+    explicit Function(const clang::FunctionDecl* decl);
     std::vector<Sighting> others;
     std::string_view key;          // Owned by functions_.
     const std::string plain_name;  // unqualified name
@@ -214,32 +213,61 @@ class ProgramBuilder {
     }
   };
 
-  void IndexAnnotations(const FunctionName& id,
-                        const clang::FunctionDecl* func);
+  // One identity per canonical declaration for the lifetime of this AST.
+  // Discovery and replay use the same lookup, including for a forward
+  // reference.
+  class TuIndex {
+   public:
+    TuIndex(ProgramBuilder& builder, clang::ASTContext& ctx, bool index)
+        : ctx(ctx),
+          unit(builder.UnitFor(ctx, index)),
+          builder_(builder),
+          index_(index) {}
+    struct Binding : SourceFunction {
+      Function* task = nullptr;
+      size_t name_length = 0;  // Before the internal linkage suffix.
+    };
+    using Table = std::map<std::string, Binding, std::less<>>;
+    Function* Lookup(const clang::FunctionDecl* func) {
+      return Get(func).second.task;
+    }
+    Function& Bind(const clang::FunctionDecl* func);
+    void Scan(std::vector<const clang::FunctionDecl*> funcs);
+    const SourceFunction* Definition(const Function& fn) const {
+      const auto it = visible.find(fn.key);
+      return it != visible.end() && it->second.decl &&
+                     it->second.decl->isThisDeclarationADefinition()
+                 ? &it->second
+                 : nullptr;
+    }
 
-  Function& BindFunction(const FunctionName& name);
-  void IndexDefinition(FunctionNames& names, const SourceFunction& source,
-                       const FunctionName& name, TranslationUnit& tu,
-                       ReturnCache& returns, std::vector<InvokeEdge> invokes);
+    clang::ASTContext& ctx;
+    TranslationUnit& unit;
+    ReturnCache returns;
+    Table visible;
 
-  // Both passes must see the same definition closure. Only the index
-  // pass keeps facts after the AST has been released.
-  // FunctionNames owns the canonical key strings for this TU.
-  using VisibleFunctions = std::map<std::string_view, SourceFunction>;
-  VisibleFunctions ScanFunctions(FunctionNames& names,
-                                 std::vector<const clang::FunctionDecl*> funcs,
-                                 TranslationUnit* index_tu = nullptr);
+   private:
+    using Symbol = Table::value_type;
+    Symbol& Get(const clang::FunctionDecl* func);
+    std::unique_ptr<clang::MangleContext> mangler_;
+    ProgramBuilder& builder_;
+    const bool index_;
+    std::map<const clang::FunctionDecl*, Symbol*> names_;
+  };
+
+  static std::string CanonicalSignature(const clang::FunctionDecl* func);
+  void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
+  void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source,
+                       std::vector<InvokeEdge> invokes);
   void BindGuards(const Function& task);
   // Bind signatures only to declarations visible in this translation unit.
   bool BindTasks(Program& view, clang::ASTContext& ctx);
-  bool FillOwnedTasks(const TranslationUnit& tu, Program& view,
-                      FunctionNames& names, const VisibleFunctions& visible);
+  bool FillOwnedTasks(Program& view, TuIndex& tu);
   // Replay the owner's calls against the merged edges before binding lanes.
-  bool ParseTaskBody(const SourceFunction& source, Function& task,
-                     FunctionNames& names);
+  bool ParseTaskBody(const SourceFunction& source, Function& task, TuIndex& tu);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
-  TranslationUnit& UnitFor(const std::string& file, bool index);
+  TranslationUnit& UnitFor(const clang::ASTContext& ctx, bool index);
   bool Fail(std::string message);
   bool ApplyTaskAnnotations();
   bool CheckAieEot();

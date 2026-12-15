@@ -183,7 +183,6 @@ cc_library(
         "aie_check.cpp",
         "invoke_parser.cpp",
         "names.cpp",
-        "names.h",
         "program_builder.cpp",
     ],
     hdrs = [

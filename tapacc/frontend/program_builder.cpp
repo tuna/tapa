@@ -24,7 +24,6 @@
 #include "diag.h"
 #include "discover.h"
 #include "invoke_parser.h"
-#include "names.h"
 #include "ports.h"
 #include "type_args.h"
 
@@ -111,33 +110,26 @@ ProgramBuilder::~ProgramBuilder() = default;
 ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
 ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
-ProgramBuilder::Function::Function(const FunctionName& id)
-    : plain_name(id.plain), fqn(id.fqn), internal(id.internal) {}
+ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
+    : plain_name(decl->getNameAsString()),
+      fqn(decl->getQualifiedNameAsString()),
+      internal(!IsExternalFreeFunction(decl)) {}
 
-ProgramBuilder::Function& ProgramBuilder::BindFunction(
-    const FunctionName& name) {
-  auto [it, fresh] = functions_.try_emplace(name.key, name);
-  if (fresh) it->second.key = it->first;
-  return it->second;
-}
-
-void ProgramBuilder::IndexDefinition(FunctionNames& names,
-                                     const SourceFunction& source,
-                                     const FunctionName& name,
-                                     TranslationUnit& tu, ReturnCache& returns,
+void ProgramBuilder::IndexDefinition(TuIndex& tu,
+                                     const TuIndex::Binding& source,
                                      std::vector<InvokeEdge> invokes) {
   const auto* def = source.decl;
-  auto& owner = BindFunction(name);
+  auto& owner = tu.Bind(def);
   const bool first = !owner.tu;
   Sighting later;
   Sighting& seen = first ? owner : later;
-  seen.tu = &tu;
+  seen.tu = &tu.unit;
   seen.invokes = std::move(invokes);
-  seen.loc = PresumedLocString(names.ctx, def->getLocation());
+  seen.loc = PresumedLocString(tu.ctx, def->getLocation());
   seen.site = DefinitionSite(def);
   if (source.chain) seen.level = TaskLevel::kUpper;
   llvm::raw_string_ostream readable(seen.readable_name);
-  def->getNameForDiagnostic(readable, names.ctx.getPrintingPolicy(),
+  def->getNameForDiagnostic(readable, tu.ctx.getPrintingPolicy(),
                             /*Qualified=*/true);
   const bool specialization = def->isFunctionTemplateSpecialization();
   if (specialization) {
@@ -146,11 +138,11 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
     seen.signature = CanonicalSignature(def);
   }
   if (owner.invalid_chain.empty() && source.invalid_chain.isValid()) {
-    owner.invalid_chain = PresumedLocString(names.ctx, source.invalid_chain);
+    owner.invalid_chain = PresumedLocString(tu.ctx, source.invalid_chain);
     owner.hidden = source.hidden;
   }
   if (!first) {
-    if (owner.tu != &tu) owner.shared = true;
+    if (owner.tu != &tu.unit) owner.shared = true;
     // Keep differences in input order for target selection and diagnostics.
     // A repeated header definition otherwise needs no retained copy.
     if (!owner.SameDefinition(seen) || !owner.SameSite(seen) ||
@@ -161,12 +153,14 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
 
   owner.pattern = def->isDependentContext();
   owner.is_template_spec = specialization;
-  owner.name = owner.is_template_spec ? name.mangled : name.plain;
+  owner.name = specialization ? owner.key.substr(0, source.name_length)
+                              : owner.plain_name;
   // Methods and internal helpers cannot become tasks. A leaf's return
   // analysis still follows any helper it calls, through the same cache.
   if (!owner.internal) {
     owner.ports = IndexPorts(def);
-    owner.returns = !source.chain && !owner.pattern && CanReturn(def, returns);
+    owner.returns =
+        !source.chain && !owner.pattern && CanReturn(def, tu.returns);
   }
   if (source.chain || owner.is_template_spec) {
     const auto* scope =
@@ -178,7 +172,7 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
   if (owner.is_template_spec) {
     if (const clang::FunctionDecl* pattern =
             def->getTemplateInstantiationPattern()) {
-      owner.primary = &BindFunction(names.Get(pattern));
+      owner.primary = &tu.Bind(pattern);
       // Substitution retains the source location of each parameter, even
       // when the selected declaration renames it or expands a pack.
       std::map<clang::SourceLocation, unsigned> positions;
@@ -192,7 +186,7 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
   }
 }
 
-void ProgramBuilder::IndexAnnotations(const FunctionName& id,
+void ProgramBuilder::IndexAnnotations(TuIndex& tu,
                                       const clang::FunctionDecl* func) {
   const auto& ctx = func->getASTContext();
   const auto record = [&](auto& table, const auto& key, const auto* attr,
@@ -210,10 +204,10 @@ void ProgramBuilder::IndexAnnotations(const FunctionName& id,
   };
   for (const auto* decl : func->redecls()) {
     for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
-      record(targets_, &BindFunction(id), attr, attr->getTarget(), "target");
+      record(targets_, &tu.Bind(func), attr, attr->getTarget(), "target");
     for (const auto* param : decl->parameters()) {
       if (!param->hasAttrs()) continue;
-      const ParameterKey port{BindFunction(id), param->getFunctionScopeIndex()};
+      const ParameterKey port{tu.Bind(func), param->getFunctionScopeIndex()};
       for (const auto* attr : param->specific_attrs<clang::TapaFrameAttr>())
         record(frame_sizes_, port, attr, attr->getSize(), "frame");
       for (const auto* attr : param->specific_attrs<clang::TapaRingAttr>())
@@ -225,17 +219,12 @@ void ProgramBuilder::IndexAnnotations(const FunctionName& id,
 // Start with every written declaration. Follow selected calls as well:
 // implicit specializations have no spelling, and a definition outside
 // the mirror must reach the rewriter for its non-mirrored file diagnostic.
-ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
-    FunctionNames& names, std::vector<const clang::FunctionDecl*> funcs,
-    TranslationUnit* index_tu) {
-  VisibleFunctions visible;
-  ReturnCache returns;
+void ProgramBuilder::TuIndex::Scan(
+    std::vector<const clang::FunctionDecl*> funcs) {
   for (size_t i = 0; i < funcs.size(); ++i) {
     const auto* func = funcs[i];
-    const auto& name = names.Get(func);
-    auto [it, inserted] = visible.try_emplace(name.key);
-    if (index_tu && inserted) IndexAnnotations(name, func);
-    auto& source = it->second;
+    auto& source = Get(func).second;
+    if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
     if (!source.Bind(func)) continue;
     std::vector<InvokeEdge> invokes;
     // A mapping can re-enable a source-ignored upper, including a template
@@ -245,24 +234,23 @@ ProgramBuilder::VisibleFunctions ProgramBuilder::ScanFunctions(
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
         funcs.push_back(callee);
-      if (!index_tu) continue;
+      if (!index_) continue;
       invokes.push_back(
-          {BindFunction(names.Get(callee)),
-           PresumedLocString(names.ctx, invoke->getArg(0)->getBeginLoc()),
+          {Bind(callee),
+           PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
            InvokeArguments(invoke, func, callee)});
     }
-    if (index_tu)
-      IndexDefinition(names, source, name, *index_tu, returns,
-                      std::move(invokes));
+    if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
   }
-  return visible;
 }
 
 ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
-    const std::string& file, bool index) {
+    const clang::ASTContext& ctx, bool index) {
+  const auto& sm = ctx.getSourceManager();
+  auto file = sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())).str();
   for (auto& unit : units_)
     if (unit.file == file) return unit;
-  if (index) return units_.emplace_back(TranslationUnit{file, {}});
+  if (index) return units_.emplace_back(TranslationUnit{std::move(file), {}});
   llvm::report_fatal_error(
       "ProgramBuilder: RewriteTreeTu called on a TU that IndexTu never saw");
 }
@@ -285,11 +273,9 @@ bool ProgramBuilder::Fail(std::string message) {
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
-  FunctionNames names(ctx);
   const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  ScanFunctions(names,
-                CollectSourceFunctions(ctx, FileIds(files), nullptr, check),
-                &UnitFor(names.main_file, /*index=*/true));
+  TuIndex(*this, ctx, /*index=*/true)
+      .Scan(CollectSourceFunctions(ctx, FileIds(files), nullptr, check));
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -777,20 +763,13 @@ void ProgramBuilder::BindGuards(const Function& task) {
 }
 
 bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
-  FunctionNames names(ctx);
-  const auto& tu = UnitFor(names.main_file, /*index=*/false);
-  const auto visible = ScanFunctions(names, view.file_funcs);
-  const auto local_definition = [&](const Function& fn) {
-    const auto it = visible.find(fn.key);
-    const auto* decl = it == visible.end() ? nullptr : it->second.decl;
-    return decl && decl->isThisDeclarationADefinition() ? decl : nullptr;
-  };
-  for (const auto& [key, source] : visible) {
+  TuIndex tu(*this, ctx, /*index=*/false);
+  tu.Scan(view.file_funcs);
+  for (const auto& [key, source] : tu.visible) {
+    if (!source.decl || !source.task) continue;
+    auto& task = *source.task;
     const auto* def = source.decl;
     const auto* canonical = def->getCanonicalDecl();
-    const auto found = functions_.find(key);
-    if (found == functions_.end()) continue;
-    auto& task = found->second;
     const auto pattern = templates_.find(&task);
     if (pattern != templates_.end()) {
       auto& binding = view.definitions[canonical];
@@ -825,7 +804,7 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
       const auto& formal = task.Parameter(param);
       if (!IsStreamInterface(formal.kind) || !formal.width) continue;
       const auto bits = StreamElementWidth(param);
-      if (!bits && names.main_file != task.tu->file) continue;
+      if (!bits && &tu.unit != task.tu) continue;
       if (bits != formal.width)
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
@@ -837,9 +816,9 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     // Reuse the owner's mover splices wherever their definition is visible.
     // A macro changing them still fails the shared header byte comparison.
     if (task.IsAieKernel() && def->isThisDeclarationADefinition() &&
-        (task.tu == &tu || CanShareAieMovers(def, task))) {
-      if (const auto* site = local_definition(task.MoverOwner()))
-        view.mover_sites.push_back({task, site});
+        (task.tu == &tu.unit || CanShareAieMovers(def, task))) {
+      if (const auto* site = tu.Definition(task.MoverOwner()))
+        view.mover_sites.push_back({task, site->decl});
     }
     if (!task.is_template_spec) {
       view.ordinary.insert({task, def});
@@ -850,31 +829,29 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
     if (!task.aie_entry.empty() && task.EntryOwner() != task.invoker) continue;
-    if (const auto* invoker = local_definition(*task.invoker))
-      view.wrappers.insert({task, def, invoker});
+    if (const auto* invoker = tu.Definition(*task.invoker))
+      view.wrappers.insert({task, def, invoker->decl});
   }
-  return FillOwnedTasks(tu, view, names, visible);
+  return FillOwnedTasks(view, tu);
 }
 
-bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
-                                    FunctionNames& names,
-                                    const VisibleFunctions& visible) {
-  auto& ctx = names.ctx;
+bool ProgramBuilder::FillOwnedTasks(Program& view, TuIndex& tu) {
+  auto& ctx = tu.ctx;
   std::map<const clang::FunctionDecl*, TaskModel*> leaves;
-  for (auto* owner : tu.owned) {
+  for (auto* owner : tu.unit.owned) {
     auto& task = *owner;
-    const auto it = visible.find(task.key);
-    const auto* local = it == visible.end() ? nullptr : it->second.decl;
+    const auto* source = tu.Definition(task);
     // A declaration or a template pattern suffices to guard a shared
     // header. The owner needs the concrete definition it indexed.
-    if (!local || !local->isThisDeclarationADefinition() ||
-        local->isFunctionTemplateSpecialization() != task.is_template_spec) {
+    if (!source || source->decl->isFunctionTemplateSpecialization() !=
+                       task.is_template_spec) {
       ReportCustomDiag(
           ctx, clang::DiagnosticsEngine::Error, {},
           "task '%0' lost its definition at %1 between compiler passes")
           << task.name << task.loc;
       return false;
     }
+    const auto* local = source->decl;
     CompletePorts(local, task);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (task.target == SynthTarget::Aie) {
@@ -885,7 +862,7 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
     }
     // An ignored task's body is only its software model, free to invoke.
     if (task.target != SynthTarget::Ignore &&
-        !ParseTaskBody(it->second, task, names) &&
+        !ParseTaskBody(*source, task, tu) &&
         !ctx.getDiagnostics().hasFatalErrorOccurred()) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                        local->getLocation(),

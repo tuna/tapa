@@ -21,7 +21,6 @@
 #include "codegen/conventions.h"
 #include "diag.h"
 #include "discover.h"
-#include "names.h"
 #include "program_builder.h"
 #include "type_args.h"
 
@@ -646,7 +645,7 @@ void DiagnoseTaskBody(const SourceFunction& function) {
 }
 
 bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
-                                   FunctionNames& names) {
+                                   TuIndex& tu) {
   const auto& edges = task.invokes;
   if (!source.chain) return !task.body && edges.empty();
   if (!task.body) return false;
@@ -672,7 +671,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
     if (!complete || uc.HasFatalError()) break;
     if (!call.callee) continue;
     const InvokeArguments args(call.invoke, source.decl, call.callee);
-    if (next == edges.end() || next->callee.key != names.Get(call.callee).key ||
+    if (next == edges.end() || &next->callee != tu.Lookup(call.callee) ||
         next->args.arity != args.arity || !(next->args == args)) {
       complete = false;
       break;

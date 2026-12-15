@@ -228,8 +228,10 @@ The first translation unit that defines a task supplies its port names
 and owns its body analysis. Each later translation unit compares the
 definition and its calls with that owner. Matching sightings need no
 retained copy. Differences stay in input order until task targets
-determine which checks apply. Calls and annotations refer to the same
-function record, even when the definition appears in a later file.
+determine which checks apply. Each pass maps canonical Clang declarations
+to one local entry per function identity. Calls and annotations link to
+the same merged function, even if a later file supplies the definition.
+The second pass checks those links before expanding invocation lanes.
 An implicit specialization links to its primary template and records
 which parameter each expanded port came from. Discovery selects reachable
 functions in place. Each owns its graph signature and resolved target.
