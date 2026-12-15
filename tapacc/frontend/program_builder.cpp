@@ -154,10 +154,10 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
           declared, param->getType(), /*Unqualified=*/true);
       const auto type = clang::TypeName::getFullyQualifiedType(
           common, tu.ctx, /*WithGlobalNsPrefix=*/true);
-      port.prototype =
+      port.prototype = &prototypes_.emplace_back(
           Port::Prototype{type.getAsString(policy),
                           type.getNonReferenceType().getAsString(policy),
-                          TemplateArgName(ElementArgument(type))};
+                          TemplateArgName(ElementArgument(type))});
     }
   }
   if (owner.invalid_chain.empty() && source.invalid_chain.isValid()) {

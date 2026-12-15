@@ -50,7 +50,7 @@ struct Port {
     std::string value;
     std::string element;
   };
-  std::optional<Prototype> prototype = std::nullopt;
+  const Prototype* prototype = nullptr;
   AieMemory* aie_memory = nullptr;
   const TaskModel* UsedMover(bool writes) const;
   std::vector<Port> MoverPorts(bool writes, const std::string& payload) const;

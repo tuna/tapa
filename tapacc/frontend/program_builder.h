@@ -281,6 +281,8 @@ class ProgramBuilder {
   std::unique_ptr<TreeWriter> tree_writer_;
   // A definition keeps its owner as more files are indexed.
   std::deque<TranslationUnit> units_;
+  // Only ports renamed across declarations need a shared spelling.
+  std::deque<Port::Prototype> prototypes_;
 
   // A declaration-only TU can carry an annotation for a task defined elsewhere.
   template <typename T>

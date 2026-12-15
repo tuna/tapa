@@ -40,19 +40,17 @@ std::string ElementTypeAtSite(const PortDecl& port) {
 }
 
 std::string ParameterType(const PortDecl& port, std::optional<uint32_t> frame) {
-  const auto& prototype = port.formal.prototype;
-  const bool use_prototype = port.after && prototype;
+  const auto* prototype = port.after ? port.formal.prototype : nullptr;
   auto policy = port.param->getASTContext().getPrintingPolicy();
   policy.SuppressTagKeyword = true;
   auto type = TypeAtSite(port.param->getType(), port);
   if (!frame)
-    return use_prototype ? prototype->parameter : type.getAsString(policy);
+    return prototype ? prototype->parameter : type.getAsString(policy);
   const auto* pack = type->getAs<clang::PackExpansionType>();
   if (pack) type = pack->getPattern();
   // A type alias may include the reference, so its '&' has no source token.
-  const auto value = use_prototype
-                         ? prototype->value
-                         : type.getNonReferenceType().getAsString(policy);
+  const auto value = prototype ? prototype->value
+                               : type.getNonReferenceType().getAsString(policy);
   return "tapa::aie::frame_t<" + value + ", " + std::to_string(*frame) + ">&" +
          (pack ? "..." : "");
 }
