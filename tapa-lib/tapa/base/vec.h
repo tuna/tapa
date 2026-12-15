@@ -44,6 +44,42 @@ struct lane_value<range_ref<W, S>>
 template <int W, bool S>
 struct lane_value<bit_ref<W, S>> : lane_value<bool> {};
 
+// A Vitis integer selection reads as a bool or unsigned integer. A
+// fixed-point selection needs its original proxy for overload resolution,
+// backed by private storage so writes to the vector cannot affect it.
+template <typename Ref, typename Value, typename = void>
+struct vendor_lane : lane_value<Value> {};
+template <typename Ref, typename Value>
+struct vendor_lane<Ref, Value, decltype(void(Ref::ref_type::iwidth))> {
+  using bit = std::is_same<Value, bool>;
+  using type = std::conditional_t<bit::value, bool, Ref>;
+  struct snapshot {
+    typename Ref::ref_type parent;
+    Ref value;
+    explicit snapshot(const Ref& r) : parent(r.d_bv), value(select(r, bit{})) {}
+
+    Ref select(const Ref& r, std::true_type) { return parent[r.d_index]; }
+    Ref select(const Ref& r, std::false_type) {
+      return parent(r.h_index, r.l_index);
+    }
+  };
+};
+
+// Match the parent's actual bit or range reference without including any
+// vendor header. Kernels may include those before or after TAPA.
+template <typename Ref>
+using selection_value = decltype(std::declval<const Ref&>().get());
+template <typename Ref>
+using selection_ref =
+    std::conditional_t<std::is_same<selection_value<Ref>, bool>::value,
+                       decltype(Ref::d_bv[0]), decltype(Ref::d_bv(0, 0))>;
+template <typename Ref>
+struct lane_value<
+    Ref, std::enable_if_t<std::is_same<decltype(Ref::d_bv),
+                                       typename Ref::ref_type&>::value &&
+                          std::is_same<Ref, selection_ref<Ref>>::value>>
+    : vendor_lane<Ref, selection_value<Ref>> {};
+
 // A vector of the same length supplies lanes. Everything else broadcasts,
 // including an entire inner vector whose length differs from the outer one.
 template <typename T, int N>

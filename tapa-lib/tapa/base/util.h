@@ -21,7 +21,7 @@ namespace internal {
 
 // A scalar's arithmetic type and the value to broadcast during an in-place
 // update. A bit or range proxy needs the selected value before any write.
-template <typename T>
+template <typename T, typename = void>
 struct lane_value {
   using type = T;
   struct snapshot {

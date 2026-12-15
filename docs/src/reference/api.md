@@ -482,9 +482,10 @@ native AI Engine shape each is one `aie::interleave_zip` /
 
 Scalar compound assignments capture the scalar once before updating any lane.
 This includes bits and ranges of the same vector's integer or fixed-point
-lanes. For example, `v += v[0][0]` adds the original low bit of the first
-lane to every lane. `shift(val)` discards the first element and appends the
-value of `val` captured before the shift.
+lanes, even when a host program uses Vitis types directly. For example,
+`v += v[0][0]` adds the original low bit of the first lane to every lane.
+`shift(val)` discards the first element and appends the value of `val`
+captured before the shift.
 
 ### `tapa::u<W>` / `tapa::i<W>`
 

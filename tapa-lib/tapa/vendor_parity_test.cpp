@@ -56,6 +56,22 @@ TEST(VendorParity, Skipped) {
 
 #else
 
+// The host vec_t also accepts explicit Vitis types. The second lane must
+// see the original selection even after writing the first lane changes it.
+TEST(VendorParity, HostVectorCapturesVendorSelections) {
+  auto check = [](auto lane) {
+    vec_t<decltype(lane), 2> v;
+    v.set(0, 1);
+    v.set(1, 2);
+    v += v[0][0];
+    EXPECT_EQ(v[1].to_int(), 3);
+    v += v[0](3, 0);
+    EXPECT_EQ(v[1].to_int(), 5);
+  };
+  check(ap_int<9>(0));
+  check(ap_ufixed<9, 9>(0));
+}
+
 // A deterministic bit source: the same sequence on every host and every run,
 // so a failure is reproducible from the test name alone.
 uint64_t Next(uint64_t& state) {
