@@ -1,7 +1,5 @@
 #include "invoke_parser.h"
 
-#include <cstdint>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -37,6 +35,7 @@ constexpr char kProgram[] = R"cpp(
   }
 )cpp";
 
+using test_support::BoundArg;
 using test_support::TreePipelineRun;
 
 // Full pipeline over one TU: index, merge, rewrite (which fills ports,
@@ -147,7 +146,7 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
     }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& instances = p.Upper("Top").instances.at("Worker");
+  const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 9u);
   EXPECT_EQ(instances[0].name, "worker_0");
   EXPECT_EQ(instances[1].name, "worker_1");
@@ -181,7 +180,7 @@ TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
                                   }
                                 )cpp",
                                 "Top");
-  const auto& instances = parsed.Upper("Top").instances.at("Worker");
+  const auto& instances = parsed.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 2u);
   EXPECT_FALSE(instances[0].name);
   EXPECT_EQ(instances[1].name, "\xce\xbb");
@@ -208,8 +207,8 @@ TEST(InvokeParser, PositionsFollowTheInvokeChain) {
     void Top() { tapa::task().invoke(Other).invoke<0, 2>(Worker, 1).invoke(Other); }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& others = p.Upper("Top").instances.at("Other");
-  const auto& workers = p.Upper("Top").instances.at("Worker");
+  const auto& others = p.Instances("Top", "Other");
+  const auto& workers = p.Instances("Top", "Worker");
   ASSERT_EQ(others.size(), 2u);
   ASSERT_EQ(workers.size(), 2u);
   EXPECT_EQ(others[0].position, 0u);
@@ -227,7 +226,7 @@ TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
     void Top() { tapa::task().invoke(Worker, "worker"); }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& instances = p.Upper("Top").instances.at("Worker");
+  const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
 }
@@ -244,15 +243,14 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
     }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& top = p.Upper("Top");
-  const Instance& source = top.instances.at("Source").at(0);
+  const Instance& source = p.Instances("Top", "Source").at(0);
   EXPECT_EQ(source.name, "source");
-  EXPECT_EQ(source.args.at("out").arg, "q[0]");
-  EXPECT_EQ(source.args.at("n").arg, "n");
-  const Instance& sink = top.instances.at("Sink").at(0);
-  EXPECT_EQ(sink.args.at("in").arg, "q[0]");
-  EXPECT_EQ(sink.args.at("mem").arg, "mem");
-  EXPECT_EQ(sink.args.at("n").arg, "n");
+  EXPECT_EQ(BoundArg(source, "out"), "q[0]");
+  EXPECT_EQ(BoundArg(source, "n"), "n");
+  const Instance& sink = p.Instances("Top", "Sink").at(0);
+  EXPECT_EQ(BoundArg(sink, "in"), "q[0]");
+  EXPECT_EQ(BoundArg(sink, "mem"), "mem");
+  EXPECT_EQ(BoundArg(sink, "n"), "n");
 }
 
 TEST(InvokeParser, ModeWithNameKeepsBoth) {
@@ -261,7 +259,7 @@ TEST(InvokeParser, ModeWithNameKeepsBoth) {
     void Top() { tapa::task().invoke<-1>(Worker, "worker", 42); }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& instances = p.Upper("Top").instances.at("Worker");
+  const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
 }
@@ -366,9 +364,10 @@ TEST(InvokeParser, ConstantUsesChildPortWidth) {
     void Top() { tapa::task().invoke(Worker, -1); }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& arg = p.Upper("Top").instances.at("Worker")[0].args.at("value");
+  const auto& arg =
+      BoundArg<ConstantArg>(p.Instances("Top", "Worker")[0], "value");
   EXPECT_EQ(arg.width, 16u);
-  EXPECT_EQ(arg.value, std::optional<uint64_t>(0xffff));
+  EXPECT_EQ(arg.value, 0xffffu);
 }
 
 TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
@@ -407,37 +406,34 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
     }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const auto& insts = p.Upper("Top").instances;
   auto value_of = [&](const char* task, unsigned index = 0) {
-    return insts.at(task)[index].args.at("value").value;
+    return BoundArg<ConstantArg>(p.Instances("Top", task)[index], "value")
+        .value;
   };
 
   // 300 -> 8 bits keeps the low byte; 200 -> signed char is 0xc8 either way.
-  EXPECT_EQ(value_of("Narrow"), std::optional<uint64_t>(300 & 0xff));
-  EXPECT_EQ(value_of("Signed"), std::optional<uint64_t>(0xc8));
+  EXPECT_EQ(value_of("Narrow"), 300u & 0xffu);
+  EXPECT_EQ(value_of("Signed"), 0xc8u);
   // A boolean conversion, not a truncation: 2 is `true`, not its low bit.
-  EXPECT_EQ(value_of("Flag"), std::optional<uint64_t>(1));
+  EXPECT_EQ(value_of("Flag"), 1u);
   // No truncation at 64 bits: the full two's-complement pattern survives.
-  EXPECT_EQ(value_of("Wide"), std::optional<uint64_t>(0xffffffffffffffffULL));
+  EXPECT_EQ(value_of("Wide"), 0xffffffffffffffffULL);
   // The upper half of an unsigned 64-bit port must survive extraction too.
-  EXPECT_EQ(value_of("UnsignedWide"),
-            std::optional<uint64_t>(0xffffffffffffffffULL));
+  EXPECT_EQ(value_of("UnsignedWide"), 0xffffffffffffffffULL);
   // Both 16-bit formats convert numerically, including replica indices.
   EXPECT_EQ(value_of("Half"), 0xbc00u);
   EXPECT_EQ(value_of("BFloat", 1), 0x3f80u);
   // Float rounds 2^24 + 1 to 2^24 rather than keeping the integer's bits.
-  EXPECT_EQ(value_of("Float"), std::optional<uint64_t>(0x4b800000));
+  EXPECT_EQ(value_of("Float"), 0x4b800000u);
   // Signed negative sources must stay negative in each floating format.
-  EXPECT_EQ(value_of("Float", 1), std::optional<uint64_t>(0xbf800000));
-  EXPECT_EQ(value_of("Double"), std::optional<uint64_t>(0xbff0000000000000ULL));
+  EXPECT_EQ(value_of("Float", 1), 0xbf800000u);
+  EXPECT_EQ(value_of("Double"), 0xbff0000000000000ULL);
   // The unsigned source's high bit must stay positive, unlike a signed -1.
-  EXPECT_EQ(value_of("Double", 1),
-            std::optional<uint64_t>(0x41efffffffe00000ULL));
+  EXPECT_EQ(value_of("Double", 1), 0x41efffffffe00000ULL);
   // Named compile-time constants use the same conversion as literal sources.
-  EXPECT_EQ(value_of("Float", 2), std::optional<uint64_t>(0x4b800000));
-  EXPECT_EQ(value_of("Double", 2),
-            std::optional<uint64_t>(0x41efffffffe00000ULL));
-  EXPECT_EQ(value_of("Float", 3), std::optional<uint64_t>(0xbf800000));
+  EXPECT_EQ(value_of("Float", 2), 0x4b800000u);
+  EXPECT_EQ(value_of("Double", 2), 0x41efffffffe00000ULL);
+  EXPECT_EQ(value_of("Float", 3), 0xbf800000u);
 }
 
 TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
@@ -469,13 +465,15 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_THAT(run.diags.front(),
               HasSubstr("128-bit task port 'value' does not fit"));
-  const auto& top = run.Upper("Top");
-  const Arg& wrapped = top.instances.at("Signed").at(0).args.at("value");
-  EXPECT_EQ(wrapped.value, std::optional<uint64_t>(0xfff));
+  const auto& wrapped =
+      BoundArg<ConstantArg>(run.Instances("Top", "Signed").at(0), "value");
+  EXPECT_EQ(wrapped.value, 0xfffu);
   // Sized to the child port, which is the declared 12 bits wide.
   EXPECT_EQ(wrapped.width, 12u);
-  EXPECT_EQ(top.instances.at("Unsigned").at(0).args.at("value").value,
-            std::optional<uint64_t>(70000 & 0xffff));
+  EXPECT_EQ(
+      BoundArg<ConstantArg>(run.Instances("Top", "Unsigned").at(0), "value")
+          .value,
+      70000u & 0xffffu);
 }
 
 TEST(InvokeParser, IntegerBindingsUseTheFixedPointFormat) {
@@ -498,40 +496,42 @@ TEST(InvokeParser, IntegerBindingsUseTheFixedPointFormat) {
                        void Top() { tapa::task().invoke<0, 2>(Leaf, -3, tapa::seq{}, 2, 6, ~0ULL); }
                      )cpp",
                      "Top");
-  const auto& instances = p.Upper("Top").instances.at("Leaf");
+  const auto& instances = p.Instances("Top", "Leaf");
   ASSERT_EQ(instances.size(), 2u);
-  const auto& args = instances[1].args;
-  EXPECT_EQ(args.at("neg").width, 13u);
-  EXPECT_EQ(args.at("neg").value, 0x1d00u);
-  EXPECT_EQ(args.at("lane").value, 0x100u);
-  EXPECT_EQ(args.at("low").value, 0u);
-  EXPECT_EQ(args.at("high").value, 2u);
-  EXPECT_EQ(args.at("huge").value, 127u);
+  const auto constant = [&](const char* name) {
+    return BoundArg<ConstantArg>(instances[1], name);
+  };
+  EXPECT_EQ(constant("neg").width, 13u);
+  EXPECT_EQ(constant("neg").value, 0x1d00u);
+  EXPECT_EQ(constant("lane").value, 0x100u);
+  EXPECT_EQ(constant("low").value, 0u);
+  EXPECT_EQ(constant("high").value, 2u);
+  EXPECT_EQ(constant("huge").value, 127u);
 }
 
 TEST(InvokeParser, InstancesAndArgs) {
   auto p = ParseTop();
-  const auto& top = p.Upper("Top");
 
-  ASSERT_EQ(top.instances.at("Producer").size(), 2u);
-  EXPECT_EQ(top.instances.at("Producer")[0].args.at("out").arg, "q1");
-  EXPECT_EQ(top.instances.at("Producer")[1].args.at("out").arg, "q2");
+  ASSERT_EQ(p.Instances("Top", "Producer").size(), 2u);
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Producer")[0], "out"), "q1");
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Producer")[1], "out"), "q2");
 
-  ASSERT_EQ(top.instances.at("Adder").size(), 1u);
-  const Instance& adder = top.instances.at("Adder")[0];
+  ASSERT_EQ(p.Instances("Top", "Adder").size(), 1u);
+  const Instance& adder = p.Instances("Top", "Adder")[0];
   EXPECT_EQ(adder.step, 0);  // join
-  EXPECT_EQ(adder.args.at("a").arg, "q1");
-  EXPECT_EQ(adder.args.at("b").arg, "q2");
-  EXPECT_EQ(adder.args.at("c").arg, "qc");
-  // An integer constant leaves the frontend as a width and a value, not as
-  // Verilog text.
-  EXPECT_TRUE(adder.args.at("n").arg.empty());
-  EXPECT_EQ(adder.args.at("n").value, std::optional<uint64_t>(100));
-  EXPECT_EQ(adder.args.at("n").width, 64u);
-  EXPECT_EQ(adder.args.at("n").cat, TapaKind::kNotTapa);
+  EXPECT_EQ(BoundArg(adder, "a"), "q1");
+  EXPECT_EQ(BoundArg(adder, "b"), "q2");
+  EXPECT_EQ(BoundArg(adder, "c"), "qc");
+  // Constants have a scalar category and a structured width and value.
+  const auto& n = BoundArg<ConstantArg>(adder, "n");
+  EXPECT_EQ(n.value, 100u);
+  EXPECT_EQ(n.width, 64u);
+  const auto wire = p.Graph()["tasks"]["Top"]["tasks"]["Adder"][0]["args"]["n"];
+  EXPECT_EQ(wire.at("cat"), "scalar");
+  EXPECT_TRUE(wire.at("arg").is_object());
 
-  ASSERT_EQ(top.instances.at("Consumer").size(), 1u);
-  EXPECT_EQ(top.instances.at("Consumer")[0].args.at("in").arg, "qc");
+  ASSERT_EQ(p.Instances("Top", "Consumer").size(), 1u);
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Consumer")[0], "in"), "qc");
 }
 
 // Parse `code` expecting upper-task diagnostics; returns the error count
@@ -555,10 +555,9 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
     }
   )cpp";
   auto p = ParseCode(kForward, "Top");
-  const auto& insts = p.Upper("Top").instances;
-  EXPECT_EQ(insts.at("Float")[0].args.at("value").arg, "value");
-  EXPECT_EQ(insts.at("Integer")[0].args.at("value").arg, "integer");
-  EXPECT_EQ(insts.at("Enum")[0].args.at("value").arg, "mode");
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Float")[0], "value"), "value");
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Integer")[0], "value"), "integer");
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Enum")[0], "value"), "mode");
 
   constexpr char kConvert[] = R"cpp(
     enum class Mode : unsigned { First };
@@ -636,11 +635,10 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
   for (const auto& diag : run.diags) {
     EXPECT_THAT(diag, HasSubstr("unsupported runtime scalar conversion"));
   }
-  const auto& top = run.Upper("Top");
-  EXPECT_EQ(top.instances.at("Narrow").at(0).args.at("value").arg, "half");
-  EXPECT_EQ(top.instances.at("Word").at(0).args.at("value").arg, "word");
-  EXPECT_EQ(top.instances.at("Signed").at(0).args.at("value").arg, "raw");
-  EXPECT_EQ(top.instances.at("Back").at(0).args.at("value").arg, "raw");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Narrow").at(0), "value"), "half");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Word").at(0), "value"), "word");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Signed").at(0), "value"), "raw");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Back").at(0), "value"), "raw");
 }
 
 TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
@@ -667,9 +665,8 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
     EXPECT_THAT(diag, HasSubstr("floating-point constants are unsupported"));
   }
   // Read-only parent formals still have real RTL ports and remain forwardable.
-  const auto& top = run.Upper("Top");
-  EXPECT_EQ(top.instances.at("Float").at(2).args.at("value").arg, "runtime");
-  EXPECT_EQ(top.instances.at("Double").at(1).args.at("value").arg, "wide");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Float").at(2), "value"), "runtime");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Double").at(1), "value"), "wide");
 }
 
 TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
@@ -694,8 +691,7 @@ TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
   for (size_t i = 1; i < run.diags.size(); ++i) {
     EXPECT_THAT(run.diags[i], HasSubstr("must name a parent task parameter"));
   }
-  const auto& top = run.Upper("Top");
-  EXPECT_EQ(top.instances.at("Worker").at(2).args.at("value").arg, "value");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Worker").at(2), "value"), "value");
 }
 
 TEST(InvokeParser, NestedScopeStreamDeclIsAnErrorNotSilence) {
@@ -811,7 +807,7 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
   EXPECT_THAT(run.diags.back(), HasSubstr("too many errors"));
   // Inspect the partial graph: suppressing diagnostics alone would leave
   // the entire invalid expansion in memory.
-  const auto& rows = run.Upper("Top").instances.at("Worker");
+  const auto& rows = run.Instances("Top", "Worker");
   ASSERT_EQ(rows.size(), 1u);
   EXPECT_LT(rows.front().args.size(), 8u);
 }
@@ -858,8 +854,7 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
     EXPECT_THAT(diag,
                 HasSubstr("needs an integer constant index inside the array"));
   }
-  const auto& top = run.Upper("Top");
-  EXPECT_EQ(top.instances.at("Src").at(1).args.at("out").arg, "q[1]");
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Src").at(1), "out"), "q[1]");
 }
 
 TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
@@ -886,10 +881,9 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
   const auto run = RunTop("operators", kCode);
   ASSERT_EQ(run.diags.size(), 1u);
   EXPECT_THAT(run.diags[0], HasSubstr("cannot bind"));
-  const auto& top = run.Upper("Top");
-  const auto& calls = top.instances.at("Count");
-  EXPECT_EQ(calls.at(0).args.at("n").value, 3u);
-  EXPECT_EQ(calls.at(1).args.at("n").value, 5u);
+  const auto& calls = run.Instances("Top", "Count");
+  EXPECT_EQ(BoundArg<ConstantArg>(calls.at(0), "n").value, 3u);
+  EXPECT_EQ(BoundArg<ConstantArg>(calls.at(1), "n").value, 5u);
 }
 
 TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
@@ -928,11 +922,11 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
                                 )cpp",
                                 "Top");
   const auto& top = parsed.Upper("Top");
-  const auto& reads = top.instances.at("Read");
+  const auto& reads = parsed.Instances("Top", "Read");
   ASSERT_EQ(reads.size(), 4u);
   for (int i = 0; i < 3; ++i)
-    EXPECT_EQ(reads[i].args.at("in").arg, "inputs[" + std::to_string(i) + "]");
-  EXPECT_EQ(reads[3].args.at("in").arg, "q[0]");
+    EXPECT_EQ(BoundArg(reads[i], "in"), "inputs[" + std::to_string(i) + "]");
+  EXPECT_EQ(BoundArg(reads[3], "in"), "q[0]");
   EXPECT_EQ(top.streams.size(), 4u);
 }
 
@@ -1079,9 +1073,12 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
     }
   )cpp";
   auto p = ParseCode(kCode, "Top");
-  const Instance& mid = p.Upper("Top").instances.at("Mid").at(0);
+  const Instance& mid = p.Instances("Top", "Mid").at(0);
   ASSERT_EQ(mid.args.size(), 3u);
-  const auto ports = p.Graph()["tasks"]["Mid"]["ports"];
+  const auto tasks = p.Graph().at("tasks");
+  const auto& ports = tasks.at("Mid").at("ports");
+  const auto& args = tasks.at("Top").at("tasks").at("Mid").at(0).at("args");
+  ASSERT_EQ(args.size(), mid.args.size());
   ASSERT_EQ(ports.size(), 3u);
   EXPECT_EQ(ports[0]["name"], "ms[0]");
   EXPECT_EQ(ports[1]["name"], "ms[1]");
@@ -1091,10 +1088,10 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   EXPECT_EQ(ports[2]["chan_size"], 1024u);
   for (const auto& [port, arg] :
        {std::pair{"ms[0]", "a[0]"}, {"ms[1]", "a[1]"}, {"hm", "h"}}) {
-    EXPECT_EQ(mid.args.at(port).arg, arg) << port;
-    EXPECT_EQ(mid.args.at(port).cat, TapaKind::kMmap) << port;
+    EXPECT_EQ(args.at(port).at("arg"), arg) << port;
+    EXPECT_EQ(args.at(port).at("cat"), "mmap") << port;
   }
-  EXPECT_EQ(p.Upper("Top").instances.at("Fill").at(0).args.at("m").arg, "a[0]");
+  EXPECT_EQ(BoundArg(p.Instances("Top", "Fill").at(0), "m"), "a[0]");
 }
 
 TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {

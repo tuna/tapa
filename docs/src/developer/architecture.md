@@ -233,12 +233,21 @@ unexpanded parameters. Only the translation unit defining the selected
 invoker emits the wrapper. The rewrite pass checks the selected calls
 in every visible definition. The owner pairs each direct call with
 its indexed edge and verifies the callee, argument count and bindings
-before expanding the replicas. The retained graph owns the generated
-AI Engine movers and holds no AST pointers.
-Each stream endpoint records the child task, instance, parameter
-position and lane. The AI Engine end-of-transmission check follows
-these endpoints through forwarding tasks. The JSON FIFO records only
-the immediate producer and consumer as task and instance pairs.
+before expanding the replicas. A whole `mmaps` preserves its region
+indices, while a single memory port takes the next region. Stream arrays
+advance independently for readers and writers. An `async_mmap` can pass
+to only one child port, tracked by its parent parameter position.
+The retained graph owns the generated AI Engine movers and holds no AST
+pointers. It groups instances by child task identity. JSON emission
+orders the groups by hardware name.
+
+Each binding pairs a name or converted constant with a child endpoint
+in parameter and lane order. The endpoint records the child task,
+instance, parameter position and lane. JSON emission derives the child
+port name and category from that endpoint. The AI Engine
+end-of-transmission check follows stream endpoints through forwarding
+tasks. The JSON FIFO records only the immediate producer and consumer
+as task and instance pairs.
 A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for
 AI Engine movers.

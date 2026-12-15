@@ -4,6 +4,7 @@
 #include <queue>
 #include <set>
 #include <tuple>
+#include <variant>
 
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
@@ -1039,23 +1040,23 @@ static void AppendPort(json& ports, const Port& port, const std::string& name) {
   if (port.aie_writes) j["aie_movers"]["writes"] = port.aie_writes->name;
 }
 
-static void to_json(json& j, const Arg& arg) {
-  j["cat"] = TapaKindCat(arg.cat);
-  // The RTL backend chooses the Verilog spelling of a constant.
-  auto& value = j["arg"];
-  if (arg.value) {
-    value["width"] = arg.width;
-    value["value"] = *arg.value;
-  } else {
-    value = arg.arg;
-  }
+static void to_json(json& j, const ConstantArg& arg) {
+  j = {{"width", arg.width}, {"value", arg.value}};
 }
 
 static void to_json(json& j, const Instance& inst) {
   j["step"] = inst.step;
   j["position"] = inst.position;
   if (inst.name) j["name"] = *inst.name;
-  j["args"] = inst.args;
+  auto& args = j["args"] = json::object();
+  for (const auto& [endpoint, source] : inst.args) {
+    auto& arg = args[endpoint.PortName()];
+    auto kind = endpoint.Formal().kind;
+    if (IsStreamArrayPort(kind))
+      kind = IsInputStream(kind) ? TapaKind::kIStream : TapaKind::kOStream;
+    arg["cat"] = TapaKindCat(kind);
+    std::visit([&](const auto& value) { arg["arg"] = value; }, source);
+  }
 }
 
 static void to_json(json& j, const Endpoint& endpoint) {
@@ -1116,7 +1117,9 @@ std::string ProgramBuilder::EmitJson() const {
       t["aie_stack_bytes"] = model.aie_stack_bytes;
     }
     if (model.body) {
-      t["tasks"] = model.body->instances;
+      auto& children = t["tasks"] = json::object();
+      for (const auto& [child, instances] : model.body->instances)
+        children[child->name] = instances;
       t["fifos"] = model.body->streams;
     }
   };

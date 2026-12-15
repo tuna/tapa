@@ -20,6 +20,7 @@
 namespace tapa::cc {
 namespace {
 
+using test_support::BoundArg;
 using test_support::TreePipelineRun;
 
 constexpr char kVadd[] = R"cpp(
@@ -174,8 +175,8 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
                "({ [&]{ t.invoke(A); }; })(), t.invoke(B));}"}},
       "probe");
   ASSERT_TRUE(run.ok);
-  EXPECT_EQ(run.Upper("probe").instances.at("A").size(), 5u);
-  EXPECT_EQ(run.Upper("probe").instances.at("B").size(), 1u);
+  EXPECT_EQ(run.Instances("probe", "A").size(), 5u);
+  EXPECT_EQ(run.Instances("probe", "B").size(), 1u);
 }
 
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
@@ -280,15 +281,15 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
   ASSERT_EQ(top.streams.size(), 3u);
   EXPECT_EQ(top.streams.at("a_q").depth, 8u);
 
-  EXPECT_EQ(top.instances.at("Mmap2Stream").size(), 2u);
-  EXPECT_EQ(top.instances.at("Add").size(), 1u);
-  EXPECT_EQ(top.instances.at("Stream2Mmap").size(), 1u);
+  EXPECT_EQ(b.Instances("VecAdd", "Mmap2Stream").size(), 2u);
+  EXPECT_EQ(b.Instances("VecAdd", "Add").size(), 1u);
+  EXPECT_EQ(b.Instances("VecAdd", "Stream2Mmap").size(), 1u);
 
-  const Instance& add = top.instances.at("Add")[0];
-  EXPECT_EQ(add.args.at("a").arg, "a_q");
-  EXPECT_EQ(add.args.at("b").arg, "b_q");
-  EXPECT_EQ(add.args.at("c").arg, "c_q");
-  EXPECT_EQ(add.args.at("n").arg, "n");
+  const Instance& add = b.Instances("VecAdd", "Add")[0];
+  EXPECT_EQ(BoundArg(add, "a"), "a_q");
+  EXPECT_EQ(BoundArg(add, "b"), "b_q");
+  EXPECT_EQ(BoundArg(add, "c"), "c_q");
+  EXPECT_EQ(BoundArg(add, "n"), "n");
 
   // a_q: produced by the first Mmap2Stream, consumed by Add.
   const StreamDecl& a_q = top.streams.at("a_q");

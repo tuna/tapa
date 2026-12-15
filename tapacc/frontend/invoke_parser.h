@@ -66,7 +66,6 @@ struct InvokeArguments {
 
   struct PortArg {
     unsigned index;
-    TapaKind kind;
     Binding binding;
     // Names and host executables may shift the C++ argument position.
     bool operator==(const PortArg& other) const {

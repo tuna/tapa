@@ -6,8 +6,6 @@
 // otherwise the TUs are independent virtual files. The pipeline harness is
 // codegen/tree_pipeline.h.
 
-#include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +22,7 @@ namespace {
 using ::testing::HasSubstr;
 using ::testing::Not;
 
+using test_support::BoundArg;
 using test_support::TreePipelineRun;
 
 // A two-TU run over independent files, both indexed before the merge.
@@ -70,7 +69,7 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   // The invoking TU still parses the instances: Worker runs twice, wired
   // through the local FIFO.
   const auto& top = m.Upper("Top");
-  const auto& workers = top.instances.at("Worker");
+  const auto& workers = m.Instances("Top", "Worker");
   ASSERT_EQ(workers.size(), 2u);
   ASSERT_EQ(top.streams.count("q"), 1u);
   // By-value top-level qualifiers need not match across TUs. Calls are
@@ -78,16 +77,16 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   // Preserve both unnamed scalar arguments before creating the name-keyed map.
   ASSERT_EQ(workers[0].args.size(), 5u);
   ASSERT_EQ(workers[1].args.size(), 5u);
-  EXPECT_EQ(workers[0].args.at("in").arg, "x");
-  EXPECT_EQ(workers[0].args.at("out").arg, "q");
-  EXPECT_EQ(workers[0].args.at("count").arg, "n");
-  EXPECT_EQ(workers[0].args.at("offset").value, std::optional<uint64_t>(7));
-  EXPECT_EQ(workers[0].args.at("flags").value, std::optional<uint64_t>(9));
-  EXPECT_EQ(workers[1].args.at("in").arg, "q");
-  EXPECT_EQ(workers[1].args.at("out").arg, "y");
-  EXPECT_EQ(workers[1].args.at("count").value, std::optional<uint64_t>(42));
-  EXPECT_EQ(workers[1].args.at("offset").arg, "n");
-  EXPECT_EQ(workers[1].args.at("flags").value, std::optional<uint64_t>(11));
+  EXPECT_EQ(BoundArg(workers[0], "in"), "x");
+  EXPECT_EQ(BoundArg(workers[0], "out"), "q");
+  EXPECT_EQ(BoundArg(workers[0], "count"), "n");
+  EXPECT_EQ(BoundArg<ConstantArg>(workers[0], "offset").value, 7u);
+  EXPECT_EQ(BoundArg<ConstantArg>(workers[0], "flags").value, 9u);
+  EXPECT_EQ(BoundArg(workers[1], "in"), "q");
+  EXPECT_EQ(BoundArg(workers[1], "out"), "y");
+  EXPECT_EQ(BoundArg<ConstantArg>(workers[1], "count").value, 42u);
+  EXPECT_EQ(BoundArg(workers[1], "offset"), "n");
+  EXPECT_EQ(BoundArg<ConstantArg>(workers[1], "flags").value, 11u);
 
   // The definition renders once, in the owning TU's mirror, under its own
   // guard; the invoking TU carries only the declaration.
@@ -438,8 +437,8 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
     ASSERT_TRUE(m.ok);
     EXPECT_TRUE(m.builder.errors().empty());
     EXPECT_EQ(m.Graph()["tasks"].size(), 3u) << "Top, Shared, ConsumeA";
-    const auto& uses = m.Upper("Shared").instances.at("ConsumeA");
-    EXPECT_EQ(uses.at(0).args.at("n").arg, "a");
+    const auto& uses = m.Instances("Shared", "ConsumeA");
+    EXPECT_EQ(BoundArg(uses.at(0), "n"), "a");
   }
   const auto converted = RunConsumerTus("invoke(ConsumeA, in, -1)",
                                         "invoke(ConsumeA, in, 0xffffffffu)");

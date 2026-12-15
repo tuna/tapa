@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -65,45 +66,37 @@ struct Port {
   }
 };
 
-// One argument of a child invocation: what the child port binds to in the
-// parent's scope, plus the category of that child port. A binding is either a
-// name (port / FIFO) or an integer constant converted to the child port type.
-// The constant's bits are reported as a width and a value; spelling them as a
-// Verilog literal is the RTL backend's job, not the frontend's.
-struct Arg {
-  std::string arg;                // empty when `value` is set
-  std::optional<uint64_t> value;  // converted constant bits
-  uint32_t width = 0;             // bit width of `value`
-  TapaKind cat;
+// Formal parameter position and lane (absent for a single port).
+using PortIndex = std::pair<unsigned, std::optional<uint32_t>>;
 
-  static Arg Named(std::string name, TapaKind cat) {
-    return Arg{std::move(name), std::nullopt, 0, cat};
-  }
-  static Arg Constant(uint64_t value, uint32_t width, TapaKind cat) {
-    return Arg{"", value, width, cat};
-  }
+// A FIFO emits only the child name and instance index. A binding also
+// uses the formal position and lane to name its argument.
+struct Endpoint {
+  const TaskModel* task;
+  uint32_t index;
+  PortIndex port;
+  const Port& Formal() const;
+  std::string PortName() const;
 };
+
+// A child port binds to a named source in the parent or to the bits
+// of an integer constant converted to the child port type.
+struct ConstantArg {
+  uint64_t value;
+  uint32_t width;
+};
+using Arg = std::variant<std::string, ConstantArg>;
 
 // One instantiation of a child task within an upper task (post vec-expansion).
 struct Instance {
   int64_t step = 0;                 // join=0, detach=-1, sequential>=1
   std::optional<std::string> name;  // explicit invoke("name", ...)
-  std::map<std::string, Arg> args;  // child-port name -> binding
+  // Formal order, one source per bound lane. The endpoint supplies both
+  // the name and the category when the graph is serialized.
+  std::vector<std::pair<Endpoint, Arg>> args;
   // Where the invoke sits in the parent's chain of invokes, counting each
   // lane of a vectorized invoke: the order the host program makes them in.
   uint32_t position = 0;
-};
-
-// Formal parameter position and lane (absent on a single stream).
-using StreamPort = std::pair<unsigned, std::optional<uint32_t>>;
-
-// Only the child task's name and its instance index travel on the wire.
-struct Endpoint {
-  const TaskModel* task;
-  uint32_t index;
-  StreamPort port;
-  const Port& Formal() const;
-  std::string PortName() const;
 };
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
@@ -166,10 +159,10 @@ struct TaskDecl {
 // Only an upper task has a graph of child instances and FIFOs.
 struct TaskBody {
   // A middle task hands each stream port on to a single child.
-  std::map<StreamPort, Endpoint> forwarded;
+  std::map<PortIndex, Endpoint> forwarded;
 
-  // Hardware names determine serialization order.
-  std::map<std::string, std::vector<Instance>> instances;
+  // One group per canonical child. JSON orders the groups by hardware name.
+  std::map<const TaskModel*, std::vector<Instance>> instances;
   std::map<std::string, StreamDecl> streams;
 };
 

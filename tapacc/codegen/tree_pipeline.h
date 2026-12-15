@@ -2,8 +2,10 @@
 #define TAPA_CODEGEN_TREE_PIPELINE_H_
 
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -26,6 +28,14 @@ struct VirtualTu {
   std::vector<std::string> own_args = {};
 };
 
+// Inspect typed bindings even when a diagnostic prevented JSON emission.
+template <typename T = std::string>
+const T& BoundArg(const Instance& instance, const std::string& name) {
+  for (const auto& [endpoint, source] : instance.args)
+    if (endpoint.PortName() == name) return std::get<T>(source);
+  throw std::out_of_range("missing argument for '" + name + "'");
+}
+
 // The outcome of one pipeline run.
 struct TreePipelineRun {
   // The rendered mirrored tree, tree-relative path -> bytes. Empty when the
@@ -47,6 +57,10 @@ struct TreePipelineRun {
   explicit TreePipelineRun(ProgramBuilder built) : builder(std::move(built)) {}
   const TaskModel& Task(const std::string& name) const;
   const TaskBody& Upper(const std::string& name) const;
+  const auto& Instances(const std::string& parent,
+                        const std::string& child) const {
+    return Upper(parent).instances.at(&Task(child));
+  }
   nlohmann::json Graph() const;
 };
 

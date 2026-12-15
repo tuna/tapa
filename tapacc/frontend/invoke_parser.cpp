@@ -195,7 +195,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;
     const unsigned index = ports.size();
-    auto& port = ports.emplace_back(PortArg{i, kind, Error::kUnbound});
+    auto& port = ports.emplace_back(PortArg{i, Error::kUnbound});
     // Keep the original arity for diagnostics even for an ill-formed call.
     if (index < callee->getNumParams()) {
       port.binding = ResolveBinding(arg, kind, caller,
@@ -233,13 +233,13 @@ struct UpperTaskContext {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
   }
 
-  void MarkEndpoint(const std::string& name, bool input, const unsigned* port,
+  void MarkEndpoint(const std::string& name, const unsigned* port,
                     std::optional<uint32_t> lane, const Endpoint& endpoint,
                     clang::SourceLocation loc) {
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
-      if (!body.forwarded.emplace(StreamPort{*port, lane}, endpoint).second) {
+      if (!body.forwarded.emplace(PortIndex{*port, lane}, endpoint).second) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                          "stream port '%0' is passed to more than one task; a "
                          "stream has exactly one reader and one writer")
@@ -255,6 +255,7 @@ struct UpperTaskContext {
           << name;
       return;
     }
+    const bool input = IsInputStream(endpoint.Formal().kind);
     auto& side = input ? it->second.consumed_by : it->second.produced_by;
     if (side) {
       ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
@@ -266,17 +267,18 @@ struct UpperTaskContext {
 
   // Sharing one async_mmap between child ports shares its channels only in
   // simulation. In hardware each port gets its own channels.
-  void MarkHandedOn(const std::string& name, clang::SourceLocation loc) {
-    if (handed_on.insert(name).second) return;
+  void MarkHandedOn(unsigned index, clang::SourceLocation loc) {
+    const auto& port = parameters.at(index);
+    if (!IsAsyncMmap(port.kind) || handed_on.insert(index).second) return;
     ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
                      "tapa::async_mmap '%0' is handed on more than once; "
                      "take a tapa::mmap<T> instead, which each port takes "
                      "as its own async_mmap")
-        << name;
+        << port.name;
   }
 
  private:
-  std::set<std::string> handed_on;
+  std::set<unsigned> handed_on;
 };
 
 // Hardware keeps only an upper task's channel declarations and invokes, so a
@@ -403,9 +405,10 @@ void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
-                const std::string& port, clang::QualType type,
-                const clang::Expr* arg, const InvokeArguments::Binding& binding,
+                Endpoint endpoint, clang::QualType type, const clang::Expr* arg,
+                const InvokeArguments::Binding& binding,
                 const std::string& name, bool parent_param, int64_t lane) {
+  const auto& port = endpoint.Formal().name;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
@@ -422,8 +425,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
     const auto bits = value->bits ? *value->bits
                                   : ScalarType(ctx, type).Convert(
                                         llvm::APSInt(llvm::APInt(64, lane)));
-    instance.args[port] =
-        Arg::Constant(bits, static_cast<uint32_t>(width), TapaKind::kNotTapa);
+    instance.args.emplace_back(endpoint,
+                               ConstantArg{bits, static_cast<uint32_t>(width)});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ReportCustomDiag(
         ctx, error, loc,
@@ -445,25 +448,27 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         "a parent task parameter")
         << name << port;
   } else {
-    instance.args[port] = Arg::Named(name, TapaKind::kNotTapa);
+    instance.args.emplace_back(endpoint, name);
   }
 }
 
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
-              clang::QualType type, const InvokeArguments::PortArg& source,
+              clang::QualType type, const InvokeArguments::Binding& binding,
               const clang::Expr* arg, int64_t lane) {
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   using Error = InvokeArguments::Error;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
-  const auto& binding = source.binding;
   if (const auto* failure = std::get_if<Error>(&binding)) {
     DiagnoseBinding(uc.ctx, arg, *failure);
     return;
   }
   const auto* named = std::get_if<InvokeArguments::Named>(&binding);
   const auto* parent = named ? named->parameter() : nullptr;
+  const auto kind = param.kind;
+  const bool stream = IsStreamInterface(kind);
+  const bool whole = IsMmapArray(kind);
   std::string name;
   if (named) {
     name = parent ? uc.parameters.at(*parent).name
@@ -475,71 +480,51 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
           << name << port;
       return;
     }
-    if (named->lane) name = ArrayNameAt(name, *named->lane);
   }
-  const auto next =
-      [&](auto& positions) -> std::pair<std::string, std::optional<uint32_t>> {
-    if (!named || !named->channels || named->lane)
-      return {name, named ? named->lane : std::nullopt};
-    auto& pos = positions[named->cursor.empty() ? name : named->cursor];
-    const uint32_t i = pos++ % *named->channels;
-    return {ArrayNameAt(name, i), i};
-  };
-  const TapaKind kind = param.kind;
-  if (IsStreamInterface(kind)) {
-    const bool input = IsInputStream(kind);
-    const bool array = IsStreamArrayPort(kind);
-    const TapaKind channel =
-        array ? (input ? TapaKind::kIStream : TapaKind::kOStream) : kind;
-    auto& positions = input ? uc.istreams_pos : uc.ostreams_pos;
-    for (uint32_t i = 0; i < param.channels; ++i) {
-      auto [element, source_lane] = next(positions);
-      if (array) endpoint.port.second = i;
-      uc.MarkEndpoint(element, input, parent, source_lane, endpoint, loc);
-      if (uc.HasFatalError()) return;
-      instance.args[endpoint.PortName()] =
-          Arg::Named(std::move(element), channel);
+  if (!stream) {
+    const bool direct = parent && !named->lane;
+    if (named && named->lane) name = ArrayNameAt(name, *named->lane);
+    if (!IsMmapInterface(kind))
+      return BindScalar(uc.ctx, instance, endpoint, type, arg, binding, name,
+                        direct, lane);
+    const auto expected = type.getNonReferenceType();
+    const auto actual =
+        arg->IgnoreParenImpCasts()->getType().getNonReferenceType();
+    if (!direct ||
+        (whole && !uc.ctx.hasSameUnqualifiedType(actual, expected))) {
+      ReportCustomDiag(uc.ctx, error, loc,
+                       "memory argument '%0' for task port '%1' must "
+                       "name a parent task parameter%2")
+          << name << port
+          << (whole ? " of type '" +
+                          expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
+                    : "");
+      return;
     }
-    return;
+    uc.MarkHandedOn(*parent, loc);
   }
 
-  const bool direct = parent && !named->lane;
-  if (IsMmapArray(kind)) {
-    // A whole memory passes through in place. The child starts distributing
-    // its regions afresh from the first.
-    if (!direct ||
-        !uc.ctx.hasSameUnqualifiedType(
-            arg->IgnoreParenImpCasts()->getType().getNonReferenceType(),
-            type.getNonReferenceType())) {
-      ReportCustomDiag(uc.ctx, error, loc,
-                       "memory argument '%0' for task port '%1' must "
-                       "name a parent task parameter of type '%2'")
-          << name << port
-          << type.getNonReferenceType().getAsString(uc.ctx.getPrintingPolicy());
-      return;
+  // Whole memories pass through in place. Other channel arrays advance
+  // one cursor per side. Only mmaps and stream arrays expand the argument.
+  const bool array = IsChannelArray(kind);
+  for (uint32_t i = 0; i < (array ? param.channels : 1); ++i) {
+    if (array) endpoint.port.second = i;
+    auto source_lane = named ? named->lane : std::nullopt;
+    if (whole) {
+      source_lane = endpoint.port.second;
+    } else if (named && named->channels && !source_lane) {
+      auto& positions = !stream               ? uc.mmaps_pos
+                        : IsInputStream(kind) ? uc.istreams_pos
+                                              : uc.ostreams_pos;
+      auto& pos = positions[named->cursor.empty() ? name : named->cursor];
+      source_lane = pos++ % *named->channels;
     }
-    if (kind == TapaKind::kHmap) {
-      instance.args[port] = Arg::Named(name, TapaKind::kMmap);
-    } else {
-      for (uint32_t i = 0; i < param.channels; ++i) {
-        instance.args[ArrayNameAt(port, i)] =
-            Arg::Named(ArrayNameAt(name, i), TapaKind::kMmap);
-      }
+    auto element = source_lane ? ArrayNameAt(name, *source_lane) : name;
+    if (stream) {
+      uc.MarkEndpoint(element, parent, source_lane, endpoint, loc);
+      if (uc.HasFatalError()) return;
     }
-  } else if (IsMmapInterface(kind)) {
-    if (!direct) {
-      ReportCustomDiag(uc.ctx, error, loc,
-                       "memory argument '%0' for task port '%1' must "
-                       "name a parent task parameter")
-          << name << port;
-      return;
-    }
-    if (IsAsyncMmap(source.kind)) {
-      uc.MarkHandedOn(name, loc);
-    }
-    instance.args[port] = Arg::Named(next(uc.mmaps_pos).first, kind);
-  } else {
-    BindScalar(uc.ctx, instance, port, type, arg, binding, name, direct, lane);
+    instance.args.emplace_back(endpoint, std::move(element));
   }
 }
 
@@ -575,17 +560,18 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;
-  auto& instances = uc.body.instances[child.name];
+  auto& instances = uc.body.instances[&child];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());
     Instance& instance = instances.emplace_back(
         Instance{args.step, args.name, {}, uc.position++});
+    instance.args.reserve(args.ports.size());
     if (instance.name && args.repeat)
       *instance.name += "_" + std::to_string(lane);
     for (unsigned i = 0; i < args.ports.size(); ++i) {
       const auto& source = args.ports[i];
       BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), source,
+               task_fn->getParamDecl(i)->getType(), source.binding,
                invoke->getArg(source.index), lane);
       if (uc.HasFatalError()) return;
     }

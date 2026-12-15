@@ -802,14 +802,17 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
   ASSERT_EQ(children.size(), 1u);
   const auto& [leaf, calls] = *children.begin();
   ASSERT_EQ(calls.size(), 1u);
-  const auto& args = calls.front().args;
-  const auto& ports = run.Task(leaf).ports;
+  const auto tasks = run.Graph().at("tasks");
+  const auto& args =
+      tasks.at("Top").at("tasks").at(leaf->name).at(0).at("args");
+  const auto& ports = leaf->ports;
   ASSERT_EQ(ports.size(), 7u);
+  ASSERT_EQ(calls.front().args.size(), ports.size());
   ASSERT_EQ(args.size(), ports.size());
-  EXPECT_EQ(args.at(ports[1].name).arg, "a");
-  EXPECT_EQ(args.at(ports[2].name).arg, "b");
-  EXPECT_EQ(args.at(ports[4].name).arg, "c");
-  EXPECT_EQ(args.at(ports[5].name).arg, "d");
+  EXPECT_EQ(args.at(ports[1].name).at("arg"), "a");
+  EXPECT_EQ(args.at(ports[2].name).at("arg"), "b");
+  EXPECT_EQ(args.at(ports[4].name).at("arg"), "c");
+  EXPECT_EQ(args.at(ports[5].name).at("arg"), "d");
   const auto& code = run.files.at("packs.cpp");
   EXPECT_THAT(
       code, HasSubstr("Leaf<int, int>(values_1, tapa_values_1, values_2, sep, "
