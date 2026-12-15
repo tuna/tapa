@@ -486,3 +486,67 @@ int main() {
 "#,
     );
 }
+
+#[test]
+fn interleaved_reads_can_cross_between_two_busy_memories() {
+    run_cosim(
+        "axi_crossbar",
+        &[("S_COUNT", 2), ("M_COUNT", 2), ("S_ID_WIDTH", 1)],
+        &[],
+        r#"
+#include "Vaxi_crossbar.h"
+#include <cstdio>
+int main() {
+  Vaxi_crossbar d;
+  auto tick = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
+  d.clk = d.m_axi_rvalid = 0;
+  d.rst = 1; d.eval(); tick(); tick(); d.rst = 0;
+  d.s_axi_arburst = 5; d.s_axi_arsize = 18;
+  d.s_axi_rready = d.m_axi_arready = 3;
+  // Both inputs request two beats from their own memory on ID 0,
+  // then one beat from the other memory on ID 1.
+  int requests = 0;
+  for (int cross = 0; cross < 2; ++cross) {
+    d.s_axi_araddr = 1ULL << (cross ? 24 : 56);
+    d.s_axi_arlen = cross ? 0 : 0x101;
+    d.s_axi_arid = cross ? 3 : 0;
+    d.s_axi_arvalid = 3;
+    for (int i = 0; i < 16; ++i) {
+      d.eval();
+      int accepted = d.s_axi_arready;
+      requests += (d.m_axi_arvalid & 1) + (d.m_axi_arvalid >> 1);
+      tick();
+      d.s_axi_arvalid &= ~accepted;
+    }
+  }
+  if (requests != 4) return 1;
+
+  // Each memory interleaves the other input's beat before its last.
+  const unsigned expected[2][3] = {{1, 4, 5}, {2, 3, 6}};
+  int seen[2] = {}, beat = 0;
+  for (int i = 0; i < 64; ++i) {
+    if (!d.m_axi_rvalid && beat < 3) {
+      d.m_axi_rid = beat == 1 ? 7 : 8;  // {01,11} or {10,00}
+      d.m_axi_rdata = ((2ULL * beat + 2) << 32) | (2 * beat + 1);
+      d.m_axi_rlast = beat ? 3 : 0;
+      d.m_axi_rvalid = 3;
+      ++beat;
+    }
+    d.eval();
+    for (int j = 0; j < 2; ++j) {
+      if (!(d.s_axi_rvalid & (1 << j))) continue;
+      int k = seen[j]++;
+      if (k >= 3 || unsigned(d.s_axi_rdata >> (32 * j)) != expected[j][k] ||
+          ((d.s_axi_rid >> j) & 1) != (k == 1) ||
+          ((d.s_axi_rlast >> j) & 1) != (k != 0)) return 2;
+    }
+    int accepted = d.m_axi_rready;
+    tick();
+    d.m_axi_rvalid &= ~accepted;
+  }
+  if (seen[0] != 3 || seen[1] != 3) return 3;
+  std::puts("PASS");
+}
+"#,
+    );
+}

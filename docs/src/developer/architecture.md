@@ -183,6 +183,10 @@ the handshake state while the payload registers keep their clock enables.
 Both sides of the crossbar honor their per-channel register settings.
 Return traffic follows the ID of the beat leaving the master-side register.
 The memory can already be presenting another ID at that point.
+Read bursts from different IDs may interleave. If a memory has no
+beat for the granted task, another memory with a waiting beat can
+take that grant. A stalled valid beat keeps its grant until accepted.
+
 The address decoder holds each command valid until its own handshake.
 It acknowledges the input once all commands for that address have left.
 An active ID stays on one destination until its outstanding count reaches
