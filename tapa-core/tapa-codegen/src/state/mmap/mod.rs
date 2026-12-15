@@ -41,6 +41,11 @@ fn merge_mmap_port_metadata(
              declares the mmap element width"
         ))
     })?;
+    binding
+        .argument
+        .cat
+        .check_async_mmap_width(child_task_name, child_port_name, element_width)
+        .map_err(CodegenError::InvalidMmapConnection)?;
     MMapConnection::axi_geometry(
         format_args!("mmap argument `{parent_task_name}.{parent_port_name}`"),
         element_width,

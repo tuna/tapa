@@ -2237,6 +2237,15 @@ fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWith
 }
 
 #[test]
+fn an_async_binding_inheriting_a_plain_mmap_width_still_needs_one_beat() {
+    let mut state = async_mmap_state(false, "mem", ASYNC_COPY_MODULE_SRC);
+    state.design.tasks.get_mut("copy").unwrap().ports.clear();
+    state.design.tasks.get_mut("top").unwrap().ports[0].width = 2048;
+    let err = state.aggregate_mmap_connections("top").unwrap_err();
+    assert!(err.to_string().contains("one AXI beat"), "{err}");
+}
+
+#[test]
 fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", "mem_0_");
     for planned in [false, true] {

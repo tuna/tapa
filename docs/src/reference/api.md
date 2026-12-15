@@ -306,9 +306,10 @@ helper with a writable memory handle.
 Decoupled memory access type. The kernel issues read/write requests and
 collects responses through five FIFO channels, giving it explicit control
 over outstanding memory operations. Passed **by reference** in task
-signatures: `tapa::async_mmap<T>&`. `T` is a power of two of at least 8
-bits, one memory beat per element: `tapa analyze` rejects others, so pad a
-96-bit struct to 128 bits (e.g. with `alignas(16)`).
+signatures as `tapa::async_mmap<T>&`. Each element fills one AXI memory
+beat. The width of `T` must be a power of two from 8 to 1024 bits on the
+PL or 32 to 1024 bits on the AI Engine. `tapa analyze` rejects other
+widths. See [element sizing](../concepts/async-mmap.md#rules) for examples.
 
 See [async_mmap channels](#async_mmap-channels) below for channel details.
 

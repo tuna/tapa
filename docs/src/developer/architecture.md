@@ -125,8 +125,11 @@ from proving a tie-off. Missing activity pins keep the channel live.
 Editing a local copy of each upper task keeps wiring independent of
 emission order and repeated generation.
 
-The `async_mmap` bridge instantiates the same address pipeline independently
-for reads and writes. Each side splits requests at 4 KB boundaries and
+The `async_mmap` bridge transfers one element per AXI beat. The three-bit
+`ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
+count, so graph validation caps an element at 128 bytes (1024 bits).
+The bridge instantiates the same address pipeline independently for reads
+and writes. Each side splits requests at 4 KB boundaries and
 merges adjacent pieces subject to its burst limit. Each write burst sends
 the same length to two independent queues. One drives `WLAST` and the other
 returns the completed length when the write response arrives.

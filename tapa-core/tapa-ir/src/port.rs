@@ -6,6 +6,9 @@ use strum::{EnumString, IntoStaticStr};
 
 use crate::error::WireText;
 
+// AxSIZE is the base-two logarithm of the byte count in three bits.
+pub(crate) const MAX_AXI_BEAT_BITS: u32 = 128 * u8::BITS;
+
 /// Split a binding at its first bracketed index into base, index and tail.
 /// This preserves the spelling of all three pieces, even for expressions
 /// that are not identifiers.
@@ -200,6 +203,28 @@ impl ArgCategory {
     #[must_use]
     pub const fn is_mmap_like(self) -> bool {
         matches!(self, Self::Mmap | Self::AsyncMmap)
+    }
+
+    /// An `async_mmap` bridge transfers one element per beat. Check a
+    /// declared or inherited element width, independent of the bus that
+    /// HLS may choose for a plain `mmap` of the same type.
+    pub fn check_async_mmap_width(self, task: &str, port: &str, width: u32) -> Result<(), String> {
+        if self != Self::AsyncMmap {
+            return Ok(());
+        }
+        let guidance = if width > MAX_AXI_BEAT_BITS {
+            "split the element into smaller values".to_string()
+        } else if width < u8::BITS || !width.is_power_of_two() {
+            let padded = width.max(u8::BITS).next_power_of_two();
+            format!("pad the element type to {padded} bits")
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "async_mmap port `{port}` of task `{task}` has {width}-bit elements. \
+             Each element must fill one AXI beat (a power of two from 8 to \
+             {MAX_AXI_BEAT_BITS} bits). To fit, {guidance}"
+        ))
     }
 }
 

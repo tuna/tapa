@@ -379,6 +379,10 @@ fn top_memory_port<'g>(
                 child.cat.as_str(),
             )));
     }
+    child
+        .cat
+        .check_async_mmap_width(instance_name, child_port, child.width)
+        .map_err(unsupported)?;
     if child.chan_count.is_some()
         || child.chan_size.is_some()
         || parent.chan_count.is_some()

@@ -252,7 +252,7 @@ impl TaskGraph {
     /// 32-bit words, an invalid PLIO setting, a kernel argument ID that exceeds
     /// 32 bits, a zero-width port, a stream of depth 0, a misplaced ring or one whose
     /// slot count is not a nonzero power of two, an `async_mmap`
-    /// element that is not a power of two of at least 8 bits, a frame
+    /// element that cannot fit exactly one AXI beat, a frame
     /// size missing from a view or specified on an incompatible port,
     /// or a stream shallower than a frame it carries.
     pub fn validate(&self) -> Result<(), ParseError> {
@@ -632,18 +632,9 @@ impl Port {
         if task.synth == crate::SynthTarget::Aie && self.cat.is_stream() {
             return self.aie_stream_words(name).err().map(|error| error.0);
         }
-        if self.cat != ArgCategory::AsyncMmap || (width >= 8 && width.is_power_of_two()) {
-            return None;
-        }
-        let guidance = width.max(8).checked_next_power_of_two().map_or_else(
-            || "use a power-of-two width representable in 32 bits".to_string(),
-            |padded| format!("pad the element type to {padded} bits"),
-        );
-        Some(format!(
-            "async_mmap port `{}` of task `{name}` has {width}-bit elements; \
-             an async_mmap element is a power of two of at least 8 bits; {guidance}",
-            self.name
-        ))
+        self.cat
+            .check_async_mmap_width(name, &self.name, width)
+            .err()
     }
 }
 
@@ -1552,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn an_async_mmap_element_is_a_power_of_two_of_bytes() {
+    fn an_async_mmap_element_fills_one_axi_beat() {
         let graph = |width: u32| {
             hls(
                 "L",
@@ -1570,13 +1561,11 @@ mod tests {
                 &format!("pad the element type to {padded} bits"),
             );
         }
-        reject(
-            &graph(u32::MAX),
-            path,
-            "power-of-two width representable in 32 bits",
-        );
-        for width in [8, 128, 512] {
-            parse(&graph(width)).expect("a power of two of bytes");
+        for width in [1025, 2048, u32::MAX] {
+            reject(&graph(width), path, "split the element into smaller values");
+        }
+        for width in [8, 128, 512, 1024] {
+            parse(&graph(width)).expect("one AXI beat");
         }
     }
 

@@ -2894,6 +2894,7 @@ pub tapa_ir::port::ArgCategory::Ostreams
 pub tapa_ir::port::ArgCategory::Scalar
 impl tapa_ir::port::ArgCategory
 pub fn tapa_ir::port::ArgCategory::as_str(self) -> &'static str
+pub fn tapa_ir::port::ArgCategory::check_async_mmap_width(self, &str, &str, u32) -> core::result::Result<(), alloc::string::String>
 pub const fn tapa_ir::port::ArgCategory::is_frames(self) -> bool
 pub const fn tapa_ir::port::ArgCategory::is_input_stream(self) -> bool
 pub const fn tapa_ir::port::ArgCategory::is_mmap_like(self) -> bool
@@ -3863,6 +3864,7 @@ pub tapa_ir::ArgCategory::Ostreams
 pub tapa_ir::ArgCategory::Scalar
 impl tapa_ir::port::ArgCategory
 pub fn tapa_ir::port::ArgCategory::as_str(self) -> &'static str
+pub fn tapa_ir::port::ArgCategory::check_async_mmap_width(self, &str, &str, u32) -> core::result::Result<(), alloc::string::String>
 pub const fn tapa_ir::port::ArgCategory::is_frames(self) -> bool
 pub const fn tapa_ir::port::ArgCategory::is_input_stream(self) -> bool
 pub const fn tapa_ir::port::ArgCategory::is_mmap_like(self) -> bool

@@ -148,11 +148,13 @@ acknowledged elements, not responses.
 
 - `async_mmap<T>` must be passed **by reference** (`async_mmap<T>&`). Passing
   by value is a compile error.
-- `T` is a power of two of at least 8 bits wide, one memory beat per
-  element; `tapa analyze` rejects others. Pad a 96-bit struct to 128 bits,
-  for example with `alignas(16)`. An [AI Engine task](../howto/aie.md#memory)
-  takes 32- to 1024-bit elements. A request still counts elements when
-  each takes several transfers across the PLIO.
+- Each element of `async_mmap<T>` fills one AXI memory beat. The width
+  of `T` must be a power of two from 8 to 1024 bits on the PL, or from
+  32 to 1024 bits on the [AI Engine](../howto/aie.md#memory).
+  `tapa analyze` rejects other widths. Pad a 96-bit struct to 128 bits
+  with `alignas(16)`, for example. Split a 2048-bit value into two
+  1024-bit elements and count both in the request. A request counts
+  elements even when each takes several transfers across the PLIO.
 - Channel operations (`try_read`/`try_write` on the five streams) are
   **leaf-task only**. An upper-level task may accept an `async_mmap<T>&`
   parameter and hand it to **one** port of one child task without operating

@@ -23,7 +23,9 @@ use std::num::Saturating;
 use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
-use crate::port::{sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port};
+use crate::port::{
+    sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
+};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{append_scope, expansion_counts, inline_uppers, scoped_name};
@@ -355,9 +357,8 @@ fn plio_beat(bits: u64, limit: u32) -> Option<u32> {
         .find(|&w| w <= limit && bits.is_multiple_of(u64::from(w)))
 }
 
-// One AXI memory beat, from one AI Engine word to 2^7 bytes (AxSIZE).
 fn valid_memory_width(bits: u32) -> bool {
-    (u32::BITS..=1024).contains(&bits) && bits.is_power_of_two()
+    (u32::BITS..=MAX_AXI_BEAT_BITS).contains(&bits) && bits.is_power_of_two()
 }
 
 impl AieStreamKind {
@@ -1647,7 +1648,7 @@ impl<'g> Builder<'g> {
         if !valid_memory_width(port.width) {
             return Err(AieError(format!(
                 "the async_mmap port `{}` of the AI Engine task `{task_name}` has {}-bit \
-                 elements. Use a power-of-two width from 32 to 1024 bits",
+                 elements. Use a power-of-two width from 32 to {MAX_AXI_BEAT_BITS} bits",
                 port.name, port.width
             )));
         }

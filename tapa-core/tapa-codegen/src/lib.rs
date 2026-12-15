@@ -15,7 +15,7 @@ pub use artifact::ArtifactManifest;
 pub use passes::m_axi;
 pub use state::rtl_state;
 
-use tapa_ir::{task::TaskLevel, ArgCategory, Design, FloorplanResult, SynthTarget, Target};
+use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget, Target};
 
 use crate::error::CodegenError;
 use crate::rtl_state::TopologyWithRtl;
@@ -71,14 +71,16 @@ fn build_rtl(
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
         for port in &task.ports {
-            let width = match port.cat {
-                cat if cat.is_stream() && uses_axis(graph, name) && port.ring.is_none() => {
-                    tapa_protocol::axis_data_width(port.width)
-                }
-                cat if cat.is_stream() || cat == ArgCategory::AsyncMmap => {
-                    tapa_protocol::stream_data_wire_width(port.width)
-                }
-                _ => continue,
+            if !port.cat.is_stream() {
+                port.cat
+                    .check_async_mmap_width(name, &port.name, port.width)
+                    .map_err(CodegenError::InvalidMmapConnection)?;
+                continue;
+            }
+            let width = if uses_axis(graph, name) && port.ring.is_none() {
+                tapa_protocol::axis_data_width(port.width)
+            } else {
+                tapa_protocol::stream_data_wire_width(port.width)
             };
             if width.is_none() {
                 return Err(CodegenError::StreamWidthOverflow {
