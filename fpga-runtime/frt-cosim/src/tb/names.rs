@@ -2,6 +2,34 @@ use super::Backend;
 use std::borrow::Cow;
 
 impl Backend<'_> {
+    /// Render the host's UTF-8 lookup key independently of the physical pin.
+    /// `XSim` sign-extends high bytes in string literals, even with escapes.
+    /// In C++ a three-digit octal escape ends before any following digit.
+    pub(super) fn dpi_port(self, name: &str) -> impl std::fmt::Display + '_ {
+        let xsim = matches!(self, Self::Xsim);
+        std::fmt::from_fn(move |f| {
+            if name
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+            {
+                return write!(f, r#""{name}""#);
+            }
+            if xsim {
+                write!(f, "string'({}'h", name.len() * 8)?;
+                for byte in name.bytes() {
+                    write!(f, "{byte:02x}")?;
+                }
+                f.write_str(")")
+            } else {
+                f.write_str("\"")?;
+                for byte in name.bytes() {
+                    write!(f, "\\{byte:03o}")?;
+                }
+                f.write_str("\"")
+            }
+        })
+    }
+
     /// Testbench state needs a bare identifier, even for escaped Verilog pins.
     pub(super) fn ident(self, name: &str) -> Cow<'_, str> {
         use std::fmt::Write;

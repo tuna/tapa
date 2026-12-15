@@ -600,12 +600,13 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
 
     let tmp = tempfile::tempdir().expect("archive directory");
     let xo_path = tmp.path().join("axis_handshake.xo");
+    // Queue keys are literal UTF-8 data, independent of the AXIS pins.
     let xml = r#"<root><kernel name="axis_handshake"><ports>
   <port name="s" mode="read_only" dataWidth="32"/>
   <port name="result" mode="write_only" dataWidth="32"/>
 </ports><args>
-  <arg name="s" addressQualifier="4" id="0" port="s" depth="2"/>
-  <arg name="result" addressQualifier="4" id="1" port="result" depth="1"/>
+  <arg name="src\123 &quot;µ&quot;" addressQualifier="4" id="0" port="s" depth="2"/>
+  <arg name="sum%done" addressQualifier="4" id="1" port="result" depth="1"/>
 </args></kernel></root>"#;
     let rtl = include_str!("../../../tapa-core/testdata/rtl/axis_handshake.v");
     write_archive(

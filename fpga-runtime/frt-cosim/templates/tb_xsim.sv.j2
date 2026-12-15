@@ -104,7 +104,7 @@ function automatic int unsigned axi_{{ arg.ident }}_lane(input axi_{{ arg.ident 
   int unsigned lane;
   lane = int'(req.addr % {{ arg.data_width_bytes() }});
   if (req.bytes > {{ arg.data_width_bytes() }} - lane)
-    $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", {{ xsim::dpi_port(arg.name) }}, req.bytes, req.addr);
+    $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", {{ backend.dpi_port(arg.name) }}, req.bytes, req.addr);
   return lane;
 endfunction
 {% endfor %}
@@ -342,13 +342,13 @@ always @(posedge ap_clk) begin
   begin
     bit got;
     got = tapa_stream_istream_step(
-        {{ xsim::dpi_port(arg.name) }},
+        {{ backend.dpi_port(arg.name) }},
         stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
         stream_in_bytes_{{ arg.ident }});
 {% else %}
   if (ap_rst_n && !stream_in_have_{{ arg.ident }}) begin
     bit got;
-    got = tapa_stream_try_read({{ xsim::dpi_port(arg.name) }}, stream_in_bytes_{{ arg.ident }});
+    got = tapa_stream_try_read({{ backend.dpi_port(arg.name) }}, stream_in_bytes_{{ arg.ident }});
 {% endif %}
     stream_in_have_{{ arg.ident }} <= got;
     if (got) begin
@@ -377,7 +377,7 @@ always @(posedge ap_clk) begin
   end
   stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_eos_{{ arg.ident }}};
   stream_out_full_n_{{ arg.ident }} <= tapa_hls_stream_ostream_step(
-      {{ xsim::dpi_port(arg.name) }},
+      {{ backend.dpi_port(arg.name) }},
       stream_out_full_n_{{ arg.ident }} && stream_out_write_{{ arg.ident }},
       stream_out_bytes_{{ arg.ident }});
 {% else %}
@@ -391,11 +391,11 @@ always @(posedge ap_clk) begin
 {% endif %}
     // tready was only raised after the queue reported room, and this
     // testbench is the queue's only producer, so the push cannot fail.
-    if (!tapa_stream_try_write({{ xsim::dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}))
-      $fatal(1, "stream '%s': dropped a beat accepted on tready", {{ xsim::dpi_port(arg.name) }});
+    if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}))
+      $fatal(1, "stream '%s': dropped a beat accepted on tready", {{ backend.dpi_port(arg.name) }});
   end
   // Sampled after the push so the next cycle's tready accounts for it.
-  stream_out_ready_{{ arg.ident }} <= tapa_stream_can_write({{ xsim::dpi_port(arg.name) }});
+  stream_out_ready_{{ arg.ident }} <= tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
 {% endif %}
 {% endfor %}
 end
@@ -438,7 +438,7 @@ initial begin
       if (drain_cycle_count > 10000000) begin
         $write("cosim: output stream still has unread beats 10M cycles after kernel completion:");
 {% for arg in args.outputs %}
-        if (stream_out_valid_{{ arg.ident }}) $write(" %s", {{ xsim::dpi_port(arg.name) }});
+        if (stream_out_valid_{{ arg.ident }}) $write(" %s", {{ backend.dpi_port(arg.name) }});
 {% endfor %}
         $fatal(1, " (host read fewer elements than the kernel wrote)");
       end

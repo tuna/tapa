@@ -162,7 +162,7 @@ static void tick() {
     if (dut->{{ backend.signal(arg.axi, "_WVALID") }} && dut->{{ backend.signal(arg.axi, "_WREADY") }} && !wr_q_{{ arg.ident }}.empty()) {
       auto& w = wr_q_{{ arg.ident }}.front();
       const uint64_t addr = w.addr;
-      const size_t lane = axi_lane("{{ arg.name }}", addr, w.bytes,
+      const size_t lane = axi_lane({{ backend.dpi_port(arg.name) }}, addr, w.bytes,
                                    {{ arg.data_width_bytes() }});
       {{ bus.cpp_memory() }}.write(addr, &dut->{{ backend.signal(arg.axi, "_WDATA") }},
                                 &dut->{{ backend.signal(arg.axi, "_WSTRB") }}, w.bytes, lane);
@@ -195,8 +195,8 @@ static void tick() {
 {% else if arg.axis %}
       stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.last }};
 {% endif %}
-      if (!tapa_stream_try_write("{{ arg.name }}", stream_out_bytes_{{ arg.ident }}.data())) {
-        std::fprintf(stderr, "stream '{{ arg.name }}': dropped an accepted beat\n");
+      if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}.data())) {
+        std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", {{ backend.dpi_port(arg.name) }});
         std::exit(EXIT_FAILURE);
       }
     }
@@ -226,7 +226,7 @@ static void service_all_axi() {
   if (!rd_q_{{ arg.ident }}.empty() && !rd_have_data_{{ arg.ident }}) {
     const auto& r = rd_q_{{ arg.ident }}.front();
     const uint64_t addr = r.addr;
-    const size_t lane = axi_lane("{{ arg.name }}", addr, r.bytes,
+    const size_t lane = axi_lane({{ backend.dpi_port(arg.name) }}, addr, r.bytes,
                                  {{ arg.data_width_bytes() }});
     std::memset(&dut->{{ backend.signal(arg.axi, "_RDATA") }}, 0, sizeof(dut->{{ backend.signal(arg.axi, "_RDATA") }}));
     {{ bus.cpp_memory() }}.read(addr,
@@ -319,7 +319,7 @@ static void service_streams() {
 {% if mode == "hls" %}
 {% for arg in args.inputs %}
   stream_in_have_{{ arg.ident }} = tapa_stream_istream_step(
-      "{{ arg.name }}",
+      {{ backend.dpi_port(arg.name) }},
       stream_in_consumed_{{ arg.ident }},
       stream_in_data_{{ arg.ident }}.data());
   dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
@@ -344,7 +344,7 @@ static void service_streams() {
 {% else %}
 {% for arg in args.inputs %}
   if (!stream_in_have_{{ arg.ident }}) {
-    stream_in_have_{{ arg.ident }} = tapa_stream_try_read("{{ arg.name }}", stream_in_data_{{ arg.ident }}.data());
+    stream_in_have_{{ arg.ident }} = tapa_stream_try_read({{ backend.dpi_port(arg.name) }}, stream_in_data_{{ arg.ident }}.data());
   }
   dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
 {% if arg.axis %}
@@ -360,7 +360,7 @@ static void service_streams() {
   // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
-  bool can_write_{{ arg.ident }} = tapa_stream_can_write("{{ arg.name }}");
+  bool can_write_{{ arg.ident }} = tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
   dut->{{ arg.ready }} = can_write_{{ arg.ident }} ? 1 : 0;
 {% endfor %}
 }
@@ -388,7 +388,7 @@ static void drain_output_streams() {
                 << kDrainCycleLimit << " cycles after kernel completion:";
 {% for arg in args.outputs %}
 
-      if (dut->{{ arg.valid }}) std::cerr << " {{ arg.name }}";
+      if (dut->{{ arg.valid }}) std::cerr << " " << {{ backend.dpi_port(arg.name) }};
 
 {% endfor %}
       std::cerr << " (host read fewer elements than the kernel wrote)"
@@ -441,7 +441,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) tick();
 
 {% for arg in args.mmaps %}
-  mem_{{ arg.ident }}.attach("{{ arg.name }}");
+  mem_{{ arg.ident }}.attach({{ backend.dpi_port(arg.name) }});
 {% endfor %}
 
 {% if mode == "hls" %}
