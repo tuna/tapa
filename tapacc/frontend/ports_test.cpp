@@ -1,6 +1,9 @@
 #include "ports.h"
 
+#include <initializer_list>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -30,6 +33,21 @@ unsigned PortErrors(const std::string& code) {
   probe.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
   ProbePorts(probe);
   return diags.getNumErrors();
+}
+
+// Omit the allowed qualifier for types that can never be task ports.
+void CheckPassingModes(std::initializer_list<std::string> types,
+                       std::optional<std::string_view> allowed = {}) {
+  for (const auto& type : types) {
+    for (const auto* qualifier : {"", "&", "&&"}) {
+      const auto code = "void probe(" + type + qualifier + " p);";
+      if (allowed) {
+        EXPECT_EQ(PortErrors(code), *allowed == qualifier ? 0u : 1u) << code;
+      } else {
+        EXPECT_GT(PortErrors(code), 0u) << code;
+      }
+    }
+  }
 }
 
 TEST(Ports, MixedSignature) {
@@ -145,13 +163,7 @@ TEST(Ports, EveryParameterIsNamed) {
 // A scalar by reference used to pass on the top with the reference's
 // 64-bit width, which sized its kernel.xml register.
 TEST(Ports, ScalarsArePassedByValue) {
-  for (const char* signature : {
-           "void probe(const int& n);",
-           "void probe(int& n);",
-           "void probe(float&& x);",
-       }) {
-    EXPECT_EQ(PortErrors(signature), 1u) << signature;
-  }
+  CheckPassingModes({"const int", "int", "float"}, "");
 }
 
 // A task may see a port element type only declared, as an upper task in
@@ -243,61 +255,25 @@ TEST(Ports, ScalarTypesAreSpelledAsInCpp) {
 }
 
 TEST(Ports, StreamsAndAsyncMmapRequireReference) {
-  const char* bad[] = {
-      "void probe(tapa::istream<int> s);",
-      "void probe(tapa::istream<int>&& s);",
-      "void probe(tapa::ostream<int> s);",
-      "void probe(tapa::ostream<int>&& s);",
-      "void probe(tapa::istreams<int, 2> s);",
-      "void probe(tapa::istreams<int, 2>&& s);",
-      "void probe(tapa::ostreams<int, 2> s);",
-      "void probe(tapa::ostreams<int, 2>&& s);",
-      "void probe(tapa::async_mmap<int> m);",
-      "void probe(tapa::async_mmap<int>&& m);",
-  };
-  for (const char* signature : bad) {
-    EXPECT_GT(PortErrors(signature), 0u) << signature;
-  }
+  CheckPassingModes(
+      {"tapa::istream<int>", "tapa::ostream<int>", "tapa::istreams<int, 2>",
+       "tapa::ostreams<int, 2>", "tapa::async_mmap<int>"},
+      "&");
 }
 
-// `tapa::stream` is a channel, not a port: it has no direction, so a task
-// cannot declare one as a parameter; as a scalar it would bind to the
-// s_axilite control bundle, which Vitis HLS only refuses much later.
+// A FIFO has no direction until it is bound to a stream port.
 TEST(Ports, StreamInstanceIsNotAPort) {
-  const char* bad[] = {
-      "void probe(tapa::stream<int>& s);",
-      "void probe(tapa::stream<int>&& s);",
-      "void probe(tapa::stream<int, 8>& s);",
-      "void probe(tapa::streams<int, 2>& s);",
-      "void probe(tapa::streams<int, 2>&& s);",
-  };
-  for (const char* signature : bad) {
-    EXPECT_GT(PortErrors(signature), 0u) << signature;
-  }
+  CheckPassingModes(
+      {"tapa::stream<int>", "tapa::stream<int, 8>", "tapa::streams<int, 2>"});
 }
 
 TEST(Ports, RawPointerIsNotAMemoryPort) {
-  const char* bad[] = {
-      "void probe(int* mem);",
-      "void probe(const float* mem);",
-  };
-  for (const char* signature : bad) {
-    EXPECT_GT(PortErrors(signature), 0u) << signature;
-  }
+  CheckPassingModes({"int*", "const float*"});
 }
 
 TEST(Ports, MmapFamilyRequiresValue) {
-  const char* bad[] = {
-      "void probe(tapa::mmap<int>& m);",
-      "void probe(tapa::mmap<int>&& m);",
-      "void probe(tapa::mmaps<int, 2>& m);",
-      "void probe(tapa::mmaps<int, 2>&& m);",
-      "void probe(tapa::hmap<int, 4, 8>& m);",
-      "void probe(tapa::hmap<int, 4, 8>&& m);",
-  };
-  for (const char* signature : bad) {
-    EXPECT_GT(PortErrors(signature), 0u) << signature;
-  }
+  CheckPassingModes(
+      {"tapa::mmap<int>", "tapa::mmaps<int, 2>", "tapa::hmap<int, 4, 8>"}, "");
 }
 
 }  // namespace
