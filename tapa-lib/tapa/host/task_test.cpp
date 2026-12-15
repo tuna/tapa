@@ -220,8 +220,14 @@ TEST(TaskTest, TopStartsArraysAtZeroAndPreservesTheCallersPositions) {
 
   task().invoke(StoreLane, in, out);
   EXPECT_EQ(data[0][0], 3);
+  // A completed kernel left one element and an EoT on its first lane.
+  channels[0].close();
+  auto peer = internal::stream_access::use<int>(channels[0], true).queue;
+  peer->mark_peer_done();
   tapa::invoke(StoreFirst, "", in, out);
+  EXPECT_FALSE(peer->peer_done());
   ASSERT_EQ(data[0][0], 5);
+  ASSERT_TRUE(channels[0].try_open());
   ASSERT_EQ(data[1][0], 0);
   task().invoke(StoreLane, in, out);
   EXPECT_EQ(data[1][0], 8);

@@ -196,7 +196,9 @@ across all aliases.
 
 A new top-level `tapa::invoke` starts automatic selection at the first
 lane again. Calling the top twice with the same array reuses the queues,
-including any unread elements.
+including any unread elements and EoT markers. A new software invocation
+can wait for transfers on its stream arguments even after a kernel that
+used those queues has finished.
 
 ---
 

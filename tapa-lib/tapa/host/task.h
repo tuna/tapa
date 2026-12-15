@@ -357,7 +357,8 @@ struct invoker {
     }
     LOG(INFO) << "running software simulation with TAPA library";
     const auto tic = std::chrono::steady_clock::now();
-    f(top_value<std::tuple_element_t<Is, Params>>(std::forward<Args>(args))...);
+    f(software_value<std::tuple_element_t<Is, Params>>(
+        std::forward<Args>(args))...);
     const auto toc = std::chrono::steady_clock::now();
     return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
         .count();
@@ -377,6 +378,19 @@ struct invoker {
   }
 
  private:
+  // Only a new software top rebinds its ports. Nested calls and the
+  // recorded body of a hybrid run share the current transaction.
+  template <typename Param, typename Arg>
+  static decltype(auto) software_value(Arg&& arg) {
+    if constexpr (stream_port<std::decay_t<Param>>::value) {
+      Param view = top_value<Param>(std::forward<Arg>(arg));
+      stream_access::begin_software(view);
+      return view;
+    } else {
+      return top_value<Param>(std::forward<Arg>(arg));
+    }
+  }
+
   template <size_t... Is, typename... Args>
   static int64_t invoke_frt(F&& f, const std::string& bitstream,
                             std::index_sequence<Is...> indices,

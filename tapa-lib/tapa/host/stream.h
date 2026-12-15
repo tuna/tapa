@@ -120,6 +120,11 @@ class type_erased_queue {
     peer_.store(bound ? Peer::kKernel : Peer::kSoftware,
                 std::memory_order_release);
   }
+  // Reuse a completed queue without unbinding a serving kernel.
+  void reset_completion() {
+    auto done = Peer::kDone;
+    peer_.compare_exchange_strong(done, Peer::kSoftware);
+  }
   void mark_peer_done() { peer_.store(Peer::kDone, std::memory_order_release); }
   bool peer_done() const {
     return peer_.load(std::memory_order_acquire) == Peer::kDone;
@@ -372,6 +377,7 @@ class basic_streams {
   }
 
  private:
+  friend struct stream_access;
   template <typename View, typename Arg>
   friend struct stream_accessor;
 
@@ -861,6 +867,19 @@ struct stream_use {
 };
 
 struct stream_access {
+  // Bind only the supplied lanes. Resetting completion must neither
+  // consume a token nor require an unused handle to have a queue.
+  template <typename View>
+  static void begin_software(const View& view) {
+    if constexpr (is_stream_array<View>) {
+      if (!view.channels_) return;
+      for (uint64_t i = 0; i < view.size_; ++i)
+        begin_software(view.channels_->refs[view.begin_ + i]);
+    } else if (view.queue) {
+      view.queue->reset_completion();
+    }
+  }
+
   template <typename T>
   static uint64_t drain(base_queue<T>& src, base_queue<T>& dst,
                         bool strip_eot) {
