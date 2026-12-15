@@ -116,8 +116,9 @@ independent of emission order and repeated generation.
 
 Both HLS cosimulation testbenches use the same pin resolver. A scalar
 keeps its declared pin when its name merely resembles a memory offset or
-FIFO signal. HLS may
-disambiguate a memory offset with `_r` and a numeric suffix. HLS allocates
+FIFO signal. When a master declares both direct address pins, codegen and
+cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
+HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
 for its AXI master and one for its address. Both can collide with

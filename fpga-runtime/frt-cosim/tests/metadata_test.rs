@@ -162,15 +162,27 @@ fn hls_memory_signals_follow_the_top_task_level() {
         port("MEM", ArgCategory::Mmap, 32, None),
     ]);
     let bases = HashMap::from([("MEM".to_owned(), 0x1234)]);
-    for (level, bus, address) in [
-        (TaskLevel::Lower, "m_axi_MEM_r", "MEM_r_r"),
-        (TaskLevel::Upper, "m_axi_MEM", "MEM_offset_r"),
+    for (level, bus, pins, address) in [
+        (TaskLevel::Lower, "m_axi_MEM_r", "MEM_r_r", "MEM_r_r"),
+        // Both direct spellings on a renamed master still use fixture order.
+        (
+            TaskLevel::Lower,
+            "m_axi_MEM_r",
+            "MEM_r_r, MEM_r_offset",
+            "MEM_r_offset",
+        ),
+        (
+            TaskLevel::Upper,
+            "m_axi_MEM",
+            "MEM_offset_r",
+            "MEM_offset_r",
+        ),
     ] {
         graph.tasks.get_mut("vadd").unwrap().level = level;
         let mut spec = metadata::zip_pkg::spec_from_task_graph(&graph).unwrap();
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(rtl.path(), format!(
-            "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {address}; endmodule"
+            "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {pins}; endmodule"
         )).unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
         let tb = VerilatorTbGenerator::new(&spec, &bases, &HashMap::new())
