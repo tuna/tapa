@@ -235,7 +235,7 @@ class async_mmap : public mmap<T> {
   void bridge_writes(ostream<internal::write_beat<T>>& requests,
                      istream<uint32_t>* responses,
                      const std::function<bool()>& returned) {
-    relay_writes(requests, responses, returned);
+    relay_writes<T>(requests, responses, returned);
   }
 
  private:
@@ -270,9 +270,11 @@ class async_mmap : public mmap<T> {
     }
   }
 
-  template <typename Beat>
-  void relay_writes(ostream<Beat>& requests, istream<uint32_t>* responses,
+  template <typename Wire>
+  void relay_writes(ostream<internal::write_beat<Wire>>& requests,
+                    istream<uint32_t>* responses,
                     const std::function<bool()>& returned) {
+    using Beat = internal::write_beat<Wire>;
     istream<burst> addresses(write_addr);
     istream<T> data(write_data);
     ostream<resp_t> acks(write_resp);
@@ -296,7 +298,13 @@ class async_mmap : public mmap<T> {
         send(request);
         left = request.n;
       } else if (left > 0 && !data.empty() && !requests.full()) {
-        send(data.read());
+        // Match the AI Engine's zero padding only on its data words.
+        // The public bridge continues to send typed values.
+        if constexpr (std::is_same_v<T, Wire>) {
+          send(data.read());
+        } else {
+          send(internal::StreamLayout<T>::template storage<Wire>(data.read()));
+        }
         --left;
       } else if (left == 0 && returned() && addresses.empty()) {
         send(internal::end_of_requests());

@@ -200,7 +200,8 @@ struct memory_crossing {
       add(false,
           [task = mem, requests, replies, returned = returned]() mutable {
             if constexpr (Write) {
-              task.relay_writes(*requests, replies.get(), returned);
+              task.template relay_writes<memory_beat<T>>(
+                  *requests, replies.get(), returned);
             } else {
               task.relay_reads(*requests, *replies, returned);
             }

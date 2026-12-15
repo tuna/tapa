@@ -207,6 +207,36 @@ TEST(VendorParity, SignedDivisionAfterTaskAndStreamBinding) {
       i<24>(-5), words, vectors);
 }
 
+// The host needs sign extension for division, but the AI Engine writes
+// zero padding at each lane's storage stride. Headers share the same FIFO.
+TEST(VendorParity, SignedMemoryWrites) {
+  using Lanes = vec_t<ap_int<17>, 4>;
+  using Beat = internal::memory_beat<Lanes>;
+  auto mem = async_mmap<Lanes>::unscheduled({nullptr, 0});
+  mem.write_addr.write(0x0123456789abcdefLL);
+  Lanes data;
+  for (int i = 0; i < Lanes::length; ++i) data[i] = i - 2;
+  mem.write_data.write(data);
+
+  std::vector<internal::recorded_invoke> tasks;
+  const internal::memory_crossing crossing{
+      {0, {}, {}, "writes", {}}, false, [] { return true; }, tasks};
+  ASSERT_TRUE(crossing.bind(mem));
+  ASSERT_EQ(tasks.size(), 1);
+  tasks[0].functor();
+  ASSERT_EQ(tasks[0].uses.size(), 1);
+  auto* writes =
+      dynamic_cast<internal::base_queue<Beat>*>(tasks[0].uses[0].queue.get());
+  ASSERT_NE(writes, nullptr);
+  for (const Beat& expected :
+       {Beat{0x89abcdef, 0x01234567, 1, 0}, Beat{0x1fffe, 0x1ffff, 0, 1},
+        Beat{0, 0, UINT32_MAX, UINT32_MAX}}) {
+    ASSERT_FALSE(writes->empty());
+    EXPECT_EQ(writes->pop().val, expected);
+  }
+  EXPECT_TRUE(writes->empty());
+}
+
 // A struct is where a wrong alignment shows up: the size alone can agree
 // while every member after the value sits somewhere else.
 template <int W>
