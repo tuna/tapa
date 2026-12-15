@@ -64,10 +64,9 @@ impl std::str::FromStr for MemoryBank {
             "LPDDR" => return Ok(Self::Lpddr {}),
             _ => {}
         }
-        let (kind, digits) = tag
-            .strip_suffix(']')
-            .and_then(|text| text.split_once('['))
-            .ok_or_else(invalid)?;
+        let Some((kind, digits, "")) = crate::port::array_parts(tag) else {
+            return Err(invalid());
+        };
         let digits = digits.trim();
         if !digits.bytes().all(|b| b.is_ascii_digit()) {
             return Err(invalid());
@@ -181,23 +180,19 @@ impl MemoryBindings {
 mod tests {
     use super::*;
 
+    fn binding(kernel: &str, port: &str, bank: MemoryBank) -> MemoryBinding {
+        let endpoint = MemoryEndpoint {
+            kernel: kernel.into(),
+            port: port.into(),
+        };
+        MemoryBinding { endpoint, bank }
+    }
+
     #[test]
     fn serde_round_trip_has_stable_snake_case_form() {
         let bindings = MemoryBindings::try_from_bindings(vec![
-            MemoryBinding {
-                endpoint: MemoryEndpoint {
-                    kernel: "kernel_1".to_string(),
-                    port: "input".to_string(),
-                },
-                bank: MemoryBank::Hbm { index: 3 },
-            },
-            MemoryBinding {
-                endpoint: MemoryEndpoint {
-                    kernel: "kernel_1".to_string(),
-                    port: "output".to_string(),
-                },
-                bank: MemoryBank::Ddr { index: Some(1) },
-            },
+            binding("kernel_1", "input", MemoryBank::Hbm { index: 3 }),
+            binding("kernel_1", "output", MemoryBank::Ddr { index: Some(1) }),
         ])
         .expect("unique bindings");
         let json = serde_json::to_string(&bindings).expect("serialize bindings");
@@ -234,43 +229,24 @@ mod tests {
     }
 
     #[test]
-    fn serde_rejects_duplicate_endpoints() {
-        for json in [
-            r#"{"bindings":[{"endpoint":{"kernel":"k","port":"p"},"bank":{"kind":"hbm","index":0}},{"endpoint":{"kernel":"k","port":"p"},"bank":{"kind":"hbm","index":0}}]}"#,
-            r#"{"bindings":[{"endpoint":{"kernel":"k","port":"p"},"bank":{"kind":"hbm","index":0}},{"endpoint":{"kernel":"k","port":"p"},"bank":{"kind":"ddr","index":1}}]}"#,
+    fn constructor_and_serde_reject_repeated_and_conflicting_endpoints() {
+        let hbm = MemoryBank::Hbm { index: 0 };
+        for (bank, detail) in [
+            (hbm, "is repeated"),
+            (
+                MemoryBank::Ddr { index: Some(1) },
+                "maps to both HBM[0] and DDR[1]",
+            ),
         ] {
-            let error = serde_json::from_str::<MemoryBindings>(json)
-                .expect_err("duplicate JSON endpoints must fail");
-            assert!(
-                error.to_string().contains("memory endpoint `k.p`"),
-                "unexpected error `{error}` for `{json}`",
-            );
+            let rows = vec![binding("k", "p", hbm), binding("k", "p", bank)];
+            let json = serde_json::json!({"bindings": rows});
+            let expected = format!("memory endpoint `k.p` {detail}");
+            let error = MemoryBindings::try_from_bindings(rows).expect_err("duplicate endpoint");
+            assert_eq!(error.to_string(), expected);
+            let error = serde_json::from_str::<MemoryBindings>(&json.to_string())
+                .expect_err("duplicate JSON endpoint");
+            assert!(error.to_string().contains(&expected), "{json}: {error}");
         }
-    }
-
-    #[test]
-    fn constructor_rejects_duplicate_endpoints() {
-        let binding = MemoryBinding {
-            endpoint: MemoryEndpoint {
-                kernel: "k".to_string(),
-                port: "p".to_string(),
-            },
-            bank: MemoryBank::Hbm { index: 0 },
-        };
-        let error = MemoryBindings::try_from_bindings(vec![binding.clone(), binding.clone()])
-            .expect_err("repeated endpoint must fail");
-        assert_eq!(error.to_string(), "memory endpoint `k.p` is repeated");
-
-        let conflicting = MemoryBinding {
-            bank: MemoryBank::Ddr { index: Some(1) },
-            ..binding.clone()
-        };
-        let error = MemoryBindings::try_from_bindings(vec![binding, conflicting])
-            .expect_err("conflicting endpoint must fail");
-        assert_eq!(
-            error.to_string(),
-            "memory endpoint `k.p` maps to both HBM[0] and DDR[1]"
-        );
     }
 
     #[test]
