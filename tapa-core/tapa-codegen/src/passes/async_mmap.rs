@@ -4,7 +4,7 @@
 //! (`mem_read_addr_s_din`, `mem_read_data_s_dout`, etc.).  Parent tasks
 //! connect those channels to the shared AXI fabric through `async_mmap`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
@@ -14,6 +14,7 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::port::Port;
 
 use crate::rtl_state::routing_id_bits;
 use crate::state::ModulePorts;
@@ -36,7 +37,21 @@ pub fn fifo_tag(channel: AxiChannel) -> &'static str {
     }
 }
 
-pub type FifoMembers<'a> = HashMap<&'a str, Vec<(AxiChannel, &'a str, &'a tapa_rtl::port::Port)>>;
+pub type FifoMembers<'a> = HashMap<(&'a str, AxiChannel), FifoChannel<'a>>;
+
+/// First physical pin for each FIFO connection. HLS may retain both the
+/// primary and peek inputs in either order, and multiple activity outputs.
+#[derive(Default)]
+pub struct FifoChannel<'a> {
+    // Protocol order, then primary before peek.
+    pins: [[Option<&'a Port>; 2]; tapa_protocol::ISTREAM_PORTS.len()],
+    offset: Option<&'a Port>,
+    unused_peek: Option<&'a Port>,
+    request: Option<&'a Port>,
+    // Only explicit zeros on every activity output prove a channel idle.
+    idle: Option<bool>,
+    present: bool,
+}
 
 /// Group FIFO pins in declaration order once per module. The longest
 /// declared memory prefix wins. Keep matching undeclared prefixes for
@@ -59,12 +74,41 @@ pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                 continue;
             };
             let writes = channel.flows_to_memory();
-            if !streams
-                || !stream_ports(writes).iter().any(|p| {
-                    tail.ends_with(p.suffix) && child.is_stream_pin(&pin.name, p.suffix, writes)
-                })
-            {
-                members.entry(base).or_default().push((channel, tail, pin));
+            let address = matches!(channel, ReadAddress | WriteAddress);
+            let signal = stream_ports(writes)
+                .iter()
+                .enumerate()
+                .find(|(_, p)| tail.ends_with(p.suffix));
+            let entry = members.entry((base, channel));
+            match signal {
+                Some((_, p)) if streams && child.is_stream_pin(&pin.name, p.suffix, writes) => {}
+                Some((i, p)) => {
+                    let group = entry.or_default();
+                    group.present = true;
+                    if address && p.is_data {
+                        // A burst request carries both count and address.
+                        group.request.get_or_insert(pin);
+                    }
+                    let peek = tail.starts_with("_peek");
+                    if !peek || (!writes && p.direction == PortDir::Input) {
+                        group.pins[i][usize::from(peek)].get_or_insert(pin);
+                    }
+                    if !peek && !p.is_data && p.direction == PortDir::Output {
+                        let zero = child.module.unconditionally_zero_driven_names();
+                        *group.idle.get_or_insert(true) &= zero.contains(&pin.name);
+                    }
+                }
+                None if tail.ends_with("_offset") => {
+                    let group = entry.or_default();
+                    group.present = true;
+                    if address {
+                        group.offset.get_or_insert(pin);
+                    }
+                }
+                None if writes && tail == "_peek" => {
+                    entry.or_default().unused_peek.get_or_insert(pin);
+                }
+                None => {}
             }
             if declared.contains(base) {
                 break;
@@ -75,7 +119,7 @@ pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
 }
 
 /// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct EnabledAxiDirections {
     pub read: bool,
     pub write: bool,
@@ -191,7 +235,7 @@ fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_wi
     }
 }
 
-/// Emit child connections in protocol order as the bridge discovers them.
+/// Wire the selected physical pins in protocol order.
 pub(super) fn connect_child(
     module: &ModulePorts<'_>,
     port: &str,
@@ -200,20 +244,40 @@ pub(super) fn connect_child(
     data_width: u32,
     args: &mut Vec<PortArg>,
 ) -> Option<Bridge> {
-    Bridge::inspect_fifo(module, port, data_width, |pin, channel, suffix| {
-        let signal = match suffix {
-            "_peek" => Expr::lit("'d0"),
-            "_offset" => Expr::ident(offset),
-            _ => child_connection_expr(base, channel, suffix),
-        };
-        args.push(PortArg::new(pin, signal));
-    })
+    for (channel, group) in fifo_groups(module, port) {
+        for (signal, pins) in stream_ports(channel.flows_to_memory())
+            .iter()
+            .zip(group.pins)
+        {
+            for pin in pins.into_iter().flatten() {
+                args.push(PortArg::new(
+                    &pin.name,
+                    child_connection_expr(base, channel, signal.suffix),
+                ));
+            }
+        }
+        if let Some(pin) = group.unused_peek {
+            args.push(PortArg::new(&pin.name, Expr::lit("'d0")));
+        }
+        if let Some(pin) = group.offset {
+            args.push(PortArg::signal(&pin.name, offset));
+        }
+    }
+    Bridge::from_fifo(module, port, data_width)
+}
+
+fn fifo_groups<'a>(
+    child: &'a ModulePorts<'_>,
+    port: &'a str,
+) -> impl Iterator<Item = (AxiChannel, &'a FifoChannel<'a>)> {
+    fifo_channels()
+        .filter_map(move |channel| Some((channel, child.async_fifos.get(&(port, channel))?)))
 }
 
 /// Present FIFO pins and enabled AXI halves are separate facts. HLS can
 /// retain the pins for a disabled half with all its activity tied low.
 pub struct Bridge {
-    channels: BTreeSet<AxiChannel>,
+    channels: Vec<AxiChannel>,
     pub(crate) enabled: EnabledAxiDirections,
     data_width: u32,
     request_width: u32,
@@ -222,85 +286,22 @@ pub struct Bridge {
 
 impl Bridge {
     pub(crate) fn from_fifo(module: &ModulePorts<'_>, port: &str, data_width: u32) -> Option<Self> {
-        Self::inspect_fifo(module, port, data_width, |_, _, _| {})
-    }
-
-    /// Resolve the pins of each FIFO once for channel presence, pruning,
-    /// request width and wiring. A disabled half can still have child pins.
-    fn inspect_fifo(
-        child: &ModulePorts<'_>,
-        port: &str,
-        data_width: u32,
-        mut connect: impl FnMut(&str, AxiChannel, &str),
-    ) -> Option<Self> {
-        let mut channels = BTreeSet::new();
-        let mut enabled = EnabledAxiDirections {
-            read: false,
-            write: false,
-        };
+        let mut channels = Vec::with_capacity(READ.len() + WRITE.len());
+        let mut enabled = EnabledAxiDirections::default();
         let mut request_width = None;
-        let members = child.async_fifos.get(port)?;
-        for channel in fifo_channels() {
-            let writes = channel.flows_to_memory();
-            let pins = members
-                .iter()
-                .filter_map(|&(owner, tail, pin)| (owner == channel).then_some((tail, pin)));
-            let matching =
-                |suffix: &'static str| pins.clone().filter(move |(tail, _)| tail.ends_with(suffix));
-            let address = matches!(channel, ReadAddress | WriteAddress);
-            let mut live = true;
-            for pin in stream_ports(writes) {
-                let suffix = pin.suffix;
-                let Some((_, first)) = matching(suffix).next() else {
-                    continue;
-                };
-                channels.insert(channel);
-                // A burst request carries {count, address}. Older HLS
-                // modules use a single address instead.
-                if address && pin.is_data {
-                    request_width = request_width
-                        .max(first.bit_width_with_parameters(&child.module.parameters));
-                }
-                // Peek pins share the primary pin's prefix and suffix.
-                // Keep both in protocol order regardless of HLS order.
-                let mut primary = matching(suffix)
-                    .filter(|(tail, _)| !tail.starts_with("_peek"))
-                    .peekable();
-                if let Some((_, port)) = primary.peek() {
-                    connect(&port.name, channel, suffix);
-                    // Prune only when every activity output is proven zero.
-                    // A missing or ambiguous activity pin keeps this group live.
-                    if !pin.is_data && pin.direction == PortDir::Output {
-                        let zero = child.module.unconditionally_zero_driven_names();
-                        live = primary.any(|(_, pin)| !zero.contains(&pin.name));
-                    }
-                }
-                if !writes && pin.direction == PortDir::Input {
-                    if let Some((_, pin)) =
-                        matching(suffix).find(|(tail, _)| tail.starts_with("_peek"))
-                    {
-                        connect(&pin.name, channel, suffix);
-                    }
-                }
+        for (channel, group) in fifo_groups(module, port) {
+            if !group.present {
+                continue;
             }
-            // Some output channels retain the unified stream's unused peek member.
-            if writes {
-                if let Some((_, pin)) = pins.clone().find(|(tail, _)| *tail == "_peek") {
-                    connect(&pin.name, channel, "_peek");
-                }
+            if let Some(pin) = group.request {
+                request_width =
+                    request_width.max(pin.bit_width_with_parameters(&module.module.parameters));
             }
-            if let Some((_, pin)) = matching("_offset").next() {
-                channels.insert(channel);
-                if address {
-                    connect(&pin.name, channel, "_offset");
-                }
-            }
-            if channels.contains(&channel) && live {
-                if READ.contains(&channel) {
-                    enabled.read = true;
-                } else {
-                    enabled.write = true;
-                }
+            channels.push(channel);
+            if READ.contains(&channel) {
+                enabled.read |= group.idle != Some(true);
+            } else {
+                enabled.write |= group.idle != Some(true);
             }
         }
 

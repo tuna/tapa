@@ -107,12 +107,16 @@ projection and parsed HLS modules. A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per
-original module. Upper task ports and child connections share a lookup
-that resolves a forwarded frame once along its path. All passes borrow the same
-placement and pin assignments. Editing a local copy of each upper task keeps
-wiring independent of emission order and repeated generation. Both HLS cosimulation
-testbenches use the same pin resolver. A scalar keeps its declared pin
-when its name merely resembles a memory offset or FIFO signal. HLS may
+original module. Upper ports and child connections share each resolved
+frame path. Both bridge wiring and floorplanning use the same index of
+`async_mmap` FIFO pins by memory and AXI channel. Only explicit constant
+zeros on every activity output prove a channel idle. Missing activity
+pins keep it live. Editing a local copy of each upper task keeps wiring
+independent of emission order and repeated generation.
+
+Both HLS cosimulation testbenches use the same pin resolver. A scalar
+keeps its declared pin when its name merely resembles a memory offset or
+FIFO signal. HLS may
 disambiguate a memory offset with `_r` and a numeric suffix. HLS allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
