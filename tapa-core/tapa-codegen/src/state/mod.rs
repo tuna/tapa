@@ -162,10 +162,13 @@ impl<'a> ModulePorts<'a> {
         Some(self.pin(pin).map_or(pin, |p| p.name.as_str()))
     }
 
-    /// Resolve parameter bounds at most once per physical scalar,
-    /// regardless of how many times the task is instantiated.
     pub fn scalar(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
-        let name = self.pins.scalar(name).unwrap_or(name);
+        self.pin_with_width(self.pins.scalar(name).unwrap_or(name))
+    }
+
+    /// Resolve parameter bounds at most once per physical pin,
+    /// regardless of how many times the task is instantiated.
+    pub fn pin_with_width(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
         let (pin, width) = self.by_name.get(identifier(name))?;
         let bits = width.get_or_init(|| pin.bit_width_with_parameters(&self.module.parameters));
         Some((pin, *bits))

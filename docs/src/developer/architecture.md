@@ -110,9 +110,9 @@ to write the ZIP's `tapa.json` with the same serializer as the work directory.
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per
 original module. HLS aliases match the Verilog identifier, so an escaped
 pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
-Child scalar and FIFO connections preserve the declared spelling. When a
-controller needs a scalar pin's width, the index resolves its parameter
-bounds once for all invocations.
+Child scalar and FIFO connections preserve the declared spelling. For
+scalar and frame memory pins the index resolves parameter bounds once
+for all invocations that need the width.
 Upper ports and child connections share each resolved frame path.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of

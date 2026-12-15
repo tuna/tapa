@@ -50,31 +50,26 @@ pub(super) fn frame_channel(
     let Some(shape) = fifo.frame else {
         return Ok(None);
     };
-    let ports: Vec<_> = [
-        (shape.producer_view, fifo.producer),
-        (shape.consumer_view, fifo.consumer),
+    let views = [
+        fifo.producer.filter(|_| shape.producer_view),
+        fifo.consumer.filter(|_| shape.consumer_view),
     ]
-    .into_iter()
-    .filter(|(view, _)| *view)
-    .filter_map(|(_, end)| {
-        let end = end?;
-        Some((end.binding?, modules.get(&end.reference.0)))
-    })
-    .collect();
-    let width = ports
-        .first()
-        .and_then(|(binding, _)| binding.port)
+    .map(|end| end?.binding);
+    let width = views
+        .iter()
+        .flatten()
+        .next()
+        .and_then(|binding| binding.port)
         .map_or(0, |port| port.width);
+    let pins = views.map(|binding| {
+        let binding = binding?;
+        let module = modules.get(binding.invocation.0)?;
+        Some((module, sanitize_array_name(binding.port_name)))
+    });
     let rtl = |suffix: &str| {
-        ports
-            .iter()
-            .filter_map(|&(binding, module)| {
-                let ports = module?;
-                let name = format!("{}{suffix}", sanitize_array_name(binding.port_name));
-                ports
-                    .pin(&name)?
-                    .bit_width_with_parameters(&ports.module.parameters)
-            })
+        pins.iter()
+            .flatten()
+            .filter_map(|(module, base)| module.pin_with_width(&format!("{base}{suffix}"))?.1)
             .max()
     };
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
