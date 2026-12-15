@@ -1639,17 +1639,9 @@ mod tests {
             }),
         );
         let graph = parse(&graph).expect("graph");
-        let rings: Vec<_> = graph
-            .rings()
-            .into_iter()
-            .map(|r| (r.port, r.input, r.frame, r.slots))
-            .collect();
         assert_eq!(
-            rings,
-            [
-                ("rows".to_string(), true, 64, 4),
-                ("cols".to_string(), false, 64, 8)
-            ]
+            fixtures::ring_shapes(&graph.rings()),
+            [("rows", true, 64, 4), ("cols", false, 64, 8)]
         );
     }
 

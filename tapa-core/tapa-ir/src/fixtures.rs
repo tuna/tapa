@@ -32,6 +32,13 @@ pub fn stream(cat: &str, name: &str, width: u32) -> Value {
     json!({"cat": cat, "name": name, "type": "float", "width": width})
 }
 
+pub fn ring_shapes(rings: &[crate::Ring]) -> Vec<(&str, bool, u32, u32)> {
+    rings
+        .iter()
+        .map(|r| (r.port.as_str(), r.input, r.frame, r.slots))
+        .collect()
+}
+
 /// Each wire label has the same spelling in JSON and in plain text.
 pub fn check_label<T>(wire: &str, value: &T)
 where

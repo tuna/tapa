@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixtures::{self, arg, stream};
+use crate::fixtures::{self, arg, ring_shapes, stream};
 
 use serde_json::{json, Value};
 
@@ -50,6 +50,21 @@ fn scalar(name: &str) -> Value {
 fn graph(tasks: Value) -> TaskGraph {
     serde_json::from_value(fixtures::graph("Top", crate::Target::XilinxVitis, tasks))
         .expect("graph fixture")
+}
+
+fn calls_mut<'a>(graph: &'a mut TaskGraph, parent: &str, task: &str) -> &'a mut Vec<TaskInstance> {
+    let owner = graph.tasks.get_mut(parent).expect(parent);
+    owner.tasks.get_mut(task).expect(task)
+}
+
+/// Move the top's body under an upper task with the same ports.
+fn wrap_top(g: &mut TaskGraph, name: &str, synth: SynthTarget, calls: Value) {
+    let top = g.tasks.get_mut("Top").expect("top");
+    let mut body = top.clone();
+    body.synth = synth;
+    top.tasks = serde_json::from_value(calls).expect("top calls");
+    top.fifos.clear();
+    g.tasks.insert(name.into(), body);
 }
 
 fn adder(input: &Value, width: u32, synth: &str) -> Value {
@@ -147,8 +162,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     let mut g = graph(tasks);
     g.validate().unwrap();
     let mut derive = |step| {
-        let calls = &mut g.tasks.get_mut("H1").unwrap().tasks;
-        calls.get_mut("H0").unwrap()[0].step = step;
+        calls_mut(&mut g, "H1", "H0")[0].step = step;
         // A detached call at the bottom must not force 2^32 visits.
         if step <= 0 {
             assert!(expansion(&g).unwrap().live["H32"].empty_inputs.is_some());
@@ -173,15 +187,12 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     let projected = by_fabric(&mixed, &expansion(&mixed).unwrap()).unwrap();
     assert!(projected.tasks["H4"].tasks.is_empty());
     assert_eq!(partition_of(&mixed), detached);
-    let owner = mixed.tasks.get_mut("H4").unwrap();
-    owner.tasks.get_mut("H3").unwrap()[0].step = 1;
+    calls_mut(&mut mixed, "H4", "H3")[0].step = 1;
     let error = AiePartition::derive(&mixed, TopFrames::Gmio).unwrap_err();
     assert!(error.0.contains("invoked sequentially (step 1)"));
 
     // Named arguments still need resolution whether H1 is retained or lifted.
-    g.tasks.get_mut("H2").unwrap().tasks.get_mut("H1").unwrap()[1]
-        .args
-        .clear();
+    calls_mut(&mut g, "H2", "H1")[1].args.clear();
     for synth in [SynthTarget::Aie, SynthTarget::Hls] {
         g.tasks.get_mut("H1").unwrap().synth = synth;
         let error = AiePartition::derive(&g, TopFrames::Gmio).unwrap_err();
@@ -297,8 +308,7 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
 fn archived_plural_port_without_a_count_keeps_channel_zero() {
     let add = adder(&stream("istreams", "a", 32), 32, "aie");
     let mut g = vadd(&add, 32);
-    let top = g.tasks.get_mut("Top").expect("top");
-    let args = &mut top.tasks.get_mut("Add").expect("Add")[0].args;
+    let args = &mut calls_mut(&mut g, "Top", "Add")[0].args;
     let input = args.remove("a").expect("input");
     args.insert("a[0]".into(), input);
     g.validate().expect("archived single-channel array");
@@ -312,14 +322,7 @@ fn archived_plural_port_without_a_count_keeps_channel_zero() {
     let load = &mut g.tasks.get_mut("Load").expect("loader").ports[0];
     load.cat = ArgCategory::Ostreams;
     load.chan_count = Some(u32::MAX);
-    let args = &mut g
-        .tasks
-        .get_mut("Top")
-        .expect("top")
-        .tasks
-        .get_mut("Load")
-        .expect("loader")[0]
-        .args;
+    let args = &mut calls_mut(&mut g, "Top", "Load")[0].args;
     let output = args.remove("out").expect("first channel");
     args.insert("out[0]".into(), output);
     let err = host_tasks(&g).expect_err("incomplete host bundle");
@@ -374,8 +377,7 @@ fn an_empty_instance_name_keeps_its_own_stream_bindings() {
         }))
         .tasks,
     );
-    let top = &mut g.tasks.get_mut("Top").unwrap().tasks;
-    let store = &mut top.get_mut("Store").unwrap()[0];
+    let store = &mut calls_mut(&mut g, "Top", "Store")[0];
     store.name = Some(String::new());
     store.args = BTreeMap::from([("a_q".into(), Arg::named("c_q", ArgCategory::Istream))]);
     g.validate().unwrap();
@@ -432,15 +434,11 @@ fn plio_widths_follow_only_the_instances_on_each_crossing() {
 fn an_upper_task_flattens_into_kernels_and_nets() {
     let mut g = upper_task_graph();
     // A PL-only stream in the top scope may reuse the AIE-local name `mid`.
+    for (task, port, cat) in [("Load", "out", "ostream"), ("Store", "in", "istream")] {
+        let call = serde_json::from_value(json!({"args": {(port): arg("mid", cat)}})).expect(task);
+        calls_mut(&mut g, "Top", task).push(call);
+    }
     let top = g.tasks.get_mut("Top").expect("top");
-    top.tasks.get_mut("Load").expect("load").push(
-        serde_json::from_value(json!({"args": {"out": arg("mid", "ostream")}}))
-            .expect("load instance"),
-    );
-    top.tasks.get_mut("Store").expect("store").push(
-        serde_json::from_value(json!({"args": {"in": arg("mid", "istream")}}))
-            .expect("store instance"),
-    );
     top.fifos.insert(
         "mid".into(),
         serde_json::from_value(json!({"depth": 2, "produced_by": ["Load", 1],
@@ -529,13 +527,7 @@ fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
 #[test]
 fn an_upper_task_rejects_sequential_children() {
     let mut g = upper_task_graph();
-    g.tasks
-        .get_mut("Pipe")
-        .expect("pipe")
-        .tasks
-        .get_mut("Inc")
-        .expect("inc")[0]
-        .step = 1;
+    calls_mut(&mut g, "Pipe", "Inc")[0].step = 1;
     let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("sequential AIE child");
     assert!(err.0.contains("invoked sequentially"), "{err}");
 }
@@ -580,19 +572,8 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
 /// `vadd` with its whole body moved into the PL upper task `Mid`.
 fn vadd_below(step: i64) -> TaskGraph {
     let mut g = vadd_graph(32);
-    let mut mid = g.tasks.remove("Top").expect("top");
-    mid.synth = SynthTarget::Hls;
-    let mut top = mid.clone();
-    top.tasks = BTreeMap::from([(
-        "Mid".into(),
-        vec![
-            serde_json::from_value(json!({"step": step, "args": {"n": arg("n", "scalar")}}))
-                .expect("Mid instance"),
-        ],
-    )]);
-    top.fifos = BTreeMap::new();
-    g.tasks.insert("Mid".into(), mid);
-    g.tasks.insert("Top".into(), top);
+    let calls = json!({"Mid": [{"step": step, "args": {"n": arg("n", "scalar")}}]});
+    wrap_top(&mut g, "Mid", SynthTarget::Hls, calls);
     g
 }
 
@@ -633,13 +614,11 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
     // A host program finds each inlined instance by where its parent
     // invokes it, so the positions must tell the parent's invokes apart.
     let mut twice = vadd_below(0);
-    let top = twice.tasks.get_mut("Top").expect("top");
-    let mids = top.tasks.get_mut("Mid").expect("Mid instances");
+    let mids = calls_mut(&mut twice, "Top", "Mid");
     mids.push(mids[0].clone());
     let err = host_tasks(&twice).expect_err("same position");
     assert!(err.0.contains("re-run `tapa analyze`"), "{err}");
-    let top = twice.tasks.get_mut("Top").expect("top");
-    top.tasks.get_mut("Mid").expect("Mid instances")[0].position = 1;
+    calls_mut(&mut twice, "Top", "Mid")[0].position = 1;
     let mut expected = vec![inline("", 2)];
     for name in ["Mid_1", "Mid_0"] {
         let input = Some(format!("{name}_a_q"));
@@ -820,8 +799,7 @@ fn pe_ring(x: &str, y: &str) -> TaskGraph {
 #[test]
 fn aie_identifiers_distinguish_kernel_files_and_stream_connections() {
     let mut g = pe_ring("x", "y");
-    let top = g.tasks.get_mut("Top").expect("top");
-    let kernels = top.tasks.get_mut("Pe").expect("PEs");
+    let kernels = calls_mut(&mut g, "Top", "Pe");
     kernels[0].name = Some("a-b".into());
     kernels[1].name = Some("a_b".into());
     g.validate()
@@ -837,53 +815,47 @@ fn aie_identifiers_distinguish_kernel_files_and_stream_connections() {
 
 /// The AI Engine task `Scale` reads and writes the top's memory `buf`
 /// through an `async_mmap`, served by its two PL movers.
-fn memory_graph(also_on_pl: bool) -> TaskGraph {
-    let memory = json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32,
-        "aie_movers": {"reads": "Reads", "writes": "Writes"}});
+fn memory_tasks() -> Value {
+    let memory = json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32});
+    let mut scale = memory.clone();
+    scale["aie_movers"] = json!({"reads": "Reads", "writes": "Writes"});
     let burst = json!({"cat": "istream", "name": "requests", "type": "tapa::burst",
         "width": 128});
-    let mut top_tasks = json!({"Scale": [{"args": {"mem": arg("buf", "async_mmap"),
-        "n": arg("n", "scalar")}}]});
-    if also_on_pl {
-        top_tasks["Peek"] = json!([{"args": {"mem": arg("buf", "mmap")}}]);
-    }
-    graph(json!({
+    json!({
         "Top": {"level": "upper", "synth": "hls",
             "ports": [{"cat": "mmap", "name": "buf", "type": "float*", "width": 32},
                       scalar("n")],
-            "tasks": top_tasks, "fifos": {}},
-        "Scale": leaf(&json!([memory, scalar("n")]), "aie"),
-        "Reads": leaf(&json!([{"cat": "async_mmap", "name": "mem", "type": "float",
-            "width": 32}, burst, stream("ostream", "data", 32)]), "hls"),
+            "tasks": {"Scale": [{"args": {"mem": arg("buf", "async_mmap"),
+                                          "n": arg("n", "scalar")}}]},
+            "fifos": {}},
+        "Scale": leaf(&json!([scale, scalar("n")]), "aie"),
+        "Reads": leaf(&json!([memory, burst, stream("ostream", "data", 32)]), "hls"),
         // Write requests share one channel with their data, as elements.
-        "Writes": leaf(&json!([{"cat": "async_mmap", "name": "mem", "type": "float",
-            "width": 32}, stream("istream", "requests", 32),
+        "Writes": leaf(&json!([memory, stream("istream", "requests", 32),
             {"cat": "ostream", "name": "responses", "type": "uint32_t", "width": 32}]), "hls"),
         "Peek": leaf(&json!([{"cat": "mmap", "name": "mem", "type": "float*",
             "width": 32}]), "hls"),
-    }))
+    })
 }
 
 #[test]
 fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
-    let mut g = memory_graph(false);
+    let mut g = graph(memory_tasks());
     let partition = partition_of(&g);
     // Each owner has only two calls. They share a top memory, so the host
     // visits every occurrence even though the upper scopes stay on AIE.
     for level in 0..usize::BITS {
-        let mut upper = g.tasks["Top"].clone();
-        upper.synth = SynthTarget::Aie;
+        let name = format!("U{level}");
+        let forwarded = json!({
+            (name.clone()): [{"args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}]
+        });
+        wrap_top(&mut g, &name, SynthTarget::Aie, forwarded);
+        let upper = g.tasks.get_mut(&name).expect("new owner");
         let calls = upper.tasks.values_mut().next().unwrap();
         calls.push(TaskInstance {
             position: 1,
             ..calls[0].clone()
         });
-        let name = format!("U{level}");
-        g.tasks.get_mut("Top").unwrap().tasks = serde_json::from_value(json!({
-            (name.clone()): [{"args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}]
-        }))
-        .unwrap();
-        g.tasks.insert(name, upper);
     }
     g.validate().expect("valid repeated calls");
     let plan = &expansion(&g).expect("no endpoint overflows").live["Top"];
@@ -899,7 +871,7 @@ fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
 
 #[test]
 fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
-    let g = memory_graph(false);
+    let g = graph(memory_tasks());
     let partition = partition_of(&g);
     let kernel = &partition.kernels[0];
     assert!(kernel.ordered, "a memory round trip orders the kernel");
@@ -964,7 +936,9 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
         ]
     );
 
-    let g = memory_graph(true);
+    let mut tasks = memory_tasks();
+    tasks["Top"]["tasks"]["Peek"] = json!([{"args": {"mem": arg("buf", "mmap")}}]);
+    let g = graph(tasks);
     let partition = partition_of(&g);
     let err = partition
         .pl_projection(&g)
@@ -976,9 +950,8 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
 /// selects each memory by its invoke position in the top.
 #[test]
 fn direct_memory_crossings_require_distinct_invoke_positions() {
-    let mut graph = memory_graph(false);
-    let top = graph.tasks.get_mut("Top").expect("top");
-    let calls = top.tasks.get_mut("Scale").expect("scale");
+    let mut graph = graph(memory_tasks());
+    let calls = calls_mut(&mut graph, "Top", "Scale");
     calls.push(calls[0].clone());
     let err = host_tasks(&graph).expect_err("ambiguous memory owner");
     assert!(err.0.contains("same position"), "{err}");
@@ -986,7 +959,7 @@ fn direct_memory_crossings_require_distinct_invoke_positions() {
 
 #[test]
 fn mover_channels_match_the_generated_pl_ports() {
-    let mut graph = memory_graph(false);
+    let mut graph = graph(memory_tasks());
     graph.tasks.get_mut("Writes").expect("writer").ports[2].name = "other".into();
     let err = AiePartition::derive(&graph, TopFrames::Gmio).expect_err("misnamed response");
     assert!(err.0.contains("responses"), "{err}");
@@ -1013,7 +986,7 @@ fn mover_channels_match_the_generated_pl_ports() {
 
 #[test]
 fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
-    let graph = memory_graph(false);
+    let graph = graph(memory_tasks());
     let mut partition = partition_of(&graph);
     let mut conflict = graph.clone();
     let top = conflict.tasks.get_mut("Top").expect("top");
@@ -1046,30 +1019,26 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
 /// which hands it on as its `async_mmap`.
 #[test]
 fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
-    let mut g = memory_graph(false);
+    let mut tasks = memory_tasks();
     let aie_upper = |mem: Value, tasks: Value| {
         json!({"level": "upper", "synth": "aie", "ports": [mem, scalar("n")],
             "tasks": tasks, "fifos": {}})
     };
-    let invoke = |cat: &str, position: u32| {
-        json!([{"args": {"mem": arg("mem", cat), "n": arg("n", "scalar")},
+    let invoke = |position: u32| {
+        json!([{"args": {"mem": arg("mem", "async_mmap"), "n": arg("n", "scalar")},
             "position": position}])
     };
-    let more = graph(json!({
-        "Top": {"level": "upper", "synth": "hls",
-            "ports": [{"cat": "mmap", "name": "buf", "type": "float*", "width": 32},
-                      scalar("n")],
-            "tasks": {"Split": [{"args": {"mem": arg("buf", "mmap"),
-                "n": arg("n", "scalar")}}]},
-            "fifos": {}},
-        "Split": aie_upper(
-            json!({"cat": "mmap", "name": "mem", "type": "float*", "width": 32}),
-            json!({"Scale": invoke("async_mmap", 0), "Forward": invoke("async_mmap", 1)})),
-        "Forward": aie_upper(
-            json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32}),
-            json!({"Scale": invoke("async_mmap", 0)})),
-    }));
-    g.tasks.extend(more.tasks);
+    tasks["Top"]["tasks"] = json!({"Split": [{"args": {
+        "mem": arg("buf", "mmap"), "n": arg("n", "scalar")}}]});
+    tasks["Split"] = aie_upper(
+        json!({"cat": "mmap", "name": "mem", "type": "float*", "width": 32}),
+        json!({"Scale": invoke(0), "Forward": invoke(1)}),
+    );
+    tasks["Forward"] = aie_upper(
+        json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32}),
+        json!({"Scale": invoke(0)}),
+    );
+    let mut g = graph(tasks);
 
     let tasks = host_tasks(&g).expect("host bindings");
     let [top, split, HostTask::Aie {
@@ -1128,22 +1097,17 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
 /// of an earlier upper. Only the leaf is a memory invoke site.
 #[test]
 fn host_memory_bindings_follow_the_generated_kernel_path() {
-    let mut g = memory_graph(false);
-    let mut stage = g.tasks["Top"].clone();
-    stage.synth = SynthTarget::Aie;
-    stage.tasks.get_mut("Scale").expect("scale")[0].name = Some("Step[4]".into());
-    g.tasks.insert("Stage".into(), stage);
-    g.tasks.extend(
-        graph(json!({
-            "Other": {"level": "upper", "synth": "aie", "tasks": {"Idle": [{"args": {}}]}},
-            "Idle": leaf(&json!([]), "aie")
-        }))
-        .tasks,
-    );
-    g.tasks.get_mut("Top").expect("top").tasks = serde_json::from_value(json!({
-        "Stage": [{"name": "Stage[3]", "position": 1, "args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}],
+    let mut tasks = memory_tasks();
+    tasks["Other"] = json!({"level": "upper", "synth": "aie", "tasks": {"Idle": [{"args": {}}]}});
+    tasks["Idle"] = leaf(&json!([]), "aie");
+    let mut g = graph(tasks);
+    let calls = json!({
+        "Stage": [{"name": "Stage[3]", "position": 1,
+                   "args": {"buf": arg("buf", "mmap"), "n": arg("n", "scalar")}}],
         "Other": [{"name": "Stage_3_Step_4", "args": {}}]
-    })).expect("top calls");
+    });
+    wrap_top(&mut g, "Stage", SynthTarget::Aie, calls);
+    calls_mut(&mut g, "Stage", "Scale")[0].name = Some("Step[4]".into());
     g.validate().expect("distinct generated kernel names");
     let tasks = host_tasks(&g).expect("host sites");
     let [_, HostTask::Aie {
@@ -1243,12 +1207,8 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         .expect("PL shell");
     let rings = graph.rings();
     assert_eq!(rings, g.rings());
-    let shapes: Vec<_> = rings
-        .iter()
-        .map(|r| (r.port.as_str(), r.input, r.frame, r.slots))
-        .collect();
     assert_eq!(
-        shapes,
+        ring_shapes(&rings),
         [
             ("src[0]", true, 16, 8),
             ("src[1]", true, 8, 8),
@@ -1343,17 +1303,9 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
             ("dst_count", ArgCategory::Istream, Some(32)),
         ]
     );
-    let rings: Vec<_> = pl
-        .rings()
-        .into_iter()
-        .map(|r| (r.port, r.input, r.frame, r.slots))
-        .collect();
     assert_eq!(
-        rings,
-        [
-            ("src".to_string(), true, 16, 4),
-            ("dst".to_string(), false, 8, 4)
-        ]
+        ring_shapes(&pl.rings()),
+        [("src", true, 16, 4), ("dst", false, 8, 4)]
     );
     g.tasks.get_mut("Forward").expect("upper").ports[1].aie_plio = Some(32);
     let error = AiePartition::derive(&g, TopFrames::Rings).expect_err("conflicting widths");
