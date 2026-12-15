@@ -121,6 +121,22 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedElement) {
   }
 }
 
+TEST(VecTest, SameLengthVectorOperandCanBeAnInnerRow) {
+  vec_t<vec_t<int, 2>, 2> rows;
+  rows[0][0] = 1;
+  rows[0][1] = 2;
+  rows[1][0] = 3;
+  rows[1][1] = 4;
+
+  // Each row takes one lane from the operand. Updating the first row
+  // changes its second lane from 2 to 3 before the second row needs it.
+  rows += rows[0];
+  EXPECT_EQ(rows[0][0], 2);
+  EXPECT_EQ(rows[0][1], 3);
+  EXPECT_EQ(rows[1][0], 5);
+  EXPECT_EQ(rows[1][1], 6);
+}
+
 // A scalar operand that proxies the vector's own storage must be evaluated
 // once, before the loop writes any element: the loop's own writes (including
 // carries out of a partial slice, or a flipped bit) must not feed back into

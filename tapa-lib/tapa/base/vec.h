@@ -69,7 +69,7 @@ struct lane_value<
 
 // A vector of the same length supplies lanes. Everything else broadcasts,
 // including an entire inner vector whose length differs from the outer one.
-template <typename T, int N>
+template <typename T, int N, typename Lane = void>
 struct vec_operand : lane_value<T> {
   static constexpr bool scalar = !std::is_base_of<std::ios_base, T>::value;
   template <typename U>
@@ -78,8 +78,8 @@ struct vec_operand : lane_value<T> {
     return value;
   }
 };
-template <typename T, int N>
-struct vec_operand<vec_t<T, N>, N> {
+template <typename T, int N, typename Lane>
+struct vec_operand<vec_t<T, N>, N, Lane> {
   static constexpr bool scalar = false;
   struct snapshot {
     const vec_t<T, N>& value;
@@ -88,6 +88,30 @@ struct vec_operand<vec_t<T, N>, N> {
     TAPA_PRAGMA(HLS inline);
     return v[i];
   }
+};
+
+// v += v can read each lane in place. In a nested vector, v += v[0]
+// can overwrite the entire operand on the first update. Look through
+// the destination's lane types before deciding whether to save it.
+template <typename T, int N, typename U, int M>
+struct vec_operand<vec_t<T, N>, N, vec_t<U, M>>
+    : vec_operand<vec_t<T, N>, N, U> {};
+template <typename T, int N>
+struct vec_operand<vec_t<T, N>, N, vec_t<T, N>> : vec_operand<vec_t<T, N>, N> {
+  using V = vec_t<T, N>;
+  // Assignable lanes can have a deleted copy constructor. If neither
+  // capture works, retain the reference for user-defined operations.
+  struct assigned {
+    V value;
+    explicit assigned(const V& rhs) { value = rhs; }
+  };
+  using fallback =
+      std::conditional_t<std::is_default_constructible<V>::value &&
+                             std::is_copy_assignable<V>::value,
+                         assigned, typename vec_operand<V, N>::snapshot>;
+  using snapshot =
+      std::conditional_t<std::is_copy_constructible<V>::value,
+                         typename lane_value<V>::snapshot, fallback>;
 };
 
 }  // namespace internal
@@ -208,7 +232,7 @@ struct vec_t : protected std::array<T, N> {
   template <typename U>                                          \
   vec_t& operator op## = (const U& rhs) {                        \
     TAPA_PRAGMA(HLS inline);                                     \
-    using Operand = internal::vec_operand<U, N>;                 \
+    using Operand = internal::vec_operand<U, N, T>;              \
     const typename Operand::snapshot copy{rhs};                  \
     for (size_type i = 0; i < N; ++i) {                          \
       TAPA_PRAGMA(HLS unroll);                                   \

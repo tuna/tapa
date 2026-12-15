@@ -497,6 +497,14 @@ lanes, even when a host program uses Vitis types directly. For example,
 `shift(val)` discards the first element and appends the value of `val`
 captured before the shift.
 
+On the host and in HLS, a vector operand of the same length supplies
+one lane per element. If `rows` has type `vec_t<vec_t<int, 2>, 2>`,
+`rows += rows[0]` adds the original `rows[0][0]` to both elements of
+the first row and the original `rows[0][1]` to both elements of the second.
+If a custom lane type prevents both copying the operand and saving it by
+default construction followed by assignment, TAPA keeps a reference.
+In that case an update can affect later reads of an aliased operand.
+
 ### `tapa::u<W>` / `tapa::i<W>`
 
 Portable arbitrary-width integers: `tapa::u<32>` is a 32-bit unsigned value
