@@ -6,7 +6,7 @@
 //! Its presence in the state switches codegen and `pack` onto the floorplanned
 //! path.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
@@ -46,7 +46,7 @@ fn render_xdc(result: &tapa_ir::FloorplanResult, design: &tapa_ir::Design) -> Re
 fn read_connectivity(
     path: Option<&Path>,
     top: &str,
-    interfaces: &[DirectMmapInterface],
+    interfaces: Vec<DirectMmapInterface>,
     slash: Option<(&tapa_xilinx::SlashPlatform, &Path, &tapa_ir::Design)>,
 ) -> Result<(Vec<MemoryInterface>, Option<Vec<u8>>)> {
     let Some(path) = path else {
@@ -105,17 +105,18 @@ fn read_connectivity(
 
 fn memory_plan_inputs(
     top: &str,
-    interfaces: &[DirectMmapInterface],
+    interfaces: Vec<DirectMmapInterface>,
     bindings: &MemoryBindings,
 ) -> Result<Vec<MemoryInterface>> {
     let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
     // Match exact logical names in source order, then build the plan in
     // interface order. Both determine which error is reported first.
-    let mut banks = ports().map(|port| (port, None)).collect::<BTreeMap<_, _>>();
+    let mut banks = vec![None; interfaces.len()];
+    let mut slots = ports().zip(&mut banks).collect::<HashMap<_, _>>();
     for binding in bindings.iter() {
         let endpoint = &binding.endpoint;
-        let Some(bank) = banks
-            .get_mut(endpoint.port.as_str())
+        let Some(bank) = slots
+            .remove(endpoint.port.as_str())
             .filter(|_| endpoint.kernel == top)
         else {
             let detail = if interfaces.is_empty() {
@@ -133,23 +134,26 @@ fn memory_plan_inputs(
         *bank = Some(binding.bank);
     }
 
-    let mut memory = Vec::with_capacity(interfaces.len());
-    for interface in interfaces {
-        let endpoint = &interface.endpoint;
-        let Some(bank) = banks[endpoint.top_port.as_str()] else {
-            return Err(CliError::InvalidArg(format!(
-                "connectivity is missing `sp={top}.{}:<bank>` for direct M-AXI endpoint `{}.{}`",
-                endpoint.top_port, endpoint.instance, endpoint.port,
-            )));
-        };
-        memory.push(MemoryInterface {
-            endpoint: endpoint.clone(),
-            bank,
-            channel_widths: interface.channel_widths,
-            bridge_instance: interface.bridge_instance.clone(),
-        });
-    }
-    Ok(memory)
+    let missing = |endpoint: &tapa_ir::AxiEndpoint| {
+        CliError::InvalidArg(format!(
+            "connectivity is missing `sp={top}.{}:<bank>` for direct M-AXI endpoint `{}.{}`",
+            endpoint.top_port, endpoint.instance, endpoint.port,
+        ))
+    };
+    interfaces
+        .into_iter()
+        .zip(banks)
+        .map(|(interface, bank)| {
+            let endpoint = interface.endpoint;
+            let bank = bank.ok_or_else(|| missing(&endpoint))?;
+            Ok(MemoryInterface {
+                endpoint,
+                bank,
+                channel_widths: interface.channel_widths,
+                bridge_instance: interface.bridge_instance,
+            })
+        })
+        .collect()
 }
 
 /// Replace the active floorplan marker only after all dependent outputs are
@@ -450,7 +454,7 @@ pub(crate) fn run_from(
     let (memory, connectivity) = read_connectivity(
         args.connectivity.as_deref(),
         top,
-        &rtl_state
+        rtl_state
             .direct_mmap_interfaces(top)
             .map_err(|error| CliError::Floorplan(error.to_string()))?,
         state
@@ -625,7 +629,7 @@ mod tests {
         let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[7]\n");
 
-        let inputs = memory_plan_inputs("Top", &interfaces, &connectivity).expect("inputs");
+        let inputs = memory_plan_inputs("Top", interfaces.to_vec(), &connectivity).expect("inputs");
 
         assert_eq!(
             inputs,
@@ -670,7 +674,7 @@ mod tests {
             let (memory, staged) = read_connectivity(
                 Some(&cfg),
                 "Top",
-                &interfaces,
+                interfaces.to_vec(),
                 Some((platform, dir.path(), &design)),
             )
             .unwrap();
@@ -684,9 +688,9 @@ mod tests {
 
     #[test]
     fn direct_mmap_requires_connectivity() {
-        let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
+        let interfaces = vec![direct_mmap_interface("Reader_0", "data", "input")];
 
-        let error = read_connectivity(None, "Top", &interfaces, None).expect_err("missing input");
+        let error = read_connectivity(None, "Top", interfaces, None).expect_err("missing input");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("--connectivity") && message.contains("sp=Top.input:<bank>")));
@@ -694,13 +698,13 @@ mod tests {
 
     #[test]
     fn connectivity_must_cover_every_direct_mmap() {
-        let interfaces = [
+        let interfaces = vec![
             direct_mmap_interface("Reader_0", "data", "input"),
             direct_mmap_interface("Writer_0", "data", "output"),
         ];
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
 
-        let error = memory_plan_inputs("Top", &interfaces, &connectivity)
+        let error = memory_plan_inputs("Top", interfaces, &connectivity)
             .expect_err("missing output binding");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
@@ -714,8 +718,8 @@ mod tests {
             let connectivity =
                 connectivity_input(&format!("[connectivity]\nsp={endpoint}:HBM[0]\n"));
 
-            let error =
-                memory_plan_inputs("Top", &interfaces, &connectivity).expect_err("unknown binding");
+            let error = memory_plan_inputs("Top", interfaces.to_vec(), &connectivity)
+                .expect_err("unknown binding");
 
             assert!(matches!(error, CliError::InvalidArg(ref message)
                 if message.contains(endpoint) && message.contains("kernel `Top`")));
@@ -726,7 +730,8 @@ mod tests {
     fn no_memory_design_rejects_stray_sp_binding() {
         let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
 
-        let error = memory_plan_inputs("Top", &[], &connectivity).expect_err("stray binding");
+        let error =
+            memory_plan_inputs("Top", Vec::new(), &connectivity).expect_err("stray binding");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("Top.input") && message.contains("direct M-AXI")));
@@ -851,10 +856,9 @@ mod tests {
         let bytes = b"[connectivity]\r\n# keep this spelling\r\nsp=Top.mem:HBM[3]\r\n";
         fs_err::write(&source_path, bytes).expect("write connectivity");
 
-        let interfaces = [direct_mmap_interface("Reader_0", "data", "mem")];
-        let (memory, connectivity) =
-            read_connectivity(Some(&source_path), "Top", &interfaces, None)
-                .expect("read connectivity");
+        let interfaces = vec![direct_mmap_interface("Reader_0", "data", "mem")];
+        let (memory, connectivity) = read_connectivity(Some(&source_path), "Top", interfaces, None)
+            .expect("read connectivity");
         assert_eq!(memory.len(), 1);
         publish_floorplan_after_update(dir.path(), "constraints", connectivity.as_deref(), || {
             Ok(())
@@ -876,8 +880,8 @@ mod tests {
         fs_err::write(&source_path, "[connectivity]\nsp=Top.mem:HBM[x]\n")
             .expect("write connectivity");
 
-        let interfaces = [direct_mmap_interface("Reader_0", "data", "mem")];
-        let error = read_connectivity(Some(&source_path), "Top", &interfaces, None)
+        let interfaces = vec![direct_mmap_interface("Reader_0", "data", "mem")];
+        let error = read_connectivity(Some(&source_path), "Top", interfaces, None)
             .expect_err("syntax must fail");
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("invalid connectivity file") && message.contains("HBM[x]")));
