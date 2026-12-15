@@ -54,6 +54,7 @@ enum class o_mode {
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -89,24 +90,23 @@ inline bool any_up_to(const int_base<W, S>& x, int k) {
 // signed result. Nearest modes agree except on an exact half.
 template <int Wq, int Wm, bool Sm>
 inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
-  i<Wq> result(m);
-  result <<= shift;
+  i<Wq> result;
+  const uint32_t distance = shift < 0 ? -uint32_t(shift) : shift;
+  result.raw() = shift_limbs<Wq>(m, distance, shift >= 0);
   const bool nearest = mode >= q_mode::rnd && mode <= q_mode::rnd_conv;
   if (shift >= 0 || (!nearest && mode != q_mode::trn_zero)) return result;
 
   const int guard = -(shift + 1);
-  const bool half = bit_at(m, guard);
-  const bool rest = any_up_to(m, guard - 1);
   const bool negative = Sm && m.negative();
   if (mode == q_mode::trn_zero) {
-    if (negative && (half || rest)) ++result;
-  } else if (half) {
+    if (negative && any_up_to(m, guard)) ++result;
+  } else if (bit_at(m, guard)) {
     // rnd_min_inf always keeps the floor on a tie.
     const bool tie_up = mode == q_mode::rnd ||
                         (mode == q_mode::rnd_zero && negative) ||
                         (mode == q_mode::rnd_inf && !negative) ||
                         (mode == q_mode::rnd_conv && result.get_bit(0));
-    if (rest || tie_up) ++result;
+    if (tie_up || any_up_to(m, guard - 1)) ++result;
   }
   return result;
 }
@@ -237,10 +237,9 @@ class fixed_base {
     return *this = fixed_base(x);
   }
 
-  /// The exact value as a double, which loses bits beyond the mantissa the
-  /// same way the vendor's does.
-  double to_double() const { return std::ldexp(V.to_double(), -(W - I)); }
-  float to_float() const { return static_cast<float>(to_double()); }
+  /// Round the scaled value once, to the destination precision.
+  double to_double() const { return to_floating<double>(); }
+  float to_float() const { return to_floating<float>(); }
   /// Truncated toward zero, like a C++ cast of the exact value -- and like
   /// the vendor's, which does the same whatever the type's own Q mode says.
   /// Except where the vendor's own result overflows, as hardware's does: a
@@ -250,8 +249,7 @@ class fixed_base {
     if constexpr (I <= 0) {
       return S && V.get_bit(W - 1) ? -1 : 0;
     } else {
-      return static_cast<int64_t>(
-          internal::quantize<std::max(W, 64) + 2>(V, I - W, q_mode::trn_zero));
+      return internal::quantize<64>(V, I - W, q_mode::trn_zero).to_int64();
     }
   }
   /// An `int`, as the vendor's: the integer part's low 32 bits.
@@ -306,6 +304,28 @@ class fixed_base {
     return fixed_base<fwidth + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
   }
   static constexpr int64_t kScale = int64_t{W} - I;
+
+  template <typename F>
+  F to_floating() const {
+    using format = std::numeric_limits<F>;
+    // The least subnormal unit sets a floor on the rounding position.
+    constexpr int64_t min_shift =
+        kScale + format::min_exponent - format::digits;
+    if constexpr (W <= 64 && min_shift <= 0) {
+      return std::ldexp(static_cast<F>(V), -kScale);
+    } else {
+      // A full-width integer can overflow before scaling. Keep just the
+      // significand and its rounding carry, then restore the binary point.
+      const u<W> magnitude(V.magnitude());
+      const int bits = internal::bit_width(magnitude.raw());
+      const int shift =
+          std::max(bits - format::digits, internal::clamp(min_shift, 0, W + 1));
+      const auto rounded =
+          internal::quantize<64>(magnitude, -shift, q_mode::rnd_conv);
+      const F result = std::ldexp(static_cast<F>(rounded), shift - kScale);
+      return S && V.negative() ? -result : result;
+    }
+  }
 
   template <int W2, bool S2>
   void assign_raw(const int_base<W2, S2>& src, int64_t scale = kScale) {

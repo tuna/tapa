@@ -699,6 +699,12 @@ fixed-point value, use `x(W - 1, 0) = bits`. Vitis HLS 2025.2 can truncate
 `to_int()`, `to_int64()` and `to_uint64()` truncate toward zero regardless
 of `Q`. A negative signed value with `I <= 0` gives −1, as in hardware.
 
+In software simulation with the default rounding mode, `to_float()` and
+`to_double()` round the scaled value directly to the requested precision,
+with ties to even. For example, setting every bit of `tapa::ufixed<1024, 0>`
+gives `1 - 2^-1024`, which rounds to 1.0 even though its raw integer would
+overflow a `double`.
+
 In software simulation, a non-finite floating-point input overflows in
 the direction of its sign bit. For example, `sat` clamps positive infinity
 to the largest representable value and default `wrap` produces zero.

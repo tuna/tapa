@@ -120,6 +120,15 @@ struct limbs {
   native v[stored] = {};
 };
 
+// Number of bits in a nonnegative magnitude, ignoring leading zeros.
+template <int W>
+inline int bit_width(const limbs<W>& x) {
+  for (int li = limbs<W>::count - 1; li >= 0; --li) {
+    if (x[li]) return 64 * (li + 1) - __builtin_clzll(x[li]);
+  }
+  return 0;
+}
+
 // Detection also runs in C++14, before std::void_t.
 template <typename...>
 using void_t = void;
@@ -227,6 +236,26 @@ inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
   }
 }
 
+// A shifted limb spans at most two adjacent source limbs. Read the
+// extended source before narrowing, even for a one-limb destination.
+template <int W, typename A>
+inline limbs<W> shift_limbs(const A& x, uint32_t count, bool left) {
+  const int whole = static_cast<int>(count >> 6);
+  const int bits = static_cast<int>(count & 63);
+  limbs<W> out{};
+  for (int li = 0; li < limbs<W>::count; ++li) {
+    const int src = left ? li - whole : li + whole;
+    uint64_t word = x.extended_limb(src);
+    if (bits) {
+      word = left ? (word << bits) | (x.extended_limb(src - 1) >> (64 - bits))
+                  : (word >> bits) | (x.extended_limb(src + 1) << (64 - bits));
+    }
+    out[li] = word;
+  }
+  out.trim();
+  return out;
+}
+
 template <typename Op, int W, typename A, typename B>
 inline void bitwise_limbs(const A& a, const B& b, limbs<W>& out) {
   for (int li = 0; li < limbs<W>::count; ++li)
@@ -258,7 +287,7 @@ class int_base {
     // Fractional values fit in int64_t. Truncate them toward zero before
     // narrowing. Integral left shifts commute with truncation to W bits.
     set_int(shift < 0 ? static_cast<int64_t>(x) : bits);
-    if (shift > 0) shift_storage(shift, /*left=*/true);
+    if (shift > 0) v_ = internal::shift_limbs<W>(*this, shift, /*left=*/true);
   }
   // Duck-typed bridge from vendor arbitrary-precision types and their slice
   // references (anything exposing to_uint64() and not already a tapa or
@@ -551,7 +580,9 @@ class int_base {
   template <int W2, bool S2>
   int_base& shift(const int_base<W2, S2>& count, bool left) {
     // Only a signed negative count changes the direction.
-    return shift_storage(count.shift_count(), left != (S2 && count.negative()));
+    v_ = internal::shift_limbs<W>(*this, count.shift_count(),
+                                  left != (S2 && count.negative()));
+    return *this;
   }
 
   int_base& rotate_(int64_t n) {
@@ -565,26 +596,6 @@ class int_base {
     for (int li = storage::count - 1; li >= 0; --li)
       d = d * 18446744073709551616.0 + v_[li];
     return d;
-  }
-
-  // A shifted limb spans at most two adjacent source limbs. Reading
-  // extended limbs also covers shifts by or beyond the width.
-  int_base& shift_storage(uint32_t count, bool left) {
-    const int whole = static_cast<int>(count >> 6);
-    const int bits = static_cast<int>(count & 63);
-    storage out{};
-    for (int li = 0; li < storage::count; ++li) {
-      const int src = left ? li - whole : li + whole;
-      uint64_t word = extended_limb(src);
-      if (bits) {
-        word = left ? (word << bits) | (extended_limb(src - 1) >> (64 - bits))
-                    : (word >> bits) | (extended_limb(src + 1) << (64 - bits));
-      }
-      out[li] = word;
-    }
-    out.trim();
-    v_ = out;
-    return *this;
   }
 };
 
@@ -625,11 +636,10 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
     q.raw()[0] = a.raw()[0] / b.raw()[0];
     r.raw()[0] = a.raw()[0] % b.raw()[0];
   } else {
-    int count = u<W>::storage::count;
-    while (!b.raw()[count - 1]) --count;
     // Only W - floor(log2(b)) quotient bits can be nonzero.
-    int bits = W - 64 * (count - 1);
-    for (auto high = b.raw()[count - 1]; high > 1; high >>= 1) --bits;
+    const int width = bit_width(b.raw());
+    const int count = (width + 63) / 64;
+    const int bits = W - width + 1;
     r = a >> bits;
     for (int bit = bits - 1; bit >= 0; --bit) {
       // A remainder needs only the divisor's limbs and one carry bit.
@@ -720,8 +730,7 @@ inline std::string vendor_text(const int_base<W, S>& x, radix format,
            std::string(parts.rbegin(), parts.rend());
   }
   if (x.is_zero()) return kWide ? "0" : std::string(format.prefix) + "0";
-  int top = W - 1;
-  while (!rest.get_bit(top)) --top;
+  const int top = bit_width(rest.raw()) - 1;
   const int width = (top / step + 1) * step;
   std::string text = sign + format.prefix;
   if (!minus && width < W && (kWide || top == width - 1)) text += '0';

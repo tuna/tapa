@@ -204,6 +204,25 @@ TEST(FixedTest, BitAndSliceAccessReachTheRawPattern) {
   EXPECT_DOUBLE_EQ(a.to_double(), 3.0);
 }
 
+TEST(FixedTest, RoundsOnceAtTheDestinationPrecision) {
+  // A halfway value rounds to even. One more raw bit tips it upward.
+  ufixed<64, 1> x = 1;
+  x[39] = true;  // 1 + 2^-24
+  EXPECT_EQ(x.to_float(), 1.0f);
+  x[0] = true;
+  EXPECT_EQ(x.to_float(), 0x1.000002p0f);
+
+  fixed<120, 2> y = 1;
+  y[65] = true;  // 1 + 2^-53
+  EXPECT_EQ(y.to_double(), 1.0);
+  y[0] = true;
+  EXPECT_EQ((-y).to_double(), -0x1.0000000000001p0);
+
+  ufixed<1024, 0> fraction;
+  fraction.V = -1;  // 1 - 2^-1024
+  EXPECT_EQ(fraction.to_double(), 1.0);
+}
+
 TEST(FixedTest, RoundTripsThroughNative) {
   EXPECT_DOUBLE_EQ((fixed<32, 16>(-2.5)).to_double(), -2.5);
   EXPECT_DOUBLE_EQ((fixed<32, 16>(0.0)).to_double(), 0.0);
