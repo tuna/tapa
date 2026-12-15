@@ -36,8 +36,10 @@ pub(super) enum ShellType {
 pub(super) enum ArgKind {
     /// Register value once the host has bound the scalar.
     Scalar(Option<u64>),
-    /// AXI port, if named by the system map.
-    Buffer(Option<String>),
+    /// Resolved memory destination.
+    Buffer(MemoryTarget),
+    /// Unresolved AXI port, possibly absent. Fail only if the host binds it.
+    UnconnectedBuffer(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,8 +66,6 @@ pub(super) struct Kernel {
     pub(super) name: String,
     pub(super) base_address: u64,
     pub(super) args: Box<[Arg]>,
-    /// AXI port to its typed memory target.
-    pub(super) connections: BTreeMap<String, MemoryTarget>,
 }
 
 impl Kernel {
@@ -128,24 +128,25 @@ impl Kernel {
         bytes: usize,
     ) -> Result<(MemoryTarget, u64)> {
         let arg = &self.args[self.position(index)?];
-        let (ArgKind::Buffer(port), 64) = (&arg.kind, arg.bits) else {
-            return Err(FrtError::Vrt(format!(
-                "argument {index} (`{}`) is not a 64-bit buffer pointer",
-                arg.name
-            )));
+        let target = match (&arg.kind, arg.bits) {
+            (ArgKind::Buffer(target), 64) => *target,
+            (ArgKind::UnconnectedBuffer(port), 64) => {
+                return Err(FrtError::Vrt(if port.is_empty() {
+                    format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
+                } else {
+                    format!(
+                        "kernel `{}` has no memory connection for port `{port}`",
+                        self.name
+                    )
+                }));
+            }
+            _ => {
+                return Err(FrtError::Vrt(format!(
+                    "argument {index} (`{}`) is not a 64-bit buffer pointer",
+                    arg.name
+                )));
+            }
         };
-        let port = port.as_deref().ok_or_else(|| {
-            FrtError::Vrt(format!(
-                "buffer argument {index} (`{}`) has no AXI port",
-                arg.name
-            ))
-        })?;
-        let target = self.connections.get(port).copied().ok_or_else(|| {
-            FrtError::Vrt(format!(
-                "kernel `{}` has no memory connection for port `{port}`",
-                self.name
-            ))
-        })?;
         let size = u64::try_from(bytes)
             .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
         Ok((target, if size == 0 { PLACEHOLDER_BYTES } else { size }))
@@ -436,23 +437,27 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         )));
     }
     let mut connections = BTreeMap::new();
-    for connection in raw_kernel.connections {
-        let target = parse_memory_target(&connection.target)?;
-        if connections
-            .insert(connection.port.clone(), target)
-            .is_some()
-        {
+    for RawConnection { port, target } in &raw_kernel.connections {
+        let target = parse_memory_target(target)?;
+        if connections.insert(port.as_str(), target).is_some() {
             return Err(FrtError::Vrt(format!(
-                "kernel `{name}` has duplicate connection for port `{}`",
-                connection.port
+                "kernel `{name}` has duplicate connection for port `{port}`"
             )));
+        }
+    }
+    for arg in &mut args {
+        if let ArgKind::UnconnectedBuffer(port) = &arg.kind {
+            let port = port.trim();
+            arg.kind = match connections.get(port) {
+                Some(&target) if !port.is_empty() => ArgKind::Buffer(target),
+                _ => ArgKind::UnconnectedBuffer(port.to_owned()),
+            };
         }
     }
     let kernel = Kernel {
         name,
         base_address,
         args,
-        connections,
     };
     kernel.validate_registers(Ok)?;
     Ok(Metadata {
@@ -467,10 +472,7 @@ fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
     let index = parse_u32(&raw.index, "argument idx")?;
     let kind = match raw.kind.trim() {
         "scalar" => ArgKind::Scalar(None),
-        "buffer" => {
-            let port = raw.port.trim();
-            ArgKind::Buffer((!port.is_empty()).then(|| port.to_owned()))
-        }
+        "buffer" => ArgKind::UnconnectedBuffer(raw.port),
         other => {
             return Err(FrtError::Vrt(format!(
                 "argument {index} has unsupported type `{other}`"
@@ -637,10 +639,11 @@ mod tests {
             assert_eq!(vbin.clock_frequency_hz, 300_000_000);
             assert_eq!(vbin.kernel.name, "VecAdd_0");
             assert_eq!(vbin.kernel.base_address, 0x202_0000_0000);
-            assert_eq!(vbin.kernel.args.len(), 3);
-            assert_eq!(vbin.kernel.args[2].kind, ArgKind::Scalar(None));
-            assert_eq!(vbin.kernel.connections["m_axi_a"], MemoryTarget::Hbm(0));
-            assert_eq!(vbin.kernel.connections["m_axi_b"], MemoryTarget::Ddr);
+            let args = &vbin.kernel.args;
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0].kind, ArgKind::Buffer(MemoryTarget::Hbm(0)));
+            assert_eq!(args[1].kind, ArgKind::Buffer(MemoryTarget::Ddr));
+            assert_eq!(args[2].kind, ArgKind::Scalar(None));
             assert_eq!(vbin.pdi_paths.len(), 1);
             assert!(vbin.pdi_paths[0].is_file());
             assert!(vbin.simulation_executable.as_ref().expect("sim").is_file());
@@ -653,14 +656,17 @@ mod tests {
         let xml = VADD_MAP
             .replace("idx=\"0\" name=\"a\"", "idx=\"2\" name=\"a\"")
             .replace("idx=\"2\" name=\"n\"", "idx=\"0\" name=\"n\"")
+            .replacen("port=\"m_axi_b\"", "port=\" missing \"", 1)
             .replace("target=\"HBM0\"", "target=\"MEM\"");
-        let metadata = parse_system_map(&xml).expect("parse metadata");
-        assert_eq!(metadata.kernel.args[0].name, "n");
-        assert_eq!(metadata.kernel.args[2].name, "a");
-        assert_eq!(
-            metadata.kernel.connections["m_axi_a"],
-            MemoryTarget::HbmVnoc
-        );
+        let kernel = parse_system_map(&xml).expect("parse metadata").kernel;
+        assert_eq!(kernel.args[0].name, "n");
+        assert_eq!(kernel.args[2].name, "a");
+        assert_eq!(kernel.args[2].kind, ArgKind::Buffer(MemoryTarget::HbmVnoc));
+        assert!(kernel
+            .validate_buffer_arg(1, 8)
+            .expect_err("only binding the disconnected port should fail")
+            .to_string()
+            .contains("no memory connection for port `missing`"));
     }
 
     #[test]
@@ -689,7 +695,10 @@ mod tests {
             .replace("target=\"DDR0\"", "target=\"DDR11\"");
         let metadata = parse_system_map(&xml).expect("compute shell with DDR11");
         assert_eq!(metadata.shell, ShellType::Compute);
-        assert_eq!(metadata.kernel.connections["m_axi_b"], MemoryTarget::Ddr);
+        assert_eq!(
+            metadata.kernel.args[1].kind,
+            ArgKind::Buffer(MemoryTarget::Ddr)
+        );
 
         let xml = VADD_MAP.replace("<Platform>", "<ShellType>bogus</ShellType><Platform>");
         assert!(parse_system_map(&xml)

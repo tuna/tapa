@@ -41,6 +41,7 @@ impl<B: Backend> Control<B> {
         for arg in self.kernel.args.iter().filter(|arg| arg.writable) {
             let (kind, value) = match arg.kind {
                 ArgKind::Scalar(value) => ("scalar", value),
+                ArgKind::UnconnectedBuffer(_) => ("buffer", None),
                 ArgKind::Buffer(_) => (
                     "buffer",
                     self.buffers.get(&arg.index).map(|(_, b)| B::address(b)),
