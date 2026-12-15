@@ -18,7 +18,8 @@ use std::ops::Bound::{Included, Unbounded};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::ControlNames;
-use tapa_ir::{Arg, ArgSource, MemoryGeometry, Task};
+use tapa_ir::task::PortDeclarations;
+use tapa_ir::{Arg, ArgSource, Task};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::{identifier, sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::MutableModule;
@@ -387,10 +388,7 @@ enum ControlSource<'a> {
         &'a BTreeMap<String, MMapConnection>,
         Option<&'a ModulePorts<'a>>,
     ),
-    Scope {
-        instance: &'a InstanceSignals,
-        task: &'a Task,
-    },
+    Scope(&'a InstanceSignals, &'a str, &'a PortDeclarations<'a>),
 }
 
 impl ControlSource<'_> {
@@ -413,65 +411,55 @@ impl ControlSource<'_> {
                         Self::Parent(_, ports) => ports
                             .and_then(|p| p.pins.scalar(&name))
                             .map_or(name, str::to_owned),
-                        Self::Scope { instance, .. } => instance.scalar_name(&name),
+                        Self::Scope(owner, ..) => owner.scalar_name(&name),
                     })
                 }
             };
             return emit(instance.scalar_name(port), driver);
         }
-        if let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
-            let count = declaration.and_then(|p| p.chan_count);
-            for channel in crate::rtl_state::child_memory_channels(count) {
-                emit(
-                    instance.offset(&child_memory_interface(port, channel)),
-                    self.offset(parent, declaration, channel)?,
-                )?;
+        let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
+            return Ok(());
+        };
+        let count = declaration.and_then(|port| port.chan_count);
+        let mut send = |ch, value| emit(instance.offset(&child_memory_interface(port, ch)), value);
+        let channels = crate::rtl_state::child_memory_channels(count);
+        match self {
+            Self::Scope(owner, task, ports) => {
+                // A plain mmap addresses the whole hmap from zero.
+                let hmap = ports.port(task, parent).and_then(|p| p.chan_count);
+                if count.is_none() && hmap.is_some() {
+                    return send(None, Expr::lit("64'd0"));
+                }
+                for channel in channels {
+                    let base = owner.offset(&child_memory_interface(parent, channel));
+                    send(channel, Expr::ident(base))?;
+                }
+            }
+            Self::Parent(connections, ports) => {
+                let width = match (connections.get(parent), declaration) {
+                    (Some(conn), _) => conn.geometry.channel_addr_width(),
+                    // An unused upper hmap retains control registers after flattening.
+                    (None, Some(port)) if count.is_some() => MMapConnection::axi_geometry(
+                        format_args!("hmap `{parent}`"),
+                        port.width,
+                        count,
+                        port.chan_size,
+                    )?
+                    .channel_addr_width(),
+                    _ => None,
+                };
+                for channel in channels {
+                    let base = match width {
+                        Some(bits) => m_axi::channel_base(channel.unwrap_or(0), bits),
+                        None => {
+                            Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent)))
+                        }
+                    };
+                    send(channel, base)?;
+                }
             }
         }
         Ok(())
-    }
-
-    /// A child hmap receives each channel's base, while a single mmap
-    /// addressing the whole hmap always starts at zero.
-    fn offset(
-        self,
-        parent: &str,
-        port: Option<&tapa_ir::Port>,
-        channel: Option<u32>,
-    ) -> Result<Expr, CodegenError> {
-        match self {
-            Self::Scope { instance, task } => {
-                if channel.is_none() && task.port(parent).is_some_and(|p| p.chan_count.is_some()) {
-                    return Ok(Expr::lit("64'd0"));
-                }
-                Ok(Expr::ident(
-                    instance.offset(&child_memory_interface(parent, channel)),
-                ))
-            }
-            Self::Parent(connections, ports) => {
-                let geometry = match (connections.get(parent), port) {
-                    (Some(connection), _) => Some(connection.geometry),
-                    // An unused upper hmap has no physical connection after
-                    // flattening, but still has logical control registers.
-                    (None, Some(port)) if port.chan_count.is_some() => {
-                        Some(MMapConnection::axi_geometry(
-                            format_args!("hmap `{parent}`"),
-                            port.width,
-                            port.chan_count,
-                            port.chan_size,
-                        )?)
-                    }
-                    _ => None,
-                };
-                if let Some(width) = geometry.and_then(MemoryGeometry::channel_addr_width) {
-                    return Ok(m_axi::channel_base(channel.unwrap_or(0), width));
-                }
-                Ok(Expr::ident(ModulePorts::offset(
-                    ports,
-                    &sanitize_array_name(parent),
-                )))
-            }
-        }
     }
 }
 

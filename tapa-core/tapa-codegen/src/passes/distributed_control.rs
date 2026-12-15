@@ -168,6 +168,13 @@ impl DistributedControlPlan {
         let state = interfaces.state;
         validate_scope_inventory(interfaces.floorplan, projection)?;
         let top = &projection.flat.tasks[&projection.flat.top];
+        let definition = |id: OccurrenceId| {
+            let source = projection.occurrences[id.0]
+                .source
+                .as_ref()
+                .expect("non-root occurrence");
+            source.0.as_str()
+        };
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
@@ -200,19 +207,18 @@ impl DistributedControlPlan {
                         ))
                     })?;
                     (
-                        ControlSource::Scope {
-                            instance: &scope.child.signals,
-                            task: projection
-                                .source_task(&state.design, id)
-                                .expect("resolved invocation has an owner task"),
-                        },
+                        ControlSource::Scope(
+                            &scope.child.signals,
+                            definition(id),
+                            &interfaces.declarations,
+                        ),
                         &mut scope.completion_signals,
                     )
                 }
             };
             let mut child = build_child_plan(
                 interfaces,
-                &occurrence.source.as_ref().expect("child definition").0,
+                definition(id),
                 instance,
                 invocation,
                 source,
