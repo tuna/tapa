@@ -22,20 +22,6 @@ fn check_instance(
     let parse = |text| VerilogModule::parse(text).unwrap();
     let child_rtl = child.map(parse);
     let parent_rtl = parent.map(parse);
-    let mut mmaps = ChildMmaps::new();
-    for (port, arg) in args.iter().filter(|(_, arg)| arg.cat.is_mmap_like()) {
-        let parent = arg.name().unwrap();
-        mmaps.insert(
-            port,
-            vec![ChildMmap {
-                parent,
-                interface: child_memory_interface(port, None),
-                prefix: m_axi::wire_prefix(parent),
-                data_width: 64,
-                shared_ids: None,
-            }],
-        );
-    }
     let parent = parent_rtl
         .as_ref()
         .map(|module| ModulePorts::new(module, None, None));
@@ -52,7 +38,16 @@ fn check_instance(
         &mut MutableModule::from_interface(
             VerilogModule::parse("module parent(); endmodule").unwrap(),
         ),
-        &mmaps,
+        |port| {
+            let parent = args[port].name().unwrap();
+            [ChildMmap {
+                parent,
+                interface: child_memory_interface(port, None),
+                prefix: m_axi::wire_prefix(parent),
+                data_width: 64,
+                shared_ids: None,
+            }]
+        },
         |name| {
             parent.as_ref().map_or_else(
                 || StreamSource::Fifo(sanitize_array_name(name)),

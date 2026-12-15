@@ -39,7 +39,7 @@ pub fn connect(
         parent,
         fsm_portargs: task_handshake().map(passthrough).collect(),
     };
-    let mut bindings = child_mmaps(connections, pipelines);
+    let bindings = child_mmaps(connections, pipelines);
     let mut is_done = Vec::new();
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
@@ -69,7 +69,6 @@ pub fn connect(
             }
         };
         if let Some((parent, ports)) = wiring.parent.as_deref_mut().zip(ports) {
-            let memory = bindings.remove(name.as_ref()).unwrap_or_default();
             let source = |name: &str| {
                 if let Some(fifo) = task.fifos.get(name) {
                     StreamSource::Fifo(fifo_base(ports, name, fifo))
@@ -81,7 +80,7 @@ pub fn connect(
             };
             let child = inst.build(
                 parent,
-                &memory,
+                |port| bindings[&(name.as_ref(), port)].clone(),
                 source,
                 |port| views(child_name, port).is_some(),
                 instance_reset_exprs(routed_reset),

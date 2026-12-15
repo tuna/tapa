@@ -52,7 +52,7 @@ fn merge_mmap_port_metadata(
 /// The M-AXI interfaces through which a child port reaches the
 /// memory bound to it: the port itself (`None`), or each channel of an
 /// upper task's hmap port, which carries that channel of the parent's hmap.
-pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<u32>> {
+pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<u32>> + Clone {
     (0..count.unwrap_or(1)).map(move |i| count.map(|_| i))
 }
 
@@ -177,6 +177,10 @@ impl MMapConnection {
     /// Sharing and all hmaps (including single-channel ones) need a crossbar.
     pub(crate) fn needs_crossbar(&self) -> bool {
         self.slave_count > 1 || self.geometry.is_hmap()
+    }
+
+    pub(crate) fn slave_ports(&self) -> &[MMapSlave] {
+        &self.ports
     }
 
     /// Expand hmap channels only when emitting wires, in child port order.

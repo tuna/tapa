@@ -1,7 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
@@ -22,8 +22,6 @@ use crate::state::ModulePorts;
 
 /// Physical child interfaces, in the same port and channel order as the
 /// validated M-AXI connection. Only shared buses need ID adaptation.
-pub(super) type ChildMmaps<'a> = BTreeMap<&'a str, Vec<ChildMmap<'a>>>;
-
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
     interface: String,
@@ -32,34 +30,37 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
+/// Index one lazy sequence per argument, independent of the hmap's channel count.
 pub(super) fn child_mmaps<'a>(
     connections: &'a BTreeMap<String, MMapConnection>,
-    plan: &[AxiPipeline<'_>],
-) -> BTreeMap<&'a str, ChildMmaps<'a>> {
-    let pipelines: BTreeMap<_, _> = plan.iter().map(AxiPipeline::child_wire).collect();
-    let mut children = BTreeMap::new();
+    plan: &'a [AxiPipeline<'_>],
+) -> HashMap<(&'a str, &'a str), impl Iterator<Item = ChildMmap<'a>> + Clone> {
+    let pipelines: HashMap<_, _> = plan.iter().map(AxiPipeline::child_wire).collect();
+    let count = connections.values().map(|c| c.slave_ports().len()).sum();
+    let mut children = HashMap::with_capacity(count);
     for (parent, conn) in connections {
-        for (index, (slave, channel)) in conn.slaves().enumerate() {
-            let shared = conn.needs_crossbar();
-            let prefix = if shared {
-                m_axi::crossbar_slave_prefix(parent, index)
-            } else {
-                pipelines
-                    .get(parent.as_str())
-                    .map_or_else(|| m_axi::wire_prefix(parent), |s| (*s).to_owned())
-            };
-            children
-                .entry(slave.instance.as_str())
-                .or_insert_with(ChildMmaps::new)
-                .entry(&slave.port)
-                .or_default()
-                .push(ChildMmap {
+        let direct = pipelines.get(parent.as_str()).copied();
+        let mut first = 0;
+        for slave in conn.slave_ports() {
+            let shared_ids = conn
+                .needs_crossbar()
+                .then_some((conn.slave_id_width(), slave.id_width));
+            let channels = crate::rtl_state::child_memory_channels(slave.channels);
+            let lanes = (first..)
+                .zip(channels)
+                .map(move |(index, channel)| ChildMmap {
                     parent,
                     interface: child_memory_interface(&slave.port, channel),
-                    prefix,
+                    prefix: if shared_ids.is_some() {
+                        m_axi::crossbar_slave_prefix(parent, index)
+                    } else {
+                        direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
+                    },
                     data_width: conn.bus_width,
-                    shared_ids: shared.then_some((conn.slave_id_width(), slave.id_width)),
+                    shared_ids,
                 });
+            children.insert((slave.instance.as_str(), slave.port.as_str()), lanes);
+            first += slave.channels.unwrap_or(1) as usize;
         }
     }
     children
@@ -113,10 +114,10 @@ pub(super) enum StreamSource<'a> {
 }
 
 impl ChildInstance<'_> {
-    pub(super) fn build<'p>(
+    pub(super) fn build<'p, 'm, I: IntoIterator<Item = ChildMmap<'m>>>(
         &self,
         parent: &mut MutableModule,
-        mmaps: &ChildMmaps<'_>,
+        mmaps: impl Fn(&str) -> I,
         source: impl Fn(&str) -> StreamSource<'p>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
@@ -132,7 +133,7 @@ impl ChildInstance<'_> {
                 ports.push(PortArg::signal(pin, self.sig.scalar_name(port)));
             } else if let Some(wire) = arg.name() {
                 if arg.cat.is_mmap_like() {
-                    for binding in &mmaps[port.as_str()] {
+                    for binding in mmaps(port) {
                         binding.connect(parent, &mut ports, self, arg.cat, &bridge_reset)?;
                     }
                 } else {
