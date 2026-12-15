@@ -125,29 +125,29 @@ pub fn wide_axi_id_module_src(name: &str) -> String {
     )
 }
 
-/// A 32-bit streaming producer child (`out_data`), bound to `fifo_0`'s
-/// producing side in the shared producer/consumer fixtures.
-pub fn stream_producer_module_src(name: &str) -> String {
-    module_src(
-        name,
-        &[
-            "output wire [31:0] out_data_din",
-            "output wire out_data_write",
-            "input wire out_data_full_n",
-        ],
+/// Use the physical data pin's upper bound. Some stream fixtures
+/// include the EOT bit while others carry only the payload.
+pub fn stream_input(name: &str, msb: u32) -> String {
+    format!(
+        "input wire [{msb}:0] {name}_dout,\ninput wire {name}_empty_n,\noutput wire {name}_read"
     )
 }
 
-/// The matching 32-bit streaming consumer child (`in_data`).
-pub fn stream_consumer_module_src(name: &str) -> String {
-    module_src(
-        name,
-        &[
-            "input wire [31:0] in_data_dout",
-            "input wire in_data_empty_n",
-            "output wire in_data_read",
-        ],
-    )
+#[derive(Clone, Copy)]
+pub enum WritePin {
+    Reg,
+    Wire,
+    WireBeforeFull,
+}
+
+pub fn stream_output(name: &str, msb: u32, write: WritePin) -> String {
+    let data = format!("output wire [{msb}:0] {name}_din");
+    let full = format!("input wire {name}_full_n");
+    match write {
+        WritePin::Reg => format!("{data},\n{full},\noutput reg {name}_write"),
+        WritePin::Wire => format!("{data},\n{full},\noutput wire {name}_write"),
+        WritePin::WireBeforeFull => format!("{data},\noutput wire {name}_write,\n{full}"),
+    }
 }
 
 /// A clock/reset-only HLS interface.

@@ -7,8 +7,8 @@ use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
 };
 use common::{
-    module_src, narrow_axi_id_module_src, parse_module, stream_consumer_module_src,
-    stream_producer_module_src, stub, wide_axi_id_module_src, HANDSHAKE,
+    module_src, narrow_axi_id_module_src, parse_module, stream_input, stream_output, stub,
+    wide_axi_id_module_src, WritePin, HANDSHAKE,
 };
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -340,22 +340,8 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
     let manifest = run_manifest(
         prog,
         &[
-            &module_src(
-                "top",
-                &[
-                    "output wire [31:0] out_q_din",
-                    "input wire out_q_full_n",
-                    "output reg out_q_write",
-                ],
-            ),
-            &module_src(
-                "child",
-                &[
-                    "output wire [31:0] out_q_din",
-                    "input wire out_q_full_n",
-                    "output wire out_q_write",
-                ],
-            ),
+            &module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)]),
+            &module_src("child", &[&stream_output("out_q", 31, WritePin::Wire)]),
         ],
     );
 
@@ -598,12 +584,8 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
             &[
                 "input wire [31:0] data_in_peek_count",
                 "data_in_V_peek_dout",
-                "input wire [32:0] data_in_dout",
-                "input wire data_in_empty_n",
-                "output wire data_in_read",
-                "input wire [32:0] data_in_peek_dout",
-                "input wire data_in_peek_empty_n",
-                "output wire data_in_peek_read",
+                &stream_input("data_in", 32),
+                &stream_input("data_in_peek", 32),
             ],
         )],
     );
@@ -652,11 +634,8 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
         json!({"data_stream": {"consumed_by": ["consumer", 0]}}),
     );
     let prog = design("top", "xilinx-hls", tasks);
-    let pins = [
-        "input wire [64:0] data_stream_s_dout",
-        "input wire data_stream_s_empty_n",
-        "output wire data_stream_s_read",
-    ];
+    let input = stream_input("data_stream_s", 64);
+    let pins = [input.as_str()];
     let manifest = run_manifest(
         prog,
         &[&module_src("top", &pins), &module_src("consumer", &pins)],
@@ -729,12 +708,8 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             &module_src(
                 "worker",
                 &[
-                    "input wire [48:0] a_s_dout",
-                    "input wire a_s_empty_n",
-                    "output wire a_s_read",
-                    "output wire [64:0] c_s_din",
-                    "input wire c_s_full_n",
-                    "output wire c_s_write",
+                    &stream_input("a_s", 48),
+                    &stream_output("c_s", 64, WritePin::Wire),
                 ],
             ),
         ],
@@ -796,22 +771,8 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
         prog,
         &[
             &stub("top"),
-            &module_src(
-                "load",
-                &[
-                    "output wire [512:0] out_s_din",
-                    "input wire out_s_full_n",
-                    "output wire out_s_write",
-                ],
-            ),
-            &module_src(
-                "store",
-                &[
-                    "input wire [32:0] in_s_dout",
-                    "input wire in_s_empty_n",
-                    "output wire in_s_read",
-                ],
-            ),
+            &module_src("load", &[&stream_output("out_s", 512, WritePin::Wire)]),
+            &module_src("store", &[&stream_input("in_s", 32)]),
         ],
     );
     let top_v = rtl_file(&manifest, "top.v");
@@ -833,34 +794,62 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     );
 }
 
-// Upper task with a FIFO between producer and consumer children
+/// Each FIFO connects a producer output to a consumer input, in port order.
+/// Keep the logical element width separate from the physical data range.
+struct Channel {
+    fifo: &'static str,
+    output: &'static str,
+    input: &'static str,
+    element: (&'static str, u32),
+    pin_msb: u32,
+}
 
-fn stream_state(depth: u32) -> TopologyWithRtl {
+fn fifo_state(depth: u32, suffix: &str, channels: &[Channel]) -> TopologyWithRtl {
+    let mut outputs = Vec::new();
+    let mut inputs = Vec::new();
+    let mut writes = Vec::new();
+    let mut reads = Vec::new();
     let top = task("top", "upper", |t| {
-        t["tasks"] = json!({
-            "producer": [{"args": {"out_data": {"arg": "fifo_0", "cat": "ostream"}}}],
-            "consumer": [{"args": {"in_data": {"arg": "fifo_0", "cat": "istream"}}}]
-        });
-        t["fifos"] = json!({
-            "fifo_0": {"depth": depth, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]}
-        });
+        t["tasks"] = json!({"producer": [{"args": {}}], "consumer": [{"args": {}}]});
+        for channel in channels {
+            let (fifo, output, input) = (channel.fifo, channel.output, channel.input);
+            let (ty, width) = channel.element;
+            t["fifos"][fifo] = json!({
+                "depth": depth, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
+            });
+            t["tasks"]["producer"][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
+            t["tasks"]["consumer"][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
+            outputs.push(json!({"cat": "ostream", "name": output, "type": ty, "width": width}));
+            inputs.push(json!({"cat": "istream", "name": input, "type": ty, "width": width}));
+            writes.push(stream_output(
+                &format!("{output}{suffix}"),
+                channel.pin_msb,
+                WritePin::WireBeforeFull,
+            ));
+            reads.push(stream_input(&format!("{input}{suffix}"), channel.pin_msb));
+        }
     });
-    let producer = task("producer", "lower", |t| {
-        t["ports"] = json!([{"cat": "ostream", "name": "out_data", "type": "float", "width": 32}]);
-    });
-    let consumer = task("consumer", "lower", |t| {
-        t["ports"] = json!([{"cat": "istream", "name": "in_data", "type": "float", "width": 32}]);
-    });
-    let prog = design("top", "xilinx-hls", [top, producer, consumer]);
-
+    let producer = task("producer", "lower", |t| t["ports"] = Value::Array(outputs));
+    let consumer = task("consumer", "lower", |t| t["ports"] = Value::Array(inputs));
     prepare(
-        prog,
+        design("top", "xilinx-hls", [top, producer, consumer]),
         &[
             &stub("top"),
-            &stream_producer_module_src("producer"),
-            &stream_consumer_module_src("consumer"),
+            &module_src("producer", &[&writes.join(",\n")]),
+            &module_src("consumer", &[&reads.join(",\n")]),
         ],
     )
+}
+
+fn stream_state(depth: u32) -> TopologyWithRtl {
+    let stream = Channel {
+        fifo: "fifo_0",
+        output: "out_data",
+        input: "in_data",
+        element: ("float", 32),
+        pin_msb: 31,
+    };
+    fifo_state(depth, "", &[stream])
 }
 
 /// A custom frame producer can address a wider memory than the default
@@ -1587,77 +1576,23 @@ fn test_generate_rtl_does_not_reemit_lower_modules() {
 
 #[test]
 fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = json!({
-            "producer": [{
-                "args": {
-                    "small": {"arg": "small_fifo", "cat": "ostream"},
-                    "wide": {"arg": "wide_fifo", "cat": "ostream"}
-                }
-            }],
-            "consumer": [{
-                "args": {
-                    "small_in": {"arg": "small_fifo", "cat": "istream"},
-                    "wide_in": {"arg": "wide_fifo", "cat": "istream"}
-                }
-            }]
-        });
-        t["fifos"] = json!({
-            "small_fifo": {
-                "depth": 2,
-                "produced_by": ["producer", 0],
-                "consumed_by": ["consumer", 0]
-            },
-            "wide_fifo": {
-                "depth": 2,
-                "produced_by": ["producer", 0],
-                "consumed_by": ["consumer", 0]
-            }
-        });
-    });
-    let producer = task("producer", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "ostream", "name": "small", "type": "uint8_t", "width": 8},
-            {"cat": "ostream", "name": "wide", "type": "uint32_t", "width": 32}
-        ]);
-    });
-    let consumer = task("consumer", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "istream", "name": "small_in", "type": "uint8_t", "width": 8},
-            {"cat": "istream", "name": "wide_in", "type": "uint32_t", "width": 32}
-        ]);
-    });
-    let prog = design("top", "xilinx-hls", [top, producer, consumer]);
-
-    let manifest = run_manifest(
-        prog,
-        &[
-            &stub("top"),
-            &module_src(
-                "producer",
-                &[
-                    "output wire [8:0] small_s_din",
-                    "output wire small_s_write",
-                    "input wire small_s_full_n",
-                    "output wire [32:0] wide_s_din",
-                    "output wire wide_s_write",
-                    "input wire wide_s_full_n",
-                ],
-            ),
-            &module_src(
-                "consumer",
-                &[
-                    "input wire [8:0] small_in_s_dout",
-                    "input wire small_in_s_empty_n",
-                    "output wire small_in_s_read",
-                    "input wire [32:0] wide_in_s_dout",
-                    "input wire wide_in_s_empty_n",
-                    "output wire wide_in_s_read",
-                ],
-            ),
-        ],
-    );
-
+    let channels = [
+        Channel {
+            fifo: "small_fifo",
+            output: "small",
+            input: "small_in",
+            element: ("uint8_t", 8),
+            pin_msb: 8,
+        },
+        Channel {
+            fifo: "wide_fifo",
+            output: "wide",
+            input: "wide_in",
+            element: ("uint32_t", 32),
+            pin_msb: 32,
+        },
+    ];
+    let manifest = generate_manifest(&mut fifo_state(2, "_s", &channels));
     let top_v = rtl_file(&manifest, "top.v");
     check(
         top_v,
