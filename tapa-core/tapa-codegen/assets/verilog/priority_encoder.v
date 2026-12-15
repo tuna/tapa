@@ -50,41 +50,35 @@ parameter W = 2**LEVELS;
 // pad input to even power of two
 wire [W-1:0] input_padded = {{W-WIDTH{1'b0}}, input_unencoded};
 
-wire [W/2-1:0] stage_valid[LEVELS-1:0];
-wire [W/2-1:0] stage_enc[LEVELS-1:0];
-
+// Each node combines two equally sized subtrees. The chosen half
+// supplies the high bit and its existing index supplies the low bits.
+genvar l, n;
 generate
-    genvar l, n;
+    for (l = 0; l < LEVELS; l = l+1) begin : level
+        localparam Pairs = W >> (l+1);
+        wire [2*Pairs-1:0] inputs;
+        wire [Pairs-1:0] valid;
+        wire [Pairs*(l+1)-1:0] encoded;
 
-    // process input bits; generate valid bit and encoded bit for each pair
-    for (n = 0; n < W/2; n = n + 1) begin : loop_in
-        assign stage_valid[0][n] = |input_padded[n*2+1:n*2];
-        if (LSB_HIGH_PRIORITY) begin
-            // bit 0 is highest priority
-            assign stage_enc[0][n] = !input_padded[n*2+0];
-        end else begin
-            // bit 0 is lowest priority
-            assign stage_enc[0][n] = input_padded[n*2+1];
-        end
-    end
+        if (l == 0)
+            assign inputs = input_padded;
+        else
+            assign inputs = level[l-1].valid;
 
-    // compress down to single valid bit and encoded bus
-    for (l = 1; l < LEVELS; l = l + 1) begin : loop_levels
-        for (n = 0; n < W/(2*2**l); n = n + 1) begin : loop_compress
-            assign stage_valid[l][n] = |stage_valid[l-1][n*2+1:n*2];
-            if (LSB_HIGH_PRIORITY) begin
-                // bit 0 is highest priority
-                assign stage_enc[l][(n+1)*(l+1)-1:n*(l+1)] = stage_valid[l-1][n*2+0] ? {1'b0, stage_enc[l-1][(n*2+1)*l-1:(n*2+0)*l]} : {1'b1, stage_enc[l-1][(n*2+2)*l-1:(n*2+1)*l]};
-            end else begin
-                // bit 0 is lowest priority
-                assign stage_enc[l][(n+1)*(l+1)-1:n*(l+1)] = stage_valid[l-1][n*2+1] ? {1'b1, stage_enc[l-1][(n*2+2)*l-1:(n*2+1)*l]} : {1'b0, stage_enc[l-1][(n*2+1)*l-1:(n*2+0)*l]};
-            end
+        for (n = 0; n < Pairs; n = n+1) begin : pair
+            wire high = LSB_HIGH_PRIORITY != 0 ? !inputs[2*n] : inputs[2*n+1];
+            assign valid[n] = |inputs[2*n +: 2];
+            assign encoded[n*(l+1)+l] = high;
+            if (l > 0)
+                assign encoded[n*(l+1) +: l] = high ?
+                    level[l-1].encoded[(2*n+1)*l +: l] :
+                    level[l-1].encoded[2*n*l +: l];
         end
     end
 endgenerate
 
-assign output_valid = stage_valid[LEVELS-1];
-assign output_encoded = stage_enc[LEVELS-1];
+assign output_valid = level[LEVELS-1].valid;
+assign output_encoded = level[LEVELS-1].encoded;
 assign output_unencoded = 1 << output_encoded;
 
 endmodule

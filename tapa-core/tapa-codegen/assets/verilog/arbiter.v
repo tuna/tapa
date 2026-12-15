@@ -50,107 +50,64 @@ module arbiter #
     input  wire [PORTS-1:0]         request,
     input  wire [PORTS-1:0]         acknowledge,
 
-    output wire [PORTS-1:0]         grant,
-    output wire                     grant_valid,
-    output wire [$clog2(PORTS)-1:0] grant_encoded
+    output reg  [PORTS-1:0]         grant = 0,
+    output reg                      grant_valid = 0,
+    output reg  [$clog2(PORTS)-1:0] grant_encoded = 0
 );
 
-reg [PORTS-1:0] grant_reg = 0, grant_next;
-reg grant_valid_reg = 0, grant_valid_next;
-reg [$clog2(PORTS)-1:0] grant_encoded_reg = 0, grant_encoded_next;
+reg [PORTS-1:0] mask = 0;
+wire [1:0] valid;
+wire [$clog2(PORTS)-1:0] index [0:1];
+wire [PORTS-1:0] onehot [0:1];
 
-assign grant_valid = grant_valid_reg;
-assign grant = grant_reg;
-assign grant_encoded = grant_encoded_reg;
-
-wire request_valid;
-wire [$clog2(PORTS)-1:0] request_index;
-wire [PORTS-1:0] request_mask;
-
-priority_encoder #(
-    .WIDTH(PORTS),
-    .LSB_HIGH_PRIORITY(ARB_LSB_HIGH_PRIORITY)
-)
-priority_encoder_inst (
-    .input_unencoded(request),
-    .output_valid(request_valid),
-    .output_encoded(request_index),
-    .output_unencoded(request_mask)
-);
-
-reg [PORTS-1:0] mask_reg = 0, mask_next;
-
-wire masked_request_valid;
-wire [$clog2(PORTS)-1:0] masked_request_index;
-wire [PORTS-1:0] masked_request_mask;
-
-priority_encoder #(
-    .WIDTH(PORTS),
-    .LSB_HIGH_PRIORITY(ARB_LSB_HIGH_PRIORITY)
-)
-priority_encoder_masked (
-    .input_unencoded(request & mask_reg),
-    .output_valid(masked_request_valid),
-    .output_encoded(masked_request_index),
-    .output_unencoded(masked_request_mask)
-);
-
-always @* begin
-    grant_next = 0;
-    grant_valid_next = 0;
-    grant_encoded_next = 0;
-    mask_next = mask_reg;
-
-    if (ARB_BLOCK && !ARB_BLOCK_ACK && grant_reg & request) begin
-        // granted request still asserted; hold it
-        grant_valid_next = grant_valid_reg;
-        grant_next = grant_reg;
-        grant_encoded_next = grant_encoded_reg;
-    end else if (ARB_BLOCK && ARB_BLOCK_ACK && grant_valid && !(grant_reg & acknowledge)) begin
-        // granted request not yet acknowledged; hold it
-        grant_valid_next = grant_valid_reg;
-        grant_next = grant_reg;
-        grant_encoded_next = grant_encoded_reg;
-    end else if (request_valid) begin
-        if (ARB_TYPE_ROUND_ROBIN) begin
-            if (masked_request_valid) begin
-                grant_valid_next = 1;
-                grant_next = masked_request_mask;
-                grant_encoded_next = masked_request_index;
-                if (ARB_LSB_HIGH_PRIORITY) begin
-                    mask_next = {PORTS{1'b1}} << (masked_request_index + 1);
-                end else begin
-                    mask_next = {PORTS{1'b1}} >> (PORTS - masked_request_index);
-                end
-            end else begin
-                grant_valid_next = 1;
-                grant_next = request_mask;
-                grant_encoded_next = request_index;
-                if (ARB_LSB_HIGH_PRIORITY) begin
-                    mask_next = {PORTS{1'b1}} << (request_index + 1);
-                end else begin
-                    mask_next = {PORTS{1'b1}} >> (PORTS - request_index);
-                end
-            end
-        end else begin
-            grant_valid_next = 1;
-            grant_next = request_mask;
-            grant_encoded_next = request_index;
-        end
+// Resolve the full and round-robin candidate sets in parallel.
+genvar i;
+generate
+    for (i = 0; i < 2; i = i+1) begin : candidates
+        priority_encoder #(
+            .WIDTH(PORTS),
+            .LSB_HIGH_PRIORITY(ARB_LSB_HIGH_PRIORITY)
+        ) encoder (
+            .input_unencoded(i == 0 ? request : request & mask),
+            .output_valid(valid[i]),
+            .output_encoded(index[i]),
+            .output_unencoded(onehot[i])
+        );
     end
+endgenerate
+
+wire hold = ARB_BLOCK != 0 && (ARB_BLOCK_ACK != 0 ?
+    grant_valid && !(|(grant & acknowledge)) : |(grant & request));
+
+reg masked;
+always @* begin
+    masked = 1'b0;
+    if (valid[1])
+        masked = ARB_TYPE_ROUND_ROBIN != 0;
 end
 
 always @(posedge clk) begin
     if (rst) begin
-        grant_reg <= 0;
-        grant_valid_reg <= 0;
-        grant_encoded_reg <= 0;
-        mask_reg <= 0;
+        grant <= 0;
+        grant_valid <= 1'b0;
+        grant_encoded <= 0;
+        mask <= 0;
+    end else if (hold) begin
+        // Keep both the grant and the round-robin position.
+    end else if (valid[0]) begin
+        grant <= onehot[masked];
+        grant_valid <= 1'b1;
+        grant_encoded <= index[masked];
+        if (ARB_TYPE_ROUND_ROBIN != 0) begin
+            if (ARB_LSB_HIGH_PRIORITY != 0)
+                mask <= {PORTS{1'b1}} << (index[masked] + 1);
+            else
+                mask <= ~({PORTS{1'b1}} << index[masked]);
+        end
     end else begin
-        grant_reg <= grant_next;
-        grant_valid_reg <= grant_valid_next;
-        grant_encoded_reg <= grant_encoded_next;
-        mask_reg <= mask_next;
+        grant <= 0;
+        grant_valid <= 1'b0;
+        grant_encoded <= 0;
     end
 end
 
