@@ -345,11 +345,11 @@ void schedule_invoke(recorded_invoke& invoke) {
 // A replay consumes copies from the moment the simulator runs. Start it
 // before any producer, closing all copies once the last joined call returns.
 void start_replay(frt::Instance& instance,
-                  std::vector<recorded_invoke>& invokes,
-                  std::vector<type_erased_queue::Queue> copies) {
-  auto streams = std::make_shared<decltype(copies)>(std::move(copies));
-  const auto close_all = [streams] {
-    for (const auto& stream : *streams) stream->close();
+                  std::vector<recorded_invoke>& invokes) {
+  // Every stream of the replaying simulator is bound to its copy by now.
+  const auto close_all = [&instance] {
+    for (const auto& port : instance.HostStreams())
+      instance.StreamArg(port)->close();
   };
   auto joined = std::make_shared<std::atomic<size_t>>(0);
   for (auto& invoke : invokes) {
@@ -361,7 +361,8 @@ void start_replay(frt::Instance& instance,
   }
 
   LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
-            << "simulator replays its " << streams->size() << " stream(s)";
+            << "simulator replays its " << instance.HostStreams().size()
+            << " stream(s)";
   instance.WriteToDevice();
   instance.Exec();
   if (joined->load() == 0) close_all();
@@ -479,12 +480,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     }
   }
   std::vector<std::function<void()>> forwards;
-  std::vector<type_erased_queue::Queue> copies, originals;
-  auto record = [&](const frt::HostStream& port,
-                    const type_erased_queue::Queue& queue, bool reads) {
-    copies.push_back(queue->copy(reads));
-    instance.SetStreamArg(port.index, copies.back());
-  };
+  std::vector<type_erased_queue::Queue> originals;
   for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
     if (port.index < bound_args) {
@@ -492,7 +488,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
         // Keep the original alive while replay binds its copy. A top
         // input may hold more than the design takes from the host.
         originals.push_back(instance.StreamArg(port));
-        record(port, originals.back(), port.kernel_reads);
+        instance.SetStreamArg(port.index,
+                              originals.back()->copy(port.kernel_reads));
       }
       continue;
     }
@@ -503,7 +500,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     const auto& [owner, use] = entry.mapped();
     const auto& queue = use.queue;
     if (replaying) {
-      record(port, queue, /*reads=*/false);
+      instance.SetStreamArg(port.index, queue->copy(/*reads=*/false));
       continue;
     }
     CHECK_NE(use.task_reads, port.kernel_reads)
@@ -534,7 +531,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
                           << bindings.begin()->first
                           << "'; rebuild the kernel from this source";
   if (replaying) {
-    start_replay(instance, invokes, std::move(copies));
+    start_replay(instance, invokes);
   } else if (aie_device) {
     LOG(INFO) << "AI Engine simulation: " << invokes.size()
               << " PL task(s) run in "
