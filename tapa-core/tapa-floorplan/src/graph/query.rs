@@ -51,14 +51,15 @@ impl FloorGraph {
         &self.vertices[index]
     }
 
-    /// The index of the placeable task cluster named `name`.
+    /// Find a placement vertex by name with a linear scan. The planner
+    /// uses vertex indices directly throughout placement and routing.
     ///
     /// Co-located FIFO aliases are deliberately absent: placement constraints
     /// target their host task rather than creating a second placement degree
     /// of freedom.
     #[must_use]
     pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.index.get(name).copied()
+        self.vertices.iter().position(|v| v.name == name)
     }
 
     /// Publish only real RTL instances. Co-located aliases use the host's

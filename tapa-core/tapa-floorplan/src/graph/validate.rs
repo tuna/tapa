@@ -185,10 +185,16 @@ impl NameOwner<'_> {
                 existing: self.description(),
             });
         }
-        if self == other {
-            return Ok(());
-        }
         Err(match (self, other) {
+            // Distinct invocations can have identical vertex metadata.
+            (Self::Vertex(a), Self::Vertex(b)) if a.name == b.name => {
+                if b.materialize {
+                    GraphError::DuplicateCanonicalName(b.name.clone())
+                } else {
+                    GraphError::DuplicateVertex(b.name.clone())
+                }
+            }
+            _ if self == other => return Ok(()),
             (Self::Vertex(a), Self::Vertex(b)) if a.materialize && b.materialize => {
                 GraphError::SanitizedNameCollision {
                     first: a.name.clone(),
@@ -568,18 +574,19 @@ mod tests {
     }
 
     #[test]
-    fn async_bridge_name_collision_fails_closed() {
-        let flat = tapa_ir::flatten(&async_mmap_graph("mem__m_axi")).expect("flatten");
-        let error = FloorGraph::build_with_memory(
-            &flat,
-            &[async_mmap_interface("mem__m_axi", true, false)],
-        )
-        .expect_err("generated bridge must not alias its task");
-
+    fn neither_a_bank_terminal_nor_an_async_bridge_can_alias_its_task() {
+        let collision = |name| {
+            let flat = tapa_ir::flatten(&async_mmap_graph(name)).expect("flatten");
+            FloorGraph::build_with_memory(&flat, &[async_mmap_interface(name, true, false)])
+                .expect_err("generated memory name must be unique")
+        };
         assert!(matches!(
-            error,
-            GraphError::GeneratedNameCollision { ref generated, .. }
-                if generated == "mem__m_axi"
+            collision("mem__m_axi"),
+            GraphError::GeneratedNameCollision { generated, .. } if generated == "mem__m_axi"
+        ));
+        assert!(matches!(
+            collision("__tapa_bank_hbm_0"),
+            GraphError::DuplicateVertex(name) if name=="__tapa_bank_hbm_0"
         ));
     }
 

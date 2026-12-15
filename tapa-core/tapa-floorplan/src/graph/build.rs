@@ -25,7 +25,6 @@ struct FloorGraphBuilder<'g> {
     top: &'g tapa_ir::Task,
     ports: PortDeclarations<'g>,
     vertices: Vec<Vertex>,
-    index: HashMap<String, usize>,
     task_vertices: HashMap<&'g str, std::ops::Range<usize>>,
     placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
     co_located: Vec<CoLocatedInstance>,
@@ -49,7 +48,6 @@ pub(super) fn build_with_scopes(
         top,
         ports: PortDeclarations::of_tasks(&flat.tasks),
         vertices: Vec::new(),
-        index: HashMap::new(),
         task_vertices: HashMap::new(),
         placement_edges: BTreeMap::new(),
         co_located: Vec::new(),
@@ -87,7 +85,6 @@ pub(super) fn build_with_scopes(
         streams,
         axi_nets,
         control_nets,
-        index: builder.index,
         co_located: builder.co_located,
     })
 }
@@ -109,13 +106,6 @@ impl FloorGraphBuilder<'_> {
                 .insert(definition, start..start + calls.len());
             for (index, instance) in calls.iter().enumerate() {
                 let name = instance.canonical_name(definition, index).into_owned();
-                if self
-                    .index
-                    .insert(name.clone(), self.vertices.len())
-                    .is_some()
-                {
-                    return Err(GraphError::DuplicateCanonicalName(name));
-                }
                 self.vertices.push(Vertex {
                     name,
                     // Custom RTL without an HLS estimate is weightless.
@@ -264,19 +254,14 @@ impl FloorGraphBuilder<'_> {
             let terminal = if let Some(&terminal) = terminals.get(&interface.bank) {
                 terminal
             } else {
-                let name = bank_terminal_name(interface.bank);
-                if self.index.contains_key(&name) {
-                    return Err(GraphError::DuplicateVertex(name));
-                }
                 let terminal = self.vertices.len();
                 self.vertices.push(Vertex {
-                    name: name.clone(),
+                    name: bank_terminal_name(interface.bank),
                     area: Area::default(),
                     required_tag: Some(interface.bank.to_string()),
                     materialize: false,
                     nmus: 0,
                 });
-                self.index.insert(name, terminal);
                 terminals.insert(interface.bank, terminal);
                 terminal
             };
@@ -320,10 +305,9 @@ impl FloorGraphBuilder<'_> {
         &mut self,
         global_anchor: Option<&str>,
     ) -> Result<Vec<ControlNet>, GraphError> {
-        let global_name = global_controller_instance_name().to_string();
         let global = self.vertices.len();
         self.vertices.push(Vertex {
-            name: global_name.clone(),
+            name: global_controller_instance_name().to_owned(),
             // Generated control logic is charged zero area: these blocks are
             // generated after leaf HLS synthesis, so no leaf's self_area covers
             // them and there is no post-synthesis model to charge without
@@ -337,7 +321,6 @@ impl FloorGraphBuilder<'_> {
             materialize: true,
             nmus: 0,
         });
-        self.index.insert(global_name, global);
 
         let mut nets = Vec::new();
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {

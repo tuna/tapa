@@ -138,7 +138,6 @@ pub struct FloorGraph {
     pub(crate) streams: Vec<Stream>,
     pub(crate) axi_nets: Vec<AxiNet>,
     pub(crate) control_nets: Vec<ControlNet>,
-    pub(crate) index: std::collections::HashMap<String, usize>,
     pub(crate) co_located: Vec<CoLocatedInstance>,
 }
 
