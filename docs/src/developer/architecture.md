@@ -532,8 +532,10 @@ backend supplies its memory transfers and register access.
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
 
-The packer identifies an M-AXI pin by both its prefix and its channel
-suffix. A declared AXI stream can have a name such as `m_axi_queue`.
+The packer identifies an M-AXI pin by its Verilog identifier, including
+both the prefix and the channel suffix. Escape markers belong to the
+source spelling and are ignored for lookup. A declared AXI stream can
+have a name such as `m_axi_queue`.
 Its `TDATA`, `TVALID`, `TREADY`, `TKEEP` and `TLAST` pins stay on that
 stream, including when the packer renames a memory master.
 

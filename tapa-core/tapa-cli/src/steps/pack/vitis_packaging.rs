@@ -14,6 +14,7 @@ use camino::Utf8PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, WorkState};
+use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
@@ -316,7 +317,7 @@ fn stage_master_aliases(
     if aliases.is_empty() {
         return Ok(None);
     }
-    let existing: BTreeSet<_> = module.signals.iter().map(|s| s.name.as_str()).collect();
+    let existing: BTreeSet<_> = module.signals.iter().map(|s| identifier(&s.name)).collect();
     let mut wires = Vec::new();
     let mut drivers = Vec::new();
     for pin in &mut module.ports {
@@ -328,7 +329,7 @@ fn stage_master_aliases(
         };
         let physical = format!("{M_AXI_PREFIX}{alias}{suffix}");
         let logical = std::mem::replace(&mut pin.name, physical.clone());
-        if !existing.contains(logical.as_str()) {
+        if !existing.contains(identifier(&logical)) {
             wires.push(Signal::new(&logical, SignalKind::Wire, pin.width.clone()));
         }
         drivers.push(match pin.direction {
@@ -430,7 +431,7 @@ fn project_rtl_ports(
 }
 
 fn master_pin(name: &str) -> Option<(&str, &'static str)> {
-    let rest = name.strip_prefix(M_AXI_PREFIX)?;
+    let rest = identifier(name).strip_prefix(M_AXI_PREFIX)?;
     m_axi_suffixes().find_map(|suffix| Some((rest.strip_suffix(suffix)?, suffix)))
 }
 
@@ -447,10 +448,11 @@ fn master_widths<'a>(
     let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
     let mut out = BTreeMap::new();
     for port in &module.ports {
-        if !port.name.starts_with(M_AXI_PREFIX) {
-            continue;
-        }
         let Some((base, suffix)) = master_pin(&port.name) else {
+            // Keep the existing drift diagnostic scoped to ordinary identifiers.
+            if !port.name.starts_with(M_AXI_PREFIX) {
+                continue;
+            }
             if let Some((bus, "TDATA" | "TVALID" | "TREADY" | "TKEEP" | "TLAST")) =
                 port.name.rsplit_once('_')
             {
@@ -863,9 +865,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Top.v");
-        let rtl = "module Top(input [3:0] m_axi_a_ARREGION,
+        let rtl = r"module Top(input [3:0] m_axi_a_ARREGION,
                       input [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
-                      output m_axi_A_tapa_ARVALID, input [31:0] m_axi_b_RDATA,
+                      output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
                       input [31:0] m_axi_b_TDATA);
                       assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0]; endmodule";
         fs_err::write(&path, rtl).unwrap();
@@ -888,13 +890,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ports[3].port, "b_tapa");
+        assert_eq!(ports[3].width, 64);
         assert_eq!(ports[4].name, "m_axi_b");
         assert_eq!(ports[1].name, "A");
         assert_eq!(ports[1].port, "A_tapa_tapa");
         assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
         assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
-        assert!(src.contains("assign m_axi_b_RDATA = m_axi_b_tapa_RDATA;"));
+        assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
         assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
