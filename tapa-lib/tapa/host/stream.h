@@ -341,8 +341,6 @@ class basic_stream {
   base_queue<T>& get_queue() const { return *CHECK_NOTNULL(queue); }
 
  private:
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
   friend struct internal::stream_access;
   template <typename View, typename Arg>
   friend struct stream_accessor;
@@ -370,7 +368,8 @@ class basic_streams {
   basic_streams& operator=(const basic_streams&) = default;
   basic_streams& operator=(basic_streams&&) = delete;  // -Wvirtual-move-assign
 
-  basic_stream<T> operator[](int pos) const {
+  // The public indexers copy the selected lane into their own view.
+  const basic_stream<T>& operator[](int pos) const {
     CHECK_NOTNULL(channels_.get());
     CHECK_GE(pos, 0);
     CHECK_LT(pos, size_);
@@ -548,8 +547,6 @@ class istream : virtual public internal::basic_stream<T> {
   friend class internal::basic_streams<T>;
   template <typename U, uint64_t S, bool Reads>
   friend class internal::stream_array;
-  template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
-  friend class streams;
   template <typename U, uint64_t N, bool Writes>
   friend class internal::frame_port;
   template <typename U>
@@ -610,8 +607,6 @@ class ostream : virtual public internal::basic_stream<T> {
   friend class internal::basic_streams<T>;
   template <typename U, uint64_t S, bool Reads>
   friend class internal::stream_array;
-  template <typename U, uint64_t S, uint64_t N, uint64_t SimulationDepth>
-  friend class streams;
   template <typename U, uint64_t N, bool Writes>
   friend class internal::frame_port;
   template <typename U>
@@ -746,11 +741,8 @@ class stream : public istream<T>, public ostream<T> {
                                   internal::stream_log_name(function, name)) {}
 
  private:
-  template <typename U, uint64_t friend_length, uint64_t friend_depth,
-            uint64_t friend_simulation_depth>
+  template <typename, uint64_t, uint64_t, uint64_t>
   friend class streams;
-  template <typename Param, typename Arg>
-  friend struct internal::accessor;
   friend struct internal::stream_factory;
 
   stream(const internal::basic_stream<T>& base)
