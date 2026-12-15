@@ -63,7 +63,8 @@ endmodule
 (* keep_hierarchy = "yes" *)
 module tapa_global_controller #(
   parameter FLUSH_CYCLES = 0,
-  parameter FLUSH_WIDTH = (FLUSH_CYCLES < 2) ? 1 : $clog2(FLUSH_CYCLES + 1)
+  // Count the low bit separately so an all-ones delay cannot wrap.
+  parameter FLUSH_WIDTH = 1 + $clog2((FLUSH_CYCLES >> 1) + 1)
 ) (
   input  wire ap_clk,
   input  wire ap_rst_n,

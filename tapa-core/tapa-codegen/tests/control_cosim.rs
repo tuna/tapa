@@ -65,6 +65,18 @@ module control_harness (
   wire autorun_completion;
   assign launch_input = {global_release, global_start};
 
+  // The longest delay must keep the fabric in reset throughout this test.
+  // Incrementing this delay before clog2 used to give a zero-width counter.
+  wire long_reset_n;
+  tapa_global_controller #(.FLUSH_CYCLES(32'hffffffff)) long_flush (
+    .ap_clk(ap_clk), .ap_rst_n(ap_rst_n), .ap_start(ap_start),
+    .children_done(1'b0), .children_clear(1'b1),
+    .launch_start(), .launch_release(), .fabric_reset_n(long_reset_n),
+    .ap_done(), .ap_ready(), .ap_idle()
+  );
+  always @(posedge ap_clk)
+    if (long_reset_n) $fatal(1, \"fabric reset delay wrapped\");
+
   tapa_global_controller #(
     .FLUSH_CYCLES(6)
   ) global_controller (
