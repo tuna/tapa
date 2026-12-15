@@ -1,16 +1,13 @@
-//! Manifest staging for per-task HLS C++ sources.
+//! Stage the C++ sources that `tapacc` wrote under `rewritten/`.
 //!
-//! Per-task HLS C++ sources come from the task-graph manifest: `srcs`
-//! paths relative to the work dir's `rewritten/` tree, which `tapa
-//! analyze` (via `tapacc -emit-dir`) writes. This module is the one
-//! place that verifies those files exist and resolves them to absolute
-//! paths, for every synth consumer — the HLS jobs and the post-synth
-//! utilization pass. The tree's ownership manifest additionally provides
-//! the complete freshness set, including mirrored headers.
+//! Each task's `srcs` lists the translation units for its HLS job in order.
+//! The ownership manifest also includes mirrored headers that can invalidate
+//! any HLS or utilization result. Validate the keys once and keep the text
+//! for live freshness checks.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
@@ -31,24 +28,33 @@ pub(super) const TREE_MANIFEST_HEADER: &str = "tapa-tree-ownership-v1\n";
 /// The task itself owns the ordered list of translation units.
 #[derive(Debug)]
 pub struct TaskSources {
-    pub(super) tree: PathBuf,
-    freshness_deps: Vec<Utf8PathBuf>,
+    pub(super) tree: Utf8PathBuf,
+    manifest: String,
 }
 
 impl TaskSources {
     pub fn srcs(&self, task: &Task) -> Vec<Utf8PathBuf> {
-        task.srcs
-            .iter()
-            .map(|src| crate::util::utf8(self.tree.join(src)))
-            .collect()
+        task.srcs.iter().map(|src| self.tree.join(src)).collect()
     }
 
-    /// Read every owned file and the manifest at cache-check time. A
-    /// dependency deleted after staging can never certify a cached output.
+    /// Preserve the producer's order and include the manifest itself so
+    /// file removals also invalidate cached output.
+    fn dependencies(&self) -> impl Iterator<Item = &str> {
+        self.manifest[TREE_MANIFEST_HEADER.len()..]
+            .split_terminator('\n')
+            .chain([TREE_MANIFEST_NAME])
+    }
+
+    /// Read every dependency anew. Reuse one path buffer per check even
+    /// when thousands of headers share a long work directory prefix.
     pub fn dependencies_match(&self, check: impl Fn(SystemTime) -> bool) -> bool {
-        self.freshness_deps
-            .iter()
-            .all(|path| optional_mtime(path).is_some_and(&check))
+        let mut path = Utf8PathBuf::new();
+        self.dependencies().all(|key| {
+            path.clear();
+            path.push(&self.tree);
+            path.push(key);
+            optional_mtime(&path).is_some_and(&check)
+        })
     }
 }
 
@@ -72,7 +78,15 @@ pub(super) fn optional_mtime(path: impl AsRef<Path>) -> Option<SystemTime> {
 pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources> {
     check_reserved_port_names(design)?;
     let tree = work_dir.join(crate::tapacc::REWRITTEN_DIR);
-    let (owned, freshness_deps) = stage_freshness_deps(&tree)?;
+    let manifest = tree.join(TREE_MANIFEST_NAME);
+    let contents = fs::read_to_string(&manifest).map_err(|error| {
+        CliError::Codegen(format!(
+            "cannot read rewritten-tree ownership manifest `{}`: {error}; \
+             re-run `tapa analyze` to rebuild the rewritten tree",
+            manifest.display(),
+        ))
+    })?;
+    let owned = manifest_keys(&manifest, &contents)?;
     for (task_name, task) in &design.tasks {
         if task.srcs.is_empty() {
             return Err(CliError::Codegen(format!(
@@ -81,10 +95,7 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
             )));
         }
         for dir in &task.include_dirs {
-            if dir.is_empty() {
-                continue; // "" is the tree root, always on the include path.
-            }
-            if dir.starts_with('/') || !dir.bytes().all(is_tcl_safe_path_byte) {
+            if dir.starts_with('/') || !dir.bytes().all(|b| b == b'/' || is_identifier_byte(b)) {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` include dir `{dir}` must be a \
                      tree-relative path over [A-Za-z0-9_/] only; it reaches the \
@@ -93,11 +104,7 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
             }
         }
         for define in &task.defines {
-            if define.is_empty()
-                || !define
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
+            if define.is_empty() || !define.bytes().all(is_identifier_byte) {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` define `{define}` must be an identifier \
                      over [A-Za-z0-9_] only; it reaches the HLS TCL unquoted",
@@ -111,7 +118,7 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
                      the rewritten tree, not an absolute or parent-escaping one",
                 )));
             }
-            if !owned.contains(src) {
+            if !owned.contains(src.as_str()) {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` src `{src}` is not listed in the \
                      rewritten-tree ownership manifest; re-run `tapa analyze` \
@@ -127,60 +134,47 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
             }
         }
     }
-    for key in &owned {
+    for key in owned {
         if !tree.join(key).is_file() {
             return Err(invalid_tree_manifest(
-                &tree.join(TREE_MANIFEST_NAME),
+                &manifest,
                 format!("owned file `{key}` does not exist under {}", tree.display()),
             ));
         }
     }
     Ok(TaskSources {
-        tree,
-        freshness_deps,
+        tree: crate::util::utf8(tree),
+        manifest: contents,
     })
 }
 
-fn stage_freshness_deps(tree: &Path) -> Result<(BTreeSet<String>, Vec<Utf8PathBuf>)> {
-    let manifest = tree.join(TREE_MANIFEST_NAME);
-    let contents = fs::read_to_string(&manifest).map_err(|error| {
-        CliError::Codegen(format!(
-            "cannot read rewritten-tree ownership manifest `{}`: {error}; \
-             re-run `tapa analyze` to rebuild the rewritten tree",
-            manifest.display(),
-        ))
-    })?;
+fn manifest_keys<'a>(manifest: &Path, contents: &'a str) -> Result<BTreeSet<&'a str>> {
     let entries = contents
         .strip_prefix(TREE_MANIFEST_HEADER)
-        .ok_or_else(|| invalid_tree_manifest(&manifest, "unrecognized format"))?;
+        .ok_or_else(|| invalid_tree_manifest(manifest, "unrecognized format"))?;
     if !entries.is_empty() && !entries.ends_with('\n') {
         return Err(invalid_tree_manifest(
-            &manifest,
+            manifest,
             "the final entry is not newline-terminated",
         ));
     }
 
     let mut owned = BTreeSet::new();
-    let mut deps = Vec::new();
     for key in entries.split_terminator('\n') {
         if !is_tree_relative(key) {
             return Err(invalid_tree_manifest(
-                &manifest,
+                manifest,
                 format!("entry `{key}` is not a relative file key inside the tree"),
             ));
         }
-        if !owned.insert(key.to_string()) {
+        if !owned.insert(key) {
             return Err(invalid_tree_manifest(
-                &manifest,
+                manifest,
                 format!("duplicate entry `{key}`"),
             ));
         }
-        deps.push(crate::util::utf8(tree.join(key)));
     }
-    // Rewriting this file records both additions and removals, including
-    // removals whose former paths are absent from the current entry set.
-    deps.push(crate::util::utf8(manifest));
-    Ok((owned, deps))
+    Ok(owned)
 }
 
 fn invalid_tree_manifest(manifest: &Path, reason: impl std::fmt::Display) -> CliError {
@@ -197,8 +191,8 @@ fn is_tree_relative(path: &str) -> bool {
         && !path.split(['/', '\\']).any(|component| component == "..")
 }
 
-fn is_tcl_safe_path_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'/'
+fn is_identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 fn check_reserved_port_names(design: &Design) -> Result<()> {
@@ -341,7 +335,7 @@ mod tests {
         write_sources(dir.path(), &["Add"]);
         let tree = dir.path().join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").expect("write header");
-        fixtures::write_manifest(dir.path(), &["Add.cpp", "Add.h"]);
+        fixtures::write_manifest(dir.path(), &["Add.h", "Add.cpp"]);
 
         let d = design([("Add", task(&["Add.cpp"]))]);
         let sources = stage_hls_sources(dir.path(), &d).expect("stage");
@@ -350,12 +344,8 @@ mod tests {
             [crate::util::utf8(tree.join("Add.cpp"))]
         );
         assert_eq!(
-            sources.freshness_deps,
-            [
-                crate::util::utf8(tree.join("Add.cpp")),
-                crate::util::utf8(tree.join("Add.h")),
-                crate::util::utf8(tree.join(TREE_MANIFEST_NAME)),
-            ]
+            sources.dependencies().collect::<Vec<_>>(),
+            ["Add.h", "Add.cpp", TREE_MANIFEST_NAME]
         );
     }
 

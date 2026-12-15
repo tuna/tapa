@@ -1,7 +1,7 @@
 //! Per-task Vitis HLS invocation with parallel dispatch and
 //! settings- and mtime-based skipping.
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::fs;
 use std::path::Path;
 
@@ -214,12 +214,11 @@ fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
 /// string. Manifest include dirs must therefore not end in `include`
 /// either: the external-bucket dirs the manifest emits would hit the same
 /// glue.
-fn task_cflags(user: &[String], tree_root: &Path, task: &Task, tail: &[String]) -> Vec<String> {
-    let mut flags = Vec::new();
-    flags.push(format!("-I{}", tree_root.display()));
+fn task_cflags(user: &[String], tree: &Utf8Path, task: &Task, tail: &[String]) -> Vec<String> {
+    let mut flags = vec![format!("-I{tree}")];
     for dir in &task.include_dirs {
         if !dir.is_empty() {
-            flags.push(format!("-I{}", tree_root.join(dir).display()));
+            flags.push(format!("-I{}", tree.join(dir)));
         }
     }
     flags.extend_from_slice(user);
@@ -238,7 +237,7 @@ fn hdl_files_are_newer_than(hdl_files: &[Utf8PathBuf], sources: &TaskSources) ->
     })
 }
 
-pub fn list_hdl_files(dir: &camino::Utf8Path) -> Result<Vec<Utf8PathBuf>> {
+pub fn list_hdl_files(dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -289,7 +288,7 @@ fn report_clock_matches(reported: &str, requested: ClockPeriod) -> bool {
 /// Reload and parse the task's top-level csynth report on an mtime-skip
 /// cache hit — the exact file the live HLS harvest parses, resolved by
 /// [`tapa_xilinx::csynth_report_path`].
-fn find_and_parse_csynth(reports_dir: &camino::Utf8Path, task_name: &str) -> Result<CsynthReport> {
+fn find_and_parse_csynth(reports_dir: &Utf8Path, task_name: &str) -> Result<CsynthReport> {
     let report_xml = tapa_xilinx::csynth_report_path(reports_dir, task_name);
     let bytes = fs::read(&report_xml).map_err(|e| {
         CliError::Codegen(format!(
@@ -388,7 +387,7 @@ mod tests {
         };
         let flags = task_cflags(
             &["-std=c++14".to_string(), "-I/app".to_string()],
-            Path::new("/work/rewritten"),
+            Utf8Path::new("/work/rewritten"),
             &task,
             &[
                 "-isystem/tapa-lib".to_string(),
@@ -419,7 +418,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let original_include = tmp.path().join("original/include");
-        let tree = tmp.path().join("rewritten");
+        let tree = crate::util::utf8(tmp.path().join("rewritten"));
         let mirror_include = tree.join("include");
         let mirror_src = tree.join("src");
         fs::create_dir_all(&original_include).unwrap();
