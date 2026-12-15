@@ -15,7 +15,6 @@
 
 pub mod package;
 
-use std::alloc::Layout;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::Saturating;
@@ -28,7 +27,9 @@ use crate::port::{
 };
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::transforms::{append_scope, expansion_counts, inline_uppers, scoped_name};
+use crate::transforms::{
+    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name,
+};
 use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
@@ -464,7 +465,7 @@ impl AiePartition {
             return Ok((None, None));
         }
         let expanded = expansion(graph)?;
-        Layout::array::<(AieKernel, String)>(expanded.live[graph.top.as_str()].kernels.0)
+        let kernels = instance_list(expanded.live[graph.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
         let projected = by_fabric(graph, &expanded)?;
         let top = task(&projected, &graph.top)?;
@@ -477,7 +478,7 @@ impl AiePartition {
             top_frames,
             path: String::new(),
             source: String::new(),
-            kernels: Vec::new(),
+            kernels,
             streams: Vec::new(),
         };
         builder.visit()?;
@@ -505,10 +506,9 @@ impl AiePartition {
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
         let expanded = expansion(graph)?;
-        Layout::array::<HostTask>(expanded.live[graph.top.as_str()].host_entries.0)
+        let mut tasks = instance_list(expanded.live[graph.top.as_str()].host_entries.0)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
         let plios = self.data_plios().collect();
-        let mut tasks = Vec::new();
         let top = task(graph, &graph.top)?;
         let calls = host_calls(&mut tasks, &graph.top, top, String::new())?;
         let mut scope = String::new();

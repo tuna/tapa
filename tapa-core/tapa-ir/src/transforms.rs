@@ -172,7 +172,7 @@ fn flat_definitions(graph: &TaskGraph) -> Result<(usize, ExpansionCounts<'_>), T
 }
 
 // A compact hierarchy may be representable but too large to materialize.
-fn instance_list<T>(count: usize) -> Result<Vec<T>, TransformError> {
+pub(crate) fn instance_list<T>(count: usize) -> Result<Vec<T>, TransformError> {
     let mut list = Vec::new();
     list.try_reserve_exact(count).map_err(|_| {
         TransformError::Hierarchy(format!("cannot allocate space for {count} task instances"))
