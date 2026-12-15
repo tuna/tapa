@@ -14,6 +14,7 @@
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/JSON.h"
 
 #include "classify.h"
@@ -32,6 +33,17 @@ std::string Endpoint::PortName() const {
   const auto& name = Formal().name;
   return port.second ? ArrayNameAt(name, *port.second) : name;
 }
+
+struct InvokeArguments::Error {
+  llvm::StringLiteral format;
+  bool show_expr_kind = false;
+
+  void Report(const clang::ASTContext& ctx, const clang::Expr* arg) const {
+    auto diag = ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                                 arg->getBeginLoc(), format);
+    if (show_expr_kind) diag << arg->getStmtClassName();
+  }
+};
 
 namespace {
 
@@ -62,14 +74,34 @@ std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
   return source && IsStream(source->kind) ? source : std::nullopt;
 }
 
+constexpr InvokeArguments::Error kIndexedMmap{
+    "a region of tapa::mmaps cannot be bound by index; "
+    "pass the whole mmaps, which hands each invocation "
+    "its next region"};
+constexpr InvokeArguments::Error kBadIndex{
+    "a channel array element bound to a task port "
+    "needs an integer constant index inside the "
+    "array; hardware binds one fixed channel"};
+constexpr InvokeArguments::Error kWideConstant{
+    "integer constant bound to a task port does not "
+    "fit the task graph's 64-bit constant form"};
+constexpr InvokeArguments::Error kInvalidUtf8{
+    "instance name must be valid UTF-8 in the task graph"};
+constexpr InvokeArguments::Error kNoStream{
+    "a stream argument must name a port of the parent task "
+    "or a channel declared in its body"};
+constexpr InvokeArguments::Error kUnbound{
+    "cannot bind a %0 here; each invoke argument after the task must "
+    "be a stream or mmap channel, a scalar naming a parent task "
+    "parameter, or an integer constant",
+    /*show_expr_kind=*/true};
+
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
 InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
                                         const clang::FunctionDecl* caller,
                                         clang::QualType type) {
-  using Error = InvokeArguments::Error;
-  if (arg->isValueDependent() || type->isDependentType())
-    return Error::kUnbound;
+  if (arg->isValueDependent() || type->isDependentType()) return &kUnbound;
   auto& ctx = caller->getASTContext();
   const bool stream = IsStreamInterface(ClassifyTapaType(type));
   if (!stream && kind == TapaKind::kSeq)
@@ -81,23 +113,23 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
   auto source = GetNamedSource(arg);
   while (source) {
     if (source->indexed) {
-      if (source->kind == TapaKind::kMmaps) return Error::kIndexedMmap;
-      if (!source->index || binding.lane) return Error::kBadIndex;
+      if (source->kind == TapaKind::kMmaps) return &kIndexedMmap;
+      if (!source->index || binding.lane) return &kBadIndex;
       binding.lane = source->index;
     }
     if (!stream) break;
     const auto* var = llvm::dyn_cast<clang::VarDecl>(source->decl);
     if (!var || var->getDeclContext() != caller || var->hasExternalStorage())
-      return Error::kNoStream;
+      return &kNoStream;
     const auto alias = StreamAlias(var);
     if (!alias) break;
-    if (!aliases.insert(var).second) return Error::kNoStream;
+    if (!aliases.insert(var).second) return &kNoStream;
     if (!var->getType()->isReferenceType() && !binding.lane &&
         binding.cursor.empty() && IsChannelArray(source->kind))
       binding.cursor = var->getNameAsString();
     source = alias;
   }
-  if (stream && !source) return Error::kUnbound;
+  if (stream && !source) return &kUnbound;
   clang::Expr::EvalResult eval;
   if (source) {
     const auto* decl = source->decl;
@@ -106,11 +138,11 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
     // A local copy or same-named global cannot stand in for a parameter.
     if (const auto* own = llvm::dyn_cast<clang::ParmVarDecl>(decl);
         own && own->getDeclContext() == caller) {
-      if (stream && !IsStreamInterface(kind)) return Error::kNoStream;
+      if (stream && !IsStreamInterface(kind)) return &kNoStream;
       binding.declaration = own->getFunctionScopeIndex();
       return binding;
     }
-    if (stream && !IsStreamInstance(kind)) return Error::kNoStream;
+    if (stream && !IsStreamInstance(kind)) return &kNoStream;
     binding.declaration = decl->getNameAsString();
     binding.depth = StreamDepth(decl, kind);
     // Only language constants may fold from a declaration. A scoped enum
@@ -122,9 +154,9 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
         !arg->isCXX11ConstantExpr(ctx, &eval.Val) || !eval.Val.isInt())
       return binding;
   } else if (!arg->EvaluateAsInt(eval, ctx)) {
-    return Error::kUnbound;
+    return &kUnbound;
   }
-  if (!FitsIn64Bits(eval)) return Error::kWideConstant;
+  if (!FitsIn64Bits(eval)) return &kWideConstant;
   const ScalarType dest(ctx, type);
   InvokeArguments::Constant value{dest.Width(), std::nullopt};
   if (value.width && value.width <= 64)
@@ -183,7 +215,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (!name || !llvm::json::isUTF8(*name)) {
       // A named array that cannot supply a graph string stays unnamed.
       if (!llvm::isa<clang::DeclRefExpr>(arg))
-        name_error = name ? Error::kInvalidUtf8 : Error::kUnbound;
+        name_error = name ? &kInvalidUtf8 : &kUnbound;
       name.reset();
     }
     // invoke.inc appends a replica suffix when the array extent exceeds
@@ -197,7 +229,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;
     const unsigned index = ports.size();
-    auto& port = ports.emplace_back(PortArg{i, Error::kUnbound});
+    auto& port = ports.emplace_back(PortArg{i, &kUnbound});
     // Keep the original arity for diagnostics even for an ill-formed call.
     if (index < callee->getNumParams()) {
       port.binding = ResolveBinding(arg, kind, caller,
@@ -362,49 +394,6 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
   }
 }
 
-void DiagnoseBinding(const clang::ASTContext& ctx, const clang::Expr* arg,
-                     InvokeArguments::Error failure) {
-  using Error = InvokeArguments::Error;
-  const auto loc = arg->getBeginLoc();
-  constexpr auto error = clang::DiagnosticsEngine::Error;
-  switch (failure) {
-    case Error::kIndexedMmap:
-      ReportCustomDiag(ctx, error, loc,
-                       "a region of tapa::mmaps cannot be bound by index; "
-                       "pass the whole mmaps, which hands each invocation "
-                       "its next region");
-      break;
-    case Error::kBadIndex:
-      ReportCustomDiag(ctx, error, loc,
-                       "a channel array element bound to a task port "
-                       "needs an integer constant index inside the "
-                       "array; hardware binds one fixed channel");
-      break;
-    case Error::kWideConstant:
-      ReportCustomDiag(ctx, error, loc,
-                       "integer constant bound to a task port does not "
-                       "fit the task graph's 64-bit constant form");
-      break;
-    case Error::kInvalidUtf8:
-      ReportCustomDiag(ctx, error, loc,
-                       "instance name must be valid UTF-8 in the task graph");
-      break;
-    case Error::kNoStream:
-      ReportCustomDiag(ctx, error, loc,
-                       "a stream argument must name a port of the parent task "
-                       "or a channel declared in its body");
-      break;
-    case Error::kUnbound:
-      ReportCustomDiag(
-          ctx, error, loc,
-          "cannot bind a %0 here; each invoke argument after the task must "
-          "be a stream or mmap channel, a scalar naming a parent task "
-          "parameter, or an integer constant")
-          << arg->getStmtClassName();
-      break;
-  }
-}
-
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
@@ -460,13 +449,11 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
               const clang::Expr* arg, int64_t lane) {
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
-  using Error = InvokeArguments::Error;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
-  if (const auto* failure = std::get_if<Error>(&binding)) {
-    DiagnoseBinding(uc.ctx, arg, *failure);
-    return;
-  }
+  if (const auto* failure =
+          std::get_if<const InvokeArguments::Error*>(&binding))
+    return (*failure)->Report(uc.ctx, arg);
   const auto* named = std::get_if<InvokeArguments::Named>(&binding);
   const auto* parent = named ? named->parameter() : nullptr;
   const auto kind = param.kind;
@@ -559,8 +546,7 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
                      "never return")
         << task_fn->getNameAsString() << uc.func->getNameAsString();
   }
-  if (args.name_error)
-    DiagnoseBinding(uc.ctx, invoke->getArg(1), *args.name_error);
+  if (args.name_error) args.name_error->Report(uc.ctx, invoke->getArg(1));
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;

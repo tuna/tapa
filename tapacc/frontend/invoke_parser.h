@@ -50,15 +50,10 @@ struct InvokeArguments {
       return width == other.width && bits == other.bits;
     }
   };
-  enum class Error {
-    kUnbound,
-    kBadIndex,
-    kIndexedMmap,
-    kWideConstant,
-    kInvalidUtf8,
-    kNoStream
-  };
-  using Binding = std::variant<Error, Named, Constant>;
+  // Each failure refers to one static diagnostic. Compare its identity
+  // across TUs without retaining Clang diagnostic IDs or source locations.
+  struct Error;
+  using Binding = std::variant<const Error*, Named, Constant>;
 
   struct PortArg {
     unsigned index;
@@ -75,7 +70,7 @@ struct InvokeArguments {
   std::optional<int64_t> repeat;
   std::optional<std::string> name;
   // Empty and omitted names agree. An unsupported expression is distinct.
-  std::optional<Error> name_error;
+  const Error* name_error = nullptr;
   std::vector<PortArg> ports;
   // The host loops over [0, n) for both named and unnamed replicas.
   int64_t Count() const { return std::max<int64_t>(0, repeat.value_or(1)); }
