@@ -484,45 +484,44 @@ fn warn_if_unmodeled_fp_ip(ip_module: &str) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn nba_rewrite_stays_inside_combinational_block() {
-        let src = "\
-module m;
-always @(*) begin
-    a <= b;
-end
+    /// Only the combinational block should change. In particular the next
+    /// clocked assignment must still be nonblocking.
+    fn check_block(combinational: &str, rewritten: &str) {
+        let module = |block: &str| {
+            format!(
+                "module m;
+{block}
 always @(posedge clk) begin
     q <= d;
 end
 endmodule
-";
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert!(out.contains("    a = b;"), "comb NBA rewritten:\n{out}");
-        assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
+"
+            )
+        };
+        let src = module(combinational);
+        assert_eq!(
+            rewrite_combinational_nba(&src, &rtl_code(&src)),
+            module(rewritten)
+        );
+    }
+
+    #[test]
+    fn nba_rewrite_stays_inside_combinational_block() {
+        let block = "always @(*) begin
+    a <= b;
+end";
+        check_block(block, &block.replace("a <= b;", "a = b;"));
     }
 
     /// A keyword within a pin name must not open or close a block. Both
     /// underscores and dollar signs are ordinary identifier characters.
     #[test]
     fn nba_rewrite_ignores_begin_inside_identifiers() {
-        let src = "\
-module m;
-always @(*) begin
+        let block = "always @(*) begin
     state_begin <= state$end;
     done <= next;
-end
-always @(posedge clk) begin
-    q <= d;
-end
-endmodule
-";
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert!(out.contains("    done = next;"));
-        assert!(
-            out.contains("    state_begin = state$end;"),
-            "comb NBA rewritten:\n{out}"
-        );
-        assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
+end";
+        check_block(block, &block.replace(" <= ", " = "));
     }
 
     /// The `end` inside `endcase` must not close the block early:
@@ -539,36 +538,24 @@ always @(*) begin
 end
 endmodule
 ";
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert!(
-            out.contains("        1'b0: x <= a;"),
-            "case arm intact:\n{out}"
-        );
-        assert!(
-            out.contains("    y = b;"),
-            "post-case NBA rewritten:\n{out}"
+        assert_eq!(
+            rewrite_combinational_nba(src, &rtl_code(src)),
+            src.replace("y <= b;", "y = b;")
         );
     }
 
     /// Keywords in comments must not perturb the depth either way.
     #[test]
     fn nba_rewrite_ignores_keywords_in_comments() {
-        let src = r#"module m;
-always @(*) begin
+        let block = r#"always @(*) begin
     // end of the hot path
     /* begin
     x <= q;
     */
     $display("begin");
     a <= b; /* begin */
-end
-always @(posedge clk) begin
-    q <= d;
-end
-endmodule
-"#;
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert_eq!(out, src.replace("a <= b;", "a = b;"));
+end"#;
+        check_block(block, &block.replace("a <= b;", "a = b;"));
     }
 
     #[test]
@@ -598,37 +585,13 @@ end
     /// and the rewrite must not leak one line past it into sequential logic.
     #[test]
     fn nba_rewrite_single_line_form_does_not_leak() {
-        let src = "\
-module m;
-always @(*) a <= b;
-always @(posedge clk) begin
-    q <= d;
-end
-endmodule
-";
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert!(
-            out.contains("always @(*) a = b;"),
-            "comb NBA rewritten:\n{out}"
-        );
-        assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
+        check_block("always @(*) a <= b;", "always @(*) a = b;");
     }
 
     /// The statement-on-next-line form rewrites exactly that statement.
     #[test]
     fn nba_rewrite_next_line_form_stops_after_the_statement() {
-        let src = "\
-module m;
-always @(*)
-    a <= b;
-always @(posedge clk) begin
-    q <= d;
-end
-endmodule
-";
-        let out = rewrite_combinational_nba(src, &rtl_code(src));
-        assert!(out.contains("    a = b;"), "comb NBA rewritten:\n{out}");
-        assert!(out.contains("    q <= d;"), "sequential NBA kept:\n{out}");
+        check_block("always @(*)\n    a <= b;", "always @(*)\n    a = b;");
     }
 
     #[test]
