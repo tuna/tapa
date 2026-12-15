@@ -195,7 +195,8 @@ serve as another stream's peek.
 
 Private child, control and AXI wires use distinct prefixes when their names
 overlap each other or source declarations. Physical instance names must
-match the floorplan and XDC. A conflicting declaration there is an RTL error.
+be nonempty and match the floorplan and XDC. Omit a saved call's `name`
+to use the default instance name. A conflicting declaration is an RTL error.
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and

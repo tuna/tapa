@@ -172,6 +172,17 @@ fn test_generate_rtl_sanitizes_explicit_instance_names() {
 }
 
 #[test]
+fn empty_physical_child_name_is_diagnosed_before_mutation() {
+    let mut prog = child_design(json!([{"name": "", "args": {}}]));
+    prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
+    prog.validate().unwrap();
+    reject_preserving_modules(
+        prepare(prog, &[&stub("top"), &stub("child")]),
+        &["task `top`", "`child` instance 0", "empty RTL name"],
+    );
+}
+
+#[test]
 fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
     for (first, second, identifier) in [
         (Some("worker#1"), Some("worker_1"), "worker_1"),

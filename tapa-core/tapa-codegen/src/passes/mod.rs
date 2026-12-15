@@ -44,6 +44,11 @@ fn checked_children(
     let mut instance_names = BTreeMap::new();
     for (child_name, index, instance) in task.invocations() {
         let logical = instance.canonical_name(child_name, index);
+        if logical.is_empty() {
+            return Err(CodegenError::InvalidChildInstanceNames(format!(
+                "task `{task_name}`: `{child_name}` instance {index} has an empty RTL name"
+            )));
+        }
         let entry = instance_names.entry(sanitize_identifier_name(&logical));
         if let std::collections::btree_map::Entry::Occupied(previous) = entry {
             return Err(CodegenError::InvalidChildInstanceNames(format!(
