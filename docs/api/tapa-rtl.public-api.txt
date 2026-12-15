@@ -598,6 +598,7 @@ pub fn tapa_rtl::mutation::MutableModule::declarations(&mut self) -> tapa_rtl::m
 pub fn tapa_rtl::mutation::MutableModule::demote_output_port_regs_to_wires(&mut self)
 pub fn tapa_rtl::mutation::MutableModule::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::MutableModule::emit_with_instance_attribute(&self, core::option::Option<&str>) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::from_interface(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)

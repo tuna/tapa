@@ -10,10 +10,7 @@ use tapa_ir::{
     local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineRoute,
     RoutedChannel, TaskInstance,
 };
-use tapa_protocol::{
-    HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
-    HANDSHAKE_START,
-};
+use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::Declarations;
@@ -21,9 +18,7 @@ use tapa_rtl::port::Width;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
-use super::{
-    add_wire, invalid_floorplan, passthrough, route_endpoints, ControlSource, Slot, WirePrefixes,
-};
+use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::rtl_state::{MMapConnection, TopologyWithRtl};
@@ -424,23 +419,9 @@ impl<'a> DistributedControlPlan<'a> {
                 Expr::ident(reset_name),
             )
         };
-        let handshake = |pin| {
-            let signal = scope.map_or_else(|| Expr::ident(pin), |signals| signals.expr(pin));
-            PortArg::new(pin, signal)
-        };
-        module.add_instance(controller.with_ports(vec![
-            passthrough(HANDSHAKE_CLK),
-            passthrough(HANDSHAKE_RST_N),
-            handshake(HANDSHAKE_START),
-            PortArg::new("children_done", done),
-            PortArg::new("children_clear", clear),
-            PortArg::signal("launch_start", start),
-            PortArg::signal("launch_release", release),
-            PortArg::new("fabric_reset_n", reset),
-            handshake(HANDSHAKE_DONE),
-            handshake(HANDSHAKE_READY),
-            handshake(HANDSHAKE_IDLE),
-        ]));
+        module.add_instance(controller.with_ports(super::controllers::global_ports(
+            scope, done, clear, &start, &release, reset,
+        )));
         Ok(())
     }
 }
@@ -743,30 +724,13 @@ impl ChildControlPlan<'_> {
         } else {
             Expr::index(Expr::ident(launch), Expr::int(0))
         };
-        let joined = |value| {
-            if signals.is_autorun {
-                Expr::lit("1'b0")
-            } else {
-                value
-            }
-        };
-        let name = local_controller_instance_name(signals.instance_name());
-        ModuleInstance::new("tapa_local_controller", name)
-            .with_params(vec![ParamArg::int("AUTORUN", signals.is_autorun)])
-            .with_ports(vec![
-                passthrough(HANDSHAKE_CLK),
-                PortArg::signal("reset_n", reset_n),
-                PortArg::new("launch_start", start),
-                PortArg::new(
-                    "launch_release",
-                    joined(Expr::index(Expr::ident(launch), Expr::int(1))),
-                ),
-                PortArg::new("child_done", joined(signals.expr(HANDSHAKE_DONE))),
-                PortArg::new("child_ready", signals.expr(HANDSHAKE_READY)),
-                PortArg::new("child_idle", joined(signals.expr(HANDSHAKE_IDLE))),
-                PortArg::new("child_start", signals.expr(HANDSHAKE_START)),
-                PortArg::signal("completion", completion),
-            ])
+        signals.controller(
+            local_controller_instance_name(signals.instance_name()),
+            reset_n,
+            start,
+            Expr::index(Expr::ident(launch), Expr::int(1)),
+            Expr::ident(completion),
+        )
     }
 
     /// Launch and reset take the same path. Completion travels back alone.

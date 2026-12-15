@@ -2,24 +2,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
-use tapa_rtl::builder::{Expr, PortArg};
+use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N, HANDSHAKE_START};
+use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
-use super::fsm::{
-    generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
-};
 use super::instance::{child_memory_lanes, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
 use crate::passes::{
-    add_wire, passthrough, register, AxiPipeline, ControlSource, LocalControl, TaskControl,
+    add_wire, controllers, passthrough, register, AxiPipeline, ControlSource, LocalControl,
+    TaskControl,
 };
-use crate::program;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
@@ -93,7 +90,7 @@ pub fn connect(
             local.completions.push(drained.clone());
             local.forward(Port::new(drained, Direction::Input, None))?;
         }
-        program::apply_global_fsm(&mut local.fsm, &local.completions)?;
+        controllers::add_global(&mut local.fsm, &local.completions)?;
         if let Some(parent) = parent {
             parent.add_instance(local.instance);
         }
@@ -117,35 +114,34 @@ impl LocalControl<'_> {
         interfaces: &Interfaces<'_>,
     ) -> Result<(), CodegenError> {
         let sig = inst.sig;
-        if let Some(parent) = parent.as_deref_mut().filter(|_| sig.is_autorun) {
-            for pin in sig.handshake() {
-                add_wire(parent, sig.name(pin), 1)?;
-            }
-        }
-        for signal in sig.all_signals() {
-            if let Some(parent) = parent.as_deref_mut().filter(|_| !sig.is_autorun) {
-                parent.add_signal(signal.clone())?;
-            }
-            self.fsm.add_signal(signal)?;
-        }
         for port in sig.fsm_ports() {
+            if let Some(parent) = parent.as_deref_mut() {
+                add_wire(parent, &port.name, 1)?;
+            }
             self.forward(port)?;
         }
-        if sig.is_autorun {
-            self.fsm
-                .add_always(generate_autorun_start(sig, program::launch()));
+        // A detached task must see exactly the launch accepted in IDLE.
+        // Joined children already gate the parent's return to IDLE.
+        let (start, completion) = if sig.is_autorun {
+            (controllers::START_Q, Expr::lit(""))
         } else {
             let done = sig.is_done_name();
+            if let Some(parent) = parent.as_deref_mut() {
+                add_wire(parent, &done, 1)?;
+            }
             self.completions.push(done.clone());
-            self.forward(Port::new(done, Direction::Output, None))?;
-            self.fsm.add_always(generate_child_fsm(
-                sig,
-                Expr::ident(program::START_Q),
-                Expr::ident(program::DONE_Q),
-            ));
-            self.fsm.add_assign(generate_start_assign(sig));
-            self.fsm.add_assign(generate_is_done_assign(sig));
-        }
+            self.forward(Port::new(&done, Direction::Output, None))?;
+            (HANDSHAKE_START, Expr::ident(done))
+        };
+        let mut controller = sig.controller(
+            sig.name("state"),
+            HANDSHAKE_RST_N,
+            Expr::ident(start),
+            Expr::ident(controllers::DONE_Q),
+            completion,
+        );
+        controller.params.push(ParamArg::int("DISTRIBUTED", false));
+        self.fsm.add_instance(controller);
         // Register each control value for one cycle in the FSM module.
         for (port, arg) in inst.args {
             let declaration = interfaces.declarations.port(inst.child_name, port);

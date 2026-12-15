@@ -32,12 +32,11 @@ module ShellTop #(
 );
 
 wire ap_rst;
-reg [1:0] CustomShell_0__state;
 wire CustomShell_0__ap_start;
-wire CustomShell_0__ap_done;
-wire CustomShell_0__is_done;
-wire CustomShell_0__ap_idle;
 wire CustomShell_0__ap_ready;
+wire CustomShell_0__ap_done;
+wire CustomShell_0__ap_idle;
+wire CustomShell_0__is_done;
 wire [63:0] CustomShell_0__n;
 wire [63:0] n;
 

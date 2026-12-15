@@ -6,7 +6,6 @@ mod artifact;
 pub mod error;
 mod instance_signals;
 mod passes;
-mod program;
 mod state;
 pub mod support_assets;
 mod template;

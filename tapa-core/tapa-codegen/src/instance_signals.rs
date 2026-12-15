@@ -5,11 +5,7 @@ use std::collections::BTreeMap;
 use tapa_ir::{Arg, TaskInstance};
 use tapa_protocol::{HANDSHAKE, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
 use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::port::{Direction, Port, Width};
-use tapa_rtl::signal::Signal;
-use tapa_rtl::signal::SignalKind::{Reg, Wire};
-
-use crate::program::StateRegister;
+use tapa_rtl::port::{Direction, Port};
 
 /// Controller interfaces declare ready before idle.
 pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
@@ -85,39 +81,6 @@ impl<'a> InstanceSignals<'a> {
         self.name("is_done")
     }
 
-    pub fn start_pending_name(&self) -> String {
-        self.private_name(format!("{}{HANDSHAKE_START}_pending", self.wire_base))
-    }
-
-    fn state_name(&self) -> String {
-        self.name("state")
-    }
-
-    pub fn state(&self) -> StateRegister {
-        StateRegister::new(self.state_name())
-    }
-
-    /// Register declarations live in the local FSM.
-    pub fn all_signals(&self) -> Vec<Signal> {
-        if self.is_autorun {
-            vec![
-                Signal::new(self.name(HANDSHAKE_START), Reg, None),
-                Signal::new(self.start_pending_name(), Reg, None),
-                Signal::new(self.name(HANDSHAKE_READY), Wire, None),
-            ]
-        } else {
-            vec![
-                Signal::new(self.state_name(), Reg, Width::bits(2)),
-                Signal::new(self.name(HANDSHAKE_START), Wire, None),
-                Signal::new(self.name(HANDSHAKE_DONE), Wire, None),
-                Signal::new(self.is_done_name(), Wire, None),
-                Signal::new(self.name(HANDSHAKE_IDLE), Wire, None),
-                Signal::new(self.name(HANDSHAKE_READY), Wire, None),
-            ]
-        }
-    }
-
-    /// A detached child holds start until ready. Nothing waits for it to finish.
     pub fn handshake(&self) -> &'static [&'static str] {
         if self.is_autorun {
             &[HANDSHAKE_START, HANDSHAKE_READY]
@@ -150,7 +113,6 @@ impl<'a> InstanceSignals<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program::State;
 
     impl InstanceSignals<'static> {
         pub fn new(logical_name: &str, is_autorun: bool) -> Self {
@@ -169,17 +131,8 @@ mod tests {
 
     #[test]
     fn controller_and_child_agree_on_the_handshake() {
-        for (autorun, count, pins) in [(false, 6, 4), (true, 3, 2)] {
+        for (autorun, pins) in [(false, 4), (true, 2)] {
             let sig = InstanceSignals::new("child_0", autorun);
-            let signals = sig.all_signals();
-            assert_eq!(signals.len(), count);
-            let (first, second) = if autorun {
-                ("child_0__ap_start", "child_0__ap_start_pending")
-            } else {
-                ("child_0__state", "child_0__ap_start")
-            };
-            assert_eq!(signals[0].name, first);
-            assert_eq!(signals[1].name, second);
             let mut wires: Vec<_> = sig
                 .instance_portargs()
                 .map(|p| p.connection.to_string())
@@ -190,24 +143,6 @@ mod tests {
             ports.sort();
             assert_eq!(wires, ports);
         }
-    }
-
-    #[test]
-    fn set_state_produces_nonblocking_assign() {
-        let sig = InstanceSignals::new("inst", false);
-        let stmt = sig.state().set(State::Running);
-        let text = format!(
-            "{}",
-            tapa_rtl::builder::AlwaysBlock::posedge("clk", vec![stmt])
-        );
-        assert!(text.contains("inst__state <= 2'b01"), "got: {text}");
-    }
-
-    #[test]
-    fn is_state_produces_equality() {
-        let sig = InstanceSignals::new("inst", false);
-        let expr = sig.state().is(State::Idle);
-        assert_eq!(expr.to_string(), "(inst__state == 2'b00)");
     }
 
     #[test]

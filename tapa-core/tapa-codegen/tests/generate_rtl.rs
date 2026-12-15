@@ -131,13 +131,16 @@ fn test_generate_rtl_detached_start_follows_launch_until_ready() {
     check(
         fsm_v,
         &[
-            "output reg child_0__ap_start",
+            "output wire child_0__ap_start",
             "input wire child_0__ap_ready",
-            "reg child_0__ap_start_pending;",
-            "if ((child_0__ap_start && child_0__ap_ready)) begin",
-            "if ((__tapa_start_q && (__tapa_state == 2'b00))) begin",
+            ".AUTORUN(1)",
+            ".DISTRIBUTED(0)",
+            ".launch_start(__tapa_start_q)",
+            ".child_start(child_0__ap_start)",
+            ".child_ready(child_0__ap_ready)",
+            ".children_done(1'b1)",
         ],
-        &["\nreg child_0__ap_start;"],
+        &[".launch_start(ap_start)", "child_0__is_done"],
     );
 }
 
@@ -151,7 +154,10 @@ fn test_generate_rtl_fsm_uses_explicit_instance_names() {
     check(parent_v, &["child child_7"], &[]);
     check(
         fsm_v,
-        &["output reg child_7__ap_start"],
+        &[
+            "output wire child_7__ap_start",
+            ".child_start(child_7__ap_start)",
+        ],
         &["child_0__ap_start"],
     );
 }
@@ -166,7 +172,10 @@ fn test_generate_rtl_sanitizes_explicit_instance_names() {
     check(parent_v, &["child Module1Func_1"], &["Module1Func#1"]);
     check(
         fsm_v,
-        &["reg [1:0] Module1Func_1__state;"],
+        &[
+            ") Module1Func_1__state (",
+            ".child_ready(Module1Func_1__ap_ready)",
+        ],
         &["Module1Func#1"],
     );
 }

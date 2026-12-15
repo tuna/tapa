@@ -5,6 +5,7 @@ pub mod async_mmap;
 mod axi_pipeline;
 mod children;
 mod cleanup;
+mod controllers;
 mod distributed_control;
 mod fifos;
 mod frames;
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 use tapa_ir::floorplan::Slot;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::{Arg, ArgSource, Task};
-use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg};
+use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::Width;
@@ -270,7 +271,10 @@ pub fn instrument_task(
         }
     }
     if let Some(fsm) = fsm {
-        artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
+        // Only routed controllers need a placement boundary. The local
+        // controllers in this FSM optimize together, as in flat RTL.
+        let rtl = fsm.emit_with_instance_attribute(Some(r#"keep_hierarchy = "no""#))?;
+        artifacts.add_rtl(&fsm.inner.name, rtl)?;
     }
     if let Some(module) = parent {
         artifacts.add_rtl(name, module.emit()?)?;
@@ -290,7 +294,10 @@ fn add_wire(
 fn register(output: &str, value: Expr) -> AlwaysBlock {
     AlwaysBlock::posedge(
         tapa_protocol::HANDSHAKE_CLK,
-        vec![crate::program::assign(Expr::ident(output), value)],
+        vec![Statement::NonblockingAssign {
+            lhs: Expr::ident(output),
+            rhs: value,
+        }],
     )
 }
 

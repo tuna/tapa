@@ -22,12 +22,11 @@ module Emit (
 );
 
 wire ap_rst;
-reg [1:0] TurnOut_0__state;
 wire TurnOut_0__ap_start;
-wire TurnOut_0__ap_done;
-wire TurnOut_0__is_done;
-wire TurnOut_0__ap_idle;
 wire TurnOut_0__ap_ready;
+wire TurnOut_0__ap_done;
+wire TurnOut_0__ap_idle;
+wire TurnOut_0__is_done;
 wire [31:0] TurnOut_0__n;
 
 TurnOut TurnOut_0 (

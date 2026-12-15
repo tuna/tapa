@@ -249,6 +249,26 @@ inline `output reg` storage when the module is emitted. Separate storage
 declarations take precedence. Replacing the upper-task body demotes both
 forms of registered output to nets for child and controller wiring.
 
+Local and floorplanned control use the same two modules from
+`tapa_control.v`. Compile each generated `<task>_fsm.v` with the support
+file from the **same build**. TAPA packages include both files. A
+standalone script can check a task named `Top` from the work directory
+with Icarus Verilog in Verilog 2005 mode.
+
+```sh
+iverilog -g2005 -s Top_fsm -tnull rtl/Top_fsm.v rtl/tapa_control.v
+```
+
+The external ports and timing stay the same. For waveform inspection,
+look inside the controller instances for the state registers. The local
+FSM lets synthesis optimize across the controllers.
+It accepts start while idle and releases its joined children on done.
+A floorplanned controller keeps its placement boundary, waits for the
+reset pipeline to clear and can remember one new start during a run.
+It waits for the routed release to clear all completions before
+reporting done. In both modes, a detached child can hold a start and
+queue one more while waiting for ready.
+
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend
 process, not a Xilinx tool invocation.

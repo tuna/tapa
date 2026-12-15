@@ -354,6 +354,15 @@ impl MutableModule {
     /// Check added instances against each other and the declared names.
     /// Reject preserved module-scope declarations emitted a second time.
     pub fn emit(&self) -> Result<String, BuilderError> {
+        self.emit_with_instance_attribute(None)
+    }
+
+    /// Attach the same synthesis attribute to every added instance.
+    /// Instances in the original body are unchanged.
+    pub fn emit_with_instance_attribute(
+        &self,
+        attribute: Option<&str>,
+    ) -> Result<String, BuilderError> {
         if let Some(name) = self.instance_conflict() {
             return Err(BuilderError::ConflictingInstance {
                 module: self.inner.name.clone(),
@@ -372,6 +381,9 @@ impl MutableModule {
             let _ = writeln!(out, "{body}\n");
         }
         for inst in &self.added_instances {
+            if let Some(attribute) = attribute {
+                let _ = write!(out, "(* {attribute} *) ");
+            }
             let _ = writeln!(out, "{inst}");
         }
         for assign in &self.added_assigns {

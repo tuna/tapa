@@ -69,12 +69,11 @@ module AsyncTop #(
 );
 
 wire ap_rst;
-reg [1:0] AsyncReader_0__state;
 wire AsyncReader_0__ap_start;
-wire AsyncReader_0__ap_done;
-wire AsyncReader_0__is_done;
-wire AsyncReader_0__ap_idle;
 wire AsyncReader_0__ap_ready;
+wire AsyncReader_0__ap_done;
+wire AsyncReader_0__ap_idle;
+wire AsyncReader_0__is_done;
 wire [63:0] AsyncReader_0__mem_offset;
 wire [63:0] AsyncReader_0__n;
 wire [63:0] mem_read_addr__din;

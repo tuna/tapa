@@ -35,111 +35,95 @@ module VecAdd_fsm (
   output wire [63:0] Stream2Mmap_0__mmap_port_offset
 );
 
-reg [1:0] Add_0__state;
 reg [63:0] Add_0__n_reg;
-reg [1:0] Mmap2Stream_0__state;
 reg [63:0] Mmap2Stream_0__mmap_port_offset_reg;
-reg [1:0] Mmap2Stream_1__state;
 reg [63:0] Mmap2Stream_1__mmap_port_offset_reg;
-reg [1:0] Stream2Mmap_0__state;
 reg [63:0] Stream2Mmap_0__mmap_port_offset_reg;
-reg [1:0] __tapa_state;
-wire ap_rst;
 wire __tapa_start_q;
 wire __tapa_done_q;
 
-assign Add_0__ap_start = (Add_0__state == 2'b01);
-assign Add_0__is_done = (Add_0__state == 2'b10);
-assign Add_0__n = Add_0__n_reg;
-assign Mmap2Stream_0__ap_start = (Mmap2Stream_0__state == 2'b01);
-assign Mmap2Stream_0__is_done = (Mmap2Stream_0__state == 2'b10);
-assign Mmap2Stream_0__mmap_port_offset = Mmap2Stream_0__mmap_port_offset_reg;
-assign Mmap2Stream_1__ap_start = (Mmap2Stream_1__state == 2'b01);
-assign Mmap2Stream_1__is_done = (Mmap2Stream_1__state == 2'b10);
-assign Mmap2Stream_1__mmap_port_offset = Mmap2Stream_1__mmap_port_offset_reg;
-assign Stream2Mmap_0__ap_start = (Stream2Mmap_0__state == 2'b01);
-assign Stream2Mmap_0__is_done = (Stream2Mmap_0__state == 2'b10);
-assign Stream2Mmap_0__mmap_port_offset = Stream2Mmap_0__mmap_port_offset_reg;
-assign ap_rst = !ap_rst_n;
-assign __tapa_start_q = ap_start;
-assign ap_idle = (__tapa_state == 2'b00);
-assign __tapa_done_q = (__tapa_state == 2'b10);
-assign ap_done = __tapa_done_q;
-assign ap_ready = __tapa_done_q;
-always @(posedge ap_clk) begin
-  if (ap_rst) begin
-    Add_0__state <= 2'b00;
-  end else begin
-    case (Add_0__state)
-      2'b00: begin
-        if (__tapa_start_q) begin
-          Add_0__state <= 2'b01;
-        end
-      end
-      2'b01: begin
-        if ((Add_0__ap_ready && Add_0__ap_done)) begin
-          Add_0__state <= 2'b10;
-        end else begin
-          if (Add_0__ap_ready) begin
-            Add_0__state <= 2'b11;
-          end
-        end
-      end
-      2'b11: begin
-        if (Add_0__ap_done) begin
-          Add_0__state <= 2'b10;
-        end
-      end
-      2'b10: begin
-        if (__tapa_done_q) begin
-          Add_0__state <= 2'b00;
-        end
-      end
-      default: begin
-        Add_0__state <= 2'b00;
-      end
-    endcase
-  end
-end
+(* keep_hierarchy = "no" *) tapa_local_controller #(
+  .AUTORUN(0),
+  .DISTRIBUTED(0)
+) Add_0__state (
+  .ap_clk(ap_clk),
+  .reset_n(ap_rst_n),
+  .launch_start(ap_start),
+  .launch_release(__tapa_done_q),
+  .child_done(Add_0__ap_done),
+  .child_ready(Add_0__ap_ready),
+  .child_idle(Add_0__ap_idle),
+  .child_start(Add_0__ap_start),
+  .completion(Add_0__is_done)
+);
 
+(* keep_hierarchy = "no" *) tapa_local_controller #(
+  .AUTORUN(0),
+  .DISTRIBUTED(0)
+) Mmap2Stream_0__state (
+  .ap_clk(ap_clk),
+  .reset_n(ap_rst_n),
+  .launch_start(ap_start),
+  .launch_release(__tapa_done_q),
+  .child_done(Mmap2Stream_0__ap_done),
+  .child_ready(Mmap2Stream_0__ap_ready),
+  .child_idle(Mmap2Stream_0__ap_idle),
+  .child_start(Mmap2Stream_0__ap_start),
+  .completion(Mmap2Stream_0__is_done)
+);
+
+(* keep_hierarchy = "no" *) tapa_local_controller #(
+  .AUTORUN(0),
+  .DISTRIBUTED(0)
+) Mmap2Stream_1__state (
+  .ap_clk(ap_clk),
+  .reset_n(ap_rst_n),
+  .launch_start(ap_start),
+  .launch_release(__tapa_done_q),
+  .child_done(Mmap2Stream_1__ap_done),
+  .child_ready(Mmap2Stream_1__ap_ready),
+  .child_idle(Mmap2Stream_1__ap_idle),
+  .child_start(Mmap2Stream_1__ap_start),
+  .completion(Mmap2Stream_1__is_done)
+);
+
+(* keep_hierarchy = "no" *) tapa_local_controller #(
+  .AUTORUN(0),
+  .DISTRIBUTED(0)
+) Stream2Mmap_0__state (
+  .ap_clk(ap_clk),
+  .reset_n(ap_rst_n),
+  .launch_start(ap_start),
+  .launch_release(__tapa_done_q),
+  .child_done(Stream2Mmap_0__ap_done),
+  .child_ready(Stream2Mmap_0__ap_ready),
+  .child_idle(Stream2Mmap_0__ap_idle),
+  .child_start(Stream2Mmap_0__ap_start),
+  .completion(Stream2Mmap_0__is_done)
+);
+
+(* keep_hierarchy = "no" *) tapa_global_controller #(
+  .DISTRIBUTED(0)
+) __tapa_state (
+  .ap_clk(ap_clk),
+  .ap_rst_n(ap_rst_n),
+  .ap_start(ap_start),
+  .children_done((((Add_0__is_done && Mmap2Stream_0__is_done) && Mmap2Stream_1__is_done) && Stream2Mmap_0__is_done)),
+  .children_clear(1'b1),
+  .launch_start(__tapa_start_q),
+  .launch_release(__tapa_done_q),
+  .fabric_reset_n(),
+  .ap_done(ap_done),
+  .ap_ready(ap_ready),
+  .ap_idle(ap_idle)
+);
+
+assign Add_0__n = Add_0__n_reg;
+assign Mmap2Stream_0__mmap_port_offset = Mmap2Stream_0__mmap_port_offset_reg;
+assign Mmap2Stream_1__mmap_port_offset = Mmap2Stream_1__mmap_port_offset_reg;
+assign Stream2Mmap_0__mmap_port_offset = Stream2Mmap_0__mmap_port_offset_reg;
 always @(posedge ap_clk) begin
   Add_0__n_reg <= Add_0__n_in;
-end
-
-always @(posedge ap_clk) begin
-  if (ap_rst) begin
-    Mmap2Stream_0__state <= 2'b00;
-  end else begin
-    case (Mmap2Stream_0__state)
-      2'b00: begin
-        if (__tapa_start_q) begin
-          Mmap2Stream_0__state <= 2'b01;
-        end
-      end
-      2'b01: begin
-        if ((Mmap2Stream_0__ap_ready && Mmap2Stream_0__ap_done)) begin
-          Mmap2Stream_0__state <= 2'b10;
-        end else begin
-          if (Mmap2Stream_0__ap_ready) begin
-            Mmap2Stream_0__state <= 2'b11;
-          end
-        end
-      end
-      2'b11: begin
-        if (Mmap2Stream_0__ap_done) begin
-          Mmap2Stream_0__state <= 2'b10;
-        end
-      end
-      2'b10: begin
-        if (__tapa_done_q) begin
-          Mmap2Stream_0__state <= 2'b00;
-        end
-      end
-      default: begin
-        Mmap2Stream_0__state <= 2'b00;
-      end
-    endcase
-  end
 end
 
 always @(posedge ap_clk) begin
@@ -147,105 +131,11 @@ always @(posedge ap_clk) begin
 end
 
 always @(posedge ap_clk) begin
-  if (ap_rst) begin
-    Mmap2Stream_1__state <= 2'b00;
-  end else begin
-    case (Mmap2Stream_1__state)
-      2'b00: begin
-        if (__tapa_start_q) begin
-          Mmap2Stream_1__state <= 2'b01;
-        end
-      end
-      2'b01: begin
-        if ((Mmap2Stream_1__ap_ready && Mmap2Stream_1__ap_done)) begin
-          Mmap2Stream_1__state <= 2'b10;
-        end else begin
-          if (Mmap2Stream_1__ap_ready) begin
-            Mmap2Stream_1__state <= 2'b11;
-          end
-        end
-      end
-      2'b11: begin
-        if (Mmap2Stream_1__ap_done) begin
-          Mmap2Stream_1__state <= 2'b10;
-        end
-      end
-      2'b10: begin
-        if (__tapa_done_q) begin
-          Mmap2Stream_1__state <= 2'b00;
-        end
-      end
-      default: begin
-        Mmap2Stream_1__state <= 2'b00;
-      end
-    endcase
-  end
-end
-
-always @(posedge ap_clk) begin
   Mmap2Stream_1__mmap_port_offset_reg <= Mmap2Stream_1__mmap_port_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  if (ap_rst) begin
-    Stream2Mmap_0__state <= 2'b00;
-  end else begin
-    case (Stream2Mmap_0__state)
-      2'b00: begin
-        if (__tapa_start_q) begin
-          Stream2Mmap_0__state <= 2'b01;
-        end
-      end
-      2'b01: begin
-        if ((Stream2Mmap_0__ap_ready && Stream2Mmap_0__ap_done)) begin
-          Stream2Mmap_0__state <= 2'b10;
-        end else begin
-          if (Stream2Mmap_0__ap_ready) begin
-            Stream2Mmap_0__state <= 2'b11;
-          end
-        end
-      end
-      2'b11: begin
-        if (Stream2Mmap_0__ap_done) begin
-          Stream2Mmap_0__state <= 2'b10;
-        end
-      end
-      2'b10: begin
-        if (__tapa_done_q) begin
-          Stream2Mmap_0__state <= 2'b00;
-        end
-      end
-      default: begin
-        Stream2Mmap_0__state <= 2'b00;
-      end
-    endcase
-  end
-end
-
-always @(posedge ap_clk) begin
   Stream2Mmap_0__mmap_port_offset_reg <= Stream2Mmap_0__mmap_port_offset_in;
-end
-
-always @(posedge ap_clk) begin
-  if (ap_rst) begin
-    __tapa_state <= 2'b00;
-  end else begin
-    case (__tapa_state)
-      2'b00: begin
-        if (ap_start) begin
-          __tapa_state <= 2'b01;
-        end
-      end
-      2'b01: begin
-        if ((((Add_0__is_done && Mmap2Stream_0__is_done) && Mmap2Stream_1__is_done) && Stream2Mmap_0__is_done)) begin
-          __tapa_state <= 2'b10;
-        end
-      end
-      2'b10: begin
-        __tapa_state <= 2'b00;
-      end
-    endcase
-  end
 end
 
 endmodule //VecAdd_fsm

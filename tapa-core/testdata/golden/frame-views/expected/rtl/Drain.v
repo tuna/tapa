@@ -53,20 +53,18 @@ module Drain (
 );
 
 wire ap_rst;
-reg [1:0] Store_0__state;
 wire Store_0__ap_start;
-wire Store_0__ap_done;
-wire Store_0__is_done;
-wire Store_0__ap_idle;
 wire Store_0__ap_ready;
+wire Store_0__ap_done;
+wire Store_0__ap_idle;
+wire Store_0__is_done;
 wire [63:0] Store_0__dst_offset;
 wire [31:0] Store_0__n;
-reg [1:0] TurnIn_0__state;
 wire TurnIn_0__ap_start;
-wire TurnIn_0__ap_done;
-wire TurnIn_0__is_done;
-wire TurnIn_0__ap_idle;
 wire TurnIn_0__ap_ready;
+wire TurnIn_0__ap_done;
+wire TurnIn_0__ap_idle;
+wire TurnIn_0__is_done;
 wire [31:0] TurnIn_0__n;
 wire [17:0] cols_w_buf_address0;
 wire cols_w_buf_ce0;
