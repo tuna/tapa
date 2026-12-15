@@ -302,7 +302,21 @@ fn verilator_hls_stream_input_refills_without_bubble() {
 
 #[test]
 fn xsim_hls_escapes_banked_mmap_names() {
-    let tb = xsim(&banked_hls_spec(), 7);
+    let mut spec = banked_hls_spec();
+    for name in ["addr_mem", "mem_blk"] {
+        let mut arg = buffer(name, 512);
+        arg.id = spec.args.len() as u32;
+        spec.args.push(arg);
+    }
+    let tb = xsim(&spec, 7);
+    // A data block for addr_mem used to shadow the address block for mem_blk.
+    for channel in ["rd", "wr"] {
+        assert_eq!(
+            tb.matches(&format!("begin : {channel}_addr_mem_blk"))
+                .count(),
+            1
+        );
+    }
     assert!(tb.contains("m_axi_chan__05b0__05d_ARADDR"));
     assert!(tb.contains("\\m_axi_chan[0]_ARADDR"));
     assert!(tb.contains("\\chan[0]_offset"));

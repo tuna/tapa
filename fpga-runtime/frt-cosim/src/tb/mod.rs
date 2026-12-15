@@ -513,6 +513,17 @@ fn classify_args<'a>(
     let controls: Vec<_> = spec.control_args().collect();
     let (pins, primaries) = dut.pins(&spec.mode, &controls);
     let mut args = Arguments::default();
+    // Distinct host names can escape to the same local variable. State
+    // always has a fixed prefix. A numeric suffix cannot be a bare name.
+    let mut used = HashSet::new();
+    let mut ident = |arg: &'a ArgSpec| {
+        let name = backend.ident(&arg.name);
+        if used.insert(name.clone()) {
+            name
+        } else {
+            Cow::Owned(arg.id.to_string())
+        }
+    };
 
     for (arg, control) in &controls {
         match &arg.kind {
@@ -546,7 +557,7 @@ fn classify_args<'a>(
                 };
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
-                    ident: backend.ident(&arg.name),
+                    ident: ident(arg),
                     offset_port: backend.port(&pin),
                     axi,
                     data_width,
@@ -613,7 +624,7 @@ fn classify_args<'a>(
                 };
                 let s = StreamArg {
                     name: &arg.name,
-                    ident: backend.ident(&arg.name),
+                    ident: ident(arg),
                     data: backend.port(&data),
                     valid: backend.signal(base, valid),
                     ready: backend.signal(base, ready),
@@ -742,7 +753,7 @@ struct MmapArg<'a> {
     /// Raw argument name, as the host runtime knows it.
     name: &'a str,
     /// Backend identifier used to name this argument's generated state.
-    ident: String,
+    ident: Cow<'a, str>,
     /// Backend spelling of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
     offset_port: String,
@@ -832,7 +843,7 @@ struct StreamArg<'a> {
     /// Raw argument name, as the host runtime knows it.
     name: &'a str,
     /// Backend identifier used to name this argument's generated state.
-    ident: String,
+    ident: Cow<'a, str>,
     data: String,
     valid: String,
     ready: String,
@@ -923,27 +934,45 @@ mod tests {
         let mut spec = crate::metadata::xo::parse_kernel_xml(
             r#"<kernel name="Top">
             <port name="rx" mode="read_only"/>
+            <port name="left" mode="read_only"/>
+            <port name="right" mode="read_only"/>
             <arg id="0" name="data" addressQualifier="1" port="M_AXI_GMEM"/>
-            <arg id="1" name="source" addressQualifier="4" port="rx"/>
+            <arg id="1" name="a.b" addressQualifier="4" port="rx"/>
             <arg id="2" name="sink" addressQualifier="4" port="different_label"/>
+            <arg id="3" name="a_b" addressQualifier="4" port="left"/>
+            <arg id="4" name="a__02eb" addressQualifier="4" port="right"/>
         </kernel>"#,
         )
         .expect("kernel.xml");
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             rtl.path(),
-            "module Top(output m_axi_gmem_ARADDR, input rx_TDATA, RX_TDATA, output sink_TDATA); endmodule",
+            "module Top(output m_axi_gmem_ARADDR, input rx_TDATA, RX_TDATA,
+                        left_TDATA, right_TDATA, output sink_TDATA); endmodule",
         )
         .unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
         super::resolve_interfaces(&mut spec).unwrap();
         spec.scalar_register_map.insert("data".into(), 0x10);
-        let args = classify(&spec, &Dut::default()).expect("arguments");
-        assert_eq!(args.mmaps[0].name, "data");
-        assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
-        assert_eq!(args.inputs[0].name, "source");
-        assert_eq!(args.inputs[0].data, "rx_TDATA");
-        assert_eq!(args.outputs[0].data, "sink_TDATA");
+        let pins = HashMap::new();
+        for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins, None)] {
+            let args = classify_args(
+                &spec,
+                &HashMap::new(),
+                &Dut::default(),
+                &HashMap::new(),
+                backend,
+            )
+            .expect("arguments");
+            assert_eq!(args.mmaps[0].name, "data");
+            assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
+            assert_eq!(args.inputs[0].name, "a.b");
+            assert_eq!(args.inputs[0].data, "rx_TDATA");
+            assert_eq!(args.outputs[0].data, "sink_TDATA");
+            // Both conventional escapes of a.b are themselves queue names.
+            assert_ne!(args.inputs[0].ident, args.inputs[1].ident);
+            assert_ne!(args.inputs[0].ident, args.inputs[2].ident);
+        }
     }
 
     #[test]

@@ -1,9 +1,13 @@
 use super::Backend;
+use std::borrow::Cow;
 
 impl Backend<'_> {
     /// Testbench state needs a bare identifier, even for escaped Verilog pins.
-    pub(super) fn ident(self, name: &str) -> String {
+    pub(super) fn ident(self, name: &str) -> Cow<'_, str> {
         use std::fmt::Write;
+        if is_bare_verilog_identifier(name) {
+            return Cow::Borrowed(name);
+        }
         let mut out = String::with_capacity(name.len());
         for ch in name.chars() {
             if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -17,14 +21,14 @@ impl Backend<'_> {
         if out.as_bytes().first().is_none_or(u8::is_ascii_digit) {
             out.insert(0, '_');
         }
-        out
+        Cow::Owned(out)
     }
 
     pub(super) fn port(self, name: &str) -> String {
         match self {
             Self::Verilator(pins, _) => pins
                 .get(name)
-                .map_or_else(|| self.ident(name), |pin| (*pin).to_owned()),
+                .map_or_else(|| self.ident(name).into_owned(), |pin| (*pin).to_owned()),
             Self::Xsim if is_bare_verilog_identifier(name) => name.to_owned(),
             Self::Xsim => format!("\\{name} "),
         }

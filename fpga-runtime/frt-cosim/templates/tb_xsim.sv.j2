@@ -274,7 +274,7 @@ always @(posedge ap_clk) begin
     m_axi_{{ arg.ident }}_RVALID <= 1'b0;
   end else if (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY) begin
     m_axi_{{ arg.ident }}_RVALID <= axi_{{ arg.ident }}_rd_q.size() > 0;
-    if (axi_{{ arg.ident }}_rd_q.size() > 0) begin : rd_{{ arg.ident }}_blk
+    if (axi_{{ arg.ident }}_rd_q.size() > 0) begin : rd_data_{{ arg.ident }}
       automatic axi_{{ arg.ident }}_req_t req;
       automatic longint unsigned addr;
       automatic int unsigned lane;
@@ -299,7 +299,7 @@ always @(posedge ap_clk) begin
 
   // ---- W channel: match data with head AW entry ----
   m_axi_{{ arg.ident }}_WREADY <= (axi_{{ arg.ident }}_wr_q.size() > 0) && !(m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && m_axi_{{ arg.ident }}_WLAST);
-  if (m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && axi_{{ arg.ident }}_wr_q.size() > 0) begin : wr_{{ arg.ident }}_blk
+  if (m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && axi_{{ arg.ident }}_wr_q.size() > 0) begin : wr_data_{{ arg.ident }}
     automatic longint unsigned addr;
     automatic int unsigned lane;
     automatic axi_{{ arg.ident }}_req_t req;
