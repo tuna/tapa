@@ -260,6 +260,16 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
 }
 
 #[test]
+fn xsim_preserves_utf8_queue_keys_separately_from_physical_pins() {
+    let mut spec = hls_spec();
+    spec.args[2].name = "naïve_s".into();
+    spec.args[2].port = Some("s".into());
+    let tb = xsim(&spec, 3);
+    assert!(tb.contains("string'(64'h6e61c3af76655f73)"));
+    assert!(tb.contains(".s_dout("));
+}
+
+#[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
     let mut spec = hls_spec();
     spec.args.push(stream(

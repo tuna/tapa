@@ -528,7 +528,9 @@ supplies the bounds in its generated header.
 Verilator setup writes the testbench with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.
-Escaped pin spellings never rename the host buffer or stream.
+Escaped pin spellings never rename the host buffer or stream. XSim
+receives non-ASCII queue and buffer names as packed UTF-8 bytes cast
+to a string. This preserves the original DPI lookup key.
 If two host names escape to the same testbench identifier, the later
 argument uses its numeric ID for its private state. XSim also uses
 distinct prefixes for the address and data blocks of each memory.

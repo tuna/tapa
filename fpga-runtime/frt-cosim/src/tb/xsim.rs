@@ -58,14 +58,32 @@ impl MmapArg<'_> {
     }
 }
 
+/// `XSim` sign-extends high bytes in text literals, even with octal or hex
+/// escapes. Cast the complete UTF-8 bit pattern to a string for DPI.
+pub(super) fn dpi_port(name: &str) -> String {
+    use std::fmt::Write;
+    if name
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+    {
+        return format!(r#""{name}""#);
+    }
+    let mut value = format!("string'({}'h", name.len() * 8);
+    for byte in name.bytes() {
+        let _ = write!(value, "{byte:02x}");
+    }
+    value.push(')');
+    value
+}
+
 impl MmapBus<'_> {
     pub(super) fn sv_memory(&self) -> String {
         if self.regions.len() == 1 {
-            return format!("\"{}\"", self.port.name);
+            return dpi_port(self.port.name);
         }
         self.select(
             |base| format!("64'h{base:016x}"),
-            |arg| format!("string'(\"{}\")", arg.name),
+            |arg| format!("string'({})", dpi_port(arg.name)),
         )
     }
 }
