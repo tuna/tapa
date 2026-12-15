@@ -94,7 +94,7 @@ impl<'g> PortDeclarations<'g> {
         owner: &str,
         parent: &'g Task,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        let mut fifos = self.logical_fifos(graph, owner, parent);
+        let mut fifos = self.logical_fifos(graph, owner, parent, &parent.fifos);
         let mut lookup = graph.frame_lookup(false);
         let mut view = |end: FifoEndpoint<'_>| {
             let b = end.binding?;
@@ -125,17 +125,15 @@ impl<'g> PortDeclarations<'g> {
         graph: &'g TaskGraph,
         owner: &str,
         parent: &'g Task,
+        selected: impl IntoIterator<Item = (&'g String, &'g InterconnectDefinition)>,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        if parent.fifos.is_empty() {
-            return BTreeMap::new();
-        }
         let endpoint = |reference: &'g EndpointRef| FifoEndpoint {
             reference,
             task: graph.tasks.get(&reference.0),
             binding: None,
         };
         let mut fifos = BTreeMap::new();
-        for (name, fifo) in &parent.fifos {
+        for (name, fifo) in selected {
             fifos.insert(
                 name.as_str(),
                 FifoBindings {
@@ -148,6 +146,9 @@ impl<'g> PortDeclarations<'g> {
                     frame: None,
                 },
             );
+        }
+        if fifos.is_empty() {
+            return fifos;
         }
         for binding in self.bindings(owner, parent) {
             let Some((name, role)) = binding.argument.stream_endpoint() else {

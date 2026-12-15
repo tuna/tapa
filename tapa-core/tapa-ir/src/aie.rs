@@ -777,7 +777,10 @@ impl AiePartition {
             ports.add(child, &pl.tasks[child]);
         }
         ports.add(&pl.top, top);
-        let fifos = ports.logical_fifos(pl, &pl.top, top);
+        let crossings = self
+            .data_plios()
+            .filter_map(|(name, _)| top.fifos.get_key_value(name));
+        let fifos = ports.logical_fifos(pl, &pl.top, top, crossings);
         let mut plios = Vec::new();
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
@@ -1799,10 +1802,13 @@ impl<'g> Builder<'g> {
     /// A declared FIFO shadows a forwarded port. A depthless endpoint
     /// on the port itself keeps the binding from its enclosing scope.
     fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
-        for (fifo_name, fifo) in self.declarations.logical_fifos(self.graph, scope.task, def) {
-            if fifo.definition.depth.is_none() && scope.bindings.contains_key(fifo_name) {
-                continue;
-            }
+        let local = def.fifos.iter().filter(|(name, fifo)| {
+            fifo.depth.is_some() || !scope.bindings.contains_key(name.as_str())
+        });
+        let nets = self
+            .declarations
+            .logical_fifos(self.graph, scope.task, def, local);
+        for (fifo_name, fifo) in nets {
             let Some(end) = fifo.producer.or(fifo.consumer) else {
                 continue;
             };
