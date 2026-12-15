@@ -16,7 +16,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{
     Direction::{Input, Output},
     Port, Width,
@@ -118,7 +118,7 @@ fn build_fifo_instance(
 
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
 pub(super) fn add_plio_adapter(
-    mm: &mut MutableModule,
+    mm: &mut Declarations<'_>,
     task: &tapa_ir::Task,
     name: &str,
 ) -> Result<(), CodegenError> {
@@ -142,7 +142,7 @@ pub(super) fn add_plio_adapter(
 /// Check existing HLS pins and supply the missing PLIO pins in connection
 /// order. The adapter's FIFO carries payload bits plus end-of-transmission.
 fn axis_adapter(
-    mm: &mut MutableModule,
+    mm: &mut Declarations<'_>,
     name: &str,
     width: u32,
     input: bool,
@@ -168,7 +168,7 @@ fn axis_adapter(
         ("TLAST", data, 1),
     ] {
         let wire = format!("{name}_{suffix}");
-        if plio || mm.inner.find_port(&wire).is_some() {
+        if plio || mm.has_port(&wire) {
             mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
         }
         // Incoming PLIO TLAST ends an element, never the stream.
@@ -182,7 +182,7 @@ fn axis_adapter(
     }
     // Every byte of a PLIO beat belongs to the element, including at TLAST.
     let keep = format!("{name}_TKEEP");
-    if !input && (plio || mm.inner.find_port(&keep).is_some()) {
+    if !input && (plio || mm.has_port(&keep)) {
         let bytes = (axis_width / u8::BITS).max(1);
         mm.require_port(Port::new(&keep, Output, Width::bits(bytes)))?;
         mm.drive(
@@ -228,7 +228,7 @@ fn axis_adapter(
 /// adapters after all storage instances in the emitted module.
 pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
-    mut parent: Option<&mut MutableModule>,
+    mut parent: Option<&mut Declarations<'_>>,
     task_name: &str,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let state = modules.state;
@@ -298,7 +298,9 @@ pub(super) fn instantiate_fifos<'a>(
     }
     if let Some(mm) = parent {
         // The wire's width is checked before the port's direction.
-        mm.require_wires(wires)?;
+        for (name, width) in wires {
+            mm.require_wire(name, width)?;
+        }
         for port in ports {
             mm.require_port(port)?;
         }
@@ -351,7 +353,7 @@ fn resolve_fifo_width(
 
 /// Only the data contains the payload and end-of-transmission bit.
 pub(super) fn stream_wires<'a>(
-    name: &'a str,
+    name: impl std::fmt::Display + 'a,
     width: u32,
     pins: &'a [StreamPort],
 ) -> impl Iterator<Item = (String, u32)> + 'a {
@@ -386,7 +388,7 @@ pub(super) fn fifo_base(
 /// Bind the element side of an external stream to its HLS spelling and,
 /// for a Vitis or SLASH top, to its AXIS adapter.
 fn connect_external(
-    module: Option<(&mut MutableModule, &ModulePorts<'_>)>,
+    module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     wires: &mut Vec<(String, u32)>,
     ports: &mut Vec<Port>,
     name: &str,
@@ -529,19 +531,20 @@ mod tests {
         let mut mm = MutableModule::from_parsed(
             tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
         );
-        axis_adapter(&mut mm, name, width, input, None)
+        axis_adapter(&mut mm.declarations(), name, width, input, None)
             .unwrap()
             .to_string()
     }
 
     #[test]
     fn axis_requires_the_byte_aligned_payload_in_the_declared_direction() {
-        let header = "module m #(parameter W=40)(input [W-1:0] data_TDATA); endmodule";
+        let header = r"module m #(parameter W=40)(input [W-1:0] \data_TDATA ); endmodule";
         let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
-        axis_adapter(&mut mm, "data", 33, true, None).unwrap();
+        let mut pins = mm.declarations();
+        axis_adapter(&mut pins, "data", 33, true, None).unwrap();
         for (width, input) in [(41, true), (33, false)] {
             assert!(matches!(
-                axis_adapter(&mut mm, "data", width, input, None),
+                axis_adapter(&mut pins, "data", width, input, None),
                 Err(CodegenError::RtlBuilder(
                     BuilderError::ConflictingDeclaration { .. }
                 ))

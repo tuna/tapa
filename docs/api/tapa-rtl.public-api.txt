@@ -554,6 +554,7 @@ pub struct tapa_rtl::mutation::Declarations<'a>
 impl tapa_rtl::mutation::Declarations<'_>
 pub fn tapa_rtl::mutation::Declarations<'_>::add_instance(&mut self, tapa_rtl::builder::ModuleInstance)
 pub fn tapa_rtl::mutation::Declarations<'_>::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
+pub fn tapa_rtl::mutation::Declarations<'_>::has_port(&self, &str) -> bool
 pub fn tapa_rtl::mutation::Declarations<'_>::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::Declarations<'_>::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<(), tapa_rtl::BuilderError>
 impl<'a> core::marker::Freeze for tapa_rtl::mutation::Declarations<'a>

@@ -13,7 +13,6 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::Port;
 
 use crate::rtl_state::routing_id_bits;
@@ -337,12 +336,8 @@ impl Bridge {
         })
     }
 
-    pub(super) fn add_signals(
-        &self,
-        module: &mut MutableModule,
-        base: &str,
-    ) -> Result<(), tapa_rtl::BuilderError> {
-        for &channel in &self.channels {
+    pub(super) fn signals<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (String, u32)> + 'a {
+        self.channels.iter().flat_map(move |&channel| {
             let width = match channel {
                 ReadAddress | WriteAddress => self.request_width,
                 ReadData => self.data_width,
@@ -351,15 +346,12 @@ impl Bridge {
                     .expect("byte-aligned width fits the EoT bit"),
                 WriteResponse => 8,
             };
-            for (wire, bits) in super::fifos::stream_wires(
-                &signal_name(base, channel, ""),
+            super::fifos::stream_wires(
+                signal_name(base, channel, ""),
                 width,
                 stream_ports(channel.flows_to_memory()),
-            ) {
-                module.require_wire(wire, bits)?;
-            }
-        }
-        Ok(())
+            )
+        })
     }
 
     pub(super) fn instance(
@@ -658,7 +650,7 @@ mod tests {
             channels: [ReadAddress, ReadData, WriteData].into(),
             ..Bridge::ring(true, 64, AXI_ADDR_WIDTH)
         };
-        bridge.add_signals(&mut mm, "chan").unwrap();
+        mm.require_wires(bridge.signals("chan").collect()).unwrap();
         let emitted = mm.emit().unwrap();
         assert!(emitted.contains("chan_read_addr__din"), "got:\n{emitted}");
         assert!(emitted.contains("chan_read_data__dout"), "got:\n{emitted}");

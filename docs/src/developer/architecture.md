@@ -160,8 +160,9 @@ serve as another stream's peek.
 Private child, control and AXI wires use distinct prefixes when their names
 overlap each other or source declarations. Physical instance names must
 match the floorplan and XDC. A conflicting declaration there is an RTL error.
-For AXI ports and crossbar wires the RTL builder indexes the first port and
-first storage declaration for each name. The index lives only for the
+FIFO, ring and AXI wiring share one RTL declaration index per parent.
+It records the first port and first storage declaration for each Verilog
+identifier, including escaped spellings. The index lives only for the
 exclusive borrow of the module. Edits between batches are visible immediately.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate

@@ -22,7 +22,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
@@ -164,7 +164,7 @@ fn frame_instance(
 /// view holds its own banks and copies released frames through the stream
 /// pipeline. An element-stream end binds directly to that pipeline.
 pub(super) fn instantiate_frame_channel(
-    mm: &mut MutableModule,
+    mm: &mut Declarations<'_>,
     wires: &mut Vec<(String, u32)>,
     name: &str,
     channel: &FrameChannel,
@@ -214,7 +214,7 @@ pub(super) fn instantiate_frame_channel(
 /// Move elements from the stream read on the wires `from` (`_dout`,
 /// `_empty_n`, `_read`) into the stream written on the wires `to` (`_din`,
 /// `_full_n`, `_write`): one whenever one is there and the other has room.
-pub(super) fn join_streams(mm: &mut MutableModule, from: &str, to: &str) {
+pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
     let signal = |base: &str, suffix: &str| Expr::ident(format!("{base}{suffix}"));
     let moves = || Expr::logical_and(signal(from, "_empty_n"), signal(to, "_full_n"));
     mm.drive(format!("{to}_din"), signal(from, "_dout"));

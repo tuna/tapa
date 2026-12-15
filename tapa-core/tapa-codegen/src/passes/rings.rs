@@ -26,6 +26,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::mutation::Declarations;
 
 use super::async_mmap::Bridge;
 use super::frames::frame_wire;
@@ -63,7 +64,7 @@ pub(super) fn instantiate_rings(
     task: &tapa_ir::Task,
     rings: &[Ring],
     controls: &ControlNames<'_>,
-    mut module: Option<&mut tapa_rtl::mutation::MutableModule>,
+    mut module: Option<&mut Declarations<'_>>,
     channels: &BTreeMap<&str, RingChannel>,
 ) -> Result<(), CodegenError> {
     for ring in rings {
@@ -76,16 +77,15 @@ pub(super) fn instantiate_rings(
             continue;
         };
         let name = sanitize_array_name(&ring.port);
-        super::m_axi::add_m_axi_ports_with_id_width(
-            mm,
-            &ring.port,
-            width,
-            AXI_ADDR_WIDTH,
-            AXI_ID_WIDTH,
-        )?;
+        for pin in super::m_axi::build_m_axi_ports(&ring.port, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH)
+        {
+            mm.require_port(pin)?;
+        }
         let bridge = format!("{name}_ring");
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
-        interface.add_signals(mm, &bridge)?;
+        for (wire, bits) in interface.signals(&bridge) {
+            mm.require_wire(wire, bits)?;
+        }
         let m_axi = format!("{M_AXI_PREFIX}{name}");
         mm.add_instance(interface.instance(
             &bridge,
@@ -172,7 +172,7 @@ fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
 /// The count PLIO of an AI Engine top's output ring, and the `ring_count`
 /// driving the ring's `drained` net from it.
 fn add_ring_count(
-    mm: &mut tapa_rtl::mutation::MutableModule,
+    mm: &mut Declarations<'_>,
     task: &tapa_ir::Task,
     ring: &Ring,
     kernel_frames: &str,

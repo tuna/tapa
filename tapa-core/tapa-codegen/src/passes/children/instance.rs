@@ -81,7 +81,9 @@ impl ChildMmap<'_> {
         } else {
             self.parent
         };
-        bridge.add_signals(module, base)?;
+        for (wire, bits) in bridge.signals(base) {
+            module.require_wire(wire, bits)?;
+        }
         module.add_instance(
             bridge.instance(
                 base,

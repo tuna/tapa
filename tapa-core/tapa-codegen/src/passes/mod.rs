@@ -234,11 +234,12 @@ pub fn instrument_task(
         &pipelines,
         views,
     )?;
-    let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
+    let mut pins = parent.as_mut().map(MutableModule::declarations);
+    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name)?;
     let empty = ControlNames::default();
     let controls = source.map_or(&empty, |s| &s.controls);
-    rings::instantiate_rings(task, &rings, controls, parent.as_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(parent.as_mut(), artifacts, connections, source)?;
+    rings::instantiate_rings(task, &rings, controls, pins.as_mut(), &ring_channels)?;
+    m_axi::add_m_axi_and_crossbars(pins, artifacts, connections, source)?;
     if let Some(module) = &mut parent {
         for pipeline in pipelines {
             pipeline.instantiate(module)?;

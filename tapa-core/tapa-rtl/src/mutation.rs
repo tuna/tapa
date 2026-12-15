@@ -52,6 +52,13 @@ pub struct Declarations<'a> {
 }
 
 impl Declarations<'_> {
+    /// Whether an existing or newly declared port owns this Verilog identifier.
+    pub fn has_port(&self, name: &str) -> bool {
+        self.names
+            .get(identifier(name))
+            .is_some_and(|p| p.port.is_some())
+    }
+
     /// Require a compatible port in the current interface.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
         let key = identifier(&port.name).to_owned();

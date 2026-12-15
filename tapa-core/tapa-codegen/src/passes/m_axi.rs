@@ -438,15 +438,11 @@ fn tie_optional_address_ports(module: &mut Declarations<'_>, name: &str) {
 ///
 /// The caller has checked each connection's geometry.
 pub(crate) fn add_m_axi_and_crossbars(
-    module: Option<&mut MutableModule>,
+    mut module: Option<Declarations<'_>>,
     artifacts: &mut crate::ArtifactManifest,
     mmap_conns: &BTreeMap<String, MMapConnection>,
     controls: Option<&ModulePorts<'_>>,
 ) -> Result<(), CodegenError> {
-    if mmap_conns.is_empty() {
-        return Ok(());
-    }
-    let mut module = module.map(MutableModule::declarations);
     for conn in mmap_conns.values() {
         if let Some(mm) = module.as_mut() {
             let id_width = conn.id_width();
