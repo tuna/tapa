@@ -511,6 +511,13 @@ mod tests {
     #[test]
     fn conditional_or_procedural_zero_activity_stays_enabled() {
         for body in [
+            "`ifdef OFF\n\
+             `ifndef FAST\n\
+             `endif\n\
+             assign mem_read_addr_s_write = 1'b0;\n\
+             `else\n\
+             assign mem_read_data_s_read = 1'b0;\n\
+             `endif",
             "generate if (ENABLE) begin : conditional\n\
              assign unused = 1'b0;\n\
              assign mem_read_addr_s_write = 1'b0;\n\
@@ -527,13 +534,18 @@ mod tests {
             let source = format!(
                 "module child #(parameter ENABLE = 1)(\n\
                  output wire mem_read_addr_s_write,\n\
-                 output wire mem_read_data_s_read\n\
-                 );\n{body}\nendmodule"
+                 output wire mem_read_data_s_read,\n\
+                 output wire mem_write_addr_s_write\n\
+                 );\n{body}\nassign mem_write_addr_s_write = 1'b0;\nendmodule"
             );
             let module = VerilogModule::parse(&source).unwrap();
-            assert!(
-                bridge(&module).unwrap().enabled.read,
-                "ambiguous activity must keep reads enabled:\n{source}"
+            assert_eq!(
+                bridge(&module).unwrap().enabled,
+                EnabledAxiDirections {
+                    read: true,
+                    write: false,
+                },
+                "only unconditional ties can disable a direction:\n{source}"
             );
         }
     }

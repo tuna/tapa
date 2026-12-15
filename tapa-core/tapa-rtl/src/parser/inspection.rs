@@ -146,8 +146,19 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
 
     let mut names = BTreeMap::new();
     let mut pending = vec![(module, true)];
+    let mut guard_depth = 0_usize;
     let mut cursor = module.walk();
     while let Some((node, direct)) = pending.pop() {
+        // The grammar emits preprocessing directives as siblings of
+        // the items they guard. Neither branch can prove a tie-off.
+        if node.kind() == "conditional_compilation_directive" {
+            match node.child(0).map(|n| n.kind()) {
+                Some("`ifdef" | "`ifndef") => guard_depth += 1,
+                Some("`endif") => guard_depth = guard_depth.saturating_sub(1),
+                _ => {}
+            }
+            continue;
+        }
         // Only a plain continuous assignment in the module can prove zero.
         let plain = direct
             && match node.kind() {
@@ -160,6 +171,7 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
             && node
                 .named_child(1)
                 .is_some_and(|rhs| is_zero_expression(rhs, src));
+        let start = pending.len();
         for driver in node.children(&mut cursor).filter(|n| n.child_count() > 0) {
             if !driver_use(driver) {
                 pending.push((driver, plain));
@@ -173,12 +185,18 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
                     ".*" => return BTreeSet::new(),
                     "simple_identifier" | "escaped_identifier" => {
                         let name = identifier(text_of(node, src));
-                        *names.entry(name).or_insert(true) &= zero == Some(name);
+                        if zero != Some(name) {
+                            names.insert(name, false);
+                        } else if guard_depth == 0 {
+                            names.entry(name).or_insert(true);
+                        }
                     }
                     _ => {}
                 }
             }
         }
+        // Visit directives and assignments in source order.
+        pending[start..].reverse();
     }
     names
         .into_iter()
