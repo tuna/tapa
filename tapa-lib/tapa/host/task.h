@@ -115,8 +115,14 @@ void deallocate(void* addr, size_t length);
 template <typename InstancePtr>
 void schedule_frt_instance(InstancePtr instance) {
   schedule_cleanup([instance]() { instance->Kill(); });
-  note_frt_instance_scheduled();
-  schedule(/*detach=*/false, [instance]() {
+  // Suppress stall warnings for the lifetime of the scheduled work. Copies
+  // can wait in the queue, and a detached parent can end the wait at yield.
+  struct device_wait {
+    device_wait() { note_frt_instance_scheduled(); }
+    device_wait(const device_wait&) : device_wait() {}
+    ~device_wait() { note_frt_instance_finished(); }
+  };
+  schedule(/*detach=*/false, [instance, wait = device_wait{}]() {
     instance->WriteToDevice();
     instance->Exec();
     instance->ReadFromDevice();
@@ -124,7 +130,6 @@ void schedule_frt_instance(InstancePtr instance) {
       yield("frt::Instance() is not finished");
     }
     instance->Finish();
-    note_frt_instance_finished();
   });
 }
 

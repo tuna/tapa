@@ -27,8 +27,8 @@ logs:
 `empty` means a consumer is starved, `full` means a producer is backed up —
 which is usually enough to identify the pair below. Lower the threshold with
 `TAPA_STALL_WARN_SECONDS=2` to see it sooner, or set `0` to silence it. The
-warning stays quiet while a kernel instance is running, because waiting on
-hardware or RTL is not a stall.
+warning stays quiet while the host waits for hardware or RTL. It resumes
+after the last such wait ends, including when a detached task is canceled.
 
 For a host stream bound to a kernel, TAPA checks readiness again when
 the kernel or its forwarding task finishes. If the transfer still cannot

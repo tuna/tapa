@@ -1,10 +1,14 @@
 #include <chrono>
+#include <future>
+#include <memory>
 #include <thread>
+#include <utility>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "tapa/host/coroutine.h"
+#include "tapa/host/task.h"
 #include "tapa/scoped_log_sink_mock.h"
 
 namespace {
@@ -81,6 +85,44 @@ TEST(NoteBlockedPoll, ProgressBeforeTheThresholdKeepsQuiet) {
         std::chrono::duration<double>(kThresholdSeconds / 4));
   }
   tapa::internal::note_poll_progress();
+}
+
+TEST(NoteBlockedPoll, CancelledDeviceWaitDoesNotSilenceFutureStalls) {
+  struct Kernel {
+    std::promise<void> started, released;
+    void WriteToDevice() {}
+    void Exec() { started.set_value(); }
+    void ReadFromDevice() {}
+    bool IsFinished() { return false; }
+    void Finish() { ADD_FAILURE() << "unfinished kernel"; }
+    void Kill() {}
+    ~Kernel() { released.set_value(); }
+  };
+  auto stall = [] {
+    tapa::internal::note_poll_progress();
+    PollBlocked(kPollsPerSample);
+    std::this_thread::sleep_for(
+        std::chrono::duration<double>(kThresholdSeconds * 2));
+    PollBlocked(kPollsPerSample);
+  };
+  auto kernel = std::make_shared<Kernel>();
+  auto started = kernel->started.get_future();
+  auto released = kernel->released.get_future();
+  tapa_testing::ScopedLogSinkMock log;
+  EXPECT_CALL(log, Warning(HasSubstr("no stream progress"))).Times(0);
+  {
+    tapa::task scope;
+    scope.invoke<tapa::detach>([device = std::move(kernel)] {
+      tapa::internal::schedule_frt_instance(device);
+    });
+    ASSERT_EQ(started.wait_for(std::chrono::seconds(10)),
+              std::future_status::ready);
+    stall();
+  }
+  ASSERT_EQ(released.wait_for(std::chrono::seconds(10)),
+            std::future_status::ready);
+  EXPECT_CALL(log, Warning(HasSubstr("no stream progress"))).Times(1);
+  stall();
 }
 
 }  // namespace
