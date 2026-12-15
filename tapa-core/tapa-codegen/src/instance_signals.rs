@@ -1,8 +1,8 @@
 //! Handshake and control signals for task instances.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use tapa_ir::TaskInstance;
+use tapa_ir::{Arg, TaskInstance};
 use tapa_protocol::{HANDSHAKE, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::port::{Direction, Port, Width};
@@ -19,46 +19,40 @@ pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
 
 /// Handshake signals for a single task instance.
 #[derive(Debug)]
-pub struct InstanceSignals {
+pub struct InstanceSignals<'a> {
     instance_name: String,
     wire_base: String,
     pub is_autorun: bool,
-    scalars: BTreeSet<String>,
+    args: &'a BTreeMap<String, Arg>,
 }
 
-impl InstanceSignals {
+impl<'a> InstanceSignals<'a> {
     /// A negative invocation step selects a detached child.
-    pub fn new(logical_name: &str, is_autorun: bool) -> Self {
+    pub fn for_invocation(logical_name: &str, invocation: &'a TaskInstance, prefix: &str) -> Self {
         let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
-        Self {
-            wire_base: instance_name.clone(),
-            instance_name,
-            is_autorun,
-            scalars: BTreeSet::new(),
-        }
-    }
-
-    pub fn for_invocation(logical_name: &str, invocation: &TaskInstance, prefix: &str) -> Self {
-        let mut signals = Self::new(logical_name, invocation.step < 0);
-        if !prefix.is_empty() {
+        let wire_base = if prefix.is_empty() {
+            format!("{instance_name}__")
+        } else {
             // Escaped bases must be prefix-free even for overlapping names.
-            let name = signals.instance_name();
-            signals.wire_base = format!("{prefix}{}_{name}", name.len());
+            format!("{prefix}{}_{instance_name}__", instance_name.len())
+        };
+        Self {
+            instance_name,
+            wire_base,
+            is_autorun: invocation.step < 0,
+            args: &invocation.args,
         }
-        signals.scalars = invocation
-            .args
-            .iter()
-            .filter(|(_, arg)| arg.cat.is_scalar())
-            .map(|(port, _)| signals.scalar_name(port))
-            .collect();
-        signals
     }
 
-    /// A scalar can share a private wire's default name. Keep the scalar
-    /// spelling, appending underscores to the generated suffix as needed.
+    /// Scalar pins keep their declared spelling. Check each generated
+    /// suffix against the invocation itself, including any added underscores.
     pub fn private_name(&self, mut name: String) -> String {
-        while self.scalars.contains(&name) {
+        while name
+            .strip_prefix(&self.wire_base)
+            .and_then(|key| self.args.get(key))
+            .is_some_and(|arg| arg.cat.is_scalar())
+        {
             name.push('_');
         }
         name
@@ -72,11 +66,11 @@ impl InstanceSignals {
     /// A scalar such as `data_offset` owns its name even when the child
     /// also has a memory interface named `data`.
     pub fn offset(&self, interface: &str) -> String {
-        self.private_name(format!("{}__{interface}_offset", self.wire_base))
+        self.private_name(format!("{}{interface}_offset", self.wire_base))
     }
 
     pub fn scalar_name(&self, port: &str) -> String {
-        format!("{}__{port}", self.wire_base)
+        format!("{}{port}", self.wire_base)
     }
 
     pub fn name(&self, pin: &str) -> String {
@@ -92,7 +86,7 @@ impl InstanceSignals {
     }
 
     pub fn start_pending_name(&self) -> String {
-        self.private_name(format!("{}__{HANDSHAKE_START}_pending", self.wire_base))
+        self.private_name(format!("{}{HANDSHAKE_START}_pending", self.wire_base))
     }
 
     fn state_name(&self) -> String {
@@ -158,28 +152,44 @@ mod tests {
     use super::*;
     use crate::program::State;
 
-    #[test]
-    fn non_autorun_signals() {
-        let sig = InstanceSignals::new("child_0", false);
-        let signals = sig.all_signals();
-        assert_eq!(
-            signals.len(),
-            6,
-            "should have state, start, done, is_done, idle, ready"
-        );
-        assert_eq!(signals[0].name, "child_0__state");
-        assert_eq!(signals[1].name, "child_0__ap_start");
+    impl InstanceSignals<'static> {
+        pub fn new(logical_name: &str, is_autorun: bool) -> Self {
+            static EMPTY: TaskInstance = TaskInstance {
+                name: None,
+                args: BTreeMap::new(),
+                step: 0,
+                position: 0,
+            };
+            Self {
+                is_autorun,
+                ..Self::for_invocation(logical_name, &EMPTY, "")
+            }
+        }
     }
 
     #[test]
-    fn autorun_signals() {
-        let sig = InstanceSignals::new("auto_inst", true);
-        let signals = sig.all_signals();
-        assert_eq!(
-            signals.len(),
-            3,
-            "autorun should have start and pending regs and a ready wire"
-        );
+    fn controller_and_child_agree_on_the_handshake() {
+        for (autorun, count, pins) in [(false, 6, 4), (true, 3, 2)] {
+            let sig = InstanceSignals::new("child_0", autorun);
+            let signals = sig.all_signals();
+            assert_eq!(signals.len(), count);
+            let (first, second) = if autorun {
+                ("child_0__ap_start", "child_0__ap_start_pending")
+            } else {
+                ("child_0__state", "child_0__ap_start")
+            };
+            assert_eq!(signals[0].name, first);
+            assert_eq!(signals[1].name, second);
+            let mut wires: Vec<_> = sig
+                .instance_portargs()
+                .map(|p| p.connection.to_string())
+                .collect();
+            let mut ports: Vec<_> = sig.fsm_ports().map(|p| p.name).collect();
+            assert_eq!(wires.len(), pins);
+            wires.sort();
+            ports.sort();
+            assert_eq!(wires, ports);
+        }
     }
 
     #[test]
@@ -201,40 +211,8 @@ mod tests {
     }
 
     #[test]
-    fn instance_portargs_non_autorun() {
-        let sig = InstanceSignals::new("child", false);
-        let args = sig.instance_portargs();
-        assert_eq!(args.count(), 4, "should have start, done, idle, ready");
-    }
-
-    #[test]
-    fn instance_portargs_autorun() {
-        let sig = InstanceSignals::new("child", true);
-        let args = sig.instance_portargs();
-        assert_eq!(args.count(), 2, "autorun should have start and ready");
-    }
-
-    #[test]
     #[should_panic(expected = "instance name must not be empty")]
     fn empty_name_rejected() {
         let _sig = InstanceSignals::new("", false);
-    }
-
-    #[test]
-    fn fsm_ports_non_autorun() {
-        let sig = InstanceSignals::new("child", false);
-        let ports = sig.fsm_ports();
-        assert_eq!(ports.count(), 4, "should have start, ready, done, idle");
-    }
-
-    #[test]
-    fn fsm_ports_autorun() {
-        let sig = InstanceSignals::new("child", true);
-        let ports = sig.fsm_ports();
-        assert_eq!(
-            ports.count(),
-            2,
-            "autorun should have start and ready ports"
-        );
     }
 }

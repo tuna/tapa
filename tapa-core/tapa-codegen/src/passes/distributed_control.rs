@@ -37,9 +37,9 @@ struct PayloadField {
 }
 
 #[derive(Debug)]
-struct ChildControlPlan {
+struct ChildControlPlan<'a> {
     owner: Option<OccurrenceId>,
-    signals: InstanceSignals,
+    signals: InstanceSignals<'a>,
     launch_width: u32,
     payload: Vec<PayloadField>,
     // Launch and Reset must follow the same route. Some(0) still has
@@ -49,8 +49,8 @@ struct ChildControlPlan {
 }
 
 #[derive(Debug)]
-struct ScopeControlPlan {
-    child: ChildControlPlan,
+struct ScopeControlPlan<'a> {
+    child: ChildControlPlan<'a>,
     completion_signals: Vec<String>,
 }
 
@@ -60,17 +60,17 @@ struct ScopeControlPlan {
 /// HLS body. Once this value exists, every controller placement and every
 /// required typed route is known to be complete and directionally consistent.
 #[derive(Debug)]
-pub struct DistributedControlPlan {
+pub struct DistributedControlPlan<'a> {
     prefix: String,
-    children: BTreeMap<String, ChildControlPlan>,
-    scopes: BTreeMap<OccurrenceId, ScopeControlPlan>,
+    children: BTreeMap<String, ChildControlPlan<'a>>,
+    scopes: BTreeMap<OccurrenceId, ScopeControlPlan<'a>>,
     root_completion_signals: Vec<String>,
     flush_cycles: u32,
 }
 
-impl DistributedControlPlan {
+impl<'a> DistributedControlPlan<'a> {
     pub(super) fn from_floorplan(
-        interfaces: &Interfaces<'_>,
+        interfaces: &Interfaces<'a>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
@@ -121,7 +121,7 @@ impl DistributedControlPlan {
     /// Build each child's payload from its original invocation exactly once.
     /// Physical routes supply only the pipeline depths.
     fn from_topology(
-        interfaces: &Interfaces<'_>,
+        interfaces: &Interfaces<'a>,
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Self, CodegenError> {
@@ -160,8 +160,8 @@ impl DistributedControlPlan {
     /// Keep original invocation boundaries while the datapath uses flat leaves.
     fn retain_scopes(
         &mut self,
-        interfaces: &Interfaces<'_>,
-        projection: &FlatProjection,
+        interfaces: &Interfaces<'a>,
+        projection: &'a FlatProjection,
         root_source: ControlSource<'_>,
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
@@ -247,7 +247,7 @@ impl DistributedControlPlan {
         &self,
         module: Option<&mut Declarations<'_>>,
         instance: &str,
-    ) -> Result<(&InstanceSignals, Option<String>), CodegenError> {
+    ) -> Result<(&InstanceSignals<'a>, Option<String>), CodegenError> {
         let child = self.children.get(instance).ok_or_else(|| {
             invalid_floorplan(format!("generated child `{instance}` has no control plan"))
         })?;
@@ -671,14 +671,14 @@ fn validate_scalar_arguments(
     Ok(())
 }
 
-fn build_child_plan(
+fn build_child_plan<'a>(
     interfaces: &Interfaces<'_>,
     child_name: &str,
     instance: &str,
-    invocation: &TaskInstance,
+    invocation: &'a TaskInstance,
     source: ControlSource<'_>,
     wire_prefix: &str,
-) -> Result<ChildControlPlan, CodegenError> {
+) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(&interfaces.state.design, child_name, instance, invocation)?;
     let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
@@ -745,7 +745,7 @@ fn resolve_scalar_width(
     Ok(topology_width)
 }
 
-impl ChildControlPlan {
+impl ChildControlPlan<'_> {
     /// Detached children hold start until ready. Only joined children
     /// consume release and report done and idle.
     fn controller(&self, launch: &str, reset_n: &str, completion: &str) -> ModuleInstance {

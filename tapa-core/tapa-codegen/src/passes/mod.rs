@@ -156,7 +156,7 @@ fn wire_prefixes(
 /// One controller owns a task's launches and completions throughout wiring.
 enum TaskControl<'a> {
     Local(LocalControl<'a>),
-    Distributed(&'a DistributedControlPlan),
+    Distributed(&'a DistributedControlPlan<'a>),
 }
 
 struct LocalControl<'a> {
@@ -379,7 +379,7 @@ enum ControlSource<'a> {
         &'a BTreeMap<String, MMapConnection>,
         Option<&'a ModulePorts<'a>>,
     ),
-    Scope(&'a InstanceSignals, &'a str, &'a PortDeclarations<'a>),
+    Scope(&'a InstanceSignals<'a>, &'a str, &'a PortDeclarations<'a>),
 }
 
 impl ControlSource<'_> {

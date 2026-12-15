@@ -102,7 +102,7 @@ impl ChildMmap<'_> {
 /// One invocation with its borrowed bindings and RTL signals.
 pub(super) struct ChildInstance<'a> {
     pub child_name: &'a str,
-    pub sig: &'a InstanceSignals,
+    pub sig: &'a InstanceSignals<'a>,
     pub ports: Option<&'a ModulePorts<'a>>,
     pub args: &'a BTreeMap<String, Arg>,
 }
