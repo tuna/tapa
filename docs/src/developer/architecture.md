@@ -466,10 +466,12 @@ response edge. The simulation timeout covers stalled control transfers.
 
 An HLS ZIP stores each mmap element's width in the graph. Both simulators
 size the byte lanes from the master's data pins when the RTL declares
-a numeric range or a simple HLS width parameter. For example, HLS can
-transfer a 96-bit record on a 128-bit bus. The compiler and simulators
-recognize both `[127:0]` and `[128 - 1:0]` for this bus. When the RTL leaves
-the width unresolved, the simulators use the graph width. Packages with `kernel.xml`
+a numeric range or simple parameter bounds. Each bound can be a decimal
+number or a parameter with a decimal default, optionally followed by `- 1`.
+For example, HLS can transfer a 96-bit record on a 128-bit bus. With
+`parameter DATA_BITS = 128`, the compiler and simulators recognize
+`[127:0]`, `[128 - 1:0]` and `[DATA_BITS - 1:0]` as the same width.
+Unresolved ranges fall back to the graph width. Packages with `kernel.xml`
 use the bus width in that file. For nonempty host mmaps, `frt` rounds
 simulated storage up to 4 KiB pages to accommodate the last beat.
 Upload and readback copy only the bytes in the host buffer.

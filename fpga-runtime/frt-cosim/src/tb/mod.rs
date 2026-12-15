@@ -143,77 +143,89 @@ impl Dut {
     }
 
     fn parse(code: &str) -> Self {
-        // HLS leaf ports use [C_M_AXI_<bus>_DATA_WIDTH - 1:0]. Only a
-        // complete decimal default gives the width, never a prefix of
-        // an expression such as 8 + 1.
+        // Resolve ranges after scanning the declarations. A non-ANSI
+        // module can put a parameter after the port that uses it.
         static DEFAULT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)\s*[,;)]").unwrap());
-        static RANGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*(\d+)\s*\]").unwrap());
-        static WIDTH_RANGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*([\w$]+)\s*-\s*1\s*:\s*0\s*\]").unwrap());
-
-        let mut widths = HashMap::new();
-        let mut ports = HashMap::new();
-        let (mut direction, mut width, mut name) = (None, 1, "");
+            LazyLock::new(|| Regex::new(r"^\s*([0-9]+)\s*[,;)]").unwrap());
+        static RANGE: LazyLock<Regex> = LazyLock::new(|| {
+            let bound = r"\s*([\w$]+|\\\S+\s)\s*(-\s*1)?\s*";
+            Regex::new(&format!(r"^{bound}:{bound}\]")).unwrap()
+        });
+        let mut parameters = HashMap::new();
+        let mut declarations = Vec::new();
+        let (mut declaration, mut range, mut name) = ("", None, "");
         let mut tokens = rtl_tokens(code);
         while let Some((token, rest)) = tokens.next() {
-            if token.ends_with("_WIDTH") {
-                if let Some(bits) = DEFAULT.captures(rest).and_then(|c| c[1].parse().ok()) {
-                    widths.entry(token).or_insert(bits);
-                }
-            }
             match token {
                 "function" | "task" => {
                     tokens.find(|(word, _)| matches!(*word, "endfunction" | "endtask"));
                 }
-                "input" | "output" | "inout" => {
-                    direction = Some(token);
-                    width = 1;
+                "parameter" | "localparam" | "input" | "output" | "inout" => {
+                    declaration = token;
+                    range = None;
                     name = "";
                 }
+                _ if declaration.is_empty() => {}
+                _ if matches!(declaration, "parameter" | "localparam") => {
+                    if token == ";" {
+                        declaration = "";
+                    } else if let Some(rhs) = rest.trim_start().strip_prefix('=') {
+                        // A nonliteral default still owns the name. A nested
+                        // localparam cannot supply its value.
+                        let key = token.strip_prefix('\\').unwrap_or(token);
+                        parameters.entry(key).or_insert(rhs);
+                    }
+                }
                 "," | ";" | ")" | "=" => {
-                    if let Some(dir) = direction.filter(|_| !name.is_empty()) {
-                        let port_dir = match dir {
+                    if !name.is_empty() {
+                        let port_dir = match declaration {
                             "input" => Some(PortDir::Input),
                             "output" => Some(PortDir::Output),
                             _ => None,
                         };
-                        ports.entry(name.to_owned()).or_insert((width, port_dir));
+                        declarations.push((name, range, port_dir));
                     }
                     name = "";
                     // Comma-separated names share the last direction and packed range.
                     if token != "," {
-                        direction = None;
+                        declaration = "";
                     }
                 }
-                _ if direction.is_none() => {}
                 "[" => {
                     tokens.find(|(word, _)| *word == "]");
-                    width = RANGE
-                        .captures(rest)
-                        .and_then(|c| {
-                            let left = c[1].parse::<usize>().ok()?;
-                            left.abs_diff(c[2].parse().ok()?).checked_add(1)
-                        })
-                        .or_else(|| {
-                            let range = WIDTH_RANGE.captures(rest)?;
-                            let bits = &range[1];
-                            bits.parse::<u32>()
-                                .ok()
-                                .or_else(|| widths.get(bits).copied())
-                                .map(|bits| bits as usize)
-                        })
-                        .filter(|&width| width != 0)
-                        .unwrap_or(1);
+                    range = Some(rest);
                 }
                 "(" | "/" => {}
                 _ => name = token.trim_start_matches('\\'),
             }
         }
+        let parameter = |name: &str| {
+            let key = name.strip_prefix('\\').unwrap_or(name);
+            DEFAULT.captures(parameters.get(key)?)?[1]
+                .parse::<u32>()
+                .ok()
+        };
+        let width = |text| {
+            let c = RANGE.captures(text)?;
+            let bound = |i: usize| {
+                let word = c[i].trim_end();
+                let value = word
+                    .parse::<usize>()
+                    .ok()
+                    .or_else(|| parameter(word).map(|v| v as usize))?;
+                value.checked_sub(usize::from(c.get(i + 1).is_some()))
+            };
+            bound(1)?.abs_diff(bound(3)?).checked_add(1)
+        };
+        let mut ports = HashMap::with_capacity(declarations.len());
+        for (name, range, dir) in declarations {
+            ports
+                .entry(name.to_owned())
+                .or_insert_with(|| (range.and_then(width).unwrap_or(1), dir));
+        }
         Self {
             ports,
-            control_width: widths.get("C_S_AXI_CONTROL_ADDR_WIDTH").copied(),
+            control_width: parameter("C_S_AXI_CONTROL_ADDR_WIDTH"),
         }
     }
 
@@ -995,20 +1007,26 @@ mod tests {
             vec![ArgSpec::new(0, "src".into(), memory)],
         );
         spec.scalar_register_map.insert("src".into(), 0x10);
-        for (mode, high, bytes) in [
-            (Mode::Hls, "127", 16),
-            (Mode::Hls, "128 - 1", 16),
-            (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1", 16),
-            (Mode::Hls, "CUSTOM_WIDTH - 1", 12),
-            (Mode::Vitis, "127", 12),
+        for (mode, range, bytes) in [
+            (Mode::Hls, "127:0", 16),
+            (Mode::Hls, "128 - 1:0", 16),
+            (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1:0", 16),
+            (Mode::Hls, "DATA_BITS-1:0", 16),
+            (Mode::Hls, r"BASE:\127 ", 16),
+            (Mode::Hls, "CUSTOM_WIDTH - 1:0", 12),
+            (Mode::Vitis, "127:0", 12),
         ] {
             spec.mode = mode;
             let dut = Dut::parse(&format!(
-                "parameter C_M_AXI_SRC_DATA_WIDTH = 128;
+                r"parameter C_M_AXI_SRC_DATA_WIDTH = 128;
                  parameter CUSTOM_WIDTH = 64 + 64;
                  input [63:0] src_r;
-                 input [{high}:0] m_axi_src_RDATA;
-                 output [{high}:0] m_axi_src_WDATA;"
+                 input [{range}] m_axi_src_RDATA;
+                 output [{range}] m_axi_src_WDATA;
+                 parameter DATA_BITS = 128, BASE = 4, \127 = 131;
+                 generate if (1) begin : inner
+                     localparam CUSTOM_WIDTH = 256;
+                 end endgenerate"
             ));
             let args = classify(&spec, &dut).unwrap();
             assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
