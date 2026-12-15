@@ -7,7 +7,7 @@ mod inspection;
 mod tree_sitter;
 
 pub use inspection::{clean_hls_body, is_hls_signal};
-pub use tree_sitter::parse_module;
+pub use tree_sitter::{parse_module, requires_instance_escape};
 
 #[cfg(test)]
 mod tests {

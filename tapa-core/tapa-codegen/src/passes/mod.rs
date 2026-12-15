@@ -142,9 +142,12 @@ fn wire_prefixes(
     let mut bases: Vec<_> = instances.iter().map(|name| format!("{name}__")).collect();
     bases.sort_unstable();
     let needs_escape = bases.windows(2).any(|pair| pair[1].starts_with(&pair[0]))
-        || bases
-            .iter()
-            .any(|base| occupied(base) || base.starts_with(&control) || base.starts_with(&axi));
+        || bases.iter().any(|base| {
+            base.starts_with('$')
+                || occupied(base)
+                || base.starts_with(&control)
+                || base.starts_with(&axi)
+        });
     let child = if needs_escape {
         fresh("__tapa_child_")
     } else {

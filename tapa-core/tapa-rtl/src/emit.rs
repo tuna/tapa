@@ -197,7 +197,12 @@ fn write_signature(
         f.write_str(")")?;
     }
     if let Some(name) = instance {
-        write!(f, " {name}")?;
+        let escape = if crate::parser::requires_instance_escape(name) {
+            "\\"
+        } else {
+            ""
+        };
+        write!(f, " {escape}{name}")?;
     }
     writeln!(f, " (")?;
     write_arg_lines(f, ports)?;

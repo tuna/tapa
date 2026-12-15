@@ -172,6 +172,17 @@ fn test_generate_rtl_sanitizes_explicit_instance_names() {
 }
 
 #[test]
+fn child_names_that_are_verilog_tokens_keep_their_identity() {
+    let prog = child_design(json!([{"name":"wire", "args":{}}, {"name":"$worker", "args":{}}]));
+    let manifest = run_manifest(prog, &[&stub("top"), &module_src("child", &[HANDSHAKE])]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &["child \\wire (", "child \\$worker ("],
+        &[" $worker__"],
+    );
+}
+
+#[test]
 fn empty_physical_child_name_is_diagnosed_before_mutation() {
     let mut prog = child_design(json!([{"name": "", "args": {}}]));
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;

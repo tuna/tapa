@@ -4,9 +4,9 @@
 //! and parameter declarations.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Language, Node, Parser};
 
 use crate::error::ParseError;
 use crate::expression::tokenize_expression;
@@ -16,11 +16,26 @@ use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
+static LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_systemverilog::LANGUAGE.into());
+
 pub(super) fn sv_parser() -> Parser {
     let mut p = Parser::new();
-    p.set_language(&tree_sitter_systemverilog::LANGUAGE.into())
+    p.set_language(&LANGUAGE)
         .expect("systemverilog grammar loads");
     p
+}
+
+/// Escape literal tokens, including contextual keywords, in instance
+/// position. A leading dollar would denote a system task or function.
+pub fn requires_instance_escape(name: &str) -> bool {
+    static TOKENS: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+        let count = u16::try_from(LANGUAGE.node_kind_count()).expect("tree-sitter symbol count");
+        (0..count)
+            .filter(|&id| LANGUAGE.node_kind_is_visible(id) && !LANGUAGE.node_kind_is_named(id))
+            .filter_map(|id| LANGUAGE.node_kind_for_id(id))
+            .collect()
+    });
+    name.starts_with('$') || TOKENS.contains(name)
 }
 
 // ── Text helpers ────────────────────────────────────────────────────
