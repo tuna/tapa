@@ -22,6 +22,8 @@
 // This target replaces global `operator new`, which is process-wide, so it is
 // deliberately kept out of the catch-all `tapa-lib-test` binary.
 
+#include <glob.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -30,7 +32,6 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
-#include <filesystem>
 #include <iostream>
 #include <new>
 #include <string>
@@ -177,15 +178,16 @@ TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
   const auto& path = sample.path();
   if (path.size() <= std::string().capacity()) GTEST_SKIP() << "inline path";
 
-  // Queues from this process share a prefix up to the final nonce.
+  // Linux queues share a literal /dev/shm prefix up to the final nonce.
   const auto prefix = path.substr(0, path.rfind('_') + 1);
   ASSERT_FALSE(prefix.empty());
-  auto live = [&] {
-    std::size_t count = 0;
-    const auto dir = std::filesystem::path(path).parent_path();
-    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-      count += entry.path().string().compare(0, prefix.size(), prefix) == 0;
-    }
+  const auto live = [&] {
+    glob_t entries{};
+    EXPECT_EQ(
+        glob((prefix + "*").c_str(), GLOB_ERR | GLOB_NOSORT, nullptr, &entries),
+        0);
+    const auto count = entries.gl_pathc;
+    globfree(&entries);
     return count;
   };
   const auto before = live();
