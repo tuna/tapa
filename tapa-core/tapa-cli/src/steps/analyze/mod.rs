@@ -5,7 +5,6 @@
 //! writes the work dir's one state file, `<work_dir>/tapa.json`, plus the
 //! verbatim `tapacc` output as a debug artifact.
 
-use std::fs;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -16,8 +15,6 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::json::write_bytes_atomic;
 use crate::state::work::{self as work_io, WorkState};
-use crate::tapacc::cflags::{get_system_cflags, get_tapacc_cflags};
-use crate::tapacc::discover::find_tapacc;
 
 /// Verbatim `tapacc` stdout, kept under the work dir for provenance and
 /// debugging. **Nothing reads this back** — `analyze` parses `tapacc`'s
@@ -169,61 +166,37 @@ impl AnalyzeArgs {
         Ok(flow)
     }
 
-    /// The per-task mappings, as `tapacc -task-target` values.
-    fn task_targets(&self) -> Vec<String> {
-        self.targets
-            .iter()
-            .filter_map(|target| match target {
-                TargetArg::Flow(_) => None,
-                TargetArg::Task { task, target } => Some(format!("{task}:{}", target.as_str())),
-            })
-            .collect()
+    /// Both tapacc and the saved graph need the user's flags followed by the
+    /// C++ standard Vitis HLS supports.
+    fn user_cflags(&self) -> impl Iterator<Item = &str> {
+        self.cflags.iter().map(String::as_str).chain(["-std=c++14"])
+    }
+
+    /// Preserve the order of per-task overrides on the tapacc command line.
+    fn task_target_args(&self) -> impl Iterator<Item = String> + '_ {
+        self.targets.iter().filter_map(|target| match target {
+            TargetArg::Flow(_) => None,
+            TargetArg::Task { task, target } => {
+                Some(format!("-task-target={task}:{}", target.as_str()))
+            }
+        })
     }
 }
 
-/// Run tapacc on each input and write the work dir.
+/// Run tapacc on all inputs, mirroring them under `<work_dir>/rewritten/`.
 ///
-/// Merges the task graphs into `<work_dir>/tapa.json` and materializes the
-/// mirrored source tree under `<work_dir>/rewritten/`. The stored graph always
-/// retains hierarchy; `--flatten-hierarchy` selects the later RTL layout.
+/// The graph in `<work_dir>/tapa.json` retains the hierarchy. `--flatten-hierarchy`
+/// selects the later RTL layout.
 pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<WorkState> {
-    // `--tapacc` overrides the walk-up `find_resource` search. Used by
-    // the Bazel driver to inject the exact sandbox paths; direct
-    // `tapa analyze` runs on a developer machine still fall through to
-    // the default discovery path.
-    let tapacc = if let Some(p) = args.tapacc.as_ref() {
-        p.clone()
-    } else {
-        find_tapacc()?
-    };
-
-    // Vitis HLS only supports up to C++14; keep it after user flags.
-    let mut user_cflags = args.cflags.clone();
-    user_cflags.push("-std=c++14".to_string());
-
-    let mut all_cflags = user_cflags.clone();
-    all_cflags.extend(get_tapacc_cflags());
-    all_cflags.extend(get_system_cflags());
-
     let work_dir = ctx.work_dir.as_path();
-    fs::create_dir_all(work_dir)?;
-    let flow = args.flow()?;
-    let stdout = run_tapacc(
-        &tapacc,
-        &args.input_files,
-        &args.top,
-        &all_cflags,
-        flow.as_str(),
-        &args.task_targets(),
-        work_dir,
-    )?;
+    let (flow, stdout) = run_tapacc(args, work_dir)?;
 
     // Persist the raw bytes first, so a `tapacc` output that fails the parse
     // below is still on disk for inspection.
     write_bytes_atomic(work_dir, TAPACC_ARTIFACT, stdout.as_bytes())?;
 
     let mut graph = parse_graph(&stdout, &args.top, flow)?;
-    graph.cflags = user_cflags;
+    graph.cflags = args.user_cflags().map(str::to_owned).collect();
     aie_pins::apply(&mut graph, &args.aie_locations, &args.aie_plios)?;
     // Analysis knows no platform; GMIOs and rings bind the same ports.
     if let Some(partition) = tapa_ir::AiePartition::derive(&graph, tapa_ir::TopFrames::Gmio)? {
@@ -291,8 +264,12 @@ mod tests {
         let args = parse(&["xilinx-hls", "Pe:aie", "Load:ignore", "ns::Top:hls"]).expect("parse");
         assert_eq!(args.flow().expect("one flow"), AnalyzeTarget::XilinxHls);
         assert_eq!(
-            args.task_targets(),
-            ["Pe:aie", "Load:ignore", "ns::Top:hls"]
+            args.task_target_args().collect::<Vec<_>>(),
+            [
+                "-task-target=Pe:aie",
+                "-task-target=Load:ignore",
+                "-task-target=ns::Top:hls"
+            ]
         );
         let args = parse(&["xilinx-slash"]).expect("parse SLASH flow");
         assert_eq!(args.flow().expect("one flow"), AnalyzeTarget::XilinxSlash);
