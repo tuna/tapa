@@ -5,6 +5,10 @@ use frt_cosim::metadata::{self, ArgKind, Mode, StreamDir, StreamProtocol};
 use tapa_ir::port::{ArgCategory, Port};
 use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
+#[path = "common/archive.rs"]
+mod archive;
+use archive::write_archive;
+
 const KERNEL_XML: &str = r#"<?xml version="1.0"?>
 <root>
   <kernel name="vadd">
@@ -15,18 +19,6 @@ const KERNEL_XML: &str = r#"<?xml version="1.0"?>
     </args>
   </kernel>
 </root>"#;
-
-fn write_archive(path: &Path, entries: &[(&str, &str)]) {
-    use std::io::Write as _;
-
-    let mut archive = zip::ZipWriter::new(std::fs::File::create(path).expect("create archive"));
-    let options = zip::write::SimpleFileOptions::default();
-    for &(name, contents) in entries {
-        archive.start_file(name, options).expect("start entry");
-        archive.write_all(contents.as_bytes()).expect("write entry");
-    }
-    archive.finish().expect("finish archive");
-}
 
 #[test]
 fn parse_vitis_kernel_xml() {

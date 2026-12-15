@@ -1,10 +1,11 @@
 use frt::{BufferAccess, HostBuffer, Simulator};
 use frt_shm::SharedMemoryQueue;
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use zip::write::FileOptions;
+
+#[path = "../../frt-cosim/tests/common/archive.rs"]
+mod archive;
+use archive::write_archive;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -78,75 +79,42 @@ fn ensure_dpi_lib_built(package: &str) -> PathBuf {
     target_lib
 }
 
+fn manual_kernel(ext: &str, entries: &[(&str, &str)]) -> PathBuf {
+    let dir = workspace_root().join("target/frt-tests");
+    std::fs::create_dir_all(&dir).expect("create persisted test artifact directory");
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = dir.join(format!(
+        "manual_kernel_{}_{timestamp}.{ext}",
+        std::process::id()
+    ));
+    write_archive(&path, entries);
+    path
+}
+
 fn make_manual_zip() -> PathBuf {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let zip_path = tmp.path().join("manual_kernel.zip");
-    let file = File::create(&zip_path).expect("create zip");
-    let mut zip = zip::ZipWriter::new(file);
-    let opts: FileOptions<'_, '_, ()> = FileOptions::default();
-
-    zip.start_file("tapa.json", opts).expect("add state");
-    zip.write_all(include_bytes!("fixtures/manual_zip/tapa.json"))
-        .expect("write state");
-
-    zip.start_file("rtl/manual_hls_top.v", opts)
-        .expect("add rtl");
-    zip.write_all(include_bytes!("fixtures/manual_zip/rtl/manual_hls_top.v"))
-        .expect("write rtl");
-
-    zip.finish().expect("finish zip");
-
-    // Persist by moving into workspace target tmp area.
-    persist_test_artifact(&zip_path, "manual_kernel", "zip")
+    let state = include_str!("fixtures/manual_zip/tapa.json");
+    let rtl = include_str!("fixtures/manual_zip/rtl/manual_hls_top.v");
+    manual_kernel(
+        "zip",
+        &[("tapa.json", state), ("rtl/manual_hls_top.v", rtl)],
+    )
 }
 
 fn make_manual_xo() -> PathBuf {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let xo_path = tmp.path().join("manual_kernel.xo");
-    let file = File::create(&xo_path).expect("create xo");
-    let mut zip = zip::ZipWriter::new(file);
-    let opts: FileOptions<'_, '_, ()> = FileOptions::default();
-
-    zip.start_file("kernel.xml", opts).expect("add kernel xml");
-    zip.write_all(include_bytes!("fixtures/manual_xo/kernel.xml"))
-        .expect("write kernel xml");
-
-    zip.start_file("s_axi_control.v", opts)
-        .expect("add s_axi_control");
-    zip.write_all(include_bytes!("fixtures/manual_xo/s_axi_control.v"))
-        .expect("write s_axi_control");
-
-    zip.start_file("rtl/manual_vitis_top.v", opts)
-        .expect("add rtl");
-    zip.write_all(include_bytes!("fixtures/manual_xo/rtl/manual_vitis_top.v"))
-        .expect("write rtl");
-
-    zip.finish().expect("finish xo");
-    persist_test_artifact(&xo_path, "manual_kernel", "xo")
-}
-
-fn persist_test_artifact(src: &Path, stem: &str, ext: &str) -> PathBuf {
-    let persist = workspace_root()
-        .join("target")
-        .join("frt-tests")
-        .join(format!(
-            "{}_{}_{}.{}",
-            stem,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos(),
-            ext
-        ));
-    std::fs::create_dir_all(
-        persist
-            .parent()
-            .expect("persisted test artifact has parent directory"),
+    let kernel = include_str!("fixtures/manual_xo/kernel.xml");
+    let control = include_str!("fixtures/manual_xo/s_axi_control.v");
+    let rtl = include_str!("fixtures/manual_xo/rtl/manual_vitis_top.v");
+    manual_kernel(
+        "xo",
+        &[
+            ("kernel.xml", kernel),
+            ("s_axi_control.v", control),
+            ("rtl/manual_vitis_top.v", rtl),
+        ],
     )
-    .expect("create persisted test artifact directory");
-    std::fs::copy(src, &persist).expect("copy test artifact to persisted location");
-    persist
 }
 
 fn pack_stream_elem_u32(value: u32, eot: bool) -> [u8; 5] {
@@ -619,29 +587,18 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
 
     let tmp = tempfile::tempdir().expect("archive directory");
     let xo_path = tmp.path().join("axis_handshake.xo");
-    let mut archive = zip::ZipWriter::new(File::create(&xo_path).expect("create archive"));
-    let opts: FileOptions<'_, '_, ()> = FileOptions::default();
-    archive.start_file("kernel.xml", opts).expect("kernel XML");
-    archive
-        .write_all(
-            br#"<root><kernel name="axis_handshake"><ports>
+    let xml = r#"<root><kernel name="axis_handshake"><ports>
   <port name="s" mode="read_only" dataWidth="32"/>
   <port name="result" mode="write_only" dataWidth="32"/>
 </ports><args>
   <arg name="s" addressQualifier="4" id="0" port="s" depth="2"/>
   <arg name="result" addressQualifier="4" id="1" port="result" depth="1"/>
-</args></kernel></root>"#,
-        )
-        .expect("write kernel XML");
-    archive
-        .start_file("rtl/axis_handshake.v", opts)
-        .expect("RTL entry");
-    archive
-        .write_all(include_bytes!(
-            "../../../tapa-core/testdata/rtl/axis_handshake.v"
-        ))
-        .expect("write RTL");
-    archive.finish().expect("finish archive");
+</args></kernel></root>"#;
+    let rtl = include_str!("../../../tapa-core/testdata/rtl/axis_handshake.v");
+    write_archive(
+        &xo_path,
+        &[("kernel.xml", xml), ("rtl/axis_handshake.v", rtl)],
+    );
 
     let input = SharedMemoryQueue::create("axis_settle_input", 2, 5).expect("input queue");
     input
