@@ -60,9 +60,6 @@ pub struct AieSimDevice {
     state: State,
 }
 
-/// An output file and the words recorded on its host stream.
-type Expected = (PathBuf, Plio, Vec<u32>);
-
 enum State {
     Idle,
     /// The software run feeds copies until it closes all its streams.
@@ -89,17 +86,23 @@ impl<T: Send + 'static> Workers<T> {
 
     fn start(
         &mut self,
-        plio: &Plio,
-        work: impl FnOnce(&Plio, &AtomicBool) -> Result<T> + Send + 'static,
+        name: &str,
+        work: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
     ) -> Result<()> {
-        let (port, stop) = (plio.clone(), Arc::clone(&self.stop));
+        let stop = Arc::clone(&self.stop);
         self.threads.push_back(
             std::thread::Builder::new()
-                .name(format!("aiesim-{}", plio.name))
-                .spawn(move || work(&port, &stop))?,
+                .name(format!("aiesim-{name}"))
+                .spawn(move || work(&stop))?,
         );
         Ok(())
     }
+}
+
+fn join_worker<T>(worker: JoinHandle<Result<T>>, kind: &str, port: &Plio) -> Result<T> {
+    worker
+        .join()
+        .map_err(|_panic| FrtError::AieSim(format!("the {kind} of `{}` panicked", port.name)))?
 }
 
 impl<T> Drop for Workers<T> {
@@ -116,7 +119,7 @@ struct Run {
     started: Instant,
     exited: Arc<AtomicBool>,
     relays: Workers<()>,
-    expected: Vec<Expected>,
+    expected: Vec<Vec<u32>>, // software outputs in manifest order
     // Keep the simulator files alive through the last relay.
     dir: tempfile::TempDir,
 }
@@ -177,7 +180,7 @@ impl AieSimDevice {
         Ok(dir)
     }
 
-    fn spawn(&self, dir: tempfile::TempDir, expected: Vec<Expected>) -> Result<Run> {
+    fn spawn(&self, dir: tempfile::TempDir, expected: Vec<Vec<u32>>) -> Result<Run> {
         let simulator = self.manifest.simulator;
         let out = File::create(dir.path().join("simulator.log"))?;
         let program = match simulator {
@@ -247,12 +250,13 @@ impl AieSimDevice {
         for ((plio, gmio), queue) in self.streams().zip(queues) {
             let file = plio_file(run.dir.path(), plio, gmio);
             let exited = Arc::clone(&run.exited);
-            run.relays.start(plio, move |port, stop| {
+            let port = plio.clone();
+            run.relays.start(&plio.name, move |stop| {
                 block_sigpipe();
                 if port.input {
-                    relay_input(&file, &queue, port, &exited)
+                    relay_input(&file, &queue, &port, &exited)
                 } else {
-                    relay_output(&file, &queue, port, &exited, stop)
+                    relay_output(&file, &queue, &port, &exited, stop)
                 }
             })?;
         }
@@ -266,18 +270,16 @@ impl AieSimDevice {
         // argument and file location on the manifest throughout the run.
         for (plio, gmio) in self.streams() {
             let handle = copies.threads.pop_front().expect("one copy per stream");
-            let words = handle.join().map_err(|_panic| {
-                FrtError::AieSim(format!("the copy of `{}` panicked", plio.name))
-            })??;
-            let file = plio_file(dir.path(), plio, gmio);
+            let words = join_worker(handle, "copy", plio)?;
             if plio.input {
+                let file = plio_file(dir.path(), plio, gmio);
                 plio::write_beats(BufWriter::new(File::create(file)?), plio, words)?;
             } else {
                 if gmio {
                     let frame = plio.transfer_words.get() as usize;
                     let _ = writeln!(frames, "{}", words.len().div_ceil(frame));
                 }
-                expected.push((file, plio.clone(), words));
+                expected.push(words);
             }
         }
         std::fs::write(dir.path().join(GMIO_FRAMES_FILE), frames)?;
@@ -323,18 +325,13 @@ impl AieSimDevice {
             run.relays.stop.store(true, Ordering::Release);
             FrtError::SimFailed(status)
         });
+        // Join every relay even when the simulator or an earlier relay failed.
         for ((plio, _), handle) in self.streams().zip(run.relays.threads.drain(..)) {
-            let error = match handle.join() {
-                Ok(result) => result.err(),
-                Err(_) => Some(FrtError::AieSim(format!(
-                    "the relay of `{}` panicked",
-                    plio.name
-                ))),
-            };
+            let error = join_worker(handle, "relay", plio).err();
             failure = failure.or(error);
         }
         if failure.is_none() && !run.expected.is_empty() {
-            failure = check_outputs(&run.expected).err();
+            failure = self.check_outputs(&run).err();
         }
         if let Some(error) = failure {
             if let Ok(text) = std::fs::read_to_string(run.dir.path().join("simulator.log")) {
@@ -344,6 +341,30 @@ impl AieSimDevice {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Compares each output the simulator wrote with what software simulation
+    /// pushed on it, printing one line per output with its timing.
+    fn check_outputs(&self, run: &Run) -> Result<()> {
+        let mut differing = Vec::new();
+        let outputs = self.streams().filter(|(plio, _)| !plio.input);
+        for ((plio, gmio), want) in outputs.zip(&run.expected) {
+            let file = plio_file(run.dir.path(), plio, gmio);
+            let (line, mismatch) = plio::compare_output(&file, want, plio.transfer_words)?;
+            if mismatch.is_some() {
+                differing.push(plio.name.as_str());
+            }
+            println!("{}: {line}", plio.name);
+        }
+        if differing.is_empty() {
+            println!("AI Engine simulation matches software simulation");
+            Ok(())
+        } else {
+            Err(FrtError::AieSim(format!(
+                "AI Engine simulation differs from software simulation on {}",
+                differing.join(", ")
+            )))
+        }
     }
 }
 
@@ -356,28 +377,6 @@ fn plio_file(dir: &Path, plio: &Plio, gmio: bool) -> PathBuf {
         dir.join(OUTPUT_DIR).join("data")
     }
     .join(format!("{}.txt", plio.name))
-}
-
-/// Compares each output the simulator wrote with what software simulation
-/// pushed on it, printing one line per output with its timing.
-fn check_outputs(expected: &[Expected]) -> Result<()> {
-    let mut differing = Vec::new();
-    for (file, plio, want) in expected {
-        let (line, mismatch) = plio::compare_output(file, want, plio.transfer_words)?;
-        if mismatch.is_some() {
-            differing.push(plio.name.as_str());
-        }
-        println!("{}: {line}", plio.name);
-    }
-    if differing.is_empty() {
-        println!("AI Engine simulation matches software simulation");
-        Ok(())
-    } else {
-        Err(FrtError::AieSim(format!(
-            "AI Engine simulation differs from software simulation on {}",
-            differing.join(", ")
-        )))
-    }
 }
 
 impl Device for AieSimDevice {
@@ -442,8 +441,9 @@ impl Device for AieSimDevice {
             AieSimulation::Replay => {
                 let mut copies = Workers::default();
                 for ((port, _), queue) in self.streams().zip(queues) {
-                    copies.start(port, move |plio, stop| {
-                        Ok(queue_words(&queue, plio, stop).collect())
+                    let end = eot_offset(port);
+                    copies.start(&port.name, move |stop| {
+                        Ok(queue_words(&queue, end, stop).collect())
                     })?;
                 }
                 State::Recording { dir, copies }
@@ -511,10 +511,9 @@ const fn eot_offset(plio: &Plio) -> usize {
 /// A queue slot belongs to one element, followed by its end-of-transmission flag.
 fn queue_words<'a>(
     queue: &'a SharedMemoryQueue,
-    plio: &Plio,
+    end: usize,
     stop: &'a AtomicBool,
 ) -> impl Iterator<Item = u32> + 'a {
-    let end = eot_offset(plio);
     let mut pos = end;
     let mut slot = vec![0; queue.width()];
     std::iter::from_fn(move || {
@@ -578,7 +577,7 @@ fn relay_input(
         }
     };
     set_blocking(&pipe)?;
-    match plio::write_beats(pipe, plio, queue_words(queue, plio, exited)) {
+    match plio::write_beats(pipe, plio, queue_words(queue, eot_offset(plio), exited)) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
