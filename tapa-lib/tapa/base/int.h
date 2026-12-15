@@ -208,21 +208,15 @@ inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
       out[ai + bi] = static_cast<uint64_t>(cur);
       carry = static_cast<uint64_t>(cur >> 64);
 #else
-      // Form the same 128-bit product from 32-bit halves.
-      const uint64_t lo_mask = 0xffffffffULL;
-      const uint64_t al = x & lo_mask, ah = x >> 32;
-      const uint64_t bl = y & lo_mask, bh = y >> 32;
-      const uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
-      uint64_t mid = lh + hl;
-      uint64_t hi = hh + (mid < lh ? (1ULL << 32) : 0) + (mid >> 32);
-      uint64_t lo = ll + (mid << 32);
-      if (lo < ll) ++hi;
-      uint64_t sum = lo + out[ai + bi];
-      if (sum < lo) ++hi;
-      uint64_t total = sum + carry;
-      if (total < sum) ++hi;
-      out[ai + bi] = total;
-      carry = hi;
+      // Split the accumulator and carry too. Each partial sum is at most
+      // (2^32 - 1)^2 + 2 * (2^32 - 1) = 2^64 - 1.
+      constexpr uint64_t mask = 0xffffffff;
+      const uint64_t z = out[ai + bi];
+      const uint64_t ll = (x & mask) * (y & mask) + (z & mask) + (carry & mask);
+      const uint64_t hl = (x >> 32) * (y & mask) + (z >> 32) + (ll >> 32);
+      const uint64_t lh = (x & mask) * (y >> 32) + (carry >> 32) + (hl & mask);
+      out[ai + bi] = (lh << 32) | (ll & mask);
+      carry = (x >> 32) * (y >> 32) + (hl >> 32) + (lh >> 32);
 #endif
     }
   }
