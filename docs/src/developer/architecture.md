@@ -180,6 +180,9 @@ The crossbar's read and write register slices use one
 and sidebands together. Register type 0 bypasses storage, 1 inserts a
 single slot and higher values use a skid buffer. Synchronous reset clears
 the handshake state while the payload registers keep their clock enables.
+Both sides of the crossbar honor their per-channel register settings.
+Return traffic follows the ID of the beat leaving the master-side register.
+The memory can already be presenting another ID at that point.
 
 Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
 declaration index per parent. A separate index covers the local FSM.

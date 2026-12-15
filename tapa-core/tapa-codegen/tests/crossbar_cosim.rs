@@ -225,6 +225,14 @@ static bool run(uint64_t seed) {
   for (int i = 0; i < 8; ++i) tick();
   d->ap_rst_n = 1;
   tick();
+#ifdef BUFFERED_RESPONSES
+  // Both empty response buffers must accept a beat before arbitration.
+  if (!d->m_axi_mem_BREADY || !d->m_axi_mem_RREADY) {
+    std::puts("FAIL: master-side response buffers did not become ready");
+    delete d;
+    return false;
+  }
+#endif
   d->ap_start = 1;
   long cycle = 0;
   for (; cycle < 100000 && !d->ap_done; ++cycle) {
@@ -376,15 +384,24 @@ fn shared_memory_state(
 
 #[test]
 fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
-    // Three tasks on one memory, and two on a two-channel hmap.
-    for (masters, hmap) in [(3, false), (2, true)] {
+    // Also exercise one memory with a skid buffer on R and a simple
+    // register on B. Both IDs can then differ from the pins at the memory.
+    for (masters, hmap, buffered) in [(3, false, false), (2, true, false), (3, false, true)] {
         let (mut state, sources) = shared_memory_state(masters, hmap);
         let manifest = generate_manifest(&mut state);
         let crossbar = format!("axi_crossbar_{masters}x{}.v", if hmap { 2 } else { 1 });
+        let mut wrapper = rtl_file(&manifest, &crossbar).to_owned();
+        if buffered {
+            wrapper = wrapper.replacen(
+                "axi_crossbar #(",
+                "axi_crossbar #(.M_R_REG_TYPE(2'd2), .M_B_REG_TYPE(2'd1),",
+                1,
+            );
+        }
         let mut extra: Vec<(&str, &str)> = vec![
             ("top.v", rtl_file(&manifest, "top.v")),
             ("top_fsm.v", rtl_file(&manifest, "top_fsm.v")),
-            (crossbar.as_str(), rtl_file(&manifest, &crossbar)),
+            (crossbar.as_str(), &wrapper),
             ("master.v", MASTER),
         ];
         extra.extend(
@@ -394,6 +411,8 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
         );
         let testbench = if hmap {
             format!("#define HMAP\n{TESTBENCH}")
+        } else if buffered {
+            format!("#define BUFFERED_RESPONSES\n{TESTBENCH}")
         } else {
             TESTBENCH.to_owned()
         };
