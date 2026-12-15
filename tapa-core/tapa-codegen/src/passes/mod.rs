@@ -13,8 +13,7 @@ mod rings;
 mod s_axi;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Bound::{Included, Unbounded};
+use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::task::PortDeclarations;
@@ -94,7 +93,7 @@ fn checked_children(
     Ok(wire_prefixes(
         task,
         state.module_map.get(task_name).map(AsRef::as_ref),
-        &instances,
+        instances,
     ))
 }
 
@@ -109,50 +108,50 @@ struct WirePrefixes {
 fn wire_prefixes(
     task: &Task,
     module: Option<&VerilogModule>,
-    instances: &[String],
+    mut bases: Vec<String>,
 ) -> WirePrefixes {
-    let mut reserved: BTreeSet<Cow<'_, str>> = task
+    let mut fixed: Vec<_> = task
         .ports
         .iter()
-        .map(|port| sanitize_array_name(&port.name))
-        .chain(task.fifos.keys().map(|name| sanitize_array_name(name)))
-        .map(Cow::Owned)
-        .chain(instances.iter().map(|name| Cow::Borrowed(name.as_str())))
+        .map(|port| &port.name)
+        .chain(task.fifos.keys())
+        .map(|name| Cow::Owned(sanitize_array_name(name)))
         .collect();
     if let Some(module) = module {
-        reserved.extend(module.declared_names().map(Cow::Borrowed));
+        fixed.extend(module.declared_names().map(Cow::Borrowed));
     }
-    let occupied = |prefix: &str| {
-        reserved
-            .range::<str, _>((Included(prefix), Unbounded))
-            .next()
-            .is_some_and(|name| name.starts_with(prefix))
-    };
     let fresh = |stem: &str| {
-        let mut prefix = stem.to_owned();
-        while occupied(&prefix) {
-            prefix.push('_');
-        }
-        prefix
+        let padding = fixed
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(bases.iter().map(String::as_str))
+            .filter_map(|name| name.strip_prefix(stem))
+            .map(|tail| 1 + tail.bytes().take_while(|&b| b == b'_').count())
+            .max()
+            .unwrap_or(0);
+        format!("{stem}{}", "_".repeat(padding))
     };
     let control = fresh("__tapa_control_");
     let axi = fresh("__tapa_axi_");
-    // Check whole wire bases, including the separator. `worker`'s `_x`
-    // and `worker_`'s `x` otherwise name the same net.
-    let mut bases: Vec<_> = instances.iter().map(|name| format!("{name}__")).collect();
+    let child = fresh("__tapa_child_");
+    // Check whole wire bases. `worker`'s `_x` and `worker_`'s `x` otherwise
+    // name the same net. For disjoint bases only the last one preceding
+    // a fixed name in lexical order could be its prefix.
+    for name in &mut bases {
+        name.push_str("__");
+    }
     bases.sort_unstable();
     let needs_escape = bases.windows(2).any(|pair| pair[1].starts_with(&pair[0]))
         || bases.iter().any(|base| {
-            base.starts_with('$')
-                || occupied(base)
-                || base.starts_with(&control)
-                || base.starts_with(&axi)
+            base.starts_with('$') || base.starts_with(&control) || base.starts_with(&axi)
+        })
+        || fixed.iter().any(|name| {
+            let end = bases.partition_point(|base| base.as_str() <= name.as_ref());
+            bases[..end]
+                .last()
+                .is_some_and(|base| name.starts_with(base))
         });
-    let child = if needs_escape {
-        fresh("__tapa_child_")
-    } else {
-        String::new()
-    };
+    let child = if needs_escape { child } else { String::new() };
     WirePrefixes {
         child,
         control,
