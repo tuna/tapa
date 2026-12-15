@@ -566,9 +566,11 @@ An HLS ZIP stores each mmap element's width in the graph. Both simulators
 size the byte lanes from the master's data pins when the RTL declares
 a numeric range or simple parameter bounds. Each bound can be a decimal
 number or a parameter with a decimal default, optionally followed by `- 1`.
+The readers share the rules for escaped identifiers, parentheses and
+decimal digit separators.
 For example, HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 128`, the compiler and simulators recognize
-`[127:0]`, `[128 - 1:0]` and `[DATA_BITS - 1:0]` as the same width.
+`[127:0]`, `[(1_28 - 1):0]` and `[DATA_BITS - 1:0]` as the same width.
 Unresolved ranges fall back to the graph width. Packages with `kernel.xml`
 use the bus width in that file. For nonempty host mmaps, `frt` rounds
 simulated storage up to 4 KiB pages to accommodate the last beat.

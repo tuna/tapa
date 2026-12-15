@@ -72,30 +72,9 @@ pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     })
 }
 
-// Return Verilog words and delimiters with the tail after each one. Escaped
-// identifiers run to whitespace, even across a literal // or double quote.
-pub(crate) fn rtl_tokens(mut code: &str) -> impl Iterator<Item = (&str, &str)> {
-    static STRING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?s)^"(?:\\.|[^"\\])*""#).unwrap());
-    std::iter::from_fn(move || {
-        code = code.trim_start_matches(|c: char| {
-            !c.is_ascii_alphabetic() && !r#"_$\/"[](),;="#.contains(c)
-        });
-        let n = match code.as_bytes() {
-            [] => return None,
-            [b'\\', ..] => code.find(char::is_whitespace).unwrap_or(code.len()),
-            [b'/', b'/', ..] => code.find(['\r', '\n']).unwrap_or(code.len()),
-            [b'/', b'*', ..] => code[2..].find("*/").map_or(1, |end| end + 4),
-            [b'"', ..] => STRING.find(code).map_or(1, |m| m.end()),
-            _ => code
-                .bytes()
-                .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-                .count()
-                .max(1),
-        };
-        let word = &code[..n];
-        code = &code[n..];
-        Some((word, code))
+pub(crate) fn rtl_tokens(code: &str) -> impl Iterator<Item = (&str, &str)> {
+    tapa_protocol::verilog::tokens(code, |ch| {
+        !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '$')
     })
 }
 
@@ -146,12 +125,6 @@ impl Dut {
     fn parse(code: &str) -> Self {
         // Resolve ranges after scanning the declarations. A non-ANSI
         // module can put a parameter after the port that uses it.
-        static DEFAULT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*([0-9]+)\s*[,;)]").unwrap());
-        static RANGE: LazyLock<Regex> = LazyLock::new(|| {
-            let bound = r"\s*([\w$]+|\\\S+\s)\s*(-\s*1)?\s*";
-            Regex::new(&format!(r"^{bound}:{bound}\]")).unwrap()
-        });
         let mut parameters = HashMap::new();
         let mut declarations = Vec::new();
         let (mut declaration, mut range, mut name) = ("", None, "");
@@ -201,22 +174,17 @@ impl Dut {
             }
         }
         let parameter = |name: &str| {
-            let key = name.strip_prefix('\\').unwrap_or(name);
-            DEFAULT.captures(parameters.get(key)?)?[1]
-                .parse::<u32>()
-                .ok()
+            let mut tokens = rtl_tokens(parameters.get(name)?).map(|(t, _)| t).peekable();
+            let value = tapa_protocol::verilog::port_bound(&mut tokens, |_| None)?;
+            matches!(tokens.next(), Some("," | ";" | ")")).then_some(u32::try_from(value).ok()?)
         };
         let width = |text| {
-            let c = RANGE.captures(text)?;
-            let bound = |i: usize| {
-                let word = c[i].trim_end();
-                let value = word
-                    .parse::<usize>()
-                    .ok()
-                    .or_else(|| parameter(word).map(|v| v as usize))?;
-                value.checked_sub(usize::from(c.get(i + 1).is_some()))
-            };
-            bound(1)?.abs_diff(bound(3)?).checked_add(1)
+            let mut tokens = rtl_tokens(text).map(|(t, _)| t).peekable();
+            let msb = tapa_protocol::verilog::port_bound(&mut tokens, parameter)?;
+            tokens.next_if_eq(&":")?;
+            let lsb = tapa_protocol::verilog::port_bound(&mut tokens, parameter)?;
+            tokens.next_if_eq(&"]")?;
+            usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
         };
         let mut ports = IndexMap::with_capacity(declarations.len());
         for (name, range, dir) in declarations {
@@ -1057,6 +1025,8 @@ mod tests {
         for (mode, range, bytes) in [
             (Mode::Hls, "127:0", 16),
             (Mode::Hls, "128 - 1:0", 16),
+            (Mode::Hls, "(1_28 - 1):0", 16),
+            (Mode::Hls, "(BUS)-1:0", 16),
             (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1:0", 16),
             (Mode::Hls, "DATA_BITS-1:0", 16),
             (Mode::Hls, r"BASE:\127 ", 16),
@@ -1067,6 +1037,7 @@ mod tests {
             let dut = Dut::parse(&format!(
                 r"parameter C_M_AXI_SRC_DATA_WIDTH = 128;
                  parameter CUSTOM_WIDTH = 64 + 64;
+                 parameter BUS = (1_28);
                  input [63:0] src_r;
                  input [{range}] m_axi_src_RDATA;
                  output [{range}] m_axi_src_WDATA;

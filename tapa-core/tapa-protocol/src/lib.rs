@@ -7,6 +7,8 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub mod verilog;
+
 // ── Handshake port names ────────────────────────────────────────────
 
 pub const HANDSHAKE_CLK: &str = "ap_clk";

@@ -2,7 +2,7 @@
 
 use tapa_protocol::PortDir;
 
-use crate::expression::{expression_as_u32, tokenize_expression, Expression};
+use crate::expression::{tokenize_expression, Expression};
 use crate::module::identifier;
 use crate::param::Parameter;
 
@@ -52,24 +52,26 @@ impl Width {
     // Two u32 endpoints can describe 2^32 bits. Keep that known span
     // distinct from an opaque bound when checking declaration conflicts.
     pub(crate) fn resolve(width: Option<&Self>, parameters: &[Parameter]) -> Option<u64> {
+        fn bound(expr: &Expression, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
+            let mut words = expr
+                .iter()
+                .map(String::as_str)
+                .filter(|w| {
+                    !w.starts_with([' ', '\n']) && !w.starts_with("/*") && !w.starts_with("//")
+                })
+                .peekable();
+            let value = tapa_protocol::verilog::port_bound(&mut words, parameter)?;
+            words.next().is_none().then_some(u32::try_from(value).ok()?)
+        }
         let Some(width) = width else {
             return Some(1);
         };
-        let endpoint = |expr: &Expression| {
-            let (name, offset) = match expr.as_slice() {
-                [name] => (name, 0),
-                [name, op, one] if op == "-" && one == "1" => (name, 1),
-                _ => return expression_as_u32(expr),
-            };
-            let value = name.parse::<u32>().ok().or_else(|| {
-                let name = identifier(name);
-                let parameter = parameters.iter().find(|p| identifier(&p.name) == name)?;
-                expression_as_u32(&parameter.default)
-            })?;
-            value.checked_sub(offset)
+        let parameter = |name: &str| {
+            let param = parameters.iter().find(|p| identifier(&p.name) == name)?;
+            bound(&param.default, |_| None)
         };
-        let msb = endpoint(&width.msb)?;
-        let lsb = endpoint(&width.lsb)?;
+        let msb = bound(&width.msb, parameter)?;
+        let lsb = bound(&width.lsb, parameter)?;
         Some(u64::from(msb.abs_diff(lsb)) + 1)
     }
 }

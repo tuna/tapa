@@ -25,39 +25,11 @@ pub fn expression_as_u32(expr: &Expression) -> Option<u32> {
 /// Keep quoted strings, escaped identifiers and comments intact. Drop
 /// whitespace only where joining the tokens preserves their meaning.
 pub fn tokenize_expression(input: &str) -> Expression {
-    let separator = |ch: char| {
-        ch.is_ascii_whitespace()
-            || matches!(
-                ch,
-                ':' | '+' | '-' | '*' | '/' | '(' | ')' | '[' | ']' | '"' | '\\'
-            )
-    };
     let mut tokens = Vec::new();
-    let mut text = input.trim();
-    while let Some(first) = text.chars().next() {
-        let end = match first {
-            '\\' => text.find(|ch: char| ch.is_ascii_whitespace()),
-            '/' if text.starts_with("//") => text.find(['\r', '\n']),
-            '/' if text.starts_with("/*") => text[2..].find("*/").map(|i| i + 4),
-            '"' => {
-                let mut chars = text[1..].chars();
-                while let Some(ch) = chars.next() {
-                    match ch {
-                        '\\' => {
-                            chars.next();
-                        }
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-                Some(text.len() - chars.as_str().len())
-            }
-            ch if separator(ch) => Some(1),
-            _ => text.find(separator),
-        };
-        let (word, rest) = text.split_at(end.unwrap_or(text.len()));
+    let separate = |ch| matches!(ch, ':' | '+' | '-' | '*' | '(' | ')' | '[' | ']');
+    for (word, rest) in tapa_protocol::verilog::tokens(input.trim(), separate) {
         tokens.push(word.to_owned());
-        text = rest.trim_ascii_start();
+        let text = rest.trim_ascii_start();
         if word.starts_with("//") {
             // Even a final comment must end before the enclosing delimiter.
             tokens.push("\n".into());
