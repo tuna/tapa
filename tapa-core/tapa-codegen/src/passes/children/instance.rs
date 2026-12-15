@@ -1,7 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
@@ -16,7 +16,7 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, AxiPipeline};
+use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough};
 use crate::rtl_state::MMapConnection;
 use crate::state::ModulePorts;
 
@@ -30,40 +30,40 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
-/// Index one lazy sequence per argument, independent of the hmap's channel count.
-pub(super) fn child_mmaps<'a>(
-    connections: &'a BTreeMap<String, MMapConnection>,
-    plan: &'a [AxiPipeline<'_>],
-) -> HashMap<(&'a str, &'a str), impl Iterator<Item = ChildMmap<'a>> + Clone> {
-    let pipelines: HashMap<_, _> = plan.iter().map(AxiPipeline::child_wire).collect();
-    let count = connections.values().map(|c| c.slave_ports().len()).sum();
-    let mut children = HashMap::with_capacity(count);
-    for (parent, conn) in connections {
-        let direct = pipelines.get(parent.as_str()).copied();
-        let mut first = 0;
-        for slave in conn.slave_ports() {
-            let shared_ids = conn
-                .needs_crossbar()
-                .then_some((conn.slave_id_width(), slave.id_width));
-            let channels = crate::rtl_state::child_memory_channels(slave.channels);
-            let lanes = (first..)
-                .zip(channels)
-                .map(move |(index, channel)| ChildMmap {
-                    parent,
-                    interface: child_memory_interface(&slave.port, channel),
-                    prefix: if shared_ids.is_some() {
-                        m_axi::crossbar_slave_prefix(parent, index)
-                    } else {
-                        direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
-                    },
-                    data_width: conn.bus_width,
-                    shared_ids,
-                });
-            children.insert((slave.instance.as_str(), slave.port.as_str()), lanes);
-            first += slave.channels.unwrap_or(1) as usize;
-        }
-    }
-    children
+/// The memory plan groups `Task::arguments` in invocation and port order.
+/// Consume that same order, advancing one port and its channels at a time.
+pub(super) fn child_memory_lanes<'a>(
+    conn: &'a MMapConnection,
+    direct: Option<&'a str>,
+    (port, channel): &mut (usize, usize),
+    expected: (&str, &str),
+) -> impl Iterator<Item = ChildMmap<'a>> {
+    let slave = &conn.slave_ports()[*port];
+    assert_eq!(
+        (slave.instance.as_str(), slave.port.as_str()),
+        expected,
+        "memory planning and child wiring must follow the same argument order"
+    );
+    let first = *channel;
+    *port += 1;
+    *channel += slave.channels.unwrap_or(1) as usize;
+    let parent = conn.arg_name.as_str();
+    let shared_ids = conn
+        .needs_crossbar()
+        .then_some((conn.slave_id_width(), slave.id_width));
+    (first..)
+        .zip(crate::rtl_state::child_memory_channels(slave.channels))
+        .map(move |(index, channel)| ChildMmap {
+            parent,
+            interface: child_memory_interface(&slave.port, channel),
+            prefix: if shared_ids.is_some() {
+                m_axi::crossbar_slave_prefix(parent, index)
+            } else {
+                direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
+            },
+            data_width: conn.bus_width,
+            shared_ids,
+        })
 }
 
 impl ChildMmap<'_> {
@@ -115,11 +115,11 @@ pub(super) enum StreamSource<'a> {
     Forwarded(&'a ModulePorts<'a>),
 }
 
-impl ChildInstance<'_> {
+impl<'a> ChildInstance<'a> {
     pub(super) fn build<'p, 'm, I: IntoIterator<Item = ChildMmap<'m>>>(
         &self,
         parent: &mut Declarations<'_>,
-        mmaps: impl Fn(&str) -> I,
+        mut mmaps: impl FnMut(&str, &'a str) -> I,
         source: impl Fn(&str) -> StreamSource<'p>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
@@ -135,7 +135,7 @@ impl ChildInstance<'_> {
                 ports.push(PortArg::signal(pin, self.sig.scalar_name(port)));
             } else if let Some(wire) = arg.name() {
                 if arg.cat.is_mmap_like() {
-                    for binding in mmaps(port) {
+                    for binding in mmaps(port, wire) {
                         binding.connect(parent, &mut ports, self, arg.cat, &bridge_reset)?;
                     }
                 } else {

@@ -202,6 +202,10 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
+Each parent memory lists its child ports in graph argument order.
+Wiring follows that order and checks each instance and port against
+the plan. An `hmap` port consumes consecutive crossbar lanes.
+
 The crossbar selects a complete AXI channel payload, including its USER
 sideband, and uses `tapa_axi_register_channel` directly on both sides.
 Address decoding supplies the region. The arbiter tags the selected ID

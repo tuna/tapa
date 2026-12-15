@@ -39,8 +39,7 @@ fn check_instance(
             VerilogModule::parse("module parent(); endmodule").unwrap(),
         )
         .declarations(),
-        |port| {
-            let parent = args[port].name().unwrap();
+        |port, parent| {
             [ChildMmap {
                 parent,
                 interface: child_memory_interface(port, None),

@@ -1,6 +1,6 @@
 //! Child instance connections and local control wiring.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, PortArg};
@@ -12,7 +12,7 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{child_mmaps, ChildInstance, StreamSource};
+use super::instance::{child_memory_lanes, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
@@ -37,7 +37,8 @@ pub fn connect(
     let task = &graph.tasks[task_name];
     let ports = interfaces.get(task_name);
     let source = ControlSource::Parent(connections, ports);
-    let bindings = child_mmaps(connections, pipelines);
+    let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
+    let mut positions = HashMap::new();
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
         let local;
@@ -71,7 +72,12 @@ pub fn connect(
             };
             let child = inst.build(
                 parent,
-                |port| bindings[&(name.as_ref(), port)].clone(),
+                |port, wire| {
+                    let conn = &connections[wire];
+                    let next = positions.entry(conn.arg_name.as_str()).or_default();
+                    let direct = pipelines.get(wire).copied();
+                    child_memory_lanes(conn, direct, next, (&name, port))
+                },
                 source,
                 |port| views(child_name, port).is_some(),
                 instance_reset_exprs(routed_reset),
