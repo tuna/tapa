@@ -14,13 +14,12 @@ pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
     const MAGIC: &[u8; 8] = b"xclbin2\0";
     const EMBEDDED_METADATA: u32 = 2;
 
-    if xclbin.len() < 8 || &xclbin[..8] != MAGIC {
+    if !xclbin.starts_with(MAGIC) {
         return Err(FrtError::MetadataParse("not an xclbin2 file".into()));
     }
-    let section = xclbin_section(xclbin, EMBEDDED_METADATA).ok_or_else(|| {
+    let xml = text_section(xclbin, EMBEDDED_METADATA).ok_or_else(|| {
         FrtError::MetadataParse("EMBEDDED_METADATA section not found in xclbin".into())
     })?;
-    let xml = section.split(|byte| *byte == 0).next().unwrap_or_default();
     let text = std::str::from_utf8(xml).map_err(|error| {
         FrtError::MetadataParse(format!("EMBEDDED_METADATA is not UTF-8: {error}"))
     })?;
@@ -39,30 +38,13 @@ pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
 /// `xilinx_u250_gen3x16_xdma_4_1_202210_1`). The XML `<platform name="...">`
 /// attribute may carry a shorter value in some xclbin versions.
 pub fn extract_platform_vbnv(xclbin: &[u8]) -> Option<String> {
-    const PLATFORM_VBNV_OFFSET: usize = 352;
-    const PLATFORM_VBNV_LEN: usize = 64;
-
-    if xclbin.len() < PLATFORM_VBNV_OFFSET + PLATFORM_VBNV_LEN {
-        return None;
-    }
-    let raw = &xclbin[PLATFORM_VBNV_OFFSET..PLATFORM_VBNV_OFFSET + PLATFORM_VBNV_LEN];
-    let end = raw
-        .iter()
-        .position(|&b| b == 0)
-        .unwrap_or(PLATFORM_VBNV_LEN);
-    let s = std::str::from_utf8(&raw[..end]).ok()?.trim().to_owned();
-    if s.is_empty() {
-        return None;
-    }
-    // Validate: a Xilinx VBNV looks like "xilinx_u250_gen3x16_xdma_4_1_202210_1"
-    // — only alphanumeric, underscores, hyphens, and dots.
-    if !s
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
-    {
-        return None;
-    }
-    Some(s)
+    let name = std::str::from_utf8(before_nul(xclbin.get(352..416)?))
+        .ok()?
+        .trim();
+    let valid = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    (!name.is_empty() && valid).then(|| name.to_owned())
 }
 
 /// What an xclbin runs on, from `m_mode` in its `axlf` header (byte 332):
@@ -78,25 +60,26 @@ pub fn xclbin_target(xclbin: &[u8]) -> frt_cosim::metadata::kernel_xml::XclbinTa
     }
 }
 
-/// The payload of the first section of `kind` in an xclbin's table of
-/// contents: `m_numSections` sits at byte 448 of the `axlf` header and the
-/// 40-byte `axlf_section_header`s follow it at byte 456.
-fn xclbin_section(xclbin: &[u8], kind: u32) -> Option<&[u8]> {
-    const COUNT_OFFSET: usize = 448;
-    const SECTIONS_OFFSET: usize = 456;
-    const SECTION_HEADER: usize = 40;
-    let read_u32 = |at: usize| Some(u32::from_le_bytes(xclbin.get(at..at + 4)?.try_into().ok()?));
-    let read_u64 = |at: usize| Some(u64::from_le_bytes(xclbin.get(at..at + 8)?.try_into().ok()?));
-    let count = usize::try_from(read_u32(COUNT_OFFSET)?).ok()?;
-    (0..count).find_map(|i| {
-        let header = SECTIONS_OFFSET + i * SECTION_HEADER;
-        if read_u32(header)? != kind {
-            return None;
-        }
-        let offset = usize::try_from(read_u64(header + 24)?).ok()?;
-        let size = usize::try_from(read_u64(header + 32)?).ok()?;
-        xclbin.get(offset..offset.checked_add(size)?)
-    })
+fn before_nul(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&b| b == 0).next().unwrap_or_default()
+}
+
+/// Text in the first section of `kind` in an xclbin's table of contents.
+/// `m_numSections` sits at byte 448 of the `axlf` header and the 40-byte
+/// `axlf_section_header`s follow it at byte 456.
+fn text_section(xclbin: &[u8], kind: u32) -> Option<&[u8]> {
+    let count = u32::from_le_bytes(xclbin.get(448..452)?.try_into().ok()?);
+    let read_size = |word: &[u8]| usize::try_from(u64::from_le_bytes(word.try_into().ok()?)).ok();
+    let (headers, _) = xclbin.get(456..)?.as_chunks::<40>();
+    headers
+        .iter()
+        .take(usize::try_from(count).ok()?)
+        .filter(|header| header[..4] == kind.to_le_bytes())
+        .find_map(|header| {
+            let offset = read_size(&header[24..32])?;
+            let size = read_size(&header[32..])?;
+            xclbin.get(offset..)?.get(..size).map(before_nul)
+        })
 }
 
 /// `USER_METADATA`, where `tapa link` records the arguments of a top on
@@ -105,10 +88,9 @@ const USER_METADATA: u32 = 16;
 
 /// The arguments of a top on the AI Engine, when the xclbin is one.
 pub fn parse_aie_top_arguments(xclbin: &[u8]) -> Result<Option<TopArguments>> {
-    let Some(section) = xclbin_section(xclbin, USER_METADATA) else {
+    let Some(text) = text_section(xclbin, USER_METADATA) else {
         return Ok(None);
     };
-    let text = section.split(|b| *b == 0).next().unwrap_or_default();
     serde_json::from_slice(text)
         .map(Some)
         .map_err(|e| FrtError::MetadataParse(format!("USER_METADATA is not TAPA's: {e}")))
@@ -186,10 +168,9 @@ fn aie_u32(value: &serde_json::Value, field: &str) -> Result<u32> {
 
 /// The TAPA graph in the xclbin's `AIE_METADATA`, if it has one.
 pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
-    let Some(section) = xclbin_section(xclbin, AIE_METADATA) else {
+    let Some(text) = text_section(xclbin, AIE_METADATA) else {
         return Ok(None);
     };
-    let text = section.split(|b| *b == 0).next().unwrap_or_default();
     let json: serde_json::Value = serde_json::from_slice(text)
         .map_err(|e| FrtError::MetadataParse(format!("AIE_METADATA is not JSON: {e}")))?;
     let meta = &json["aie_metadata"];
