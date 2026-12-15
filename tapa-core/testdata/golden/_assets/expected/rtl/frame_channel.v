@@ -58,140 +58,122 @@ localparam MEM_WIDTH   = DEPTH > 1 ? $clog2(DEPTH) : 1;
 localparam INDEX_WIDTH = FRAME > 1 ? $clog2(FRAME) : 1;
 localparam COUNT_WIDTH = $clog2(BANKS + 1);
 
-(* ram_style = MEM_STYLE *)
-reg  [DATA_WIDTH-1:0] mem[0:DEPTH-1];
-wire [MEM_WIDTH-1:0]  waddr;
-wire                  wen;
-wire [DATA_WIDTH-1:0] wdata;
-wire [MEM_WIDTH-1:0]  raddr;
-wire                  ren;
-reg  [DATA_WIDTH-1:0] rdata;
+localparam LAST_INDEX = FRAME - 1;
+localparam Write = 0;
+localparam Read  = 1;
+localparam [1:0] VIEW = {R_VIEW != 0, W_VIEW != 0};
 
-always @(posedge clk) begin
-  if (wen) mem[waddr] <= wdata;
-  if (ren) rdata <= mem[raddr];
-end
+wire [1:0] take = {r_acquire_read, w_acquire_read};
+wire [1:0] give = {r_release_write, w_release_write};
+wire [1:0] ready, released, have;
+wire [BANK_WIDTH-1:0] bank [1:0];
+wire [MEM_WIDTH-1:0] addr [1:0];
+wire can_read;
+wire [1:0] step = have & {can_read, if_write};
 
-// Banks: the producer takes w_bank next, the consumer r_bank; free_banks
-// are ready for the producer, full_banks for the consumer.
-reg  [BANK_WIDTH-1:0]  w_bank;
-reg  [BANK_WIDTH-1:0]  r_bank;
-reg  [COUNT_WIDTH-1:0] free_banks;
-reg  [COUNT_WIDTH-1:0] full_banks;
-wire                   w_ready = free_banks != 0;
-wire                   r_ready = full_banks != 0;
-wire                   w_acq;
-wire                   w_rel;
-wire                   r_acq;
-wire                   r_rel;
-
-always @(posedge clk) begin
-  if (reset) begin
-    w_bank     <= {BANK_WIDTH{1'b0}};
-    r_bank     <= {BANK_WIDTH{1'b0}};
-    free_banks <= BANKS[COUNT_WIDTH-1:0];
-    full_banks <= {COUNT_WIDTH{1'b0}};
-  end else begin
-    if (w_acq) w_bank <= w_bank == BANKS - 1 ? {BANK_WIDTH{1'b0}} : w_bank + 1'b1;
-    if (r_acq) r_bank <= r_bank == BANKS - 1 ? {BANK_WIDTH{1'b0}} : r_bank + 1'b1;
-    free_banks <= free_banks - w_acq + r_rel;
-    full_banks <= full_banks - r_acq + w_rel;
-  end
-end
-
+// Each side takes its next bank in order. A release on the other side
+// makes one more bank available here, free for writing or full for reading.
+genvar side;
 generate
-  if (W_VIEW) begin : producer_view
-    assign waddr             = w_buf_address0[MEM_WIDTH-1:0];
-    assign wen               = w_buf_ce0 & w_buf_we0;
-    assign wdata             = w_buf_d0;
-    assign w_acquire_dout    = w_bank;
-    assign w_acquire_empty_n = w_ready;
-    assign w_acq             = w_acquire_read & w_ready;
-    assign w_release_full_n  = 1'b1;
-    assign w_rel             = w_release_write;
-    assign if_full_n         = 1'b0;
-  end else begin : producer_stream
-    reg                   have;
-    reg [MEM_WIDTH-1:0]   addr;
-    reg [INDEX_WIDTH-1:0] index;
-    wire push = have & if_write;
-    wire last = push & (index == FRAME - 1);
-
-    assign w_acq             = w_ready & (~have | last);
-    assign w_rel             = last;
-    assign waddr             = addr;
-    assign wen               = push;
-    assign wdata             = if_din[DATA_WIDTH-1:0];
-    assign if_full_n         = have;
-    assign w_acquire_dout    = {BANK_WIDTH{1'b0}};
-    assign w_acquire_empty_n = 1'b0;
-    assign w_release_full_n  = 1'b0;
+  for (side = 0; side < 2; side = side + 1) begin : cursor
+    // A view steps by bank at acquire, a stream by element on transfer.
+    localparam Width = VIEW[side] ? BANK_WIDTH : MEM_WIDTH;
+    localparam [31:0] Span = VIEW[side] ? BANKS : DEPTH;
+    localparam Last = {{Width{1'b0}}, Span} - 1'b1;
+    reg [Width-1:0] position;
+    reg [COUNT_WIDTH-1:0] available;
+    wire acquire;
+    assign ready[side] = available != 0;
 
     always @(posedge clk) begin
       if (reset) begin
-        have  <= 1'b0;
-        index <= {INDEX_WIDTH{1'b0}};
+        available <= side == Write ? BANKS[COUNT_WIDTH-1:0] : 0;
+        position <= 0;
       end else begin
-        if (w_acq) have <= 1'b1;
-        else if (last) have <= 1'b0;
-        if (push) index <= last ? {INDEX_WIDTH{1'b0}} : index + 1'b1;
+        available <= available - {{(COUNT_WIDTH-1){1'b0}}, acquire}
+                               + {{(COUNT_WIDTH-1){1'b0}}, released[1-side]};
+        if (VIEW[side] ? acquire : step[side])
+          position <= position == Last[Width-1:0] ? 0 : position + 1'b1;
       end
-      if (w_acq) addr <= w_bank * FRAME;
-      else if (push) addr <= addr + 1'b1;
+    end
+
+    if (VIEW[side]) begin : view
+      assign bank[side] = position;
+      assign acquire = ready[side] & take[side];
+      assign released[side] = give[side];
+      assign have[side] = 1'b0;
+      assign addr[side] = side == Write ? w_buf_address0[MEM_WIDTH-1:0]
+                                        : r_buf_address0[MEM_WIDTH-1:0];
+    end else begin : elements
+      reg active;
+      reg [INDEX_WIDTH-1:0] index;
+      wire last = step[side] & (index == LAST_INDEX[INDEX_WIDTH-1:0]);
+
+      assign acquire = ready[side] & (~active | last);
+      assign released[side] = last;
+      assign bank[side] = 0;
+      assign have[side] = active;
+      assign addr[side] = position;
+
+      always @(posedge clk) begin
+        if (reset) begin
+          active <= 1'b0;
+          index  <= 0;
+        end else begin
+          if (acquire) active <= 1'b1;
+          else if (last) active <= 1'b0;
+          if (step[side]) index <= last ? 0 : index + 1'b1;
+        end
+      end
     end
   end
+endgenerate
 
-  if (R_VIEW) begin : consumer_view
-    assign raddr             = r_buf_address0[MEM_WIDTH-1:0];
-    assign ren               = r_buf_ce0;
-    assign r_buf_q0          = rdata;
-    assign r_acquire_dout    = r_bank;
-    assign r_acquire_empty_n = r_ready;
-    assign r_acq             = r_acquire_read & r_ready;
-    assign r_release_full_n  = 1'b1;
-    assign r_rel             = r_release_write;
-    assign if_dout           = {(DATA_WIDTH + 1){1'b0}};
-    assign if_empty_n        = 1'b0;
+assign w_acquire_dout    = bank[Write];
+assign w_acquire_empty_n = VIEW[Write] & ready[Write];
+assign w_release_full_n  = VIEW[Write];
+assign if_full_n         = have[Write];
+assign r_acquire_dout    = bank[Read];
+assign r_acquire_empty_n = VIEW[Read] & ready[Read];
+assign r_release_full_n  = VIEW[Read];
+
+(* ram_style = MEM_STYLE *)
+reg [DATA_WIDTH-1:0] mem[0:DEPTH-1];
+reg [DATA_WIDTH-1:0] rdata;
+wire wen = VIEW[Write] ? w_buf_ce0 & w_buf_we0 : step[Write];
+wire ren = VIEW[Read] ? r_buf_ce0 : step[Read];
+
+always @(posedge clk) begin
+  if (wen) mem[addr[Write]] <= VIEW[Write] ? w_buf_d0 : if_din[DATA_WIDTH-1:0];
+  if (ren) rdata <= mem[addr[Read]];
+end
+
+assign r_buf_q0 = VIEW[Read] ? rdata : 0;
+generate
+  if (VIEW[Read]) begin : consumer_view
+    assign can_read = 1'b0;
+    assign if_dout = 0;
+    assign if_empty_n = 1'b0;
   end else begin : consumer_stream
-    // Reads are issued ahead into a two-entry buffer, so the stream moves
-    // one element per cycle despite the memory's read latency.
-    reg                   have;
-    reg [MEM_WIDTH-1:0]   addr;
-    reg [INDEX_WIDTH-1:0] index;
-    reg                   pending;  // a read issued last cycle: rdata holds it
-    reg [DATA_WIDTH-1:0]  head;
-    reg [DATA_WIDTH-1:0]  tail;
-    reg [1:0]             count;
-    wire pop   = if_read & (count != 2'd0);
-    wire issue = have & ({1'b0, count} + pending - pop < 3'd2);
-    wire last  = issue & (index == FRAME - 1);
-
-    assign r_acq             = r_ready & (~have | last);
-    assign r_rel             = last;
-    assign raddr             = addr;
-    assign ren               = issue;
-    assign if_dout           = {1'b0, head};
-    assign if_empty_n        = count != 2'd0;
-    assign r_buf_q0          = {DATA_WIDTH{1'b0}};
-    assign r_acquire_dout    = {BANK_WIDTH{1'b0}};
-    assign r_acquire_empty_n = 1'b0;
-    assign r_release_full_n  = 1'b0;
+    // Issue ahead into a two-entry buffer to sustain one element per
+    // cycle despite the memory's read latency.
+    reg pending;
+    reg [DATA_WIDTH-1:0] head, tail;
+    reg [1:0] count;
+    wire pop = if_read & (count != 0);
+    wire [2:0] next_count = {1'b0, count} + {2'b0, pending} - {2'b0, pop};
+    assign can_read = next_count < 3'd2;
+    assign if_dout = {1'b0, head};
+    assign if_empty_n = count != 0;
 
     always @(posedge clk) begin
       if (reset) begin
-        have    <= 1'b0;
-        index   <= {INDEX_WIDTH{1'b0}};
         pending <= 1'b0;
-        count   <= 2'd0;
+        count   <= 0;
       end else begin
-        if (r_acq) have <= 1'b1;
-        else if (last) have <= 1'b0;
-        if (issue) index <= last ? {INDEX_WIDTH{1'b0}} : index + 1'b1;
-        pending <= issue;
-        count   <= count + pending - pop;
+        pending <= step[Read];
+        count   <= next_count[1:0];
       end
-      if (r_acq) addr <= r_bank * FRAME;
-      else if (issue) addr <= addr + 1'b1;
       if (pop) begin
         head <= count == 2'd2 ? tail : rdata;
         if (count == 2'd2) tail <= rdata;
