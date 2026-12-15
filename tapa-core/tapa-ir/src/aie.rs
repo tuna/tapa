@@ -465,7 +465,6 @@ impl AiePartition {
             declarations: PortDeclarations::of_tasks(&graph.tasks),
             expanded: &expanded.live,
             top_frames,
-            run_forever: false,
             path: String::new(),
             source: String::new(),
             kernels: Vec::new(),
@@ -475,7 +474,7 @@ impl AiePartition {
         let mut partition = Self {
             kernels: unique("kernel", builder.kernels, |k| &k.name)?,
             streams: unique("stream", builder.streams, |s| &s.name)?,
-            run_forever: builder.run_forever,
+            run_forever: expanded.run_forever,
             pl_less,
         };
         partition.assign_locations(graph)?;
@@ -1274,8 +1273,8 @@ pub struct MemoryCrossing {
 }
 
 /// Mixed scopes expand on both sides. The host also expands the top and
-/// pure AI Engine scopes with memory users. Empty joined bodies need no
-/// traversal after recording the invocation's join or detach policy.
+/// pure AI Engine scopes with memory users. An empty body needs no
+/// traversal once its join or detach policy is known.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ScopeKind {
     #[default]
@@ -1298,17 +1297,19 @@ struct Leaves {
     host_entries: Saturating<usize>,
 }
 
+#[derive(Default)]
 struct Expansion<'g> {
     live: BTreeMap<&'g str, Leaves>,
     rewrite: bool,
+    run_forever: bool,
 }
 
 fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     task(graph, &graph.top)?;
     let mut wide = Vec::new();
     let mut movers = BTreeSet::new();
-    let mut rewrite = false;
-    let mut live = graph
+    let mut expanded = Expansion::default();
+    expanded.live = graph
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
@@ -1326,16 +1327,19 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                 if upper {
                     for (child, calls) in &task.tasks {
                         if calls.is_empty() {
-                            rewrite = true;
+                            expanded.rewrite = true;
                             continue;
                         }
                         let Some(child) = descendants.get(child.as_str()) else {
                             empty = false;
                             continue;
                         };
+                        // Inlining propagates detach to every lifted child.
+                        // Only a call reaching the array affects its lifetime.
+                        expanded.run_forever |= child.aie && calls.iter().any(|c| c.step < 0);
                         empty = empty
                             && child.kind == ScopeKind::Empty
-                            && calls.iter().all(|c| c.step == 0 && c.args.is_empty());
+                            && calls.iter().all(|c| c.step <= 0 && c.args.is_empty());
                         below.pl |= child.pl;
                         below.aie |= child.aie;
                         below.memory |= child.memory;
@@ -1358,7 +1362,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                 let mixed = (aie && below.pl) || (!aie && below.aie);
                 if name != graph.top && mixed {
                     below.kind = ScopeKind::Mixed;
-                    rewrite = true;
+                    expanded.rewrite = true;
                 } else {
                     below.slots = Saturating(1);
                     if name == graph.top || (aie && upper && below.memory) {
@@ -1376,15 +1380,15 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         .map_err(|error| AieError(error.to_string()))?;
     // Generated movers stay live even before PL projection instantiates them.
     for name in movers {
-        live.entry(name).or_default();
+        expanded.live.entry(name).or_default();
     }
     for owner in wide {
         expansion_counts(graph, owner, |child, _| {
-            live[child].kind == ScopeKind::Mixed
+            expanded.live[child].kind == ScopeKind::Mixed
         })
         .map_err(|error| AieError(error.to_string()))?;
     }
-    Ok(Expansion { live, rewrite })
+    Ok(expanded)
 }
 
 /// `graph` with every non-top upper task whose leaves are not all on its own
@@ -1514,7 +1518,6 @@ struct Builder<'g> {
     top: &'g Task,
     declarations: PortDeclarations<'g>,
     expanded: &'g BTreeMap<&'g str, Leaves>,
-    run_forever: bool,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
     // prefix ends, so even a deep hierarchy needs one copy of its names.
@@ -1760,7 +1763,6 @@ impl<'g> Builder<'g> {
                  AI Engine kernels run concurrently, so invoke it joined or detached"
             )));
         }
-        self.run_forever |= step < 0;
         self.path.truncate(parent.path_end);
         self.source.truncate(parent.source_end);
         let mut bindings = BTreeMap::new();

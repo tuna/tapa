@@ -140,13 +140,18 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     // H0's invoke<tapa::join, 0> creates no instances. Other still runs.
     let mut g = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
     g.validate().unwrap();
-    assert!(expansion(&g).unwrap().live["H32"].kind == ScopeKind::Empty);
     let mut derive = |step| {
-        let calls = &mut g.tasks.get_mut("H32").unwrap().tasks;
-        calls.get_mut("H31").unwrap()[0].step = step;
+        let calls = &mut g.tasks.get_mut("H1").unwrap().tasks;
+        calls.get_mut("H0").unwrap()[0].step = step;
+        // A detached call at the bottom must not force 2^32 visits.
+        if step <= 0 {
+            assert!(expansion(&g).unwrap().live["H32"].kind == ScopeKind::Empty);
+        }
         AiePartition::derive(&g, TopFrames::Gmio).map(Option::unwrap)
     };
-    assert_eq!(derive(0).unwrap().kernels.len(), 2);
+    let joined = derive(0).unwrap();
+    assert_eq!(joined.kernels.len(), 2);
+    assert!(!joined.run_forever);
     // A step on a call still applies even if the callee has no work.
     assert!(derive(-1).unwrap().run_forever);
     assert!(derive(1).unwrap_err().0.contains("sequentially"));
