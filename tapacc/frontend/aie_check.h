@@ -12,6 +12,9 @@
 
 namespace tapa::cc {
 
+// Can this definition use the exact mover splices of the owning TU?
+bool CanShareAieMovers(const clang::FunctionDecl* def, const TaskModel& task);
+
 // Follow closes to PL leaf outputs, including calls whose definitions
 // live in other translation units. No AST pointers survive Collect.
 class StreamCloses {

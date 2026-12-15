@@ -242,6 +242,52 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
               HasSubstr("#pragma HLS interface ap_fifo port = requests._"));
 }
 
+TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
+  const std::string header = R"tapa(
+    template <typename T>
+    [[tapa::target("aie")]]
+    inline void Load(tapa::async_mmap<T>& src) {
+      src.read_addr.write(0);
+      src.read_data.read();
+    }
+    [[tapa::target("aie")]]
+    inline void Store(tapa::async_mmap<int>& dst) {
+      dst.write_addr.write(0);
+      dst.write_data.write(1);
+    #ifdef ACK
+      dst.write_resp.read();
+    #endif
+    }
+  )tapa";
+  const auto build = [&](bool ack) {
+    return test_support::RunTreePipeline(
+        {{"/proj/owner.cpp", "#include \"store.h\"\n"},
+         {"/proj/top.cpp",
+          R"tapa(
+            #include "store.h"
+            void Top(tapa::mmap<int> src, tapa::mmap<int> dst) {
+              tapa::task().invoke(Load<int>, src).invoke(Store, dst);
+            }
+          )tapa",
+          {"-std=c++17", ack ? "-DACK" : "-UACK"}}},
+        "Top", {}, {"-std=c++17"}, {{"/proj/store.h", header}});
+  };
+  const auto run = build(false);
+  ASSERT_TRUE(run.ok);
+  const auto tasks = run.Graph()["tasks"];
+  const auto& mover = tasks["tapa_mover_Store_dst_writes"];
+  EXPECT_EQ(mover["srcs"], nlohmann::json::array({"owner.cpp"}));
+  EXPECT_EQ(tasks["Top"]["srcs"],
+            nlohmann::json::array({"owner.cpp", "top.cpp"}));
+  EXPECT_EQ(CountOccurrences(run.files.at("store.h"),
+                             "void tapa_mover_Store_dst_writes("),
+            1u);
+  // Only the top instantiates Load. The mover follows its wrapper.
+  EXPECT_THAT(run.files.at("top.cpp"),
+              HasSubstr("tapa::internal::serve_reads("));
+  EXPECT_TRUE(AnyDiagContains(build(true), "rewrite identically"));
+}
+
 // An AI Engine top keeps its graph's definition, and also gets the HLS stub
 // of the PL kernel that carries its frame arguments through rings where
 // only PL drives the graph (a VCK5000); synth picks one per platform.

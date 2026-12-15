@@ -166,6 +166,7 @@ class ProgramBuilder {
     // A concrete parameter expands one parameter of the primary template.
     Function* primary = nullptr;
     std::vector<unsigned> primary_params;
+    bool shared = false;
     bool hidden = false;
     bool pattern = false;
     bool selected = false;
@@ -198,6 +199,11 @@ class ProgramBuilder {
     // A wrapper follows the declaration containing the first selected invoke.
     const Function* invoker = nullptr;
     const Function* EntryOwner() const { return primary ? invoker : this; }
+    // A shared template can be visible without its specialization.
+    // Splice the concrete movers with the wrapper in that case.
+    const Function& MoverOwner() const {
+      return primary && primary->shared ? *invoker : *this;
+    }
     // The physical hierarchy uses only calls issued from the top.
     // The same source edges also retain zero-count and dormant invokes.
     bool issues_calls = false;
@@ -232,8 +238,7 @@ class ProgramBuilder {
   bool ParseTaskBody(const SourceFunction& source, Function& task,
                      FunctionNames& names);
   // Check the task and add one PL mover per memory direction in use.
-  void FillAieTask(Function& task, const clang::FunctionDecl* def,
-                   Program& view);
+  void FillAieTask(Function& task, const clang::FunctionDecl* def);
   TranslationUnit& UnitFor(const std::string& file, bool index);
   bool Fail(std::string message);
   bool ApplyTaskAnnotations();

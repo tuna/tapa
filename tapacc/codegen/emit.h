@@ -28,7 +28,7 @@ void RewriteFrameParameters(const TaskDecl& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard = {});
 
-std::string GenerateMover(const Mover& mover);
+std::string GenerateMover(const TaskModel& mover, bool writes);
 
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form

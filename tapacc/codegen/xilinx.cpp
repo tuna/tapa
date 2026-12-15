@@ -178,17 +178,17 @@ std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
   return Wrapper(task, params, sink, upper ? "" : "::" + task.readable_name);
 }
 
-std::string GenerateMover(const Mover& mover) {
+std::string GenerateMover(const TaskModel& mover, bool writes) {
   CodeSink sink(/*indent=*/true);
   std::vector<std::string> params;
-  for (const auto& port : mover.task.ports) {
+  for (const auto& port : mover.ports) {
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
                      port.element + ">& " + port.name);
     EmitStreamFifos(port, sink);
   }
-  return Wrapper(mover.task, params, sink,
-                 mover.writes ? "tapa::internal::serve_writes"
-                              : "tapa::internal::serve_reads");
+  return Wrapper(
+      mover, params, sink,
+      writes ? "tapa::internal::serve_writes" : "tapa::internal::serve_reads");
 }
 
 void Backend::RewriteDeclSignature(const TaskDecl& task,

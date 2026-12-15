@@ -178,24 +178,17 @@ struct TaskModel : TaskSignature {
 // determines which PL tasks and response ports enter the graph.
 struct AieMemory {
   std::array<TaskModel, 2> movers;
-  std::array<bool, 2> used{};
-  bool responses = false;
+  struct Channels {
+    std::array<bool, 2> active{};
+    bool responses = false;
+  } channels;
 };
 
 inline const TaskModel* Port::UsedMover(bool writes) const {
-  if (!aie_memory || !width || !aie_memory->used[writes]) return nullptr;
+  if (!aie_memory || !width || !aie_memory->channels.active[writes])
+    return nullptr;
   return &aie_memory->movers[writes];
 }
-
-// A PL task tapacc adds to serve one direction of an AI Engine task's
-// async_mmap port: a variant calling `tapa::internal::serve_reads` or
-// `serve_writes` (tapa/base/mover.h), spliced right after the AI Engine
-// task's definition under its own guard.
-struct Mover {
-  const TaskModel& task;
-  bool writes = false;
-  const clang::FunctionDecl* after = nullptr;
-};
 
 using TargetGuards = std::map<SynthTarget, std::vector<std::string>>;
 
@@ -225,8 +218,13 @@ struct Program {
     const TargetGuards* guards = nullptr;
   };
   std::map<const clang::FunctionDecl*, Definition> definitions;
-  // The movers of the AI Engine tasks this TU defines.
-  std::vector<Mover> movers;
+  // A header needs the same mover definitions in every TU that sees
+  // their insertion site, in declaration order.
+  struct MoverSite {
+    const TaskSignature& kernel;
+    const clang::FunctionDecl* after;
+  };
+  std::vector<MoverSite> mover_sites;
 };
 
 }  // namespace tapa::cc

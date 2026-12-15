@@ -111,12 +111,27 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 
   uint64_t bytes = 0;
 
+  // In a repeated definition only the kernel body can refer to its
+  // parameters. A helper sees the whole interface at the call site.
+  bool SameMovers() {
+    replay_.resize(task_.ports.size());
+    TraverseStmt(def_->getBody());
+    for (unsigned i = 0; i < replay_.size(); ++i) {
+      const auto* memory = task_.ports[i].aie_memory;
+      if (memory && (memory->channels.active != replay_[i].active ||
+                     memory->channels.responses != replay_[i].responses))
+        return false;
+    }
+    return true;
+  }
+
   void Follow(const clang::FunctionDecl* callee, Args = {}) {
     if (callee && visited_.insert(callee->getCanonicalDecl()).second)
       QueueBody(callee);
   }
 
   bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
+    if (!replay_.empty()) return true;
     const auto* object = call->getImplicitObjectArgument();
     const auto* method = call->getMethodDecl();
     if (!object || !method || !method->getDeclName().isIdentifier())
@@ -157,7 +172,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
       const auto* id = member->getMemberDecl()->getIdentifier();
       for (const auto& [name, direction, writes] : kAsyncChannels) {
         if (!id || id->getName() != name) continue;
-        use->used[writes] = true;
+        use->active[writes] = true;
         if (writes && IsInputStream(direction)) use->responses = true;
         return true;
       }
@@ -168,20 +183,24 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
     if (auto* use = Memory(ref)) {
       // A reference to the whole interface may use every channel in a helper.
-      use->used = {true, true};
+      use->active = {true, true};
       use->responses = true;
     }
     return true;
   }
 
  private:
-  AieMemory* Memory(const clang::DeclRefExpr* ref) const {
+  AieMemory::Channels* Memory(const clang::DeclRefExpr* ref) {
     if (!ref) return nullptr;
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
     if (!param || param->getDeclContext() != def_) return nullptr;
-    return task_.Parameter(param).aie_memory;
+    auto* memory = task_.Parameter(param).aie_memory;
+    if (!memory) return nullptr;
+    return replay_.empty() ? &memory->channels
+                           : &replay_[param->getFunctionScopeIndex()];
   }
 
+  std::vector<AieMemory::Channels> replay_;
   const clang::FunctionDecl* def_;
   const TaskModel& task_;
   const clang::ASTContext& ctx_;
@@ -257,8 +276,17 @@ void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
 
 }  // namespace
 
-void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
-                                 Program& view) {
+bool CanShareAieMovers(const clang::FunctionDecl* def, const TaskModel& task) {
+  // No splice is needed unless the owner actually generated a mover.
+  return std::any_of(task.ports.begin(), task.ports.end(),
+                     [](const Port& p) {
+                       return p.UsedMover(false) || p.UsedMover(true);
+                     }) &&
+         KernelVisitor(def, task).SameMovers();
+}
+
+void ProgramBuilder::FillAieTask(Function& task,
+                                 const clang::FunctionDecl* def) {
   CheckAiePorts(def, task);
   if (!task.IsAieKernel()) return;
   KernelVisitor kernel(def, task);
@@ -271,9 +299,13 @@ void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
       if (!port.UsedMover(writes)) continue;
       auto& mover = port.aie_memory->movers[writes];
       mover.readable_name = mover.name;
-      mover.ports = MoverPorts(port, writes, port.aie_memory->responses);
-      by_name_.emplace(mover.name, Entry{mover});
-      view.movers.push_back({mover, writes, def});
+      mover.ports =
+          MoverPorts(port, writes, port.aie_memory->channels.responses);
+      // A mover is self-contained. If the header defines it in multiple
+      // TUs, HLS must compile just one copy of the generated top function.
+      const auto& owner = task.MoverOwner();
+      by_name_.emplace(mover.name,
+                       Entry{mover, owner.shared ? owner.tu : nullptr});
     }
   }
 }

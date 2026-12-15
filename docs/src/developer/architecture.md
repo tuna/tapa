@@ -260,9 +260,15 @@ source's cursor, and a copied handle advances its own. An `async_mmap`
 can pass to only one child port. Each local FIFO has a link to its
 declaration for diagnostics until the parser checks its endpoints.
 Each AI Engine kernel's `async_mmap` reserves a read and a write mover.
-Only the directions the kernel uses join the task index. The retained
-graph holds no AST pointers. JSON emission uses that index and groups
-instances by child task identity in hardware name order.
+Only the directions the kernel uses join the task index. Movers follow
+the kernel definition. An implicit specialization of a shared template
+puts its movers with the wrapper because a translation unit can include
+the template without instantiating it. Shared definitions must agree on
+directions and response ports. For a mover in a shared header, the HLS
+source list contains only its owner so the generated top function links
+once. The retained graph holds no AST pointers. JSON emission uses the
+task index and groups instances by child task identity in hardware name
+order.
 
 Each binding pairs a name or converted constant with a child endpoint
 in parameter and lane order. The endpoint records the child task,

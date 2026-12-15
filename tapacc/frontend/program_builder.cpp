@@ -150,6 +150,7 @@ void ProgramBuilder::IndexDefinition(FunctionNames& names,
     owner.hidden = source.hidden;
   }
   if (!first) {
+    if (owner.tu != &tu) owner.shared = true;
     // Keep differences in input order for target selection and diagnostics.
     // A repeated header definition otherwise needs no retained copy.
     if (!owner.SameDefinition(seen) || !owner.SameSite(seen) ||
@@ -779,6 +780,11 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
   FunctionNames names(ctx);
   const auto& tu = UnitFor(names.main_file, /*index=*/false);
   const auto visible = ScanFunctions(names, view.file_funcs);
+  const auto local_definition = [&](const Function& fn) {
+    const auto it = visible.find(fn.key);
+    const auto* decl = it == visible.end() ? nullptr : it->second.decl;
+    return decl && decl->isThisDeclarationADefinition() ? decl : nullptr;
+  };
   for (const auto& [key, source] : visible) {
     const auto* def = source.decl;
     const auto* canonical = def->getCanonicalDecl();
@@ -828,6 +834,13 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
             << formal.name << task.name << std::to_string(bits) << task.loc
             << std::to_string(formal.width);
     }
+    // Reuse the owner's mover splices wherever their definition is visible.
+    // A macro changing them still fails the shared header byte comparison.
+    if (task.IsAieKernel() && def->isThisDeclarationADefinition() &&
+        (task.tu == &tu || CanShareAieMovers(def, task))) {
+      if (const auto* site = local_definition(task.MoverOwner()))
+        view.mover_sites.push_back({task, site});
+    }
     if (!task.is_template_spec) {
       view.ordinary.insert({task, def});
       continue;
@@ -837,10 +850,8 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
     if (!task.aie_entry.empty() && task.EntryOwner() != task.invoker) continue;
-    if (auto invoker = visible.find(task.invoker->key);
-        invoker != visible.end() &&
-        invoker->second.decl->isThisDeclarationADefinition())
-      view.wrappers.insert({task, def, invoker->second.decl});
+    if (const auto* invoker = local_definition(*task.invoker))
+      view.wrappers.insert({task, def, invoker});
   }
   return FillOwnedTasks(tu, view, names, visible);
 }
@@ -867,7 +878,7 @@ bool ProgramBuilder::FillOwnedTasks(const TranslationUnit& tu, Program& view,
     CompletePorts(local, task);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (task.target == SynthTarget::Aie) {
-      FillAieTask(task, local, view);
+      FillAieTask(task, local);
     } else if (stream_closes_ && task.level == TaskLevel::kLower &&
                task.target == SynthTarget::HLS) {
       leaves.emplace(local, &task);
@@ -1046,7 +1057,8 @@ std::string ProgramBuilder::EmitJson() const {
   for (const auto& [name, entry] : by_name_) {
     const auto& model = entry.model;
     auto& t = tasks[name];
-    // HLS builds the whole tree. An AI Engine kernel includes just the TU
+    // HLS builds the whole tree except a standalone mover in a shared
+    // header. An AI Engine kernel includes just the TU
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
     if (entry.tu) {
