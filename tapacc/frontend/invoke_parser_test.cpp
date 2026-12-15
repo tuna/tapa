@@ -222,6 +222,47 @@ TEST(InvokeParser, PositionsFollowTheInvokeChain) {
   EXPECT_EQ(others[1].position, 3u);
 }
 
+TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
+  constexpr char kHeader[] = R"cpp(
+    namespace std {
+    template <typename T>
+    T&& move(T&);
+    }
+    void Worker(unsigned char left, unsigned char right) {}
+    void Top() {
+      tapa::seq next{START};
+      auto& alias = next;
+      tapa::task()
+          .invoke<0, 0>(Worker, std::move(next), tapa::seq{})
+          .invoke<0, 2>(Worker, std::move(next), std::move(alias))
+          .invoke(Worker, static_cast<tapa::seq&&>(next), tapa::seq{-2});
+    }
+  )cpp";
+  const auto inspect = [&](int other) {
+    const auto source = [](int start) {
+      return "#define START " + std::to_string(start) +
+             "\n#include \"shared.h\"\n";
+    };
+    return test_support::RunTreePipeline(
+        {{"/proj/a.cpp", source(3)}, {"/proj/b.cpp", source(other)}}, "Top", {},
+        {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeader}});
+  };
+  // Distinct starts agree after conversion to the worker's port type.
+  const auto run = inspect(259);
+  ASSERT_TRUE(run.ok);
+  const auto& workers = run.Instances("Top", "Worker");
+  ASSERT_EQ(workers.size(), 3u);
+  for (unsigned i = 0; i < workers.size(); ++i) {
+    EXPECT_EQ(BoundArg<ConstantArg>(workers[i], "left").value, 3 + 2 * i);
+    EXPECT_EQ(BoundArg<ConstantArg>(workers[i], "right").value,
+              i == 2 ? 254 : 4 + 2 * i);
+  }
+  const auto mismatch = inspect(4);
+  ASSERT_FALSE(mismatch.ok);
+  ASSERT_FALSE(mismatch.diags.empty());
+  EXPECT_THAT(mismatch.diags.front(), HasSubstr("different sequence values"));
+}
+
 TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
   // The name-only overload specializes as [Func, name_size] with an empty
   // Args pack; reading template arguments positionally would misread the

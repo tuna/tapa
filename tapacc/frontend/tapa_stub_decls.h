@@ -90,7 +90,7 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
       return *this;
     }
   };
-  struct seq {};
+  struct seq { int pos = 0; };
   struct executable {};
   }  // namespace tapa
 )cpp";

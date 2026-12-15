@@ -363,6 +363,12 @@ source's cursor, and a copied handle advances its own. An `async_mmap`
 can pass to only one child port. Each local FIFO has a link to its
 declaration for diagnostics until the parser checks its endpoints.
 
+For each `tapa::seq` argument the index records the first position and
+the number of uses of that object per replica. This keeps large repeats
+compact and preserves the host's left-to-right binding order. When a
+shared upper definition supplies different sequences, the owner checks
+that each emitted lane agrees after conversion to the child port type.
+
 When a wrapper or mover crosses namespaces, the rewriter qualifies
 its parameter types from Clang declarations. A definition can use an
 alias unavailable at an earlier declaration. When the two spellings

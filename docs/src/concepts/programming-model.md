@@ -132,7 +132,8 @@ The `--bitstream` flag is what controls which backend runs:
   may also contain the child tasks and unrelated helper functions.
 - The top-level task is **called via `tapa::invoke` from the host**; never
   called directly.
-- An upper-level task body **must contain only** channel declarations and
+- An upper-level task body **must contain only** channel declarations,
+  constants, local [sequences](../reference/api.md#tapaseq), `assert`s and
   one `tapa::task().invoke(...)` chain. Scalar and mmap arguments may be
   forwarded to children, but the upper task performs no computation.
 - Streams are passed **by reference** (`tapa::istream<T>&`,
@@ -149,7 +150,7 @@ The `--bitstream` flag is what controls which backend runs:
   named `constexpr` and constant-initialized `const` integers, are converted to
   the child scalar parameter type. A scoped enum constant can bind a parameter
   of the same enum type, preserving its underlying bits.
-  Both integer constants and `tapa::seq{}` use the destination's
+  Both integer constants and `tapa::seq` indices use the destination's
   floating-point format (including `_Float16`, `__bf16`,
   `float` and `double` where supported) or its fixed-point scale, rounding
   and overflow modes. A graph constant can occupy up to 64 bits. For example,

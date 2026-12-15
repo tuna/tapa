@@ -14,6 +14,7 @@
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/JSON.h"
 
@@ -95,18 +96,46 @@ constexpr InvokeArguments::Error kUnbound{
     "parameter, or an integer constant",
     /*show_expr_kind=*/true};
 
+// Passing a seq as an rvalue does not copy it. Follow std::move and local
+// references to the object whose pos the host increments. Preserve the
+// per-invoke zero start when there is no statically known initializer.
+std::pair<const clang::VarDecl*, int64_t> SequenceStart(
+    const clang::Expr* arg, const clang::FunctionDecl* caller) {
+  auto& ctx = caller->getASTContext();
+  const clang::VarDecl* object = nullptr;
+  std::set<const clang::VarDecl*> seen;
+  while (arg && !arg->isValueDependent()) {
+    arg = arg->IgnoreImplicit()->IgnoreParenNoopCasts(ctx);
+    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(arg);
+        call && call->isCallToStdMove()) {
+      arg = call->getArg(0);
+      continue;
+    }
+    if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg)) {
+      object = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
+      if (!object || object->getDeclContext() != caller ||
+          !object->hasLocalStorage() || llvm::isa<clang::ParmVarDecl>(object) ||
+          !seen.insert(object).second)
+        break;
+      arg = object->getInit();
+      continue;
+    }
+    clang::APValue value;
+    if (arg->isCXX11ConstantExpr(ctx, &value) && value.isStruct() &&
+        value.getStructNumFields() == 1 && value.getStructField(0).isInt() &&
+        value.getStructField(0).getInt().isSignedIntN(32))
+      return {object, value.getStructField(0).getInt().getSExtValue()};
+    break;
+  }
+  return {};
+}
+
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
-InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
+InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
                                         const clang::FunctionDecl* caller,
                                         clang::QualType type) {
-  if (arg->isValueDependent() || type->isDependentType()) return &kUnbound;
   auto& ctx = caller->getASTContext();
-  const bool stream = IsStreamInterface(ClassifyTapaType(type));
-  if (!stream && kind == TapaKind::kSeq)
-    return InvokeArguments::Constant{ScalarType(ctx, type).Width(),
-                                     std::nullopt};
-
   InvokeArguments::Named binding;
   std::set<const clang::ValueDecl*> aliases;
   auto source = GetNamedSource(arg);
@@ -157,7 +186,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
   }
   if (!FitsIn64Bits(eval)) return &kWideConstant;
   const ScalarType dest(ctx, type);
-  InvokeArguments::Constant value{dest.Width(), std::nullopt};
+  InvokeArguments::Constant value{dest.Width(), std::nullopt, {}};
   if (value.width && value.width <= 64)
     value.bits = dest.Convert(eval.Val.getInt());
   return value;
@@ -167,7 +196,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, TapaKind kind,
 
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
-                                 const clang::FunctionDecl* callee)
+                                 const clang::FunctionDecl* callee,
+                                 Positions& positions)
     : arity(invoke->getNumArgs()) {
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
@@ -222,7 +252,9 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
       name.reset();
   }
-  ports.reserve(callee->getNumParams());
+  std::map<const clang::VarDecl*, std::vector<Sequence*>> uses;
+  // Keep sequence pointers stable even if the call has too many arguments.
+  ports.reserve(arity);
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
@@ -230,10 +262,43 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     const unsigned index = ports.size();
     auto& port = ports.emplace_back(PortArg{i, &kUnbound});
     // Keep the original arity for diagnostics even for an ill-formed call.
-    if (index < callee->getNumParams()) {
-      port.binding = ResolveBinding(arg, kind, caller,
-                                    callee->getParamDecl(index)->getType());
+    if (index >= callee->getNumParams() || arg->isValueDependent()) continue;
+    const auto type = callee->getParamDecl(index)->getType();
+    if (type->isDependentType()) continue;
+    const bool stream = IsStreamInterface(ClassifyTapaType(type));
+    if (stream || kind != TapaKind::kSeq) {
+      port.binding = ResolveBinding(arg, stream, caller, type);
+      continue;
     }
+    const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
+    auto& value = port.binding.emplace<Constant>(
+        Constant{ScalarType(caller->getASTContext(), type).Width(),
+                 std::nullopt,
+                 {{start}}});
+    if (object) uses[object].push_back(&value.sequences.front());
+  }
+  // Each replica binds ports left to right, so an object consumed by
+  // multiple ports advances by that many positions in every replica.
+  for (const auto& [object, bindings] : uses) {
+    auto& next =
+        positions.try_emplace(object, bindings.front()->first).first->second;
+    for (auto* sequence : bindings) {
+      sequence->first = next++;
+      if (Count() > 1) sequence->stride = bindings.size();
+    }
+    next += (Count() - 1) * static_cast<int64_t>(bindings.size());
+  }
+}
+
+// Equivalent signatures can spell different progressions that yield the
+// same bits after conversion. Check these only for lanes we actually emit.
+void InvokeArguments::IncludeSequences(const InvokeArguments& other) {
+  for (auto [a, b] : llvm::zip(ports, other.ports)) {
+    auto* value = std::get_if<Constant>(&a.binding);
+    if (!value || value->sequences.empty()) continue;
+    for (const auto& seq : std::get<Constant>(b.binding).sequences)
+      if (!llvm::is_contained(value->sequences, seq))
+        value->sequences.push_back(seq);
   }
 }
 
@@ -410,12 +475,21 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
           << std::to_string(width) << port;
       return;
     }
-    // A fresh seq{} starts at zero and advances once per replica.
-    const auto bits = value->bits ? *value->bits
-                                  : ScalarType(ctx, type).Convert(
-                                        llvm::APSInt(llvm::APInt(64, lane)));
-    instance.args.emplace_back(endpoint,
-                               ConstantArg{bits, static_cast<uint32_t>(width)});
+    auto bits = value->bits;
+    for (const auto& seq : value->sequences) {
+      const auto next = ScalarType(ctx, type).Convert(
+          llvm::APSInt::get(seq.first + lane * seq.stride));
+      if (bits && *bits != next) {
+        ReportCustomDiag(ctx, error, loc,
+                         "shared invoke supplies different sequence values "
+                         "for task port '%0' in replica %1")
+            << port << std::to_string(lane);
+        return;
+      }
+      bits = next;
+    }
+    instance.args.emplace_back(
+        endpoint, ConstantArg{*bits, static_cast<uint32_t>(width)});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ReportCustomDiag(
         ctx, error, loc,
@@ -665,15 +739,17 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   // Arguments may shift across TUs, but the owner's own arity must agree.
   bool complete = source.invalid_chain.isInvalid();
   auto next = edges.begin();
+  InvokeArguments::Positions positions;
   for (const auto& call : source.calls) {
     if (!complete || uc.HasFatalError()) break;
     if (!call.callee) continue;
-    const InvokeArguments args(call.invoke, source.decl, call.callee);
+    InvokeArguments args(call.invoke, source.decl, call.callee, positions);
     if (next == edges.end() || &next->callee != tu.Lookup(call.callee) ||
         next->args.arity != args.arity || !(next->args == args)) {
       complete = false;
       break;
     }
+    args.IncludeSequences(next->args);
     const auto& child = (next++)->callee;
     BindInvocation(uc, call, args, child,
                    task.issues_calls && child.returns &&

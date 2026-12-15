@@ -119,7 +119,8 @@ terminate on program completion.
 - A task built with HLS must not have a name beginning with `_`: Vitis HLS
   renames such a module, so `tapa analyze` rejects it.
 - An upper-level task body must contain only channel declarations,
-  constants, `assert`s, and one `tapa::task()` statement chaining every
+  constants, local [sequences](../reference/api.md#tapaseq),
+  `assert`s, and one `tapa::task()` statement chaining every
   `.invoke(...)` call. Hardware instantiates every child in the chain.
   `tapa analyze` rejects conditional invokes, including calls in the arms
   of `?:` or the right operand of `&&` or `||`. Put the choice in a leaf

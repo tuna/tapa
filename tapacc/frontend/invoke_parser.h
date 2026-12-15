@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <variant>
@@ -10,6 +11,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ExprCXX.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "program.h"
 
@@ -18,9 +20,10 @@ namespace tapa::cc {
 // Store call semantics without AST pointers. The owner's fresh parse
 // must agree before its argument positions can feed the graph.
 struct InvokeArguments {
+  using Positions = std::map<const clang::VarDecl*, int64_t>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
-                  const clang::FunctionDecl* callee);
+                  const clang::FunctionDecl* callee, Positions& positions);
 
   // A parent parameter is identified by position, a local channel by its
   // declaration in the upper body. A fixed lane belongs to that endpoint.
@@ -43,9 +46,19 @@ struct InvokeArguments {
              depth == other.depth;
     }
   };
+  struct Sequence {
+    int64_t first;
+    unsigned stride = 1;
+    bool operator==(const Sequence& other) const {
+      return first == other.first && stride == other.stride;
+    }
+  };
   struct Constant {
     uint64_t width;
-    std::optional<uint64_t> bits;  // No fixed value for a seq{}.
+    // Literals have fixed bits. A seq keeps its distinct progressions
+    // until the owner can compare the bits at the child port.
+    std::optional<uint64_t> bits;
+    llvm::SmallVector<Sequence, 1> sequences;
     bool operator==(const Constant& other) const {
       return width == other.width && bits == other.bits;
     }
@@ -78,6 +91,7 @@ struct InvokeArguments {
     return step == other.step && repeat == other.repeat && name == other.name &&
            name_error == other.name_error && ports == other.ports;
   }
+  void IncludeSequences(const InvokeArguments& other);
 };
 
 struct SourceFunction;

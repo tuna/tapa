@@ -168,8 +168,12 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
     // Keep differences in input order for target selection and diagnostics.
     // A repeated header definition otherwise needs no retained copy.
     if (!owner.SameDefinition(seen) || !owner.SameSite(seen) ||
-        owner.invokes != seen.invokes)
+        owner.invokes != seen.invokes) {
       owner.others.push_back(std::move(seen));
+    } else {
+      for (auto [a, b] : llvm::zip(owner.invokes, seen.invokes))
+        a.args.IncludeSequences(b.args);
+    }
     return;
   }
 
@@ -258,6 +262,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
     if (!source.Bind(func)) continue;
     std::vector<InvokeEdge> invokes;
+    InvokeArguments::Positions positions;
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
     for (const auto& [invoke, callee] : source.calls) {
@@ -269,7 +274,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
       invokes.push_back(
           {Bind(callee),
            PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
-           InvokeArguments(invoke, func, callee)});
+           InvokeArguments(invoke, func, callee, positions)});
     }
     if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
   }

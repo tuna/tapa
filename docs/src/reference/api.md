@@ -89,13 +89,27 @@ void Top(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
 
 ### `tapa::seq`
 
-A sequential index generator. When `tapa::seq{}` is passed as an argument to `.invoke()` with a repeat count `N`, each invocation receives a unique integer (0, 1, 2, …, N−1). Use this to distribute indexed work across task instances, such as assigning each instance its slice of a stream array.
+Each fresh `tapa::seq{}` supplies the indices 0 through N−1 to the N
+replicas of an `.invoke()` call. Use these indices to distribute work
+across task instances.
 
 ```cpp
 tapa::streams<float, 4> channels;
 tapa::task().invoke<tapa::join, 4>(Worker, channels, tapa::seq{});
 // Worker instance 0 gets channel[0], instance 1 gets channel[1], etc.
 ```
+
+To continue a sequence across arguments or calls, declare an automatic
+local `tapa::seq next;` and pass `std::move(next)` at each use. References
+to `next` share its position. Each replica takes its arguments from left
+to right, so passing the same sequence twice yields pairs (0, 1), (2, 3),
+and so on. A nonpositive repeat count consumes no positions.
+
+In C++17, `tapa::seq{5}` starts at 5. Use a compile-time integer start
+for synthesis. The position must fit in an `int` after each increment.
+If several translation units define the same upper task, `tapa analyze`
+checks each emitted sequence value after conversion to the child port
+type. A disagreement reports the port and replica.
 
 ### `tapa::executable`
 
