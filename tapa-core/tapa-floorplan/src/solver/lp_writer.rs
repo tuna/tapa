@@ -110,10 +110,7 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
 /// need to know whether the expression was constant.
 fn write_terms(out: &mut String, expr: &LinExpr) -> bool {
     let start = out.len();
-    for &(coef, var) in &expr.terms {
-        if coef == 0.0 {
-            continue;
-        }
+    for (coef, var) in expr.nonzero_terms() {
         if out.len() != start {
             out.push_str(if coef < 0.0 { " - " } else { " + " });
         } else if coef < 0.0 {

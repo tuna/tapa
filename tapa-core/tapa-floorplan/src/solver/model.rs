@@ -60,6 +60,12 @@ impl LinExpr {
         }
     }
 
+    /// The terms CBC sees. A zero coefficient, including negative zero,
+    /// contributes neither to the row nor to its rounding tolerance.
+    pub(super) fn nonzero_terms(&self) -> impl Iterator<Item = (f64, LpVar)> + '_ {
+        self.terms.iter().copied().filter(|&(coef, _)| coef != 0.0)
+    }
+
     /// Append a sparse term in model-build order.
     pub(crate) fn push(&mut self, coefficient: f64, var: LpVar) {
         self.terms.push((coefficient, var));
@@ -147,8 +153,7 @@ impl LpModel {
     /// Only continuous columns can introduce decimal output residuals
     /// after the binary choices have been read back.
     pub(crate) fn has_continuous(&self, expr: &LinExpr) -> bool {
-        expr.terms
-            .iter()
+        expr.nonzero_terms()
             .any(|(_, var)| self.vars[var.0 as usize].kind == VarKind::Continuous)
     }
 

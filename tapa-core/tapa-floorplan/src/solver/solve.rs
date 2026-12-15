@@ -1,4 +1,4 @@
-//! The [`Solver`] abstraction: turn an [`LpModel`](crate::solver::LpModel)
+//! The [`Solver`] abstraction: turn an [`LpModel`]
 //! into an [`LpSolution`]. Backends (CBC first) implement it.
 
 use std::collections::HashMap;
@@ -352,9 +352,11 @@ mod tests {
     #[test]
     fn hard_budget_checks_the_selected_resources_even_at_large_scale() {
         let (mut model, x) = binary_model();
+        // A continuous column with zero weight leaves this a hard budget.
+        let flow = model.add_continuous("flow", 0.0, 1.0);
         model.add_constraint(
             "wires",
-            LinExpr::sum([(2_000_001.0, x)]),
+            LinExpr::sum([(2_000_001.0, x), (-0.0, flow)]),
             Comparison::Le,
             2_000_000.0,
         );
@@ -362,7 +364,7 @@ mod tests {
             let mut solution = LpSolution {
                 status: LpStatus::Feasible,
                 objective: value,
-                values: [(x, value)].into(),
+                values: [(x, value), (flow, 0.0)].into(),
             };
             assert!(matches!(solution.checked_objective(&model),
                 Err(SolverError::InvalidSolution(message)) if message.contains("wires")));
