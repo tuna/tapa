@@ -639,11 +639,76 @@ impl FloorplanModel {
             "every graph vertex needs one sparse candidate row"
         );
         let mut lp = LpModel::new();
-        let x = add_assignment_vars(&mut lp, graph, &domains);
-        let y = add_edge_vars(&mut lp, graph, &domains, &x);
-        add_resource_constraints(device, &mut lp, graph, budgets, &domains, &x, &y)?;
-        add_cut_constraints(&mut lp, cuts, &y);
-        add_objective(&mut lp, graph, device, budgets, &y);
+        let mut x = Vec::with_capacity(domains.len());
+        let mut anchors = Vec::with_capacity(domains.len());
+        let resources: Vec<_> = device.placement_resources().collect();
+        let mut loads = CapacityRows {
+            ff_row: resources.iter().position(|&r| r == Resource::Ff),
+            resources,
+            fabric: BTreeMap::new(),
+            nmus: BTreeMap::new(),
+            cuts: cuts.iter().map(|cut| (cut, LinExpr::new())).collect(),
+        };
+
+        // Each x[v][i] selects one of the legal regions for vertex v.
+        for (vertex, regions) in graph.vertices().iter().zip(&domains) {
+            let labels = regions
+                .iter()
+                .map(|region| format!("x_{}_{region}", vertex.name));
+            let choices = add_one_of_k_row(&mut lp, format!("vertex_{}", vertex.name), labels);
+            for (&region, &var) in regions.iter().zip(&choices) {
+                loads.place(vertex, region, var);
+            }
+            x.push(choices);
+            anchors.push(
+                vertex
+                    .required_tag
+                    .as_deref()
+                    .and_then(|tag| device.anchor_position_quarters(tag)),
+            );
+        }
+        if let Some(region) = loads.fabric.keys().find(|r| !budgets.contains_key(*r)) {
+            return Err(IlpError::InvalidRegion(region.region_name()));
+        }
+
+        // Tagged terminals retain their physical anchors even on local edges.
+        let location = |index: usize, region: &Coor| {
+            anchors[index].unwrap_or_else(|| budgets[region].centroid)
+        };
+        // Each source-major y[e][i][j] contributes to the objective and,
+        // for a crossing, to the Head registers and cut loads.
+        let mut objective = LinExpr::new().plus_constant(1.0);
+        let edges = graph.placement_edges();
+        let mut y = Vec::with_capacity(edges.len());
+        for (ei, edge) in edges.iter().enumerate() {
+            let src = &domains[edge.src];
+            let dst = &domains[edge.dst];
+            let labels = (0..src.len() * dst.len())
+                .map(|k| format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len()));
+            let choices = add_one_of_k_row(&mut lp, format!("route_{ei}"), labels);
+            let mut vars = choices.iter();
+            for a in src {
+                let from = location(edge.src, a);
+                for (b, &var) in dst.iter().zip(&mut vars) {
+                    if a != b {
+                        loads.crossing(edge, a, b, var);
+                    }
+                    let to = location(edge.dst, b);
+                    let quarters =
+                        (from.0 - to.0).abs() + VERTICAL_DIST_PENALTY * (from.1 - to.1).abs();
+                    if quarters != 0 {
+                        objective.push(f64::from(edge.width) * quarters.as_f64() / 4.0, var);
+                    }
+                }
+            }
+            y.push(choices);
+        }
+        lp.set_objective(objective);
+        // All route choices precede the endpoint coupling and capacity rows.
+        for (ei, (edge, choices)) in edges.iter().zip(y).enumerate() {
+            couple(&mut lp, ei, &choices, &x[edge.src], &x[edge.dst]);
+        }
+        loads.emit(&mut lp, budgets);
         Ok(Self { lp, x, domains })
     }
 
@@ -672,219 +737,103 @@ impl FloorplanModel {
     }
 }
 
-/// Sparse `x[v][s]` binaries and redundant one-hot rows.
-fn add_assignment_vars(
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    domains: &[Vec<Coor>],
-) -> Vec<Vec<LpVar>> {
-    graph
-        .vertices()
-        .iter()
-        .zip(domains)
-        .map(|(vertex, regions)| {
-            let labels = regions
-                .iter()
-                .map(|region| format!("x_{}_{region}", vertex.name));
-            add_one_of_k_row(lp, format!("vertex_{}", vertex.name), labels)
-        })
-        .collect()
-}
-
-/// One choice per edge, in source-major order over its endpoint domains.
-struct EdgePlane<'a> {
-    edge: &'a PlacementEdge,
-    src: &'a [Coor],
-    dst: &'a [Coor],
-    choices: Vec<LpVar>,
-}
-
-impl EdgePlane<'_> {
-    fn terms(&self) -> impl Iterator<Item = (&PlacementEdge, &Coor, &Coor, LpVar)> {
-        self.src
-            .iter()
-            .flat_map(|src| self.dst.iter().map(move |dst| (src, dst)))
-            .zip(&self.choices)
-            .map(|((src, dst), &var)| (self.edge, src, dst, var))
+/// Row and column sums must match the endpoint assignments.
+fn couple(lp: &mut LpModel, ei: usize, choices: &[LpVar], src: &[LpVar], dst: &[LpVar]) {
+    fn coupled<'a>(choices: impl Iterator<Item = &'a LpVar>, assignment: LpVar) -> LinExpr {
+        LinExpr::sum(choices.map(|&var| (1.0, var)).chain([(-1.0, assignment)]))
     }
+    let mut bind = |name: String, terms| lp.add_constraint(name, terms, Comparison::Eq, 0.0);
+    let mut rows = choices.iter();
+    for (i, &assignment) in src.iter().enumerate() {
+        let row = rows.by_ref().take(dst.len());
+        bind(format!("edge_{ei}_src_{i}"), coupled(row, assignment));
+    }
+    for (j, &assignment) in dst.iter().enumerate() {
+        let column = choices.iter().skip(j).step_by(dst.len());
+        bind(format!("edge_{ei}_dst_{j}"), coupled(column, assignment));
+    }
+}
 
-    /// Row and column sums must match the endpoint assignments.
-    fn couple(&self, lp: &mut LpModel, ei: usize, x: &[Vec<LpVar>]) {
-        fn coupled<'a>(choices: impl Iterator<Item = &'a LpVar>, assignment: LpVar) -> LinExpr {
-            LinExpr::sum(choices.map(|&var| (1.0, var)).chain([(-1.0, assignment)]))
+/// Sparse capacity rows shared by the vertex and edge choices. Append all
+/// tasks first, then the Head registers and wires of crossing edges.
+struct CapacityRows<'a> {
+    resources: Vec<Resource>,
+    ff_row: Option<usize>,
+    fabric: BTreeMap<Coor, Vec<LinExpr>>,
+    nmus: BTreeMap<Coor, LinExpr>,
+    cuts: Vec<(&'a Cut, LinExpr)>,
+}
+
+impl CapacityRows<'_> {
+    fn place(&mut self, vertex: &Vertex, region: Coor, var: LpVar) {
+        // Keep a row for every active region and planned resource, including
+        // resources with no demand. Only NoC rows omit unused regions.
+        let rows = self
+            .fabric
+            .entry(region)
+            .or_insert_with(|| vec![LinExpr::new(); self.resources.len()]);
+        for (resource, row) in self.resources.iter().zip(rows) {
+            let amount = resource.amount(&vertex.area);
+            if amount != 0 {
+                row.push(amount.as_f64(), var);
+            }
         }
-        let mut bind = |name: String, terms| lp.add_constraint(name, terms, Comparison::Eq, 0.0);
-        let cols = self.dst.len();
-        let mut choices = self.choices.iter();
-        for (i, &assignment) in x[self.edge.src].iter().enumerate() {
-            let row = choices.by_ref().take(cols);
-            bind(format!("edge_{ei}_src_{i}"), coupled(row, assignment));
-        }
-        for (j, &assignment) in x[self.edge.dst].iter().enumerate() {
-            let column = self.choices.iter().skip(j).step_by(cols);
-            bind(format!("edge_{ei}_dst_{j}"), coupled(column, assignment));
-        }
-    }
-}
-
-/// Sparse `y[e][src_candidate][dst_candidate]` binaries.
-fn add_edge_vars<'a>(
-    lp: &mut LpModel,
-    graph: &'a FloorGraph,
-    domains: &'a [Vec<Coor>],
-    x: &[Vec<LpVar>],
-) -> Vec<EdgePlane<'a>> {
-    let mut planes = Vec::with_capacity(graph.placement_edges().len());
-    for (ei, edge) in graph.placement_edges().iter().enumerate() {
-        let src = &domains[edge.src];
-        let dst = &domains[edge.dst];
-        let labels = (0..src.len() * dst.len())
-            .map(|k| format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len()));
-        let choices = add_one_of_k_row(lp, format!("route_{ei}"), labels);
-        planes.push(EdgePlane {
-            edge,
-            src,
-            dst,
-            choices,
-        });
-    }
-    for (ei, plane) in planes.iter().enumerate() {
-        plane.couple(lp, ei, x);
-    }
-    planes
-}
-
-/// Append resource terms in model order, tasks before crossing Heads.
-/// Every candidate region has one row per planned fabric resource even
-/// when no vertex there consumes it.
-fn add_resource_constraints(
-    device: &Device,
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    budgets: &RegionBudgets,
-    domains: &[Vec<Coor>],
-    x: &[Vec<LpVar>],
-    y: &[EdgePlane<'_>],
-) -> Result<(), IlpError> {
-    let mut active = BTreeMap::new();
-    let mut nmus = BTreeMap::<_, LinExpr>::new();
-    let resources: Vec<_> = device.placement_resources().collect();
-    for ((vertex, candidates), variables) in graph.vertices().iter().zip(domains).zip(x) {
-        for (&region, &var) in candidates.iter().zip(variables) {
-            let rows = active
+        if vertex.nmus != 0 {
+            self.nmus
                 .entry(region)
-                .or_insert_with(|| vec![LinExpr::new(); resources.len()]);
-            for (resource, row) in resources.iter().zip(rows) {
-                let amount = resource.amount(&vertex.area);
-                if amount != 0 {
-                    row.push(amount.as_f64(), var);
-                }
-            }
-            if vertex.nmus != 0 {
-                nmus.entry(region)
-                    .or_default()
-                    .push(f64::from(vertex.nmus), var);
-            }
+                .or_default()
+                .push(f64::from(vertex.nmus), var);
         }
     }
 
-    // Each crossing Head needs one FF per physical wire at its source.
-    // Reverse wires start at the destination. Body sites depend on routing.
-    // Aggregated channel widths exclude individual gates' LUTs.
-    if let Some(ff) = resources.iter().position(|r| *r == Resource::Ff) {
-        for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
-            if src == dst {
-                continue;
-            }
+    fn crossing(&mut self, edge: &PlacementEdge, src: &Coor, dst: &Coor, var: LpVar) {
+        // Each direction needs one Head FF per wire at its source.
+        // The aggregate width excludes individual gates' LUTs. Routing
+        // determines where the Body registers go.
+        if let Some(ff) = self.ff_row {
             for (region, width) in [(src, edge.forward_width), (dst, edge.reverse_width)] {
                 if width != 0 {
-                    let rows = active
+                    let rows = self
+                        .fabric
                         .get_mut(region)
                         .expect("edge endpoint is a candidate");
                     rows[ff].push(f64::from(width), var);
                 }
             }
         }
-    }
-
-    for (region, rows) in active {
-        let budget = budgets
-            .get(&region)
-            .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-        for (resource, expr) in resources.iter().zip(rows) {
-            lp.add_constraint(
-                format!("node_{region}_{}_usage", resource.name()),
-                expr,
-                Comparison::Le,
-                resource.amount(&budget.area).as_f64(),
-            );
-        }
-    }
-    // NoC site rows follow all fabric rows.
-    for (region, expr) in nmus {
-        lp.add_constraint(
-            format!("node_{region}_nmu_usage"),
-            expr,
-            Comparison::Le,
-            budgets[&region].nmus.as_f64(),
-        );
-    }
-    Ok(())
-}
-
-/// Per-cut wire constraint over only the sparse route variables that exist.
-fn add_cut_constraints(lp: &mut LpModel, cuts: &[Cut], y: &[EdgePlane<'_>]) {
-    for cut in cuts {
-        // Cuts partition the same regions that supplied both endpoint
-        // domains. Crossing means exactly one end lies on the left.
-        let mut terms = LinExpr::new();
-        for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
+        // An edge crosses a cut exactly when one end lies on the left.
+        for (cut, row) in &mut self.cuts {
             if cut.lhs.contains(src) != cut.lhs.contains(dst) {
-                terms.push(f64::from(edge.width), var);
+                row.push(f64::from(edge.width), var);
             }
         }
-        lp.add_constraint(
-            format!("cut_{}_capacity", cut.name),
-            terms,
-            Comparison::Le,
-            cut.capacity.as_f64(),
-        );
     }
-}
 
-/// Width-weighted adjusted distance between physical terminals and region
-/// centroids, plus the formulation's constant one.
-fn add_objective(
-    lp: &mut LpModel,
-    graph: &FloorGraph,
-    device: &Device,
-    budgets: &RegionBudgets,
-    y: &[EdgePlane<'_>],
-) {
-    // A tagged terminal uses its measured physical anchor if available.
-    let anchors: Vec<_> = graph
-        .vertices()
-        .iter()
-        .map(|v| {
-            v.required_tag
-                .as_deref()
-                .and_then(|tag| device.anchor_position_quarters(tag))
-        })
-        .collect();
-    let location =
-        |index: usize, region: &Coor| anchors[index].unwrap_or_else(|| budgets[region].centroid);
-    let mut objective = LinExpr::new();
-    for (edge, src, dst, var) in y.iter().flat_map(EdgePlane::terms) {
-        let src_location = location(edge.src, src);
-        let dst_location = location(edge.dst, dst);
-        let distance_quarters = (src_location.0 - dst_location.0).abs()
-            + VERTICAL_DIST_PENALTY * (src_location.1 - dst_location.1).abs();
-        if distance_quarters != 0 {
-            let coefficient = f64::from(edge.width) * distance_quarters.as_f64() / 4.0;
-            objective.push(coefficient, var);
+    fn emit(self, lp: &mut LpModel, budgets: &RegionBudgets) {
+        let mut limit = |name, expr, amount: u64| {
+            lp.add_constraint(name, expr, Comparison::Le, amount.as_f64());
+        };
+        for (region, rows) in self.fabric {
+            let area = &budgets[&region].area;
+            for (resource, expr) in self.resources.iter().zip(rows) {
+                limit(
+                    format!("node_{region}_{}_usage", resource.name()),
+                    expr,
+                    resource.amount(area),
+                );
+            }
+        }
+        for (region, expr) in self.nmus {
+            limit(
+                format!("node_{region}_nmu_usage"),
+                expr,
+                budgets[&region].nmus,
+            );
+        }
+        for (cut, expr) in self.cuts {
+            limit(format!("cut_{}_capacity", cut.name), expr, cut.capacity);
         }
     }
-    lp.set_objective(objective.plus_constant(1.0));
 }
 
 /// Four times the exact midpoint, preserving quarter-unit physical anchor
