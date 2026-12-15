@@ -353,15 +353,20 @@ enum FpOp {
     AddSubtract,
     Multiply,
     UnfusedMultiplyAdd,
+    FromI32,
+    FromI64,
 }
 
 impl FpOp {
-    fn suffix(self) -> &'static str {
+    // One operand list drives the RTL pins, valid condition and DPI call.
+    fn signature(self, width: usize) -> (&'static str, usize, &'static [&'static str]) {
         match self {
-            Self::Add | Self::AddSubtract => "add",
-            Self::Subtract => "sub",
-            Self::Multiply => "mul",
-            Self::UnfusedMultiplyAdd => "unfused_madd",
+            Self::Add | Self::AddSubtract => ("add", width, &["a", "b"]),
+            Self::Subtract => ("sub", width, &["a", "b"]),
+            Self::Multiply => ("mul", width, &["a", "b"]),
+            Self::UnfusedMultiplyAdd => ("unfused_madd", width, &["a", "b", "c"]),
+            Self::FromI32 => ("from_i32", 32, &["a"]),
+            Self::FromI64 => ("from_i64", 64, &["a"]),
         }
     }
 }
@@ -399,7 +404,30 @@ fn parse_xilinx_ip<'a>(module: &'a str, tcl: &str) -> Result<Option<XilinxIp<'a>
             32
         };
         let kind = get("operation_type");
-        let op = if kind.contains("multiply_add") {
+        let op = if kind == "fixed_to_float" {
+            // Only the integer-to-single configuration with a fixed,
+            // clock-enabled pipeline has this interface and timing.
+            let supported = [
+                ("a_precision_type", "custom"),
+                ("c_a_fraction_width", "0"),
+                ("result_precision_type", "single"),
+                ("flow_control", "nonblocking"),
+                ("c_rate", "1"),
+                ("has_aclken", "true"),
+                ("has_aresetn", "false"),
+                ("has_a_tlast", "false"),
+                ("has_a_tuser", "false"),
+                ("has_result_tready", "false"),
+                ("maximum_latency", "false"),
+            ]
+            .iter()
+            .all(|&(key, value)| get(key) == value);
+            match (supported, get("c_a_exponent_width")) {
+                (true, "32") => Some(FpOp::FromI32),
+                (true, "64") => Some(FpOp::FromI64),
+                _ => None,
+            }
+        } else if kind.contains("multiply_add") {
             (width == 32 && kind.contains("unfused")).then_some(FpOp::UnfusedMultiplyAdd)
         } else if kind.contains("multiply") {
             Some(FpOp::Multiply)
@@ -674,6 +702,32 @@ set_property -dict [list CONFIG.a_precision_type Single \
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn models_integer_inputs_at_their_own_width_and_pipeline_latency() {
+        let tcl = "create_ip -name floating_point
+            CONFIG.operation_type Fixed_to_Float CONFIG.a_precision_type Custom
+            CONFIG.c_a_exponent_width 64 CONFIG.c_a_fraction_width 0
+            CONFIG.result_precision_type Single CONFIG.flow_control NonBlocking
+            CONFIG.c_rate 1 CONFIG.has_aclken true CONFIG.has_aresetn false
+            CONFIG.has_a_tlast false CONFIG.has_a_tuser false
+            CONFIG.has_result_tready false CONFIG.maximum_latency false CONFIG.c_latency 3";
+        for bits in [32, 64] {
+            let sv = render_ip("Convert_ip", &tcl.replace("64", &bits.to_string()));
+            assert!(sv.contains(&format!("wire [{}:0] s_axis_a_tdata", bits - 1)));
+            assert!(sv.contains(&format!("fp32_from_i{bits}(s_axis_a_tdata)")));
+            assert!(sv.contains("= pipe[2]"));
+            assert!(!sv.contains("s_axis_b"));
+        }
+        for unsupported in [
+            tcl.replace("width 0", "width 8"),
+            tcl.replace("NonBlocking", "Blocking"),
+        ] {
+            assert!(parse_xilinx_ip("Convert_ip", &unsupported)
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]

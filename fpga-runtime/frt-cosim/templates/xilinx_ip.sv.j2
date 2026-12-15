@@ -17,26 +17,25 @@ end
 module {{ module }} (
 {%- match kind %}
 {%- when IpKind::FloatingPoint with (op) %}
-{%- let madd = *op == FpOp::UnfusedMultiplyAdd -%}
+{%- let (suffix, bits, inputs) = op.signature(*width) -%}
 {%- let both = *op == FpOp::AddSubtract -%}
 {%- let ty %}{% if width == 64 %}long{% endif %}int unsigned{% endlet -%}
+{%- let arg_ty %}{% if bits == 64 %}long{% endif %}int unsigned{% endlet -%}
+{%- let args %}{% for pin in inputs %}s_axis_{{ pin }}_tdata{% if !loop.last %}, {% endif %}{% endfor %}{% endlet -%}
 {%- let result -%}
-    {% if both %}(s_axis_operation_tdata[0] ? fp{{ width }}_sub(s_axis_a_tdata, s_axis_b_tdata) : {% endif -%}
-    fp{{ width }}_{{ op.suffix() }}(s_axis_a_tdata, s_axis_b_tdata{% if madd %}, s_axis_c_tdata{% endif %}){% if both %}){% endif %}
+    {% if both %}(s_axis_operation_tdata[0] ? fp{{ width }}_sub({{ args }}) : {% endif -%}
+    fp{{ width }}_{{ suffix }}({{ args }}){% if both %}){% endif %}
 {%- endlet -%}
 {%- let valid -%}
-    s_axis_a_tvalid & s_axis_b_tvalid{% if madd %} & s_axis_c_tvalid{% else if both %} & s_axis_operation_tvalid{% endif %}
+    {% for pin in inputs %}s_axis_{{ pin }}_tvalid{% if !loop.last %} & {% endif %}{% endfor %}{% if both %} & s_axis_operation_tvalid{% endif %}
 {%- endlet %}
     input  wire        aclk,
     input  wire        aclken,
-    input  wire        s_axis_a_tvalid,
-    input  wire [{{ width - 1 }}:0] s_axis_a_tdata,
-    input  wire        s_axis_b_tvalid,
-    input  wire [{{ width - 1 }}:0] s_axis_b_tdata,
-{%- if madd %}
-    input  wire        s_axis_c_tvalid,
-    input  wire [{{ width - 1 }}:0] s_axis_c_tdata,
-{%- else if both %}
+{%- for pin in inputs %}
+    input  wire        s_axis_{{ pin }}_tvalid,
+    input  wire [{{ bits - 1 }}:0] s_axis_{{ pin }}_tdata,
+{%- endfor %}
+{%- if both %}
     input  wire        s_axis_operation_tvalid,
     input  wire [7:0] s_axis_operation_tdata,
 {%- endif %}
@@ -45,7 +44,7 @@ module {{ module }} (
     output wire [{{ width - 1 }}:0] m_axis_result_tdata
 );
 
-import "DPI-C" function {{ ty }} fp{{ width }}_{{ op.suffix() }}(input {{ ty }} a, input {{ ty }} b{% if madd %}, input {{ ty }} c{% endif %});
+import "DPI-C" function {{ ty }} fp{{ width }}_{{ suffix }}({% for pin in inputs %}input {{ arg_ty }} {{ pin }}{% if !loop.last %}, {% endif %}{% endfor %});
 {%- if both %}
 import "DPI-C" function {{ ty }} fp{{ width }}_sub(input {{ ty }} a, input {{ ty }} b);
 {%- endif %}

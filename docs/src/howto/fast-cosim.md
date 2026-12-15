@@ -50,7 +50,11 @@ Verilator generates models for supported HLS floating-point and unsigned
 divider IP from the packaged Tcl configuration, including the declared
 latency and clock enable. A shared add/subtract unit selects subtraction
 with bit 0 of the operation input. Single-precision unfused multiply-add
-rounds the product before addition. For unsigned division, the quotient
+rounds the product before addition. For the nonblocking Vitis HLS
+`Fixed_to_Float` pipeline with an explicit latency and one input per
+enabled clock, signed 32-bit and 64-bit integers convert directly to
+single precision. This model requires zero fractional input bits and
+has no reset or output backpressure. For unsigned division, the quotient
 occupies the high bits and the remainder occupies the low bits. The
 divider requires positive operand widths and latency. Cosim reports an
 error if the combined output width overflows.
