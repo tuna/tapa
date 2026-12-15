@@ -68,6 +68,34 @@ impl LpSolution {
     /// Verify the incumbent and return the model cost of its assignment.
     /// Each backend checks its reported cost against this value.
     pub(crate) fn checked_objective(&mut self, model: &LpModel) -> Result<f64, SolverError> {
+        let values = self.normalized_values(model)?;
+        for constraint in &model.constraints {
+            let (lhs, activity) = evaluate(&values, &constraint.expr)?;
+            // A relative allowance on a hard budget would admit a whole
+            // extra wire or resource on a sufficiently large design.
+            let tolerance = if model.has_continuous(&constraint.expr) {
+                scaled_tolerance([activity, constraint.rhs])
+            } else {
+                SOLUTION_TOLERANCE
+            };
+            let satisfied = match constraint.op {
+                Comparison::Le => lhs <= constraint.rhs + tolerance,
+                Comparison::Eq => (lhs - constraint.rhs).abs() <= tolerance,
+            };
+            if !satisfied {
+                return Err(SolverError::InvalidSolution(format!(
+                    "constraint `{}` is violated: {lhs} {:?} {}",
+                    constraint.name, constraint.op, constraint.rhs,
+                )));
+            }
+        }
+
+        evaluate(&values, &model.objective).map(|(value, _)| value)
+    }
+
+    /// Verify and normalize each column once. Index the resulting values
+    /// by model order for every constraint and objective term.
+    fn normalized_values(&mut self, model: &LpModel) -> Result<Vec<f64>, SolverError> {
         if self.values.len() != model.vars.len() {
             return Err(SolverError::InvalidSolution(format!(
                 "the incumbent contains {} values for a {}-variable model",
@@ -76,6 +104,7 @@ impl LpSolution {
             )));
         }
 
+        let mut values = Vec::with_capacity(model.vars.len());
         for (index, definition) in model.vars.iter().enumerate() {
             let var = LpVar(u32::try_from(index).expect("variable count fits u32"));
             let value = self.values.get_mut(&var).ok_or_else(|| {
@@ -103,52 +132,31 @@ impl LpSolution {
                     )));
                 }
             }
+            values.push(*value);
         }
-
-        for constraint in &model.constraints {
-            let (lhs, activity) = self.evaluate(&constraint.expr)?;
-            // A relative allowance on a hard budget would admit a whole
-            // extra wire or resource on a sufficiently large design.
-            let tolerance = if model.has_continuous(&constraint.expr) {
-                scaled_tolerance([activity, constraint.rhs])
-            } else {
-                SOLUTION_TOLERANCE
-            };
-            let satisfied = match constraint.op {
-                Comparison::Le => lhs <= constraint.rhs + tolerance,
-                Comparison::Eq => (lhs - constraint.rhs).abs() <= tolerance,
-            };
-            if !satisfied {
-                return Err(SolverError::InvalidSolution(format!(
-                    "constraint `{}` is violated: {lhs} {:?} {}",
-                    constraint.name, constraint.op, constraint.rhs,
-                )));
-            }
-        }
-
-        self.evaluate(&model.objective).map(|(value, _)| value)
+        Ok(values)
     }
+}
 
-    // A small residual can come from cancellation of large terms. Accumulate
-    // absolute activity alongside the sum so each variable is read only once.
-    fn evaluate(&self, expression: &LinExpr) -> Result<(f64, f64), SolverError> {
-        let mut value = expression.constant;
-        let mut activity = value.abs();
-        for (coefficient, var) in &expression.terms {
-            let variable = self.values.get(var).ok_or_else(|| {
-                SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
-            })?;
-            let term = coefficient * variable;
-            value += term;
-            activity += term.abs();
-        }
-        if !value.is_finite() || !activity.is_finite() {
-            return Err(SolverError::InvalidSolution(
-                "evaluating the incumbent produced a non-finite value".to_string(),
-            ));
-        }
-        Ok((value, activity))
+// A small residual can come from cancellation of large terms. Accumulate
+// absolute activity alongside the sum so each variable is read only once.
+fn evaluate(values: &[f64], expression: &LinExpr) -> Result<(f64, f64), SolverError> {
+    let mut value = expression.constant;
+    let mut activity = value.abs();
+    for (coefficient, var) in &expression.terms {
+        let variable = values.get(var.0 as usize).ok_or_else(|| {
+            SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
+        })?;
+        let term = coefficient * variable;
+        value += term;
+        activity += term.abs();
     }
+    if !value.is_finite() || !activity.is_finite() {
+        return Err(SolverError::InvalidSolution(
+            "evaluating the incumbent produced a non-finite value".to_string(),
+        ));
+    }
+    Ok((value, activity))
 }
 
 pub(super) fn scaled_tolerance(values: impl IntoIterator<Item = f64>) -> f64 {
@@ -374,9 +382,9 @@ mod tests {
     #[test]
     fn incumbent_validation_accepts_scaled_constraint_rounding_residual() {
         let (model, mut incumbent) = bound_model_with_reported_max(0.283_873_41);
-        let (evaluated_residual, _) = incumbent
-            .evaluate(&model.constraints[0].expr)
-            .expect("finite residual");
+        let values = incumbent.normalized_values(&model).expect("variables");
+        let (evaluated_residual, _) =
+            evaluate(&values, &model.constraints[0].expr).expect("finite residual");
         assert!((evaluated_residual - 0.000_015_430_000_075_866_7).abs() < 1e-15);
         assert!(evaluated_residual > SOLUTION_TOLERANCE);
         incumbent
