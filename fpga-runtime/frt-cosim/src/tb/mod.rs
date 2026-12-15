@@ -812,22 +812,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn scalar_spec(mode: Mode, register_map: HashMap<String, u32>) -> KernelSpec {
-        KernelSpec {
-            top_name: "Top".to_owned(),
-            mode,
-            args: vec![ArgSpec::new(
-                0,
-                "n".to_owned(),
-                ArgKind::Scalar { width: 32 },
-            )],
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: register_map,
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
-        }
+        let scalar = ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 });
+        let mut spec = KernelSpec::new("Top".into(), mode, vec![scalar]);
+        spec.scalar_register_map = register_map;
+        spec
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {

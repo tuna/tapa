@@ -249,17 +249,10 @@ mod tests {
     use crate::metadata::{ArgSpec, Mode, StreamDir};
 
     fn make_spec() -> KernelSpec {
-        KernelSpec {
-            top_name: "vadd".into(),
-            mode: Mode::Hls,
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: HashMap::new(),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
-            args: vec![
+        KernelSpec::new(
+            "vadd".into(),
+            Mode::Hls,
+            vec![
                 ArgSpec::new(
                     0,
                     "a".into(),
@@ -279,7 +272,7 @@ mod tests {
                     },
                 ),
             ],
-        }
+        )
     }
 
     #[test]

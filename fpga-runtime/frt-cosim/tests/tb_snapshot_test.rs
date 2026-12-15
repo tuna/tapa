@@ -1,213 +1,164 @@
-use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir};
+use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
 use frt_cosim::tb::verilator::VerilatorTbGenerator;
+use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
 use std::collections::HashMap;
+use std::path::Path;
 
-fn hls_verilog_files() -> Vec<std::path::PathBuf> {
-    vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vadd.v")]
-}
+const DPI_LIB: &str = "/path/to/frt_dpi_xsim.so";
+const PART: &str = "xc7a100tcsg324-1";
 
-fn hls_spec() -> KernelSpec {
-    KernelSpec {
-        top_name: "vadd".into(),
-        mode: Mode::Hls,
-        part_num: None,
-        verilog_files: hls_verilog_files(),
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(
-                0,
-                "a".into(),
-                ArgKind::Mmap {
-                    data_width: 512,
-                    addr_width: 64,
-                },
-            ),
-            ArgSpec::new(1, "n".into(), ArgKind::Scalar { width: 32 }),
-            ArgSpec::new(
-                2,
-                "s".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 16,
-                    dir: StreamDir::In,
-                    protocol: frt_cosim::metadata::StreamProtocol::ApFifo,
-                },
-            ),
-        ],
-    }
-}
-
-fn vitis_spec() -> KernelSpec {
-    KernelSpec {
-        top_name: "vadd".into(),
-        mode: Mode::Vitis,
-        part_num: Some("xc7a100tcsg324-1".into()),
-        verilog_files: vec![],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::from([("a".into(), 0x10u32), ("n".into(), 0x1cu32)]),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(
-                0,
-                "a".into(),
-                ArgKind::Mmap {
-                    data_width: 32,
-                    addr_width: 64,
-                },
-            ),
-            ArgSpec::new(
-                1,
-                "s".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 8,
-                    dir: StreamDir::In,
-                    protocol: frt_cosim::metadata::StreamProtocol::Axis,
-                },
-            ),
-            ArgSpec::new(2, "n".into(), ArgKind::Scalar { width: 32 }),
-        ],
-    }
-}
-
-fn vitis_stream_out_spec() -> KernelSpec {
-    KernelSpec {
-        top_name: "vadd".into(),
-        mode: Mode::Vitis,
-        part_num: Some("xc7a100tcsg324-1".into()),
-        verilog_files: vec![],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::from([("n".into(), 0x10u32)]),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
-            ArgSpec::new(
-                1,
-                "s_out".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 8,
-                    dir: StreamDir::Out,
-                    protocol: frt_cosim::metadata::StreamProtocol::Axis,
-                },
-            ),
-        ],
-    }
-}
-
-fn two_stream_out_spec(mode: Mode) -> KernelSpec {
-    let protocol = match mode {
-        Mode::Hls => frt_cosim::metadata::StreamProtocol::ApFifo,
-        Mode::Vitis => frt_cosim::metadata::StreamProtocol::Axis,
-    };
-    let verilog_files = if mode == Mode::Hls {
-        hls_verilog_files()
-    } else {
-        vec![]
+fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec {
+    let (part_num, verilog_files) = match mode {
+        Mode::Hls => (
+            None,
+            vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vadd.v")],
+        ),
+        Mode::Vitis => (Some(PART.into()), vec![]),
     };
     KernelSpec {
         top_name: "vadd".into(),
         mode,
-        part_num: Some("xc7a100tcsg324-1".into()),
+        args,
+        part_num,
         verilog_files,
         tcl_files: vec![],
         xci_files: vec![],
-        scalar_register_map: HashMap::from([("n".into(), 0x10u32)]),
+        scalar_register_map: registers
+            .iter()
+            .map(|&(name, offset)| (name.into(), offset))
+            .collect(),
         host_tasks: Vec::new(),
         rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
-            ArgSpec::new(
-                1,
-                "s_out".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 8,
-                    dir: StreamDir::Out,
-                    protocol: protocol.clone(),
-                },
-            ),
-            ArgSpec::new(
-                2,
-                "t_out".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 8,
-                    dir: StreamDir::Out,
-                    protocol,
-                },
-            ),
-        ],
     }
+}
+
+fn buffer(name: &str, data_width: u32) -> ArgSpec {
+    ArgSpec::new(
+        0,
+        name.into(),
+        ArgKind::Mmap {
+            data_width,
+            addr_width: 64,
+        },
+    )
+}
+
+fn scalar(id: u32) -> ArgSpec {
+    ArgSpec::new(id, "n".into(), ArgKind::Scalar { width: 32 })
+}
+
+fn stream(id: u32, name: &str, dir: StreamDir, protocol: StreamProtocol, depth: u32) -> ArgSpec {
+    ArgSpec::new(
+        id,
+        name.into(),
+        ArgKind::Stream {
+            width: 32,
+            depth,
+            dir,
+            protocol,
+        },
+    )
+}
+
+fn hls_spec() -> KernelSpec {
+    let input = stream(2, "s", StreamDir::In, StreamProtocol::ApFifo, 16);
+    vadd(
+        Mode::Hls,
+        vec![buffer("a", 512), scalar(1), input],
+        &[("n", 0x18)],
+    )
+}
+
+fn vitis_spec() -> KernelSpec {
+    let input = stream(1, "s", StreamDir::In, StreamProtocol::Axis, 8);
+    vadd(
+        Mode::Vitis,
+        vec![buffer("a", 32), input, scalar(2)],
+        &[("a", 0x10), ("n", 0x1c)],
+    )
 }
 
 fn banked_hls_spec() -> KernelSpec {
-    KernelSpec {
-        top_name: "Bandwidth".into(),
-        mode: Mode::Hls,
-        part_num: None,
-        verilog_files: vec![],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(
-                0,
-                "chan[0]".into(),
-                ArgKind::Mmap {
-                    data_width: 512,
-                    addr_width: 64,
-                },
-            ),
-            ArgSpec::new(1, "n".into(), ArgKind::Scalar { width: 32 }),
-        ],
-    }
+    let mut spec = vadd(
+        Mode::Hls,
+        vec![buffer("chan[0]", 512), scalar(1)],
+        &[("n", 0x18)],
+    );
+    spec.top_name = "Bandwidth".into();
+    spec.verilog_files.clear();
+    spec
+}
+
+fn vitis_stream_out_spec() -> KernelSpec {
+    let output = stream(1, "s_out", StreamDir::Out, StreamProtocol::Axis, 8);
+    vadd(Mode::Vitis, vec![scalar(0), output], &[("n", 0x10)])
 }
 
 fn hls_stream_out_spec() -> KernelSpec {
-    KernelSpec {
-        top_name: "vadd".into(),
-        mode: Mode::Hls,
-        part_num: None,
-        verilog_files: hls_verilog_files(),
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::from([("n".into(), 0x18u32)]),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-        args: vec![
-            ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 }),
-            ArgSpec::new(
-                1,
-                "s_out".into(),
-                ArgKind::Stream {
-                    width: 32,
-                    depth: 16,
-                    dir: StreamDir::Out,
-                    protocol: frt_cosim::metadata::StreamProtocol::ApFifo,
-                },
-            ),
-        ],
-    }
+    let output = stream(1, "s_out", StreamDir::Out, StreamProtocol::ApFifo, 16);
+    vadd(Mode::Hls, vec![scalar(0), output], &[("n", 0x18)])
+}
+
+fn two_stream_out_spec(mode: Mode) -> KernelSpec {
+    let protocol = match mode {
+        Mode::Hls => StreamProtocol::ApFifo,
+        Mode::Vitis => StreamProtocol::Axis,
+    };
+    let s = stream(1, "s_out", StreamDir::Out, protocol.clone(), 8);
+    let t = stream(2, "t_out", StreamDir::Out, protocol, 8);
+    let mut spec = vadd(mode, vec![scalar(0), s, t], &[("n", 0x10)]);
+    spec.part_num = Some(PART.into());
+    spec
+}
+
+fn bases(spec: &KernelSpec) -> HashMap<String, u64> {
+    spec.args
+        .iter()
+        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
+        .map(|arg| (arg.name.clone(), 0x1000_0000))
+        .collect()
+}
+
+fn values(spec: &KernelSpec, n: u32) -> HashMap<u32, Vec<u8>> {
+    let scalar = spec.args.iter().find(|arg| arg.name == "n").unwrap();
+    HashMap::from([(scalar.id, n.to_le_bytes().to_vec())])
+}
+
+fn verilator(spec: &KernelSpec) -> String {
+    VerilatorTbGenerator::new(spec, &bases(spec), &values(spec, 7))
+        .render_tb()
+        .unwrap()
+}
+
+fn xsim(spec: &KernelSpec, n: u32) -> String {
+    XsimTbGenerator::new(
+        spec,
+        Path::new(DPI_LIB),
+        &bases(spec),
+        &values(spec, n),
+        PART,
+        XsimOptions::default(),
+    )
+    .render_tb()
+    .unwrap()
+}
+
+fn tcl(spec: &KernelSpec, options: XsimOptions) -> String {
+    XsimTbGenerator::new(
+        spec,
+        Path::new(DPI_LIB),
+        &HashMap::new(),
+        &HashMap::new(),
+        PART,
+        options,
+    )
+    .render_tcl(Path::new("/tmp/tb"))
+    .unwrap()
 }
 
 #[test]
 fn verilator_hls_tb_snapshot() {
-    let spec = hls_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&hls_spec());
     assert!(tb.contains("service_all_axi"));
     assert!(tb.contains("tapa_stream_try_read"));
     assert!(tb.contains("tapa_stream_try_write"));
@@ -220,11 +171,7 @@ fn verilator_hls_tb_snapshot() {
 
 #[test]
 fn verilator_models_device_memory_as_a_flat_array_per_port() {
-    let spec = hls_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&hls_spec());
 
     // One region per port: the host's segment for it, mapped in.
     assert!(
@@ -241,11 +188,7 @@ fn verilator_models_device_memory_as_a_flat_array_per_port() {
 
 #[test]
 fn verilator_hls_escapes_banked_mmap_names() {
-    let spec = banked_hls_spec();
-    let base_addrs = std::collections::HashMap::from([("chan[0]".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&banked_hls_spec());
     // Setup uses the conventional array spelling before Verilator emits its header.
     assert!(tb.contains("rd_q_chan_0"), "{tb}");
     assert!(tb.contains("dut->m_axi_chan_0_ARREADY"), "{tb}");
@@ -255,26 +198,13 @@ fn verilator_hls_escapes_banked_mmap_names() {
 
 #[test]
 fn xsim_hls_tb_snapshot() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     let spec = hls_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![3u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&spec, 3);
     assert!(tb.contains("module tb_vadd"));
     assert!(tb.contains("tapa_axi_read"));
     assert!(tb.contains("repeat (2) @(posedge ap_clk);"));
     assert!(!tb.contains("simulation timeout"));
-    let tcl = generator
-        .render_tcl(std::path::Path::new("/tmp/tb"))
-        .expect("render tcl");
+    let tcl = tcl(&spec, XsimOptions::default());
     assert!(tcl.contains("set_property top tb_vadd"));
     assert!(tcl.contains("set_property XELAB.MT_LEVEL off [get_filesets sim_1]"));
     assert!(
@@ -308,24 +238,13 @@ fn xsim_hls_tb_snapshot() {
 
 #[test]
 fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = vitis_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(2u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
+    let tcl = tcl(
+        &vitis_spec(),
         XsimOptions {
             start_gui: true,
             ..XsimOptions::default()
         },
     );
-    let tcl = generator
-        .render_tcl(std::path::Path::new("/tmp/tb"))
-        .expect("render tcl");
     assert!(!tcl.contains("-scripts_only"), "{tcl}");
     assert!(tcl.contains("launch_simulation"), "{tcl}");
     // The GUI stays open for inspection once the run finishes.
@@ -334,19 +253,7 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = hls_stream_out_spec();
-    let base_addrs = HashMap::new();
-    let scalar_vals = std::collections::HashMap::from([(0u32, vec![3u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&hls_stream_out_spec(), 3);
     assert!(tb.contains("always @(posedge ap_clk) begin"));
     assert!(tb.contains("stream_out_full_n_s_out <= tapa_hls_stream_ostream_step("));
     assert!(tb.contains("stream_out_full_n_s_out && stream_out_write_s_out,"));
@@ -354,19 +261,7 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
 
 #[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = hls_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![3u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&hls_spec(), 3);
     let step_idx = tb
         .find("stream_in_have_next_s = tapa_stream_istream_step(")
         .expect("istream step");
@@ -388,11 +283,7 @@ fn xsim_hls_stream_input_refills_without_bubble() {
 
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
-    let spec = hls_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&hls_spec());
     assert!(
         tb.contains("stream_in_have_s = tapa_stream_istream_step("),
         "{tb}"
@@ -411,19 +302,7 @@ fn verilator_hls_stream_input_refills_without_bubble() {
 
 #[test]
 fn xsim_hls_escapes_banked_mmap_names() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = banked_hls_spec();
-    let base_addrs = std::collections::HashMap::from([("chan[0]".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(1u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&banked_hls_spec(), 7);
     assert!(tb.contains("m_axi_chan__05b0__05d_ARADDR"));
     assert!(tb.contains("\\m_axi_chan[0]_ARADDR"));
     assert!(tb.contains("\\chan[0]_offset"));
@@ -431,7 +310,6 @@ fn xsim_hls_escapes_banked_mmap_names() {
 
 #[test]
 fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     let mut spec = frt_cosim::metadata::xo::parse_kernel_xml(
         r#"<kernel name="Top">
             <arg id="0" name="a" addressQualifier="1" port="m_axi_gmem"/>
@@ -475,19 +353,7 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
 
 #[test]
 fn xsim_vitis_tb_contains_control_sequence() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = vitis_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(2u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&vitis_spec(), 7);
     assert!(tb.contains("task automatic ctrl_write"));
     assert!(tb.contains("ctrl_write(8'h00, 32'h00000001);"));
     assert!(tb.contains("wait (interrupt === 1'b1);"));
@@ -497,19 +363,7 @@ fn xsim_vitis_tb_contains_control_sequence() {
 
 #[test]
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = vitis_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(2u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&vitis_spec(), 7);
     assert!(tb.contains("always @(posedge ap_clk) begin"), "{tb}");
     assert!(
         tb.contains("got_stream_s = tapa_stream_try_read(\"s\", stream_in_bytes_s);"),
@@ -528,19 +382,7 @@ fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
 
 #[test]
 fn xsim_vitis_axis_output_uses_direct_write_handshake() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = vitis_stream_out_spec();
-    let base_addrs = std::collections::HashMap::new();
-    let scalar_vals = std::collections::HashMap::from([(0u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&vitis_stream_out_spec(), 7);
     // The beat must be consumed on the tready the DUT saw, not on a freshly
     // sampled queue state: the latter duplicates held beats and drops
     // released ones whenever the queue changes fullness mid-transfer.
@@ -567,11 +409,7 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
-    let spec = vitis_spec();
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(2u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&vitis_spec());
     assert!(
         tb.contains("bool tapa_stream_try_read(const char* port, uint8_t* out);"),
         "{tb}"
@@ -598,11 +436,7 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
-    let spec = vitis_stream_out_spec();
-    let base_addrs = std::collections::HashMap::new();
-    let scalar_vals = std::collections::HashMap::from([(0u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&vitis_stream_out_spec());
     assert!(
         tb.contains("bool tapa_stream_try_write(const char* port, const uint8_t* data);"),
         "{tb}"
@@ -643,11 +477,7 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
 #[test]
 fn verilator_names_each_output_stream_buffer_after_its_argument() {
     for mode in [Mode::Hls, Mode::Vitis] {
-        let spec = two_stream_out_spec(mode);
-        let base_addrs = std::collections::HashMap::new();
-        let scalar_vals = std::collections::HashMap::from([(0u32, vec![7u8, 0, 0, 0])]);
-        let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-        let tb = generator.render_tb().expect("render");
+        let tb = verilator(&two_stream_out_spec(mode));
         assert!(tb.contains("stream_out_bytes_s_out{};"), "{tb}");
         assert!(tb.contains("stream_out_bytes_t_out{};"), "{tb}");
         assert!(!tb.contains("> data{};"), "{tb}");
@@ -659,11 +489,7 @@ fn verilator_names_each_output_stream_buffer_after_its_argument() {
 /// arrives.
 #[test]
 fn verilator_vitis_tb_drains_output_streams_after_completion() {
-    let spec = vitis_stream_out_spec();
-    let base_addrs = std::collections::HashMap::new();
-    let scalar_vals = std::collections::HashMap::from([(0u32, vec![7u8, 0, 0, 0])]);
-    let generator = VerilatorTbGenerator::new(&spec, &base_addrs, &scalar_vals);
-    let tb = generator.render_tb().expect("render");
+    let tb = verilator(&vitis_stream_out_spec());
     assert!(
         tb.contains("if (dut->s_out_TVALID) idle_cycles = 0;"),
         "{tb}"
@@ -677,19 +503,7 @@ fn verilator_vitis_tb_drains_output_streams_after_completion() {
 /// truncation loses beats under xsim, where it showed up as a hung host.
 #[test]
 fn xsim_vitis_tb_drains_output_streams_before_finish() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-    let spec = vitis_stream_out_spec();
-    let base_addrs = std::collections::HashMap::new();
-    let scalar_vals = std::collections::HashMap::from([(0u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
-        &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
-        XsimOptions::default(),
-    );
-    let tb = generator.render_tb().expect("render tb");
+    let tb = xsim(&vitis_stream_out_spec(), 7);
     assert!(
         tb.contains("if (stream_out_valid_s_out) idle_cycles = 0;"),
         "{tb}"
@@ -704,29 +518,19 @@ fn xsim_vitis_tb_drains_output_streams_before_finish() {
 
 #[test]
 fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     let mut spec = vitis_spec();
     spec.verilog_files = vec![std::path::PathBuf::from("/tmp/rtl/top.v")];
     spec.xci_files = vec![std::path::PathBuf::from("/tmp/ip/example.xci")];
     spec.tcl_files = vec![std::path::PathBuf::from("/tmp/ip/setup_ip.tcl")];
 
-    let base_addrs = std::collections::HashMap::from([("a".into(), 0x1000_0000u64)]);
-    let scalar_vals = std::collections::HashMap::from([(2u32, vec![7u8, 0, 0, 0])]);
-    let generator = XsimTbGenerator::new(
+    let tcl = tcl(
         &spec,
-        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
-        &base_addrs,
-        &scalar_vals,
-        "xc7a100tcsg324-1",
         XsimOptions {
             save_waveform: true,
             legacy: true,
             start_gui: false,
         },
     );
-    let tcl = generator
-        .render_tcl(std::path::Path::new("/tmp/tb"))
-        .expect("render tcl");
     assert!(tcl.contains("add_files -norecurse -scan_for_includes [list /tmp/ip/example.xci]"));
     assert!(tcl.contains("source /tmp/ip/setup_ip.tcl"));
     assert!(tcl.contains("upgrade_ip -quiet [get_ips *]"));

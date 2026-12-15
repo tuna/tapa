@@ -191,18 +191,9 @@ mod tests {
     /// characters Tcl splits or substitutes on: each stays one word.
     #[test]
     fn tcl_paths_stay_one_word() {
-        let spec = KernelSpec {
-            top_name: "Top".to_owned(),
-            mode: Mode::Vitis,
-            args: Vec::new(),
-            part_num: None,
-            verilog_files: vec![PathBuf::from("/x/a b/Top.v")],
-            tcl_files: vec![PathBuf::from("/x/a b/[ip].tcl")],
-            xci_files: Vec::new(),
-            scalar_register_map: HashMap::new(),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
-        };
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![]);
+        spec.verilog_files.push("/x/a b/Top.v".into());
+        spec.tcl_files.push("/x/a b/[ip].tcl".into());
         let tcl = XsimTbGenerator::new(
             &spec,
             Path::new("/tmp/libfrt_dpi_xsim.so"),
@@ -243,25 +234,16 @@ mod tests {
     /// A 64-bit mmap address occupies two consecutive AXI-Lite words.
     #[test]
     fn splits_mmap_base_address_into_low_and_high_words() {
-        let spec = KernelSpec {
-            top_name: "Top".to_owned(),
-            mode: Mode::Vitis,
-            args: vec![ArgSpec::new(
-                0,
-                "buf".to_owned(),
-                ArgKind::Mmap {
-                    data_width: 32,
-                    addr_width: 64,
-                },
-            )],
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: HashMap::from([("buf".to_owned(), 0x10)]),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
+        let memory = ArgKind::Mmap {
+            data_width: 32,
+            addr_width: 64,
         };
+        let mut spec = KernelSpec::new(
+            "Top".into(),
+            Mode::Vitis,
+            vec![ArgSpec::new(0, "buf".into(), memory)],
+        );
+        spec.scalar_register_map.insert("buf".into(), 0x10);
         let base_addresses = HashMap::from([("buf".to_owned(), 0xdead_beef_1234_5678_u64)]);
         let tb = XsimTbGenerator::new(
             &spec,
