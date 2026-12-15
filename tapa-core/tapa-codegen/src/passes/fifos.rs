@@ -15,7 +15,7 @@ use tapa_protocol::{
     stream_ports, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::module::{identifier, sanitize_array_name};
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{
     Direction::{Input, Output},
@@ -335,8 +335,8 @@ fn resolve_fifo_width(
             // the first stream data signal with a known width.
             header
                 .bus_ports()
-                .filter(|port| data.iter().any(|suffix| port.name.ends_with(suffix)))
-                .find_map(width)
+                .filter(|(name, _)| data.iter().any(|suffix| name.ends_with(suffix)))
+                .find_map(|(_, pin)| width(pin))
         }
     });
     rtl.or_else(|| {
@@ -381,7 +381,7 @@ pub(super) fn fifo_base(
     let data = pins[0].suffix;
     source
         .stream(name, data, false)
-        .and_then(|pin| pin.name.strip_suffix(data))
+        .and_then(|pin| identifier(&pin.name).strip_suffix(data))
         .map_or(base, str::to_owned)
 }
 
@@ -417,7 +417,7 @@ fn connect_external(
             Width::bits(pin.width(width)),
         ));
         let wire = format!("{base}{}", pin.suffix);
-        if external == wire {
+        if identifier(&external) == wire {
             continue;
         }
         if pin.direction == PortDir::Input {

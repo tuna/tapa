@@ -402,7 +402,7 @@ impl ControlSource<'_> {
                     let name = sanitize_array_name(name);
                     Expr::ident(match self {
                         Self::Parent(_, ports) => ports
-                            .and_then(|p| p.pins.scalar(&name))
+                            .and_then(|p| p.scalar_name(&name))
                             .map_or(name, str::to_owned),
                         Self::Scope(owner, ..) => owner.scalar_name(&name),
                     })

@@ -63,10 +63,10 @@ pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         .map(|p| sanitize_array_name(&p.name))
         .collect();
     let mut members = FifoMembers::new();
-    for pin in child.bus_ports() {
-        for (i, _) in pin.name.rmatch_indices('_') {
-            let base = &pin.name[..i];
-            let member = &pin.name[i + 1..];
+    for (name, pin) in child.bus_ports() {
+        for (i, _) in name.rmatch_indices('_') {
+            let base = &name[..i];
+            let member = &name[i + 1..];
             let Some((channel, tail)) =
                 fifo_channels().find_map(|c| member.strip_prefix(fifo_tag(c)).map(|t| (c, t)))
             else {
@@ -80,7 +80,7 @@ pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                 .find(|(_, p)| tail.ends_with(p.suffix));
             let entry = members.entry((base, channel));
             match signal {
-                Some((_, p)) if streams && child.is_stream_pin(&pin.name, p.suffix, writes) => {}
+                Some((_, p)) if streams && child.is_stream_pin(name, p.suffix, writes) => {}
                 Some((i, p)) => {
                     let group = entry.or_default();
                     group.present = true;
@@ -94,7 +94,7 @@ pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                     }
                     if !peek && !p.is_data && p.direction == PortDir::Output {
                         let zero = child.module.unconditionally_zero_driven_names();
-                        *group.idle.get_or_insert(true) &= zero.contains(&pin.name);
+                        *group.idle.get_or_insert(true) &= zero.contains(name);
                     }
                 }
                 None if tail.ends_with("_offset") => {

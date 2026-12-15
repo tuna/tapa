@@ -2368,10 +2368,11 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         ports.push(int_scalar(name));
         args[name] = json!({"cat":"scalar","arg":name});
     }
-    let pins = "
+    // Escaped declarations still own the plain HLS scalar and peek names.
+    let pins = r"
         input ap_start,
-        input [31:0] ap_start_r_r, ap_start_, ap_start_r, s_axi_control_AWVALID,
-        input [32:0] items_s_dout, items_peek7_dout,
+        input [31:0] \ap_start_r_r , ap_start_, ap_start_r, s_axi_control_AWVALID,
+        input [32:0] items_s_dout, \items_peek7_dout ,
         input items_s_empty_n, items_peek7_empty_n,
         output items_s_read, items_peek7_read,
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
@@ -2382,14 +2383,14 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         rtl,
         &[
             ".ap_start(reader_0__ap_start__)",
-            ".ap_start_r_r(reader_0__ap_start)",
+            r".\ap_start_r_r (reader_0__ap_start)",
             ".ap_start_r(reader_0__ap_start_r)",
             ".ap_start_(reader_0__ap_start_)",
-            ".reader_0__ap_start_in(ap_start_r_r)",
+            r".reader_0__ap_start_in(\ap_start_r_r )",
             ".s_axi_control_AWVALID(reader_0__s_axi_control_AWVALID)",
             ".items_s_dout(items_s_dout)",
             ".items_s_empty_n(items_s_empty_n)",
-            ".items_peek7_dout(items_s_dout)",
+            r".\items_peek7_dout (items_s_dout)",
             ".items_peek7_empty_n(items_s_empty_n)",
             ".items_V_dout(reader_0__items_V_dout)",
             ".items_s_empty_n_r_r(reader_0__items_s_empty_n)",
@@ -2400,7 +2401,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         ],
         &[
             "control_s_axi_U",
-            "input wire [32:0] items_peek7_dout",
+            r"input wire [32:0] \items_peek7_dout",
             "input wire items_peek7_empty_n",
             "output wire items_peek7_read",
         ],

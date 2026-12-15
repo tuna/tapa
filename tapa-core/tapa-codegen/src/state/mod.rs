@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use tapa_ir::task::PortDeclarations;
+use tapa_rtl::module::identifier;
 use tapa_rtl::port::Port;
 use tapa_rtl::VerilogModule;
 
@@ -104,12 +105,12 @@ impl<'a> ModulePorts<'a> {
         controls: Option<&'a [(String, u32)]>,
     ) -> Self {
         let task = source.and_then(|(name, interfaces)| interfaces.state.design.tasks.get(name));
-        // The first declaration wins, as in VerilogModule::find_port.
+        // Match identifiers, retaining the first declaration's Verilog spelling.
         let by_name = module
             .ports
             .iter()
             .rev()
-            .map(|p| (p.name.as_str(), (p, OnceCell::new())))
+            .map(|p| (identifier(&p.name), (p, OnceCell::new())))
             .collect();
         let mut header = Self {
             module,
@@ -151,19 +152,28 @@ impl<'a> ModulePorts<'a> {
     }
 
     pub fn pin(&self, name: &str) -> Option<&'a Port> {
-        self.by_name.get(name).map(|entry| entry.0)
+        self.by_name.get(identifier(name)).map(|entry| entry.0)
+    }
+
+    /// A named port connection keeps the source spelling. Control slave
+    /// outputs can instead be internal wires.
+    pub fn scalar_name(&self, name: &str) -> Option<&'a str> {
+        let pin = self.pins.scalar(name)?;
+        Some(self.pin(pin).map_or(pin, |p| p.name.as_str()))
     }
 
     /// Resolve parameter bounds at most once per physical scalar,
     /// regardless of how many times the task is instantiated.
     pub fn scalar(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
-        let (pin, width) = self.by_name.get(self.pins.scalar(name).unwrap_or(name))?;
+        let name = self.pins.scalar(name).unwrap_or(name);
+        let (pin, width) = self.by_name.get(identifier(name))?;
         let bits = width.get_or_init(|| pin.bit_width_with_parameters(&self.module.parameters));
         Some((pin, *bits))
     }
 
     pub fn bus_pin(&self, name: &str) -> Option<&'a Port> {
-        self.pin(name).filter(|_| !self.pins.is_scalar(name))
+        self.pin(name)
+            .filter(|_| !self.pins.is_scalar(identifier(name)))
     }
 
     pub(crate) fn declaration(&self, port: &str) -> Option<&'a tapa_ir::Port> {
@@ -209,16 +219,16 @@ impl<'a> ModulePorts<'a> {
                 .is_some_and(|p| p.cat.is_stream() && p.cat.is_output_stream() == writes)
                 && [false, true].into_iter().any(|peek| {
                     self.stream(name, suffix, peek)
-                        .is_some_and(|p| p.name == pin)
+                        .is_some_and(|p| identifier(&p.name) == pin)
                 })
         })
         .is_some()
     }
 
-    pub fn bus_ports(&self) -> impl Iterator<Item = &'a Port> + '_ {
-        self.module
-            .ports
-            .iter()
-            .filter(|pin| !self.pins.is_scalar(&pin.name))
+    pub fn bus_ports(&self) -> impl Iterator<Item = (&'a str, &'a Port)> + '_ {
+        self.module.ports.iter().filter_map(|pin| {
+            let name = identifier(&pin.name);
+            (!self.pins.is_scalar(name)).then_some((name, pin))
+        })
     }
 }

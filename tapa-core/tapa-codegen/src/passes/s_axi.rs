@@ -4,6 +4,7 @@ use tapa_protocol::{
     HlsPins, PortDir, HANDSHAKE, HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
 };
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
+use tapa_rtl::module::identifier;
 
 use super::passthrough;
 
@@ -40,9 +41,10 @@ pub fn instantiate_top_control_s_axi(
     // HLS ties the shell's kernel-written counters to constants. Their
     // valid signals still carry the exact spelling of each data pin.
     let signals = source.module.signals.iter().filter_map(|s| {
+        let name = identifier(&s.name);
         let name = match s.kind {
-            tapa_rtl::signal::SignalKind::Wire => s.name.as_str(),
-            tapa_rtl::signal::SignalKind::Reg => s.name.strip_suffix("_ap_vld")?,
+            tapa_rtl::signal::SignalKind::Wire => name,
+            tapa_rtl::signal::SignalKind::Reg => name.strip_suffix("_ap_vld")?,
         };
         Some((name, Some(PortDir::Input)))
     });

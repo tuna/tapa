@@ -93,14 +93,13 @@ impl VerilogModule {
     /// declared as data, require the matching ready output as evidence.
     #[must_use]
     pub fn has_control_s_axi(&self, task: Option<&tapa_ir::Task>) -> bool {
+        let pin = |name| self.ports.iter().find(|p| identifier(&p.name) == name);
         let valid = "s_axi_control_AWVALID";
-        self.find_port(valid).is_some()
+        pin(valid).is_some()
             && (task
                 .and_then(|task| task.port(valid))
                 .is_none_or(|p| !p.cat.is_scalar())
-                || self
-                    .find_port("s_axi_control_AWREADY")
-                    .is_some_and(|p| p.direction == Direction::Output))
+                || pin("s_axi_control_AWREADY").is_some_and(|p| p.direction == Direction::Output))
     }
 
     /// Claim scalar and FIFO aliases in source declaration order.
@@ -126,15 +125,15 @@ impl VerilogModule {
         let ports = self
             .ports
             .iter()
-            .filter(|pin| !control || !tapa_protocol::is_control_pin(&pin.name))
             .map(|pin| {
                 let dir = match pin.direction {
                     Direction::Input => Some(PortDir::Input),
                     Direction::Output => Some(PortDir::Output),
                     Direction::Inout => None,
                 };
-                (pin.name.as_str(), dir)
-            });
+                (identifier(&pin.name), dir)
+            })
+            .filter(|(name, _)| !control || !tapa_protocol::is_control_pin(name));
         // Vitis moves the top's scalar inputs behind its AXI-Lite slave.
         // The shell retains those exact names as internal wires.
         let wires = control
@@ -142,7 +141,7 @@ impl VerilogModule {
             .into_iter()
             .flatten()
             .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
-            .map(|signal| (signal.name.as_str(), Some(PortDir::Input)));
+            .map(|signal| (identifier(&signal.name), Some(PortDir::Input)));
         let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));
         tapa_protocol::HlsPins::with_memories(
             parameters,
@@ -232,6 +231,7 @@ pub fn is_input_peek_port_with<'a>(
     pin: &str,
     pins: &tapa_protocol::HlsPins<'_>,
 ) -> bool {
+    let pin = identifier(pin);
     tapa_protocol::ISTREAM_PORTS
         .iter()
         .find_map(|port| pin.strip_suffix(port.suffix))
