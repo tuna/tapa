@@ -32,15 +32,10 @@ module tapa_hs_pipeline #(
   wire                  head_gate_valid;
   wire                  head_gate_ready;
   wire [DATA_WIDTH-1:0] head_gate_data;
-  wire                  active_write;
-  wire                  active_read;
 
   wire                  body_valid [0:BODY_LEVEL];
   wire                  body_ready [0:BODY_LEVEL];
   wire [DATA_WIDTH-1:0] body_data [0:BODY_LEVEL];
-
-  assign active_write = if_write & if_write_ce;
-  assign active_read = if_read & if_read_ce;
 
   // The gate prevents a transaction from entering while the pipelined ready
   // value is low.  It is combinational and intentionally shares Head's slot.
@@ -49,7 +44,7 @@ module tapa_hs_pipeline #(
     .DATA_WIDTH(DATA_WIDTH)
   ) TAPA_HS_HEAD_GATE (
     .if_full_n(if_full_n),
-    .if_write(active_write),
+    .if_write(if_write & if_write_ce),
     .if_din(if_din),
     .if_empty_n(head_gate_valid),
     .if_read(head_gate_ready),
@@ -107,7 +102,7 @@ module tapa_hs_pipeline #(
     .if_din(body_data[BODY_LEVEL]),
     .if_empty_n(if_empty_n),
     .if_read_ce(1'b1),
-    .if_read(active_read),
+    .if_read(if_read & if_read_ce),
     .if_dout(if_dout)
   );
 
@@ -133,26 +128,18 @@ module tapa_hs_pipeline_head #(
 ) (
   input wire clk,
   input wire reset,
-  output wire                  if_full_n,
+  (* keep = "true" *) output reg                   if_full_n,
   input  wire                  if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
-  output wire                  if_empty_n,
+  (* keep = "true" *) output reg                   if_empty_n,
   input  wire                  if_read,
-  output wire [DATA_WIDTH-1:0] if_dout
+  (* keep = "true" *) output reg  [DATA_WIDTH-1:0] if_dout
 );
-  (* keep = "true" *) reg                  if_read_reg;
-  (* keep = "true" *) reg                  if_write_reg;
-  (* keep = "true" *) reg [DATA_WIDTH-1:0] if_din_reg;
-
+  // Register ready in reverse and valid with its data forward. Tail
+  // drains these fixed-latency stages while reset remains asserted.
   always @(posedge clk) begin
-    if_read_reg <= if_read;
-    if_write_reg <= if_write;
-    if_din_reg <= if_din;
+    {if_full_n, if_empty_n, if_dout} <= {if_read, if_write, if_din};
   end
-
-  assign if_full_n = if_read_reg;
-  assign if_empty_n = if_write_reg;
-  assign if_dout = if_din_reg;
 endmodule
 
 module tapa_hs_pipeline_body #(
@@ -167,19 +154,12 @@ module tapa_hs_pipeline_body #(
   input  wire                  if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
-  (* keep = "true" *) reg                  if_full_n_reg;
-  (* keep = "true" *) reg                  if_empty_n_reg;
-  (* keep = "true" *) reg [DATA_WIDTH-1:0] if_dout_reg;
-
-  always @(posedge clk) begin
-    if_full_n_reg <= if_read;
-    if_empty_n_reg <= if_write;
-    if_dout_reg <= if_din;
-  end
-
-  assign if_full_n = if_full_n_reg;
-  assign if_empty_n = if_empty_n_reg;
-  assign if_dout = if_dout_reg;
+  // A Body has the same cycle of storage as Head, in its own slot.
+  tapa_hs_pipeline_head #(.DATA_WIDTH(DATA_WIDTH)) stage (
+    .clk(clk), .reset(reset),
+    .if_full_n(if_full_n), .if_write(if_write), .if_din(if_din),
+    .if_empty_n(if_empty_n), .if_read(if_read), .if_dout(if_dout)
+  );
 endmodule
 
 `default_nettype wire

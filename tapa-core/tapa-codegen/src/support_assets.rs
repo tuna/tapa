@@ -15,27 +15,25 @@ mod tests {
         let asset = VerilogAssets::get("tapa_hs_pipeline.v").expect("pipeline asset");
         let source = std::str::from_utf8(&asset.data).expect("Verilog is UTF-8");
 
-        // The floorplan pass pipelines all three handshake paths in Head.
-        // These assertions prevent a combinational valid/data shortcut from
-        // reintroducing the source-to-Tail long path.
-        assert!(source.contains("if_read_reg <= if_read;"));
-        assert!(source.contains("if_write_reg <= if_write;"));
-        assert!(source.contains("if_din_reg <= if_din;"));
+        let module = |name| {
+            source
+                .split_once(name)
+                .and_then(|(_, text)| text.split_once("endmodule"))
+                .expect("pipeline stage")
+                .0
+        };
+        let head = module("module tapa_hs_pipeline_head #(");
+        let body = module("module tapa_hs_pipeline_body #(");
+
+        // A combinational valid/data shortcut would restore the long path.
+        assert!(head.contains("always @(posedge clk)"));
+        assert!(head.contains("{if_full_n, if_empty_n, if_dout} <= {if_read, if_write, if_din};"));
+        assert!(body.contains("tapa_hs_pipeline_head #(.DATA_WIDTH(DATA_WIDTH))"));
         assert!(source.contains("GRACE_PERIOD = BODY_LEVEL * 2 + 2"));
 
         // Resetting every wide Head/Body register creates a long, high-fanout
         // control net. The resettable Tail drains these fixed-latency stages
         // while reset remains asserted.
-        let head = source
-            .split("module tapa_hs_pipeline_head #(")
-            .nth(1)
-            .and_then(|text| text.split("endmodule").next())
-            .expect("Head module");
-        let body = source
-            .split("module tapa_hs_pipeline_body #(")
-            .nth(1)
-            .and_then(|text| text.split("endmodule").next())
-            .expect("Body module");
         assert!(!head.contains("if (reset)"));
         assert!(!body.contains("if (reset)"));
     }
