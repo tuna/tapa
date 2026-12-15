@@ -282,45 +282,33 @@ TEST(TaskTest, InvokingTemplatedTaskWorks) {
 
 constexpr int kBoundedN = 200;
 
-void BoundedProducer(tapa::ostream<int>& q, int n) {
-  for (int i = 0; i < n; ++i) q.write(i);
-}
-
 void BoundedConsumer(tapa::istream<int>& in_q, tapa::ostream<int>& out_q,
                      int n) {
   for (int i = 0; i < n; ++i) out_q.write(in_q.read());
 }
 
-// Tasks communicating through a capacity-1 stream must yield and resume to
-// make progress; this exercises the coroutine yield/resume cycle under
-// back-pressure.
-TEST(TaskTest, BoundedStreamForcesYield) {
-  tapa::stream<int, 1> data_q("bounded");
-  tapa::stream<int, kBoundedN> result_q("result");
+// A capacity-1 stream forces the producer to yield under back-pressure.
+void CheckBoundedTransfer(tapa::stream<int, 1> data_q,
+                          tapa::stream<int, kBoundedN> result_q) {
   tapa::task()
-      .invoke(BoundedProducer, data_q, kBoundedN)
+      .invoke(DataSource, data_q, kBoundedN)
       .invoke(BoundedConsumer, data_q, result_q, kBoundedN);
   for (int i = 0; i < kBoundedN; ++i) {
     ASSERT_FALSE(result_q.empty()) << "item " << i << " missing";
     EXPECT_EQ(result_q.read(), i);
   }
   EXPECT_TRUE(result_q.empty());
+}
+
+TEST(TaskTest, BoundedStreamForcesYield) {
+  CheckBoundedTransfer("bounded", "result");
 }
 
 // TAPA_CONCURRENCY=1 forces a single coroutine worker; tasks must still
 // make progress through cooperative yielding on the bounded stream.
 TEST(TaskTest, TapaConcurrencyOneWorker) {
   tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
-  tapa::stream<int, 1> data_q("bounded1w");
-  tapa::stream<int, kBoundedN> result_q("result1w");
-  tapa::task()
-      .invoke(BoundedProducer, data_q, kBoundedN)
-      .invoke(BoundedConsumer, data_q, result_q, kBoundedN);
-  for (int i = 0; i < kBoundedN; ++i) {
-    ASSERT_FALSE(result_q.empty()) << "item " << i << " missing";
-    EXPECT_EQ(result_q.read(), i);
-  }
-  EXPECT_TRUE(result_q.empty());
+  CheckBoundedTransfer("bounded1w", "result1w");
 }
 
 // A negative count must not turn into an unsigned one: it used to start
@@ -328,16 +316,8 @@ TEST(TaskTest, TapaConcurrencyOneWorker) {
 TEST(TaskTest, TapaConcurrencyBelowOneFallsBackToOneWorker) {
   for (const char* concurrency : {"0", "-1"}) {
     tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", concurrency);
-    tapa::stream<int, 1> data_q("bounded0w");
-    tapa::stream<int, kBoundedN> result_q("result0w");
-    tapa::task()
-        .invoke(BoundedProducer, data_q, kBoundedN)
-        .invoke(BoundedConsumer, data_q, result_q, kBoundedN);
-    for (int i = 0; i < kBoundedN; ++i) {
-      ASSERT_FALSE(result_q.empty()) << "item " << i << " missing";
-      EXPECT_EQ(result_q.read(), i);
-    }
-    EXPECT_TRUE(result_q.empty());
+    CheckBoundedTransfer("bounded0w", "result0w");
+    if (HasFatalFailure()) return;
   }
 }
 
