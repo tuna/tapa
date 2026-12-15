@@ -5,10 +5,10 @@
 //! `testdata/task-graph/` and the post-synthesis design fixture under
 //! `testdata/topology/`.
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tapa_ir::port::ArgCategory;
 use tapa_ir::task::TaskLevel;
-use tapa_ir::TaskGraph;
+use tapa_ir::{ParseError, TaskGraph};
 
 const VADD_GRAPH: &str = "task-graph/vadd.json";
 const VADD_DESIGN: &str = "topology/vadd_design.json";
@@ -23,9 +23,19 @@ fn design(path: &str) -> TaskGraph {
     TaskGraph::from_json(&fixture(path)).unwrap_or_else(|e| panic!("parse {path}: {e}"))
 }
 
-/// Exercise the same topology before and after synthesis.
-fn vadd_fixtures() -> impl Iterator<Item = TaskGraph> {
-    [VADD_GRAPH, VADD_DESIGN].into_iter().map(design)
+/// Start schema checks from a complete analyzer document. Edit the raw
+/// fields so defaults and validation still run at the parsing boundary.
+fn vadd_document() -> Value {
+    serde_json::from_str(&fixture(VADD_GRAPH)).expect("read graph fixture")
+}
+
+fn reject(doc: &Value, expected_path: &str, detail: &str) {
+    let error = TaskGraph::from_json(&doc.to_string()).expect_err(detail);
+    let ParseError::Schema { path, message } = error else {
+        panic!("expected schema error for {detail}, got {error}");
+    };
+    assert_eq!(path, expected_path, "{message}");
+    assert!(message.contains(detail), "{path}: {message}");
 }
 
 fn to_json(graph: &TaskGraph) -> String {
@@ -51,49 +61,42 @@ fn canonical_design_json() -> &'static str {
     )
 }
 
+/// Both the analyzer graph and the annotated design preserve this topology.
 #[test]
-fn parse_vadd() {
-    for graph in vadd_fixtures() {
-        assert_eq!(graph.top, "VecAdd", "top task name");
-        assert_eq!(graph.target.as_str(), "xilinx-hls", "target");
-        assert_eq!(graph.tasks.len(), 4, "task count");
-        assert!(graph.tasks.contains_key("VecAdd"), "has VecAdd");
-        assert!(graph.tasks.contains_key("Add"), "has Add");
-    }
-}
+fn vadd_structure_and_round_trip() {
+    for path in [VADD_GRAPH, VADD_DESIGN] {
+        let graph = design(path);
+        assert_eq!(graph.top, "VecAdd", "{path}");
+        assert_eq!(graph.target.as_str(), "xilinx-hls", "{path}");
+        assert_eq!(graph.tasks.len(), 4, "{path}");
 
-#[test]
-fn vadd_upper_task_structure() {
-    for graph in vadd_fixtures() {
         let top = &graph.tasks["VecAdd"];
-        assert_eq!(top.level, TaskLevel::Upper, "VecAdd is upper");
-        assert_eq!(top.ports.len(), 4, "VecAdd port count");
-        assert_eq!(top.tasks.len(), 3, "VecAdd child task types");
-        assert_eq!(top.fifos.len(), 3, "VecAdd FIFO count");
-    }
-}
+        assert_eq!(top.level, TaskLevel::Upper, "{path}");
+        assert_eq!(top.ports.len(), 4, "{path}");
+        assert_eq!(top.tasks.len(), 3, "{path}");
+        assert_eq!(top.fifos.len(), 3, "{path}");
 
-#[test]
-fn vadd_leaf_task() {
-    for graph in vadd_fixtures() {
         let add = &graph.tasks["Add"];
-        assert_eq!(add.level, TaskLevel::Lower, "Add is lower");
-        assert!(add.tasks.is_empty(), "leaf has no children");
-        assert!(add.fifos.is_empty(), "leaf has no FIFOs");
-        assert_eq!(add.ports.len(), 4, "Add port count");
-    }
-}
+        assert_eq!(add.level, TaskLevel::Lower, "{path}");
+        assert!(add.tasks.is_empty() && add.fifos.is_empty(), "{path}");
+        assert_eq!(add.ports.len(), 4, "{path}");
+        let [call] = top.tasks["Add"].as_slice() else {
+            panic!("expected one Add call in {path}")
+        };
+        assert_eq!(call.args.len(), 4, "{path}");
+        assert_eq!(call.args["a"].name(), Some("a_q"), "{path}");
+        assert_eq!(call.args["a"].cat, ArgCategory::Istream, "{path}");
 
-#[test]
-fn vadd_fifo_endpoints() {
-    for graph in vadd_fixtures() {
-        let fifo = &graph.tasks["VecAdd"].fifos["a_q"];
-        assert_eq!(fifo.depth, Some(2), "a_q depth");
-        let consumer = fifo.consumed_by.as_ref().expect("has consumer");
-        assert_eq!(consumer.0, "Add", "consumer task");
-        assert_eq!(consumer.1, 0, "consumer index");
-        let producer = fifo.produced_by.as_ref().expect("has producer");
-        assert_eq!(producer.0, "Mmap2Stream", "producer task");
+        let fifo = &top.fifos["a_q"];
+        assert_eq!(fifo.depth, Some(2), "{path}");
+        let consumer = fifo.consumed_by.as_ref().expect("consumer");
+        assert_eq!((consumer.0.as_str(), consumer.1), ("Add", 0), "{path}");
+        assert_eq!(
+            fifo.produced_by.as_ref().expect("producer").0,
+            "Mmap2Stream",
+            "{path}"
+        );
+        assert_round_trip(&graph);
     }
 }
 
@@ -103,6 +106,7 @@ fn vadd_rtl_annotations_preserved() {
     let m2s = &d.tasks["Mmap2Stream"];
     let area = m2s.self_area.expect("has self area");
     assert_eq!(area.lut, 414, "LUT value");
+    assert_eq!(m2s.total_area, Some(area), "leaf total area");
     assert_eq!(
         m2s.clock_period,
         Some(tapa_ir::ClockPeriod::from_picoseconds(2342)),
@@ -123,19 +127,6 @@ fn empty_area_annotation_reads_as_unannotated() {
 }
 
 #[test]
-fn vadd_instance_args() {
-    let d = design(VADD_DESIGN);
-    let top = &d.tasks["VecAdd"];
-    let add_instances = &top.tasks["Add"];
-    assert_eq!(add_instances.len(), 1, "one Add instance");
-    let instance = &add_instances[0];
-    assert_eq!(instance.args.len(), 4, "4 args");
-    let a_arg = &instance.args["a"];
-    assert_eq!(a_arg.name(), Some("a_q"), "a connects to a_q FIFO");
-    assert_eq!(a_arg.cat, ArgCategory::Istream, "a is istream");
-}
-
-#[test]
 fn one_binding_cannot_name_two_declared_ports() {
     let mut graph = design(VADD_GRAPH);
     let ports = &mut graph.tasks.get_mut("Add").expect("child").ports;
@@ -148,7 +139,7 @@ fn one_binding_cannot_name_two_declared_ports() {
 
 #[test]
 fn repeated_graph_keys_cannot_overwrite_the_first_binding() {
-    let graph: serde_json::Value = serde_json::from_str(&fixture(VADD_GRAPH)).unwrap();
+    let graph = vadd_document();
     let compact = graph.to_string();
     for (path, key) in [
         ("/tasks", "Add"),
@@ -193,91 +184,50 @@ fn all_category_variants_in_fixture() {
 
 #[test]
 fn negative_step_accepted() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {
-            "T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "readable_name": "T",
-                "tasks": {"C": [{"args": {}, "step": -1}]}, "fifos": {}, "ports": []},
-            "C": {"srcs": ["C.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "readable_name": "C", "tasks": {}, "fifos": {}, "ports": []}
-        }
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse negative step");
-    assert_eq!(g.tasks["T"].tasks["C"][0].step, -1, "negative step");
+    let mut doc = vadd_document();
+    doc["tasks"]["Idle"] = json!({
+        "level":"lower", "synth":"hls", "readable_name":"Idle",
+        "srcs":["Idle.cpp"], "include_dirs":[], "defines":[], "ports":[]
+    });
+    doc["tasks"]["VecAdd"]["tasks"]["Idle"] = json!([{"args":{}, "step":-1}]);
+    let graph = TaskGraph::from_json(&doc.to_string()).expect("parse negative step");
+    assert_eq!(graph.tasks["VecAdd"].tasks["Idle"][0].step, -1);
 }
 
-/// `readable_name` is the one `tapacc`-emitted field that used to ride in
-/// the untyped `extra` bag. It is a typed field now: it must parse and
-/// survive a round-trip. `tapacc` emits the demangled template
-/// specialization for template tasks and the plain task name otherwise.
+/// Template specializations and plain task names use the same field.
 #[test]
 fn readable_name_is_typed_and_round_trips() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {
-            "T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                  "readable_name": "Compute<float, 4>",
-                  "tasks": {}, "fifos": {}, "ports": []},
-            "U": {"srcs": ["U.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                  "readable_name": "U", "ports": []}
-        }
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse readable_name");
-    assert_eq!(g.tasks["T"].readable_name, "Compute<float, 4>");
-    assert_eq!(g.tasks["U"].readable_name, "U", "non-template name");
-
-    assert_round_trip(&g);
+    let mut doc = vadd_document();
+    doc["tasks"]["VecAdd"]["readable_name"] = json!("Compute<float, 4>");
+    let graph = TaskGraph::from_json(&doc.to_string()).expect("parse readable name");
+    assert_eq!(graph.tasks["VecAdd"].readable_name, "Compute<float, 4>");
+    assert_eq!(graph.tasks["Add"].readable_name, "Add");
+    assert_round_trip(&graph);
 }
 
-/// The analyzer must emit readable names and source manifests. Dropping
-/// any field must identify both the missing field and the offending task.
-fn reject_missing_task_field(field: &str) {
-    let mut graph = json!({
-        "schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {"T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [],
-                        "level": "lower", "synth": "hls", "readable_name": "T", "ports": []}}
-    });
-    graph["tasks"]["T"]
-        .as_object_mut()
-        .unwrap()
-        .remove(field)
-        .unwrap();
-    let error = TaskGraph::from_json(&graph.to_string())
-        .expect_err(field)
-        .to_string();
-    assert!(error.contains(field), "{field}: {error}");
-    assert!(error.contains("tasks.T"), "{field}: {error}");
-}
-
+/// Missing analyzer metadata must identify both the task and the field.
 #[test]
-fn readable_name_is_required() {
-    reject_missing_task_field("readable_name");
-}
-
-#[test]
-fn source_manifest_fields_are_required() {
-    for missing in ["srcs", "include_dirs", "defines"] {
-        reject_missing_task_field(missing);
+fn readable_name_and_source_manifest_fields_are_required() {
+    for field in ["readable_name", "srcs", "include_dirs", "defines"] {
+        let mut doc = vadd_document();
+        doc["tasks"]["Add"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .unwrap();
+        reject(&doc, "tasks.Add", field);
     }
 }
 
 #[test]
 fn consumer_only_fifo() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {"T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-            "readable_name": "T",
-            "tasks": {}, "fifos": {"ext": {"consumed_by": ["X", 0]}}, "ports": []}}
-    }"#;
-    let g = TaskGraph::from_json(json).expect("parse consumer-only FIFO");
-    let f = &g.tasks["T"].fifos["ext"];
-    assert!(f.consumed_by.is_some(), "has consumer");
-    assert!(f.produced_by.is_none(), "no producer");
-    assert!(f.depth.is_none(), "no depth");
+    let mut doc = vadd_document();
+    doc["tasks"]["VecAdd"]["fifos"]["ext"] = json!({"consumed_by": ["X", 0]});
+    let graph = TaskGraph::from_json(&doc.to_string()).expect("parse consumer-only FIFO");
+    let fifo = &graph.tasks["VecAdd"].fifos["ext"];
+    assert_eq!(fifo.consumed_by.as_ref().expect("consumer").0, "X");
+    assert_eq!(fifo.produced_by, None);
+    assert_eq!(fifo.depth, None);
 }
 
 #[test]
@@ -301,31 +251,8 @@ fn assert_round_trip(graph: &TaskGraph) {
 }
 
 #[test]
-fn vadd_round_trip() {
-    for graph in vadd_fixtures() {
-        assert_round_trip(&graph);
-    }
-}
-
-#[test]
 fn mmap_ports_round_trip() {
     assert_round_trip(&design(MMAP_PORTS));
-}
-
-#[test]
-fn annotation_round_trip() {
-    let d1 = design(VADD_DESIGN);
-    let serialized = to_json(&d1);
-    let d2 = TaskGraph::from_json(&serialized).expect("parse 2");
-
-    let m2s_1 = &d1.tasks["Mmap2Stream"];
-    let m2s_2 = &d2.tasks["Mmap2Stream"];
-    assert_eq!(m2s_1.self_area, m2s_2.self_area, "self_area round-trips");
-    assert_eq!(m2s_1.total_area, m2s_2.total_area, "total_area round-trips");
-    assert_eq!(
-        m2s_1.clock_period, m2s_2.clock_period,
-        "clock_period round-trips"
-    );
 }
 
 #[test]
@@ -390,61 +317,26 @@ fn graph_parser_rejects_trailing_data() {
 }
 
 #[test]
-fn unknown_top_level_field_rejected() {
-    let json = r#"{"schema_version": 4, "cflags": [], "top": "T", "target": "xilinx-hls", "tasks": {}, "bogus": true}"#;
-    let err = TaskGraph::from_json(json).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("bogus") || msg.contains("unknown"),
-        "error mentions field: {msg}"
-    );
-}
+fn unknown_fields_are_rejected_at_their_own_scope() {
+    let mut doc = vadd_document();
+    doc["bogus"] = json!(true);
+    reject(&doc, "bogus", "unknown field `bogus`");
 
-/// `Task` carries `deny_unknown_fields`: an unknown *per-task* field is a
-/// malformed graph, not something to round-trip through an `extra` bag.
-/// The error must also carry the `tasks.<name>` path pointer that makes a
-/// deep schema error actionable.
-#[test]
-fn unknown_task_field_rejected() {
-    let json = concat!(
-        r#"{"schema_version": 4, "top": "T", "target": "xilinx-hls", "cflags": [], "tasks": {"#,
-        r#""T": {"level": "lower", "srcs": ["T.cpp"], "include_dirs": [], "defines": [], "readable_name": "T", "synth": "hls", "#,
-        r#""ports": [], "tasks": {}, "fifos": {}, "bogus_field": 1}}}"#,
-    );
-    let err = TaskGraph::from_json(json).expect_err("unknown task field must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("bogus_field") || msg.contains("unknown field"),
-        "error must mention the offending field; got {msg}",
-    );
-    assert!(
-        msg.contains("tasks.T"),
-        "error must include a path pointer; got {msg}",
-    );
+    let mut doc = vadd_document();
+    doc["tasks"]["Add"]["bogus_field"] = json!(1);
+    reject(&doc, "tasks.Add.bogus_field", "unknown field `bogus_field`");
 }
 
 #[test]
 fn missing_top_field() {
-    let json = r#"{"schema_version": 4, "target": "xilinx-hls", "tasks": {}}"#;
-    let err = TaskGraph::from_json(json).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("top") || msg.contains("missing"),
-        "error about top: {msg}"
-    );
+    let mut doc = vadd_document();
+    doc.as_object_mut().unwrap().remove("top").unwrap();
+    reject(&doc, ".", "missing field `top`");
 }
 
 #[test]
 fn invalid_level_rejected() {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "T", "target": "xilinx-hls",
-        "tasks": {"T": {"srcs": ["T.cpp"], "include_dirs": [], "defines": [], "level": "invalid", "synth": "hls"}}
-    }"#;
-    let err = TaskGraph::from_json(json).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("level") || msg.contains("invalid"),
-        "error mentions level: {msg}"
-    );
+    let mut doc = vadd_document();
+    doc["tasks"]["Add"]["level"] = json!("invalid");
+    reject(&doc, "tasks.Add.level", "invalid");
 }
