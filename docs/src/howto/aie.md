@@ -93,8 +93,12 @@ it just cannot be run through XRT.)
 An AI Engine stream or frame transfers a trivially copyable record as
 whole 32-bit words of its C++ layout. A static `width` member affects
 `tapa::widthof` but leaves the record's transfer size unchanged.
-In a bulk `read(dst, n)` or `write(src, n)`, each buffer value of type
-`U` occupies `sizeof(U)` bytes, including padding between numeric lanes.
+[Numeric vector lanes](../reference/api.md#streams) pack at their declared
+widths. Eight `unsigned _BitInt(4)` lanes in a `tapa::vec_t` fill one
+32-bit stream word. In a bulk `read(dst, n)` or `write(src, n)`, each
+buffer value of type `U` occupies `sizeof(U)` bytes, including padding
+between numeric lanes. A buffer of those same vectors uses eight bytes
+per vector.
 
 A PL task must not `close()` a stream that feeds an AI Engine task.
 The AI Engine would read the end-of-transmission token as data.
@@ -209,6 +213,12 @@ first and writes each complete vector to memory. Its loop targets one
 beat per PL clock and can drain write responses while waiting for the
 next beat. The `Load` and `Store` tasks in `tests/functional/aie-mmap/`
 use this layout.
+
+The `read_data` and `write_data` channels keep the
+[memory layout](../concepts/async-mmap.md#rules) even when passed to a
+stream helper. The eight 4-bit lanes above occupy a 64-bit memory beat.
+A write request for one such vector sends the 128-bit request header in
+two 64-bit beats, then the vector in one more beat.
 
 ```cpp
 [[tapa::target("aie")]] void Scale(tapa::async_mmap<float>& src,

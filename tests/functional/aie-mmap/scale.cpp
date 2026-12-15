@@ -70,12 +70,41 @@ void WaitForWrites(Responses& responses, uint64_t count) {
   }
 }
 
+// The same type uses 64 bits on the memory channels and 32 on each
+// ordinary stream. Route through the PL to exercise both boundaries.
+[[tapa::target("aie")]] void ReadWord(tapa::async_mmap<Nibbles>& src,
+                                      tapa::ostream<Nibbles>& out) {
+  src.read_addr.write(kReadIndex);
+  tapa::fence();
+  out.write(src.read_data.read());
+}
+
+void Reverse(tapa::istream<Nibbles>& in, tapa::ostream<Nibbles>& out) {
+  const auto word = in.read();
+  Nibbles reversed;
+  for (int i = 0; i < Nibbles::length; ++i)
+    reversed[i] = word[Nibbles::length - 1 - i];
+  out.write(reversed);
+}
+
+[[tapa::target("aie")]] void WriteWord(tapa::istream<Nibbles>& in,
+                                       tapa::async_mmap<Nibbles>& dst) {
+  dst.write_addr.write(kWriteIndex);
+  dst.write_data.write(in.read());
+  tapa::fence();
+  dst.write_resp.read();
+}
+
 // The first quarter is in place. Each tile flows from Load through Double
 // before Store can overwrite it. The other quarters use scalar memory beats.
 void Top(tapa::mmap<Tile> first, tapa::mmap<float> src, tapa::mmap<float> dst,
-         uint64_t n) {
+         uint64_t n, tapa::mmap<Nibbles> words) {
   tapa::stream<Tile> raw("raw"), scaled("scaled");
+  tapa::stream<Nibbles> word("word"), reversed("reversed");
   tapa::task()
+      .invoke(ReadWord, words, word)
+      .invoke(Reverse, word, reversed)
+      .invoke(WriteWord, reversed, words)
       .invoke(Load, first, raw, n)
       .invoke(Double, raw, scaled, n)
       .invoke(Store, scaled, first, n)

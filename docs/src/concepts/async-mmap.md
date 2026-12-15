@@ -155,12 +155,12 @@ acknowledged elements, not responses.
   with `alignas(16)`, for example. Split a 2048-bit value into two
   1024-bit elements and count both in the request. A request counts
   elements even when each takes several transfers across the PLIO.
-- On the PL, `read_data` and `write_data` preserve the C++ byte offsets
+- `read_data` and `write_data` preserve the C++ byte offsets
   of record fields and vector lanes. A beat occupies `sizeof(T)` bytes.
   For example, `tapa::vec_t<tapa::i<17>, 4>` uses a 128-bit beat with
-  lanes starting at bits 0, 32, 64 and 96. An ordinary
-  [stream](../reference/api.md#streams) packs the same four lanes into
-  68 bits.
+  lanes starting at bits 0, 32, 64 and 96. The values of unused padding
+  bits are unspecified. An ordinary PL [stream](../reference/api.md#streams)
+  packs the same four lanes into 68 bits.
 - Channel operations (`try_read`/`try_write` on the five streams) are
   **leaf-task only**. An upper-level task may accept an `async_mmap<T>&`
   parameter and hand it to **one** port of one child task without operating
