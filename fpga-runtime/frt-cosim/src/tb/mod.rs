@@ -146,7 +146,7 @@ impl Dut {
         static CONTROL: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)\s*[,;)]").unwrap());
         static RANGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*0\s*\]").unwrap());
+            LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*(\d+)\s*\]").unwrap());
 
         let mut control_width = None;
         let mut ports = HashMap::new();
@@ -185,7 +185,10 @@ impl Dut {
                     tokens.find(|(word, _)| *word == "]");
                     width = RANGE
                         .captures(rest)
-                        .and_then(|c| c[1].parse::<usize>().ok()?.checked_add(1))
+                        .and_then(|c| {
+                            let left = c[1].parse::<usize>().ok()?;
+                            left.abs_diff(c[2].parse().ok()?).checked_add(1)
+                        })
                         .unwrap_or(1);
                 }
                 "(" | "/" => {}
@@ -921,7 +924,8 @@ mod tests {
             },
         ));
         let ports = "input [31:0] din_s_r, din_peek_dout_r;
-            input [32:0] din_s7_dout, din_peek_dout;
+            input [1:33] din_s7_dout;
+            input [39:7] din_peek_dout;
             input din_s7_empty_n, din_peek_empty_n;
             output din_s7_read, din_peek_read;";
         let args = classify(&spec, &Dut::parse(ports)).unwrap();
@@ -929,6 +933,7 @@ mod tests {
         assert_eq!(args.scalars[1].port, "din_peek_dout_r");
         assert_eq!(args.inputs[0].name, "din_s");
         assert_eq!(args.inputs[0].data, "din_s7_dout");
+        assert_eq!(args.inputs[0].payload_width_bits, 32);
         assert_eq!(
             args.inputs[0].peek.as_ref().expect("peek pins").0,
             "din_peek_dout"
