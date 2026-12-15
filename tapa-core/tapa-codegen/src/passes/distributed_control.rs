@@ -1,6 +1,6 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tapa_ir::floorplan::FloorplanResult;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
@@ -485,7 +485,9 @@ fn route_children<'a>(
     floorplan: &'a FloorplanResult,
     global_slot: Slot,
 ) -> Result<u32, CodegenError> {
-    let mut planned_routes = BTreeMap::new();
+    use ControlChannel::{Completion, Launch, Reset};
+
+    let mut routes = HashMap::new();
     let mut max_data_latency = 0;
     for route in &floorplan.routes {
         let RoutedChannel::Control { instance, channel } = &route.channel else {
@@ -498,10 +500,13 @@ fn route_children<'a>(
                 "control route names unknown child instance `{instance}`",
             )));
         }
-        if planned_routes
-            .insert((instance.as_str(), *channel), route)
-            .is_some()
-        {
+        let (launch, reset, completion) = routes.entry(instance).or_insert((None, None, None));
+        let slot = match channel {
+            Launch => launch,
+            Reset => reset,
+            Completion => completion,
+        };
+        if slot.replace(route).is_some() {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` has more than one {channel:?} route",
             )));
@@ -513,25 +518,17 @@ fn route_children<'a>(
     let mut max_reset_latency = 0;
     for (instance, child) in children {
         let child_slot = child_placement_slot(floorplan, instance)?;
-        let mut take = |channel| {
-            let route = planned_routes.remove(&(instance.as_str(), channel));
-            let expected = match channel {
-                ControlChannel::Launch | ControlChannel::Reset => (global_slot, child_slot),
-                ControlChannel::Completion if child.signals.is_autorun => {
-                    if route.is_some() {
-                        return Err(invalid_floorplan(format!(
-                            "autorun child `{instance}` must not have a Completion route",
-                        )));
-                    }
-                    return Ok(None);
-                }
-                ControlChannel::Completion => (child_slot, global_slot),
-            };
-            checked_control_route(instance, channel, route, expected)
-        };
-        let launch = take(ControlChannel::Launch)?;
-        let reset = take(ControlChannel::Reset)?;
-        let completion = take(ControlChannel::Completion)?;
+        let (launch, reset, completion) = routes.get(instance).copied().unwrap_or_default();
+        let outward = (global_slot, child_slot);
+        validate_control_route(instance, Launch, launch, outward)?;
+        validate_control_route(instance, Reset, reset, outward)?;
+        if !child.signals.is_autorun {
+            validate_control_route(instance, Completion, completion, (child_slot, global_slot))?;
+        } else if completion.is_some() {
+            return Err(invalid_floorplan(format!(
+                "autorun child `{instance}` must not have a Completion route",
+            )));
+        }
         if launch.map(path) != reset.map(path) {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` Launch and Reset routes must be identical",
@@ -550,11 +547,6 @@ fn route_children<'a>(
         )?);
         child.launch_reset_body_level = launch_reset_level;
         child.completion_body_level = completion_level;
-    }
-    if let Some(((instance, channel), _)) = planned_routes.into_iter().next() {
-        return Err(invalid_floorplan(format!(
-            "child `{instance}` has unexpected {channel:?} route",
-        )));
     }
     Ok(flush_cycles.max(
         max_reset_latency
@@ -621,14 +613,14 @@ fn validate_scope_inventory(
     Ok(())
 }
 
-fn checked_control_route<'a>(
+fn validate_control_route(
     instance: &str,
     channel: ControlChannel,
-    route: Option<&'a PipelineRoute>,
+    route: Option<&PipelineRoute>,
     expected: (Slot, Slot),
-) -> Result<Option<&'a PipelineRoute>, CodegenError> {
+) -> Result<(), CodegenError> {
     match (expected.0 != expected.1, route) {
-        (false, None) => Ok(None),
+        (false, None) => Ok(()),
         (false, Some(_)) => Err(invalid_floorplan(format!(
             "child `{instance}` has a {channel:?} route despite co-located endpoints",
         ))),
@@ -644,7 +636,7 @@ fn checked_control_route<'a>(
                 )));
             }
             super::validate_body_regions(&route.route, &route.reg_regions, describe)?;
-            Ok(Some(route))
+            Ok(())
         }
     }
 }
