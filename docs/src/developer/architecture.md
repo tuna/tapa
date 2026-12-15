@@ -486,9 +486,15 @@ backend supplies its memory transfers and register access.
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
 
+The packer identifies an M-AXI pin by both its prefix and its channel
+suffix. A declared AXI stream can have a name such as `m_axi_queue`.
+Its `TDATA`, `TVALID`, `TREADY`, `TKEEP` and `TLAST` pins stay on that
+stream, including when the packer renames a memory master.
+
 Vivado infers IP interfaces without regard to case. When two distinct
 M-AXI masters differ only in case, the packer gives the later one a
-`_tapa` suffix, repeating it until the name is free. Only the packaging
+`_tapa` suffix, repeating it until the name is free. A master that would
+overlap a declared stream gets the same treatment. Only the packaging
 copy of the top RTL and the XML port binding use the new name. Argument
 names, IDs, offsets and the synthesis tree stay unchanged.
 

@@ -193,8 +193,7 @@ fn prepare_package_inputs(
         .or_else(|| rtl_dir.parent())
         .unwrap_or(rtl_dir);
     let device = resolve_device_settings(state_root, flow)?;
-    let (module, top_m_axi_bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
-    let mut kernel_ports = build_kernel_xml_ports(design.target, &top_task.ports, &top_m_axi_bases);
+    let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, &top_task.ports)?;
     let rings = design.rings();
     if !rings.is_empty() {
         let path = rtl_dir.join(format!("{}_control_s_axi.v", design.top));
@@ -239,8 +238,7 @@ pub fn project_master_aliases(
     direct: &mut [KernelXmlPort],
 ) -> Result<()> {
     let top = resolve_top_task(design)?;
-    let (module, bases) = top_rtl_m_axi_bases(rtl_dir, &design.top)?;
-    let mut ports = build_kernel_xml_ports(design.target, &top.ports, &bases);
+    let (module, mut ports) = project_rtl_ports(rtl_dir, design, &top.ports)?;
     let aliases = assign_master_aliases(&module, &mut ports);
     for port in direct {
         let name = tapa_ir::port::sanitize_array_name(&port.name);
@@ -255,7 +253,17 @@ fn assign_master_aliases<'a>(
     module: &VerilogModule,
     ports: &'a mut [KernelXmlPort],
 ) -> BTreeMap<&'a str, String> {
+    // Vivado groups all interfaces without regard to case. Streams keep
+    // their declared spelling, even if they come after a matching master.
     let mut first = BTreeMap::new();
+    for port in ports
+        .iter()
+        .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
+    {
+        if let Some(base) = port.name.to_ascii_lowercase().strip_prefix(M_AXI_PREFIX) {
+            first.insert(base.to_owned(), None);
+        }
+    }
     let mut taken = None;
     let mut aliases = BTreeMap::new();
     for port in ports
@@ -263,7 +271,7 @@ fn assign_master_aliases<'a>(
         .filter(|p| p.category == PortCategory::MAxi)
     {
         let name = port.name.as_str();
-        if *first.entry(name.to_ascii_lowercase()).or_insert(name) == name {
+        if *first.entry(name.to_ascii_lowercase()).or_insert(Some(name)) == Some(name) {
             continue;
         }
         // Reserve even later masters and any matching internal wires.
@@ -312,17 +320,13 @@ fn stage_master_aliases(
     let mut wires = Vec::new();
     let mut drivers = Vec::new();
     for pin in &mut module.ports {
-        let Some((base, suffix)) = pin
-            .name
-            .strip_prefix(M_AXI_PREFIX)
-            .and_then(|s| s.rsplit_once('_'))
-        else {
+        let Some((base, suffix)) = master_pin(&pin.name) else {
             continue;
         };
         let Some(alias) = aliases.get(base) else {
             continue;
         };
-        let physical = format!("{M_AXI_PREFIX}{alias}_{suffix}");
+        let physical = format!("{M_AXI_PREFIX}{alias}{suffix}");
         let logical = std::mem::replace(&mut pin.name, physical.clone());
         if !existing.contains(logical.as_str()) {
             wires.push(Signal::new(&logical, SignalKind::Wire, pin.width.clone()));
@@ -398,14 +402,12 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<Devic
     })
 }
 
-/// The M-AXI ports the top RTL declares, by base name, each with the width
-/// of its data bus when the RTL states one: HLS rounds an element up to a
-/// power of two bytes there, so the element's width may not be the bus's.
-fn top_rtl_m_axi_bases(
-    hdl_dir: &Path,
-    top_name: &str,
-) -> Result<(VerilogModule, BTreeMap<String, Option<u32>>)> {
-    let rtl_path = hdl_dir.join(format!("{top_name}.v"));
+fn project_rtl_ports(
+    rtl_dir: &Path,
+    design: &Design,
+    ports: &[tapa_ir::Port],
+) -> Result<(VerilogModule, Vec<KernelXmlPort>)> {
+    let rtl_path = rtl_dir.join(format!("{}.v", design.top));
     let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
         CliError::Codegen(format!(
             "cannot read top RTL `{}` for kernel.xml port projection: {e}",
@@ -418,37 +420,64 @@ fn top_rtl_m_axi_bases(
             rtl_path.display(),
         ))
     })?;
+    let streams = ports
+        .iter()
+        .filter(|p| p.ring.is_none() && p.cat.is_stream())
+        .flat_map(|p| p.kernel_arg_names(design.target));
+    let bases = master_widths(&module, &rtl_path, streams)?;
+    let ports = build_kernel_xml_ports(design.target, ports, &bases);
+    Ok((module, ports))
+}
+
+fn master_pin(name: &str) -> Option<(&str, &'static str)> {
+    let rest = name.strip_prefix(M_AXI_PREFIX)?;
+    m_axi_suffixes().find_map(|suffix| Some((rest.strip_suffix(suffix)?, suffix)))
+}
+
+/// The M-AXI ports the top RTL declares, by base name, each with the width
+/// of its data bus when the RTL states one. HLS can round elements up to a
+/// power of two bytes, so the element width can differ from the bus width.
+fn master_widths<'a>(
+    module: &'a VerilogModule,
+    rtl_path: &Path,
+    streams: impl IntoIterator<Item = String>,
+) -> Result<BTreeMap<&'a str, Option<u32>>> {
+    // AXIS names can also start with m_axi_. Consult declarations only
+    // when such a pin could be mistaken for an unknown master suffix.
+    let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
     let mut out = BTreeMap::new();
     for port in &module.ports {
-        let Some(rest) = port.name.strip_prefix(M_AXI_PREFIX) else {
+        if !port.name.starts_with(M_AXI_PREFIX) {
             continue;
+        }
+        let Some((base, suffix)) = master_pin(&port.name) else {
+            if let Some((bus, "TDATA" | "TVALID" | "TREADY" | "TKEEP" | "TLAST")) =
+                port.name.rsplit_once('_')
+            {
+                if streams.contains(bus) {
+                    continue;
+                }
+            }
+            return Err(CliError::Codegen(format!(
+                "top RTL `{}` has M-AXI port `{}`, whose suffix is not in \
+                 tapa_protocol::m_axi_suffixes; add it there so every \
+                 reader of the vocabulary agrees",
+                rtl_path.display(),
+                port.name,
+            )));
         };
-        // Every emitted M-AXI port has to be one the protocol crate knows:
-        // an unrecognized one would drop out of the projection silently and
-        // leave kernel.xml describing fewer interfaces than the RTL has.
-        let (base, suffix) = m_axi_suffixes()
-            .find_map(|suffix| Some((rest.strip_suffix(suffix)?, suffix)))
-            .ok_or_else(|| {
-                CliError::Codegen(format!(
-                    "top RTL `{}` has M-AXI port `{}`, whose suffix is not in \
-                     tapa_protocol::m_axi_suffixes; add it there so every \
-                     reader of the vocabulary agrees",
-                    rtl_path.display(),
-                    port.name,
-                ))
-            })?;
-        let width = out.entry(base.to_owned()).or_insert(None);
+        let width = out.entry(base).or_insert(None);
         if axi_subport_from_suffix(suffix) != "DATA" {
             continue;
         }
-        tapa_codegen::m_axi::merge_data_width(width, &module, port).map_err(|conflict| {
+        tapa_codegen::m_axi::merge_data_width(width, module, port).map_err(|conflict| {
             CliError::Codegen(format!(
                 "top RTL `{}` has conflicting data widths on `{M_AXI_PREFIX}{base}`: {conflict}",
                 rtl_path.display()
             ))
         })?;
     }
-    Ok((module, out))
+    Ok(out)
 }
 
 /// Collect HLS reports for the `.xo` under `report/`: the work-dir-level
@@ -834,29 +863,43 @@ mod tests {
     /// attribute must still be recognized through the shared vocabulary.
     #[test]
     fn case_distinct_masters_keep_argument_names_and_pin_directions() {
+        use crate::testutil::port;
+        use tapa_ir::ArgCategory::{Istream, Mmap};
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Top.v");
         let rtl = "module Top(input [3:0] m_axi_a_ARREGION,
                       input [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
-                      output m_axi_A_tapa_ARVALID);
+                      output m_axi_A_tapa_ARVALID, input [31:0] m_axi_b_RDATA,
+                      input [31:0] m_axi_b_TDATA);
                       assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0]; endmodule";
         fs_err::write(&path, rtl).unwrap();
-        let (module, bases) = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
-        let args = ["a", "A", "A_tapa"].map(|name| {
-            serde_json::from_value(serde_json::json!(
-                {"name":name,"cat":"mmap","type":"int*","width":32}
-            ))
-            .unwrap()
-        });
-        let mut ports = build_kernel_xml_ports(tapa_ir::Target::XilinxVitis, &args, &bases);
+        let mut state = crate::testutil::scalar_top();
+        state.graph.target = tapa_ir::Target::XilinxVitis;
+        let args = [
+            port("a", Mmap, "int*", 32),
+            port("A", Mmap, "int*", 32),
+            port("A_tapa", Mmap, "int*", 32),
+            port("b", Mmap, "int*", 32),
+            port("m_axi_b", Istream, "int", 32),
+        ];
+        let (module, mut ports) = project_rtl_ports(dir.path(), &state.graph, &args).unwrap();
+        let bases = master_widths(&module, &path, ["m_axi_b".into()]).unwrap();
+        assert_eq!(
+            bases.into_keys().collect::<Vec<_>>(),
+            ["A", "A_tapa", "a", "b"]
+        );
         let staged = stage_master_aliases(dir.path(), "Top", module, &mut ports)
             .unwrap()
             .unwrap();
-        assert_eq!(bases.into_keys().collect::<Vec<_>>(), ["A", "A_tapa", "a"]);
+        assert_eq!(ports[3].port, "b_tapa");
+        assert_eq!(ports[4].name, "m_axi_b");
         assert_eq!(ports[1].name, "A");
         assert_eq!(ports[1].port, "A_tapa_tapa");
         assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
+        assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
+        assert!(src.contains("assign m_axi_b_RDATA = m_axi_b_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
         assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
@@ -864,20 +907,20 @@ mod tests {
 
     #[test]
     fn m_axi_projection_uses_one_known_width_across_data_channels() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("Top.v");
+        let path = Path::new("Top.v");
         let source = "module Top #(parameter BUS = 128) (\
             input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
             input [2*64-1:0] m_axi_b_RDATA, output [127:0] m_axi_b_WDATA, \
             input [2*64-1:0] m_axi_c_RDATA); endmodule";
-        fs_err::write(&path, source).unwrap();
-        let (_, bases) = top_rtl_m_axi_bases(dir.path(), "Top").unwrap();
+        let module = VerilogModule::parse(source).unwrap();
+        let bases = master_widths(&module, path, []).unwrap();
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], None);
 
-        fs_err::write(path, source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();
-        let error = top_rtl_m_axi_bases(dir.path(), "Top").unwrap_err();
+        let bad =
+            VerilogModule::parse(&source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();
+        let error = master_widths(&bad, path, []).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -891,16 +934,15 @@ mod tests {
     /// than the RTL actually has.
     #[test]
     fn an_unknown_m_axi_suffix_fails_the_projection() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs_err::write(
-            dir.path().join("Top.v"),
-            "module Top(input m_axi_a_ARVALID, input m_axi_a_ARFUTURE); endmodule",
-        )
-        .expect("write rtl");
-        let err = top_rtl_m_axi_bases(dir.path(), "Top").expect_err("unknown suffix");
-        let msg = err.to_string();
-        assert!(msg.contains("m_axi_a_ARFUTURE"), "{msg}");
-        assert!(msg.contains("m_axi_suffixes"), "{msg}");
+        for pin in ["m_axi_a_ARFUTURE", "m_axi_undeclared_TDATA"] {
+            let module = VerilogModule::parse(&format!(
+                "module Top(input m_axi_a_ARVALID, input {pin}); endmodule"
+            ))
+            .unwrap();
+            let err = master_widths(&module, Path::new("Top.v"), ["m_axi_a".into()]).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains(pin) && msg.contains("m_axi_suffixes"), "{msg}");
+        }
     }
 
     #[test]

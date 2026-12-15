@@ -19,7 +19,7 @@ use tapa_xilinx::{KernelXmlPort, PortCategory};
 pub(super) fn build_kernel_xml_ports(
     target: Target,
     ports: &[Port],
-    m_axi_bases: &BTreeMap<String, Option<u32>>,
+    m_axi_bases: &BTreeMap<&str, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
     // XRT sees the linked XML without the source graph. All three names
     // of a ring can be ordinary arguments, even in the expected order.
@@ -50,7 +50,7 @@ pub(super) fn build_kernel_xml_ports(
         };
         let emit = |name: String| {
             let width = if category == PortCategory::MAxi {
-                m_axi_bases.get(&name).copied().flatten()
+                m_axi_bases.get(name.as_str()).copied().flatten()
             } else {
                 port.plio_axis_width()
             };
@@ -79,7 +79,7 @@ pub(super) fn build_kernel_xml_ports(
             });
         };
         if let Some(buses) = overrides.remove(&index) {
-            buses.into_iter().cloned().for_each(emit);
+            buses.into_iter().map(str::to_owned).for_each(emit);
         } else {
             port.kernel_arg_names(target).for_each(emit);
         }
@@ -93,8 +93,8 @@ pub(super) fn build_kernel_xml_ports(
 /// mmap such as `a[0]` also owns its exact bus before an hmap can claim it.
 fn hmap_buses<'a>(
     ports: &[Port],
-    m_axi_bases: &'a BTreeMap<String, Option<u32>>,
-) -> BTreeMap<usize, Vec<&'a String>> {
+    m_axi_bases: &BTreeMap<&'a str, Option<u32>>,
+) -> BTreeMap<usize, Vec<&'a str>> {
     let mut overrides = BTreeMap::new();
     let mut claimed = BTreeSet::new();
     let mut hmaps = Vec::new();
@@ -104,7 +104,7 @@ fn hmap_buses<'a>(
             let count = port.chan_count.unwrap_or(0);
             if count > 0 && port.cat.is_mmap_like() {
                 hmaps.push((base, count, index));
-            } else if let Some((bus, _)) = m_axi_bases.get_key_value(&base) {
+            } else if let Some((&bus, _)) = m_axi_bases.get_key_value(base.as_str()) {
                 claimed.insert(bus);
             }
         }
@@ -114,7 +114,7 @@ fn hmap_buses<'a>(
     // Only exact spellings emitted by kernel_arg_names are channel names.
     let channels: BTreeMap<_, _> = m_axi_bases
         .keys()
-        .filter_map(|name| {
+        .filter_map(|&name| {
             let (base, digits) = name.rsplit_once('_')?;
             Some(((base, tapa_ir::port::channel_index(digits)?), name))
         })
@@ -125,7 +125,7 @@ fn hmap_buses<'a>(
             .map(|(_, &name)| name)
             .peekable();
         // Preserve explicitly shared masters when no numbered bus exists.
-        if let Some((bus, _)) = m_axi_bases.get_key_value(&base) {
+        if let Some((&bus, _)) = m_axi_bases.get_key_value(base.as_str()) {
             if !claimed.contains(bus) || live.peek().is_none() {
                 overrides.insert(index, vec![bus]);
                 continue;
@@ -299,10 +299,10 @@ mod tests {
         ];
         let memories = ports.len() - 1;
         let names = |p: &Port| p.kernel_arg_names(Target::XilinxVitis);
-        let buses = ports[..memories]
+        let names_in_rtl = ports[..memories].iter().flat_map(names).collect::<Vec<_>>();
+        let buses = names_in_rtl
             .iter()
-            .flat_map(names)
-            .map(|name| (name, None))
+            .map(|name| (name.as_str(), None))
             .collect();
         for _ in 0..2 {
             let xml = build_kernel_xml_ports(Target::XilinxVitis, &ports, &buses);
@@ -321,7 +321,7 @@ mod tests {
             ..port("mat_a", ArgCategory::Mmap, "int*", 512)
         }];
         let mut m_axi_bases = ["mat_a", "mat_a_11", "mat_a_2", "mat_a_01", "mat_a_12"]
-            .map(|name| (name.to_owned(), None))
+            .map(|name| (name, None))
             .into();
 
         let xml_ports = build_kernel_xml_ports(Target::XilinxVitis, &ports, &m_axi_bases);
@@ -351,7 +351,7 @@ mod tests {
             port("y_0", ArgCategory::Ostream, "tapa::ostream<int>", 32),
             port("y[0]", ArgCategory::Mmap, "Vec3*", 96),
         ];
-        let buses = ["x_0", "y_0"].map(|name| (name.to_owned(), Some(128)));
+        let buses = ["x_0", "y_0"].map(|name| (name, Some(128)));
         let xml = build_kernel_xml_ports(Target::XilinxVitis, &ports, &buses.into());
         assert_eq!(
             xml.iter().map(|p| p.width).collect::<Vec<_>>(),
