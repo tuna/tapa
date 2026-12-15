@@ -57,7 +57,10 @@ pub fn fifo_bindings(
         .map_err(|error| XilinxError::HlsReportParse(format!("invalid csynth.xml: {error}")))?;
     let mut fifos = HlsFifos::new();
     let user = report.user_assignments;
-    if user.top_model_name.or(user.top_module_name).as_deref() != Some(name) {
+    // Keep literal names accepted by direct callers of this reader.
+    let matches = user.top() == Some(name)
+        || user.top_model_name.or(user.top_module_name).as_deref() == Some(name);
+    if !matches {
         return Ok(fifos);
     }
     let find = task.indexed_ports();
@@ -153,6 +156,20 @@ struct UserAssignments {
     c_target_clock_period: Option<String>,
 }
 
+impl UserAssignments {
+    fn top(&self) -> Option<&str> {
+        preferred([&self.top_model_name, &self.top_module_name])
+    }
+}
+
+fn preferred(fields: [&Option<String>; 2]) -> Option<&str> {
+    fields
+        .into_iter()
+        .flatten()
+        .map(|text| text.trim())
+        .find(|text| !text.is_empty())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct PerformanceEstimates {
@@ -230,32 +247,22 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
     let parsed: CsynthXml = quick_xml::de::from_reader(bytes)
         .map_err(|e| XilinxError::HlsReportParse(format!("invalid csynth.xml: {e}")))?;
 
-    let nonempty = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
-    let top = nonempty(parsed.user_assignments.top_model_name)
-        .or_else(|| nonempty(parsed.user_assignments.top_module_name))
-        .ok_or_else(|| {
-            XilinxError::HlsReportParse("csynth.xml does not declare a top module name".into())
-        })?;
-
-    let target_cp = nonempty(parsed.user_assignments.target_clock_period)
-        .or_else(|| nonempty(parsed.user_assignments.c_target_clock_period))
-        .ok_or_else(|| {
+    let user = parsed.user_assignments;
+    let top = user.top().ok_or_else(|| {
+        XilinxError::HlsReportParse("csynth.xml does not declare a top module name".into())
+    })?;
+    let target =
+        preferred([&user.target_clock_period, &user.c_target_clock_period]).ok_or_else(|| {
             XilinxError::HlsReportParse("csynth.xml: TargetClockPeriod not found".into())
         })?;
-
-    let area = Area::try_from_amounts(|resource| parsed.area_estimates.resources.count(resource))?;
+    let timing = parsed.performance_estimates.summary_of_timing_analysis;
 
     Ok(CsynthReport {
-        top: top.trim().to_string(),
-        part: parsed.user_assignments.part.trim().to_string(),
-        target_clock_period_ns: target_cp.trim().to_string(),
-        estimated_clock_period_ns: parsed
-            .performance_estimates
-            .summary_of_timing_analysis
-            .estimated_clock_period
-            .trim()
-            .to_string(),
-        area,
+        top: top.to_owned(),
+        part: user.part.trim().to_owned(),
+        target_clock_period_ns: target.to_owned(),
+        estimated_clock_period_ns: timing.estimated_clock_period.trim().to_owned(),
+        area: Area::try_from_amounts(|resource| parsed.area_estimates.resources.count(resource))?,
     })
 }
 
@@ -383,16 +390,32 @@ mod tests {
         let xml = CSYNTH
             .replace(
                 "<TopModelName>vadd</TopModelName>",
-                "<TopModelName> </TopModelName><TopModuleName>legacy_top</TopModuleName>",
+                "<TopModelName> </TopModelName><TopModuleName> Add </TopModuleName>",
             )
             .replace(
                 "<TargetClockPeriod>3.333</TargetClockPeriod>",
                 "<TargetClockPeriod> </TargetClockPeriod>\
                  <CTargetClockPeriod>4.5</CTargetClockPeriod>",
+            )
+            .replace(
+                "</profile>",
+                r#"<Args><Arg ArgName="a"><hwRefs>
+                 <hwRef interface="a_s_r"/><hwRef interface="a_peek_r"/>
+                </hwRefs></Arg></Args></profile>"#,
             );
         let report = parse_csynth_xml(xml.as_bytes()).expect("legacy fields are valid fallbacks");
-        assert_eq!(report.top, "legacy_top");
+        assert_eq!(report.top, "Add");
         assert_eq!(report.target_clock_period_ns, "4.5");
+
+        let graph = tapa_ir::TaskGraph::from_json(include_str!(
+            "../../../../testdata/task-graph/vadd.json"
+        ))
+        .unwrap();
+        let task = &graph.tasks[&report.top];
+        for name in [report.top.as_str(), " "] {
+            let bindings = fifo_bindings(xml.as_bytes(), name, task, |_, _| true).unwrap();
+            assert_eq!(bindings["a"].peek, "a_peek_r");
+        }
     }
 
     #[test]

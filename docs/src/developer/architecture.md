@@ -185,9 +185,12 @@ aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
 groups in channel order followed by its peek groups. Use the source name
 and channel to select each pair. Reserve the pair before assigning scalar
 or address aliases only if the top module name, lane count and every pin
-direction match the RTL. A scalar can have the same name as a data pin
-after HLS normalizes two different identifiers. A connected upper task
-uses the physical group directly and its child uses its own bindings.
+direction match the RTL. Both report readers trim surrounding whitespace
+and use the first nonempty name in `TopModelName` or `TopModuleName`.
+The FIFO reader also accepts an exact literal name from a Rust caller.
+A scalar can have the same name as a data pin after HLS normalizes two
+different identifiers. A connected upper task uses the physical group
+directly and its child uses its own bindings.
 
 For a custom RTL top, cosimulation uses the same pin names as the generated
 template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
