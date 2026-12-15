@@ -38,7 +38,6 @@ fn checked_children(
     interfaces: &Interfaces<'_>,
     task_name: &str,
 ) -> Result<WirePrefixes, CodegenError> {
-    let state = interfaces.state;
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let mut instance_names = BTreeMap::new();
@@ -80,11 +79,7 @@ fn checked_children(
     }
 
     let mut instances: Vec<_> = instance_names.into_keys().collect();
-    if let Some(projection) = state
-        .flat_projection
-        .as_ref()
-        .filter(|_| task_name == graph.top)
-    {
+    if let Some(projection) = interfaces.projection.filter(|_| task_name == graph.top) {
         for scope in projection.occurrences.iter().skip(1) {
             if scope.flat_endpoint.is_none() {
                 instances.push(sanitize_identifier_name(&scope.global_name));
@@ -93,7 +88,7 @@ fn checked_children(
     }
     Ok(wire_prefixes(
         task,
-        state.module_map.get(task_name).map(AsRef::as_ref),
+        interfaces.get(task_name).map(|ports| ports.module),
         instances,
     ))
 }
@@ -183,7 +178,6 @@ pub fn instrument_task(
     connections: &BTreeMap<String, MMapConnection>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
-    let state = interfaces.state;
     let graph = interfaces.graph;
     let task = &graph.tasks[name];
     let top = name == graph.top;
@@ -266,7 +260,7 @@ pub fn instrument_task(
         if let Some(plan) = distributed {
             plan.instantiate_global(&mut pins, &rings)?;
         }
-        if let Some(source) = source.filter(|_| top && state.top_instantiates_control_s_axi()) {
+        if let Some(source) = source.filter(|_| top && interfaces.control_s_axi) {
             s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;
         }
     }

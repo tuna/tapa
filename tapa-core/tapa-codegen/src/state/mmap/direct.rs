@@ -38,7 +38,7 @@ pub struct DirectMmapInterface {
     pub bridge_instance: Option<String>,
 }
 
-impl TopologyWithRtl {
+impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
     /// Catalog child M-AXI interfaces connected directly to ports of
     /// `task_name`.
     ///

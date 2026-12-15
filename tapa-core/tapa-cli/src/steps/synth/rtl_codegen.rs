@@ -2,6 +2,7 @@
 //! and persist the resulting RTL tree under `<work_dir>/rtl/`, plus
 //! custom-RTL port shells under `<work_dir>/template/`.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -24,15 +25,16 @@ pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
 /// Floorplanning needs the RTL interface shapes before it solves placement,
 /// while code generation needs the same parsed modules afterwards. Keeping
 /// preparation separate lets both phases share one authoritative parse.
-pub fn prepare_rtl_state(
-    design: Design,
+pub fn prepare_rtl_state<D: Borrow<Design>>(
+    design: D,
     hdl_inputs: &TaskHdlInputs,
     projection: Option<FlatProjection>,
-) -> Result<TopologyWithRtl> {
-    let mut state = TopologyWithRtl::new(design);
+) -> Result<TopologyWithRtl<D>> {
+    let mut state = TopologyWithRtl::from(design);
     state.flat_projection = projection;
+    let design = state.design.borrow();
 
-    for (task_name, task) in &state.design.tasks {
+    for (task_name, task) in &design.tasks {
         if task.synth != SynthTarget::Hls {
             continue;
         }
@@ -60,7 +62,7 @@ pub fn prepare_rtl_state(
                 module_path, parsed.name,
             )));
         }
-        if task_name != &state.design.top || state.design.target == tapa_ir::Target::XilinxHls {
+        if task_name != &design.top || design.target == tapa_ir::Target::XilinxHls {
             if let Err(error) = attach_fifos(module_path, task, &mut parsed) {
                 log::warn!("cannot use optional FIFO report for `{task_name}`, resolving by declaration: {error}");
             }
@@ -127,7 +129,7 @@ impl StagedRtl<'_> {
 /// Generate and check the complete RTL manifest without replacing any outputs.
 pub fn stage_rtl_tree<'a>(
     work_dir: &'a Path,
-    state: &TopologyWithRtl,
+    state: &TopologyWithRtl<impl Borrow<Design>>,
     hdl_inputs: &TaskHdlInputs,
     candidate: Option<&FloorplanResult>,
 ) -> Result<StagedRtl<'a>> {
@@ -136,10 +138,11 @@ pub fn stage_rtl_tree<'a>(
     let rtl_dir = staged.path().join("rtl");
     fs::create_dir_all(&rtl_dir)?;
 
+    let design = state.design.borrow();
     let manifest = render_rtl(state, candidate).map_err(|error| {
         CliError::Codegen(format!(
             "tapa-codegen `generate` failed for task `{}`: {error}",
-            state.design.top
+            design.top
         ))
     })?;
 
@@ -152,10 +155,10 @@ pub fn stage_rtl_tree<'a>(
     }
     if let Some(top) = state
         .module_map
-        .get(&state.design.top)
+        .get(&design.top)
         .filter(|top| !top.fifos.is_empty())
     {
-        let task = &state.design.tasks[&state.design.top];
+        let task = &design.tasks[&design.top];
         let bindings: BTreeMap<_, _> = task
             .ports
             .iter()
@@ -166,11 +169,7 @@ pub fn stage_rtl_tree<'a>(
             })
             .filter_map(|(lane, arg)| Some((arg, top.fifos.get(lane.as_ref())?)))
             .collect();
-        let file = format!(
-            "{}.{}",
-            state.design.top,
-            tapa_ir::port::FIFO_BINDINGS_EXTENSION
-        );
+        let file = format!("{}.{}", design.top, tapa_ir::port::FIFO_BINDINGS_EXTENSION);
         fs::write(rtl_dir.join(file), serde_json::to_vec(&bindings)?)?;
     }
     // HLS can emit the same helper for several tasks. Only the exact

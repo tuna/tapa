@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use tapa_ir::task::PortDeclarations;
+use tapa_ir::transforms::FlatProjection;
+use tapa_ir::Design;
 use tapa_rtl::module::identifier;
 use tapa_rtl::port::Port;
 use tapa_rtl::VerilogModule;
@@ -41,29 +43,36 @@ pub fn control_inputs(
 /// Borrow each task's original interface once for a generation or a
 /// floorplan query. Retained scopes still have their source definitions.
 pub struct Interfaces<'a> {
-    pub state: &'a rtl_state::TopologyWithRtl,
-    pub graph: &'a tapa_ir::Design,
+    pub design: &'a Design,
+    pub graph: &'a Design,
+    pub projection: Option<&'a FlatProjection>,
+    pub distributed_control: bool,
+    pub control_s_axi: bool,
     pub floorplan: Option<&'a tapa_ir::FloorplanResult>,
     pub declarations: Arc<PortDeclarations<'a>>,
     modules: BTreeMap<&'a str, ModulePorts<'a>>,
 }
 
-impl rtl_state::TopologyWithRtl {
+impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
     pub(crate) fn interfaces(&self) -> Interfaces<'_> {
         self.with_inputs(self.data_design(), None, |_| None)
     }
 
     pub(crate) fn with_inputs<'a>(
         &'a self,
-        graph: &'a tapa_ir::Design,
+        graph: &'a Design,
         candidate: Option<&'a tapa_ir::FloorplanResult>,
         inputs: impl Fn(&str) -> Option<&'a [(String, u32)]>,
     ) -> Interfaces<'a> {
+        let design = self.design.borrow();
         let mut interfaces = Interfaces {
-            state: self,
+            design,
             graph,
+            projection: self.flat_projection.as_ref(),
+            distributed_control: self.supports_distributed_control(),
+            control_s_axi: self.top_instantiates_control_s_axi(),
             floorplan: candidate.or(self.floorplan.as_ref()),
-            declarations: Arc::new(PortDeclarations::of_tasks(&self.design.tasks)),
+            declarations: Arc::new(PortDeclarations::of_tasks(&design.tasks)),
             modules: BTreeMap::new(),
         };
         for (name, rtl) in &self.module_map {
@@ -107,7 +116,7 @@ impl<'a> ModulePorts<'a> {
         source: Option<(&'a str, &Interfaces<'a>)>,
         controls: Option<&'a [(String, u32)]>,
     ) -> Self {
-        let task = source.and_then(|(name, interfaces)| interfaces.state.design.tasks.get(name));
+        let task = source.and_then(|(name, interfaces)| interfaces.design.tasks.get(name));
         // Match identifiers, retaining the first declaration's Verilog spelling.
         let by_name = module
             .ports

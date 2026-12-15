@@ -444,66 +444,66 @@ pub(crate) fn run_from(
             "implementing a mixed design requires the AI Engine graph; run `tapa synth` without `--skip-aie`".into(),
         ));
     }
-    let design = projected.unwrap_or_else(|| state.graph.clone());
-    let projection = flatten_with_origins(&design)
-        .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
-    let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, &design)?;
-    let rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
-    let top = &rtl_state.data_design().top;
+    let (mut state, (result, implemented, xdc, rtl, connectivity)) =
+        implementation::with_package_state(state, implementation_target.is_some(), |state| {
+            let design = projected.as_ref().unwrap_or(&state.graph);
+            let projection = flatten_with_origins(design)
+                .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
+            let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, design)?;
+            let rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
+            let top = &rtl_state.data_design().top;
 
-    let (memory, connectivity) = read_connectivity(
-        args.connectivity.as_deref(),
-        top,
-        rtl_state
-            .direct_mmap_interfaces(top)
-            .map_err(|error| CliError::Floorplan(error.to_string()))?,
-        state
-            .flow
-            .platform
-            .as_deref()
-            .and_then(tapa_xilinx::find_slash_platform)
-            .map(|platform| (platform, ctx.work_dir.as_path(), &rtl_state.design)),
-    )?;
-    let inputs = PlanInputs {
-        memory,
-        projection: rtl_state.flat_projection.as_ref(),
-        control: rtl_state
-            .supports_distributed_control()
-            .then(|| ControlInterface {
-                has_s_axi_control: rtl_state.top_instantiates_control_s_axi(),
-            }),
-    };
+            let (memory, connectivity) = read_connectivity(
+                args.connectivity.as_deref(),
+                top,
+                rtl_state
+                    .direct_mmap_interfaces(top)
+                    .map_err(|error| CliError::Floorplan(error.to_string()))?,
+                state
+                    .flow
+                    .platform
+                    .as_deref()
+                    .and_then(tapa_xilinx::find_slash_platform)
+                    .map(|platform| (platform, ctx.work_dir.as_path(), design)),
+            )?;
+            let inputs = PlanInputs {
+                memory,
+                projection: rtl_state.flat_projection.as_ref(),
+                control: rtl_state
+                    .supports_distributed_control()
+                    .then(|| ControlInterface {
+                        has_s_axi_control: rtl_state.top_instantiates_control_s_axi(),
+                    }),
+            };
 
-    let connectivity = connectivity.as_deref();
-    let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
-        let candidates = plan_implementation_candidates(&state, &options, &inputs, dse)?;
-        let (restored, (plan, winner)) = implementation::with_package_state(state, |state| {
-            ctx.with_tool_runner(|runner| {
-                implementation::Implementation {
-                    runner,
-                    work_dir: &ctx.work_dir,
-                    state,
-                    partition: partition.as_ref(),
-                    rtl: &rtl_state,
-                    hdl_inputs: &hdl_inputs,
-                    connectivity,
-                    target,
-                }
-                .run(candidates, args.dse_jobs)
-            })
+            let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
+                let candidates = plan_implementation_candidates(state, &options, &inputs, dse)?;
+                let (plan, winner) = ctx.with_tool_runner(|runner| {
+                    implementation::Implementation {
+                        runner,
+                        work_dir: &ctx.work_dir,
+                        state,
+                        partition: partition.as_ref(),
+                        rtl: &rtl_state,
+                        hdl_inputs: &hdl_inputs,
+                        connectivity: connectivity.as_deref(),
+                        target,
+                    }
+                    .run(candidates, args.dse_jobs)
+                })?;
+                (plan, Some(winner))
+            } else {
+                let plan = plan_with_inputs(state, &options, &inputs)
+                    .map_err(|e| CliError::Floorplan(e.to_string()))?;
+                (plan, None)
+            };
+            let xdc = render_xdc(&result, rtl_state.data_design())?;
+
+            let rtl = stage_rtl_tree(&ctx.work_dir, &rtl_state, &hdl_inputs, Some(&result))?;
+            Ok((result, implemented, xdc, rtl, connectivity))
         })?;
-        state = restored;
-        (plan, Some(winner))
-    } else {
-        let plan = plan_with_inputs(&state, &options, &inputs)
-            .map_err(|e| CliError::Floorplan(e.to_string()))?;
-        (plan, None)
-    };
-    let xdc = render_xdc(&result, rtl_state.data_design())?;
-
-    let rtl = stage_rtl_tree(&ctx.work_dir, &rtl_state, &hdl_inputs, Some(&result))?;
     state.floorplan = Some(result);
-    publish_floorplan_after_update(&ctx.work_dir, &xdc, connectivity, || {
+    publish_floorplan_after_update(&ctx.work_dir, &xdc, connectivity.as_deref(), || {
         // Even a first floorplan must require the XDC marker before we
         // replace RTL. A failed directory swap must leave pack disabled.
         work_io::store(&ctx.work_dir, &state)?;

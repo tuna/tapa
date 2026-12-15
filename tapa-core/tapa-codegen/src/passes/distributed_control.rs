@@ -21,7 +21,7 @@ use tapa_rtl::signal::{Signal, SignalKind};
 use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
-use crate::rtl_state::{MMapConnection, TopologyWithRtl};
+use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
 #[derive(Debug)]
@@ -71,16 +71,15 @@ impl<'a> DistributedControlPlan<'a> {
         mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
-        let state = interfaces.state;
         let Some(floorplan) = interfaces.floorplan else {
-            return if state.flat_projection.is_some() {
+            return if interfaces.projection.is_some() {
                 Self::from_topology(interfaces, mmap_connections, wires).map(Some)
             } else {
                 Ok(None)
             };
         };
         let Some(global_region) = floorplan.regions.get(global_controller_instance_name()) else {
-            if state.flat_projection.is_some() && state.supports_distributed_control() {
+            if interfaces.projection.is_some() && interfaces.distributed_control {
                 return Err(invalid_floorplan(
                     "scoped flat control is missing global controller placement",
                 ));
@@ -96,14 +95,14 @@ impl<'a> DistributedControlPlan<'a> {
             }
             return Ok(None);
         };
-        if !state.supports_distributed_control() {
+        if !interfaces.distributed_control {
             return Err(invalid_floorplan(format!(
                 "global controller placement cannot be realized for task `{}`",
-                state.design.top,
+                interfaces.design.top,
             )));
         }
 
-        validate_control_axi_placement(state, floorplan, global_region)?;
+        validate_control_axi_placement(interfaces.control_s_axi, floorplan, global_region)?;
         let global_slot = global_region.atomic_slot().ok_or_else(|| {
             invalid_floorplan(format!(
                 "global controller has non-atomic placement `{global_region}`",
@@ -131,7 +130,7 @@ impl<'a> DistributedControlPlan<'a> {
         };
         let graph = interfaces.graph;
         let source = ControlSource::Parent(mmap_connections, interfaces.get(&graph.top));
-        if let Some(projection) = &interfaces.state.flat_projection {
+        if let Some(projection) = interfaces.projection {
             plan.retain_scopes(interfaces, projection, source, &wires.child)?;
         } else {
             for (definition, index, invocation) in graph.tasks[&graph.top].invocations() {
@@ -162,7 +161,6 @@ impl<'a> DistributedControlPlan<'a> {
         root_source: ControlSource<'_>,
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
-        let state = interfaces.state;
         validate_scope_inventory(interfaces.floorplan, projection)?;
         let top = &projection.flat.tasks[&projection.flat.top];
         let definition = |id: OccurrenceId| {
@@ -175,7 +173,7 @@ impl<'a> DistributedControlPlan<'a> {
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
-                .source_invocation(&state.design, id)
+                .source_invocation(interfaces.design, id)
                 .ok_or_else(|| {
                     invalid_floorplan("flat projection has an unresolved original invocation")
                 })?;
@@ -190,7 +188,7 @@ impl<'a> DistributedControlPlan<'a> {
                             "projected leaf `{instance}` has no control plan"
                         ))
                     })?;
-                validate_scalar_arguments(&state.design, name, instance, flat)?;
+                validate_scalar_arguments(interfaces.design, name, instance, flat)?;
             }
             // Projection order is parent first. The owner supplies both the
             // forwarding registers and the controller that waits for this child.
@@ -430,12 +428,12 @@ impl<'a> DistributedControlPlan<'a> {
 /// region: the block must be placed exactly when the top instantiates it, and
 /// in the global controller region.
 fn validate_control_axi_placement(
-    state: &TopologyWithRtl,
+    control_s_axi: bool,
     floorplan: &FloorplanResult,
     global_region: &tapa_ir::Coor,
 ) -> Result<(), CodegenError> {
     match (
-        state.top_instantiates_control_s_axi(),
+        control_s_axi,
         floorplan.regions.get("control_s_axi_U"),
     ) {
         (true, None) => Err(invalid_floorplan(
@@ -652,7 +650,7 @@ fn build_child_plan<'a>(
     source: ControlSource<'_>,
     wire_prefix: &str,
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
-    validate_scalar_arguments(&interfaces.state.design, child_name, instance, invocation)?;
+    validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
     let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb: u32 = if signals.is_autorun { 1 } else { 2 };

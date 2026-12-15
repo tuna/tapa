@@ -242,7 +242,7 @@ type MmapPlans<'g> = BTreeMap<&'g str, BTreeMap<String, MMapConnection>>;
 /// Parent-facing ID width, outstanding threads and physical data width.
 type MmapSummary = (u32, u32, Option<u32>);
 
-impl TopologyWithRtl {
+impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
     /// Aggregate M-AXI `MMapConnection` data from topology instances.
     ///
     /// For each upper-level task, collects all mmap/`async_mmap` arguments

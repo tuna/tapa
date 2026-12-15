@@ -107,8 +107,10 @@ DDR and LPDDR without an index.
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Ring movers and their data and count
 PLIOs use that same index. Exact declarations take precedence over indexed
-stream channels. Floorplan candidates share the original graph, flat
-projection and parsed HLS modules. A SLASH sweep stamps the cosimulation
+stream channels. Synthesis owns its design in `TopologyWithRtl`. Floorplanning
+borrows the checkpoint graph or the PL part of a mixed design and shares
+one flat projection and one set of parsed HLS modules across candidates.
+A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per

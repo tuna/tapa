@@ -3,6 +3,8 @@
 //! `TopologyWithRtl` wraps a `Design` with attached Verilog modules
 //! parsed from HLS output. Generation reads their original interfaces.
 
+use std::borrow::Borrow;
+
 pub use crate::state::mmap::direct::DirectMmapInterface;
 pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection};
 // Only crossbar unit tests consume this re-export; direct consumers use
@@ -19,9 +21,9 @@ use crate::error::CodegenError;
 
 /// Enriched state combining topology with RTL modules.
 #[derive(Clone)]
-pub struct TopologyWithRtl {
-    /// The design model.
-    pub design: Design,
+pub struct TopologyWithRtl<D = Design> {
+    /// Synthesis owns the design. Floorplanning borrows the checkpoint.
+    pub design: D,
     /// Transient physical graph with references to the original control scopes.
     pub flat_projection: Option<FlatProjection>,
     /// The floorplan, when the design has been floorplanned. Its presence
@@ -35,6 +37,12 @@ pub struct TopologyWithRtl {
 impl TopologyWithRtl {
     /// Create a new `TopologyWithRtl` from a `Design`.
     pub fn new(design: Design) -> Self {
+        Self::from(design)
+    }
+}
+
+impl<D: Borrow<Design>> From<D> for TopologyWithRtl<D> {
+    fn from(design: D) -> Self {
         Self {
             design,
             flat_projection: None,
@@ -42,21 +50,24 @@ impl TopologyWithRtl {
             module_map: super::ModuleTable::new(),
         }
     }
+}
 
+impl<D: Borrow<Design>> TopologyWithRtl<D> {
     /// The graph used for physical datapath generation.
     #[must_use]
     pub fn data_design(&self) -> &Design {
         self.flat_projection
             .as_ref()
-            .map_or(&self.design, |projection| &projection.flat)
+            .map_or_else(|| self.design.borrow(), |projection| &projection.flat)
     }
 
-    /// The top task when it crosses the upper-task boundary used by
-    /// [`crate::generate_rtl`]: upper-level and not `Ignore`.
-    fn codegen_top_task(&self) -> Option<&tapa_ir::task::Task> {
-        let task = self.design.tasks.get(&self.design.top)?;
+    /// Both controllers need an instrumented upper task and its RTL header.
+    fn top_interface(&self) -> Option<(&tapa_ir::Task, &VerilogModule)> {
+        let design = self.design.borrow();
+        let task = design.tasks.get(&design.top)?;
+        let module = self.module_map.get(&design.top)?;
         (task.level == TaskLevel::Upper && task.synth != tapa_ir::SynthTarget::Ignore)
-            .then_some(task)
+            .then_some((task, module))
     }
 
     /// Whether codegen can emit the distributed controller for the top task.
@@ -66,20 +77,17 @@ impl TopologyWithRtl {
     /// avoid requesting controller hierarchy that codegen would not create.
     #[must_use]
     pub fn supports_distributed_control(&self) -> bool {
-        self.codegen_top_task()
-            .is_some_and(|task| !task.tasks.is_empty())
-            && self.module_map.contains_key(&self.design.top)
+        self.top_interface()
+            .is_some_and(|(task, _)| !task.tasks.is_empty())
     }
 
     /// Whether the generated top will instantiate the AXI-Lite control block.
     ///
-    /// This is the single read-only predicate shared with the floorplanner.
-    /// The pipeline stages it at prepare time for the `s_axi` pass; the
-    /// distributed-control plan builder and `tapa-cli` read it directly.
+    /// The floorplanner reads this directly. The generation passes share
+    /// the answer prepared with the original module interfaces.
     #[must_use]
     pub fn top_instantiates_control_s_axi(&self) -> bool {
-        self.codegen_top_task()
-            .zip(self.module_map.get(&self.design.top))
+        self.top_interface()
             .is_some_and(|(task, module)| module.has_control_s_axi(Some(task)))
     }
 
@@ -91,7 +99,7 @@ impl TopologyWithRtl {
         task_name: &str,
         module: VerilogModule,
     ) -> Result<(), CodegenError> {
-        if !self.design.tasks.contains_key(task_name) {
+        if !self.design.borrow().tasks.contains_key(task_name) {
             return Err(CodegenError::TaskNotFound(task_name.to_owned()));
         }
         if self.module_map.contains_key(task_name) {

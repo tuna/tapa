@@ -166,11 +166,12 @@ fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usiz
 /// borrow the same stamped state. Publish the original ports after selection.
 pub(super) fn with_package_state<T>(
     mut state: WorkState,
+    implement: bool,
     run: impl FnOnce(&WorkState) -> Result<T>,
 ) -> Result<(WorkState, T)> {
     let graph = &state.graph;
     let mut original = None;
-    if graph.target == Target::XilinxSlash {
+    if implement && graph.target == Target::XilinxSlash {
         original = graph.tasks.get(&graph.top).map(|top| top.ports.clone());
         state = stamp_cosim_port_metadata(state);
     }
@@ -190,7 +191,7 @@ pub(super) struct Implementation<'a> {
     pub work_dir: &'a Path,
     pub state: &'a WorkState,
     pub partition: Option<&'a AiePartition>,
-    pub rtl: &'a TopologyWithRtl,
+    pub rtl: &'a TopologyWithRtl<&'a tapa_ir::Design>,
     pub hdl_inputs: &'a TaskHdlInputs,
     pub connectivity: Option<&'a [u8]>,
     pub target: &'a PlTarget,
@@ -266,7 +267,7 @@ impl Implementation<'_> {
                 let xo = VitisPackage {
                     work_dir: self.work_dir,
                     state: self.state,
-                    design: &self.rtl.design,
+                    design: self.rtl.design,
                     partition: self.partition,
                     target_mhz: self.target.target_mhz,
                 }
@@ -286,7 +287,7 @@ impl Implementation<'_> {
                     &paths.rtl,
                     &paths.package.join(format!("{top}.zip")),
                     self.work_dir,
-                    Some((&self.rtl.design, floorplan)),
+                    Some((self.rtl.design, floorplan)),
                 )?;
                 (zip, "vbin")
             }
@@ -987,8 +988,8 @@ ap_clk              0.400        0.000
         .unwrap();
         fs_err::write(paths.constraints.join(FLOORPLAN_XDC), "constraints").unwrap();
         let (partition, projected) = crate::aie::split(state).unwrap();
-        let rtl = TopologyWithRtl::new(projected.unwrap_or_else(|| state.graph.clone()));
-        let (restored, plan) = with_package_state(state.clone(), |state| {
+        let (restored, plan) = with_package_state(state.clone(), true, |state| {
+            let rtl = TopologyWithRtl::from(projected.as_ref().unwrap_or(&state.graph));
             Implementation {
                 runner,
                 work_dir,

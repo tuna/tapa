@@ -53,14 +53,14 @@ pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, Cod
 /// Generated custom-RTL shells participate in wiring and the manifest as
 /// in [`generate_rtl`], but are local to this generation.
 pub fn render_rtl(
-    state: &TopologyWithRtl,
+    state: &TopologyWithRtl<impl std::borrow::Borrow<Design>>,
     candidate: Option<&FloorplanResult>,
 ) -> Result<ArtifactManifest, CodegenError> {
     build_rtl(state, candidate).map(|(artifacts, _)| artifacts)
 }
 
 fn build_rtl(
-    state: &TopologyWithRtl,
+    state: &TopologyWithRtl<impl std::borrow::Borrow<Design>>,
     candidate: Option<&FloorplanResult>,
 ) -> Result<(ArtifactManifest, state::ModuleTable), CodegenError> {
     let mut artifacts = ArtifactManifest::new();
