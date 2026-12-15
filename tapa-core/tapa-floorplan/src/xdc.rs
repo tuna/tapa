@@ -271,13 +271,7 @@ fn validate_result<'a>(
         });
     }
     for &region in result.regions.values() {
-        validate_region_rectangle(device, region)?;
-        if device.placement == PlacementStyle::SlrAssignment && region.atomic_slot().is_none() {
-            return Err(XdcError::InvalidRegion {
-                region: region.to_string(),
-                detail: "SLR-only placement requires one atomic SLR per instance".to_string(),
-            });
-        }
+        validate_placement(device, region)?;
     }
     let mut routed_streams = BTreeSet::new();
     for route in &result.routes {
@@ -301,30 +295,32 @@ fn validate_result<'a>(
     Ok(routed_streams)
 }
 
-/// A placement region must cover only slots that exist.
-fn validate_region_rectangle(device: &Device, coor: Coor) -> Result<(), XdcError> {
-    if coor.dl_x > coor.ur_x || coor.dl_y > coor.ur_y {
-        return Err(XdcError::InvalidRegion {
-            region: coor.to_string(),
-            detail: "reversed rectangle".into(),
-        });
+/// Validate the whole rectangle before applying the device's placement rule.
+fn validate_placement(device: &Device, region: Coor) -> Result<(), XdcError> {
+    let invalid = |detail| XdcError::InvalidRegion {
+        region: region.to_string(),
+        detail,
+    };
+    if region.dl_x > region.ur_x || region.dl_y > region.ur_y {
+        return Err(invalid("reversed rectangle".into()));
     }
-    if coor.ur_x >= device.cols || coor.ur_y >= device.rows {
-        return Err(XdcError::InvalidRegion {
-            region: coor.to_string(),
-            detail: format!(
-                "slot ({}, {}) is outside device `{}`",
-                coor.ur_x, coor.ur_y, device.key,
-            ),
-        });
+    let missing = if region.ur_x >= device.cols || region.ur_y >= device.rows {
+        Some((region.ur_x, region.ur_y))
+    } else {
+        region
+            .slot_coors()
+            .find(|&(x, y)| device.slot(x, y).is_none())
+    };
+    if let Some((x, y)) = missing {
+        return Err(invalid(format!(
+            "slot ({x}, {y}) is outside device `{}`",
+            device.key
+        )));
     }
-    for (x, y) in coor.slot_coors() {
-        if device.slot(x, y).is_none() {
-            return Err(XdcError::InvalidRegion {
-                region: coor.to_string(),
-                detail: format!("slot ({x}, {y}) is outside device `{}`", device.key),
-            });
-        }
+    if device.placement == PlacementStyle::SlrAssignment && region.atomic_slot().is_none() {
+        return Err(invalid(
+            "SLR-only placement requires one atomic SLR per instance".into(),
+        ));
     }
     Ok(())
 }
@@ -500,18 +496,11 @@ fn tcl_double_quote_escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
-            '\\' | '"' | '$' | '[' | '{' | '}' => escaped.push('\\'),
-            '\n' => {
-                escaped.push_str("\\n");
-                continue;
-            }
-            '\r' => {
-                escaped.push_str("\\r");
-                continue;
-            }
-            _ => {}
+            '\\' | '"' | '$' | '[' | '{' | '}' => escaped.extend(['\\', character]),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            _ => escaped.push(character),
         }
-        escaped.push(character);
     }
     escaped
 }
