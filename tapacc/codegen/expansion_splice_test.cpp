@@ -11,9 +11,8 @@
 // the line-sensitive assertions cannot tolerate. No language is mapped to
 // `tapa`, so the fixtures stay byte-stable under formatting.
 
-#include <memory>
+#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -21,14 +20,12 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
-#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
-#include "clang/Basic/SourceLocation.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
-#include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 
 #include "diag_capture.h"
 #include "frontend/tapa_stub_decls.h"
@@ -39,175 +36,142 @@
 namespace tapa::cc {
 namespace {
 
-using clang::SourceLocation;
-
-using RecordedBody =
-    llvm::function_ref<bool(clang::ASTContext&, const TokenRecording&)>;
-
-// Runs one parse with token recording (exactly how the rewrite pass
-// installs the collector) and hands the AST plus the recorded stream to
-// `body`; only plain data may escape, because the AST dies with the action.
-bool RunRecorded(const std::string& code, const std::vector<std::string>& args,
-                 RecordedBody body, const std::string& file_name = "input.cc",
-                 const clang::tooling::FileContentMappings& mapped = {}) {
-  std::unique_ptr<TokenRecorder> recorded;
-  bool ok = false;
-  const bool ran = test_support::RunClang(
-      code, args, file_name, "expansion-splice-test", mapped,
+// Each fixture puts the statement under test last in the named function.
+// Check it before Clang releases the source manager and token recording.
+using Check = llvm::function_ref<void(const clang::FunctionDecl&,
+                                      const clang::Stmt&, MacroSplices&)>;
+bool RunRecorded(const std::string& code, const char* name, Check check,
+                 const std::vector<std::string>& args = {"-std=c++17"}) {
+  std::optional<TokenRecorder> recorder;
+  bool visited = false;
+  const bool parsed = test_support::RunClang(
+      code, args, "input.cc", "expansion-splice-test", {},
       [&](clang::CompilerInstance& ci) {
-        recorded = std::make_unique<TokenRecorder>(ci.getPreprocessor());
+        recorder.emplace(ci.getPreprocessor());
       },
-      [&](clang::ASTContext& ctx) { ok = body(ctx, recorded->Consume()); });
-  return ran && ok;
+      [&](clang::ASTContext& ctx) {
+        const auto* task = ctx.getTranslationUnitDecl()
+                               ->lookup(&ctx.Idents.get(name))
+                               .find_first<clang::FunctionDecl>();
+        ASSERT_NE(task, nullptr);
+        const auto* body =
+            llvm::dyn_cast_or_null<clang::CompoundStmt>(task->getBody());
+        ASSERT_NE(body, nullptr);
+        ASSERT_FALSE(body->body_empty());
+        MacroSplices splices(recorder->Consume());
+        check(*task, *body->body_back(), splices);
+        visited = true;
+      });
+  return parsed && visited;
 }
 
-// A loop starts at its macro. A chained method call can start outside
-// the macro and only the callee name is expansion-owned.
-struct MacroStatements : clang::RecursiveASTVisitor<MacroStatements> {
-  explicit MacroStatements(clang::ASTContext& ctx) { TraverseAST(ctx); }
-
-  bool VisitForStmt(clang::ForStmt* stmt) {
-    if (!loop && stmt->getBeginLoc().isMacroID()) loop = stmt;
-    return true;
-  }
-
-  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-    if (!member && call->getExprLoc().isMacroID()) member = call;
-    return true;
-  }
-
-  const clang::ForStmt* loop = nullptr;
-  const clang::CXXMemberCallExpr* member = nullptr;
-};
+std::string Spelling(const clang::FunctionDecl& task,
+                     const ExpansionSplice& splice) {
+  const auto& ctx = task.getASTContext();
+  return clang::Lexer::getSourceText(splice.invocation(),
+                                     ctx.getSourceManager(), ctx.getLangOpts())
+      .str();
+}
 
 // The tapa-lib loop macro's shape: a for+if whose `if` is the region a
 // `[[tapa::pipeline]]` pragma lowers into, nested inside a user macro the
 // way FOR_EACH nests NOT_EOT.
-constexpr char kLoopMacros[] = R"tapa(
+using LoopCheck = llvm::function_ref<void(
+    const clang::FunctionDecl&, const clang::ForStmt&, MacroSplices&)>;
+bool RunLoop(LoopCheck check, const std::string& before = {},
+             const std::vector<std::string>& args = {"-std=c++17"}) {
+  const std::string code = R"tapa(
 #define NOT_EOT(fifo)                                                \
   for (bool valid_##fifo; !fifo.eot(valid_##fifo) || !valid_##fifo;) \
     if (valid_##fifo)
 #define FOR_EACH(fifo) NOT_EOT(fifo)
-)tapa";
 
-constexpr char kFifoDecls[] = R"tapa(
 struct Fifo {
   bool eot(bool& v) { return v, true; }
   int read() { return 0; }
   void flush() {}
 };
+)tapa" + before +
+                           R"tapa(
+void Task(Fifo& fifo) {
+  FOR_EACH(fifo) { fifo.read(); }
+}
 )tapa";
+  return RunRecorded(
+      code, "Task",
+      [&](const auto& task, const auto& stmt, auto& splices) {
+        const auto* loop = llvm::dyn_cast<clang::ForStmt>(&stmt);
+        ASSERT_NE(loop, nullptr);
+        ASSERT_TRUE(loop->getBeginLoc().isMacroID());
+        check(task, *loop, splices);
+      },
+      args);
+}
 
 // What the FOR_EACH(fifo) invocation must render to, token by token.
 constexpr char kForEachExpansion[] =
     "for ( bool valid_fifo ; ! fifo . eot ( valid_fifo ) || ! valid_fifo ; ) "
     "if ( valid_fifo )";
 
-// The splice of the outermost invocation owning a macro-owned statement.
-ExpansionSplice SpliceOf(const TokenRecording& recording,
-                         clang::SourceLocation loc) {
-  const auto& sm = recording.tokens.sourceManager();
-  std::string why;
-  MacroSplices splices(recording);
-  ExpansionSplice* splice = splices.SpliceFor(loc, &why);
-  return splice == nullptr ? ExpansionSplice(sm, {}, {}) : std::move(*splice);
-}
-
 // A macro construct nested in a user macro resolves to the USER-level
 // spelling, and the recorded expansion carries the whole for+if.
 TEST(ExpansionSplice, OutermostInvocationOfNestedMacroIsTheUserOne) {
-  const std::string code = std::string(kLoopMacros) + kFifoDecls +
-                           R"tapa(
-void Task(Fifo& fifo) {
-  FOR_EACH(fifo) { fifo.read(); }
-}
-)tapa";
-  const bool ok = RunRecorded(
-      code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const TokenRecording& recording) {
-        const auto* loop = MacroStatements(ctx).loop;
-        if (loop == nullptr) return false;
-        const clang::SourceManager& sm = ctx.getSourceManager();
-        const auto splice = SpliceOf(recording, loop->getBeginLoc());
-        const auto invocation = splice.invocation();
-        if (!invocation.getBegin().isFileID()) return false;
-        // NOT_EOT is spelled inside FOR_EACH's body; the outermost
-        // invocation is the user-level spelling.
-        const std::string spelled =
-            clang::Lexer::getSourceText(invocation, sm, ctx.getLangOpts())
-                .str();
-        if (spelled != "FOR_EACH(fifo)") return false;
-        return splice.Render() == kForEachExpansion;
+  const bool parsed =
+      RunLoop([](const auto& task, const auto& loop, auto& splices) {
+        std::string why;
+        auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
+        ASSERT_NE(splice, nullptr) << why;
+        EXPECT_TRUE(splice->invocation().getBegin().isFileID());
+        EXPECT_EQ(Spelling(task, *splice), "FOR_EACH(fifo)");
+        EXPECT_EQ(splice->Render(), kForEachExpansion);
       });
-  EXPECT_TRUE(ok);
+  EXPECT_TRUE(parsed);
 }
 
 // The three edit shapes on token slots: an insert before a token, an
 // insert after a token, and a replacement dropping a token range.
 TEST(ExpansionSplice, TokenSlotEditsRenderDeterministically) {
-  const std::string code = std::string(kLoopMacros) + kFifoDecls +
-                           R"tapa(
-void Task(Fifo& fifo) {
-  FOR_EACH(fifo) { fifo.read(); }
-}
-)tapa";
-  const bool ok = RunRecorded(
-      code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const TokenRecording& recording) {
-        const auto* loop = MacroStatements(ctx).loop;
-        const clang::Stmt* body = loop == nullptr ? nullptr : loop->getBody();
-        if (body == nullptr) return false;
-        ExpansionSplice splice = SpliceOf(recording, body->getBeginLoc());
-        std::string why;
-        if (!splice.Apply(SpliceEdit::kBefore, body->getBeginLoc(),
-                          "_Pragma(\"one\")", &why) ||
-            !splice.Apply(SpliceEdit::kAfter, body->getBeginLoc(), "/*after*/",
-                          &why)) {
-          return false;
-        }
-        // Replace the `for (...)` condition: drop the tokens of the
-        // condition expression (eot call through the || operand).
-        const clang::Expr* cond = loop->getCond();
-        if (!splice.Apply(SpliceEdit::kReplace, cond->getSourceRange(), "c",
-                          &why))
-          return false;
-        return splice.Render() ==
-               "for ( bool valid_fifo ; c ; ) "
-               "_Pragma(\"one\") if /*after*/ ( valid_fifo )";
-      });
-  EXPECT_TRUE(ok) << "slot edits compose in arrival order";
+  const bool parsed = RunLoop([](const auto&, const auto& loop, auto& splices) {
+    ASSERT_NE(loop.getBody(), nullptr);
+    const auto body = loop.getBody()->getBeginLoc();
+    std::string why;
+    auto* splice = splices.SpliceFor(body, &why);
+    ASSERT_NE(splice, nullptr) << why;
+    ASSERT_TRUE(
+        splice->Apply(SpliceEdit::kBefore, body, "_Pragma(\"one\")", &why))
+        << why;
+    ASSERT_TRUE(splice->Apply(SpliceEdit::kAfter, body, "/*after*/", &why))
+        << why;
+    const auto condition = loop.getCond()->getSourceRange();
+    ASSERT_TRUE(splice->Apply(SpliceEdit::kReplace, condition, "c", &why))
+        << why;
+    EXPECT_EQ(splice->Render(),
+              "for ( bool valid_fifo ; c ; ) "
+              "_Pragma(\"one\") if /*after*/ ( valid_fifo )")
+        << "slot edits compose in arrival order";
+  });
+  EXPECT_TRUE(parsed);
 }
 
 // Two replacements claiming one token have no single honest rendering;
 // the second is rejected with a reason, and an insert at the same slot
 // still composes.
 TEST(ExpansionSplice, OverlappingReplacementsAreRejected) {
-  const std::string code = std::string(kLoopMacros) + kFifoDecls +
-                           R"tapa(
-void Task(Fifo& fifo) {
-  FOR_EACH(fifo) { fifo.read(); }
-}
-)tapa";
   CollectingDiagConsumer diags;
-  RunRecorded(code, {"-std=c++17"},
-              [&](clang::ASTContext& ctx, const TokenRecording& recording) {
-                const auto* loop = MacroStatements(ctx).loop;
-                if (loop == nullptr) return false;
-                ctx.getDiagnostics().setClient(&diags,
-                                               /*ShouldOwnClient=*/false);
-                EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &recording);
-                edits.Describe("loop condition");
-                const clang::Expr* cond = loop->getCond();
-                EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
-                EXPECT_TRUE(edits.ReplaceText(cond->getSourceRange(), "b"));
-                // A narrower replacement inside already-dropped tokens is the
-                // same conflict.
-                const clang::Stmt* call = *cond->child_begin();
-                EXPECT_TRUE(edits.ReplaceText(call->getSourceRange(), "c"));
-                EXPECT_FALSE(edits.InsertTextBefore(
-                    loop->getBody()->getBeginLoc(), "_Pragma(\"x\")"));
-                return true;
-              });
+  RunLoop([&](const auto& task, const auto& loop, auto& splices) {
+    auto& ctx = task.getASTContext();
+    ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
+    EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &splices.recording());
+    edits.Describe("loop condition");
+    const auto* cond = loop.getCond();
+    EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
+    EXPECT_TRUE(edits.ReplaceText(cond->getSourceRange(), "b"));
+    // A narrower replacement inside already-dropped tokens also conflicts.
+    const auto* call = *cond->child_begin();
+    EXPECT_TRUE(edits.ReplaceText(call->getSourceRange(), "c"));
+    EXPECT_FALSE(edits.InsertTextBefore(loop.getBody()->getBeginLoc(),
+                                        "_Pragma(\"x\")"));
+  });
   ASSERT_EQ(diags.errors.size(), 2u);
   for (const auto& error : diags.errors) {
     EXPECT_EQ(error,
@@ -219,34 +183,20 @@ void Task(Fifo& fifo) {
 // An anchor outside the invocation's recorded tokens has no honest slot:
 // the edit is rejected, never silently mapped onto the nearest token.
 TEST(ExpansionSplice, AnchorsOutsideTheInvocationAreRejected) {
-  const std::string code = std::string(kLoopMacros) + kFifoDecls +
-                           R"tapa(
-void Before(Fifo& fifo) { fifo.flush(); }
-void Task(Fifo& fifo) {
-  FOR_EACH(fifo) { fifo.read(); }
-}
-)tapa";
-  const bool ok = RunRecorded(
-      code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const TokenRecording& recording) {
-        // A file location before and one after the invocation: the
-        // enclosing function's own begin and end.
-        const auto* task = ctx.getTranslationUnitDecl()
-                               ->lookup(&ctx.Idents.get("Task"))
-                               .find_first<clang::FunctionDecl>();
-        if (task == nullptr) return false;
-        const clang::SourceLocation before = task->getBeginLoc();
-        const clang::SourceLocation after = task->getEndLoc();
-        const auto* loop = MacroStatements(ctx).loop;
-        if (loop == nullptr) return false;
-        ExpansionSplice splice = SpliceOf(recording, loop->getBeginLoc());
+  const bool parsed = RunLoop(
+      [](const auto& task, const auto& loop, auto& splices) {
+        // The enclosing function begins and ends outside the invocation.
         std::string why;
-        if (splice.Apply(SpliceEdit::kBefore, before, "x", &why)) return false;
-        if (splice.Apply(SpliceEdit::kAfter, after, "x", &why)) return false;
-        if (why.find("outside") == std::string::npos) return false;
-        return true;
-      });
-  EXPECT_TRUE(ok);
+        auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
+        ASSERT_NE(splice, nullptr) << why;
+        EXPECT_FALSE(
+            splice->Apply(SpliceEdit::kBefore, task.getBeginLoc(), "x", &why));
+        EXPECT_FALSE(
+            splice->Apply(SpliceEdit::kAfter, task.getEndLoc(), "x", &why));
+        EXPECT_NE(why.find("outside"), std::string::npos) << why;
+      },
+      "\nvoid Before(Fifo& fifo) { fifo.flush(); }");
+  EXPECT_TRUE(parsed);
 }
 
 // A member-call edit anchors at the callee name's location: the call's own
@@ -268,25 +218,27 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
       .invoke(Consume, q, c, n) INVOKE_CONSUME(q, c, n);
 }
 )tapa";
-  const bool ok = RunRecorded(
-      code, {"-std=c++17"},
-      [](clang::ASTContext& ctx, const TokenRecording& recording) {
-        const auto* invoke = MacroStatements(ctx).member;
-        if (invoke == nullptr) return false;
-        const clang::SourceManager& sm = ctx.getSourceManager();
-        ExpansionSplice splice = SpliceOf(recording, invoke->getExprLoc());
-        const auto spelled = clang::Lexer::getSourceText(splice.invocation(),
-                                                         sm, ctx.getLangOpts());
-        if (spelled != "INVOKE_CONSUME(q, c, n)") return false;
+  const bool parsed = RunRecorded(
+      code, "Top", [](const auto& task, const auto& stmt, auto& splices) {
+        const auto* expr = llvm::dyn_cast<clang::Expr>(&stmt);
+        ASSERT_NE(expr, nullptr);
+        const auto* invoke =
+            llvm::dyn_cast<clang::CXXMemberCallExpr>(expr->IgnoreImplicit());
+        ASSERT_NE(invoke, nullptr);
+        const auto callee = invoke->getExprLoc();
+        ASSERT_TRUE(callee.isMacroID());
         std::string why;
-        if (!splice.Apply(SpliceEdit::kBefore, invoke->getExprLoc(),
-                          "/*rewritten*/", &why))
-          return false;
-        return splice.Render().find(
-                   "/*rewritten*/ invoke ( Consume , q , "
-                   "c , n )") != std::string::npos;
+        auto* splice = splices.SpliceFor(callee, &why);
+        ASSERT_NE(splice, nullptr) << why;
+        EXPECT_EQ(Spelling(task, *splice), "INVOKE_CONSUME(q, c, n)");
+        ASSERT_TRUE(
+            splice->Apply(SpliceEdit::kBefore, callee, "/*rewritten*/", &why))
+            << why;
+        EXPECT_NE(splice->Render().find(
+                      "/*rewritten*/ invoke ( Consume , q , c , n )"),
+                  std::string::npos);
       });
-  EXPECT_TRUE(ok);
+  EXPECT_TRUE(parsed);
 }
 
 // The render is a pure function of the recorded spellings: the same header
@@ -294,25 +246,14 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 // renders byte-identically, which is what the shared-header byte-identity
 // tripwire needs to hold.
 TEST(ExpansionSplice, RenderIsIdenticalAcrossParsesOfOneHeader) {
-  const auto render = [](const std::vector<std::string>& args) {
-    std::string rendered;
-    RunRecorded(std::string(kLoopMacros) + kFifoDecls +
-                    R"tapa(
-void Task(Fifo& fifo) {
-  FOR_EACH(fifo) { fifo.read(); }
-}
-)tapa",
-                args,
-                [&](clang::ASTContext& ctx, const TokenRecording& recording) {
-                  const auto* loop = MacroStatements(ctx).loop;
-                  if (loop == nullptr) return false;
-                  rendered = SpliceOf(recording, loop->getBeginLoc()).Render();
-                  return true;
-                });
-    return rendered;
+  const auto check = [](const auto&, const auto& loop, auto& splices) {
+    std::string why;
+    auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
+    ASSERT_NE(splice, nullptr) << why;
+    EXPECT_EQ(splice->Render(), kForEachExpansion);
   };
-  EXPECT_EQ(render({"-std=c++17"}), kForEachExpansion);
-  EXPECT_EQ(render({"-std=c++17", "-Dextra=1"}), kForEachExpansion);
+  EXPECT_TRUE(RunLoop(check));
+  EXPECT_TRUE(RunLoop(check, {}, {"-std=c++17", "-Dextra=1"}));
 }
 
 }  // namespace
