@@ -125,6 +125,13 @@ auto IntegerPair(const std::vector<bool>& bits) {
 
 // ---------------------------------------------------------------- layout
 
+// A comma fold visits widths in declaration order. Randomized checks share
+// one deterministic bit sequence within each test.
+template <int... Widths, typename Check>
+void ForWidths(Check check) {
+  (check(std::integral_constant<int, Widths>{}), ...);
+}
+
 template <int W>
 void CheckIntLayout() {
   EXPECT_EQ(sizeof(u<W>), sizeof(ap_uint<W>)) << "unsigned width " << W;
@@ -137,29 +144,8 @@ TEST(VendorParity, IntegerObjectLayout) {
   // Both sides of every rounding boundary, plus the limb counts that are not
   // powers of two -- 3 limbs (192) and 5 (320) are where the two rules first
   // disagreed.
-  CheckIntLayout<1>();
-  CheckIntLayout<7>();
-  CheckIntLayout<8>();
-  CheckIntLayout<9>();
-  CheckIntLayout<16>();
-  CheckIntLayout<17>();
-  CheckIntLayout<24>();
-  CheckIntLayout<32>();
-  CheckIntLayout<33>();
-  CheckIntLayout<48>();
-  CheckIntLayout<64>();
-  CheckIntLayout<65>();
-  CheckIntLayout<96>();
-  CheckIntLayout<128>();
-  CheckIntLayout<129>();
-  CheckIntLayout<192>();
-  CheckIntLayout<256>();
-  CheckIntLayout<288>();
-  CheckIntLayout<320>();
-  CheckIntLayout<448>();
-  CheckIntLayout<512>();
-  CheckIntLayout<576>();
-  CheckIntLayout<1024>();
+  ForWidths<1, 7, 8, 9, 16, 17, 24, 32, 33, 48, 64, 65, 96, 128, 129, 192, 256,
+            288, 320, 448, 512, 576, 1024>([](auto w) { CheckIntLayout<w>(); });
 }
 
 template <typename T, typename Vendor>
@@ -254,12 +240,8 @@ void CheckMixedStructLayout() {
 }
 
 TEST(VendorParity, IntegerInsideAStruct) {
-  CheckMixedStructLayout<32>();
-  CheckMixedStructLayout<64>();
-  CheckMixedStructLayout<96>();
-  CheckMixedStructLayout<192>();
-  CheckMixedStructLayout<288>();
-  CheckMixedStructLayout<512>();
+  ForWidths<32, 64, 96, 192, 288, 512>(
+      [](auto w) { CheckMixedStructLayout<w>(); });
 }
 
 template <int W, int WUser, int WId, int WDest>
@@ -282,11 +264,7 @@ void CheckAxisLayout() {
 }
 
 TEST(VendorParity, AxisPacketLayout) {
-  CheckAxisLayout<8, 0, 0, 0>();
-  CheckAxisLayout<12, 0, 0, 0>();
-  CheckAxisLayout<32, 0, 0, 0>();
-  CheckAxisLayout<64, 0, 0, 0>();
-  CheckAxisLayout<512, 0, 0, 0>();
+  ForWidths<8, 12, 32, 64, 512>([](auto w) { CheckAxisLayout<w, 0, 0, 0>(); });
   CheckAxisLayout<32, 4, 3, 2>();
   CheckAxisLayout<64, 8, 0, 0>();
   CheckAxisLayout<128, 0, 5, 0>();
@@ -431,25 +409,16 @@ void CheckBinaryOps(uint64_t& state, int rounds) {
 
 TEST(VendorParity, UnsignedArithmetic) {
   uint64_t state = 0x1234;
-  CheckBinaryOps<8, false>(state, 24);
-  CheckBinaryOps<13, false>(state, 24);
-  CheckBinaryOps<32, false>(state, 24);
-  CheckBinaryOps<64, false>(state, 24);
-  CheckBinaryOps<65, false>(state, 16);
-  CheckBinaryOps<96, false>(state, 16);
-  CheckBinaryOps<128, false>(state, 16);
-  CheckBinaryOps<192, false>(state, 8);
-  CheckBinaryOps<256, false>(state, 8);
+  ForWidths<8, 13, 32, 64>(
+      [&](auto w) { CheckBinaryOps<w, false>(state, 24); });
+  ForWidths<65, 96, 128>([&](auto w) { CheckBinaryOps<w, false>(state, 16); });
+  ForWidths<192, 256>([&](auto w) { CheckBinaryOps<w, false>(state, 8); });
 }
 
 TEST(VendorParity, SignedArithmetic) {
   uint64_t state = 0x5678;
-  CheckBinaryOps<8, true>(state, 24);
-  CheckBinaryOps<13, true>(state, 24);
-  CheckBinaryOps<32, true>(state, 24);
-  CheckBinaryOps<64, true>(state, 24);
-  CheckBinaryOps<65, true>(state, 16);
-  CheckBinaryOps<128, true>(state, 16);
+  ForWidths<8, 13, 32, 64>([&](auto w) { CheckBinaryOps<w, true>(state, 24); });
+  ForWidths<65, 128>([&](auto w) { CheckBinaryOps<w, true>(state, 16); });
   CheckBinaryOps<192, true>(state, 8);
 }
 
@@ -659,12 +628,8 @@ void CheckRanges(uint64_t& state, int rounds) {
 
 TEST(VendorParity, RangeAndBitAccess) {
   uint64_t state = 0x9abc;
-  CheckRanges<32>(state, 4);
-  CheckRanges<64>(state, 4);
-  CheckRanges<96>(state, 4);
-  CheckRanges<128>(state, 4);
-  CheckRanges<192>(state, 2);
-  CheckRanges<256>(state, 2);
+  ForWidths<32, 64, 96, 128>([&](auto w) { CheckRanges<w>(state, 4); });
+  ForWidths<192, 256>([&](auto w) { CheckRanges<w>(state, 2); });
 }
 
 TEST(VendorParity, Concatenation) {
