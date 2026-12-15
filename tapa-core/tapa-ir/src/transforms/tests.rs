@@ -553,4 +553,12 @@ fn compact_streams_check_forwarded_frames_and_respect_explicit_lanes() {
         flat.tasks["Outer"].tasks["Leaf"][1].args["pkt_in"].name(),
         Some("first_Outer")
     );
+
+    // Before validation, a named edge still reaches its frame even with a
+    // wrong argument category. Resolving the sibling slice must not hide it.
+    graph["tasks"]["Stage"]["tasks"]["Leaf"] =
+        json!([{"args": {"pkt_in": arg("in_q[1]", "scalar")}}]);
+    let unchecked: TaskGraph = serde_json::from_value(graph).unwrap();
+    assert!(unchecked.validate().is_err());
+    assert_eq!(unchecked.view_frame("Stage", "in_q[1]"), Some(4));
 }

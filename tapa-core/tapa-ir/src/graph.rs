@@ -556,7 +556,7 @@ impl TaskGraph {
                 let task = &graph.tasks[name];
                 if task.tasks != original.tasks {
                     let lanes = task.arguments().filter_map(|(_, _, arg)| {
-                        let (source, _) = arg.stream_endpoint()?;
+                        let source = arg.name()?;
                         frame(name, source, None).map(|size| (source.to_owned(), size))
                     });
                     projected.insert(name.as_str(), lanes.collect());
