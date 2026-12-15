@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -70,7 +71,7 @@ struct StreamCodec {
 
   static std::array<char, kBytes> Encode(const T& val) {
     std::array<char, kBytes> bytes;
-    Copy(bytes.data(), &val);
+    Copy(bytes.data(), std::addressof(val));
     return bytes;
   }
 
@@ -78,7 +79,7 @@ struct StreamCodec {
   static T Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     T val{};
-    Copy(&val, bytes.data());
+    Copy(std::addressof(val), bytes.data());
     if constexpr (kBits) frt::RestoreSign(val);
     return val;
   }
@@ -96,7 +97,7 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
 
   static std::array<char, kBytes> Encode(const elem_t<T>& val) {
     std::array<char, kBytes> bytes;
-    Copy<true>(bytes.data(), &val.val);
+    Copy<true>(bytes.data(), std::addressof(val.val));
     bytes.back() = val.eot;
     return bytes;
   }
@@ -105,7 +106,7 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
   static elem_t<T> Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     elem_t<T> val{};
-    Copy<false>(&val.val, bytes.data());
+    Copy<false>(std::addressof(val.val), bytes.data());
     frt::RestoreSign(val.val);
     val.eot = bytes[kBytes - 1] != 0;
     return val;

@@ -13,6 +13,7 @@
 // The AI Engine's C++ library has no iostreams.
 #if !defined(TAPA_TARGET_AIE_)
 #include <cstring>
+#include <memory>
 #include <ostream>
 #endif
 
@@ -106,7 +107,8 @@ TAPA_FUNC std::enable_if_t<sizeof(To) == sizeof(From), To> bit_cast(
 #else
   TAPA_PRAGMA(HLS inline)
   To to;
-  std::memcpy(static_cast<void*>(&to), &from, sizeof(To));
+  std::memcpy(static_cast<void*>(std::addressof(to)), std::addressof(from),
+              sizeof(To));
   return to;
 #endif
 }

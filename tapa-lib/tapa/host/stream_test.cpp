@@ -88,11 +88,16 @@ TEST_F(StreamLogTest, LoggingPrimitiveTypeSucceeds) {
 // If a type does not overload `operator<<`, values are logged in hex format.
 struct Foo {
   int foo;
+  // A byte transfer must still use the record when unary & selects a decoy.
+  int* operator&() const {
+    static int other;
+    return &other;
+  }
 };
 TEST_F(StreamLogTest, LoggingCustomTypeInHexFormatSucceeds) {
   tapa::stream<Foo> data_q("data");
   data_q.write(Foo{0x2333});
-  data_q.read();
+  EXPECT_EQ(data_q.read().foo, 0x2333);
 
   EXPECT_EQ(GetLogContent(data_q.get_name()), "0x33230000\n");  // Little-endian
 }
