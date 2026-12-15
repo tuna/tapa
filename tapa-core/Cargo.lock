@@ -1211,6 +1211,7 @@ dependencies = [
  "env_logger",
  "flate2",
  "fs-err",
+ "hex",
  "log",
  "path-slash",
  "rayon",

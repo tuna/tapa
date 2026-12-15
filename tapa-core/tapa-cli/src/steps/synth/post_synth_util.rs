@@ -125,7 +125,7 @@ fn measure_module(
     let read = || -> Result<_> {
         let text = fs::read_to_string(&rpt_path)?;
         let report = parse_utilization_rpt(&text)?;
-        let stamp = format!("{settings}{}\n", hex(&Sha256::digest(text)));
+        let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(text)));
         Ok((stamp, report))
     };
     if let Some(saved) = reusable {
@@ -195,37 +195,22 @@ fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }
-    Ok(hex(&hasher.finalize()))
-}
-
-fn hex(digest: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(2 * digest.len());
-    for byte in digest {
-        write!(hex, "{byte:02x}").expect("write String");
-    }
-    hex
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String) -> Result<()> {
-    // `rpt_path` sits under the work dir, which `CliContext` absolutizes
-    // at construction (tests pass absolute tempdirs), so it is already
-    // absolute and its parent always exists.
-    fs::create_dir_all(rpt_path.parent().expect("report path has a parent"))?;
+    // The report lives under the absolute work directory.
+    let reports = rpt_path.parent().expect("report path has a parent");
+    fs::create_dir_all(reports)?;
     let abs_hdl =
         crate::util::utf8(fs::canonicalize(rtl_dir).unwrap_or_else(|_| rtl_dir.to_path_buf()));
-    let abs_rpt = crate::util::utf8(rpt_path);
-
     let mut job = VivadoJob::new(tcl);
     job.tclargs = vec![
         tapa_xilinx::ToolValue::path(&abs_hdl),
-        tapa_xilinx::ToolValue::path(&abs_rpt),
+        tapa_xilinx::ToolValue::path(crate::util::utf8(rpt_path)),
     ];
-    job.uploads = vec![abs_hdl];
-    job.downloads = vec![abs_rpt
-        .parent()
-        .expect("report path has a parent")
-        .to_path_buf()];
+    job.uploads.push(abs_hdl);
+    job.downloads.push(crate::util::utf8(reports));
     run_vivado(runner, &job)?;
     Ok(())
 }
