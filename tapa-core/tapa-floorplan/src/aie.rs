@@ -4,7 +4,6 @@
 //! the graph. Only the kernels receive absolute location constraints.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
 
 use tapa_ir::aie::package::AieTile;
 use tapa_ir::{AieError, AiePartition, AiePortKind, AieStreamKind};
@@ -13,6 +12,30 @@ use tapa_ir::{AieError, AiePartition, AiePortKind, AieStreamKind};
 // the interface row. One TAPA kernel uses one core (runtime ratio 0.9).
 const COLUMNS: u32 = 50;
 const ROWS: u32 = 8;
+
+// One mask per column with exactly one bit per compute row.
+type FreeTiles = [u8; COLUMNS as usize];
+const _: () = assert!(
+    ROWS == u8::BITS,
+    "the free mask must cover exactly one column"
+);
+
+fn available(free: &FreeTiles, AieTile { column, row }: AieTile) -> bool {
+    column < COLUMNS && row < ROWS && free[column as usize] & (1 << row) != 0
+}
+
+// Column-major order breaks ties between symmetric tiles.
+fn tiles(free: &FreeTiles) -> impl Iterator<Item = AieTile> + '_ {
+    (0..COLUMNS)
+        .zip(free.iter().copied())
+        .flat_map(|(column, mut rows)| {
+            std::iter::from_fn(move || {
+                let row = rows.trailing_zeros();
+                rows &= rows.checked_sub(1)?; // clear the lowest set bit or stop at zero
+                Some(AieTile { column, row })
+            })
+        })
+}
 
 #[derive(Default)]
 struct Kernel {
@@ -73,7 +96,7 @@ fn cost(
     tile: AieTile,
     kernels: &[Kernel],
     locations: &[Option<AieTile>],
-    free: &BTreeSet<AieTile>,
+    free: &FreeTiles,
 ) -> (usize, usize, usize) {
     let mut blocked = 0;
     let mut separated = 0;
@@ -85,7 +108,7 @@ fn cost(
             hops += d as usize;
         } else if frame {
             let fits = neighbours(tile).any(|next| {
-                free.contains(&next)
+                available(free, next)
                     && kernels[peer].peers.iter().all(|&(i, shared)| {
                         !shared || locations[i].is_none_or(|loc| distance(loc, next) == 1)
                     })
@@ -107,7 +130,7 @@ enum Order {
 
 fn grow(
     kernels: &[Kernel],
-    mut free: BTreeSet<AieTile>,
+    mut free: FreeTiles,
     mut locations: Vec<Option<AieTile>>,
     order: Order,
 ) -> ((usize, usize), Vec<Option<AieTile>>) {
@@ -129,9 +152,7 @@ fn grow(
             (placed, priority, Reverse(*i))
         })
     {
-        let (tile, (separated, _, hops)) = free
-            .iter()
-            .copied()
+        let (tile, (separated, _, hops)) = tiles(&free)
             .map(|tile| (tile, cost(node, tile, kernels, &locations, &free)))
             .min_by_key(|&(tile, (cuts, blocked, hops))| {
                 let tie = match order {
@@ -146,7 +167,7 @@ fn grow(
         // Pin-to-pin distances are identical across layouts.
         score.0 += separated;
         score.1 += hops;
-        free.remove(&tile);
+        free[tile.column as usize] &= !(1 << tile.row);
         locations[i] = Some(tile);
     }
     (score, locations)
@@ -166,33 +187,32 @@ pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
             "automatic AI Engine placement requires a VC1902 array, got `{part}`"
         )));
     }
-    let mut free: BTreeSet<_> = (0..COLUMNS)
-        .flat_map(|column| (0..ROWS).map(move |row| AieTile { column, row }))
-        .collect();
+    let mut free = [u8::MAX; COLUMNS as usize];
     let n = partition.kernels.len();
-    if n > free.len() {
+    let capacity = (COLUMNS * ROWS) as usize;
+    if n > capacity {
         return Err(AieError(format!(
-            "{n} AI Engine kernels need more than the {} tiles of `{part}`",
-            free.len()
+            "{n} AI Engine kernels need more than the {capacity} tiles of `{part}`"
         )));
     }
     let mut locations = Vec::with_capacity(n);
     for kernel in &partition.kernels {
         if let Some(tile) = kernel.location {
-            if !free.remove(&tile) {
+            if !available(&free, tile) {
                 return Err(AieError(format!(
                     "AI Engine kernel `{}` is pinned to unavailable tile ({}, {}) \
                      on the {COLUMNS} by {ROWS} array of `{part}`",
                     kernel.name, tile.column, tile.row
                 )));
             }
+            free[tile.column as usize] &= !(1 << tile.row);
         }
         locations.push(kernel.location);
     }
     let kernels = connectivity(partition);
     let (_, locations) = [Order::Centre, Order::Rows, Order::Columns]
         .into_iter()
-        .map(|order| grow(&kernels, free.clone(), locations.clone(), order))
+        .map(|order| grow(&kernels, free, locations.clone(), order))
         .min_by_key(|(score, _)| *score)
         .expect("three growth orders");
     for (kernel, location) in partition.kernels.iter_mut().zip(locations) {
@@ -204,6 +224,7 @@ pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use tapa_ir::{AieKernel, AieKernelPort, AieStream};
 
     fn frames(n: usize, edges: &[(usize, usize)]) -> AiePartition {
