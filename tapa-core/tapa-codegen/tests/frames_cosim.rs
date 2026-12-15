@@ -401,3 +401,38 @@ fn a_frame_ring_moves_frames_through_its_slots() {
         );
     }
 }
+
+#[test]
+fn a_full_width_frame_waits_for_memory() {
+    // The initial distance to the first acknowledgement boundary exceeds
+    // i32::MAX. An empty ring must not report a completed frame.
+    run_cosim(
+        "frame_ring",
+        &[("INPUT", 0), ("FRAME", 0x8000_0001), ("SLOTS", 1)],
+        &[],
+        r#"
+#include "Vframe_ring.h"
+#include <cstdio>
+
+int main() {
+  Vframe_ring ring;
+  auto tick = [&] { ring.clk = 1; ring.eval(); ring.clk = 0; ring.eval(); };
+  ring.host_frames = ring.in_empty_n = ring.released = 0;
+  ring.write_addr_full_n = ring.write_resp_empty_n = 0;
+  ring.clk = 0;
+  ring.rst = 1;
+  ring.eval();
+  tick();
+  ring.rst = 0;
+  tick();
+  if (!ring.drained || ring.kernel_frames) return 1;
+  ring.in_empty_n = ring.released = ring.write_addr_full_n = 1;
+  ring.eval();
+  if (!ring.write_addr_write || ring.write_addr_din[2] != 0x80000001u) return 1;
+  tick();
+  if (ring.drained || ring.kernel_frames) return 1;
+  std::puts("PASS");
+}
+"#,
+    );
+}

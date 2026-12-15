@@ -78,12 +78,14 @@ module frame_ring #(
   output wire                            write_resp_read
 );
 
-localparam [ADDR_WIDTH-1:0] FRAME_BYTES = FRAME * (DATA_WIDTH / 8);
-localparam [ADDR_WIDTH-1:0] RING_BYTES  = FRAME_BYTES * SLOTS;
-localparam [LEN_WIDTH-1:0]  FRAME_LEN   = FRAME;
-localparam [31:0]           FRAME_WORD  = FRAME;
-localparam [31:0]           SLOTS_WORD  = SLOTS;
-localparam INDEX_WIDTH = FRAME > 1 ? $clog2(FRAME) : 1;
+localparam [31:0] FRAME_WORD  = FRAME;
+localparam [31:0] SLOTS_WORD  = SLOTS;
+localparam [31:0] WORD_BYTES  = DATA_WIDTH / 8;
+localparam SIZE_WIDTH = ADDR_WIDTH > 32 ? ADDR_WIDTH : 32;
+localparam [SIZE_WIDTH-1:0] FRAME_BYTES = FRAME_WORD * WORD_BYTES;
+localparam [SIZE_WIDTH-1:0] RING_BYTES  = FRAME_BYTES * SLOTS_WORD;
+localparam [LEN_WIDTH+31:0] FRAME_LEN = {{LEN_WIDTH{1'b0}}, FRAME_WORD};
+localparam INDEX_WIDTH = FRAME_WORD > 1 ? $clog2(FRAME_WORD) : 1;
 // The index of a frame's last element.
 localparam [INDEX_WIDTH-1:0] LAST = FRAME_WORD[INDEX_WIDTH-1:0] - 1'b1;
 
@@ -96,8 +98,9 @@ reg [31:0]            requested;  // frames requested from memory
 reg [31:0]            frames;     // completed frames
 reg [31:0]            host;       // host_frames, as it last moved forward
 wire [31:0]           ahead = host_frames - host;
-wire [ADDR_WIDTH-1:0] next_slot = offset + FRAME_BYTES;
-wire [LEN_WIDTH+ADDR_WIDTH-1:0] addr = {FRAME_LEN, base + offset};
+wire [ADDR_WIDTH-1:0] next_slot = offset + FRAME_BYTES[ADDR_WIDTH-1:0];
+wire [LEN_WIDTH+ADDR_WIDTH-1:0] addr =
+    {FRAME_LEN[LEN_WIDTH-1:0], base + offset};
 
 wire request, move, complete;
 wire last = move && index == LAST;
@@ -115,7 +118,7 @@ always @(posedge clk) begin
     if (ahead != 0 && !ahead[31]) host <= host_frames;
     if (request) begin
       requested <= requested + 1'b1;
-      offset    <= next_slot == RING_BYTES ? 0 : next_slot;
+      offset    <= next_slot == RING_BYTES[ADDR_WIDTH-1:0] ? 0 : next_slot;
     end
     if (move) index <= last ? 0 : index + 1'b1;
     if (complete) frames <= frames + 1'b1;
@@ -142,33 +145,36 @@ generate
     assign complete = last;
     assign drained  = 1'b1;
   end else begin : writes
-    reg        open;      // the frame moving now has its write requested
+    reg        open;            // the current frame has its write requested
     reg [31:0] released_count;  // frames, or elements with RELEASED_ELEMENTS
-    reg [31:0] acked;     // elements memory acknowledged, over all frames
-    reg [31:0] frame_end; // acked once the oldest unacknowledged frame is in
-    wire [31:0] lead = acked - frame_end;
+    // An acknowledgement may lag the next frame boundary by a full
+    // 32-bit element count. Keep the sign of that difference separately.
+    reg [32:0] acked;     // elements memory acknowledged, over all frames
+    reg [32:0] frame_end; // acked once the oldest unacknowledged frame is in
+    wire [32:0] lead = acked - frame_end;
 
     // A write request outliving its data could land in a later process's
     // memory. Wait for the first element before opening a slot.
     assign request  = !open && in_empty_n && requested - host < SLOTS_WORD &&
                       write_addr_full_n;
     assign move     = open && in_empty_n && write_data_full_n;
-    assign complete = !lead[31];
-    assign drained  = released_count == (RELEASED_ELEMENTS != 0 ? acked : frames);
+    assign complete = !lead[32];
+    assign drained  = released_count ==
+                      (RELEASED_ELEMENTS != 0 ? acked[31:0] : frames);
 
     always @(posedge clk) begin
       if (rst) begin
         open           <= 1'b0;
         released_count <= 0;
         acked          <= 0;
-        frame_end      <= FRAME_WORD;
+        frame_end      <= {1'b0, FRAME_WORD};
       end else begin
         if (request) open <= 1'b1;
         else if (last) open <= 1'b0;
         if (released) released_count <= released_count + 1'b1;
-        if (write_resp_empty_n) acked <= acked + {24'd0, write_resp_dout} + 1'b1;
+        if (write_resp_empty_n) acked <= acked + {25'd0, write_resp_dout} + 1'b1;
         // One frame a cycle: a response may complete several small ones.
-        if (complete) frame_end <= frame_end + FRAME_WORD;
+        if (complete) frame_end <= frame_end + {1'b0, FRAME_WORD};
       end
     end
   end
