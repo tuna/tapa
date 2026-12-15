@@ -21,7 +21,9 @@ const _: () = assert!(
 
 pub struct SharedMemoryQueue {
     seg: MmapSegment,
-    layout: QueueLayout,
+    // Validated header snapshot. Never derive slot bounds from a live mapping.
+    depth: u32,
+    width: u32,
     // A stream has one writer and one reader. Guard each role separately
     // when a handle is shared. The counters synchronize opposite roles
     // across threads and separate mappings alike. The locks contain no
@@ -30,51 +32,38 @@ pub struct SharedMemoryQueue {
     reader: Mutex<()>,
 }
 
-struct QueueLayout {
-    depth: u64,
-    width: usize,
-    byte_len: usize,
-}
-
-impl QueueLayout {
-    fn new(depth: u32, width: u32) -> std::io::Result<Self> {
-        if depth == 0 || width == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("queue needs depth >= 1 and width >= 1, got depth={depth} width={width}"),
-            ));
-        }
-        let byte_len = (depth as usize)
-            .checked_mul(width as usize)
-            .and_then(|len| len.checked_add(std::mem::size_of::<QueueHeader>()))
-            .filter(|len| isize::try_from(*len).is_ok())
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("queue shape is too large: depth={depth} width={width}"),
-                )
-            })?;
-        Ok(Self {
-            depth: u64::from(depth),
-            width: width as usize,
-            byte_len,
-        })
+fn byte_len(depth: u32, width: u32) -> std::io::Result<usize> {
+    if depth == 0 || width == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("queue needs depth >= 1 and width >= 1, got depth={depth} width={width}"),
+        ));
     }
+    (depth as usize)
+        .checked_mul(width as usize)
+        .and_then(|len| len.checked_add(std::mem::size_of::<QueueHeader>()))
+        .filter(|len| isize::try_from(*len).is_ok())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("queue shape is too large: depth={depth} width={width}"),
+            )
+        })
 }
 
 impl SharedMemoryQueue {
-    fn new(seg: MmapSegment, layout: QueueLayout) -> Self {
+    fn new(seg: MmapSegment, depth: u32, width: u32) -> Self {
         Self {
             seg,
-            layout,
+            depth,
+            width,
             writer: Mutex::new(()),
             reader: Mutex::new(()),
         }
     }
 
     pub fn create(name: &str, depth: u32, width: u32) -> std::io::Result<Self> {
-        let layout = QueueLayout::new(depth, width)?;
-        let mut seg = MmapSegment::create(name, layout.byte_len)?;
+        let mut seg = MmapSegment::create(name, byte_len(depth, width)?)?;
         // SAFETY: The segment is at least 32 bytes (the header size) and
         // freshly created with zeroed memory, so the cast is aligned and in-bounds.
         let hdr = unsafe { &mut *seg.as_mut_slice().as_mut_ptr().cast::<QueueHeader>() };
@@ -84,13 +73,48 @@ impl SharedMemoryQueue {
         hdr.width = width;
         hdr.tail.store(0, Ordering::Relaxed);
         hdr.head.store(0, Ordering::Relaxed);
-        Ok(Self::new(seg, layout))
+        Ok(Self::new(seg, depth, width))
     }
 
     pub fn open(path: &str) -> std::io::Result<Self> {
         let seg = MmapSegment::open(path)?;
-        let layout = validate_header(&seg)?;
-        Ok(Self::new(seg, layout))
+        if seg.byte_len() < std::mem::size_of::<QueueHeader>() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("shared-memory queue file is too small: {}", seg.byte_len()),
+            ));
+        }
+        // SAFETY: The segment starts at a page-aligned mapping and
+        // contains at least `size_of::<QueueHeader>()` bytes.
+        let hdr = unsafe { &*seg.shared_ptr().cast::<QueueHeader>() };
+        if hdr.magic != *b"tapa" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected magic `{:?}`; expected `tapa`",
+                    std::str::from_utf8(&hdr.magic).unwrap_or("????")
+                ),
+            ));
+        }
+        if hdr.version != 1 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unsupported queue version {}; expected 1", hdr.version),
+            ));
+        }
+        let (depth, width) = (hdr.depth, hdr.width);
+        let required = byte_len(depth, width)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if seg.byte_len() < required {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "shared-memory queue payload is too small: {} bytes; need {required}",
+                    seg.byte_len()
+                ),
+            ));
+        }
+        Ok(Self::new(seg, depth, width))
     }
 
     fn hdr(&self) -> &QueueHeader {
@@ -100,17 +124,17 @@ impl SharedMemoryQueue {
     }
 
     fn slot(&self, index: u64) -> *mut u8 {
-        let lane = (index % self.layout.depth) as usize;
-        let offset = std::mem::size_of::<QueueHeader>() + lane * self.layout.width;
+        let lane = (index % self.depth()) as usize;
+        let offset = std::mem::size_of::<QueueHeader>() + lane * self.width();
         self.seg.shared_ptr().wrapping_add(offset)
     }
 
     pub fn depth(&self) -> u64 {
-        self.layout.depth
+        u64::from(self.depth)
     }
 
     pub fn width(&self) -> usize {
-        self.layout.width
+        self.width as usize
     }
 
     pub fn head_tail(&self) -> (u64, u64) {
@@ -130,7 +154,7 @@ impl SharedMemoryQueue {
 
     pub fn is_full(&self) -> bool {
         let (head, tail) = self.head_tail();
-        tail - head >= self.layout.depth
+        tail - head >= self.depth()
     }
 
     pub fn try_push(&self, data: &[u8]) -> Result<(), &'static str> {
@@ -144,10 +168,10 @@ impl SharedMemoryQueue {
         let h = self.hdr();
         let tail = h.tail.load(Ordering::Relaxed);
         let head = h.head.load(Ordering::Acquire);
-        if tail - head >= self.layout.depth {
+        if tail - head >= self.depth() {
             return Err("the queue is full");
         }
-        if data.len() != self.layout.width {
+        if data.len() != self.width() {
             return Err("the input size does not match the queue width");
         }
         // SAFETY: The validated layout holds a complete slot. The acquired
@@ -155,7 +179,7 @@ impl SharedMemoryQueue {
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.slot(tail), data.len()) };
         let new_tail = tail + 1;
         h.tail.store(new_tail, Ordering::Release);
-        Ok(new_tail - head >= self.layout.depth)
+        Ok(new_tail - head >= self.depth())
     }
 
     /// Pop the front element directly into `buf`, returning `true` on success.
@@ -193,7 +217,7 @@ impl SharedMemoryQueue {
         if h.tail.load(Ordering::Acquire) == head {
             return None;
         }
-        let dst = buf.get_mut(..self.layout.width)?;
+        let dst = buf.get_mut(..self.width())?;
         // SAFETY: The acquired tail publishes this complete slot to the
         // sole reader. It cannot be reused until head advances.
         let src = unsafe { std::slice::from_raw_parts(self.slot(head), dst.len()) };
@@ -212,46 +236,6 @@ impl SharedMemoryQueue {
     pub fn unlink(&self) {
         self.seg.unlink();
     }
-}
-
-fn validate_header(seg: &MmapSegment) -> std::io::Result<QueueLayout> {
-    if seg.byte_len() < std::mem::size_of::<QueueHeader>() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("shared-memory queue file is too small: {}", seg.byte_len()),
-        ));
-    }
-    // SAFETY: The segment starts at a page-aligned mapping and
-    // contains at least `size_of::<QueueHeader>()` bytes.
-    let hdr = unsafe { &*seg.shared_ptr().cast::<QueueHeader>() };
-    if hdr.magic != *b"tapa" {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "unexpected magic `{:?}`; expected `tapa`",
-                std::str::from_utf8(&hdr.magic).unwrap_or("????")
-            ),
-        ));
-    }
-    if hdr.version != 1 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("unsupported queue version {}; expected 1", hdr.version),
-        ));
-    }
-    let layout = QueueLayout::new(hdr.depth, hdr.width)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if seg.byte_len() < layout.byte_len {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "shared-memory queue payload is too small: {} bytes; need {}",
-                seg.byte_len(),
-                layout.byte_len
-            ),
-        ));
-    }
-    Ok(layout)
 }
 
 #[cfg(test)]
