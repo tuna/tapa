@@ -10,19 +10,16 @@
 use crate::solver::solve::binary;
 use crate::solver::{Comparison, LinExpr, LpModel, LpSolution, LpVar};
 
-/// Allocate `count` binary choice variables and add the one-of-k row
-/// `Σ vars = 1` named `row_name`; return the sparse variable row.
-///
-/// `label(index)` names each variable. Variables are created first, then
-/// the row, matching the construction order the formulations used inline.
+/// Allocate one binary variable per candidate label in order, then
+/// constrain the row to select exactly one of them.
 pub fn add_one_of_k_row(
     lp: &mut LpModel,
-    row_name: &str,
-    count: usize,
-    label: impl Fn(usize) -> String,
+    row_name: impl Into<String>,
+    labels: impl IntoIterator<Item = impl Into<String>>,
 ) -> Vec<LpVar> {
-    let vars: Vec<LpVar> = (0..count)
-        .map(|index| lp.add_binary(label(index)))
+    let vars: Vec<_> = labels
+        .into_iter()
+        .map(|label| lp.add_binary(label))
         .collect();
     lp.add_constraint(
         row_name,
@@ -123,7 +120,7 @@ mod tests {
     #[test]
     fn one_of_k_row_shape() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", 3, |index| format!("c_{index}"));
+        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
         assert_eq!(vars.len(), 3);
         assert_eq!(model.num_vars(), 3);
         assert_eq!(model.num_constraints(), 1);
@@ -146,7 +143,7 @@ mod tests {
     #[test]
     fn read_one_of_k_accepts_a_tolerant_single_selection() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", 3, |index| format!("c_{index}"));
+        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
         let solution = solution(&vars, &[1e-9, 1.0 - 1e-9, 0.0]);
         assert_eq!(
             read_one_of_k(&solution, &vars),
@@ -158,7 +155,7 @@ mod tests {
     #[test]
     fn read_one_of_k_rejects_malformed_selections() {
         let mut model = LpModel::new();
-        let vars = add_one_of_k_row(&mut model, "chooser", 3, |index| format!("c_{index}"));
+        let vars = add_one_of_k_row(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
 
         let missing = solution(&vars[1..], &[1.0, 0.0]);
         assert!(matches!(

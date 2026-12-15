@@ -270,6 +270,11 @@ fn add_capacity_rows(
     }
 }
 
+fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> Vec<LpVar> {
+    let labels = (0..count).map(|path| format!("p_{net}_{path}"));
+    add_one_of_k_row(lp, format!("net_{net}"), labels)
+}
+
 /// Order the path choices of nets that share endpoints and width.
 ///
 /// Such nets are interchangeable: permuting their choices leaves the objective
@@ -425,15 +430,12 @@ pub fn route_nets(
         .then(|| lp.add_continuous("max_crossings", 0.0, f64::INFINITY));
 
     // One binary per candidate path; exactly one per net.
-    let mut path_vars: Vec<Vec<LpVar>> = Vec::with_capacity(nets.len());
-    for (net_index, paths) in candidates.paths.iter().enumerate() {
-        path_vars.push(add_one_of_k_row(
-            &mut lp,
-            &format!("net_{net_index}"),
-            paths.len(),
-            |path_index| format!("p_{net_index}_{path_index}"),
-        ));
-    }
+    let path_vars: Vec<_> = candidates
+        .paths
+        .iter()
+        .enumerate()
+        .map(|(net, paths)| add_path_row(&mut lp, net, paths.len()))
+        .collect();
     add_symmetry_rows(&mut lp, nets, &path_vars);
     add_capacity_rows(&mut lp, nets, &candidates, &path_vars, max_crossings);
 
@@ -840,11 +842,7 @@ mod tests {
         let nets = [across(8), across(8), across(9), across(8)];
         let mut lp = LpModel::new();
         let path_vars: Vec<Vec<LpVar>> = (0..nets.len())
-            .map(|net_index| {
-                add_one_of_k_row(&mut lp, &format!("net_{net_index}"), 3, |path| {
-                    format!("p_{net_index}_{path}")
-                })
-            })
+            .map(|net| add_path_row(&mut lp, net, 3))
             .collect();
 
         add_symmetry_rows(&mut lp, &nets, &path_vars);

@@ -78,8 +78,8 @@ mod tests {
 
     fn tiny_model() -> (LpModel, Vec<Vec<LpVar>>) {
         let mut model = LpModel::new();
-        let first = add_one_of_k_row(&mut model, "first", 2, |i| format!("a_{i}"));
-        let second = add_one_of_k_row(&mut model, "second", 3, |i| format!("b_{i}"));
+        let first = add_one_of_k_row(&mut model, "first", ["a_0", "a_1"]);
+        let second = add_one_of_k_row(&mut model, "second", ["b_0", "b_1", "b_2"]);
         model.set_objective(LinExpr::sum([(1.0, first[0])]));
         (model, vec![first, second])
     }

@@ -599,19 +599,15 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
     for (vertex, slot) in graph.vertices().iter().zip(placements) {
         let Some(cell) = slot.atomic_slot() else {
             return Err(IlpError::InvalidSolution(format!(
-                "vertex `{}` remained in non-atomic region `{}`",
-                vertex.name,
-                slot.region_name()
+                "vertex `{}` remained in non-atomic region `{slot}`",
+                vertex.name
             )));
         };
         regions.push(cell);
         if vertex.materialize {
             let entry = slot_usage.entry(cell).or_default();
             *entry = entry.checked_add(vertex.area).ok_or_else(|| {
-                IlpError::InvalidSolution(format!(
-                    "resource accounting overflows in `{}`",
-                    slot.region_name()
-                ))
+                IlpError::InvalidSolution(format!("resource accounting overflows in `{slot}`"))
             })?;
         }
     }
@@ -685,14 +681,12 @@ fn add_assignment_vars(
     graph
         .vertices()
         .iter()
-        .enumerate()
-        .map(|(vi, vertex)| {
-            add_one_of_k_row(
-                lp,
-                &format!("vertex_{}", vertex.name),
-                domains[vi].len(),
-                |candidate| format!("x_{}_{}", vertex.name, domains[vi][candidate].region_name()),
-            )
+        .zip(domains)
+        .map(|(vertex, regions)| {
+            let labels = regions
+                .iter()
+                .map(|region| format!("x_{}_{region}", vertex.name));
+            add_one_of_k_row(lp, format!("vertex_{}", vertex.name), labels)
         })
         .collect()
 }
@@ -716,21 +710,19 @@ impl EdgePlane<'_> {
 
     /// Row and column sums must match the endpoint assignments.
     fn couple(&self, lp: &mut LpModel, ei: usize, x: &[Vec<LpVar>]) {
-        let mut bind = |name, mut terms: LinExpr, assignment| {
-            terms.push(-1.0, assignment);
-            lp.add_constraint(name, terms, Comparison::Eq, 0.0);
-        };
+        fn coupled<'a>(choices: impl Iterator<Item = &'a LpVar>, assignment: LpVar) -> LinExpr {
+            LinExpr::sum(choices.map(|&var| (1.0, var)).chain([(-1.0, assignment)]))
+        }
+        let mut bind = |name: String, terms| lp.add_constraint(name, terms, Comparison::Eq, 0.0);
         let cols = self.dst.len();
         let mut choices = self.choices.iter();
         for (i, &assignment) in x[self.edge.src].iter().enumerate() {
             let row = choices.by_ref().take(cols);
-            let sum = LinExpr::sum(row.map(|&var| (1.0, var)));
-            bind(format!("edge_{ei}_src_{i}"), sum, assignment);
+            bind(format!("edge_{ei}_src_{i}"), coupled(row, assignment));
         }
         for (j, &assignment) in x[self.edge.dst].iter().enumerate() {
             let column = self.choices.iter().skip(j).step_by(cols);
-            let sum = LinExpr::sum(column.map(|&var| (1.0, var)));
-            bind(format!("edge_{ei}_dst_{j}"), sum, assignment);
+            bind(format!("edge_{ei}_dst_{j}"), coupled(column, assignment));
         }
     }
 }
@@ -746,9 +738,9 @@ fn add_edge_vars<'a>(
     for (ei, edge) in graph.placement_edges().iter().enumerate() {
         let src = &domains[edge.src];
         let dst = &domains[edge.dst];
-        let choices = add_one_of_k_row(lp, &format!("route_{ei}"), src.len() * dst.len(), |k| {
-            format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len())
-        });
+        let labels = (0..src.len() * dst.len())
+            .map(|k| format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len()));
+        let choices = add_one_of_k_row(lp, format!("route_{ei}"), labels);
         planes.push(EdgePlane {
             edge,
             src,
