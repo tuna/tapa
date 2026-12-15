@@ -307,30 +307,18 @@ struct invoker {
         recording ? invoke_slot{}
                   : next_invoke_slot(invoking, task_key(f), name);
     const bool detach = mode == InvokeMode::kDetach;
-    using Values =
-        std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...>;
     auto bind = [&] {
       // Only accessors run in the binding scope (see binding_log_prefix).
       struct binding {
         ~binding() { set_binding(nullptr, 0); }
       } const unbind;
       // Braces sequence array slices and seq counters left to right.
-      return Values{
+      return typename call<Is...>::Values{
           (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),
            accessor<std::tuple_element_t<Is, Params>, Args>::access(
                std::forward<Args>(args)))...};
     };
-    struct call {
-      Values values;
-      FuncType func;
-      void operator()() { std::apply(func, values); }
-    };
-    call run{bind(), FuncType(f)};
-    if (!recording) return submit(detach, std::move(run), &slot);
-    recorded_invoke invoke{detach, {}, {}, {}};
-    (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(run.values)), ...);
-    invoke.functor = std::move(run);
-    recording->push_back(std::move(invoke));
+    call<Is...>{bind(), FuncType(f)}.dispatch(detach, slot, recording);
   }
 
   // A top-level call shares the queues, but owns its array cursors. The
@@ -384,6 +372,27 @@ struct invoker {
   }
 
  private:
+  // Different argument types can supply the same task ports. Once bound,
+  // only the signature and the number of supplied arguments matter.
+  template <size_t... Is>
+  struct call {
+    using Values =
+        std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...>;
+    Values values;
+    FuncType func;
+
+    void operator()() { std::apply(func, values); }
+
+    void dispatch(bool detach, const invoke_slot& slot,
+                  std::vector<recorded_invoke>* recording) && {
+      if (!recording) return submit(detach, std::move(*this), &slot);
+      recorded_invoke invoke{detach, {}, {}, {}};
+      (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(values)), ...);
+      invoke.functor = std::move(*this);
+      recording->push_back(std::move(invoke));
+    }
+  };
+
   // Only a new software top rebinds its ports. Nested calls and the
   // recorded body of a hybrid run share the current transaction.
   template <typename Param, typename Arg>
