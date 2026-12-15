@@ -572,6 +572,11 @@ different results for mixed signed and unsigned operands.
   comparison, HLS converts the slice to an unsigned 64-bit word. For
   `tapa::u<8> x = 3`, `-19 < x(7, 0)` is false and `x(7, 0) > -19` is
   true. Compare two explicitly typed TAPA integers to avoid this asymmetry.
+- For mutable `tapa::i<88> x` and `tapa::i<12> y`, the sum
+  `x(87, 0) + y[0]` uses native 64-bit arithmetic in software simulation
+  and an unsigned 89-bit result in Vitis HLS 2025.2. To keep all 89 bits
+  on both targets with mutable or const inputs, write
+  `tapa::u<88>(x(87, 0)) + tapa::u<1>(y[0])`.
 - `tapa::concat(hi, lo)` is writable when both arguments are mutable lvalues.
   If either argument is const or temporary, it returns an unsigned value
   whose width is the sum of the operand widths.
