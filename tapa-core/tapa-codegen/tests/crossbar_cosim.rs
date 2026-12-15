@@ -15,33 +15,53 @@ mod common;
 use common::graph::{design, task};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, rtl_file};
-use common::verilator::{asset_source, run_cosim};
+use common::verilator::{run_cosim, stage_assets};
 
 /// An inner crossbar can see neither a request nor downstream readiness
-/// throughout reset. Check the first transfer in a four-state simulator.
+/// throughout reset. Use declaration initializers to leave the combinational
+/// inputs stable from time zero. Check routing and the first buffered beat.
 #[test]
-fn idle_axi_slice_accepts_the_first_request_after_reset() {
+fn idle_crossbar_routes_the_first_write_after_reset() {
     use std::process::Command;
 
     let dir = tempfile::tempdir().unwrap();
-    let channel = "tapa_axi_register_channel.v";
-    std::fs::write(dir.path().join(channel), asset_source(channel)).unwrap();
+    let sources = stage_assets(dir.path());
     let bench = r#"
 `timescale 1ns / 1ps
 module tb;
-  reg clk = 0, rst = 1, s_valid = 0, m_ready = 0;
-  wire s_data = 1;
-  wire s_ready, m_valid, m_data;
-  tapa_axi_register_channel #(.REG_TYPE(1)) dut (.*);
+  reg clk = 0, rst = 1, awvalid = 0, wvalid = 0, ready = 0, last = 1, addr_ready = 1;
+  reg [31:0] addr = 0;
+  reg [2:0] prot = 0;
+  wire awready, wready, valid;
+  wire [3:0] region;
+  wire [31:0] data;
+  axi_crossbar_wr #(.S_COUNT(1), .M_COUNT(1), .M_AW_REG_TYPE(0), .M_W_REG_TYPE(1)) dut (
+    .clk(clk), .rst(rst),
+    .s_axi_awaddr(addr), .s_axi_awprot(prot), .s_axi_awid(8'd0),
+    .s_axi_awvalid(awvalid), .s_axi_awready(awready),
+    .s_axi_wvalid(wvalid), .s_axi_wready(wready), .s_axi_wlast(last), .s_axi_wdata(32'd42),
+    .m_axi_awregion(region), .m_axi_awready(addr_ready), .m_axi_wready(ready),
+    .m_axi_wvalid(valid), .m_axi_wdata(data), .m_axi_bvalid(1'b0), .s_axi_bready(1'b1)
+  );
   always #1 clk = !clk;
   initial begin
     repeat (3) @(negedge clk);
     rst = 0;
     @(negedge clk);
-    if ({s_ready, m_valid} !== 2'b10) $fatal(1, "slice stuck after reset");
-    s_valid = 1;
+    if (valid !== 0) $fatal(1, "slice did not start empty");
+    if (region !== 0) $fatal(1, "address region lost its initial value");
+    awvalid = 1; wvalid = 1;
+    repeat (8) begin
+      @(posedge clk);
+      if (^{awready, wready} === 1'bx) $fatal(1, "unknown write handshake");
+      if (awready) awvalid <= 0;
+      if (wready) wvalid <= 0;
+    end
     @(negedge clk);
-    if ({s_ready, m_valid, m_data} !== 3'b011) $fatal(1, "lost first transfer");
+    if (awvalid || wvalid || valid !== 1 || data !== 42) $fatal(1, "lost first transfer");
+    ready = 1;
+    @(negedge clk);
+    if (valid !== 0) $fatal(1, "slice did not drain");
     $finish;
   end
 endmodule
@@ -49,19 +69,20 @@ endmodule
     std::fs::write(dir.path().join("tb.sv"), bench).unwrap();
     let build = Command::new("iverilog")
         .current_dir(dir.path())
-        .args(["-g2012", "-o", "sim", channel, "tb.sv"])
+        .args(["-g2012", "-s", "tb", "-o", "sim", "tb.sv"])
+        .args(sources)
         .status();
     if matches!(&build, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         eprintln!("skipping four-state AXI reset test, iverilog not found on PATH");
         return;
     }
-    assert!(build.unwrap().success(), "AXI slice compilation failed");
+    assert!(build.unwrap().success(), "crossbar compilation failed");
     let run = Command::new("vvp")
         .current_dir(dir.path())
         .arg("sim")
         .status()
         .expect("run vvp");
-    assert!(run.success(), "AXI slice failed the idle reset test");
+    assert!(run.success(), "crossbar failed the idle reset test");
 }
 
 /// A task that writes 60 bursts of 1 to 16 words into its region (`REGION`

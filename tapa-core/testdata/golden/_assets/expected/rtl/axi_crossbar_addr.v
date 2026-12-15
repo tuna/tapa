@@ -258,8 +258,8 @@ assign m_rc_decerr = decerr;
 localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
 integer port, bank, slot;
 always @* begin
-    target = select_reg;
-    region = m_axi_aregion;
+    target = 0;
+    region = 0;
     destination = DecodeError;
     for (port = 0; port < M_COUNT; port = port+1) begin
         for (bank = 0; bank < M_REGIONS; bank = bank+1) begin
@@ -323,8 +323,10 @@ wire hold_wc = m_wc_valid && !m_wc_ready;
 wire hold_rc = m_rc_valid && !m_rc_ready;
 
 always @(posedge clk) begin
-    select_reg <= target;
-    m_axi_aregion <= region;
+    if (match) begin
+        select_reg <= target;
+        m_axi_aregion <= region;
+    end
     if (issue)
         decerr <= !match;
 

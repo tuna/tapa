@@ -480,7 +480,7 @@ generate
         end
 
         // address arbitration
-        reg [CL_S_COUNT-1:0] w_select_reg = 0, w_select_next;
+        reg [CL_S_COUNT-1:0] w_select_reg = 0;
         reg w_select_valid_reg = 1'b0, w_select_valid_next;
         reg w_select_new_reg = 1'b0, w_select_new_next;
 
@@ -541,14 +541,13 @@ generate
 
         assign int_axi_wready[n*S_COUNT +: S_COUNT] = (w_select_valid_reg && s_axi_wready_mux) << w_select_reg;
 
-        // write data routing
+        // A grant selects the data source once, even if the address stalls.
+        wire select_write = a_grant_valid && !w_select_valid_reg && w_select_new_reg;
         always @* begin
-            w_select_next = w_select_reg;
             w_select_valid_next = w_select_valid_reg && !(s_axi_wvalid_mux && s_axi_wready_mux && s_axi_wlast_mux);
             w_select_new_next = w_select_new_reg || !a_grant_valid || a_acknowledge;
 
-            if (a_grant_valid && !w_select_valid_reg && w_select_new_reg) begin
-                w_select_next = a_grant_encoded;
+            if (select_write) begin
                 w_select_valid_next = a_grant_valid;
                 w_select_new_next = 1'b0;
             end
@@ -563,7 +562,8 @@ generate
                 w_select_new_reg <= w_select_new_next;
             end
 
-            w_select_reg <= w_select_next;
+            if (select_write)
+                w_select_reg <= a_grant_encoded;
         end
 
         // write response forwarding

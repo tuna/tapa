@@ -71,6 +71,16 @@ pub fn asset_source(name: &str) -> Vec<u8> {
         .into_owned()
 }
 
+/// Stage the complete support library for a simulator.
+pub fn stage_assets(root: &std::path::Path) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    for name in VerilogAssets::iter() {
+        std::fs::write(root.join(name.as_ref()), asset_source(&name)).expect("write embedded RTL");
+        sources.push(name.into_owned());
+    }
+    sources
+}
+
 /// Build the `top` module against the same support library shipped with
 /// every design, the `extra` inline `(file, contents)` sources,
 /// and the C++ `testbench`, with `-Gname=value` generic overrides from
@@ -84,11 +94,7 @@ pub fn run_cosim(top: &str, gparams: &[(&str, u32)], extra: &[(&str, &str)], tes
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let mut sources: Vec<String> = Vec::new();
-    for name in VerilogAssets::iter() {
-        std::fs::write(root.join(name.as_ref()), asset_source(&name)).expect("write embedded RTL");
-        sources.push(name.into_owned());
-    }
+    let mut sources = stage_assets(root);
     for (name, contents) in extra {
         std::fs::write(root.join(name), contents).expect("write inline source");
         sources.push((*name).to_string());
