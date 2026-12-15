@@ -7,9 +7,26 @@ fn tapa_in(cwd: &std::path::Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(cwd)
         .env("TAPA_NO_UPDATE_CHECK", "1")
+        .env("TAPA_CLI_SEARCH_ANCHOR", cwd)
         .env("TAPA_RC_PATH", cwd.join(".taparc"))
         .output()
         .expect("run tapa")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn source_tree_headers_leave_the_c_library_after_cxx_wrappers() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("tapa-lib");
+    std::fs::create_dir(&lib).unwrap();
+    std::os::unix::fs::symlink("/usr/include", lib.join("extra-runtime-include")).unwrap();
+    let header = "#include <cstdlib>\nconstexpr int from_tree = 1;\n";
+    let source = "#include <tapa.h>\nint f() { return std::abs(-from_tree); }\n";
+    std::fs::write(lib.join("tapa.h"), header).unwrap();
+    std::fs::write(dir.path().join("test.cpp"), source).unwrap();
+
+    let out = tapa_in(dir.path(), &["g++", "--", "-fsyntax-only", "test.cpp"]);
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]

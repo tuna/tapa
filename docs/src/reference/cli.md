@@ -429,6 +429,10 @@ tapa --work-dir work.out link --package vadd.zip \
 
 Compile TAPA host and kernel C++ for software simulation. This is a wrapper around `g++` that automatically sets `-std=c++17` plus the required TAPA include paths and link flags. Every remaining argument is forwarded to `g++` verbatim.
 
+`tapa g++`, `tapa analyze` and local HLS search the selected TAPA headers as
+system includes. When these paths include the system's `/usr/include`, TAPA
+keeps it after the C++ headers so `<cstdlib>` can find `<stdlib.h>`.
+
 ### Optional flags
 
 | Flag | Description |

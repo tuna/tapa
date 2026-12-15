@@ -12,20 +12,29 @@ use crate::tapacc::discover::{find_resource, search_anchor, Resource};
 /// Base TAPA include flags plus warning suppressions. Order is
 /// significant so vendor headers cascade correctly through `tapacc`.
 pub fn get_tapa_cflags() -> Vec<String> {
-    let mut flags = Vec::<String>::new();
+    // A package installed at the system root can share the C library's
+    // directory, including through a symlink. Keep it after C++ wrappers
+    // so that #include_next in <cstdlib> can still find <stdlib.h>.
+    base_cflags(Path::new("/usr/include").canonicalize().ok().as_deref())
+}
 
-    if let Ok(tapa_lib_include) = find_resource(Resource::TapaLibInclude) {
-        if tapa_lib_include.join("tapa.h").exists() {
-            flags.push(format!("-isystem{}", tapa_lib_include.display()));
-            for resource in [
-                Resource::FpgaRuntimeInclude,
-                Resource::TapaExtraRuntimeInclude,
-            ] {
-                if let Ok(extra) = find_resource(resource) {
-                    if extra != tapa_lib_include {
-                        flags.push(format!("-isystem{}", extra.display()));
-                    }
-                }
+fn base_cflags(native: Option<&Path>) -> Vec<String> {
+    let mut flags = Vec::new();
+    let lib = find_resource(Resource::TapaLibInclude).ok();
+    if let Some(lib) = lib.filter(|dir| dir.join("tapa.h").exists()) {
+        let extra = [
+            Resource::FpgaRuntimeInclude,
+            Resource::TapaExtraRuntimeInclude,
+        ];
+        for dir in std::iter::once(lib).chain(extra.into_iter().flat_map(find_resource)) {
+            let flag = if native.is_some() && dir.canonicalize().ok().as_deref() == native {
+                "-idirafter"
+            } else {
+                "-isystem"
+            };
+            let include = format!("{flag}{}", dir.display());
+            if !flags.contains(&include) {
+                flags.push(include);
             }
         }
     }
@@ -71,7 +80,9 @@ pub(crate) fn get_gcc_cflags() -> Vec<String> {
 
 /// CFLAGS for remote-HLS C++ compilation.
 pub fn get_remote_hls_cflags() -> Vec<String> {
-    let mut flags = get_tapa_cflags();
+    // Remote HLS stages these directories as -isystem paths. They do
+    // not share the remote compiler's native include directory.
+    let mut flags = base_cflags(None);
     if cfg!(target_os = "macos") {
         flags.push(
             "-D__assert_rtn(func,file,line,expr)=__assert_fail(expr,file,line,func)".to_string(),
