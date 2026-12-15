@@ -26,12 +26,11 @@ template <typename T, size_t Depth>
 T __attribute__((noinline)) reg_impl(T x, DepthTag<Depth>) {
 #pragma HLS inline off
 #pragma HLS pipeline II = 1
+  // A wait alone can overlap the previous stage for a record copy.
+#pragma HLS latency min = Depth max = Depth
   volatile T data = reg_impl<T>(x, DepthTag<Depth - 1>{});
-  {
-#pragma HLS protocol float
-    ap_wait();
-    return const_cast<T&>(data);
-  }
+  ap_wait();
+  return const_cast<T&>(data);
 }
 
 template <typename T>

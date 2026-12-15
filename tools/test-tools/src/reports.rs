@@ -46,6 +46,39 @@ pub fn check_xo_reports(path: &Path) -> Result<()> {
         require_synth_source(&report_yaml, module, "report.yaml")?;
     }
 
+    // Template suffixes vary by HLS version. Each noinline register
+    // must add one cycle while accepting a new record every cycle.
+    let registers = archive
+        .file_names()
+        .flatten()
+        .filter(|name| {
+            name.starts_with("report/Stream2Mmap/")
+                && name.contains("reg_impl")
+                && name.ends_with("_csynth.xml")
+        })
+        .map(std::borrow::Cow::into_owned)
+        .collect::<Vec<_>>();
+    let mut stages = Vec::new();
+    for name in registers {
+        let xml = archive_text(&mut archive, &name)?;
+        let cycles = |tag: &str| -> Result<u32> {
+            xml.split_once(tag)
+                .and_then(|(_, text)| text.split_once('<')?.0.trim().parse().ok())
+                .ok_or_else(|| format!("missing or invalid {tag} in {name}"))
+        };
+        stages.push([
+            cycles("<Best-caseLatency>")?,
+            cycles("<Worst-caseLatency>")?,
+            cycles("<Interval-min>")?,
+            cycles("<Interval-max>")?,
+        ]);
+    }
+    stages.sort_unstable();
+    if stages != [1, 2, 3].map(|depth| [depth, depth, 1, 1]) {
+        return Err(format!(
+            "expected Stream2Mmap register latencies 1, 2, 3 with interval 1, got {stages:?}"
+        ));
+    }
     Ok(())
 }
 

@@ -92,11 +92,11 @@ declares `tapa::reg`. While the argument is an `ap_*` type, an unqualified
 argument-dependent lookup finds `tapa::reg` too and the call stops
 compiling.
 
-They are not the same function. The vendor's is `PIPELINE II=1` plus
-`LATENCY min=1 max=1` and `INLINE off`; `tapa::reg` is a `volatile`
-protocol-region shim with a depth parameter. Qualify the call for the one
-you meant rather than letting the lookup decide, and if you switch, expect
-the hardware to change.
+The vendor's `reg` uses `PIPELINE II=1`, `LATENCY min=1 max=1` and
+`INLINE off`. `tapa::reg<T, Depth>` sets the latency to `Depth` and
+passes the value through a `volatile` copy and a wait at each stage.
+Qualify the call to select the intended function. Switching functions can
+change the hardware.
 ```
 
 ---

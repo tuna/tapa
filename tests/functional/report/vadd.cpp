@@ -15,8 +15,13 @@ void Impl(tapa::mmap<const float> mmap, uint64_t n,
 }
 
 void Impl(tapa::istream<float>& stream, tapa::mmap<float> mmap, uint64_t n) {
+  using Store = tapa::packet<uint64_t, float>;
   for (uint64_t i = 0; i < n; ++i) {
-    stream >> mmap[i];
+    // HLS can schedule a record copy differently from a scalar.
+    Store item{i, 0};
+    stream >> item.payload;
+    const auto delayed = tapa::reg<Store, 3>(item);
+    mmap[delayed.addr] = delayed.payload;
   }
 }
 
