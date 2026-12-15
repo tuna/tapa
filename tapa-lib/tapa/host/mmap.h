@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "tapa/base/mmap.h"
+#include "tapa/base/mmap_view.h"
 #include "tapa/host/coroutine.h"
 #include "tapa/host/frt/instance.h"
 #include "tapa/host/stream.h"
@@ -47,77 +48,29 @@ size_t byte_count(uint64_t count) {
 template <typename T>
 class async_mmap;
 
-/// Defines a view of a piece of consecutive memory with synchronous random
-/// accesses.
 template <typename T>
-class mmap {
- public:
-  /// Constructs a @c tapa::mmap with unknown size.
-  explicit mmap(T* ptr) : ptr_{ptr}, size_{0} {}
+template <typename Container>
+mmap<T>::mmap(Container& container)
+    : ptr_{container.data()}, size_{container.size()} {}
 
-  /// Constructs a @c tapa::mmap with the given element count @c size.
-  mmap(T* ptr, uint64_t size) : ptr_{ptr}, size_{size} {}
-
-  /// Constructs a @c tapa::mmap from a container implementing @c data()/@c
-  /// size().
-  template <typename Container>
-  explicit mmap(Container& container)
-      : ptr_{container.data()}, size_{container.size()} {}
-
-  /// The same memory, read-only, as a `U*` converts to a `const U*`.
-  template <typename U, typename std::enable_if<std::is_same<T, const U>::value,
-                                                int>::type = 0>
-  mmap(const mmap<U>& other)  // NOLINT
-      : ptr_{other.data()}, size_{other.size()} {}
-
-  /// Implicitly casts to a raw pointer.
-  operator T*() { return ptr_; }
-
-  mmap& operator++() {
-    ++ptr_;
-    return *this;
-  }
-  mmap& operator--() {
-    --ptr_;
-    return *this;
-  }
-  mmap operator++(int) { return mmap(ptr_++, size_); }
-  mmap operator--(int) { return mmap(ptr_--, size_); }
-
-  T* data() const { return ptr_; }
-  T* get() const { return ptr_; }
-  uint64_t size() const { return size_; }
-
-  /// Reinterprets as @c mmap<vec_t<T,N>>. Size must be a multiple of @c N.
-  template <uint64_t N>
-  mmap<vec_t<T, N>> vectorized() const {
-    return reinterpret<vec_t<T, N>>();
-  }
-
-  /// Reinterprets element type as @c U. Both @c T and @c U must have standard
-  /// layout; pointer must be properly aligned.
-  template <typename U>
-  mmap<U> reinterpret() const {
-    static_assert(std::is_standard_layout_v<T> && std::is_standard_layout_v<U>,
-                  "both mmap element types must have standard layout");
-    const auto bytes = internal::byte_count<T>(size());
-    CHECK_EQ(std::max(sizeof(T), sizeof(U)) % std::min(sizeof(T), sizeof(U)), 0)
-        << "mmap element sizes must be multiples of one another, got "
-        << sizeof(T) << " and " << sizeof(U);
-    CHECK_EQ(bytes % sizeof(U), 0)
-        << "cannot reinterpret " << size() << " elements of " << sizeof(T)
-        << " bytes as whole elements of " << sizeof(U) << " bytes";
-    CHECK_EQ(reinterpret_cast<std::uintptr_t>(get()) % alignof(U), 0)
-        << "data of mmap<T> must be " << alignof(U)
-        << "-byte aligned for mmap<U>. Allocate it with "
-           "tapa::aligned_allocator";
-    return {reinterpret_cast<U*>(get()), bytes / sizeof(U)};
-  }
-
- protected:
-  T* ptr_;
-  uint64_t size_;
-};
+template <typename T>
+template <typename U>
+mmap<U> mmap<T>::reinterpret() const {
+  static_assert(std::is_standard_layout_v<T> && std::is_standard_layout_v<U>,
+                "both mmap element types must have standard layout");
+  const auto bytes = internal::byte_count<T>(size());
+  CHECK_EQ(std::max(sizeof(T), sizeof(U)) % std::min(sizeof(T), sizeof(U)), 0)
+      << "mmap element sizes must be multiples of one another, got "
+      << sizeof(T) << " and " << sizeof(U);
+  CHECK_EQ(bytes % sizeof(U), 0)
+      << "cannot reinterpret " << size() << " elements of " << sizeof(T)
+      << " bytes as whole elements of " << sizeof(U) << " bytes";
+  CHECK_EQ(reinterpret_cast<std::uintptr_t>(get()) % alignof(U), 0)
+      << "data of mmap<T> must be " << alignof(U)
+      << "-byte aligned for mmap<U>. Allocate it with "
+         "tapa::aligned_allocator";
+  return {reinterpret_cast<U*>(get()), bytes / sizeof(U)};
+}
 
 inline std::ostream& operator<<(std::ostream& os, const burst& value) {
   return os << value.offset << "+" << value.n;

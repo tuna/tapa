@@ -41,6 +41,7 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/base/logging.h",
     "tapa/base/logging_dummy.h",
     "tapa/base/mmap.h",
+    "tapa/base/mmap_view.h",
     "tapa/base/mover.h",
     "tapa/base/request.inc",
     "tapa/base/stream.h",

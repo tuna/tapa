@@ -7,35 +7,11 @@
 #include <cstddef>
 
 #include "tapa/base/mmap.h"
+#include "tapa/base/mmap_view.h"
 #include "tapa/stub/stream.h"
 #include "tapa/stub/vec.h"
 
 namespace tapa {
-
-template <typename T>
-class mmap {
- public:
-  explicit mmap(T* ptr);
-  mmap(T* ptr, uint64_t size);
-
-  template <typename Container>
-  explicit mmap(Container& container);
-
-  operator T*();
-  mmap& operator++();
-  mmap& operator--();
-  mmap operator++(int);
-  mmap operator--(int);
-  T* data() const;
-  T* get() const;
-  uint64_t size() const;
-
-  template <uint64_t N>
-  mmap<vec_t<T, N>> vectorized() const;
-
-  template <typename U>
-  mmap<U> reinterpret() const;
-};
 
 namespace internal {
 

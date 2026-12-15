@@ -298,7 +298,8 @@ This is the host's class. In HLS a task's `tapa::mmap<T>` parameter is a
 plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
 arithmetic on it. A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
 an `mmaps<T, N>` region or a host's writable wrapper, as `T*` converts to
-`const T*`.
+`const T*`. This conversion also works when a task calls a read-only C++
+helper with a writable memory handle.
 
 ### `tapa::async_mmap<T>`
 
