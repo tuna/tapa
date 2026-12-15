@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
 use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel};
 
-use crate::device::model::{Coor, Device, Resource};
+use crate::device::model::{Coor, Device};
 use crate::graph::floor_graph::{
     fifo_area, handshake_payload_width, stream_storage_area, AxiNet, ControlNet, FloorGraph, Stream,
 };
@@ -428,19 +428,14 @@ fn validate_realized_usage(
 ) -> Result<(), PipelineError> {
     for (&(x, y), used_area) in usage {
         let coor = Coor::slot(x, y);
-        let capacity = device
-            .island_area(&coor)
+        let slot = device
+            .slot(x, y)
             .ok_or_else(|| PipelineError::BadRegion(coor.region_name()))?;
-        for resource in Resource::ALL {
-            if !device.plans_resource(resource) {
-                // Resource classes excluded by this table are not placement
-                // constraints; Vivado remains the final legality authority.
-                continue;
-            }
+        for resource in device.placement_resources() {
             let used = resource.amount(used_area);
             let limit =
                 resource_limit(device, resource, logic_capacity_limit, block_capacity_limit);
-            let allowed = scaled_amount(resource.amount(&capacity), limit);
+            let allowed = scaled_amount(resource.amount(&slot.area), limit);
             if used > allowed {
                 return Err(PipelineError::RealizedCapacity {
                     region: coor.region_name(),
@@ -457,6 +452,7 @@ fn validate_realized_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::model::Resource;
     use crate::device::select::select_device;
     use crate::graph::fixtures::{mmap_graph, mmap_interface, stream_graph};
     use tapa_ir::{floorplanned_fifo_storage_depth, global_controller_instance_name};

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::Area;
 
-use crate::device::model::{Coor, Device, Resource, VERTICAL_DIST_PENALTY};
+use crate::device::model::{Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
 use crate::graph::{FloorGraph, PlacementEdge, Vertex};
 use crate::partition::cut::{find_cuts_for_regions, Cut};
 use crate::route::paths::Cell;
@@ -73,9 +73,8 @@ impl RegionBudget {
         // derated to zero can still host it.
         self.has_fabric
             && u64::from(vertex.nmus) <= self.nmus
-            && Resource::ALL
-                .into_iter()
-                .filter(|&resource| device.plans_resource(resource))
+            && device
+                .placement_resources()
                 .all(|resource| resource.amount(&vertex.area) <= resource.amount(&self.area))
     }
 }
@@ -317,16 +316,9 @@ fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets,
 }
 
 fn atomic_regions(device: &Device) -> Vec<Coor> {
-    let mut regions = Vec::with_capacity((device.rows * device.cols) as usize);
-    // Candidate ordering is x-major, then y-minor.
-    for x in 0..device.cols {
-        for y in 0..device.rows {
-            if device.slot(x, y).is_some() {
-                regions.push(Coor::slot(x, y));
-            }
-        }
-    }
-    regions
+    // The validated table covers the grid exactly. RegionBudgets supplies
+    // the x-major candidate order independent of table row order.
+    device.slots.iter().map(Slot::coor).collect()
 }
 
 fn row_regions(device: &Device) -> Vec<Coor> {
@@ -369,19 +361,11 @@ impl IlpError {
 /// The utilization ladder from `base` up to `ceiling` inclusive, in steps of
 /// [`USAGE_LIMIT_STEP`] with the ceiling always the last rung.
 fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
-    let mut rungs = vec![base];
-    // Step by repeated addition rather than by multiplying an index, so every
-    // rung is bit-identical to what walking the ladder one step at a time
-    // produced. The ceiling is the last rung and terminates the loop.
-    #[allow(
-        clippy::while_float,
-        reason = "the loop stops at the ceiling, which `min` makes exactly reachable"
-    )]
-    while *rungs.last().expect("the base rung is always present") < ceiling {
-        let next = (rungs.last().expect("non-empty") + USAGE_LIMIT_STEP).min(ceiling);
-        rungs.push(next);
-    }
-    rungs
+    // Repeated addition preserves each rung's exact floating-point value.
+    std::iter::successors(Some(base), |&limit| {
+        (limit < ceiling).then(|| (limit + USAGE_LIMIT_STEP).min(ceiling))
+    })
+    .collect()
 }
 
 impl Placer<'_> {
@@ -503,10 +487,7 @@ impl Placer<'_> {
 /// per-slot packing, and the message says so instead of inventing a cause.
 fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets) -> String {
     let mut worst: Option<(Resource, u64, u64)> = None;
-    for resource in Resource::ALL {
-        if !device.plans_resource(resource) {
-            continue;
-        }
+    for resource in device.placement_resources() {
         let demand: u64 = graph
             .vertices()
             .iter()
@@ -708,14 +689,13 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
     let mut regions = Vec::with_capacity(placements.len());
     let mut slot_usage: BTreeMap<Cell, Area> = BTreeMap::new();
     for (vertex, slot) in graph.vertices().iter().zip(placements) {
-        if slot.width() != 1 || slot.height() != 1 {
+        let Some(cell) = slot.atomic_slot() else {
             return Err(IlpError::InvalidSolution(format!(
                 "vertex `{}` remained in non-atomic region `{}`",
                 vertex.name,
                 slot.region_name()
             )));
-        }
-        let cell = (slot.dl_x, slot.dl_y);
+        };
         regions.push(cell);
         if vertex.materialize {
             let entry = slot_usage.entry(cell).or_default();
@@ -931,10 +911,7 @@ fn add_resource_constraints(
         let budget = budgets
             .get(region)
             .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-        for resource in Resource::ALL {
-            if !device.plans_resource(resource) {
-                continue;
-            }
+        for resource in device.placement_resources() {
             let mut expr = LinExpr::sum(
                 usage
                     .vertices

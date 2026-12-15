@@ -394,6 +394,14 @@ impl Device {
         self.planned_resources.contains(resource)
     }
 
+    /// Enforce each selected resource once in the IR's solver order,
+    /// regardless of the order in which the device table lists it.
+    pub(crate) fn placement_resources(&self) -> impl Iterator<Item = Resource> + '_ {
+        Resource::ALL
+            .into_iter()
+            .filter(|&resource| self.plans_resource(resource))
+    }
+
     /// Validate the table values interpolated into implementation Tcl and the
     /// structural grid invariants the planner relies on.
     pub fn validate(&self) -> Result<(), DeviceValidationError> {

@@ -2,7 +2,7 @@
 
 use tapa_ir::{FloorplanResult, WorkState};
 
-use crate::device::model::{Coor, Device, Resource};
+use crate::device::model::{Coor, Device};
 use crate::partition::ilp::IlpError;
 use crate::pipeline::plan::PipelineError;
 use crate::plan::{PreparedPlan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
@@ -339,12 +339,7 @@ fn realized_utilization(
                 device.key
             ))
         })?;
-        for resource in Resource::ALL {
-            if !device.plans_resource(resource) {
-                // Hard-block inventory is reported, but not used as a V80
-                // floorplan gate; Vivado remains the physical authority.
-                continue;
-            }
+        for resource in device.placement_resources() {
             let used = resource.amount(usage);
             let available = resource.amount(&slot.area);
             if available == 0 {
