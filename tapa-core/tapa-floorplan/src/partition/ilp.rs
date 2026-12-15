@@ -336,15 +336,6 @@ struct SolvedIteration {
     usage_limit: f64,
 }
 
-/// A rung that placed, kept whole so the ladder search can refine the rung it
-/// settles on instead of refining every rung it probes.
-struct FeasibleRung {
-    usage_limit: f64,
-    model: FloorplanModel,
-    domains: Vec<Vec<Coor>>,
-    solution: LpSolution,
-}
-
 impl IlpError {
     /// Raising the limit can repair an empty domain or an infeasible LP.
     /// Never hide a solver failure behind a utilization retry.
@@ -404,7 +395,7 @@ impl Placer<'_> {
         // bracket. A design fitting the base rung needs just one probe.
         let last = ladder.len() - 1;
         let (mut low, mut high) = (0, 0);
-        let mut rung = loop {
+        let mut incumbent = loop {
             match probe(high) {
                 Ok(found) => break found,
                 Err(error) if high < last && error.retryable() => {
@@ -419,25 +410,26 @@ impl Placer<'_> {
             match probe(mid) {
                 Ok(found) => {
                     high = mid;
-                    rung = found;
+                    incumbent = found;
                 }
                 Err(error) if error.retryable() => low = mid,
                 Err(error) => return Err(error),
             }
         }
 
-        log::info!("placement succeeded at usage limit {:.2}", rung.usage_limit);
+        let usage_limit = ladder[high];
+        log::info!("placement succeeded at usage limit {usage_limit:.2}");
+        let (mut model, primary) = incumbent;
         let solution = crate::solver::lexicographic::refine(
-            &mut rung.model.lp,
+            &mut model.lp,
             self.solver,
             self.opts,
-            rung.solution,
-            &rung.model.x,
+            primary,
+            &model.x,
         )?;
-        let placements = rung.model.read_back(self.graph, &rung.domains, &solution)?;
         Ok(SolvedIteration {
-            placements,
-            usage_limit: rung.usage_limit,
+            placements: model.read_back(self.graph, &solution)?,
+            usage_limit,
         })
     }
 
@@ -447,21 +439,16 @@ impl Placer<'_> {
         parents: Option<&[Coor]>,
         cuts: &[Cut],
         usage_limit: f64,
-    ) -> Result<FeasibleRung, IlpError> {
+    ) -> Result<(FloorplanModel, LpSolution), IlpError> {
         let block = self.block_limit.unwrap_or(usage_limit);
         let budgets = derate(capacities, |_, resource| {
             resource_limit(self.device, resource, usage_limit, block)
         });
         let domains = candidate_domains(self.graph, self.device, &budgets, parents)?;
-        let model = FloorplanModel::build(self.graph, self.device, &domains, &budgets, cuts)?;
+        let model = FloorplanModel::build(self.graph, self.device, &budgets, domains, cuts)?;
         let solution = self.solver.solve(&model.lp, self.opts)?;
         match solution.status {
-            LpStatus::Optimal | LpStatus::Feasible => Ok(FeasibleRung {
-                usage_limit,
-                model,
-                domains,
-                solution,
-            }),
+            LpStatus::Optimal | LpStatus::Feasible => Ok((model, solution)),
             LpStatus::Infeasible => {
                 log::info!("placement infeasible at usage limit {usage_limit:.2}");
                 Err(IlpError::Infeasible {
@@ -714,16 +701,17 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
 /// A built iteration's LP plus sparse assignment-variable handles.
 struct FloorplanModel {
     lp: LpModel,
-    /// `x[vertex][candidate_index]`.
+    /// Each variable `x[v][i]` selects `domains[v][i]` at this utilization.
     x: Vec<Vec<LpVar>>,
+    domains: Vec<Vec<Coor>>,
 }
 
 impl FloorplanModel {
     fn build(
         graph: &FloorGraph,
         device: &Device,
-        domains: &[Vec<Coor>],
         budgets: &RegionBudgets,
+        domains: Vec<Vec<Coor>>,
         cuts: &[Cut],
     ) -> Result<Self, IlpError> {
         debug_assert_eq!(
@@ -732,20 +720,15 @@ impl FloorplanModel {
             "every graph vertex needs one sparse candidate row"
         );
         let mut lp = LpModel::new();
-        let x = add_assignment_vars(&mut lp, graph, domains);
-        let y = add_edge_vars(&mut lp, graph, domains, &x);
-        add_resource_constraints(device, &mut lp, graph, budgets, domains, &x, &y)?;
+        let x = add_assignment_vars(&mut lp, graph, &domains);
+        let y = add_edge_vars(&mut lp, graph, &domains, &x);
+        add_resource_constraints(device, &mut lp, graph, budgets, &domains, &x, &y)?;
         add_cut_constraints(&mut lp, cuts, &y);
         add_objective(&mut lp, graph, device, budgets, &y);
-        Ok(Self { lp, x })
+        Ok(Self { lp, x, domains })
     }
 
-    fn read_back(
-        &self,
-        graph: &FloorGraph,
-        domains: &[Vec<Coor>],
-        solution: &LpSolution,
-    ) -> Result<Vec<Coor>, IlpError> {
+    fn read_back(&self, graph: &FloorGraph, solution: &LpSolution) -> Result<Vec<Coor>, IlpError> {
         let mut assignments = Vec::with_capacity(graph.vertices().len());
 
         for (vi, vertex) in graph.vertices().iter().enumerate() {
@@ -763,7 +746,7 @@ impl FloorplanModel {
                     vertex.name
                 )),
             })?;
-            assignments.push(domains[vi][selected]);
+            assignments.push(self.domains[vi][selected]);
         }
 
         Ok(assignments)

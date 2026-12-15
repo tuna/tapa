@@ -244,8 +244,8 @@ fn two_slot_golden_model(graph: &FloorGraph) -> FloorplanModel {
     FloorplanModel::build(
         graph,
         &device,
-        &domains,
         &domain_budgets(&device, &domains),
+        domains,
         &[Cut {
             name: "y=0".to_string(),
             lhs: vec![bottom],
@@ -427,8 +427,8 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     let model = FloorplanModel::build(
         &graph,
         &device,
-        &domains,
         &domain_budgets(&device, &domains),
+        domains,
         &[],
     )
     .expect("model");
@@ -561,8 +561,8 @@ fn sparse_domains_encode_exact_terminals() {
     let model = FloorplanModel::build(
         &graph,
         &device,
-        &domains,
         &budgets,
+        domains,
         &find_cuts_for_regions(&device, &regions),
     )
     .expect("model");
@@ -586,8 +586,8 @@ fn sparse_domains_encode_exact_terminals() {
     let sparse_model = FloorplanModel::build(
         &stream_graph,
         &device,
-        &sparse_domains,
         &domain_budgets(&device, &sparse_domains),
+        sparse_domains,
         &[],
     )
     .expect("sparse model");
@@ -677,8 +677,8 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     let expected = FloorplanModel::build(
         &graph,
         &device,
-        &domains,
         &budgets,
+        domains,
         &find_cuts_for_regions(&device, &regions),
     )
     .expect("flat model");
@@ -698,8 +698,8 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let model = FloorplanModel::build(
         &graph,
         &device,
-        &domains,
         &domain_budgets(&device, &domains),
+        domains,
         &[],
     )
     .expect("model");
@@ -710,7 +710,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
         values: HashMap::new(),
     };
     assert!(matches!(
-        model.read_back(&graph, &domains, &missing),
+        model.read_back(&graph, &missing),
         Err(IlpError::InvalidSolution(_))
     ));
 
@@ -725,7 +725,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
         values,
     };
     assert!(matches!(
-        model.read_back(&graph, &domains, &fractional),
+        model.read_back(&graph, &fractional),
         Err(IlpError::InvalidSolution(_))
     ));
 }
@@ -744,7 +744,7 @@ fn resource_overrides_use_total_region_capacity() {
             DEFAULT_USAGE_LIMIT
         }
     });
-    let model = FloorplanModel::build(&graph, &device, &domains, &budgets, &[]).expect("model");
+    let model = FloorplanModel::build(&graph, &device, &budgets, domains, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = model
         .lp
@@ -914,8 +914,8 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
     let model = FloorplanModel::build(
         &graph,
         &device,
-        &domains,
         &domain_budgets(&device, &domains),
+        domains,
         &[],
     )
     .expect("model");
