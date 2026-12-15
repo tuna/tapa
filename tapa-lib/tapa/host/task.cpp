@@ -318,47 +318,30 @@ void cross_memories(recorded_invoke& invoke,
   }
 }
 
-// In every mode, host memory servers run in the scheduler of the call
-// they serve. Only the call owns the actions to run when it returns.
-void schedule_invoke(recorded_invoke& invoke) {
+// Every stream of the replaying simulator is bound to its copy.
+void close_replay(frt::Instance& instance) {
+  for (const auto& port : instance.HostStreams())
+    instance.StreamArg(port)->close();
+}
+
+// Start memory servers beside their owner. During replay, only joined
+// tasks count down after running their own completion actions.
+void schedule_invoke(recorded_invoke& invoke, frt::Instance& instance,
+                     const std::shared_ptr<std::atomic_size_t>& replay) {
   for (const auto& serve : invoke.memories) {
     if (serve) serve(/*crossing=*/nullptr);
   }
-  if (invoke.on_return.empty()) {
-    submit(invoke.detach, std::move(invoke.functor));
-    return;
+  auto joined = invoke.detach ? nullptr : replay;
+  if (joined || !invoke.on_return.empty()) {
+    invoke.functor = [run = std::move(invoke.functor),
+                      actions = std::move(invoke.on_return),
+                      joined = std::move(joined), &instance] {
+      run();
+      for (const auto& action : actions) action();
+      if (joined && joined->fetch_sub(1) == 1) close_replay(instance);
+    };
   }
-  submit(invoke.detach, [run = std::move(invoke.functor),
-                         actions = std::move(invoke.on_return)] {
-    run();
-    for (const auto& action : actions) action();
-  });
-}
-
-// A replay consumes copies from the moment the simulator runs. Start it
-// before any producer, closing all copies once the last joined call returns.
-void start_replay(frt::Instance& instance,
-                  std::vector<recorded_invoke>& invokes) {
-  // Every stream of the replaying simulator is bound to its copy by now.
-  const auto close_all = [&instance] {
-    for (const auto& port : instance.HostStreams())
-      instance.StreamArg(port)->close();
-  };
-  auto joined = std::make_shared<std::atomic<size_t>>(0);
-  for (auto& invoke : invokes) {
-    if (invoke.detach) continue;
-    joined->fetch_add(1);
-    invoke.on_return.push_back([joined, close_all] {
-      if (joined->fetch_sub(1) == 1) close_all();
-    });
-  }
-
-  LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
-            << "simulator replays its " << instance.HostStreams().size()
-            << " stream(s)";
-  instance.WriteToDevice();
-  instance.Exec();
-  if (joined->load() == 0) close_all();
+  submit(invoke.detach, std::move(invoke.functor));
 }
 
 // Only a call-count diagnostic needs the full path. Walk backward over
@@ -464,7 +447,9 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
     const stream_use& use;
   };
   std::unordered_map<std::string_view, binding> bindings;
+  size_t joined = 0;
   for (auto& invoke : invokes) {
+    if (!invoke.detach) ++joined;
     for (const auto& use : invoke.uses) {
       if (use.name().empty() || (replaying && use.task_reads)) continue;
       CHECK(bindings.emplace(use.name(), binding{invoke, use}).second)
@@ -523,8 +508,15 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   CHECK(bindings.empty()) << "missing kernel stream '"
                           << bindings.begin()->first
                           << "'; rebuild the kernel from this source";
+  std::shared_ptr<std::atomic_size_t> replay;
   if (replaying) {
-    start_replay(instance, invokes);
+    // Start draining every copy before a producer can run.
+    replay = std::make_shared<std::atomic_size_t>(joined);
+    LOG(INFO) << "AI Engine simulation: the design runs in software, then the "
+              << "simulator replays its " << ports.size() << " stream(s)";
+    instance.WriteToDevice();
+    instance.Exec();
+    if (!joined) close_replay(instance);
   } else if (aie_device) {
     LOG(INFO) << "AI Engine simulation: " << invokes.size()
               << " PL task(s) run in "
@@ -538,7 +530,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   }
   task scope;
   for (auto& forward : forwards) submit(/*detach=*/false, std::move(forward));
-  for (auto& invoke : invokes) schedule_invoke(invoke);
+  for (auto& invoke : invokes) schedule_invoke(invoke, instance, replay);
   if (replaying) {
     submit(/*detach=*/false, [&instance] {
       while (!instance.IsFinished())
