@@ -182,8 +182,11 @@ tapa --work-dir work.out floorplan \
 The sweep starts at `--dse-max` and moves toward `--dse-min`.
 `--dse-jobs` limits concurrent package/link jobs; `--vivado-threads` controls
 Vivado synthesis parallelism within each job. Increasing either can
-substantially increase memory use. Review `dse/candidates.json` for the full
-sweep and `floorplan-metrics.json` for the winner.
+substantially increase memory use. Each worker writes diagnostics in its
+own `dse/candidate_NNN/` directory as it finishes. The final
+`dse/candidates.json` lists attempts in sweep order, including infeasible
+plans. Equal frequencies favor the earlier attempt. See
+`floorplan-metrics.json` for the winner.
 
 ## Remote execution
 

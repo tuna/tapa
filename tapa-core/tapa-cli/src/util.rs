@@ -49,8 +49,8 @@ pub fn regular_files(
         })
 }
 
-/// Finish every job and collect in submission order. Callers choose the
-/// first error or rank candidates only after the entire batch has run.
+/// Finish every job and collect in submission order so callers can
+/// report the first error even when jobs complete out of order.
 pub fn run_ordered<T: Send, U: Send>(
     items: Vec<T>,
     workers: usize,

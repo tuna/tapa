@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -190,57 +191,28 @@ impl Implementation<'_> {
         candidates: Vec<Attempt<PlannedCandidate>>,
         jobs: usize,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
-        let feasible = candidates.iter().filter(|c| c.is_ok()).count();
-        let worker_count = candidate_worker_count(jobs, feasible);
         recreate_candidate_root(self.work_dir)?;
-
-        log::info!(
-            "floorplan implementation: {} feasible and {} infeasible candidate(s), {} worker(s)",
-            feasible,
-            candidates.len() - feasible,
-            worker_count,
-        );
-        let outcomes = crate::util::run_ordered(
+        run_sweep(
+            self.work_dir,
             candidates,
-            worker_count,
-            "DSE implementation",
-            CliError::Floorplan,
-            |plan| plan.and_then(|candidate| self.implement_one(candidate)),
-        )?;
-        finish_with_winner(self.work_dir, outcomes, self.runner, self.target.target_mhz)
+            jobs,
+            self.runner,
+            self.target.target_mhz,
+            |candidate| {
+                let (output, job) = self.implement_one(&candidate).map_err(|error| {
+                    CandidateDiagnostic::planned(&candidate, Err(error.to_string()))
+                })?;
+                ImplementedCandidate::from_link(candidate, output, job)
+            },
+        )
     }
 
-    fn implement_one(&self, candidate: PlannedCandidate) -> Attempt<ImplementedCandidate> {
-        let outcome = match self.try_implement_one(&candidate) {
-            Ok((output, vitis_job)) => {
-                ImplementedCandidate::from_link(candidate, output, vitis_job)
-            }
-            Err(error) => Err(CandidateDiagnostic::planned(
-                &candidate,
-                Err(error.to_string()),
-            )),
-        };
-        match &outcome {
-            Ok(success) => log::info!(
-                "floorplan candidate_{:03}: implementation completed at {:.3} MHz",
-                success.candidate.index,
-                success.timing.kernel.fmax_mhz,
-            ),
-            Err(candidate) => log::warn!(
-                "floorplan candidate_{:03}: implementation failed. Diagnostics in {}",
-                candidate.index,
-                candidate_root(self.work_dir, candidate.index).display(),
-            ),
-        }
-        outcome
-    }
-
-    fn try_implement_one(
+    fn implement_one(
         &self,
         candidate: &PlannedCandidate,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
         let paths = CandidatePaths::new(self.work_dir, candidate.index);
-        paths.recreate()?;
+        paths.create()?;
 
         log::info!(
             "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
@@ -390,7 +362,7 @@ impl ImplementedCandidate {
 
     /// Only the winning PL-only Vitis candidate needs a full link. Its final
     /// timing feeds the published metrics, while diagnostics retain exploration
-    /// timing. Release the logs and job before regenerating the winner's RTL.
+    /// timing. Release the job before regenerating the winner's RTL.
     fn finish(
         mut self,
         runner: &dyn ToolRunner,
@@ -471,50 +443,82 @@ impl WinnerMetrics {
     }
 }
 
-/// Persist exploration measurements before the final full Vitis link.
-fn finish_with_winner(
+/// Workers publish to disjoint directories and retain only the best completed
+/// plan. Sweep order still determines diagnostic order and the first I/O error.
+fn run_sweep<T: Send>(
     work_dir: &Path,
-    outcomes: Vec<Attempt<ImplementedCandidate>>,
+    plans: Vec<Attempt<T>>,
+    jobs: usize,
     runner: &dyn ToolRunner,
     target_mhz: u32,
+    implement: impl Fn(T) -> Attempt<ImplementedCandidate> + Send + Sync,
 ) -> Result<(FloorplanResult, WinnerMetrics)> {
-    let dse_root = work_dir.join(CANDIDATE_ROOT);
-    fs_err::create_dir_all(&dse_root)?;
-    let mut diagnostics = Vec::with_capacity(outcomes.len());
-    let mut winner: Option<ImplementedCandidate> = None;
-    for outcome in outcomes {
-        let (diagnostic, success) = match outcome {
-            Ok(success) => (
-                CandidateDiagnostic::planned(&success.candidate, Ok(success.timing.kernel)),
-                Some(success),
-            ),
-            Err(rejection) => (rejection, None),
-        };
-        if diagnostic.status != CandidateStatus::Infeasible {
-            let root = candidate_root(work_dir, diagnostic.index);
-            fs_err::create_dir_all(&root)?;
-            write_json(&root, CANDIDATE_DIAGNOSTIC, &diagnostic)?;
-            if let Some(success) = success {
-                for (name, log) in [
-                    ("vitis.stdout.log", &success.stdout),
-                    ("vitis.stderr.log", &success.stderr),
-                ] {
-                    json::write_bytes_atomic(&root, name, log.as_bytes())?;
-                }
-                if winner
-                    .as_ref()
-                    .is_none_or(|current| success.outranks(current))
-                {
-                    winner = Some(success);
-                }
-            }
-        }
-        diagnostics.push(diagnostic);
-    }
-    write_json(&dse_root, CANDIDATE_DIAGNOSTICS, &diagnostics)?;
+    let feasible = plans.iter().filter(|c| c.is_ok()).count();
+    let workers = candidate_worker_count(jobs, feasible);
+    let infeasible = plans.len() - feasible;
+    log::info!(
+        "floorplan implementation: {feasible} feasible and {infeasible} infeasible candidate(s), {workers} worker(s)",
+    );
+    let winner = Mutex::new(None);
+    let diagnostics = crate::util::run_ordered(
+        plans,
+        workers,
+        "DSE implementation",
+        CliError::Floorplan,
+        |plan| record_candidate(work_dir, plan.and_then(&implement), &winner),
+    )?
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    write_json(
+        &work_dir.join(CANDIDATE_ROOT),
+        CANDIDATE_DIAGNOSTICS,
+        &diagnostics,
+    )?;
     winner
+        .into_inner()
+        .expect("winner lock poisoned")
         .ok_or_else(|| all_failed_error(&diagnostics))?
         .finish(runner, target_mhz)
+}
+
+fn record_candidate(
+    work_dir: &Path,
+    outcome: Attempt<ImplementedCandidate>,
+    winner: &Mutex<Option<ImplementedCandidate>>,
+) -> Result<CandidateDiagnostic> {
+    let (diagnostic, success) = match outcome {
+        Err(d) if d.status == CandidateStatus::Infeasible => return Ok(d),
+        Err(d) => (d, None),
+        Ok(done) => (
+            CandidateDiagnostic::planned(&done.candidate, Ok(done.timing.kernel)),
+            Some(done),
+        ),
+    };
+    let index = diagnostic.index;
+    let root = candidate_root(work_dir, index);
+    write_json(&root, CANDIDATE_DIAGNOSTIC, &diagnostic)?;
+    if let Some(mut done) = success {
+        for (name, log) in [
+            ("vitis.stdout.log", &mut done.stdout),
+            ("vitis.stderr.log", &mut done.stderr),
+        ] {
+            json::write_bytes_atomic(&root, name, std::mem::take(log).as_bytes())?;
+        }
+        log::info!(
+            "floorplan candidate_{index:03}: implementation completed at {:.3} MHz",
+            done.timing.kernel.fmax_mhz,
+        );
+        let mut best = winner.lock().expect("winner lock poisoned");
+        if best.as_ref().is_none_or(|current| done.outranks(current)) {
+            *best = Some(done);
+        }
+    } else {
+        log::warn!(
+            "floorplan candidate_{index:03}: implementation failed. Diagnostics in {}",
+            root.display(),
+        );
+    }
+    Ok(diagnostic)
 }
 
 fn all_failed_error(diagnostics: &[CandidateDiagnostic]) -> CliError {
@@ -617,8 +621,7 @@ impl CandidatePaths {
         }
     }
 
-    fn recreate(&self) -> Result<()> {
-        recreate_dir(&self.root)?;
+    fn create(&self) -> Result<()> {
         for directory in [
             &self.rtl,
             &self.package,
@@ -638,19 +641,16 @@ fn candidate_root(work_dir: &Path, index: usize) -> PathBuf {
         .join(format!("candidate_{index:03}"))
 }
 
-/// Remove `dir` when it exists, then recreate it empty.
-fn recreate_dir(dir: &Path) -> Result<()> {
-    match fs_err::remove_dir_all(dir) {
+/// Clear the sweep once. Each worker owns a distinct candidate index.
+fn recreate_candidate_root(work_dir: &Path) -> Result<()> {
+    let dir = work_dir.join(CANDIDATE_ROOT);
+    match fs_err::remove_dir_all(&dir) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
     fs_err::create_dir_all(dir)?;
     Ok(())
-}
-
-fn recreate_candidate_root(work_dir: &Path) -> Result<()> {
-    recreate_dir(&work_dir.join(CANDIDATE_ROOT))
 }
 
 #[cfg(test)]
@@ -836,7 +836,7 @@ ap_clk              0.400        0.000
         winner.pending_link = Some(Box::new(job));
         let outcomes = vec![Ok(loser), Ok(winner)];
         let (_, winner) =
-            finish_with_winner(dir.path(), outcomes, &runner, 300).expect("winner final link");
+            run_sweep(dir.path(), outcomes, 3, &runner, 300, Ok).expect("winner final link");
         assert_eq!(winner.candidate_index, 1);
         assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
         winner.publish_artifacts(dir.path()).expect("publication");
@@ -865,14 +865,24 @@ ap_clk              0.400        0.000
     #[test]
     fn equal_fmax_prefers_lower_candidate_index() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let outcomes = vec![
-            Ok(success(4, 350.0)),
-            Ok(success(1, 350.0)),
-            Ok(success(0, 349.0)),
-        ];
+        let plans = vec![Ok((4, 350.0)), Ok((1, 350.0)), Ok((0, 349.0))];
+        let run = |(index, fmax)| {
+            let mut done = success(index, fmax);
+            done.stdout = format!("candidate {index}");
+            Ok(done)
+        };
         let (_, winner) =
-            finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300).expect("winner");
+            run_sweep(dir.path(), plans, 3, &SlashZipPackRunner, 300, run).expect("winner");
         assert_eq!(winner.candidate_index, 1);
+        let diagnostics = read_diagnostics(dir.path());
+        for (position, index) in [4, 1, 0].into_iter().enumerate() {
+            assert_eq!(diagnostics[position]["index"], index);
+            let log = candidate_root(dir.path(), index).join("vitis.stdout.log");
+            assert_eq!(
+                fs_err::read_to_string(log).unwrap(),
+                format!("candidate {index}")
+            );
+        }
     }
 
     #[test]
@@ -894,7 +904,7 @@ ap_clk              0.400        0.000
         )];
         let published = std::cell::Cell::new(false);
 
-        let error = finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300)
+        let error = run_sweep(dir.path(), outcomes, 3, &SlashZipPackRunner, 300, Ok)
             .and_then(|_| {
                 published.set(true);
                 fs_err::write(&active, "new floorplan")?;
@@ -956,7 +966,7 @@ ap_clk              0.400        0.000
         runner: &dyn ToolRunner,
         target: &PlTarget,
     ) -> LinkPlan {
-        paths.recreate().unwrap();
+        paths.create().unwrap();
         let top = &state.graph.top;
         fs_err::write(
             paths.rtl.join(format!("{top}.v")),
@@ -1006,7 +1016,7 @@ ap_clk              0.400        0.000
         let output = run_vitis_link(&runner, &job).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
         let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
-        let (_, winner) = finish_with_winner(work, vec![outcome], &runner, 300).unwrap();
+        let (_, winner) = run_sweep(work, vec![outcome], 3, &runner, 300, Ok).unwrap();
         assert_eq!(fs_err::read(winner.source_bitstream).unwrap(), b"mixed");
         let calls = runner.calls();
         assert_eq!(calls.len(), 3, "one pack, one full link and one package");
@@ -1106,7 +1116,7 @@ ap_clk              0.400        0.000
             Ok(success(2, 360.0)),
         ];
         let (_, winner) =
-            finish_with_winner(dir.path(), outcomes, &SlashZipPackRunner, 300).expect("winner");
+            run_sweep(dir.path(), outcomes, 3, &SlashZipPackRunner, 300, Ok).expect("winner");
         assert_eq!(winner.candidate_index, 2);
         assert!(!candidate_root(dir.path(), 1).exists());
         let diagnostics = read_diagnostics(dir.path());
