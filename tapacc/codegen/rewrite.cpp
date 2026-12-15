@@ -48,6 +48,13 @@ bool IsTapaDeclAttr(const clang::Attr* attr) {
          !llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr);
 }
 
+void AttributeError(const clang::Attr& attr, EditSink& edits,
+                    llvm::StringRef problem) {
+  ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Error,
+                   attr.getRange().getBegin(), "[[tapa::%0]] %1")
+      << attr.getSpelling() << problem;
+}
+
 // Consume the complete signature before copying a stub, even when
 // its body is unreachable or emitted separately in a mangled wrapper.
 void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
@@ -56,11 +63,9 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
   for (const auto* attr : func->attrs()) {
     if (llvm::isa<clang::TapaPipelineAttr>(attr) &&
         !func->isThisDeclarationADefinition()) {
-      ReportCustomDiag(func->getASTContext(), clang::DiagnosticsEngine::Error,
-                       attr->getRange().getBegin(),
-                       "[[tapa::%0]] on a function declaration: the pragma "
-                       "lowers into the body, so put it on the definition")
-          .AddString(attr->getSpelling());
+      AttributeError(*attr, edits,
+                     "on a function declaration: the pragma lowers into the "
+                     "body, so put it on the definition");
     }
     if (llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr))
       lowered.push_back(attr->getRange());
@@ -111,83 +116,56 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func,
 // statements, but never edit a source range the backend already replaced.
 void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
                     const Backend& backend, EditSink& edits, bool keep_body) {
-  auto& ctx = edits.getASTContext();
-  if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
-    const bool in_block = llvm::isa_and_nonnull<clang::CompoundStmt>(parent);
-    if (keep_body) backend.LowerDecl(*decls, edits);
-    // A declaration not directly inside a block (a for-init, an
-    // if/switch init-statement) has nowhere a following pragma can go:
-    // after it is INSIDE the for parentheses, which is syntactically
-    // invalid. Diagnose rather than emit it.
-    // One spelling serves every declarator it announces (int a[4], b[4];
-    // attaches to both VarDecls): emit one pragma per variable, but remove
-    // each source range exactly once.
-    std::vector<clang::SourceRange> lowered;
-    for (const clang::Decl* decl : decls->decls()) {
-      const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
-      if (var == nullptr) continue;
-      for (const clang::Attr* attr : var->attrs()) {
-        if (!IsTapaDeclAttr(attr)) continue;
-        if (!in_block) {
-          ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                           attr->getRange().getBegin(),
-                           "[[tapa::%0]] on a declaration outside a block "
-                           "(a for-init or condition declaration) has no "
-                           "region to lower into; move the declaration into "
-                           "a block")
-              .AddString(attr->getSpelling());
-          continue;
-        }
-        if (!keep_body) continue;
-        backend.LowerVarAttr(*attr, *var, *decls, edits);
-        lowered.push_back(attr->getRange());
-      }
-    }
-    RemoveLoweredAttrs(edits, std::move(lowered));
-  }
-
-  const auto* attributed = llvm::dyn_cast<clang::AttributedStmt>(stmt);
-  if (attributed == nullptr) return;
-  // On a loop the pragma lands inside the loop body, and on an `if` or a
-  // bare block inside its braces — both are the region the vendor pragma
-  // was written in. Anything else (a `return`, a call) takes the pragma
-  // directly before it, which is that statement's enclosing region, again
-  // matching the vendor spelling. Never drop the attribute.
-  const clang::Stmt* sub = attributed->getSubStmt();
-  if (const auto* if_stmt = llvm::dyn_cast<clang::IfStmt>(sub)) {
-    const bool braced = llvm::isa<clang::CompoundStmt>(if_stmt->getThen());
-    if (!braced || if_stmt->getElse() != nullptr) {
-      for (const clang::Attr* attr : attributed->getAttrs()) {
-        if (!IsTapaAttr(attr)) continue;
-        if (braced) {
-          ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                           attr->getRange().getBegin(),
-                           "[[tapa::%0]] on an `if` with an `else` would "
-                           "constrain only the then-branch; put it on the "
-                           "braced block of the branch you mean")
-              .AddString(attr->getSpelling());
-        } else {
-          ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                           attr->getRange().getBegin(),
-                           "[[tapa::%0]] on a braceless `if` would "
-                           "constrain the enclosing region instead; add "
-                           "braces to the branch")
-              .AddString(attr->getSpelling());
-        }
-      }
-      return;
-    }
-    sub = if_stmt->getThen();
-  }
-  if (!keep_body) return;
-  const auto* loop = LoopBody(sub);
-  const auto& body = *(loop ? loop : sub);
-  const auto region = loop ? PragmaRegion::kLoop : PragmaRegion::kStatement;
+  const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt);
+  const auto* annotated = llvm::dyn_cast<clang::AttributedStmt>(stmt);
+  if (!decls && !annotated) return;
   std::vector<clang::SourceRange> lowered;
-  for (const clang::Attr* attr : attributed->getAttrs()) {
-    if (!IsTapaAttr(attr)) continue;
-    backend.LowerRegionAttr(*attr, body, region, edits);
-    lowered.push_back(attr->getRange());
+  const auto lower = [&](const clang::Attr& attr, const char* problem) {
+    if (problem) AttributeError(attr, edits, problem);
+    if (problem || !keep_body) return false;
+    lowered.push_back(attr.getRange());
+    return true;
+  };
+
+  if (decls) {
+    if (keep_body) backend.LowerDecl(*decls, edits);
+    // A pragma following a for-init or condition would land inside the
+    // parentheses. In a block each declarator receives its own pragma,
+    // even when several declarators share the same source attribute.
+    const char* problem = nullptr;
+    if (!llvm::isa_and_nonnull<clang::CompoundStmt>(parent))
+      problem =
+          "on a declaration outside a block (a for-init or condition "
+          "declaration) has no region to lower into; move the "
+          "declaration into a block";
+    for (const auto* decl : decls->decls()) {
+      const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
+      if (!var) continue;
+      for (const auto* attr : var->attrs())
+        if (IsTapaDeclAttr(attr) && lower(*attr, problem))
+          backend.LowerVarAttr(*attr, *var, *decls, edits);
+    }
+  } else {
+    // A loop owns its body. A conditional owns a region only when the
+    // then-branch is one braced block and there is no else-branch.
+    const auto* region = annotated->getSubStmt();
+    const char* problem = nullptr;
+    if (const auto* branch = llvm::dyn_cast<clang::IfStmt>(region)) {
+      region = branch->getThen();
+      if (!llvm::isa<clang::CompoundStmt>(region))
+        problem =
+            "on a braceless `if` would constrain the enclosing region "
+            "instead; add braces to the branch";
+      else if (branch->getElse())
+        problem =
+            "on an `if` with an `else` would constrain only the "
+            "then-branch; put it on the braced block of the branch you mean";
+    }
+    const auto* loop = LoopBody(region);
+    const auto kind = loop ? PragmaRegion::kLoop : PragmaRegion::kStatement;
+    for (const auto* attr : annotated->getAttrs())
+      if (IsTapaAttr(attr) && lower(*attr, problem))
+        backend.LowerRegionAttr(*attr, loop ? *loop : *region, kind, edits);
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
