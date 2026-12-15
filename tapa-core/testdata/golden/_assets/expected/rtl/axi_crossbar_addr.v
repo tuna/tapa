@@ -77,14 +77,14 @@ module axi_crossbar_addr #
     input  wire [2:0]                 s_axi_aprot,
     input  wire [3:0]                 s_axi_aqos,
     input  wire                       s_axi_avalid,
-    output wire                       s_axi_aready,
+    output reg                        s_axi_aready = 0,
 
     /*
      * Address output
      */
-    output wire [3:0]                 m_axi_aregion,
+    output reg  [3:0]                 m_axi_aregion = 0,
     output wire [$clog2(M_COUNT)-1:0] m_select,
-    output wire                       m_axi_avalid,
+    output reg                        m_axi_avalid = 0,
     input  wire                       m_axi_aready,
 
     /*
@@ -92,14 +92,14 @@ module axi_crossbar_addr #
      */
     output wire [$clog2(M_COUNT)-1:0] m_wc_select,
     output wire                       m_wc_decerr,
-    output wire                       m_wc_valid,
+    output reg                        m_wc_valid = 0,
     input  wire                       m_wc_ready,
 
     /*
      * Reply command output
      */
     output wire                       m_rc_decerr,
-    output wire                       m_rc_valid,
+    output reg                        m_rc_valid = 0,
     input  wire                       m_rc_ready,
 
     /*
@@ -116,21 +116,27 @@ parameter S_INT_THREADS = S_THREADS > S_ACCEPT ? S_ACCEPT : S_THREADS;
 parameter CL_S_INT_THREADS = $clog2(S_INT_THREADS);
 parameter CL_S_ACCEPT = $clog2(S_ACCEPT);
 
+function [31:0] region_width(input integer index);
+    region_width = M_ADDR_WIDTH[index*32 +: 32];
+endfunction
+
+function [ADDR_WIDTH-1:0] region_mask(input integer index);
+    region_mask = {ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - region_width(index));
+endfunction
+
 // default address computation
 function [M_COUNT*M_REGIONS*ADDR_WIDTH-1:0] calcBaseAddrs(input [31:0] dummy);
     integer i;
     reg [ADDR_WIDTH-1:0] base;
-    reg [ADDR_WIDTH-1:0] width;
     reg [ADDR_WIDTH-1:0] size;
     reg [ADDR_WIDTH-1:0] mask;
     begin
         calcBaseAddrs = {M_COUNT*M_REGIONS*ADDR_WIDTH{1'b0}};
         base = 0;
         for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
-            width = M_ADDR_WIDTH[i*32 +: 32];
-            mask = {ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - width);
+            mask = region_mask(i);
             size = mask + 1;
-            if (width > 0) begin
+            if (region_width(i) > 0) begin
                 if ((base & mask) != 0) begin
                    base = base + size - (base & mask); // align
                 end
@@ -142,6 +148,16 @@ function [M_COUNT*M_REGIONS*ADDR_WIDTH-1:0] calcBaseAddrs(input [31:0] dummy);
 endfunction
 
 parameter M_BASE_ADDR_INT = M_BASE_ADDR ? M_BASE_ADDR : calcBaseAddrs(0);
+
+function [ADDR_WIDTH-1:0] region_base(input integer index);
+    region_base = M_BASE_ADDR_INT[index*ADDR_WIDTH +: ADDR_WIDTH];
+endfunction
+
+task show_region(input integer index);
+    $display("%2d (%2d): %x / %02d -- %x-%x",
+        index/M_REGIONS, index%M_REGIONS, region_base(index), region_width(index),
+        region_base(index) & ~region_mask(index), region_base(index) | region_mask(index));
+endtask
 
 integer i, j;
 
@@ -167,7 +183,7 @@ initial begin
     end
 
     for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
-        if (M_ADDR_WIDTH[i*32 +: 32] && (M_ADDR_WIDTH[i*32 +: 32] < 12 || M_ADDR_WIDTH[i*32 +: 32] > ADDR_WIDTH)) begin
+        if (region_width(i) != 0 && (region_width(i) < 12 || region_width(i) > ADDR_WIDTH)) begin
             $error("Error: address width out of range (instance %m)");
             $finish;
         end
@@ -175,27 +191,14 @@ initial begin
 
     $display("Addressing configuration for axi_crossbar_addr instance %m");
     for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
-        if (M_ADDR_WIDTH[i*32 +: 32]) begin
-            $display("%2d (%2d): %x / %02d -- %x-%x",
-                i/M_REGIONS, i%M_REGIONS,
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH],
-                M_ADDR_WIDTH[i*32 +: 32],
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[i*32 +: 32]),
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[i*32 +: 32]))
-            );
-        end
+        if (region_width(i) != 0)
+            show_region(i);
     end
 
     for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
-        if ((M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] & (2**M_ADDR_WIDTH[i*32 +: 32]-1)) != 0) begin
+        if ((region_base(i) & region_mask(i)) != 0) begin
             $display("Region not aligned:");
-            $display("%2d (%2d): %x / %2d -- %x-%x",
-                i/M_REGIONS, i%M_REGIONS,
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH],
-                M_ADDR_WIDTH[i*32 +: 32],
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[i*32 +: 32]),
-                M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[i*32 +: 32]))
-            );
+            show_region(i);
             $error("Error: address range not aligned (instance %m)");
             $finish;
         end
@@ -203,214 +206,145 @@ initial begin
 
     for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
         for (j = i+1; j < M_COUNT*M_REGIONS; j = j + 1) begin
-            if (M_ADDR_WIDTH[i*32 +: 32] && M_ADDR_WIDTH[j*32 +: 32]) begin
-                if (((M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[i*32 +: 32])) <= (M_BASE_ADDR_INT[j*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[j*32 +: 32]))))
-                        && ((M_BASE_ADDR_INT[j*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[j*32 +: 32])) <= (M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[i*32 +: 32]))))) begin
-                    $display("Overlapping regions:");
-                    $display("%2d (%2d): %x / %2d -- %x-%x",
-                        i/M_REGIONS, i%M_REGIONS,
-                        M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH],
-                        M_ADDR_WIDTH[i*32 +: 32],
-                        M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[i*32 +: 32]),
-                        M_BASE_ADDR_INT[i*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[i*32 +: 32]))
-                    );
-                    $display("%2d (%2d): %x / %2d -- %x-%x",
-                        j/M_REGIONS, j%M_REGIONS,
-                        M_BASE_ADDR_INT[j*ADDR_WIDTH +: ADDR_WIDTH],
-                        M_ADDR_WIDTH[j*32 +: 32],
-                        M_BASE_ADDR_INT[j*ADDR_WIDTH +: ADDR_WIDTH] & ({ADDR_WIDTH{1'b1}} << M_ADDR_WIDTH[j*32 +: 32]),
-                        M_BASE_ADDR_INT[j*ADDR_WIDTH +: ADDR_WIDTH] | ({ADDR_WIDTH{1'b1}} >> (ADDR_WIDTH - M_ADDR_WIDTH[j*32 +: 32]))
-                    );
-                    $error("Error: address ranges overlap (instance %m)");
-                    $finish;
-                end
+            if (region_width(i) != 0 && region_width(j) != 0
+                    && region_base(i) <= (region_base(j) | region_mask(j))
+                    && region_base(j) <= (region_base(i) | region_mask(i))) begin
+                $display("Overlapping regions:");
+                show_region(i);
+                show_region(j);
+                $error("Error: address ranges overlap (instance %m)");
+                $finish;
             end
         end
     end
 end
 
-localparam [2:0]
-    STATE_IDLE = 3'd0,
-    STATE_DECODE = 3'd1;
+localparam CountWidth = S_ACCEPT > 1 ? $clog2(S_ACCEPT+1) : 1;
 
-reg [2:0] state_reg = STATE_IDLE, state_next;
+function [CountWidth-1:0] outstanding(
+    input [CountWidth-1:0] count, input start, input complete
+);
+    begin
+        outstanding = count;
+        if (start && !complete)
+            outstanding = count + 1'b1;
+        else if (!start && complete)
+            outstanding = count - 1'b1;
+    end
+endfunction
 
-reg s_axi_aready_reg = 0, s_axi_aready_next;
-
-reg [3:0] m_axi_aregion_reg = 4'd0, m_axi_aregion_next;
-reg [CL_M_COUNT-1:0] m_select_reg = 0, m_select_next;
-reg m_axi_avalid_reg = 1'b0, m_axi_avalid_next;
-reg m_decerr_reg = 1'b0, m_decerr_next;
-reg m_wc_valid_reg = 1'b0, m_wc_valid_next;
-reg m_rc_valid_reg = 1'b0, m_rc_valid_next;
-
-assign s_axi_aready = s_axi_aready_reg;
-
-assign m_axi_aregion = m_axi_aregion_reg;
-assign m_select = m_select_reg;
-assign m_axi_avalid = m_axi_avalid_reg;
-
-assign m_wc_select = m_select_reg;
-assign m_wc_decerr = m_decerr_reg;
-assign m_wc_valid = m_wc_valid_reg;
-
-assign m_rc_decerr = m_decerr_reg;
-assign m_rc_valid = m_rc_valid_reg;
-
+// Decode a new address only after all commands for the previous one
+// have been accepted and the input has seen its ready pulse.
+wire busy = m_axi_avalid || m_wc_valid || m_rc_valid;
+wire request = !busy && !s_axi_aready && s_axi_avalid;
+reg [CL_M_COUNT-1:0] select_reg = 0, target;
+reg [3:0] region;
 reg match;
-reg trans_start;
-reg trans_complete;
+reg decerr = 0;
 
-reg [$clog2(S_ACCEPT+1)-1:0] trans_count_reg = 0;
-wire trans_limit = trans_count_reg >= S_ACCEPT && !trans_complete;
+assign m_select = select_reg;
+assign m_wc_select = select_reg;
+assign m_wc_decerr = decerr;
+assign m_rc_decerr = decerr;
 
-// transfer ID thread tracking
-reg [ID_WIDTH-1:0] thread_id_reg[S_INT_THREADS-1:0];
-reg [CL_M_COUNT-1:0] thread_m_reg[S_INT_THREADS-1:0];
-reg [3:0] thread_region_reg[S_INT_THREADS-1:0];
-reg [$clog2(S_ACCEPT+1)-1:0] thread_count_reg[S_INT_THREADS-1:0];
-
-wire [S_INT_THREADS-1:0] thread_active;
-wire [S_INT_THREADS-1:0] thread_match;
-wire [S_INT_THREADS-1:0] thread_match_dest;
-wire [S_INT_THREADS-1:0] thread_cpl_match;
-wire [S_INT_THREADS-1:0] thread_trans_start;
-wire [S_INT_THREADS-1:0] thread_trans_complete;
-
-generate
-    genvar n;
-
-    for (n = 0; n < S_INT_THREADS; n = n + 1) begin
-        initial begin
-            thread_count_reg[n] <= 0;
+// A zero CL_M_COUNT still gives the public [-1:0] port two bits.
+localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
+integer port, bank, slot;
+always @* begin
+    target = select_reg;
+    region = m_axi_aregion;
+    match = 1'b0;
+    for (port = 0; port < M_COUNT; port = port+1) begin
+        for (bank = 0; bank < M_REGIONS; bank = bank+1) begin
+            slot = port*M_REGIONS+bank;
+            if (request && region_width(slot) != 0
+                    && (!M_SECURE[port] || !s_axi_aprot[1])
+                    && M_CONNECT[S+port*S_COUNT]
+                    && (s_axi_aaddr & ~region_mask(slot)) == region_base(slot)) begin
+                target = port[PortWidth-1:0];
+                region = bank[3:0];
+                match = 1'b1;
+            end
         end
+    end
+end
 
-        assign thread_active[n] = thread_count_reg[n] != 0;
-        assign thread_match[n] = thread_active[n] && thread_id_reg[n] == s_axi_aid;
-        assign thread_match_dest[n] = thread_match[n] && thread_m_reg[n] == m_select_next && (M_REGIONS < 2 || thread_region_reg[n] == m_axi_aregion_next);
-        assign thread_cpl_match[n] = thread_active[n] && thread_id_reg[n] == s_cpl_id;
-        assign thread_trans_start[n] = (thread_match[n] || (!thread_active[n] && !thread_match && !(thread_trans_start & ({S_INT_THREADS{1'b1}} >> (S_INT_THREADS-n))))) && trans_start;
-        assign thread_trans_complete[n] = thread_cpl_match[n] && trans_complete;
+// Keep each active ID on one destination. A new ID takes the first
+// free thread, the low set bit in the complement of active.
+wire [S_INT_THREADS-1:0] active, same_id, same_dest;
+wire [S_INT_THREADS-1:0] first_free = ~active & (active + 1'b1);
+wire [S_INT_THREADS-1:0] selected = |same_id ? same_id : first_free;
+reg [CountWidth-1:0] trans_count_reg = 0;
+wire trans_limit = trans_count_reg >= S_ACCEPT[CountWidth-1:0] && !s_cpl_valid;
+wire available = |same_dest || (!(|same_id) && !(&active));
+reg issue;
+always @* begin
+    issue = 1'b0;
+    if (request && (!match || (!trans_limit && available)))
+        issue = 1'b1;
+end
+wire start = issue && match;
+
+genvar n;
+generate
+    for (n = 0; n < S_INT_THREADS; n = n+1) begin : threads
+        reg [ID_WIDTH-1:0] id;
+        reg [CL_M_COUNT-1:0] master;
+        reg [3:0] saved_region;
+        reg [CountWidth-1:0] count = 0;
+
+        assign active[n] = count != 0;
+        assign same_id[n] = active[n] && id == s_axi_aid;
+        assign same_dest[n] = same_id[n] && master == target
+            && (M_REGIONS < 2 || saved_region == region);
+        wire allocate = selected[n] && start;
+        wire complete = active[n] && id == s_cpl_id && s_cpl_valid;
 
         always @(posedge clk) begin
-            if (rst) begin
-                thread_count_reg[n] <= 0;
-            end else begin
-                if (thread_trans_start[n] && !thread_trans_complete[n]) begin
-                    thread_count_reg[n] <= thread_count_reg[n] + 1;
-                end else if (!thread_trans_start[n] && thread_trans_complete[n]) begin
-                    thread_count_reg[n] <= thread_count_reg[n] - 1;
-                end
-            end
+            if (rst)
+                count <= 0;
+            else
+                count <= outstanding(count, allocate, complete);
 
-            if (thread_trans_start[n]) begin
-                thread_id_reg[n] <= s_axi_aid;
-                thread_m_reg[n] <= m_select_next;
-                thread_region_reg[n] <= m_axi_aregion_next;
+            if (allocate) begin
+                id <= s_axi_aid;
+                master <= target;
+                saved_region <= region;
             end
         end
     end
 endgenerate
 
-always @* begin
-    state_next = STATE_IDLE;
-
-    match = 1'b0;
-    trans_start = 1'b0;
-    trans_complete = 1'b0;
-
-    s_axi_aready_next = 1'b0;
-
-    m_axi_aregion_next = m_axi_aregion_reg;
-    m_select_next = m_select_reg;
-    m_axi_avalid_next = m_axi_avalid_reg && !m_axi_aready;
-    m_decerr_next = m_decerr_reg;
-    m_wc_valid_next = m_wc_valid_reg && !m_wc_ready;
-    m_rc_valid_next = m_rc_valid_reg && !m_rc_ready;
-
-    case (state_reg)
-        STATE_IDLE: begin
-            // idle state, store values
-            s_axi_aready_next = 1'b0;
-
-            if (s_axi_avalid && !s_axi_aready) begin
-                match = 1'b0;
-                for (i = 0; i < M_COUNT; i = i + 1) begin
-                    for (j = 0; j < M_REGIONS; j = j + 1) begin
-                        if (M_ADDR_WIDTH[(i*M_REGIONS+j)*32 +: 32] && (!M_SECURE[i] || !s_axi_aprot[1]) && (M_CONNECT & (1 << (S+i*S_COUNT))) && (s_axi_aaddr >> M_ADDR_WIDTH[(i*M_REGIONS+j)*32 +: 32]) == (M_BASE_ADDR_INT[(i*M_REGIONS+j)*ADDR_WIDTH +: ADDR_WIDTH] >> M_ADDR_WIDTH[(i*M_REGIONS+j)*32 +: 32])) begin
-                            m_select_next = i;
-                            m_axi_aregion_next = j;
-                            match = 1'b1;
-                        end
-                    end
-                end
-
-                if (match) begin
-                    // address decode successful
-                    if (!trans_limit && (thread_match_dest || (!(&thread_active) && !thread_match))) begin
-                        // transaction limit not reached
-                        m_axi_avalid_next = 1'b1;
-                        m_decerr_next = 1'b0;
-                        m_wc_valid_next = WC_OUTPUT;
-                        m_rc_valid_next = 1'b0;
-                        trans_start = 1'b1;
-                        state_next = STATE_DECODE;
-                    end else begin
-                        // transaction limit reached; block in idle
-                        state_next = STATE_IDLE;
-                    end
-                end else begin
-                    // decode error
-                    m_axi_avalid_next = 1'b0;
-                    m_decerr_next = 1'b1;
-                    m_wc_valid_next = WC_OUTPUT;
-                    m_rc_valid_next = 1'b1;
-                    state_next = STATE_DECODE;
-                end
-            end else begin
-                state_next = STATE_IDLE;
-            end
-        end
-        STATE_DECODE: begin
-            if (!m_axi_avalid_next && (!m_wc_valid_next || !WC_OUTPUT) && !m_rc_valid_next) begin
-                s_axi_aready_next = 1'b1;
-                state_next = STATE_IDLE;
-            end else begin
-                state_next = STATE_DECODE;
-            end
-        end
-    endcase
-
-    // manage completions
-    trans_complete = s_cpl_valid;
-end
+wire hold_addr = m_axi_avalid && !m_axi_aready;
+wire hold_wc = m_wc_valid && !m_wc_ready;
+wire hold_rc = m_rc_valid && !m_rc_ready;
 
 always @(posedge clk) begin
-    if (rst) begin
-        state_reg <= STATE_IDLE;
-        s_axi_aready_reg <= 1'b0;
-        m_axi_avalid_reg <= 1'b0;
-        m_wc_valid_reg <= 1'b0;
-        m_rc_valid_reg <= 1'b0;
+    select_reg <= target;
+    m_axi_aregion <= region;
+    if (issue)
+        decerr <= !match;
 
+    s_axi_aready <= 1'b0;
+    if (rst) begin
+        m_axi_avalid <= 1'b0;
+        m_wc_valid <= 1'b0;
+        m_rc_valid <= 1'b0;
         trans_count_reg <= 0;
     end else begin
-        state_reg <= state_next;
-        s_axi_aready_reg <= s_axi_aready_next;
-        m_axi_avalid_reg <= m_axi_avalid_next;
-        m_wc_valid_reg <= m_wc_valid_next;
-        m_rc_valid_reg <= m_rc_valid_next;
-
-        if (trans_start && !trans_complete) begin
-            trans_count_reg <= trans_count_reg + 1;
-        end else if (!trans_start && trans_complete) begin
-            trans_count_reg <= trans_count_reg - 1;
+        trans_count_reg <= outstanding(trans_count_reg, start, s_cpl_valid);
+        if (!busy) begin
+            m_axi_avalid <= start;
+            m_wc_valid <= issue && WC_OUTPUT[0];
+            m_rc_valid <= issue && !match;
+        end else begin
+            m_axi_avalid <= hold_addr;
+            m_wc_valid <= hold_wc;
+            m_rc_valid <= hold_rc;
+            if (!hold_addr && !hold_wc && !hold_rc)
+                s_axi_aready <= 1'b1;
         end
     end
-
-    m_axi_aregion_reg <= m_axi_aregion_next;
-    m_select_reg <= m_select_next;
-    m_decerr_reg <= m_decerr_next;
 end
 
 endmodule
