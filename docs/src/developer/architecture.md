@@ -613,6 +613,11 @@ stream arguments in declaration order, expanding each bundle in ascending
 channel order. A slot holds the PLIO name for a crossing and `null` for
 a private stream. The top resolves names against the crossing table.
 Nested tasks use their own bindings even when the instance name is empty.
+For an explicitly empty instance name in a saved graph, the position
+of a separator depends on which body expands first. The host plan and
+PLIO width checks join names in the same order as the physical projection.
+All width requests along a crossing must agree, including requests on
+inlined ports.
 Each recorded `async_mmap` has one binding at its parameter index.
 An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.

@@ -326,6 +326,47 @@ pub(crate) fn append_scope(path: &mut String, local: &str) {
     path.push_str(local);
 }
 
+/// The suffix at `start..end` is being joined within `owner`. A source
+/// walk entering a body that expanded separately starts a fresh suffix,
+/// even when its full path already has a prefix.
+#[derive(Clone, Copy)]
+pub(crate) struct LiftedPath<'g> {
+    owner: &'g str,
+    start: usize,
+    pub end: usize,
+}
+
+impl<'g> LiftedPath<'g> {
+    pub fn root(owner: &'g str) -> Self {
+        Self {
+            owner,
+            start: 0,
+            end: 0,
+        }
+    }
+
+    // Owners expand in name order. An earlier child is still available
+    // because its direct caller is this owner or a later definition that
+    // this owner lifted before the caller itself expanded.
+    fn expanded(&self, child: &str) -> bool {
+        child < self.owner
+    }
+
+    pub fn enter(mut self, path: &mut String, child: &'g str, name: &str, inline: bool) -> Self {
+        // Joining an empty mixed name at the start of a body leaves
+        // its children unprefixed, just like scoped_name("", child).
+        if !inline || self.start != self.end || !name.is_empty() {
+            append_scope(path, name);
+        }
+        self.end = path.len();
+        if !inline || self.expanded(child) {
+            self.owner = child;
+            self.start = self.end;
+        }
+        self
+    }
+}
+
 /// Expand each live upper task selected by `inline`, invoking its children
 /// under the parent's bindings until no selected task remains. A FIFO the inlined
 /// instance declares becomes `<instance>_<fifo>` in the parent, and an
@@ -357,6 +398,7 @@ pub(crate) fn inline_uppers<T>(
         if last_caller.get(name).is_some_and(|&last| last < name) {
             continue;
         }
+        let path = LiftedPath::root(name);
         let mut owner = graph.tasks[name].clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
         // Always expand the first eligible child, including newly lifted
@@ -364,8 +406,12 @@ pub(crate) fn inline_uppers<T>(
         let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
         if !pending.is_empty() {
             while let Some(child) = pending.pop_first() {
-                let def = (!empty(&live[child]))
-                    .then(|| tasks.get(child).unwrap_or_else(|| &graph.tasks[child]));
+                let source = if path.expanded(child) {
+                    &tasks
+                } else {
+                    &graph.tasks
+                };
+                let def = (!empty(&live[child])).then(|| &source[child]);
                 if let Some(def) = def {
                     pending.extend(def.children().filter_map(selected));
                 }

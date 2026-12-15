@@ -28,7 +28,7 @@ use crate::port::{
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
-    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name,
+    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, LiftedPath,
 };
 use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
@@ -516,13 +516,14 @@ impl AiePartition {
         // Keep both spellings of the path through the last retained scope.
         // A mixed scope joins the next retained name before sanitization.
         let root = (0, IdentifierPrefix::default());
-        let mut stack = vec![(None, 0, root, Cow::Borrowed(&plios), calls)];
-        while let Some((owner, end, prefix, bindings, calls)) = stack.last_mut() {
+        let path = LiftedPath::root(&graph.top);
+        let mut stack = vec![(None, path, root, Cow::Borrowed(&plios), calls)];
+        while let Some((owner, path, prefix, bindings, calls)) = stack.last_mut() {
             let Some((name, index, call)) = calls.next() else {
                 stack.pop();
                 continue;
             };
-            scope.truncate(*end);
+            scope.truncate(path.end);
             let (start, parent) = *prefix;
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
@@ -535,9 +536,9 @@ impl AiePartition {
                     .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
                     .collect();
                 let local = local();
-                append_scope(&mut scope, &local);
-                let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
                 let inlined = body.inlined().then_some(def);
+                let path = path.enter(&mut scope, name, &local, inlined.is_some());
+                let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
                 let prefix = if inlined.is_some() || memories.is_empty() {
                     *prefix
                 } else {
@@ -546,7 +547,7 @@ impl AiePartition {
                     let next_start = scope.len() + usize::from(!scope.is_empty());
                     (next_start, parent.append(&mut kernel, &scope[start..]))
                 };
-                stack.push((inlined, scope.len(), prefix, Cow::Owned(next), calls));
+                stack.push((inlined, path, prefix, Cow::Owned(next), calls));
                 continue;
             }
 
@@ -1105,9 +1106,9 @@ impl AiePartition {
         let top = task(graph, &graph.top)?;
         let mut path = String::new();
         top.visit_instances(
-            (0, None, Cow::Borrowed(&plios)),
-            |(end, owner, bindings), (child, index, instance)| {
-                path.truncate(*end);
+            (LiftedPath::root(&graph.top), None, Cow::Borrowed(&plios)),
+            |(scope, owner, bindings), (child, index, instance)| {
+                path.truncate(scope.end);
                 let def = task(graph, child)?;
                 let mut next = BTreeMap::new();
                 for (port, arg) in &instance.args {
@@ -1122,12 +1123,14 @@ impl AiePartition {
                 }
                 // Only a forwarded crossing or a lifted local FIFO can
                 // contribute another width request below this call.
-                let local = expanded.live[child].lifts_fifos().then_some(def);
+                let body = &expanded.live[child];
+                let local = body.lifts_fifos().then_some(def);
                 if def.level == TaskLevel::Lower || (local.is_none() && next.is_empty()) {
                     return Ok(None);
                 }
-                append_scope(&mut path, &instance.canonical_name(child, index));
-                Ok(Some((def, (path.len(), local, Cow::Owned(next)))))
+                let name = instance.canonical_name(child, index);
+                let scope = scope.enter(&mut path, child, &name, body.inlined());
+                Ok(Some((def, (scope, local, Cow::Owned(next)))))
             },
         )?;
         for (index, (input, width, ..)) in requests {
