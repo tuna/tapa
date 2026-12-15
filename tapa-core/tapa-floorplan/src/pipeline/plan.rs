@@ -122,7 +122,7 @@ impl Channel<'_> {
 struct Crossing<'g> {
     net: RouteNet,
     channel: Channel<'g>,
-    reset: Option<Channel<'g>>,
+    reset: Option<&'g ControlNet>,
 }
 
 fn cross_slot_nets<'g>(
@@ -165,7 +165,7 @@ fn cross_slot_nets<'g>(
                         "combined Launch/Reset routing width overflows u32",
                     )
                 })?;
-                Some(Channel::Control(reset))
+                Some(reset)
             }
             [single] if single.channel == ControlChannel::Completion => None,
             _ => {
@@ -228,7 +228,7 @@ fn routed<'g>(
     }
     let crossings = cross_slot_nets(graph, regions)?;
     let nets: Vec<_> = crossings.iter().map(|c| c.net).collect();
-    let bodies = |path: &[Cell]| pipeline_reg_cells(path, scheme);
+    let bodies = move |path: &[Cell]| pipeline_reg_cells(path, scheme);
     let budget = RegisterBudget {
         bodies: &bodies,
         available,
@@ -238,24 +238,22 @@ fn routed<'g>(
         .into_iter()
         .zip(routes)
         .flat_map(move |(crossing, route)| {
-            let planned = PipelineRoute {
-                channel: crossing.channel.routed(),
-                reg_regions: pipeline_reg_cells(&route, scheme),
-                route,
-                scheme,
-            };
-            let reset = crossing.reset.map(|edge| {
+            let publish = |edge: Channel<'g>, route, reg_regions| {
                 (
                     edge,
                     PipelineRoute {
                         channel: edge.routed(),
-                        route: planned.route.clone(),
+                        route,
                         scheme,
-                        reg_regions: planned.reg_regions.clone(),
+                        reg_regions,
                     },
                 )
-            });
-            std::iter::once((crossing.channel, planned)).chain(reset)
+            };
+            let registers = bodies(&route);
+            let reset = crossing
+                .reset
+                .map(|edge| publish(Channel::Control(edge), route.clone(), registers.clone()));
+            std::iter::once(publish(crossing.channel, route, registers)).chain(reset)
         }))
 }
 
@@ -528,7 +526,7 @@ mod tests {
         for route in routes {
             cross_slot_nets(graph, regions)?
                 .into_iter()
-                .flat_map(|c| std::iter::once(c.channel).chain(c.reset))
+                .flat_map(|c| std::iter::once(c.channel).chain(c.reset.map(Channel::Control)))
                 .find(|edge| edge.routed() == route.channel)
                 .expect("test route must name a crossing")
                 .account(&mut usage, regions, route)?;
@@ -696,7 +694,7 @@ mod tests {
             }
         );
         assert_eq!(
-            nets[0].reset.map(Channel::routed),
+            nets[0].reset.map(|edge| Channel::Control(edge).routed()),
             Some(RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: tapa_ir::ControlChannel::Reset,
