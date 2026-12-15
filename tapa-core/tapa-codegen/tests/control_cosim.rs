@@ -2,26 +2,41 @@
 
 mod common;
 
+use common::control_floorplan;
 use common::graph::{design, plain, task};
+use common::run_manifest::{generate_manifest, prepare, rtl_file};
 use common::verilator::run_cosim;
-use common::{control_floorplan, parse_module};
+use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{Coor, PipelineScheme};
 
-fn control_state(
-    graph: tapa_ir::Design,
-    flattened: bool,
-    modules: &[(&str, &str)],
-) -> TopologyWithRtl {
-    let mut state = TopologyWithRtl::new(graph);
+fn control_state(graph: tapa_ir::Design, flattened: bool, modules: &[&str]) -> TopologyWithRtl {
+    let mut state = prepare(graph, modules);
     if flattened {
         state.flat_projection =
             Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
     }
-    for &(name, source) in modules {
-        state.attach_module(name, parse_module(source)).unwrap();
-    }
     state
+}
+
+/// Use the generated task hierarchy for this layout, including each FSM
+/// that survives flattening or distributed control.
+fn run_control(
+    mut state: TopologyWithRtl,
+    harness: &str,
+    assets: &[&str],
+    extra: &[(&str, &str)],
+    testbench: &str,
+) {
+    let manifest = generate_manifest(&mut state);
+    // Also check the top when Verilator is unavailable.
+    rtl_file(&manifest, &format!("{}.v", state.design.top));
+    let mut sources: Vec<_> = manifest
+        .design_files()
+        .map(|(path, rtl)| (path.trim_start_matches("rtl/"), rtl.as_str()))
+        .collect();
+    sources.extend_from_slice(extra);
+    run_cosim(harness, &[], assets, &sources, testbench);
 }
 
 const HARNESS: &str = "
@@ -440,61 +455,23 @@ fn distributed_control_survives_reset_and_consecutive_launches() {
 /// original upper scopes, including the scope's scalar binding boundary.
 #[test]
 fn flattened_detached_scope_preserves_its_joined_children() {
-    use common::run_manifest::{generate_manifest, rtl_file};
-
-    let graph = scope_design();
-    for blocked in [true, false] {
+    let finite = SCOPE_FINISH.replace("module Finish", "module Never");
+    for (step, sibling) in [(-1, SCOPE_NEVER), (0, finite.as_str())] {
+        let graph = scope_design(step, &json!({"captured":{"cat":"scalar", "arg":"value"}}));
         for floorplanned in [false, true] {
-            let mut source_graph = graph.clone();
-            if !blocked {
-                source_graph
-                    .tasks
-                    .get_mut("Top")
-                    .unwrap()
-                    .tasks
-                    .get_mut("Background")
-                    .unwrap()[0]
-                    .step = 0;
-            }
-            let finite_sibling = SCOPE_FINISH.replace("module Finish", "module Never");
-            let sibling = if blocked {
-                SCOPE_NEVER
-            } else {
-                &finite_sibling
-            };
-            let mut state = scope_state(source_graph, sibling, floorplanned);
-            let manifest = generate_manifest(&mut state);
-            let mut sources = vec![("Top.v", rtl_file(&manifest, "Top.v").as_str())];
-            if let Some(fsm) = manifest.files().get("rtl/Top_fsm.v") {
-                sources.push(("Top_fsm.v", fsm));
-            }
-            sources.extend([
-                ("Once.v", SCOPE_ONCE),
-                ("Never.v", sibling),
-                ("Finish.v", SCOPE_FINISH),
-                ("scope_harness.v", SCOPE_HARNESS),
-            ]);
-            let testbench = SCOPE_TESTBENCH.replace(
-                "const int forwarding_cycles = 1;",
-                if floorplanned {
-                    "const int forwarding_cycles = 4;"
-                } else {
-                    "const int forwarding_cycles = 1;"
-                },
-            );
-            let testbench = testbench.replace(
-                "const bool blocked = true;",
-                if blocked {
-                    "const bool blocked = true;"
-                } else {
-                    "const bool blocked = false;"
-                },
-            );
-            run_cosim(
+            let testbench = SCOPE_TESTBENCH
+                .replace("FORWARDING_CYCLES", if floorplanned { "4" } else { "1" })
+                .replace("BLOCKED", &(step == -1).to_string());
+            run_control(
+                scope_state(graph.clone(), sibling, floorplanned),
                 "scope_harness",
-                &[],
                 &["tapa_control.v"],
-                &sources,
+                &[
+                    ("Once.v", SCOPE_ONCE),
+                    ("Never.v", sibling),
+                    ("Finish.v", SCOPE_FINISH),
+                    ("scope_harness.v", SCOPE_HARNESS),
+                ],
                 &testbench,
             );
         }
@@ -503,16 +480,7 @@ fn flattened_detached_scope_preserves_its_joined_children() {
 
 #[test]
 fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
-    let mut graph = scope_design();
-    graph
-        .tasks
-        .get_mut("Top")
-        .unwrap()
-        .tasks
-        .get_mut("Background")
-        .unwrap()[0]
-        .args
-        .clear();
+    let graph = scope_design(-1, &json!({}));
     for floorplanned in [false, true] {
         let mut state = scope_state(graph.clone(), SCOPE_NEVER, floorplanned);
         let before = state.module_map.clone();
@@ -531,11 +499,11 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> Top
         graph,
         true,
         &[
-            ("Top", SCOPE_TOP),
-            ("Background", SCOPE_BACKGROUND),
-            ("Once", SCOPE_ONCE),
-            ("Never", sibling),
-            ("Finish", SCOPE_FINISH),
+            SCOPE_TOP,
+            SCOPE_BACKGROUND,
+            SCOPE_ONCE,
+            sibling,
+            SCOPE_FINISH,
         ],
     );
     if floorplanned {
@@ -551,32 +519,30 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> Top
     state
 }
 
-fn scope_design() -> tapa_ir::Design {
-    use serde_json::json;
+/// The enclosing task captures its parent's scalar at each launch.
+fn scalar_task(name: &str, level: &str, port: &str, calls: Value) -> (String, Value) {
+    task(name, level, |t| {
+        t["ports"] = json!([{"cat":"scalar", "name":port, "type":"uint32_t", "width":32}]);
+        t["tasks"] = calls;
+    })
+}
+
+fn scope_design(step: i32, args: &Value) -> tapa_ir::Design {
+    let top = json!({
+        "Background":[{"name":"bg", "step":step, "args":args}],
+        "Finish":[{"name":"finish", "args":{}}]
+    });
+    let background = json!({
+        "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":"captured"}}}],
+        "Never":[{"name":"never", "args":{}}]
+    });
     design(
         "Top",
         "xilinx-hls",
         [
-            task("Top", "upper", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-                t["tasks"] = json!({
-                    "Background":[{"name":"bg", "step":-1, "args":{"captured":{"cat":"scalar", "arg":"value"}}}],
-                    "Finish":[{"name":"finish", "args":{}}]
-                });
-            }),
-            task("Background", "upper", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
-                t["tasks"] = json!({
-                    "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":"captured"}}}],
-                    "Never":[{"name":"never", "args":{}}]
-                });
-            }),
-            task("Once", "lower", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"value_offset", "type":"uint32_t", "width":32}]);
-            }),
+            scalar_task("Top", "upper", "value", top),
+            scalar_task("Background", "upper", "captured", background),
+            scalar_task("Once", "lower", "value_offset", json!({})),
             plain("Never", "lower"),
             plain("Finish", "lower"),
         ],
@@ -677,8 +643,8 @@ const SCOPE_TESTBENCH: &str = r#"
 #include <cstdio>
 #include <memory>
 int main() {
-  const bool blocked = true;
-  const int forwarding_cycles = 1;
+  const bool blocked = BLOCKED;
+  const int forwarding_cycles = FORWARDING_CYCLES;
   auto dut = std::make_unique<Vscope_harness>();
   auto tick = [&]() { dut->ap_clk = 0; dut->eval(); dut->ap_clk = 1; dut->eval(); };
   dut->ap_start = 0; dut->value = 0x1234; dut->ap_rst_n = 0;
@@ -734,18 +700,11 @@ int main() {
 /// finish.
 #[test]
 fn a_finite_detached_task_runs_once_per_parent_invocation() {
-    use common::run_manifest::generate_manifest;
-
     for (flattened, floorplanned) in [(false, false), (true, false), (true, true)] {
         let mut state = control_state(
             detached_design(),
             flattened,
-            &[
-                ("Top", SCOPE_TOP),
-                ("Group", DETACHED_GROUP),
-                ("Worker", DETACHED_WORKER),
-                ("Finish", SCOPE_FINISH),
-            ],
+            &[SCOPE_TOP, DETACHED_GROUP, DETACHED_WORKER, SCOPE_FINISH],
         );
         if floorplanned {
             state.floorplan = Some(scope_floorplan(
@@ -753,55 +712,39 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
                 &[("w", false), ("inner_g_Top", true), ("f", true)],
             ));
         }
-        let manifest = generate_manifest(&mut state);
         let inner = if flattened { "inner_g_Top" } else { "g.inner" };
         let harness = DETACHED_HARNESS.replace("INNER", inner);
-        let mut sources: Vec<(&str, &str)> = manifest
-            .design_files()
-            .map(|(path, rtl)| (path.trim_start_matches("rtl/"), rtl.as_str()))
-            .collect();
-        sources.extend([
-            ("Worker.v", DETACHED_WORKER),
-            ("Finish.v", SCOPE_FINISH),
-            ("detached_harness.v", harness.as_str()),
-        ]);
-        run_cosim(
+        run_control(
+            state,
             "detached_harness",
-            &[],
             &["tapa_control.v"],
-            &sources,
+            &[
+                ("Worker.v", DETACHED_WORKER),
+                ("Finish.v", SCOPE_FINISH),
+                ("detached_harness.v", &harness),
+            ],
             DETACHED_TESTBENCH,
         );
     }
 }
 
 fn detached_design() -> tapa_ir::Design {
-    use serde_json::json;
     let value = |arg: &str| json!({"cat": "scalar", "arg": arg});
+    let top = json!({
+        "Worker": [{"name": "w", "step": -1, "args": {"value": value("value")}}],
+        "Group": [{"name": "g", "step": -1, "args": {"captured": value("value")}}],
+        "Finish": [{"name": "f", "args": {}}]
+    });
+    let group = json!({
+        "Worker": [{"name": "inner", "args": {"value": value("captured")}}]
+    });
     design(
         "Top",
         "xilinx-hls",
         [
-            task("Top", "upper", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-                t["tasks"] = json!({
-                    "Worker": [{"name": "w", "step": -1, "args": {"value": value("value")}}],
-                    "Group": [{"name": "g", "step": -1, "args": {"captured": value("value")}}],
-                    "Finish": [{"name": "f", "args": {}}]
-                });
-            }),
-            task("Group", "upper", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"captured", "type":"uint32_t", "width":32}]);
-                t["tasks"] = json!({
-                    "Worker": [{"name": "inner", "args": {"value": value("captured")}}]
-                });
-            }),
-            task("Worker", "lower", |t| {
-                t["ports"] =
-                    json!([{"cat":"scalar", "name":"value", "type":"uint32_t", "width":32}]);
-            }),
+            scalar_task("Top", "upper", "value", top),
+            scalar_task("Group", "upper", "captured", group),
+            scalar_task("Worker", "lower", "value", json!({})),
             plain("Finish", "lower"),
         ],
     )
@@ -936,19 +879,10 @@ int main() {
 /// starting.
 #[test]
 fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
-    use common::run_manifest::{generate_manifest, rtl_file};
-
     for (floorplanned, flattened) in [(false, false), (true, false), (false, true)] {
-        let mut state = ring_state(floorplanned, flattened);
-        let manifest = generate_manifest(&mut state);
-        let mut sources = vec![("top.v", rtl_file(&manifest, "top.v").as_str())];
-        if let Some(fsm) = manifest.files().get("rtl/top_fsm.v") {
-            sources.push(("top_fsm.v", fsm));
-        }
-        sources.push(("worker.v", RING_WORKER));
-        run_cosim(
+        run_control(
+            ring_state(floorplanned, flattened),
             "top",
-            &[],
             &[
                 "frame_ring.v",
                 "async_mmap.v",
@@ -963,7 +897,7 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
                 "tapa_control.v",
                 "tapa_hs_pipeline.v",
             ],
-            &sources,
+            &[("worker.v", RING_WORKER)],
             RING_TESTBENCH,
         );
     }
@@ -980,8 +914,6 @@ fn worker_floorplan() -> tapa_ir::FloorplanResult {
 /// A top whose task writes `n` elements, a frame of 4, to the top's output
 /// ring `out`.
 fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
-    use serde_json::json;
-
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 32},
@@ -1004,13 +936,10 @@ fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
         graph,
         flattened,
         &[
-            (
-                "top",
-                "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
+            "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
                  output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
                  input wire [31:0] n);\nendmodule",
-            ),
-            ("worker", RING_WORKER),
+            RING_WORKER,
         ],
     );
     if floorplanned {
@@ -1102,29 +1031,18 @@ int main() {
 /// exposes the ordinary names of the child's state and launch wires.
 #[test]
 fn every_control_delivers_scalars_at_the_ports_width() {
-    use common::run_manifest::{generate_manifest, rtl_file};
-
     for (floorplanned, flattened) in [(false, false), (true, false), (false, true)] {
-        let mut state = scalar_state(floorplanned, flattened);
-        let manifest = generate_manifest(&mut state);
-        let mut sources = vec![("top.v", rtl_file(&manifest, "top.v").as_str())];
-        if let Some(fsm) = manifest.files().get("rtl/top_fsm.v") {
-            sources.push(("top_fsm.v", fsm));
-        }
-        sources.extend([("worker.v", SCALAR_WORKER), ("harness.v", SCALAR_HARNESS)]);
-        run_cosim(
+        run_control(
+            scalar_state(floorplanned, flattened),
             "scalar_harness",
-            &[],
             &["tapa_control.v"],
-            &sources,
+            &[("worker.v", SCALAR_WORKER), ("harness.v", SCALAR_HARNESS)],
             SCALAR_TESTBENCH,
         );
     }
 }
 
 fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
-    use serde_json::json;
-
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "scalar", "name": "worker_0__state", "type": "uint64_t", "width": 64},
@@ -1150,13 +1068,10 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
         graph,
         flattened,
         &[
-            (
-                "top",
-                "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
+            "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
                  output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
                  input wire [63:0] worker_0__state, input wire worker_0__ap_start);\nendmodule",
-            ),
-            ("worker", SCALAR_WORKER),
+            SCALAR_WORKER,
         ],
     );
     if floorplanned {
