@@ -113,7 +113,8 @@ pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
 scalar and frame memory pins the index resolves parameter bounds once
 for all invocations that need the width.
-Upper ports and child connections share each resolved frame path.
+Upper ports, child connections and FIFO storage share each resolved
+frame path, including when several parents invoke the same task.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.

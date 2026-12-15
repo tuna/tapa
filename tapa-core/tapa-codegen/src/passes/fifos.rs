@@ -230,6 +230,7 @@ pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     task_name: &str,
+    views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let state = modules.state;
     let graph = state.data_design();
@@ -240,7 +241,11 @@ pub(super) fn instantiate_fifos<'a>(
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let axis = crate::uses_axis(graph, task_name);
-    let streams = modules.declarations.fifo_bindings(graph, task_name, task);
+    let streams = modules
+        .declarations
+        .fifo_bindings_with_views(graph, task_name, task, |b| {
+            views(b.invocation.0, b.port_name)
+        });
     let crossings = match modules.floorplan {
         Some(floorplan) if task_name == graph.top => stream_crossings(&streams, floorplan)?,
         _ => BTreeMap::new(),

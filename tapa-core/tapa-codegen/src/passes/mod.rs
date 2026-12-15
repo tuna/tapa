@@ -243,7 +243,7 @@ pub fn instrument_task(
         &pipelines,
         views,
     )?;
-    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name)?;
+    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name, views)?;
     rings::instantiate_rings(
         interfaces,
         &rings,

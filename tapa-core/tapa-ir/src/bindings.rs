@@ -94,12 +94,25 @@ impl<'g> PortDeclarations<'g> {
         owner: &str,
         parent: &'g Task,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        let mut fifos = self.logical_fifos(graph, owner, parent, &parent.fifos);
         let mut lookup = graph.frame_lookup(false);
-        let mut view = |end: FifoEndpoint<'_>| {
-            let b = end.binding?;
-            lookup(b.invocation.0, b.port_name, Some(b.port?))
-        };
+        self.fifo_bindings_with_views(graph, owner, parent, |b| {
+            lookup(b.invocation.0, b.port_name, b.port)
+        })
+    }
+
+    /// Like [`Self::fifo_bindings`], sharing a frame lookup across parents.
+    /// For each declared child port, return [`PortBinding::view_frame`]
+    /// using the graph's [`TaskGraph::indexed_view_frames`] lookup.
+    #[must_use]
+    pub fn fifo_bindings_with_views(
+        &self,
+        graph: &'g TaskGraph,
+        owner: &str,
+        parent: &'g Task,
+        mut lookup: impl FnMut(PortBinding<'g>) -> Option<u32>,
+    ) -> BTreeMap<&'g str, FifoBindings<'g>> {
+        let mut fifos = self.logical_fifos(graph, owner, parent, &parent.fifos);
+        let mut view = |end: FifoEndpoint<'g>| lookup(end.binding.filter(|b| b.port.is_some())?);
         for fifo in fifos.values_mut() {
             let producer = fifo.producer.and_then(&mut view);
             let consumer = fifo.consumer.and_then(&mut view);
