@@ -730,6 +730,10 @@ fn kernels_on_a_stream_cycle_are_ordered() {
     let ring = pe_ring("x", "y");
     let partition = partition_of(&ring);
     assert!(partition.kernels.iter().all(|kernel| kernel.ordered));
+
+    // A path from a two-kernel cycle to a self-loop does not order the bridge.
+    let edges = vec![vec![1], vec![0, 2], vec![3], vec![3]];
+    assert_eq!(cycle_members(edges), [true, true, false, true]);
 }
 
 fn pe_ring(x: &str, y: &str) -> TaskGraph {

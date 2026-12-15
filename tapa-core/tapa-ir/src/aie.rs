@@ -1143,35 +1143,35 @@ impl AiePartition {
 
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
     /// through, by way of other kernels or the top's PL instances.
-    fn mark_cycles<'g>(&mut self, graph: &TaskGraph, top: &'g Task) {
-        // Kernels already have dense indices. Number the PL instances
-        // following them, treating an upper PL task as one node.
+    fn mark_cycles(&mut self, graph: &TaskGraph, top: &Task) {
+        // Number PL instances after the kernels. An upper PL task is one node.
+        let mut edges = vec![Vec::new(); self.kernels.len()];
         let mut pl_nodes = BTreeMap::new();
-        let mut pl = |end: Option<&'g EndpointRef>| {
-            let end = end?;
-            if graph.tasks.get(&end.0)?.synth == SynthTarget::Aie {
-                return None;
-            }
-            let next = self.kernels.len() + pl_nodes.len();
-            Some(*pl_nodes.entry((&end.0, end.1)).or_insert(next))
-        };
-        let mut edges = Vec::new();
-        for (stream, (producer, consumer)) in self.streams.iter().zip(self.stream_endpoints()) {
-            let fifo = top.fifos.get(&stream.fifo);
-            let producer = producer.or_else(|| pl(fifo.and_then(|f| f.produced_by.as_ref())));
-            let consumer = consumer.or_else(|| pl(fifo.and_then(|f| f.consumed_by.as_ref())));
-            if let (Some(from), Some(to)) = (producer, consumer) {
-                edges.push((from, to));
+        let streams = self
+            .streams
+            .iter()
+            .zip(self.stream_endpoints())
+            .map(|(stream, ends)| (top.fifos.get(&stream.fifo), ends));
+        // A path can run through several PL-only FIFOs between crossings.
+        let local = top.fifos.values().map(|f| (Some(f), (None, None)));
+        for (fifo, (producer, consumer)) in streams.chain(local) {
+            let mut pl = |role| {
+                let end = fifo?.endpoint(role)?;
+                if graph.tasks.get(&end.0)?.synth == SynthTarget::Aie {
+                    return None;
+                }
+                Some(*pl_nodes.entry((&end.0, end.1)).or_insert_with(|| {
+                    edges.push(Vec::new());
+                    edges.len() - 1
+                }))
+            };
+            let from = producer.or_else(|| pl(EndpointRole::Producer));
+            let to = consumer.or_else(|| pl(EndpointRole::Consumer));
+            if let (Some(from), Some(to)) = (from, to) {
+                edges[from].push(to);
             }
         }
-        for fifo in top.fifos.values() {
-            if let (Some(from), Some(to)) =
-                (pl(fifo.produced_by.as_ref()), pl(fifo.consumed_by.as_ref()))
-            {
-                edges.push((from, to));
-            }
-        }
-        let cyclic = cycle_members(self.kernels.len() + pl_nodes.len(), edges);
+        let cyclic = cycle_members(edges);
         for (kernel, on_cycle) in self.kernels.iter_mut().zip(cyclic) {
             // A memory port's requests and data are a round trip through
             // its PL mover, the same as a cycle.
@@ -1414,47 +1414,43 @@ fn by_fabric<'g>(
         })
 }
 
-/// A cycle is a self-loop or a strongly connected component of more
-/// than one node. Kosaraju's two iterative walks visit every edge twice,
-/// even when every kernel shares a long pipeline or a feedback loop.
-fn cycle_members(count: usize, edges: Vec<(usize, usize)>) -> Vec<bool> {
-    let mut forward = vec![Vec::new(); count];
-    let mut reverse = vec![Vec::new(); count];
-    let mut cyclic = vec![false; count];
-    for (from, to) in edges {
-        forward[from].push(to);
-        reverse[to].push(from);
-        if from == to {
-            cyclic[from] = true;
-        }
-    }
-
+/// Gabow's walk finds strongly connected components using only outgoing
+/// edges. A back edge joins newer candidate roots to the older component.
+/// Only a self-loop or a component with multiple members forms a cycle.
+fn cycle_members(mut edges: Vec<Vec<usize>>) -> Vec<bool> {
+    let mut cyclic = vec![false; edges.len()];
+    let mut position = vec![None; edges.len()];
+    let mut path = Vec::new();
+    let mut roots = Vec::new();
     let mut stack = Vec::new();
-    let mut visit = |start, graph: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>| {
-        stack.push((start, false));
-        while let Some((node, finish)) = stack.pop() {
-            if finish {
-                order.push(node);
-            } else if !seen[node] {
-                seen[node] = true;
-                stack.push((node, true));
-                stack.extend(graph[node].iter().map(|&next| (next, false)));
+    for start in 0..edges.len() {
+        stack.push(start);
+        while let Some(&node) = stack.last() {
+            if position[node].is_none() {
+                position[node] = Some(path.len());
+                roots.push(path.len());
+                path.push(node);
             }
-        }
-    };
-    let mut seen = vec![false; count];
-    let mut order = Vec::with_capacity(count);
-    for node in 0..count {
-        visit(node, &forward, &mut seen, &mut order);
-    }
-    seen.fill(false);
-    let mut component = Vec::new();
-    for node in order.into_iter().rev() {
-        component.clear();
-        visit(node, &reverse, &mut seen, &mut component);
-        if component.len() > 1 {
-            for &member in &component {
-                cyclic[member] = true;
+            // Consume edges in place. Only the active calls need a stack slot.
+            if let Some(child) = edges[node].pop() {
+                if let Some(index) = position[child] {
+                    cyclic[node] |= child == node;
+                    while roots.last().is_some_and(|&root| root > index) {
+                        roots.pop();
+                    }
+                } else {
+                    stack.push(child);
+                }
+                continue;
+            }
+            stack.pop();
+            if let Some(root) = roots.pop_if(|r| Some(*r) == position[node]) {
+                let cycle = path.len() > root + 1;
+                for member in path.drain(root..) {
+                    cyclic[member] |= cycle;
+                    // Finished nodes lie beyond every active root.
+                    position[member] = Some(edges.len());
+                }
             }
         }
     }
