@@ -565,60 +565,54 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        // Flattening and AI Engine expansion stop at leaves. Check this
-        // even when a transform receives a graph built directly in memory.
-        let enter = |name: &'g str, task: &'g Task| {
+        let mut roots = roots.into_iter();
+        let mut complete = BTreeMap::new();
+        let mut active = BTreeMap::new();
+        let mut path: Vec<(&str, &Task, I)> = Vec::new();
+        loop {
+            let name = if let Some((parent, task, children)) = path.last_mut() {
+                let Some(child) = children.next() else {
+                    complete.insert(*parent, summarize(parent, task, &complete)?);
+                    active.remove(*parent);
+                    path.pop();
+                    continue;
+                };
+                child.as_str()
+            } else if let Some(root) = roots.next() {
+                root
+            } else {
+                return Ok(complete);
+            };
+            if complete.contains_key(name) {
+                continue;
+            }
+            // Invocation validation diagnoses missing definitions.
+            let Some(task) = self.tasks.get(name) else {
+                continue;
+            };
+            if let Some(start) = active.insert(name, path.len()) {
+                let parent = path.last().expect("an active task has a path").0;
+                let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
+                cycle.push(name);
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{parent}.tasks.{name}"),
+                    message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
+                }
+                .into());
+            }
+            // Flattening and AI Engine expansion stop at leaves. Check this
+            // even when a transform receives a graph built directly in memory.
             if task.level == TaskLevel::Lower {
                 if let Some(child) = task.children().next() {
                     return Err(ParseError::Schema {
                         path: format!("tasks.{name}.tasks.{child}[0]"),
                         message: format!("leaf task `{name}` cannot invoke task `{child}`"),
-                    });
-                }
-            }
-            Ok((name, task, edges(task)))
-        };
-        let mut complete = BTreeMap::new();
-        let mut path = Vec::new();
-        let mut active = BTreeMap::new();
-        for root in roots {
-            if complete.contains_key(root) {
-                continue;
-            }
-            let Some(task) = self.tasks.get(root) else {
-                continue;
-            };
-            path.push(enter(root, task)?);
-            active.insert(root, 0);
-            while let Some((parent, task, children)) = path.last_mut() {
-                let parent = *parent;
-                let Some(child) = children.next().map(String::as_str) else {
-                    complete.insert(parent, summarize(parent, task, &complete)?);
-                    active.remove(parent);
-                    path.pop();
-                    continue;
-                };
-                if complete.contains_key(child) {
-                    continue;
-                }
-                // Invocation validation diagnoses missing definitions. The AI
-                // Engine projection can also query a graph before validation.
-                let Some(task) = self.tasks.get(child) else {
-                    continue;
-                };
-                if let Some(start) = active.insert(child, path.len()) {
-                    let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
-                    cycle.push(child);
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{parent}.tasks.{child}"),
-                        message: format!("task hierarchy contains a cycle: {}", cycle.join(" -> ")),
                     }
                     .into());
                 }
-                path.push(enter(child, task)?);
             }
+            path.push((name, task, edges(task)));
         }
-        Ok(complete)
     }
 }
 
