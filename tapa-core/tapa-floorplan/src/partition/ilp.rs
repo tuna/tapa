@@ -119,12 +119,7 @@ pub enum IlpError {
     /// Candidate filtering left a vertex with nowhere legal to go.
     #[error("vertex `{vertex}` has no feasible candidate region")]
     NoCandidates { vertex: String },
-    /// A vertex is anchored to a tag whose regions cannot hold it. It is
-    /// retried through the utilization ladder like any empty domain — the
-    /// derated availability grows with the rung — and only the ceiling
-    /// failure is reported, with the cause spelled out. Preformatted rather
-    /// than structured to keep the error enum small enough for
-    /// `clippy::result_large_err`.
+    /// No candidate region satisfies a fixed terminal's device tag.
     #[error("{0}")]
     AnchorUnplaceable(String),
     /// A task's NoC-bound memory ports need more NMUs than any slot holds.
@@ -526,18 +521,27 @@ fn candidate_domains(
             .map(|(&region, _)| region)
             .collect();
         if candidates.is_empty() {
-            if let Some(tag) = tag {
-                return Err(anchor_unplaceable_error(
-                    vertex,
-                    tag,
-                    device,
-                    budgets,
-                    parent.is_some(),
-                ));
-            }
-            return Err(IlpError::NoCandidates {
-                vertex: vertex.name.clone(),
-            });
+            let Some(tag) = tag else {
+                return Err(IlpError::NoCandidates {
+                    vertex: vertex.name.clone(),
+                });
+            };
+            // Only bank terminals and the global controller carry tags.
+            // Both are weightless, and plan preparation requires each tag
+            // to identify one fabric slot in both the row and atomic pass.
+            let reason = if budgets
+                .keys()
+                .any(|region| region_has_tag(device, region, tag))
+            {
+                "but no tagged region satisfies the placement and resource constraints"
+            } else {
+                "which no region carries; the device table must declare that tag, or tag \
+                 the slot that borders the interface instead"
+            };
+            return Err(IlpError::AnchorUnplaceable(format!(
+                "`{}` is anchored to `{tag}`, {reason}",
+                vertex.name
+            )));
         }
         domains.push(candidates);
     }
@@ -582,87 +586,6 @@ fn derate(capacities: &RegionBudgets, limit: impl Fn(Coor, Resource) -> f64) -> 
 )]
 pub(crate) fn scaled_amount(amount: u64, limit: f64) -> u64 {
     (amount as f64 * limit) as u64
-}
-
-/// The [`IlpError::AnchorUnplaceable`] for an anchored vertex whose domain
-/// came back empty, with the cause spelled out. The ladder retries this like
-/// any empty domain — the derated availability grows with the rung — so the
-/// message is recomputed at each probe and the reported one names the
-/// ceiling's availability.
-fn anchor_unplaceable_error(
-    vertex: &Vertex,
-    tag: &str,
-    device: &Device,
-    budgets: &RegionBudgets,
-    externally_pinned: bool,
-) -> IlpError {
-    let tagged: Vec<_> = budgets
-        .iter()
-        .filter(|(region, _)| region_has_tag(device, region, tag))
-        .collect();
-    if tagged.is_empty() {
-        return IlpError::AnchorUnplaceable(format!(
-            "`{}` is anchored to `{tag}`, which no region carries; the device \
-             table must declare that tag, or tag the slot that borders the \
-             interface instead",
-            vertex.name,
-        ));
-    }
-    let where_ = tagged
-        .iter()
-        .map(|(region, _)| region.region_name())
-        .collect::<Vec<_>>()
-        .join(", ");
-    // The parent row assignment is re-applied on every rung, so if the vertex
-    // fits a tagged region at this limit and still has no candidate, it is
-    // the binding constraint, not capacity.
-    let fits_somewhere = tagged.iter().any(|(_, budget)| budget.fits(device, vertex));
-    if fits_somewhere && externally_pinned {
-        return IlpError::AnchorUnplaceable(format!(
-            "`{}` is anchored to `{tag}`, which selects {where_}, and it fits \
-             there at this utilization limit, but a floorplan constraint or \
-             the multilevel row assignment excludes every one of those \
-             regions; relax that constraint or the tag",
-            vertex.name,
-        ));
-    }
-    // Regions are alternatives, so "available" is the component-wise best
-    // any single tagged region offers.
-    let best_available = tagged
-        .iter()
-        .map(|(_, budget)| budget.area)
-        .reduce(component_max)
-        .unwrap_or_default();
-    IlpError::AnchorUnplaceable(format!(
-        "`{}` is anchored to `{tag}`, which selects {where_}, but it needs {} \
-         and only {} is available there at this utilization limit; the device \
-         table must give that slot the resources the platform leaves it, or \
-         tag the slot that borders the interface instead",
-        vertex.name,
-        describe_area(vertex.area),
-        describe_area(best_available),
-    ))
-}
-
-/// The component-wise maximum of two areas: the best any one alternative
-/// offers per resource, for "only this is available" error messages.
-fn component_max(a: Area, b: Area) -> Area {
-    Area::from_amounts(|resource| resource.amount(&a).max(resource.amount(&b)))
-}
-
-/// An area as a short `LUT=… FF=…` line for an error message, listing only the
-/// resources that are non-zero so an all-zero area reads as "nothing".
-fn describe_area(area: Area) -> String {
-    let parts: Vec<String> = Resource::ALL
-        .into_iter()
-        .filter(|resource| resource.amount(&area) > 0)
-        .map(|resource| format!("{}={}", resource.name(), resource.amount(&area)))
-        .collect();
-    if parts.is_empty() {
-        "no resources".to_string()
-    } else {
-        parts.join(" ")
-    }
 }
 
 fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assignment, IlpError> {
