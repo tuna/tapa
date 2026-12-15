@@ -10,7 +10,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
@@ -219,7 +220,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         global_name: top_name.clone(),
         flat_endpoint: None,
     }];
-    let names = scoped_fifos(top_def, true, |name| format!("{name}_{top_name}"));
+    let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
+        format!("{name}_{top_name}")
+    })?;
     top_def.visit_instances(
         (OccurrenceId(0), names, BTreeMap::new()),
         |(owner, names, bindings), (child, index, instance)| {
@@ -254,7 +257,8 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 }
                 TaskLevel::Upper => {
                     let path = qualify(&instance.canonical_name(child, index));
-                    let names = scoped_fifos(def, false, |name| format!("{name}_{path}"));
+                    let names =
+                        lift_fifos(def, &mut top.fifos, false, |name| format!("{name}_{path}"))?;
                     let id = OccurrenceId(occurrences.len());
                     (path, None, Some((def, (id, names, args))))
                 }
@@ -267,7 +271,6 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             });
             Ok(next)
         },
-        |task, (_, names, _)| lift_fifos(task, names, &mut top.fifos),
     )?;
 
     backfill_endpoints(&mut top);
@@ -378,7 +381,9 @@ fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(),
             )));
         }
         let scope = instance.canonical_name(child, index);
-        let fifos = scoped_fifos(def, false, |name| scoped_name(&scope, name));
+        let fifos = lift_fifos(def, &mut owner.fifos, false, |name| {
+            scoped_name(&scope, name)
+        })?;
         for (grandchild, inner_index, inner_instance) in def.invocations() {
             if inner_instance.step > 0 {
                 return Err(refuse(format!(
@@ -402,47 +407,39 @@ fn expand(parent: &str, owner: &mut Task, child: &str, def: &Task) -> Result<(),
                     position: instance.position,
                 });
         }
-        lift_fifos(def, fifos, &mut owner.fifos)?;
     }
     Ok(())
 }
 
-/// Nested external FIFOs resolve through their owner's port bindings.
-/// At the kernel boundary the external declarations keep their names.
-fn scoped_fifos(task: &Task, top: bool, rename: impl Fn(&str) -> String) -> BTreeMap<&str, String> {
-    task.fifos
-        .iter()
-        .filter_map(|(name, fifo)| {
-            let global = match fifo.depth {
-                Some(_) => rename(name),
-                None if top => name.clone(),
-                None => return None,
-            };
-            Some((name.as_str(), global))
-        })
-        .collect()
-}
-
-/// Preserve each end's presence until backfill can resolve its new index.
-fn lift_fifos(
-    task: &Task,
-    names: BTreeMap<&str, String>,
+/// Only nested external FIFOs resolve through their enclosing port bindings.
+/// Keep each lifted end's presence until backfill resolves its new index.
+fn lift_fifos<'g>(
+    task: &'g Task,
     destination: &mut BTreeMap<String, InterconnectDefinition>,
-) -> Result<(), TransformError> {
-    for (local, global) in names {
-        if destination.contains_key(&global) {
-            return Err(TransformError::FifoNameCollision(global));
-        }
-        destination.insert(global, task.fifos[local].clone());
+    top: bool,
+    rename: impl Fn(&str) -> String,
+) -> Result<BTreeMap<&'g str, Cow<'g, str>>, TransformError> {
+    let mut names = BTreeMap::new();
+    for (name, fifo) in &task.fifos {
+        let global = match fifo.depth {
+            Some(_) => Cow::Owned(rename(name)),
+            None if top => Cow::Borrowed(name.as_str()),
+            None => continue,
+        };
+        let Entry::Vacant(slot) = destination.entry(global.to_string()) else {
+            return Err(TransformError::FifoNameCollision(global.into_owned()));
+        };
+        slot.insert(fifo.clone());
+        names.insert(name.as_str(), global);
     }
-    Ok(())
+    Ok(names)
 }
 
 /// Both physical flattening and selective inlining substitute one scope at
 /// a time. A constant must survive any number of forwarded port bindings.
 fn scoped_args(
     instance: &TaskInstance,
-    fifos: &BTreeMap<&str, String>,
+    fifos: &BTreeMap<&str, Cow<'_, str>>,
     bindings: &BTreeMap<String, Arg>,
 ) -> Result<BTreeMap<String, Arg>, TransformError> {
     let mut args = instance.args.clone();
@@ -451,7 +448,7 @@ fn scoped_args(
             continue;
         };
         if let Some(global) = fifos.get(name.as_str()) {
-            name.clone_from(global);
+            global.as_ref().clone_into(name);
         } else if let Some(bound) = bindings.get(name) {
             binding.arg.clone_from(&bound.arg);
         } else if let Some((base, offset, "")) = split_array_index(name) {
@@ -459,7 +456,7 @@ fn scoped_args(
             let bound = bindings
                 .get(base)
                 .and_then(Arg::name)
-                .or_else(|| fifos.get(base).map(String::as_str));
+                .or_else(|| fifos.get(base).map(AsRef::as_ref));
             if let Some(bound) = bound {
                 *name = offset_array_binding(bound, offset)?;
             }

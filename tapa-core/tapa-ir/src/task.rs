@@ -166,22 +166,20 @@ impl Task {
     }
 
     /// Walk invocations in preorder. Returning a child task and a new
-    /// scope descends into that instance before its next sibling. Finish
-    /// each scope after its children, including the root scope.
+    /// scope descends into that instance before its next sibling.
     pub(crate) fn visit_instances<'g, S, E>(
         &'g self,
         root: S,
         mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(&'g Self, S)>, E>,
-        mut finish: impl FnMut(&'g Self, S) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut stack = vec![(self, root, self.invocations())];
-        while let Some((_, scope, children)) = stack.last_mut() {
+        let mut stack = vec![(root, self.invocations())];
+        while let Some((scope, children)) = stack.last_mut() {
             if let Some(invocation) = children.next() {
                 if let Some((task, next)) = visit(scope, invocation)? {
-                    stack.push((task, next, task.invocations()));
+                    stack.push((next, task.invocations()));
                 }
-            } else if let Some((task, scope, _)) = stack.pop() {
-                finish(task, scope)?;
+            } else {
+                stack.pop();
             }
         }
         Ok(())

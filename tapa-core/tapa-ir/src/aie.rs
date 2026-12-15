@@ -1116,7 +1116,6 @@ impl AiePartition {
                 append_scope(&mut path, &instance.canonical_name(child, index));
                 Ok(Some((def, (path.len(), mixed.then_some(def), next))))
             },
-            |_, _| Ok(()),
         )?;
         for (index, (input, width, ..)) in requests {
             self.streams[index].kind = AieStreamKind::Plio { input, width };
@@ -1743,11 +1742,9 @@ impl<'g> Builder<'g> {
             }
             for (index, instance) in instances.iter().enumerate() {
                 if let Some((def, scope)) = self.invoke(&mut root, (child, index, instance))? {
-                    def.visit_instances(
-                        scope,
-                        |parent, invocation| self.invoke(parent, invocation),
-                        |_, _| Ok(()),
-                    )?;
+                    def.visit_instances(scope, |parent, invocation| {
+                        self.invoke(parent, invocation)
+                    })?;
                 }
             }
         }
