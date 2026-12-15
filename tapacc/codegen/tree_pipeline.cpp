@@ -88,12 +88,11 @@ TreePipelineRun RunTreePipeline(
 
   // The stub declarations ride in front of each TU's own text; virtual
   // header files stand alone so several TUs can sight one shared header.
-  auto graph = RunBuilder(builder, [&](bool index_pass) {
+  BuilderAction action(builder, /*vendor_scan=*/false, &diags);
+  auto graph = action.Run([&](auto& factory) {
     for (const VirtualTu& tu : tus) {
       clang::tooling::runToolOnCodeWithArgs(
-          std::make_unique<BuilderAction>(builder, index_pass,
-                                          /*vendor_scan=*/false, &diags),
-          std::string(kTapaStubDecls) + "\n" + tu.code,
+          factory.create(), std::string(kTapaStubDecls) + "\n" + tu.code,
           tu.own_args.empty() ? args : tu.own_args, tu.path, "tree_pipeline",
           std::make_shared<clang::PCHContainerOperations>(), virtual_files);
     }

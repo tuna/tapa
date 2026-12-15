@@ -4,13 +4,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Frontend/CompilerInstance.h"
-#include "clang/Frontend/FrontendActions.h"
+#include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "frontend/program_builder.h"
@@ -20,69 +21,61 @@
 
 namespace tapa::cc {
 
-// The CLI and the virtual-file tests supply different Clang drivers.
-// Both must finish every index action before merging, and must stop on
-// a failed pass before writing the mirror or publishing the graph.
-inline std::optional<std::string> RunBuilder(
-    ProgramBuilder& builder, llvm::function_ref<bool(bool index_pass)> run) {
-  if (!run(/*index_pass=*/true) || !builder.MergeAndDiscover() ||
-      !run(/*index_pass=*/false))
-    return std::nullopt;
-  return builder.Emit();
-}
-
-// One action per TU. Both passes need its include log. Vendor diagnostics
-// run only in the index pass, expanded tokens only in the rewrite pass.
-class BuilderAction : public clang::ASTFrontendAction {
+// Both drivers complete every index action before merging. A failed pass
+// must not write the mirror or publish the graph.
+class BuilderAction : public clang::tooling::SourceFileCallbacks {
  public:
-  BuilderAction(ProgramBuilder& builder, bool index_pass, bool vendor_scan,
+  BuilderAction(ProgramBuilder& builder, bool vendor_scan,
                 clang::DiagnosticConsumer* diags = nullptr)
       : builder_(builder),
-        index_pass_(index_pass),
-        vendor_scan_(vendor_scan),
+        phase_(vendor_scan ? kVendorIndex : kIndex),
         diags_(diags) {}
 
-  bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-    if (diags_ != nullptr) {
-      ci.getDiagnostics().setClient(diags_, /*OwnsClient=*/false);
-    }
-    if (index_pass_ && vendor_scan_) AttachVendorScan(ci.getPreprocessor());
-    ci.getPreprocessor().addPPCallbacks(std::make_unique<IncludeRecorder>(
-        ci.getSourceManager(), &include_log_));
-    if (!index_pass_)
-      recorder_ = std::make_unique<TokenRecorder>(ci.getPreprocessor());
+  std::optional<std::string> Run(
+      llvm::function_ref<bool(clang::tooling::FrontendActionFactory&)> run) {
+    auto factory = clang::tooling::newFrontendActionFactory(this, this);
+    if (!run(*factory) || !builder_.MergeAndDiscover()) return std::nullopt;
+    phase_ = kRewrite;
+    if (!run(*factory)) return std::nullopt;
+    return builder_.Emit();
+  }
+
+  // Install callbacks before preprocessing, then hand Clang this TU's
+  // consumer when it creates the AST context.
+  bool handleBeginSource(clang::CompilerInstance& ci) override {
+    if (diags_) ci.getDiagnostics().setClient(diags_, /*OwnsClient=*/false);
+    consumer_ = std::make_unique<Consumer>(*this);
+    auto& pp = ci.getPreprocessor();
+    if (phase_ == kVendorIndex) AttachVendorScan(pp);
+    pp.addPPCallbacks(std::make_unique<IncludeRecorder>(ci.getSourceManager(),
+                                                        &consumer_->log));
+    if (phase_ == kRewrite) consumer_->recorder.emplace(pp);
     return true;
   }
 
-  std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-      clang::CompilerInstance&, llvm::StringRef) override {
-    class Consumer : public clang::ASTConsumer {
-     public:
-      explicit Consumer(BuilderAction& owner) : owner_(owner) {}
-      void HandleTranslationUnit(clang::ASTContext& ctx) override {
-        auto& builder = owner_.builder_;
-        if (auto& recorder = owner_.recorder_) {
-          // The complete token stream is available only after parsing.
-          builder.RewriteTreeTu(ctx, owner_.include_log_, &recorder->Consume());
-        } else {
-          builder.IndexTu(ctx, owner_.include_log_,
-                          owner_.vendor_scan_ ? ScanVendorCall : nullptr);
-        }
-      }
-
-     private:
-      BuilderAction& owner_;
-    };
-    return std::make_unique<Consumer>(*this);
+  std::unique_ptr<clang::ASTConsumer> newASTConsumer() {
+    return std::move(consumer_);
   }
 
  private:
+  struct Consumer : clang::ASTConsumer {
+    explicit Consumer(BuilderAction& owner) : pass(owner) {}
+    void HandleTranslationUnit(clang::ASTContext& ctx) override {
+      if (recorder)
+        pass.builder_.RewriteTreeTu(ctx, log, &recorder->Consume());
+      else
+        pass.builder_.IndexTu(
+            ctx, log, pass.phase_ == kVendorIndex ? ScanVendorCall : nullptr);
+    }
+
+    BuilderAction& pass;
+    std::vector<IncludeDirective> log;
+    std::optional<TokenRecorder> recorder;
+  };
   ProgramBuilder& builder_;
-  bool index_pass_;
-  bool vendor_scan_;
+  enum { kIndex, kVendorIndex, kRewrite } phase_;
   clang::DiagnosticConsumer* diags_;
-  std::vector<IncludeDirective> include_log_;
-  std::unique_ptr<TokenRecorder> recorder_;
+  std::unique_ptr<Consumer> consumer_;
 };
 
 }  // namespace tapa::cc

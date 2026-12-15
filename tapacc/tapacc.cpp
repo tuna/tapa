@@ -6,7 +6,6 @@
 
 #include <iostream>
 #include <map>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,21 +58,6 @@ llvm::cl::list<std::string> g_task_targets(
                    "aie, hls, ignore; overrides [[tapa::target]]"),
     llvm::cl::value_desc("task:target"), llvm::cl::cat(g_category));
 
-class BuilderActionFactory : public clang::tooling::FrontendActionFactory {
- public:
-  BuilderActionFactory(ProgramBuilder& builder, bool index_pass)
-      : builder_(builder), index_pass_(index_pass) {}
-
-  std::unique_ptr<clang::FrontendAction> create() override {
-    return std::make_unique<BuilderAction>(builder_, index_pass_,
-                                           /*vendor_scan=*/!g_no_vendor_scan);
-  }
-
- private:
-  ProgramBuilder& builder_;
-  bool index_pass_;
-};
-
 }  // namespace
 
 int main(int argc, const char** argv) {
@@ -111,9 +95,9 @@ int main(int argc, const char** argv) {
                          {g_emit_dir.getValue(), sources});
   builder.SetTaskTargets(std::move(task_targets));
   int status = 0;
-  const auto graph = RunBuilder(builder, [&](bool index_pass) {
+  BuilderAction action(builder, /*vendor_scan=*/!g_no_vendor_scan);
+  const auto graph = action.Run([&](auto& factory) {
     clang::tooling::ClangTool tool(parser->getCompilations(), sources);
-    BuilderActionFactory factory(builder, index_pass);
     status = tool.run(&factory);
     return status == 0;
   });
