@@ -605,6 +605,12 @@ void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
       HasSubstr("#pragma HLS interface ap_none port = addr_offset register"));
   EXPECT_THAT(forwarded,
               HasSubstr("reinterpret_cast<volatile uint8_t&>(addr_offset)"));
+  // Only the leaf's data FIFOs, including its peek copy, must preserve
+  // memory element layout. Control channels retain their bit packing.
+  for (const auto* fifo : {"read_data._", "read_data._peek", "write_data._"})
+    EXPECT_THAT(forwarded, HasSubstr(std::string("aggregate variable = mem.") +
+                                     fifo + " compact=none"));
+  EXPECT_EQ(llvm::StringRef(forwarded).count("compact=none"), 3u);
 }
 
 TEST(Rewrite, GeneratedControlsPreserveExistingParameterNames) {

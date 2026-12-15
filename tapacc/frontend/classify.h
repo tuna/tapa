@@ -42,17 +42,23 @@ enum class TapaKind {
 
 // The five FIFOs of an async_mmap, in HLS interface order. The task
 // consumes read data and write acknowledgements and drives the other FIFOs.
+enum class AsyncPayload { kAddress, kData, kResponse };
 struct AsyncChannel {
   const char* name;
-  TapaKind direction;
+  AsyncPayload payload;
   bool writes;
+
+  bool IsInput() const {
+    return payload == AsyncPayload::kResponse ||
+           (payload == AsyncPayload::kData && !writes);
+  }
 };
 inline constexpr AsyncChannel kAsyncChannels[] = {
-    {"read_addr", TapaKind::kOStream, false},
-    {"read_data", TapaKind::kIStream, false},
-    {"write_addr", TapaKind::kOStream, true},
-    {"write_data", TapaKind::kOStream, true},
-    {"write_resp", TapaKind::kIStream, true},
+    {"read_addr", AsyncPayload::kAddress, false},
+    {"read_data", AsyncPayload::kData, false},
+    {"write_addr", AsyncPayload::kAddress, true},
+    {"write_data", AsyncPayload::kData, true},
+    {"write_resp", AsyncPayload::kResponse, true},
 };
 
 // Classify a type, peeling lvalue-references and template-parameter

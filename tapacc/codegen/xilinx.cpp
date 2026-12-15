@@ -39,8 +39,7 @@ void EmitFifo(const std::string& fifo, CodeSink& out,
   out.Pragma({"HLS aggregate variable =", fifo, packing});
 }
 
-void TouchStream(const std::string& name, TapaKind kind, CodeSink& out) {
-  const bool input = IsInputStream(kind);
+void TouchStream(const std::string& name, bool input, CodeSink& out) {
   out.Line("void(", FifoVar(name), input ? ".empty());" : ".full());");
   if (input) out.Line("void(", PeekVar(name), ".empty());");
 }
@@ -48,16 +47,21 @@ void TouchStream(const std::string& name, TapaKind kind, CodeSink& out) {
 // Emit all data FIFOs, then the two peek FIFOs, then the accesses that
 // keep the ports live. Preserve the generated pragma spacing.
 void EmitLowerAsyncMmap(const std::string& name, CodeSink& out) {
+  // Memory transfers use the C++ layout of each element, including padding
+  // between lanes and fields. Addresses and responses remain bit packed.
+  const auto packing = [](const AsyncChannel& channel, const char* packed) {
+    return channel.payload == AsyncPayload::kData ? "compact=none" : packed;
+  };
   for (const auto& channel : kAsyncChannels)
-    EmitFifo(FifoVar(name + "." + channel.name), out, " bit");
+    EmitFifo(FifoVar(name + "." + channel.name), out, packing(channel, " bit"));
   for (const auto& channel : kAsyncChannels) {
-    if (!IsInputStream(channel.direction)) continue;
+    if (!channel.IsInput()) continue;
     const auto tag = std::string(".") + channel.name;
     out.Pragma({"HLS disaggregate variable =", name, tag});
-    EmitFifo(PeekVar(name + tag), out);
+    EmitFifo(PeekVar(name + tag), out, packing(channel, "bit"));
   }
   for (const auto& channel : kAsyncChannels)
-    TouchStream(name + "." + channel.name, channel.direction, out);
+    TouchStream(name + "." + channel.name, channel.IsInput(), out);
 }
 
 void EmitStreamFifos(const Port& port, CodeSink& out) {
@@ -75,13 +79,14 @@ void EmitStreamFifos(const Port& port, CodeSink& out) {
     return;
   }
   const bool array = IsStreamArrayPort(port.kind);
+  const bool input = IsInputStream(port.kind);
   if (array)
     out.Pragma({"HLS array_partition variable =", port.name, "complete"});
   for (uint32_t i = 0; i < port.channels; ++i) {
     const auto name = array ? ArrayNameAt(port.name, i) : port.name;
     EmitFifo(FifoVar(name), out);
-    if (IsInputStream(port.kind)) EmitFifo(PeekVar(name), out);
-    TouchStream(name, port.kind, out);
+    if (input) EmitFifo(PeekVar(name), out);
+    TouchStream(name, input, out);
   }
 }
 

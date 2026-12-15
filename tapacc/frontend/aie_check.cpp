@@ -170,10 +170,10 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
         member->getBase()->IgnoreParenImpCasts());
     if (auto* use = Memory(ref)) {
       const auto* id = member->getMemberDecl()->getIdentifier();
-      for (const auto& [name, direction, writes] : kAsyncChannels) {
+      for (const auto& [name, payload, writes] : kAsyncChannels) {
         if (!id || id->getName() != name) continue;
         use->active[writes] = true;
-        if (writes && IsInputStream(direction)) use->responses = true;
+        if (payload == AsyncPayload::kResponse) use->responses = true;
         return true;
       }
     }
