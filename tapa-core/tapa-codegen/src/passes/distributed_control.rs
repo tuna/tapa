@@ -158,7 +158,7 @@ impl<'a> DistributedControlPlan<'a> {
         &mut self,
         interfaces: &Interfaces<'a>,
         projection: &'a FlatProjection,
-        root_source: ControlSource<'_>,
+        root_source: ControlSource<'_, '_>,
         wire_prefix: &str,
     ) -> Result<(), CodegenError> {
         validate_scope_inventory(interfaces.floorplan, projection)?;
@@ -647,7 +647,7 @@ fn build_child_plan<'a>(
     child_name: &str,
     instance: &str,
     invocation: &'a TaskInstance,
-    source: ControlSource<'_>,
+    source: ControlSource<'_, '_>,
     wire_prefix: &str,
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;

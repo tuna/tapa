@@ -381,15 +381,15 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
 /// A control argument comes either from this module's physical connections
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]
-enum ControlSource<'a> {
+enum ControlSource<'a, 'rtl> {
     Parent(
         &'a BTreeMap<String, MMapConnection>,
-        Option<&'a ModulePorts<'a>>,
+        Option<&'a ModulePorts<'rtl>>,
     ),
     Scope(&'a InstanceSignals<'a>, &'a str, &'a PortDeclarations<'a>),
 }
 
-impl ControlSource<'_> {
+impl ControlSource<'_, '_> {
     /// The local FSM and distributed Launch bundle carry the same scalars
     /// and base addresses. Streams have no control payload.
     fn drive(

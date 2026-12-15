@@ -55,7 +55,7 @@ pub struct FifoChannel<'a> {
 /// Group FIFO pins in declaration order once per module. The longest
 /// declared memory prefix wins. Keep matching undeclared prefixes for
 /// custom modules without a complete task signature.
-pub fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
+fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
     let ports = child.task.into_iter().flat_map(|task| &task.ports);
     let streams = ports.clone().any(|p| p.cat.is_stream());
     let declared: HashSet<_> = ports
@@ -171,7 +171,7 @@ impl MmapPins {
     /// Return the physical master together with its selected interface.
     /// Only the alias table looks up the original logical port.
     pub(crate) fn resolve<'a>(
-        child: Option<&ModulePorts<'a>>,
+        child: Option<&'a ModulePorts<'_>>,
         logical: &'a str,
         category: ArgCategory,
     ) -> (&'a str, Self) {
@@ -298,12 +298,13 @@ impl Bridge {
         data_width: u32,
         mut wire: impl FnMut(AxiChannel, &FifoChannel<'_>),
     ) -> Option<Self> {
+        let fifos = module.async_fifos.get_or_init(|| fifo_members(module));
         let mut channels = Vec::with_capacity(READ.len() + WRITE.len());
         let mut enabled = EnabledAxiDirections::default();
         let mut request_width = None;
         let mut write_padding = 1;
         for channel in fifo_channels() {
-            let Some(group) = module.async_fifos.get(&(port, channel)) else {
+            let Some(group) = fifos.get(&(port, channel)) else {
                 continue;
             };
             // Even an otherwise absent channel can have an unused peek pin.

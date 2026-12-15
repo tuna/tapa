@@ -124,8 +124,8 @@ frame path, including when several parents invoke the same task.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
-Both bridge wiring and floorplanning use the same index of
-`async_mmap` FIFO pins by memory and AXI channel. Only unconditional constant
+Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
+AXI channel on the first bridge lookup per module. Only unconditional constant
 zeros on every activity output prove a channel idle. A preprocessor guard,
 an explicit drive strength or a `supply1` net prevents a zero assignment
 from proving a tie-off. Missing activity pins keep the channel live.

@@ -109,8 +109,8 @@ impl LocalControl<'_> {
     fn wire_child(
         &mut self,
         mut parent: Option<&mut Declarations<'_>>,
-        inst: &ChildInstance<'_>,
-        source: ControlSource<'_>,
+        inst: &ChildInstance<'_, '_>,
+        source: ControlSource<'_, '_>,
         interfaces: &Interfaces<'_>,
     ) -> Result<(), CodegenError> {
         let sig = inst.sig;

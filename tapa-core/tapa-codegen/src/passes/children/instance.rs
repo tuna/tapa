@@ -100,27 +100,27 @@ impl ChildMmap<'_> {
 }
 
 /// One invocation with its borrowed bindings and RTL signals.
-pub(super) struct ChildInstance<'a> {
+pub(super) struct ChildInstance<'a, 'rtl> {
     pub child_name: &'a str,
     pub sig: &'a InstanceSignals<'a>,
-    pub ports: Option<&'a ModulePorts<'a>>,
+    pub ports: Option<&'a ModulePorts<'rtl>>,
     pub args: &'a BTreeMap<String, Arg>,
 }
 
 /// Only a stream forwarded through an upper task can expose separate
 /// peek ports. A FIFO and a kernel input present one front element.
-pub(super) enum StreamSource<'a> {
+pub(super) enum StreamSource<'a, 'rtl> {
     Fifo(String),
-    Kernel(&'a ModulePorts<'a>),
-    Forwarded(&'a ModulePorts<'a>),
+    Kernel(&'a ModulePorts<'rtl>),
+    Forwarded(&'a ModulePorts<'rtl>),
 }
 
-impl<'a> ChildInstance<'a> {
-    pub(super) fn build<'p, 'm, I: IntoIterator<Item = ChildMmap<'m>>>(
+impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
+    pub(super) fn build<'m, I: IntoIterator<Item = ChildMmap<'m>>>(
         &self,
         parent: &mut Declarations<'_>,
         mut mmaps: impl FnMut(&str, &'a str) -> I,
-        source: impl Fn(&str) -> StreamSource<'p>,
+        source: impl Fn(&str) -> StreamSource<'a, 'rtl>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
     ) -> Result<ModuleInstance, tapa_rtl::BuilderError> {
@@ -161,7 +161,7 @@ fn add_stream_portargs(
     child: &str,
     parent: &str,
     cat: ArgCategory,
-    source: &StreamSource<'_>,
+    source: &StreamSource<'_, '_>,
     child_rtl: Option<&ModulePorts<'_>>,
     frames: bool,
 ) {
@@ -237,7 +237,7 @@ impl ChildMmap<'_> {
         &self,
         parent: &mut Declarations<'_>,
         port_args: &mut Vec<PortArg>,
-        child: &ChildInstance<'_>,
+        child: &ChildInstance<'_, '_>,
         category: ArgCategory,
         reset: &Expr,
     ) -> Result<(), tapa_rtl::BuilderError> {
