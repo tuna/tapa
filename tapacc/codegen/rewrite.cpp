@@ -1,7 +1,4 @@
-#include "rewrite.h"
-
 #include <map>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,10 +19,12 @@
 #include "conventions.h"
 #include "emit.h"
 #include "macro_splice.h"
+#include "tree_writer.h"
 
 #include "frontend/build_program.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
+#include "frontend/program_builder.h"
 
 namespace tapa::cc {
 
@@ -324,9 +323,9 @@ std::vector<SkippedAttr> StripSkippedAttrs(EditSink& edits) {
 
 }  // namespace
 
-void ReportLeakedAttrs(const std::string& code, llvm::StringRef file,
-                       clang::ASTContext& ctx,
-                       std::set<std::string>& reported) {
+void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
+                                       clang::ASTContext& ctx) {
+  const auto& code = tree_writer_->Rendered(file);
   // Clang can drop an attribute on an unsupported subject. The vendor
   // would then silently ignore a directive the user expects to take effect.
   // The target attribute is consumed by discovery and has no pragma form.
@@ -335,7 +334,8 @@ void ReportLeakedAttrs(const std::string& code, llvm::StringRef file,
         for (const auto& entry : entries) {
           const auto name = entry.name;
           if (name.empty() || name == "target") continue;
-          if (!reported.insert((file + ":" + name).str()).second) continue;
+          if (!reported_leaks_.insert((file + ":" + name).str()).second)
+            continue;
           const unsigned line =
               llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;
           ReportCustomDiag(
@@ -466,18 +466,19 @@ void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
 
 }  // namespace
 
-void RewriteTreeFiles(const Program& program, FlowTarget flow,
-                      EditSink& edits) {
+void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
+                                      EditSink& edits) const {
+  // Strip inactive attributes before copying any text into stubs or variants.
   const auto attrs = StripSkippedAttrs(edits);
   auto& ctx = edits.getASTContext();
   const auto backend_for = [&](const TaskDecl& task) {
-    return Backend(task, flow != FlowTarget::kXilinxHls &&
-                             task.signature.name == program.top);
+    return Backend(
+        task, flow_ != FlowTarget::kXilinxHls && task.signature.name == top_);
   };
 
   // A shared header must render identically even when its including TUs see
   // different subsets of the tasks. Select helpers by the whole graph.
-  const auto& guards = program.helper_guards;
+  const auto& guards = helper_guards_;
   // One macro invocation can spell several helpers. Rewrite it once with
   // every helper's edits composed into the same expansion.
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
@@ -514,7 +515,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
             model.target = target;
             const auto backend = backend_for(model);
             CleanSignature(model.def, sink, &model);
-            if (name == program.top && target == SynthTarget::HLS)
+            if (name == top_ && target == SynthTarget::HLS)
               backend.RewritePlKernel(model, sink);
             else
               rewrite(backend, sink);
@@ -542,10 +543,8 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
 
   // Own the whole redeclaration chain once, including in a TU that
   // sees several forward declarations but no definition.
-  std::set<const clang::FunctionDecl*> plain_tasks;
-  for (const auto& model : program.ordinary) {
+  for (const auto& model : tu.ordinary) {
     const auto& name = model.signature.name;
-    plain_tasks.insert(model.def->getCanonicalDecl());
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
       edits.Describe("declaration of task '" + name + "'");
@@ -563,19 +562,19 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     llvm::SmallVector<Variant, 2> variants;
     variants.push_back({model.target, {TaskGuardDefine(name)}});
     // An AI Engine top with frame rings also has a host-facing PL kernel.
-    if (name == program.top && model.signature.HasPlKernelVariant())
+    if (name == top_ && model.signature.HasPlKernelVariant())
       variants.push_back({SynthTarget::HLS, {PlKernelGuardDefine(name)}});
     guard_task(model, variants);
   }
 
   // A helper and a task can share an unqualified name. Only the
   // canonical declaration identifies a task in this TU.
-  for (const auto* func : program.file_funcs) {
-    const auto* canonical = func->getCanonicalDecl();
-    if (plain_tasks.count(canonical)) continue;
-    if (const auto it = program.definitions.find(canonical);
-        it != program.definitions.end()) {
-      const auto& [signature, def, variants] = it->second;
+  for (const auto* func : tu.file_funcs) {
+    const auto* source = tu.Source(func);
+    if (source && source->IsOrdinaryTask()) continue;
+    if (source && source->local) {
+      const auto& [signature, variants] = *source->local;
+      const auto* def = source->decl;
       const TaskDecl model{signature, def};
       const bool defined = func->isThisDeclarationADefinition();
       if (variants && defined && signature.level == TaskLevel::kLower) {
@@ -635,11 +634,11 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
         after->getEndLoc(),
         "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n");
   };
-  for (const auto& model : program.wrappers) {
+  for (const auto& model : tu.wrappers) {
     emit_after(model.invoker, "wrapper for template task", model.signature.name,
                backend_for(model).GenerateWrapper(model));
   }
-  for (const auto& site : program.mover_sites)
+  for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})
       if (const auto* mover = site.formal.UsedMover(writes))
         emit_after(site.after, "mover", mover->name,

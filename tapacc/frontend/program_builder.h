@@ -27,7 +27,7 @@ namespace tapa::cc {
 
 struct IncludeDirective;
 struct TokenRecording;
-class StreamCloses;
+class EditSink;
 class TreeWriter;
 
 // Builds one merged task graph out of any number of translation units, in two
@@ -40,8 +40,8 @@ class TreeWriter;
 //   merge   MergeAndDiscover build the merged definition index, BFS from the
 //                            top over the merged invoke edges, and check the
 //                            merge rules below; pure data, no AST.
-//   pass 2  RewriteTreeTu    build a per-TU Program view and apply one
-//                            guarded rewrite across the mirrored files.
+//   pass 2  RewriteTreeTu    apply one guarded rewrite to the mirrored
+//                            files from the declarations in this TU.
 //
 // After both passes, Emit validates the graph and writes the mirror.
 //
@@ -218,21 +218,35 @@ class ProgramBuilder {
   // reference.
   class TuIndex {
    public:
-    TuIndex(ProgramBuilder& builder, clang::ASTContext& ctx, bool index)
-        : ctx(ctx),
-          unit(builder.UnitFor(ctx, index)),
-          builder_(builder),
-          index_(index) {}
+    TuIndex(ProgramBuilder& builder, clang::ASTContext& ctx,
+            const std::set<clang::FileID>& files, bool index,
+            CallCheck check = nullptr);
+
+    struct LocalSignature {
+      TaskSignature signature;
+      const TargetGuards* guards = nullptr;
+    };
     struct Binding : SourceFunction {
+      // A single local signature serves the whole redeclaration chain
+      // of a template body or an unselected upper task.
+      std::unique_ptr<LocalSignature> local;
       Function* task = nullptr;
       size_t name_length = 0;  // Before the internal linkage suffix.
+      bool IsOrdinaryTask() const {
+        return task && task->selected && !task->is_template_spec;
+      }
     };
     using Table = std::map<std::string, Binding, std::less<>>;
     Function* Lookup(const clang::FunctionDecl* func) {
       return Get(func).second.task;
     }
     Function& Bind(const clang::FunctionDecl* func);
-    void Scan(std::vector<const clang::FunctionDecl*> funcs);
+    // Only the exact redeclaration chain of a bound task owns its edits.
+    const Binding* Source(const clang::FunctionDecl* decl) const {
+      const auto* canonical = decl->getCanonicalDecl();
+      const auto& source = names_.at(canonical)->second;
+      return source.decl->getCanonicalDecl() == canonical ? &source : nullptr;
+    }
     const SourceFunction* Definition(const Function& fn) const {
       const auto it = visible.find(fn.key);
       return it != visible.end() && it->second.decl &&
@@ -245,6 +259,12 @@ class ProgramBuilder {
     TranslationUnit& unit;
     ReturnCache returns;
     Table visible;
+    // Only written functions have their own spelling to rewrite.
+    std::vector<const clang::FunctionDecl*> file_funcs, instantiated;
+    // Ordinary tasks and the wrappers visible here, in hardware-name order.
+    std::set<TaskDecl> ordinary, wrappers;
+    // A shared header needs the same movers in declaration order.
+    std::vector<PortDecl> mover_sites;
 
    private:
     using Symbol = Table::value_type;
@@ -261,8 +281,10 @@ class ProgramBuilder {
                        std::vector<InvokeEdge> invokes);
   void BindGuards(const Function& task);
   // Bind signatures only to declarations visible in this translation unit.
-  bool BindTasks(Program& view, clang::ASTContext& ctx);
-  bool FillOwnedTasks(Program& view, TuIndex& tu);
+  void BindTasks(TuIndex& tu);
+  bool FillOwnedTasks(TuIndex& tu);
+  void RewriteTreeFiles(const TuIndex& tu, EditSink& edits) const;
+  void ReportLeakedAttrs(const std::string& file, clang::ASTContext& ctx);
   // Replay the owner's calls against the merged edges before binding lanes.
   bool ParseTaskBody(const SourceFunction& source, Function& task, TuIndex& tu);
   // Check the task and add one PL mover per memory direction in use.
@@ -316,6 +338,7 @@ class ProgramBuilder {
   std::map<const Function*, Template> templates_;
   // Children before parents for frame and end-marker routing.
   std::vector<TaskBody*> uppers_;
+  class StreamCloses;
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
   std::map<std::string, SynthTarget> task_targets_;

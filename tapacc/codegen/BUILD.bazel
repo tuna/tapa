@@ -1,4 +1,4 @@
-"""Codegen of the rewritten tapacc: typed Program (+ AST) -> vendor C++."""
+"""Code generation from the task graph and local Clang declarations."""
 
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS")
@@ -134,23 +134,15 @@ cc_test(
     ],
 )
 
-cc_library(
+# The rewriter consumes ProgramBuilder's per-TU declaration index.
+exports_files(
+    ["rewrite.cpp"],
+    visibility = ["//tapacc/frontend:__pkg__"],
+)
+
+alias(
     name = "rewrite",
-    srcs = ["rewrite.cpp"],
-    hdrs = ["rewrite.h"],
-    copts = TAPACC_COPTS,
-    includes = [".."],
-    deps = [
-        ":backend",
-        ":conventions",
-        ":edit_sink",
-        ":macro_splice",
-        "//tapacc/frontend:build_program",
-        "//tapacc/frontend:diag",
-        "//tapacc/frontend:discover",
-        "//tapacc/frontend:program",
-        CLANG_TOOLING,
-    ],
+    actual = "//tapacc/frontend:program_builder",
 )
 
 cc_library(

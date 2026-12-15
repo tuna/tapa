@@ -7,7 +7,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -226,37 +225,6 @@ inline std::vector<Port> Port::MoverPorts(bool writes,
 }
 
 using TargetGuards = std::map<SynthTarget, std::vector<std::string>>;
-
-// One TU's view of the reachable tasks and the functions to rewrite.
-struct Program {
-  Program(const std::string& top, const TargetGuards& helpers)
-      : top(top), helper_guards(helpers) {}
-  const std::string& top;
-  // Even a TU that sees no tasks must agree on the shared helpers.
-  const TargetGuards& helper_guards;
-  // Every written function in the mirror, including forward declarations,
-  // methods and internal-linkage helpers. Template instantiations have no
-  // spelling of their own.
-  std::vector<const clang::FunctionDecl*> file_funcs;
-  // Linked helper definitions without a body spelling of their own.
-  std::vector<const clang::FunctionDecl*> instantiated;
-  // Both lists follow hardware-name order. A concrete specialization
-  // needs an AST binding only in a TU that emits its wrapper.
-  std::set<TaskDecl> ordinary;
-  std::set<TaskDecl> wrappers;
-  // The signature written in the source can serve many instantiations.
-  // A primary template has one body per backend. Unselected uppers
-  // need the same signature in each TU but no hardware guard.
-  struct Definition {
-    TaskSignature signature;
-    const clang::FunctionDecl* def;
-    const TargetGuards* guards = nullptr;
-  };
-  std::map<const clang::FunctionDecl*, Definition> definitions;
-  // A header needs the same mover definitions in every TU that sees
-  // their insertion site, in declaration order.
-  std::vector<PortDecl> mover_sites;
-};
 
 }  // namespace tapa::cc
 

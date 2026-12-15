@@ -277,6 +277,9 @@ determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
 The second pass checks those links before expanding invocation lanes.
+The rewriter uses this same index to distinguish tasks from same-name
+helpers and to bind a single local signature to a template's declarations.
+The stream-close check uses the index to locate each PL leaf definition.
 An implicit specialization links to its primary template and records
 which parameter each expanded port came from. Discovery selects reachable
 functions in place. Each owns its graph signature and resolved target.

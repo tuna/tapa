@@ -1,4 +1,4 @@
-"""Frontend of the rewritten tapacc: AST -> typed program model (no rewrites)."""
+"""Clang declaration indexing, task graph discovery and per-file rewriting."""
 
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS")
@@ -184,6 +184,7 @@ cc_library(
         "invoke_parser.cpp",
         "names.cpp",
         "program_builder.cpp",
+        "//tapacc/codegen:rewrite.cpp",
     ],
     hdrs = [
         "aie_check.h",
@@ -200,9 +201,10 @@ cc_library(
         ":ports",
         ":program",
         ":type_args",
+        "//tapacc/codegen:backend",
         "//tapacc/codegen:conventions",
         "//tapacc/codegen:edit_sink",
-        "//tapacc/codegen:rewrite",
+        "//tapacc/codegen:macro_splice",
         "//tapacc/codegen:tree_writer",
         "@nlohmann_json//:json",
         "@tapa-llvm-project//clang:unified_symbol_resolution",

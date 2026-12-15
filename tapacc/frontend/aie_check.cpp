@@ -279,9 +279,7 @@ void ProgramBuilder::FillAieTask(Function& task,
   }
 }
 
-void StreamCloses::Collect(
-    clang::ASTContext& ctx, const Program& view,
-    const std::map<const clang::FunctionDecl*, TaskModel*>& leaves) {
+void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
   struct Visitor : CallVisitor<Visitor> {
     Visitor(StreamCloses& graph, clang::ASTContext& ctx)
         : graph(graph), ctx(ctx), names(ctx) {}
@@ -357,11 +355,11 @@ void StreamCloses::Collect(
         if (auto source = PortOf(args[i]))
           Bind(callee)[i].callers.push_back(*source);
     }
-  } visitor(*this, ctx);
+  } visitor(*this, tu.ctx);
 
   // A helper's only caller may be in a different source file. Include
   // separately instantiated specializations as well as written functions.
-  for (const auto* funcs : {&view.file_funcs, &view.instantiated}) {
+  for (const auto* funcs : {&tu.file_funcs, &tu.instantiated}) {
     for (const auto* func : *funcs) {
       if (!func->isExternallyVisible() || func->isDependentContext() ||
           !func->hasBody())
@@ -375,11 +373,13 @@ void StreamCloses::Collect(
       }
     }
   }
-  for (const auto& [def, task] : leaves) leaves_[task] = &visitor.Bind(def);
+  for (const auto* task : tu.unit.owned)
+    if (task->level == TaskLevel::kLower && task->target == SynthTarget::HLS)
+      leaves_[task] = &visitor.Bind(tu.Definition(*task)->decl);
   visitor.TraverseBodies();
 }
 
-void StreamCloses::Resolve() {
+void ProgramBuilder::StreamCloses::Resolve() {
   // Each formal lane reaches its callers once, even in recursive helpers.
   while (!pending_.empty()) {
     const auto [param, lane] = pending_.back();
@@ -390,7 +390,7 @@ void StreamCloses::Resolve() {
   }
 }
 
-bool StreamCloses::Closed(const Endpoint& producer) const {
+bool ProgramBuilder::StreamCloses::Closed(const Endpoint& producer) const {
   const auto leaf = leaves_.find(producer.task);
   if (leaf == leaves_.end()) return false;
   const auto [position, lane] = producer.port;

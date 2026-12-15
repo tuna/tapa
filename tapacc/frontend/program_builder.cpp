@@ -20,7 +20,6 @@
 #include "classify.h"
 #include "codegen/conventions.h"
 #include "codegen/edit_sink.h"
-#include "codegen/rewrite.h"
 #include "codegen/tree_writer.h"
 #include "diag.h"
 #include "discover.h"
@@ -241,10 +240,20 @@ void ProgramBuilder::IndexAnnotations(TuIndex& tu,
 // Start with every written declaration. Follow selected calls as well:
 // implicit specializations have no spelling, and a definition outside
 // the mirror must reach the rewriter for its non-mirrored file diagnostic.
-void ProgramBuilder::TuIndex::Scan(
-    std::vector<const clang::FunctionDecl*> funcs) {
-  for (size_t i = 0; i < funcs.size(); ++i) {
-    const auto* func = funcs[i];
+ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
+                                 clang::ASTContext& ctx,
+                                 const std::set<clang::FileID>& files,
+                                 bool index, CallCheck check)
+    : ctx(ctx),
+      unit(builder.UnitFor(ctx, index)),
+      builder_(builder),
+      index_(index) {
+  file_funcs = CollectSourceFunctions(
+      ctx, files, !index && builder.stream_closes_ ? &instantiated : nullptr,
+      check);
+  const auto written = file_funcs.size();
+  for (size_t i = 0; i < file_funcs.size(); ++i) {
+    const auto* func = file_funcs[i];
     auto& source = Get(func).second;
     if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
     if (!source.Bind(func)) continue;
@@ -255,7 +264,7 @@ void ProgramBuilder::TuIndex::Scan(
       if (!callee) continue;
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
-        funcs.push_back(callee);
+        file_funcs.push_back(callee);
       if (!index_) continue;
       invokes.push_back(
           {Bind(callee),
@@ -264,6 +273,7 @@ void ProgramBuilder::TuIndex::Scan(
     }
     if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
   }
+  file_funcs.resize(written);
 }
 
 ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
@@ -296,8 +306,7 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
   const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  TuIndex(*this, ctx, /*index=*/true)
-      .Scan(CollectSourceFunctions(ctx, FileIds(files), nullptr, check));
+  TuIndex(*this, ctx, FileIds(files), /*index=*/true, check);
 }
 
 void ProgramBuilder::SetTaskTargets(
@@ -784,19 +793,17 @@ void ProgramBuilder::BindGuards(const Function& task) {
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
 
-bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
-  TuIndex tu(*this, ctx, /*index=*/false);
-  tu.Scan(view.file_funcs);
-  for (const auto& [key, source] : tu.visible) {
+void ProgramBuilder::BindTasks(TuIndex& tu) {
+  for (auto& [key, source] : tu.visible) {
     if (!source.decl || !source.task) continue;
     auto& task = *source.task;
     const auto* def = source.decl;
-    const auto* canonical = def->getCanonicalDecl();
     const auto pattern = templates_.find(&task);
     if (pattern != templates_.end()) {
-      auto& binding = view.definitions[canonical];
-      binding = {*pattern->second.signature, def, &pattern->second.guards};
-      auto& signature = binding.signature;
+      source.local = std::make_unique<TuIndex::LocalSignature>();
+      auto& [signature, guards] = *source.local;
+      signature = *pattern->second.signature;
+      guards = &pattern->second.guards;
       // Bind the pattern once to the names and unexpanded packs in
       // this TU. Only its wrapper uses the concrete parameter list.
       if (def->getDescribedFunctionTemplate()) {
@@ -807,16 +814,12 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
             signature.ports[i].frame = frame->second.value;
         }
       }
+    } else if (!task.selected && task.level == TaskLevel::kUpper) {
+      source.local = std::make_unique<TuIndex::LocalSignature>();
+      source.local->signature.level = TaskLevel::kUpper;
+      source.local->signature.ports = task.ports;
     }
-    if (!task.selected) {
-      if (pattern == templates_.end() && task.level == TaskLevel::kUpper) {
-        auto& binding = view.definitions[canonical];
-        binding.def = def;
-        binding.signature.level = TaskLevel::kUpper;
-        binding.signature.ports = task.ports;
-      }
-      continue;
-    }
+    if (!task.selected) continue;
     if (def->isThisDeclarationADefinition() &&
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
@@ -842,12 +845,12 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
         for (const auto* param : def->parameters()) {
           const auto& port = task.Parameter(param);
           if (port.aie_memory)
-            view.mover_sites.push_back({param, port, site->decl});
+            tu.mover_sites.push_back({param, port, site->decl});
         }
       }
     }
-    if (!task.is_template_spec) {
-      view.ordinary.insert({task, def});
+    if (source.IsOrdinaryTask()) {
+      tu.ordinary.insert({task, def});
       continue;
     }
     // The mangled wrapper is spliced after its invoker's definition; a TU
@@ -856,14 +859,12 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     // than in the TU that owns the definition.
     if (!task.aie_entry.empty() && task.EntryOwner() != task.invoker) continue;
     if (const auto* invoker = tu.Definition(*task.invoker))
-      view.wrappers.insert({task, def, invoker->decl});
+      tu.wrappers.insert({task, def, invoker->decl});
   }
-  return FillOwnedTasks(view, tu);
 }
 
-bool ProgramBuilder::FillOwnedTasks(Program& view, TuIndex& tu) {
+bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
   auto& ctx = tu.ctx;
-  std::map<const clang::FunctionDecl*, TaskModel*> leaves;
   for (auto* owner : tu.unit.owned) {
     auto& task = *owner;
     const auto* source = tu.Definition(task);
@@ -880,12 +881,7 @@ bool ProgramBuilder::FillOwnedTasks(Program& view, TuIndex& tu) {
     const auto* local = source->decl;
     CompletePorts(local, task);
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
-    if (task.target == SynthTarget::Aie) {
-      FillAieTask(task, local);
-    } else if (stream_closes_ && task.level == TaskLevel::kLower &&
-               task.target == SynthTarget::HLS) {
-      leaves.emplace(local, &task);
-    }
+    if (task.target == SynthTarget::Aie) FillAieTask(task, local);
     // An ignored task's body is only its software model, free to invoke.
     if (task.target != SynthTarget::Ignore &&
         !ParseTaskBody(*source, task, tu) &&
@@ -896,7 +892,7 @@ bool ProgramBuilder::FillOwnedTasks(Program& view, TuIndex& tu) {
     }
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
   }
-  if (stream_closes_) stream_closes_->Collect(ctx, view, leaves);
+  if (stream_closes_) stream_closes_->Collect(tu);
   return true;
 }
 
@@ -904,13 +900,12 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
                                    const std::vector<IncludeDirective>& log,
                                    const TokenRecording* recording) {
   auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  Program view(top_, helper_guards_);
-  view.file_funcs = CollectSourceFunctions(
-      ctx, FileIds(files), stream_closes_ ? &view.instantiated : nullptr);
-  if (!BindTasks(view, ctx)) return;
+  TuIndex tu(*this, ctx, FileIds(files), /*index=*/false);
+  BindTasks(tu);
+  if (!FillOwnedTasks(tu)) return;
 
   EditSink edits(ctx, std::move(files), recording);
-  RewriteTreeFiles(view, flow_, edits);
+  RewriteTreeFiles(tu, edits);
 
   std::string error;
   if (!tree_writer_->AddTu(edits, log, &error)) {
@@ -921,10 +916,7 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
         << error;
     return;
   }
-  for (const auto& file : edits.buffers()) {
-    ReportLeakedAttrs(tree_writer_->Rendered(file.first), file.first, ctx,
-                      reported_leaks_);
-  }
+  for (const auto& file : edits.buffers()) ReportLeakedAttrs(file.first, ctx);
 }
 
 bool ProgramBuilder::CheckAieEot() {

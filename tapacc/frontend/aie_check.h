@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "program.h"
+#include "program_builder.h"
 
 namespace tapa::cc {
 
@@ -17,10 +17,9 @@ bool CanShareAieMovers(const clang::FunctionDecl* def, const TaskModel& task);
 
 // Follow closes to PL leaf outputs, including calls whose definitions
 // live in other translation units. No AST pointers survive Collect.
-class StreamCloses {
+class ProgramBuilder::StreamCloses {
  public:
-  void Collect(clang::ASTContext& ctx, const Program& view,
-               const std::map<const clang::FunctionDecl*, TaskModel*>& leaves);
+  void Collect(const TuIndex& tu);
   void Resolve();
   bool Closed(const Endpoint& producer) const;
 
