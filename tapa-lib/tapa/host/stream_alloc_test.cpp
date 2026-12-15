@@ -29,6 +29,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <iostream>
 #include <new>
@@ -38,12 +39,26 @@
 #include <gtest/gtest.h>
 
 #include "tapa.h"
+#include "tapa/scoped_set_env.h"
 
 namespace {
 
 std::atomic<std::size_t> g_alloc_count{0};
 std::atomic<bool> g_counting{false};
-thread_local bool g_fail_next_allocation = false;
+thread_local std::size_t g_fail_at = 0;
+
+// Inject only on the constructing thread. Let destruction run normally.
+template <typename T, typename... Args>
+bool ConstructionFailsAt(std::size_t nth, Args... args) {
+  g_fail_at = nth;
+  try {
+    T object(args...);
+    g_fail_at = 0;
+    return false;
+  } catch (const std::bad_alloc&) {
+    return true;
+  }
+}
 
 void CountAllocation() {
   if (g_counting.load(std::memory_order_relaxed)) {
@@ -174,13 +189,19 @@ TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
     return count;
   };
   const auto before = live();
-  auto create = [] {
-    g_fail_next_allocation = true;
-    Queue queue(1);
-    g_fail_next_allocation = false;
-  };
-  EXPECT_THROW(create(), std::bad_alloc);
+  EXPECT_TRUE(ConstructionFailsAt<Queue>(1, 1));
   EXPECT_EQ(live(), before);
+}
+
+TEST(StreamAllocTest, FailedSchedulerSetupPreservesTheInterruptHandler) {
+  // Cover a partially constructed pool with one worker already running.
+  tapa_testing::ScopedSetEnv concurrency("TAPA_CONCURRENCY", "2");
+  for (std::size_t nth = 1;; ++nth) {
+    const auto previous = std::signal(SIGINT, SIG_IGN);
+    const bool failed = ConstructionFailsAt<tapa::task>(nth);
+    EXPECT_EQ(std::signal(SIGINT, previous), SIG_IGN) << "allocation " << nth;
+    if (!failed) break;
+  }
 }
 
 }  // namespace
@@ -190,7 +211,7 @@ TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
 // (`align_val_t`) forms are deliberately left to the default implementations:
 // they pair only with each other, so not replacing them keeps them consistent.
 void* operator new(std::size_t size) {
-  if (std::exchange(g_fail_next_allocation, false)) throw std::bad_alloc();
+  if (g_fail_at != 0 && --g_fail_at == 0) throw std::bad_alloc();
   CountAllocation();
   void* p = std::malloc(size == 0 ? 1 : size);
   if (p == nullptr) throw std::bad_alloc();

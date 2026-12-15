@@ -89,8 +89,6 @@ class worker {
 // --- thread_pool -----------------------------------------------------------
 // Round-robin dispatcher across a fixed set of workers.
 
-void signal_handler(int signal);
-
 class thread_pool {
   mutex worker_mtx;
   condition_variable wait_cv;
@@ -101,13 +99,8 @@ class thread_pool {
   mutex cleanup_mtx;
   std::list<function<void()>> cleanup_tasks;
 
-  // The program's own handler, which `signal_handler` replaces while the
-  // pool it reaches exists.
-  void (*previous_sigint)(int);
-
  public:
   thread_pool() {
-    previous_sigint = signal(SIGINT, signal_handler);
     ensure_split_stack_runtime_ready();
     size_t worker_count;
     if (auto concurrency = getenv("TAPA_CONCURRENCY")) {
@@ -168,7 +161,6 @@ class thread_pool {
   }
 
   ~thread_pool() {
-    signal(SIGINT, previous_sigint);
     unique_lock lock(this->worker_mtx);
     this->workers.clear();
   }

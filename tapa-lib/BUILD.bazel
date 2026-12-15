@@ -304,6 +304,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        ":scoped_set_env",
         ":tapa",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -324,6 +325,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        ":scoped_set_env",
         ":tapa-sim",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

@@ -660,6 +660,7 @@ void ensure_split_stack_runtime_ready() {
 
 thread_pool* pool = nullptr;
 const task* top_task = nullptr;
+void (*previous_sigint)(int);
 mutex mtx;
 
 // SIGINT flow: main thread receives -> each worker sets signal ->
@@ -694,6 +695,8 @@ task::task(const char* function) : function_(function) {
     internal::pool = new internal::thread_pool;
     internal::top_task = this;
     internal::reset_root_instance();
+    // The handler requires a live pool. Building its workers can throw.
+    internal::previous_sigint = signal(SIGINT, internal::signal_handler);
   }
 }
 
@@ -702,6 +705,7 @@ task::~task() {
     internal::pool->wait();
     internal::pool->stop();
     unique_lock lock(internal::mtx);
+    signal(SIGINT, internal::previous_sigint);
     delete internal::pool;
     internal::pool = nullptr;
     internal::top_task = nullptr;
