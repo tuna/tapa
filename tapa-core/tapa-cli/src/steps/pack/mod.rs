@@ -271,20 +271,10 @@ mod tests {
                   matching the production names keeps tests legible"
     )]
 
-    use tapa_ir::ClockPeriod;
-
     use super::*;
-
+    use crate::testutil::{ctx_at, port, state_with_top, top_task};
     use std::path::Path;
-
-    use std::collections::BTreeMap;
-
-    use tapa_ir::{
-        port::{ArgCategory, Port},
-        Task, TaskGraph, TaskLevel,
-    };
-
-    use crate::testutil::{ctx_at, port, task};
+    use tapa_ir::{ArgCategory, ClockPeriod, Port, TaskLevel};
 
     fn parse_pack(extra: &[&str]) -> PackArgs {
         let mut argv = vec!["pack"];
@@ -294,27 +284,13 @@ mod tests {
 
     fn write_state(work_dir: &Path, target: Target) {
         fs_err::create_dir_all(work_dir).expect("mkdir work");
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "Top".to_string(),
-            Task {
-                level: TaskLevel::Upper,
-                ports: vec![
-                    port("gmem0", ArgCategory::Mmap, "int*", 512),
-                    port("s_in", ArgCategory::Istream, "int", 32),
-                ],
-                readable_name: "Top".to_string(),
-                clock_period: Some(ClockPeriod::from_picoseconds(3330)),
-                ..task("Top")
-            },
-        );
-        let mut state = WorkState::new(TaskGraph {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target,
-            tasks,
-            cflags: Vec::new(),
-        });
+        let mut top = top_task(TaskLevel::Upper);
+        top.ports = vec![
+            port("gmem0", ArgCategory::Mmap, "int*", 512),
+            port("s_in", ArgCategory::Istream, "int", 32),
+        ];
+        top.clock_period = Some(ClockPeriod::from_picoseconds(3330));
+        let mut state = state_with_top(target, top);
         state.flow.part_num = Some("xcu250-figd2104-2L-e".to_string());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
         state.flow.synthed = true;

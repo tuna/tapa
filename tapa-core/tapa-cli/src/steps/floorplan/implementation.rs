@@ -667,7 +667,8 @@ fn recreate_candidate_root(work_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_ir::ClockPeriod;
+    use crate::testutil::{state_with_top, top_task};
+    use tapa_ir::{Area, ClockPeriod, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
     const TIMING_REPORT: &[u8] = b"
@@ -1205,16 +1206,12 @@ ap_clk              0.400        0.000
 
     #[test]
     fn implementation_target_dispatches_by_flow_and_validates_platform_and_clock() {
-        let graph = tapa_ir::TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {"Top": {"readable_name":"Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level":"lower",
-                    "synth":"hls", "ports":[], "self_area":{"lut":1}}}
-            }"#,
-        )
-        .expect("graph");
-        let mut state = WorkState::new(graph);
+        let mut top = top_task(TaskLevel::Lower);
+        top.self_area = Some(Area {
+            lut: 1,
+            ..Area::default()
+        });
+        let mut state = state_with_top(Target::XilinxVitis, top);
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
         state.flow.platform = Some("xilinx_u280_test".to_string());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));

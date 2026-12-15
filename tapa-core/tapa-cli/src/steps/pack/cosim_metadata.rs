@@ -22,20 +22,14 @@ pub fn stamp_cosim_port_metadata(mut state: WorkState) -> WorkState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{port, task};
-    use tapa_ir::{ArgCategory, Port, Target, TaskGraph, TaskLevel};
+    use crate::testutil::{port, state_with_top, task};
+    use tapa_ir::{ArgCategory, Port, Target, TaskLevel};
 
     fn state_with_ports(ports: Vec<Port>) -> WorkState {
         let mut top = task("Top");
         top.ports = ports;
         top.level = TaskLevel::Upper;
-        WorkState::new(TaskGraph {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_owned(),
-            target: Target::XilinxHls,
-            tasks: [("Top".to_owned(), top)].into(),
-            cflags: Vec::new(),
-        })
+        state_with_top(Target::XilinxHls, top)
     }
 
     fn stamped_ports(state: &WorkState) -> &[Port] {

@@ -683,18 +683,13 @@ impl VitisPackage<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{state_with_top, top_task};
     use std::io::{Read as _, Write as _};
+    use tapa_ir::{Target, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
     fn pl_only_state() -> WorkState {
-        let mut state = crate::testutil::state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {"Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                    "synth": "hls", "ports": [], "tasks": {}, "fifos": {}}}
-            }"#,
-        );
+        let mut state = state_with_top(Target::XilinxVitis, top_task(TaskLevel::Upper));
         state.flow.synthed = true;
         state
     }

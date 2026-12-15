@@ -82,27 +82,11 @@ pub fn store(work_dir: &Path, state: &WorkState) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-    use tapa_ir::ClockPeriod;
-
-    use tapa_ir::{Target, Task, TaskGraph};
+    use crate::testutil::{state_with_top, top_task};
+    use tapa_ir::{ClockPeriod, Target, TaskLevel};
 
     fn sample_state() -> WorkState {
-        let mut tasks = BTreeMap::new();
-        tasks.insert(
-            "Top".to_string(),
-            Task {
-                readable_name: "Top".to_string(),
-                ..crate::testutil::task("Top")
-            },
-        );
-        WorkState::new(TaskGraph {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: Target::XilinxHls,
-            tasks,
-            cflags: Vec::new(),
-        })
+        state_with_top(Target::XilinxHls, top_task(TaskLevel::Lower))
     }
 
     #[test]

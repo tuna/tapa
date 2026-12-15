@@ -450,8 +450,9 @@ fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{state_with_top, top_task};
     use std::io::Write as _;
-    use tapa_ir::ClockPeriod;
+    use tapa_ir::{ClockPeriod, TaskLevel};
 
     fn args(package: &str, output: &str) -> LinkArgs {
         args_with(package, output, &[])
@@ -479,15 +480,7 @@ mod tests {
     const SLASH_PROGRAMS: &[&str] = &["--slashkit", "slash-custom", "--vivado", "vivado-custom"];
 
     fn state(target: Target) -> WorkState {
-        let mut state = crate::testutil::state_from_json(&format!(
-            r#"{{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "{}",
-                "tasks": {{"Top": {{"readable_name":"Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level":"lower",
-                    "synth":"hls", "ports":[], "tasks":{{}}, "fifos":{{}}}}}}
-            }}"#,
-            target.as_str()
-        ));
+        let mut state = state_with_top(target, top_task(TaskLevel::Lower));
         if target == Target::XilinxSlash {
             state.flow.platform = Some("slash_v80_service".into());
             state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".into());

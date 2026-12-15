@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use tapa_ir::{
-    ArgCategory, FloorplanResult, Port, SynthTarget, Task, TaskGraph, TaskLevel, WorkState,
+    ArgCategory, FloorplanResult, Port, SynthTarget, Target, Task, TaskGraph, TaskLevel, WorkState,
 };
 
 use crate::context::CliContext;
@@ -71,18 +71,31 @@ pub fn state_from_json(json: &str) -> WorkState {
     WorkState::new(TaskGraph::from_json(json).expect("parse fixture graph"))
 }
 
-/// Single HLS kernel with a 32-bit scalar control interface.
-pub fn scalar_top() -> WorkState {
-    let mut top = task("Top");
-    top.readable_name = "Top".into();
-    top.ports.push(port("n", ArgCategory::Scalar, "int", 32));
+/// The default source and C++ name of a task called `Top`.
+pub fn top_task(level: TaskLevel) -> Task {
+    Task {
+        level,
+        readable_name: "Top".into(),
+        ..task("Top")
+    }
+}
+
+/// A single-task checkpoint. Callers supply the exact top interface.
+pub fn state_with_top(target: Target, top: Task) -> WorkState {
     WorkState::new(TaskGraph {
         schema_version: tapa_ir::graph::SCHEMA_VERSION,
         cflags: Vec::new(),
         top: "Top".into(),
-        target: tapa_ir::Target::XilinxVitis,
+        target,
         tasks: BTreeMap::from([("Top".into(), top)]),
     })
+}
+
+/// Single HLS kernel with a 32-bit scalar control interface.
+pub fn scalar_top() -> WorkState {
+    let mut top = top_task(TaskLevel::Lower);
+    top.ports.push(port("n", ArgCategory::Scalar, "int", 32));
+    state_with_top(Target::XilinxVitis, top)
 }
 
 /// A minimal context rooted at `work_dir`: no remote runner.
