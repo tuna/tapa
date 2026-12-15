@@ -10,7 +10,8 @@ pub struct DpiStream {
 
 pub struct DpiStreamInner {
     pub queue: SharedMemoryQueue,
-    /// One full queue token, including any bytes beyond the DPI payload.
+    /// Scratch space for one full token during PLIO assembly, splitting
+    /// and padded writes. Direct transfers bypass this buffer.
     pub bytes: Vec<u8>,
     /// Next payload byte on a PLIO, including one-beat elements.
     pub plio_offset: Option<usize>,

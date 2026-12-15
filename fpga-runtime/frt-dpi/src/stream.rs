@@ -1,15 +1,8 @@
 use crate::context::{DpiContext, DpiStream, DpiStreamInner};
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 impl DpiStreamInner {
-    fn pop(&mut self) -> bool {
-        self.queue.pop_into(&mut self.bytes)
-    }
-
-    fn peek(&mut self) -> bool {
-        self.queue.peek_into(&mut self.bytes)
-    }
-
     /// Visit one PLIO beat, least significant first. Neither the queue's
     /// `EoT` byte nor the DPI TLAST byte belongs to the payload.
     fn plio_beat(&mut self, width: usize) -> Option<(&mut [u8], bool)> {
@@ -21,16 +14,32 @@ impl DpiStreamInner {
         Some((beat, last))
     }
 
-    fn read_axis(&mut self, buf: &mut [u8]) -> bool {
-        if self.plio_offset.unwrap_or(0) == 0 && !self.pop() {
-            return false;
+    fn read_miss(&self, port: &str) -> bool {
+        READ_MISS.fetch_add(1, Ordering::Relaxed);
+        maybe_report_progress(port, &self.queue);
+        maybe_yield();
+        false
+    }
+
+    fn read_to_dpi(&mut self, port: &str, out: *mut u8, width: usize, pop: bool) -> bool {
+        // SAFETY: DPI provides width writable bytes, possibly uninitialized.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), width) };
+        if pop {
+            if self.plio_offset == Some(0) && !self.queue.pop_into(&mut self.bytes) {
+                return self.read_miss(port);
+            }
+            if let Some((beat, last)) = self.plio_beat(width) {
+                buf[..beat.len()].write_copy_of_slice(beat);
+                buf[beat.len()].write(u8::from(last));
+                return true;
+            }
         }
-        if let Some((beat, last)) = self.plio_beat(buf.len()) {
-            buf[..beat.len()].copy_from_slice(beat);
-            buf[beat.len()] = u8::from(last);
-        } else {
-            copy_padded(buf, &self.bytes);
-        }
+        let Some(prefix) = self.queue.read_prefix(buf, pop) else {
+            return self.read_miss(port);
+        };
+        // The host token may omit EoT or have extra padding.
+        let n = prefix.len();
+        buf[n..].fill(MaybeUninit::new(0));
         true
     }
 
@@ -53,18 +62,14 @@ impl DpiStreamInner {
                 return Ok(false);
             }
             self.bytes[self.queue.width() - 1] = 0; // PLIO TLAST is never EoT.
+        } else if n == self.bytes.len() {
+            return self.queue.try_push_check_full(src);
         } else {
-            copy_padded(&mut self.bytes, src);
+            self.bytes[..n].copy_from_slice(src);
+            self.bytes[n..].fill(0);
         }
         self.queue.try_push_check_full(&self.bytes)
     }
-}
-
-// Ordinary queues may omit the EoT byte or have trailing padding.
-fn copy_padded(dst: &mut [u8], src: &[u8]) {
-    let n = dst.len().min(src.len());
-    dst[..n].copy_from_slice(&src[..n]);
-    dst[n..].fill(0);
 }
 
 pub(crate) fn stream_debug_enabled() -> bool {
@@ -159,15 +164,7 @@ pub fn stream_try_read_impl(ctx: &DpiContext, port: &str, out: *mut u8) -> bool 
     let Some((stream, mut s)) = lock_stream(ctx, port, "stream_try_read") else {
         return false;
     };
-    let dpi = stream.dpi_width_bytes;
-    // SAFETY: `out` is a DPI-provided buffer of at least `dpi` bytes.
-    let buf = unsafe { std::slice::from_raw_parts_mut(out, dpi) };
-    // pop_into already checks emptiness internally, so calling it directly
-    // avoids a redundant pair of atomic loads vs a separate is_empty() check.
-    if !s.read_axis(buf) {
-        READ_MISS.fetch_add(1, Ordering::Relaxed);
-        maybe_report_progress(port, &s.queue);
-        maybe_yield();
+    if !s.read_to_dpi(port, out, stream.dpi_width_bytes, true) {
         return false;
     }
     READ_OK.fetch_add(1, Ordering::Relaxed);
@@ -185,27 +182,12 @@ pub fn stream_istream_step_impl(ctx: &DpiContext, port: &str, consume: bool, out
         return false;
     };
 
-    if s.last_istream_valid && consume {
-        // Consume the previously-peeked front element; the payload is discarded.
-        if s.pop() {
-            READ_OK.fetch_add(1, Ordering::Relaxed);
-        }
+    // Retire the previous front before sampling the next one on this edge.
+    if s.last_istream_valid && consume && s.queue.read_prefix(&mut [], true).is_some() {
+        READ_OK.fetch_add(1, Ordering::Relaxed);
     }
-
-    let dpi = stream.dpi_width_bytes;
-    // SAFETY: `out` is a DPI-provided buffer of at least `dpi` bytes.
-    let buf = unsafe { std::slice::from_raw_parts_mut(out, dpi) };
-    // peek_into already checks emptiness internally, avoiding redundant atomic loads.
-    if !s.peek() {
-        s.last_istream_valid = false;
-        READ_MISS.fetch_add(1, Ordering::Relaxed);
-        maybe_report_progress(port, &s.queue);
-        maybe_yield();
-        return false;
-    }
-    copy_padded(buf, &s.bytes);
-    s.last_istream_valid = true;
-    true
+    s.last_istream_valid = s.read_to_dpi(port, out, stream.dpi_width_bytes, false);
+    s.last_istream_valid
 }
 
 pub fn stream_try_write_impl(ctx: &DpiContext, port: &str, data: *const u8) -> bool {

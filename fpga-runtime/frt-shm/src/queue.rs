@@ -211,13 +211,25 @@ impl SharedMemoryQueue {
         buf: &'a mut [MaybeUninit<u8>],
         consume: bool,
     ) -> Option<&'a mut [u8]> {
+        self.read_prefix(buf.get_mut(..self.width())?, consume)
+    }
+
+    /// Copy as much of the front slot as fits, returning the initialized
+    /// prefix. Consuming retires the whole slot even for an empty prefix.
+    /// An empty queue leaves the output untouched.
+    pub fn read_prefix<'a>(
+        &self,
+        buf: &'a mut [MaybeUninit<u8>],
+        consume: bool,
+    ) -> Option<&'a mut [u8]> {
         let _reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
         let head = h.head.load(Ordering::Relaxed);
         if h.tail.load(Ordering::Acquire) == head {
             return None;
         }
-        let dst = buf.get_mut(..self.width())?;
+        let len = buf.len().min(self.width());
+        let dst = &mut buf[..len];
         // SAFETY: The acquired tail publishes this complete slot to the
         // sole reader. It cannot be reused until head advances.
         let src = unsafe { std::slice::from_raw_parts(self.slot(head), dst.len()) };

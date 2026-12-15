@@ -518,7 +518,10 @@ and mmap interfaces for software simulation.
   metadata, generates testbenches, and launches xsim or Verilator.
 - `frt-dpi` lists AXI and stream port signatures with their transfer handlers
   in `dpi_export!`. The `frt-dpi-xsim` and `frt-dpi-verilator` adapters supply
-  their array and boolean conversions for those signatures.
+  their array and boolean conversions for those signatures. An HLS FIFO
+  first retires the previously accepted token, then peeks the next token
+  on the same edge. Ordinary reads copy the visible prefix directly to
+  the simulator. Only PLIO transfers and padded writes need token scratch.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the
   artifact path and tracks buffer transfer, execution, completion, and
