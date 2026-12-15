@@ -407,75 +407,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mmap_round_trips_as_mmap() {
-        let cat = ArgCategory::Mmap;
-        let json = serde_json::to_string(&cat).expect("serialize");
-        assert_eq!(json, r#""mmap""#, "Mmap serializes as mmap");
-    }
+    fn port_categories_keep_their_wire_spelling_and_direction() {
+        use ArgCategory::{
+            AsyncMmap, Iframes, Istream, Istreams, Mmap, Oframes, Ostream, Ostreams, Scalar,
+        };
 
-    #[test]
-    fn all_categories_deserialize() {
-        let cases = [
-            ("istream", ArgCategory::Istream),
-            ("ostream", ArgCategory::Ostream),
-            ("istreams", ArgCategory::Istreams),
-            ("ostreams", ArgCategory::Ostreams),
-            ("iframes", ArgCategory::Iframes),
-            ("oframes", ArgCategory::Oframes),
-            ("scalar", ArgCategory::Scalar),
-            ("mmap", ArgCategory::Mmap),
-            ("async_mmap", ArgCategory::AsyncMmap),
-        ];
-        for (s, expected) in cases {
-            let json = format!(r#""{s}""#);
-            let cat: ArgCategory =
-                serde_json::from_str(&json).unwrap_or_else(|e| panic!("failed to parse {s}: {e}"));
-            assert_eq!(cat, expected, "category {s}");
+        for (wire, category, family) in [
+            ("istream", Istream, Istream),
+            ("istreams", Istreams, Istream),
+            ("iframes", Iframes, Istream),
+            ("ostream", Ostream, Ostream),
+            ("ostreams", Ostreams, Ostream),
+            ("oframes", Oframes, Ostream),
+            ("scalar", Scalar, Scalar),
+            ("mmap", Mmap, Mmap),
+            ("async_mmap", AsyncMmap, Mmap),
+        ] {
+            assert_eq!(category.as_str(), wire);
+            crate::fixtures::check_label(wire, &category);
+            assert_eq!(category.is_input_stream(), family == Istream, "{wire}");
+            assert_eq!(category.is_output_stream(), family == Ostream, "{wire}");
+            assert_eq!(
+                category.is_stream(),
+                matches!(family, Istream | Ostream),
+                "{wire}"
+            );
+            assert_eq!(category.is_scalar(), family == Scalar, "{wire}");
+            assert_eq!(category.is_mmap_like(), family == Mmap, "{wire}");
+            assert_eq!(category.is_frames(), wire.ends_with("frames"), "{wire}");
         }
-    }
-
-    #[test]
-    fn is_input_stream_predicate() {
-        assert!(ArgCategory::Istream.is_input_stream());
-        assert!(ArgCategory::Istreams.is_input_stream());
-        assert!(!ArgCategory::Ostream.is_input_stream());
-        assert!(!ArgCategory::Scalar.is_input_stream());
-        assert!(!ArgCategory::Mmap.is_input_stream());
-    }
-
-    #[test]
-    fn is_output_stream_predicate() {
-        assert!(ArgCategory::Ostream.is_output_stream());
-        assert!(ArgCategory::Ostreams.is_output_stream());
-        assert!(!ArgCategory::Istream.is_output_stream());
-        assert!(!ArgCategory::Scalar.is_output_stream());
-    }
-
-    #[test]
-    fn is_stream_predicate() {
-        assert!(ArgCategory::Istream.is_stream());
-        assert!(ArgCategory::Istreams.is_stream());
-        assert!(ArgCategory::Ostream.is_stream());
-        assert!(ArgCategory::Ostreams.is_stream());
-        assert!(!ArgCategory::Scalar.is_stream());
-        assert!(!ArgCategory::Mmap.is_stream());
-        assert!(!ArgCategory::AsyncMmap.is_stream());
-    }
-
-    #[test]
-    fn is_scalar_predicate() {
-        assert!(ArgCategory::Scalar.is_scalar());
-        assert!(!ArgCategory::Istream.is_scalar());
-        assert!(!ArgCategory::Mmap.is_scalar());
-    }
-
-    #[test]
-    fn is_mmap_like_predicate() {
-        assert!(ArgCategory::Mmap.is_mmap_like());
-        assert!(ArgCategory::AsyncMmap.is_mmap_like());
-        assert!(!ArgCategory::Scalar.is_mmap_like());
-        assert!(!ArgCategory::Istream.is_mmap_like());
-        assert!(!ArgCategory::Ostreams.is_mmap_like());
     }
 
     #[test]
@@ -484,60 +444,38 @@ mod tests {
         assert!(result.is_err(), "unknown category must be rejected");
     }
 
-    /// Archives and work dirs written before the cosim port fields existed
-    /// carry none of them; the schema must parse those ports with the fields
-    /// defaulted to `None` (readers then apply their documented fallbacks).
-    #[test]
-    fn port_without_cosim_fields_deserializes_to_none() {
-        let json = r#"{"cat": "istream", "name": "qc", "type": "int", "width": 32}"#;
-        let port: Port = serde_json::from_str(json).expect("parse legacy port");
-        assert_eq!(port.stream_depth, None);
-        assert_eq!(port.mmap_addr_width, None);
-        assert_eq!(port.cat, ArgCategory::Istream);
-        assert_eq!(port.width, 32);
-    }
-
-    /// A port serialized with `None` cosim fields must not grow the keys on
-    /// the wire: flows that never stamp them (analyze, synth) keep writing
-    /// byte-identical state files.
-    #[test]
-    fn none_cosim_fields_stay_off_the_wire() {
-        let port: Port = serde_json::from_str(
-            r#"{"cat": "mmap", "name": "gmem", "type": "int*", "width": 512}"#,
-        )
-        .expect("parse legacy port");
-        let json = serde_json::to_string(&port).expect("serialize");
-        assert!(!json.contains("stream_depth"), "got {json}");
-        assert!(!json.contains("mmap_addr_width"), "got {json}");
-    }
-
-    /// Ports stamped with cosim metadata survive a full JSON round trip, in
-    /// field order, so the archive copy `tapa pack` writes re-reads exactly.
+    /// A legacy port keeps both optional fields absent. A stamped port
+    /// preserves its metadata and field order when packaged for cosimulation.
     #[test]
     fn cosim_fields_round_trip() {
-        let json = r#"{"cat": "mmap", "name": "gmem", "type": "int*", "width": 512, "mmap_addr_width": 64}"#;
-        let port: Port = serde_json::from_str(json).expect("parse stamped port");
-        assert_eq!(port.mmap_addr_width, Some(64));
-        assert_eq!(port.stream_depth, None);
-        let written = serde_json::to_string(&port).expect("serialize");
-        let compact: serde_json::Value = serde_json::from_str(json).expect("compact form");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&written).expect("reparse written"),
-            compact,
-            "stamped port must round-trip verbatim",
-        );
-
-        let json =
-            r#"{"cat": "ostream", "name": "qc", "type": "int", "width": 32, "stream_depth": 16}"#;
-        let port: Port = serde_json::from_str(json).expect("parse stamped port");
-        assert_eq!(port.stream_depth, Some(16));
-        let written = serde_json::to_string(&port).expect("serialize");
-        let compact: serde_json::Value = serde_json::from_str(json).expect("compact form");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&written).expect("reparse written"),
-            compact,
-            "stamped port must round-trip verbatim",
-        );
+        for (json, (cat, width), (depth, address_width)) in [
+            (
+                r#"{"cat":"istream","name":"qc","type":"int","width":32}"#,
+                (ArgCategory::Istream, 32),
+                (None, None),
+            ),
+            (
+                r#"{"cat":"mmap","name":"gmem","type":"int*","width":512}"#,
+                (ArgCategory::Mmap, 512),
+                (None, None),
+            ),
+            (
+                r#"{"cat":"mmap","name":"gmem","type":"int*","width":512,"mmap_addr_width":64}"#,
+                (ArgCategory::Mmap, 512),
+                (None, Some(64)),
+            ),
+            (
+                r#"{"cat":"ostream","name":"qc","type":"int","width":32,"stream_depth":16}"#,
+                (ArgCategory::Ostream, 32),
+                (Some(16), None),
+            ),
+        ] {
+            let port: Port = serde_json::from_str(json).expect("parse port");
+            assert_eq!((port.cat, port.width), (cat, width), "{json}");
+            assert_eq!(port.stream_depth, depth, "{json}");
+            assert_eq!(port.mmap_addr_width, address_width, "{json}");
+            assert_eq!(serde_json::to_string(&port).unwrap(), json);
+        }
     }
 
     #[test]

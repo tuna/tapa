@@ -66,13 +66,7 @@ mod tests {
             (Target::XilinxHls, "xilinx-hls"),
         ] {
             assert_eq!(target.as_str(), wire);
-            assert_eq!(Target::from_str(wire).expect("parse"), target);
-            let json = serde_json::to_string(&target).expect("serialize");
-            assert_eq!(json, format!("\"{wire}\""));
-            assert_eq!(
-                serde_json::from_str::<Target>(&json).expect("deserialize"),
-                target,
-            );
+            crate::fixtures::check_label(wire, &target);
         }
     }
 

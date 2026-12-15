@@ -47,13 +47,7 @@ mod tests {
             (SynthTarget::Aie, "aie"),
         ] {
             assert_eq!(policy.as_str(), wire);
-            assert_eq!(wire.parse::<SynthTarget>().expect("parse"), policy);
-            let json = serde_json::to_string(&policy).expect("serialize");
-            assert_eq!(json, format!("\"{wire}\""));
-            assert_eq!(
-                serde_json::from_str::<SynthTarget>(&json).expect("deserialize"),
-                policy,
-            );
+            crate::fixtures::check_label(wire, &policy);
         }
     }
 

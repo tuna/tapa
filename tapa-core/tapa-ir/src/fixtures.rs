@@ -27,3 +27,15 @@ pub fn hls(top: &str, tasks: Value) -> Value {
 pub fn arg(name: &str, cat: &str) -> Value {
     json!({"arg": name, "cat": cat})
 }
+
+/// Each wire label has the same spelling in JSON and in plain text.
+pub fn check_label<T>(wire: &str, value: &T)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + std::str::FromStr + std::fmt::Debug + Eq,
+    T::Err: std::fmt::Debug,
+{
+    let json = format!(r#""{wire}""#);
+    assert_eq!(&wire.parse::<T>().unwrap(), value, "{wire}");
+    assert_eq!(serde_json::to_string(value).unwrap(), json);
+    assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value, "{wire}");
+}
