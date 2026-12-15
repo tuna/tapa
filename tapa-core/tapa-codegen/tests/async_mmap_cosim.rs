@@ -344,6 +344,50 @@ fn burst_requests_go_out_at_once_and_merge_back_to_back() {
     );
 }
 
+#[test]
+fn burst_count_can_be_wider_than_the_byte_address() {
+    run_cosim(
+        "burst_split",
+        &[
+            ("AddrWidth", 12),
+            ("LenWidth", 32),
+            ("DataWidthBytesLog", 2),
+        ],
+        &["burst_split.v"],
+        &[],
+        r#"
+#include "Vburst_split.h"
+#include <cstdio>
+
+int main() {
+  Vburst_split dut;
+  auto tick = [&] {
+    dut.clk = 0; dut.eval();
+    dut.clk = 1; dut.eval();
+  };
+  dut.rst = 1;
+  dut.req_empty_n = 0;
+  dut.addr_read = 1;
+  tick();
+  dut.rst = 0;
+  dut.req_empty_n = 1;
+  // One request for 515 words in a single 4 KB page, split 256 + 256 + 3.
+  dut.req_dout = (515ull << 12) | 0x20;
+  for (unsigned i = 0; i < 3; ++i) {
+    dut.eval();
+    unsigned expected = ((i < 2 ? 255u : 2u) << 12) | (0x20 + i * 1024);
+    if (!dut.addr_empty_n || dut.addr_dout != expected || dut.req_read != (i == 0)) return 1;
+    tick();
+    dut.req_empty_n = 0;
+  }
+  dut.eval();
+  if (dut.addr_empty_n) return 2;
+  std::puts("PASS");
+}
+"#,
+    );
+}
+
 /// Every request and stall pattern an AXI slave and a user may present: an
 /// in-order memory model takes and returns beats with random stalls on all
 /// five AXI channels (W beats ahead of their AW or not), the user pushes
