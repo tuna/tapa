@@ -440,7 +440,8 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
 }
 
 /// A frame view crosses a mixed stream array independently of the
-/// neighboring element stream, even when the output array has one channel.
+/// neighboring element stream. The singleton output FIFO uses the same
+/// names as the new release pins of the input view.
 #[test]
 fn frame_views_forward_only_their_own_array_channels() {
     let top = task("top", "upper", |t| {
@@ -449,7 +450,7 @@ fn frame_views_forward_only_their_own_array_channels() {
             "relay": [{"args": {
                 "i[0]": {"arg": "q[0]", "cat": "istream"},
                 "i[1]": {"arg": "q[1]", "cat": "istream"},
-                "o[0]": {"arg": "q[1]", "cat": "ostream"}
+                "i_1_release[0]": {"arg": "q[1]", "cat": "ostream"}
             }}]
         });
         t["fifos"] = json!({
@@ -464,12 +465,12 @@ fn frame_views_forward_only_their_own_array_channels() {
     let relay = task("relay", "upper", |t| {
         t["ports"] = json!([
             {"cat": "istreams", "name": "i", "type": "int", "width": 32, "chan_count": 2},
-            {"cat": "ostreams", "name": "o", "type": "int", "width": 32, "chan_count": 1}
+            {"cat": "ostreams", "name": "i_1_release", "type": "int", "width": 32, "chan_count": 1}
         ]);
         t["tasks"] = json!({"leaf": [{"args": {
             "items": {"arg": "i[0]", "cat": "istream"},
             "reader": {"arg": "i[1]", "cat": "iframes"},
-            "writer": {"arg": "o[0]", "cat": "oframes"}
+            "writer": {"arg": "i_1_release[0]", "cat": "oframes"}
         }}]});
     });
     let leaf = task("leaf", "lower", |t| {
@@ -484,10 +485,10 @@ fn frame_views_forward_only_their_own_array_channels() {
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
     let rtl = "module relay(
-        input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, o_peek,
-        input wire i_0_empty_n, i_peek_0_empty_n, i_1_empty_n, i_peek_1_empty_n, o_s_full_n,
-        output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, o_s_write,
-        output wire [32:0] o_s_din
+        input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, i_1_release_peek,
+        input wire i_0_empty_n, i_peek_0_empty_n, i_1_empty_n, i_peek_1_empty_n, i_1_release_full_n,
+        output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, i_1_release_write,
+        output wire [32:0] i_1_release_din
     ); endmodule";
     let manifest = run_manifest(prog, &[&stub("top"), rtl]);
     check(
@@ -495,7 +496,7 @@ fn frame_views_forward_only_their_own_array_channels() {
         &[
             "frame_channel #(",
             ".i_1_buf_q0(q_1_r_buf_q0)",
-            ".o_0_buf_d0(q_1_w_buf_d0)",
+            ".i_1_release_0_buf_d0(q_1_w_buf_d0)",
             ".i_0_dout(q_0_dout)",
         ],
         &["q_0_r_buf_q0", "q_1_din"],
@@ -504,12 +505,18 @@ fn frame_views_forward_only_their_own_array_channels() {
         rtl_file(&manifest, "relay.v"),
         &[
             ".reader_buf_q0(i_1_buf_q0)",
-            ".writer_buf_d0(o_0_buf_d0)",
+            ".writer_buf_d0(i_1_release_0_buf_d0)",
             ".items_peek_dout(i_peek_0_dout)",
             "input wire [31:0] i_1_buf_q0",
-            "output wire [31:0] o_0_buf_d0",
+            "output wire [31:0] i_1_release_0_buf_d0",
+            "output wire i_1_release_din",
         ],
-        &["i_1_dout", "i_peek_1", "o_s_din", "o_peek"],
+        &[
+            "i_1_dout",
+            "i_peek_1",
+            "[32:0] i_1_release_din",
+            "i_1_release_peek",
+        ],
     );
 }
 

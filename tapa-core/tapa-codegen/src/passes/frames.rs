@@ -12,7 +12,7 @@
 //! A channel whose ends the floorplan puts in different slots is copied
 //! (see [`instantiate_frame_channel`]).
 
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
@@ -21,7 +21,7 @@ use tapa_protocol::{
     FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::module::{identifier, sanitize_array_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::BuilderError;
 
@@ -232,47 +232,46 @@ pub(super) fn thread_views(
     source: &ModulePorts<'_>,
     view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), BuilderError> {
-    let graph = interfaces.state.data_design();
-    let task = &graph.tasks[name];
+    let task = &interfaces.state.data_design().tasks[name];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
-    let mut views = BTreeMap::<&str, Vec<_>>::new();
+    let mut views = HashMap::<&str, Vec<_>>::new();
+    let mut stale = HashSet::new();
     for binding in interfaces.declarations.bindings(name, task) {
         let (Some(name), Some(port)) = (binding.argument.name(), binding.parent_port) else {
             continue;
         };
-        if binding.argument.cat.is_stream() && !task.fifos.contains_key(name) {
-            if let Some(frame) = view_frame(binding.invocation.0, binding.port_name) {
-                views.entry(&port.name).or_default().push((name, frame));
-            }
+        if !binding.argument.cat.is_stream() || task.fifos.contains_key(name) {
+            continue;
         }
+        let Some(frame) = view_frame(binding.invocation.0, binding.port_name) else {
+            continue;
+        };
+        views.entry(&port.name).or_default().push((name, frame));
+        let data = stream_ports(port.cat.is_output_stream())
+            .iter()
+            .filter_map(|pin| source.stream(name, pin.suffix, false));
+        let peek = ISTREAM_PORTS
+            .iter()
+            .map(|pin| pin.suffix)
+            .chain([""])
+            .filter_map(|suffix| source.stream(name, suffix, true));
+        stale.extend(data.chain(peek).map(|pin| identifier(&pin.name)));
     }
+    if views.is_empty() {
+        return Ok(());
+    }
+    // A replacement may need the name of a different, obsolete FIFO pin.
+    mm.inner
+        .ports
+        .retain(|p| !stale.contains(identifier(&p.name)));
+    let mut pins = mm.declarations();
     // Keep the upper task's declaration order independent of its invocations.
     for port in &task.ports {
         for (name, frame) in views.remove(port.name.as_str()).unwrap_or_default() {
-            thread_view(mm, source, name, port, frame)?;
+            crate::template::frame_ports(name, port, frame)
+                .try_for_each(|p| pins.require_port(p))?;
         }
     }
     Ok(())
-}
-
-fn thread_view(
-    mm: &mut MutableModule,
-    source: &ModulePorts<'_>,
-    name: &str,
-    port: &tapa_ir::Port,
-    frame: u32,
-) -> Result<(), BuilderError> {
-    let data = stream_ports(port.cat.is_output_stream())
-        .iter()
-        .filter_map(|pin| source.stream(name, pin.suffix, false));
-    let peek = ISTREAM_PORTS
-        .iter()
-        .map(|pin| pin.suffix)
-        .chain([""])
-        .filter_map(|suffix| source.stream(name, suffix, true));
-    for stale in data.chain(peek) {
-        mm.remove_port(&stale.name);
-    }
-    crate::template::frame_ports(name, port, frame).try_for_each(|port| mm.require_port(port))
 }
