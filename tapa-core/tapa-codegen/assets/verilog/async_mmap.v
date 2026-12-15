@@ -120,71 +120,6 @@ module async_mmap #(
   localparam MaxRequestBurstLen =
       (PageBeats < (1 << BurstLenWidth) ? PageBeats : (1 << BurstLenWidth)) - 1;
 
-  // write addr buffer, from user to burst detector
-  wire [ReqLenWidth+AddrWidth-1:0]   write_addr_req_dout;
-  wire                               write_addr_req_empty_n;
-  wire                               write_addr_req_read;
-  wire [BurstLenWidth+AddrWidth-1:0] write_addr_dout;  // {beats - 1, address}
-  wire                               write_addr_empty_n;
-  wire                               write_addr_read;
-
-  relay_station #(
-    .DATA_WIDTH(ReqLenWidth + AddrWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
-  ) write_addr (
-    .clk  (clk),
-    .reset(rst),
-
-    // from user
-    .if_full_n  (write_addr_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (write_addr_write),
-    .if_din     (write_addr_din),
-
-    // to burst detector
-    .if_empty_n(write_addr_req_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (write_addr_req_read),
-    .if_dout   (write_addr_req_dout)
-  );
-
-  generate
-    if (ReqLenWidth == 0) begin : write_addr_elem
-      assign write_addr_dout     = {{BurstLenWidth{1'b0}}, write_addr_req_dout};
-      assign write_addr_empty_n  = write_addr_req_empty_n;
-      assign write_addr_req_read = write_addr_read;
-    end else begin : write_addr_burst
-      burst_split #(
-        .AddrWidth        (AddrWidth),
-        .LenWidth         (ReqLenWidth),
-        .DataWidthBytesLog(DataWidthBytesLog),
-        .BurstLenWidth    (BurstLenWidth),
-        .MaxBurstLen      (MaxRequestBurstLen)
-      ) split (
-        .clk         (clk),
-        .rst         (rst),
-        .req_dout    (write_addr_req_dout),
-        .req_empty_n (write_addr_req_empty_n),
-        .req_read    (write_addr_req_read),
-        .addr_dout   (write_addr_dout),
-        .addr_empty_n(write_addr_empty_n),
-        .addr_read   (write_addr_read)
-      );
-    end
-  endgenerate
-
-  // burst write addr buffer, from burst detector to axi
-  wire [BurstLenWidth+AddrWidth-1:0] burst_write_addr_din;
-  wire                               burst_write_addr_full_n;
-  wire                               burst_write_addr_write;
-  wire [AddrWidth-1:0]               burst_write_addr_dout_addr;
-  wire [BurstLenWidth-1:0]           burst_write_addr_dout_burst_len;
-  wire                               burst_write_addr_empty_n;
-  wire                               burst_write_addr_read;
-
   wire  [BurstLenWidth-1:0] burst_write_len_din;
   wire                      burst_write_len_full_n;
   wire                      burst_write_len_write;
@@ -205,63 +140,134 @@ module async_mmap #(
   wire burst_write_last_dout;
   wire burst_write_last_empty_n;
 
-  detect_burst #(
-    .AddrWidth        (AddrWidth),
-    .DataWidthBytesLog(DataWidthBytesLog),
-    .WaitTimeWidth    (WaitTimeWidth),
-    .BurstLenWidth    (BurstLenWidth)
-  ) detect_burst_write (
-    .clk(clk),
-    .rst(rst),
+  // Read and write addresses pass through identical request, split,
+  // merge and AXI queues. Only writes also need the length for WLAST
+  // and for counting completed beats on the response channel.
+  genvar side;
+  generate
+    for (side = 0; side < 2; side = side + 1) begin : address
+      localparam IsWrite = side == 1;
+      localparam Enabled = IsWrite ? EnableWriteChannel : EnableReadChannel;
 
-    .max_wait_time        (MaxWaitTime[WaitTimeWidth-1:0]),
-    .max_burst_len        (MaxBurstLen[BurstLenWidth-1:0]),
-    .max_request_burst_len(MaxRequestBurstLen[BurstLenWidth-1:0]),
-    .hold                 (!write_data_full_n && burst_write_last_empty_n),
+      wire request_full_n, request_empty_n, request_read;
+      wire [ReqLenWidth+AddrWidth-1:0] request;
 
-    // input: pieces of the requests
-    .addr_dout   (write_addr_dout),
-    .addr_empty_n(write_addr_empty_n),
-    .addr_read   (write_addr_read),
+      relay_station #(
+        .DATA_WIDTH(ReqLenWidth + AddrWidth),
+        .ADDR_WIDTH(BufferSizeLog),
+        .DEPTH     (BufferSize),
+        .LEVEL     (1),
+        .CONNECT   (Enabled)
+      ) requests (
+        .clk(clk),
+        .reset(rst),
+        .if_full_n  (request_full_n),
+        .if_write_ce(1'b1),
+        .if_write   (IsWrite ? write_addr_write : read_addr_write),
+        .if_din     (IsWrite ? write_addr_din : read_addr_din),
+        .if_empty_n (request_empty_n),
+        .if_read_ce (1'b1),
+        .if_read    (request_read),
+        .if_dout    (request)
+      );
 
-    // output: inferred burst addresses
-    .addr_din   (burst_write_addr_din),
-    .addr_full_n(burst_write_addr_full_n),
-    .addr_write (burst_write_addr_write),
+      wire [BurstLenWidth+AddrWidth-1:0] piece;
+      wire piece_empty_n, piece_read;
+      if (ReqLenWidth == 0) begin : element
+        assign piece = {{BurstLenWidth{1'b0}}, request};
+        assign piece_empty_n = request_empty_n;
+        assign request_read = piece_read;
+      end else begin : burst
+        burst_split #(
+          .AddrWidth        (AddrWidth),
+          .LenWidth         (ReqLenWidth),
+          .DataWidthBytesLog(DataWidthBytesLog),
+          .BurstLenWidth    (BurstLenWidth),
+          .MaxBurstLen      (MaxRequestBurstLen)
+        ) split (
+          .clk(clk),
+          .rst(rst),
+          .req_dout    (request),
+          .req_empty_n (request_empty_n),
+          .req_read    (request_read),
+          .addr_dout   (piece),
+          .addr_empty_n(piece_empty_n),
+          .addr_read   (piece_read)
+        );
+      end
 
-    // output: used to generate the "last" signals
-    .burst_len_0_din   (burst_write_len_din),
-    .burst_len_0_full_n(burst_write_len_full_n),
-    .burst_len_0_write (burst_write_len_write),
+      wire [BurstLenWidth+AddrWidth-1:0] merged;
+      wire merged_full_n, merged_write;
+      wire [BurstLenWidth-1:0] data_len, response_len;
+      wire data_len_write, response_len_write;
 
-    // output: used to generate write responses
-    .burst_len_1_din   (write_req_din),
-    .burst_len_1_full_n(write_req_full_n),
-    .burst_len_1_write (write_req_write)
-  );
+      detect_burst #(
+        .AddrWidth        (AddrWidth),
+        .DataWidthBytesLog(DataWidthBytesLog),
+        .WaitTimeWidth    (WaitTimeWidth),
+        .BurstLenWidth    (BurstLenWidth)
+      ) detect (
+        .clk(clk),
+        .rst(rst),
+        .max_wait_time        (MaxWaitTime[WaitTimeWidth-1:0]),
+        .max_burst_len        (MaxBurstLen[BurstLenWidth-1:0]),
+        .max_request_burst_len(MaxRequestBurstLen[BurstLenWidth-1:0]),
+        .hold(IsWrite && !write_data_full_n && burst_write_last_empty_n),
+        .addr_dout   (piece),
+        .addr_empty_n(piece_empty_n),
+        .addr_read   (piece_read),
+        .addr_din    (merged),
+        .addr_full_n (merged_full_n),
+        .addr_write  (merged_write),
+        .burst_len_0_din   (data_len),
+        .burst_len_0_full_n(IsWrite ? burst_write_len_full_n : 1'b1),
+        .burst_len_0_write (data_len_write),
+        .burst_len_1_din   (response_len),
+        .burst_len_1_full_n(IsWrite ? write_req_full_n : 1'b1),
+        .burst_len_1_write (response_len_write)
+      );
 
-  relay_station #(
-    .DATA_WIDTH(BurstLenWidth + AddrWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
-  ) burst_write_addr (
-    .clk  (clk),
-    .reset(rst),
+      wire [AddrWidth-1:0] addr;
+      wire [BurstLenWidth-1:0] len;
+      wire valid;
 
-    // from burst detector
-    .if_full_n  (burst_write_addr_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (burst_write_addr_write),
-    .if_din     (burst_write_addr_din),
+      relay_station #(
+        .DATA_WIDTH(BurstLenWidth + AddrWidth),
+        .ADDR_WIDTH(BufferSizeLog),
+        .DEPTH     (BufferSize),
+        .LEVEL     (1),
+        .CONNECT   (Enabled)
+      ) bursts (
+        .clk(clk),
+        .reset(rst),
+        .if_full_n  (merged_full_n),
+        .if_write_ce(1'b1),
+        .if_write   (merged_write),
+        .if_din     (merged),
+        .if_empty_n (valid),
+        .if_read_ce (1'b1),
+        .if_read    (IsWrite ? m_axi_AWREADY : m_axi_ARREADY),
+        .if_dout    ({len, addr})
+      );
 
-    // to axi
-    .if_empty_n(burst_write_addr_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (burst_write_addr_read),
-    .if_dout   ({burst_write_addr_dout_burst_len, burst_write_addr_dout_addr})
-  );
+      wire [AxiSideAddrWidth-1:0] extended = {{(AxiSideAddrWidth - AddrWidth){1'b0}}, addr};
+      if (IsWrite) begin : write
+        assign write_addr_full_n = request_full_n;
+        assign m_axi_AWVALID = valid;
+        assign m_axi_AWADDR = extended;
+        assign m_axi_AWLEN = len;
+        assign burst_write_len_din = data_len;
+        assign burst_write_len_write = data_len_write;
+        assign write_req_din = response_len;
+        assign write_req_write = response_len_write;
+      end else begin : read
+        assign read_addr_full_n = request_full_n;
+        assign m_axi_ARVALID = valid;
+        assign m_axi_ARADDR = extended;
+        assign m_axi_ARLEN = len;
+      end
+    end
+  endgenerate
 
   relay_station #(
     .DATA_WIDTH(BurstLenWidth),
@@ -406,11 +412,7 @@ module async_mmap #(
   );
 
   // AW channel
-  assign burst_write_addr_read = m_axi_AWREADY;
-  assign m_axi_AWVALID  = burst_write_addr_empty_n;
-  assign m_axi_AWADDR   = {{(AxiSideAddrWidth - AddrWidth){1'b0}}, burst_write_addr_dout_addr};
   assign m_axi_AWID     = 0;
-  assign m_axi_AWLEN    = burst_write_addr_dout_burst_len;
   assign m_axi_AWSIZE   = DataWidthBytesLog;
   assign m_axi_AWBURST  = 1;        // INCR mode
   assign m_axi_AWLOCK   = 0;        // Xilinx only supports 0
@@ -427,128 +429,6 @@ module async_mmap #(
   // B channel
   assign m_axi_BREADY   = write_resp_full_n && write_req_empty_n;
   assign write_req_read = write_resp_full_n && m_axi_BVALID;
-
-  // read addr buffer, from user to burst detector
-  wire [ReqLenWidth+AddrWidth-1:0]   read_addr_req_dout;
-  wire                               read_addr_req_empty_n;
-  wire                               read_addr_req_read;
-  wire [BurstLenWidth+AddrWidth-1:0] read_addr_dout;  // {beats - 1, address}
-  wire                               read_addr_empty_n;
-  wire                               read_addr_read;
-
-  relay_station #(
-    .DATA_WIDTH(ReqLenWidth + AddrWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableReadChannel)
-  ) read_addr (
-    .clk  (clk),
-    .reset(rst),
-
-    // from user
-    .if_full_n  (read_addr_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (read_addr_write),
-    .if_din     (read_addr_din),
-
-    // to burst detector
-    .if_empty_n(read_addr_req_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (read_addr_req_read),
-    .if_dout   (read_addr_req_dout)
-  );
-
-  generate
-    if (ReqLenWidth == 0) begin : read_addr_elem
-      assign read_addr_dout     = {{BurstLenWidth{1'b0}}, read_addr_req_dout};
-      assign read_addr_empty_n  = read_addr_req_empty_n;
-      assign read_addr_req_read = read_addr_read;
-    end else begin : read_addr_burst
-      burst_split #(
-        .AddrWidth        (AddrWidth),
-        .LenWidth         (ReqLenWidth),
-        .DataWidthBytesLog(DataWidthBytesLog),
-        .BurstLenWidth    (BurstLenWidth),
-        .MaxBurstLen      (MaxRequestBurstLen)
-      ) split (
-        .clk         (clk),
-        .rst         (rst),
-        .req_dout    (read_addr_req_dout),
-        .req_empty_n (read_addr_req_empty_n),
-        .req_read    (read_addr_req_read),
-        .addr_dout   (read_addr_dout),
-        .addr_empty_n(read_addr_empty_n),
-        .addr_read   (read_addr_read)
-      );
-    end
-  endgenerate
-
-  wire [BurstLenWidth+AddrWidth-1:0] burst_read_addr_din;
-  wire                               burst_read_addr_full_n;
-  wire                               burst_read_addr_write;
-  wire [AddrWidth-1:0]               burst_read_addr_dout_addr;
-  wire [BurstLenWidth-1:0]           burst_read_addr_dout_burst_len;
-  wire                               burst_read_addr_empty_n;
-  wire                               burst_read_addr_read;
-
-  relay_station #(
-    .DATA_WIDTH(BurstLenWidth + AddrWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableReadChannel)
-  ) burst_read_addr (
-    .clk  (clk),
-    .reset(rst),
-
-    // from burst detector
-    .if_full_n  (burst_read_addr_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (burst_read_addr_write),
-    .if_din     (burst_read_addr_din),
-
-    // to axi
-    .if_empty_n(burst_read_addr_empty_n),
-    .if_read_ce(1'b1),
-    .if_read   (burst_read_addr_read),
-    .if_dout   ({burst_read_addr_dout_burst_len, burst_read_addr_dout_addr})
-  );
-
-  detect_burst #(
-    .AddrWidth        (AddrWidth),
-    .DataWidthBytesLog(DataWidthBytesLog),
-    .WaitTimeWidth    (WaitTimeWidth),
-    .BurstLenWidth    (BurstLenWidth)
-  ) detect_burst_read (
-    .clk(clk),
-    .rst(rst),
-
-    .max_wait_time        (MaxWaitTime[WaitTimeWidth-1:0]),
-    .max_burst_len        (MaxBurstLen[BurstLenWidth-1:0]),
-    .max_request_burst_len(MaxRequestBurstLen[BurstLenWidth-1:0]),
-    .hold                 (1'b0),
-
-    // input: pieces of the requests
-    .addr_dout   (read_addr_dout),
-    .addr_empty_n(read_addr_empty_n),
-    .addr_read   (read_addr_read),
-
-    // output: inferred burst addresses
-    .addr_din   (burst_read_addr_din),
-    .addr_full_n(burst_read_addr_full_n),
-    .addr_write (burst_read_addr_write),
-
-    // output: used to generate the "last" signals, unused
-    .burst_len_0_din   (),
-    .burst_len_0_full_n(1'b1),
-    .burst_len_0_write (),
-
-    // output: used to generate write responses, unused
-    .burst_len_1_din   (),
-    .burst_len_1_full_n(1'b1),
-    .burst_len_1_write ()
-  );
 
   // read resp buffer
   wire [DataWidth-1:0] read_data_din;
@@ -578,11 +458,7 @@ module async_mmap #(
   );
 
   // AR channel
-  assign burst_read_addr_read = m_axi_ARREADY;
-  assign m_axi_ARVALID        = burst_read_addr_empty_n;
-  assign m_axi_ARADDR         = {{(AxiSideAddrWidth - AddrWidth){1'b0}}, burst_read_addr_dout_addr};
   assign m_axi_ARID           = 0;
-  assign m_axi_ARLEN          = burst_read_addr_dout_burst_len;
   assign m_axi_ARSIZE         = DataWidthBytesLog;
   assign m_axi_ARBURST        = 1;        // INCR mode
   assign m_axi_ARLOCK         = 0;        // Xilinx only supports 0

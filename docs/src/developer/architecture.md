@@ -117,6 +117,11 @@ zeros on every activity output prove a channel idle. Missing activity
 pins keep it live. Editing a local copy of each upper task keeps wiring
 independent of emission order and repeated generation.
 
+The `async_mmap` bridge instantiates the same address pipeline independently
+for reads and writes. Each side splits requests at 4 KB boundaries and
+merges adjacent pieces subject to its burst limit. Only the write side
+also queues lengths for `WLAST` and write responses.
+
 Both HLS cosimulation testbenches use the same pin resolver. A scalar
 keeps its declared pin when its name merely resembles a memory offset or
 FIFO signal. When a master declares both direct address pins, codegen and
