@@ -5,6 +5,7 @@
 #include <string>
 
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/QualTypeNames.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
@@ -18,18 +19,42 @@
 
 namespace tapa::cc {
 
-std::string ParameterType(const clang::ParmVarDecl* param,
-                          std::optional<uint32_t> frame) {
-  auto policy = param->getASTContext().getPrintingPolicy();
+static clang::QualType TypeAtSite(clang::QualType type, const PortDecl& port) {
+  const auto& [param, formal, after] = port;
+  if (!after) return type;
+  const auto* from = param->getDeclContext()->getParent()->getRedeclContext();
+  const auto* to = after->getLexicalDeclContext()->getRedeclContext();
+  if (from->Equals(to)) return type;
+  return clang::TypeName::getFullyQualifiedType(type, param->getASTContext(),
+                                                /*WithGlobalNsPrefix=*/true);
+}
+
+std::string ElementTypeAtSite(const PortDecl& port) {
+  if (port.after && port.formal.prototype)
+    return port.formal.prototype->element;
+  const auto* arg = ElementArgument(port.param);
+  if (!port.after || !arg || arg->getKind() != clang::TemplateArgument::Type)
+    return TemplateArgName(arg);
+  const clang::TemplateArgument type(TypeAtSite(arg->getAsType(), port));
+  return TemplateArgName(&type);
+}
+
+std::string ParameterType(const PortDecl& port, std::optional<uint32_t> frame) {
+  const auto& prototype = port.formal.prototype;
+  const bool use_prototype = port.after && prototype;
+  auto policy = port.param->getASTContext().getPrintingPolicy();
   policy.SuppressTagKeyword = true;
-  auto type = param->getType();
-  if (!frame) return type.getAsString(policy);
+  auto type = TypeAtSite(port.param->getType(), port);
+  if (!frame)
+    return use_prototype ? prototype->parameter : type.getAsString(policy);
   const auto* pack = type->getAs<clang::PackExpansionType>();
   if (pack) type = pack->getPattern();
   // A type alias may include the reference, so its '&' has no source token.
-  return "tapa::aie::frame_t<" +
-         type.getNonReferenceType().getAsString(policy) + ", " +
-         std::to_string(*frame) + ">&" + (pack ? "..." : "");
+  const auto value = use_prototype
+                         ? prototype->value
+                         : type.getNonReferenceType().getAsString(policy);
+  return "tapa::aie::frame_t<" + value + ", " + std::to_string(*frame) + ">&" +
+         (pack ? "..." : "");
 }
 
 void RewriteFrameParameters(const TaskDecl& task,
@@ -50,11 +75,12 @@ void RewriteFrameParameters(const TaskDecl& task,
     edits.InsertTextAfter(primary->getBeginLoc(), original);
   }
   for (const auto* param : decl->parameters()) {
-    const auto frame = task.signature.Parameter(param).FrameAttribute();
+    const auto& formal = task.signature.Parameter(param);
+    const auto frame = formal.FrameAttribute();
     const auto* info = param->getTypeSourceInfo();
     if (!frame || !info) continue;
     const auto range = info->getTypeLoc().getSourceRange();
-    const auto type = ParameterType(param, frame);
+    const auto type = ParameterType({param, formal}, frame);
     if (guard.empty()) {
       edits.ReplaceText(range, type);
     } else {
@@ -65,8 +91,8 @@ void RewriteFrameParameters(const TaskDecl& task,
   }
 }
 
-void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
-                       CodeSink& out, bool qdma) {
+void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
+  const auto& formal = port.formal;
   const auto kind = formal.kind;
   const bool array = IsStreamArrayPort(kind);
   if (!array && !IsSingleStreamPort(kind)) return;
@@ -82,8 +108,7 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
     // multi-token types and still calls explicit default constructors.
     type = qdma ? "qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
                       ", 0, 0, 0>"
-                : "::std::remove_reference_t<" +
-                      TemplateArgName(ElementArgument(param)) + ">";
+                : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
   for (uint32_t i = 0; i < formal.channels; ++i) {
     const std::string n = array ? ArrayNameAt(name, i) : name;
@@ -108,7 +133,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const bool upper = task.signature.level == TaskLevel::kUpper;
   for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
-    ports.push_back({param, formal, {}, {}});
+    ports.push_back({{param, formal, task.invoker}, {}, {}});
     if (upper && !formal.HasBaseAddress()) {
       auto& port = ports.back();
       port.controls.push_back(name_of(port));

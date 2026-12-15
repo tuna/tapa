@@ -744,6 +744,53 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
   EXPECT_THAT(code, Not(HasSubstr("m_offset_offset")));
 }
 
+TEST(Rewrite, SharedWrapperDoesNotRequireALaterTypeAlias) {
+  const std::string types = R"tapa(
+    namespace device {
+      class Box {
+        struct Hidden { int n; };
+       public:
+        using Token = Hidden;
+      };
+      using Token = Box::Token;
+    }
+  )tapa";
+  const std::string leaf = R"tapa(
+    namespace device {
+      using Value = int;
+      template <int N>
+      [[tapa::target("ignore")]]
+      void Forward(tapa::ostream<Value>& out, Token token) { out.write(N); }
+    }
+  )tapa";
+  const std::string top = R"tapa(
+    namespace app {
+      using Value = float;
+      inline void Top(tapa::ostream<int>& x, device::Token key) {
+        tapa::task().invoke(::device::Forward<4>, x, key);
+      }
+    }
+  )tapa";
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/first.cpp", types + "#include \"leaf.h\"\n#include \"top.h\"\n"},
+       {"/proj/second.cpp", types + R"tapa(
+          namespace device {
+            using Number = int;
+            using PublicToken = Token;
+            template <int N> void Forward(tapa::ostream<Number>&, PublicToken);
+          }
+          #include "top.h"
+          #include "leaf.h"
+        )tapa"}},
+      "Top", {}, {"-std=c++17"},
+      {{"/proj/leaf.h", leaf}, {"/proj/top.h", top}});
+  ASSERT_TRUE(run.ok);
+  // The common alias keeps the private record accessible in both files.
+  const auto& code = run.files.at("top.h");
+  EXPECT_THAT(code, HasSubstr("ostream<int> & out, ::device::Token token) {"));
+  EXPECT_THAT(code, HasSubstr("out.write(::std::remove_reference_t<int>());"));
+}
+
 // Clang gives every element of an expanded pack the same source name.
 // The graph, invoke bindings and concrete HLS wrapper need distinct ports.
 TEST(Rewrite, ExpandedPacksHaveDistinctPorts) {

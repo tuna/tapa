@@ -116,7 +116,7 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   if (target_ == SynthTarget::Ignore) {
     // The black box keeps its portable signature, including memory ports.
     if (IsStreamInterface(port.kind))
-      EmitDummyStreamRW(p.param, port, out, /*qdma=*/false);
+      EmitDummyStreamRW(p, out, /*qdma=*/false);
     else
       EmitDummyRead(
           port.name, out,
@@ -134,7 +134,7 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
       EmitStreamFifos(port, out);
     }
     if (level_ != InterfaceLevel::kLower)
-      EmitDummyStreamRW(p.param, port, out, level_ == InterfaceLevel::kTop);
+      EmitDummyStreamRW(p, out, level_ == InterfaceLevel::kTop);
   } else if (level_ != InterfaceLevel::kLower) {
     // Scalars and memory addresses share the shell's control interface.
     for (const auto& control : p.controls) EmitControl(control, level_, out);
@@ -170,7 +170,7 @@ std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
     } else {
       const auto frame =
           task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
-      params.push_back(ParameterType(port.param, frame) + " " + formal.name);
+      params.push_back(ParameterType(port, frame) + " " + formal.name);
     }
   }
 
@@ -178,10 +178,15 @@ std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
   return Wrapper(task, params, sink, upper ? "" : "::" + task.readable_name);
 }
 
-std::string GenerateMover(const TaskModel& mover, bool writes) {
+std::string GenerateMover(const TaskModel& mover, bool writes,
+                          const PortDecl& site) {
+  const auto payload = ElementTypeAtSite(site);
+  std::vector<Port> projected;
+  if (payload != site.formal.element)
+    projected = site.formal.MoverPorts(writes, payload);
   CodeSink sink(/*indent=*/true);
   std::vector<std::string> params;
-  for (const auto& port : mover.ports) {
+  for (const auto& port : projected.empty() ? mover.ports : projected) {
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
                      port.element + ">& " + port.name);
     EmitStreamFifos(port, sink);

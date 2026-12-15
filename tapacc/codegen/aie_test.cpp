@@ -288,6 +288,37 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
   EXPECT_TRUE(AnyDiagContains(build(true), "rewrite identically"));
 }
 
+TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/other.cpp", "#include \"shared.h\"\n"}, {"/proj/top.cpp", R"tapa(
+         #include "shared.h"
+         namespace app {
+           namespace device { using Word = float; }
+           void Top(tapa::mmap<::device::Word> memory) {
+             tapa::task().invoke(::device::Copy<4>, memory);
+           }
+         }
+       )tapa"}},
+      "Top", {}, {"-std=c++17"}, {{"/proj/shared.h", R"tapa(
+        namespace device {
+          using Word = int;
+          template <int N>
+          [[tapa::target("aie")]]
+          inline void Copy(tapa::async_mmap<Word>& mem) {
+            mem.read_addr.write(N);
+            mem.write_addr.write(0);
+            mem.write_data.write(mem.read_data.read());
+          }
+        }
+      )tapa"}});
+  ASSERT_TRUE(run.ok);
+  const auto& code = run.files.at("top.cpp");
+  // One memory on the wrapper, plus a memory and a payload on each mover.
+  EXPECT_EQ(CountOccurrences(code, "::device::Word>"), 5u);
+  EXPECT_THAT(code, HasSubstr("ostream<::device::Word>& data"));
+  EXPECT_THAT(code, HasSubstr("istream<::device::Word>& requests"));
+}
+
 // An AI Engine top keeps its graph's definition, and also gets the HLS stub
 // of the PL kernel that carries its frame arguments through rings where
 // only PL drives the graph (a VCK5000); synth picks one per platform.

@@ -45,8 +45,15 @@ struct Port {
   std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.
   std::optional<uint32_t> ring =
       std::nullopt;  // Vitis top, including defaults.
+  struct Prototype {
+    std::string parameter;
+    std::string value;
+    std::string element;
+  };
+  std::optional<Prototype> prototype = std::nullopt;
   AieMemory* aie_memory = nullptr;
   const TaskModel* UsedMover(bool writes) const;
+  std::vector<Port> MoverPorts(bool writes, const std::string& payload) const;
 
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
   bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
@@ -143,6 +150,14 @@ struct TaskSignature {
   }
 };
 
+// Pair a port with its local declaration. Generated wrappers and movers
+// also name the function after which their parameters must be valid.
+struct PortDecl {
+  const clang::ParmVarDecl* param;
+  const Port& formal;
+  const clang::FunctionDecl* after = nullptr;
+};
+
 // Bind a graph signature to this translation unit. A shared definition
 // can select a different target per variant without changing the graph.
 struct TaskDecl {
@@ -190,6 +205,26 @@ inline const TaskModel* Port::UsedMover(bool writes) const {
   return &aie_memory->movers[writes];
 }
 
+// The graph and generated C++ share the same channels. Only the spelling
+// of the payload can change when a mover leaves its kernel's namespace.
+inline std::vector<Port> Port::MoverPorts(bool writes,
+                                          const std::string& payload) const {
+  // A write request shares a channel with its data. Each header and
+  // each element occupies a whole number of transfers.
+  constexpr uint64_t kBurstBits = 128;
+  const bool burst = !writes || width > kBurstBits;
+  std::vector<Port> ports{
+      {"mem", TapaKind::kAsyncMmap, payload, width},
+      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : payload,
+       burst ? kBurstBits : width}};
+  if (!writes) {
+    ports.push_back({"data", TapaKind::kOStream, payload, width});
+  } else if (aie_memory->channels.responses) {
+    ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
+  }
+  return ports;
+}
+
 using TargetGuards = std::map<SynthTarget, std::vector<std::string>>;
 
 // One TU's view of the reachable tasks and the functions to rewrite.
@@ -220,11 +255,7 @@ struct Program {
   std::map<const clang::FunctionDecl*, Definition> definitions;
   // A header needs the same mover definitions in every TU that sees
   // their insertion site, in declaration order.
-  struct MoverSite {
-    const TaskSignature& kernel;
-    const clang::FunctionDecl* after;
-  };
-  std::vector<MoverSite> mover_sites;
+  std::vector<PortDecl> mover_sites;
 };
 
 }  // namespace tapa::cc

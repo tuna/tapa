@@ -300,6 +300,14 @@ advance independently for readers and writers. A reference shares its
 source's cursor, and a copied handle advances its own. An `async_mmap`
 can pass to only one child port. Each local FIFO has a link to its
 declaration for diagnostics until the parser checks its endpoints.
+
+When a wrapper or mover crosses namespaces, the rewriter qualifies
+its parameter types from Clang declarations. A definition can use an
+alias unavailable at an earlier declaration. When the two spellings
+differ, every copy of the wrapper uses the type spelling common to the
+declaration and definition. This preserves shared public aliases of
+private types. The graph keeps the original payload spellings.
+
 Each AI Engine kernel's `async_mmap` reserves a read and a write mover.
 Only the directions the kernel uses join the task index. Movers follow
 the kernel definition. An implicit specialization of a shared template

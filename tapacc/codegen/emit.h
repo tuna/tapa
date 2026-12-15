@@ -17,10 +17,12 @@
 
 namespace tapa::cc {
 
+// A concrete wrapper or mover can appear in its caller's namespace.
+std::string ElementTypeAtSite(const PortDecl& port);
+
 // A concrete wrapper and its source function take the same port type.
 // Only an AI Engine frame changes the stream's portable spelling.
-std::string ParameterType(const clang::ParmVarDecl* param,
-                          std::optional<uint32_t> frame);
+std::string ParameterType(const PortDecl& port, std::optional<uint32_t> frame);
 
 // Only a task's active AI Engine variant accepts frame buffers. A
 // declaration outside its definition guard needs both type spellings.
@@ -28,13 +30,13 @@ void RewriteFrameParameters(const TaskDecl& task,
                             const clang::FunctionDecl* decl, EditSink& edits,
                             const std::string& guard = {});
 
-std::string GenerateMover(const TaskModel& mover, bool writes);
+std::string GenerateMover(const TaskModel& mover, bool writes,
+                          const PortDecl& site);
 
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).
-void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
-                       CodeSink& out, bool qdma);
+void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma);
 
 // A local declaration may rename or omit parameters. The graph's names
 // supply the shell body and the concrete template wrapper.

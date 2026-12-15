@@ -15,10 +15,7 @@ namespace tapa::cc {
 
 // The local declaration supplies type spelling and source locations.
 // Its graph port is identified by position even across translation units.
-struct PortContext {
-  const clang::ParmVarDecl* param;
-  const Port& formal;
-
+struct PortContext : PortDecl {
   // Addresses and unchanged controls stay in parameter order. Only
   // rings add a second group of registers after the last parameter.
   std::vector<std::string> controls;

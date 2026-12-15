@@ -6,6 +6,7 @@
 #include <tuple>
 #include <variant>
 
+#include "clang/AST/QualTypeNames.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -131,11 +132,33 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   llvm::raw_string_ostream readable(seen.readable_name);
   def->getNameForDiagnostic(readable, tu.ctx.getPrintingPolicy(),
                             /*Qualified=*/true);
+  if (first && !owner.internal) owner.ports = IndexPorts(def);
   const bool specialization = def->isFunctionTemplateSpecialization();
   if (specialization) {
     seen.implicit_spec = def->getTemplateSpecializationKind() ==
                          clang::TSK_ImplicitInstantiation;
     seen.signature = CanonicalSignature(def);
+    // A wrapper can precede the definition. Retain aliases common to the
+    // declaration and definition, since only one might be visible in
+    // another copy of the shared header.
+    const auto* prototype =
+        def->getCanonicalDecl()->getType()->castAs<clang::FunctionProtoType>();
+    for (auto [port, param, declared] :
+         llvm::zip(owner.ports, def->parameters(), prototype->param_types())) {
+      if (port.prototype || param->getType() == declared ||
+          param->getType().getAsString() == declared.getAsString())
+        continue;
+      auto policy = tu.ctx.getPrintingPolicy();
+      policy.SuppressTagKeyword = true;
+      const auto common = tu.ctx.getCommonSugaredType(
+          declared, param->getType(), /*Unqualified=*/true);
+      const auto type = clang::TypeName::getFullyQualifiedType(
+          common, tu.ctx, /*WithGlobalNsPrefix=*/true);
+      port.prototype =
+          Port::Prototype{type.getAsString(policy),
+                          type.getNonReferenceType().getAsString(policy),
+                          TemplateArgName(ElementArgument(type))};
+    }
   }
   if (owner.invalid_chain.empty() && source.invalid_chain.isValid()) {
     owner.invalid_chain = PresumedLocString(tu.ctx, source.invalid_chain);
@@ -158,7 +181,6 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   // Methods and internal helpers cannot become tasks. A leaf's return
   // analysis still follows any helper it calls, through the same cache.
   if (!owner.internal) {
-    owner.ports = IndexPorts(def);
     owner.returns =
         !source.chain && !owner.pattern && CanReturn(def, tu.returns);
   }
@@ -817,8 +839,13 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
     // A macro changing them still fails the shared header byte comparison.
     if (task.IsAieKernel() && def->isThisDeclarationADefinition() &&
         (task.tu == &tu.unit || CanShareAieMovers(def, task))) {
-      if (const auto* site = tu.Definition(task.MoverOwner()))
-        view.mover_sites.push_back({task, site->decl});
+      if (const auto* site = tu.Definition(task.MoverOwner())) {
+        for (const auto* param : def->parameters()) {
+          const auto& port = task.Parameter(param);
+          if (port.aie_memory)
+            view.mover_sites.push_back({param, port, site->decl});
+        }
+      }
     }
     if (!task.is_template_spec) {
       view.ordinary.insert({task, def});

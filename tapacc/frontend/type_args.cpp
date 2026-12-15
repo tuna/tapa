@@ -44,9 +44,8 @@ clang::QualType PeelType(clang::QualType type) {
   }
 }
 
-const clang::TemplateArgument* ElementArgument(
-    const clang::ParmVarDecl* param) {
-  const auto type = PeelType(param->getType());
+const clang::TemplateArgument* ElementArgument(clang::QualType type) {
+  type = PeelType(type);
   if (const auto* spec = type->getAs<clang::TemplateSpecializationType>()) {
     const auto args = spec->template_arguments();
     if (!args.empty()) return &args.front();

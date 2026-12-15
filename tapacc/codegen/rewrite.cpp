@@ -639,12 +639,11 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     emit_after(model.invoker, "wrapper for template task", model.signature.name,
                backend_for(model).GenerateWrapper(model));
   }
-  for (const auto& [kernel, after] : program.mover_sites)
-    for (const auto& port : kernel.ports)
-      for (bool writes : {false, true})
-        if (const auto* mover = port.UsedMover(writes))
-          emit_after(after, "mover", mover->name,
-                     GenerateMover(*mover, writes));
+  for (const auto& site : program.mover_sites)
+    for (bool writes : {false, true})
+      if (const auto* mover = site.formal.UsedMover(writes))
+        emit_after(site.after, "mover", mover->name,
+                   GenerateMover(*mover, writes, site));
 }
 
 }  // namespace tapa::cc

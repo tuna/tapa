@@ -22,7 +22,11 @@ clang::QualType PeelType(clang::QualType type);
 
 // Source-spelled element argument of a stream or memory port. The same
 // argument supplies the type spelling and the canonical object layout.
-const clang::TemplateArgument* ElementArgument(const clang::ParmVarDecl* param);
+const clang::TemplateArgument* ElementArgument(clang::QualType type);
+inline const clang::TemplateArgument* ElementArgument(
+    const clang::ParmVarDecl* param) {
+  return ElementArgument(param->getType());
+}
 std::string TemplateArgName(const clang::TemplateArgument* arg);
 
 // The `idx`-th template argument as a compile-time integer, resolved via the

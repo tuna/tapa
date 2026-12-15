@@ -207,25 +207,6 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   std::set<const clang::Decl*> visited_;
 };
 
-// The ports of a mover (tapa/base/mover.h) serving one direction of the AI
-// Engine task's async_mmap port `memory`: a write request and its data share
-// the request channel.
-std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
-  // Both the write header and a data element occupy whole transfers.
-  constexpr uint64_t kBurstBits = 128;
-  const bool burst = !writes || memory.width > kBurstBits;
-  std::vector<Port> ports{
-      {"mem", TapaKind::kAsyncMmap, memory.element, memory.width},
-      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : memory.element,
-       burst ? kBurstBits : memory.width}};
-  if (!writes) {
-    ports.push_back({"data", TapaKind::kOStream, memory.element, memory.width});
-  } else if (responses) {
-    ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
-  }
-  return ports;
-}
-
 void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
   const auto& ctx = def->getASTContext();
   for (const clang::ParmVarDecl* param : def->parameters()) {
@@ -299,8 +280,7 @@ void ProgramBuilder::FillAieTask(Function& task,
       if (!port.UsedMover(writes)) continue;
       auto& mover = port.aie_memory->movers[writes];
       mover.readable_name = mover.name;
-      mover.ports =
-          MoverPorts(port, writes, port.aie_memory->channels.responses);
+      mover.ports = port.MoverPorts(writes, port.element);
       // A mover is self-contained. If the header defines it in multiple
       // TUs, HLS must compile just one copy of the generated top function.
       const auto& owner = task.MoverOwner();
