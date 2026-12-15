@@ -367,6 +367,33 @@ TEST(InvokeParser, ConstantUsesChildPortWidth) {
   EXPECT_EQ(arg.value, 0xffffu);
 }
 
+TEST(InvokeParser, BooleanScalarsUseOneControlBitAcrossTargets) {
+  constexpr char kCode[] = R"cpp(
+    enum class Enable : bool { Off, On };
+    using Mode = Enable;
+    void Leaf(Mode low, Enable high, bool gate, Mode mode) {}
+    void Top(bool gate, Enable mode) {
+      tapa::task().invoke(Leaf, Enable::Off, Enable::On, gate, mode);
+    }
+  )cpp";
+  for (const auto target :
+       {SynthTarget::HLS, SynthTarget::Ignore, SynthTarget::Aie}) {
+    const auto run = test_support::RunTreePipeline(
+        {{"/proj/bool.cpp", kCode}}, "Top", {}, {"-std=c++17"}, {},
+        {{"Leaf", target}}, FlowTarget::kXilinxVitis);
+    ASSERT_TRUE(run.ok);
+    for (const auto& port : run.Task("Top").ports) EXPECT_EQ(port.width, 1u);
+    for (const auto& port : run.Task("Leaf").ports) EXPECT_EQ(port.width, 1u);
+    const auto& instance = run.Instances("Top", "Leaf").at(0);
+    for (const auto* name : {"low", "high"})
+      EXPECT_EQ(BoundArg<ConstantArg>(instance, name).width, 1u);
+    EXPECT_EQ(BoundArg<ConstantArg>(instance, "low").value, 0u);
+    EXPECT_EQ(BoundArg<ConstantArg>(instance, "high").value, 1u);
+    for (const auto* name : {"gate", "mode"})
+      EXPECT_EQ(BoundArg(instance, name), name);
+  }
+}
+
 TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
   // The recorded bits exercise conversions to the child port's type.
   // `invoke` binds `Args&&...`, so nothing in the AST narrows these -- the

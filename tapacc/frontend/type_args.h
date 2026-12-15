@@ -39,10 +39,9 @@ std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx);
 // An incomplete object has no layout and returns 0.
 uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
 
-// A scalar port or stream payload uses the declared precision for non-bool
-// integers and fixed-point numbers and the object layout otherwise. Memory
-// keeps its object stride. Constants and runtime bindings use the same
-// distinction.
+// Control ports and their constants use scalar precision. Streams pack
+// only declared integer and fixed-point lanes, so bool and enum payloads
+// keep their object layout. Memory always uses the object stride.
 class ScalarType {
  public:
   ScalarType(const clang::ASTContext& ctx, clang::QualType type);

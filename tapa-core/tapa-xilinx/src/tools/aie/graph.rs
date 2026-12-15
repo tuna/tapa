@@ -180,8 +180,10 @@ fn rtp_type(ctype: &str, width: u32) -> Result<&'static str> {
         || ctype.contains("size_t");
     let ty = match (ctype, width) {
         ("float", 32) => "float",
+        // A bool alias may have any spelling. Its control bit travels
+        // in the same byte the host supplies for the scalar.
         (_, 8 | 1) if unsigned => "uint8",
-        (_, 8) => "int8",
+        (_, 8 | 1) => "int8",
         (_, 16) if unsigned => "unsigned short",
         (_, 16) => "short",
         (_, 32) if unsigned => "unsigned int",
@@ -978,6 +980,20 @@ mod tests {
             ],
             "{graph}"
         );
+    }
+
+    #[test]
+    fn a_boolean_alias_keeps_its_byte_transport_with_one_control_bit() {
+        let render = |width| {
+            let mut part = partition();
+            part.kernels[1].ports[2].kind = AiePortKind::Scalar {
+                ctype: "Gate".into(),
+                width,
+                value: ScalarBinding::Runtime("n".into()),
+            };
+            render_with_control(&part, Some(SimMain::default()), false).files
+        };
+        assert_eq!(render(1), render(8));
     }
 
     #[test]

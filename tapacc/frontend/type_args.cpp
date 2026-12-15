@@ -124,7 +124,11 @@ ScalarType::ScalarType(const clang::ASTContext& ctx, clang::QualType type)
 
 uint64_t ScalarType::Width() const {
   // The declaration can expose W before the layout is instantiated.
-  return HasDeclaredWidth() ? width_ : BitWidth(ctx_, type_);
+  if (HasDeclaredWidth()) return width_;
+  // bool and enums with a bool underlying type use one control bit.
+  if (type_->isIntegralOrEnumerationType() && !type_->isIncompleteType())
+    return ctx_.getIntWidth(type_);
+  return BitWidth(ctx_, type_);
 }
 
 bool ScalarType::CanForwardFrom(clang::QualType source) const {

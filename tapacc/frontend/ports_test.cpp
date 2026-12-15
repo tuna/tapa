@@ -213,6 +213,7 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
     struct ap_ufixed {
       unsigned short v;
     };
+    enum class Enable : bool { Off, On };
     using Fraction = ap_ufixed<13, 5>;
     using Vector = tapa::vec_t<Fraction, 3>;
     using Nested = tapa::vec_t<tapa::vec_t<unsigned _BitInt(7), 3>, 2>;
@@ -222,12 +223,13 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
                tapa::istream<unsigned _BitInt(17)>& y,
                tapa::mmap<_BitInt(17)> z, tapa::istream<Vector>& packed,
                tapa::ostreams<Nested, 2>& nested, tapa::mmap<Vector> memory,
-               Vector scalar) {}
+               Vector scalar, tapa::istream<Enable>& enabled,
+               tapa::mmap<bool> flags) {}
   )cpp");
   const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 17u);
-  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 8,  13, 13,
-                             16, 17, 17, 32, 39, 42, 48, 48};
+  ASSERT_EQ(ports.size(), 19u);
+  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 1,  13, 13, 16,
+                             17, 17, 32, 39, 42, 48, 48, 8,  8};
   for (size_t index = 0; index < ports.size(); ++index) {
     EXPECT_EQ(ports[index].width, widths[index]) << ports[index].name;
   }

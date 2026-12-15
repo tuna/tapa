@@ -72,7 +72,7 @@ documented for those three stages.
 | `--cflags FLAG` / `-c FLAG` | Compiler flag for the kernel (e.g., `-Iinclude`). Repeat the flag for multiple. |
 | `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Also takes `TASK:TARGET` mappings, see `analyze`. |
 | `-j N` / `--jobs N` | Number of parallel HLS jobs. |
-| `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeatable. |
+| `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeatable. Check older [Boolean scalar ports](api.md#boolean-scalar-ports) against the generated templates. |
 | `--aie-sim {x86sim,aiesim}` | Build only the AI Engine graph, with no HLS run, as a package directory at `--output` (a new path or a directory marked by an earlier `--aie-sim` build) for `x86simulator` or the cycle-approximate `aiesimulator`. The host program runs it with `--bitstream=<package>`: against `x86simulator` live, its PL tasks in software; against `aiesimulator` as a replay of a software run, checked and timed. See [AI Engine Tasks](../howto/aie.md). |
 
 ### Example
@@ -350,7 +350,7 @@ and skips them when collecting files for a package.
 | Flag | Description |
 |------|-------------|
 | `--output FILE` / `-o FILE` | Output file path (default: `work.xo` for the Vitis target, `work.zip` for the other targets and for a top on the AI Engine with no PL kernel); a missing `.xo` or `.zip` suffix is appended. |
-| `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeat the flag for multiple paths. Not available after `tapa floorplan`. |
+| `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeat the flag for multiple paths. Not available after `tapa floorplan`. See [Boolean scalar ports](api.md#boolean-scalar-ports) for the eight-bit replacement warning. |
 
 ### Example
 

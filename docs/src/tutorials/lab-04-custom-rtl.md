@@ -99,6 +99,11 @@ The XO this step packs still holds the empty template for `Rsqrt`, so `tapa` war
 
 Write or adapt your RTL files so their port declarations match the generated templates. Each time you run `tapa pack --custom-rtl`, TAPA checks the ports in replacement `.v` modules against the shells in `work.out/template/`. It warns about mismatches and continues packaging. Resolve any reported mismatches before moving to hardware.
 
+If you have an older eight-bit input for a [Boolean scalar](../reference/api.md#boolean-scalar-ports),
+repeat Step 4 and match the new one-bit input. If the logic inside the
+module still needs eight bits, zero-extend the value there. For example,
+declare `input wire enable` and use `wire [7:0] legacy_enable = {7'b0, enable};`.
+
 For stream ports, a write transfers data on a rising clock edge only when
 both `*_write` and `*_full_n` are asserted. A producer may hold a pending
 write while `*_full_n` is low; keep its data stable until the write is

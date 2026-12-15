@@ -118,6 +118,21 @@ class executable {
 tapa::task().invoke(MyKernel, tapa::executable("my_kernel.xo"), arg1, arg2);
 ```
 
+### Boolean scalar ports
+
+A `bool` or an enum with underlying type `bool` uses one control bit as a
+scalar task argument. The host and AI Engine runtime parameters still
+carry each value in one byte.
+
+```admonish warning
+Custom RTL templates use one-bit inputs for these scalars. If your
+replacement uses an older eight-bit port, rerun `tapa compile` to
+regenerate the templates and update the port to match. For a recognized
+`.v` replacement, `tapa pack --custom-rtl` warns about the width mismatch
+and continues. Verilog zero-extends a generated unsigned one-bit signal
+connected to the old eight-bit input.
+```
+
 ---
 
 ## Streams
@@ -143,9 +158,9 @@ For `ap_int<W>`, the host restores the sign extension used by vendor
 arithmetic when unpacking stream elements and vector lanes or forwarding
 equal-width integer arguments between tasks.
 
-A `bool` or an enum with underlying type `bool` occupies a byte in a
-stream or frame, including each lane of a nested `tapa::vec_t`. For
-example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and
+A `bool` or an enum with underlying type `bool` occupies a byte in an
+mmap, stream or frame, including each lane of a nested `tapa::vec_t`.
+For example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and
 a 25-bit FIFO wire including EoT.
 
 Host queues keep values aligned for their C++ type. The stream transport
