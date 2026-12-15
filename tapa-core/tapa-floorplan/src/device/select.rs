@@ -2,7 +2,7 @@
 //!
 //! The per-part tables are checked-in JSON, embedded with `include_str!` so
 //! selection never depends on the source tree being present at runtime. Adding
-//! a device is a new `*.json` plus one [`TABLES`] entry; the V80 file is the
+//! a device is a new `*.json` plus one `TABLES` entry. The V80 file is the
 //! exception, holding one table per SLASH shell.
 
 use std::sync::OnceLock;
@@ -161,7 +161,57 @@ pub fn select_device_with_shell(
 mod tests {
     use super::*;
 
-    use crate::device::model::PlacementStyle;
+    use crate::device::model::{PlacementStyle, Slot};
+    use tapa_ir::{Area, Resource};
+
+    fn assert_tag(device: &Device, tag: &str, expected: (u32, u32)) {
+        let slots: Vec<_> = device.slots_with_tag(tag).map(|s| (s.x, s.y)).collect();
+        assert_eq!(slots, [expected], "{} {tag}", device.key);
+    }
+
+    fn dynamic_region(key: &str, platform: &str) -> Device {
+        let device = select_device(key).expect("platform device");
+        assert_eq!(device.platform_name.as_deref(), Some(platform), "{key}");
+        assert_eq!(
+            device.user_pblock_name.as_deref(),
+            Some("pblock_dynamic_region"),
+            "{key}"
+        );
+        device
+    }
+
+    // U280 and U55C split the 32 HBM banks across the two slots in row zero.
+    fn assert_hbm_banks(device: &Device) {
+        for index in 0..32 {
+            assert_tag(
+                device,
+                &format!("HBM[{index}]"),
+                (u32::from(index >= 16), 0),
+            );
+        }
+    }
+
+    fn assert_all_resources(device: &Device) {
+        for resource in Resource::ALL {
+            assert!(
+                device.plans_resource(resource),
+                "{} {resource:?}",
+                device.key
+            );
+        }
+    }
+
+    // Counts follow Area's field order.
+    fn assert_resources(slot: &Slot, [lut, ff, bram_18k, dsp, uram]: [u64; 5]) {
+        let expected = Area {
+            lut,
+            ff,
+            bram_18k,
+            dsp,
+            uram,
+        };
+        assert_eq!(slot.area, expected, "slot ({},{})", slot.x, slot.y);
+    }
 
     #[test]
     fn same_v80_part_selects_distinct_shells_and_preserves_result_keys() {
@@ -169,42 +219,33 @@ mod tests {
         let service = select_device_with_shell(part, Some("service")).expect("service");
         let compute = select_device_with_shell(part, Some("compute")).expect("compute");
         assert_eq!(service.key, "v80_service");
-        assert_eq!(
-            select_device("v80").expect("default service-shell alias"),
-            service
-        );
-        assert_eq!(
-            select_device(&service.key).expect("service result"),
-            service
-        );
-        assert_eq!(
-            select_device_with_shell(part, None).expect("default shell"),
-            service
-        );
-        assert_eq!(
-            select_device(part).expect("part-only lookup").key,
-            service.key
-        );
         assert_eq!(compute.key, "v80_compute");
-        assert_eq!(
-            select_device(&compute.key).expect("result restoration"),
-            compute
-        );
+        for (query, expected) in [
+            ("v80", &service),
+            (&service.key, &service),
+            (part, &service),
+            (&compute.key, &compute),
+        ] {
+            assert_eq!(
+                &select_device(query).expect("part or result key"),
+                expected,
+                "{query}"
+            );
+            assert_eq!(
+                &select_device_with_shell(query, None).expect("default shell"),
+                expected,
+                "{query}"
+            );
+        }
         assert_eq!(
             select_device_with_shell("v80_compute", Some("service")).expect("explicit shell"),
             service
-        );
-        assert_eq!(
-            select_device_with_shell("v80_compute", None).expect("preserve result key"),
-            compute
         );
         assert_eq!(service.slot(0, 0).expect("SLR0").area.lut, 0);
         assert!(compute.slot(0, 0).expect("SLR0").area.lut > 0);
         for index in 0..12 {
             let tag = format!("DDR[{index}]");
-            let slots: Vec<_> = compute.slots_with_tag(&tag).collect();
-            assert_eq!(slots.len(), 1);
-            assert_eq!(slots[0].y, if index < 3 { 2 } else { 1 });
+            assert_tag(&compute, &tag, (0, if index < 3 { 2 } else { 1 }));
         }
         for (part, shell) in [
             (part, "unknown"),
@@ -270,48 +311,26 @@ mod tests {
         // Absent policy fields keep the shared defaults: pblock placement,
         // every resource budgeted, the caller-derived ceiling.
         assert_eq!(device.placement, PlacementStyle::Pblock);
-        for resource in tapa_ir::Resource::ALL {
-            assert!(device.plans_resource(resource));
-        }
+        assert_all_resources(&device);
         assert_eq!(device.usage_ceiling, None);
         assert_eq!((device.cols, device.rows), (2, 3));
         let slot = device.slot(0, 0).expect("slot (0,0)");
-        assert_eq!(slot.area.lut, 220_800);
-        assert_eq!(slot.area.ff, 441_600);
-        assert_eq!(slot.area.bram_18k, 768);
-        assert_eq!(slot.area.dsp, 1440);
-        assert_eq!(slot.area.uram, 128);
+        assert_resources(slot, [220_800, 441_600, 768, 1_440, 128]);
         assert_eq!(slot.wire_cap.north, 11_520);
         assert_eq!(slot.wire_cap.east, 40_320);
     }
 
     #[test]
     fn u280_external_interfaces_have_exact_unique_slots() {
-        let device = select_device("u280").expect("u280 resolves");
-        assert_eq!(
-            device.platform_name.as_deref(),
-            Some("xilinx_u280_gen3x16_xdma_1_202211_1")
-        );
-        assert_eq!(
-            device.user_pblock_name.as_deref(),
-            Some("pblock_dynamic_region")
-        );
-        for index in 0..32 {
-            let tag = format!("HBM[{index}]");
-            let slots = device.slots_with_tag(&tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!(slots[0].y, 0, "{tag} belongs in the memory-facing row");
-            assert_eq!(slots[0].x, u32::from(index >= 16));
-        }
+        let device = dynamic_region("u280", "xilinx_u280_gen3x16_xdma_1_202211_1");
+        assert_hbm_banks(&device);
         for (tag, expected) in [
             ("DDR[0]", (1, 0)),
             ("DDR[1]", (1, 1)),
             ("CLK_RST", (1, 0)),
             ("S_AXI_CONTROL", (1, 1)),
         ] {
-            let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!((slots[0].x, slots[0].y), expected);
+            assert_tag(&device, tag, expected);
         }
     }
 
@@ -337,35 +356,23 @@ mod tests {
         assert_eq!(device.user_pblock_name.as_deref(), Some("pblock_slash"));
 
         let slr0 = device.slot(0, 0).expect("SLR0 slot");
-        assert_eq!(slr0.area, tapa_ir::Area::default());
+        assert_eq!(slr0.area, Area::default());
         assert!(slr0.tags.is_empty());
         assert_eq!(slr0.wire_cap.north, 18_870);
         assert_eq!(slr0.pblock_ranges, ["CLOCKREGION_X0Y0:CLOCKREGION_X0Y0"]);
 
         let slr1 = device.slot(0, 1).expect("SLR1 slot");
-        assert_eq!(slr1.area.lut, 129_760);
-        assert_eq!(slr1.area.ff, 259_520);
-        assert_eq!(slr1.area.dsp, 752);
-        assert_eq!(slr1.area.bram_18k, 408);
         // The SLASH RM pblock exposes 96 URAM288 sites in SLR1.
-        assert_eq!(slr1.area.uram, 96);
+        assert_resources(slr1, [129_760, 259_520, 408, 752, 96]);
         // BRAM/URAM are physical placement capacities on V80 as well.
-        assert!(device.plans_resource(tapa_ir::Resource::Bram18k));
-        assert!(device.plans_resource(tapa_ir::Resource::Uram));
-        assert!(device.plans_resource(tapa_ir::Resource::Lut));
-        assert!(device.plans_resource(tapa_ir::Resource::Ff));
-        assert!(device.plans_resource(tapa_ir::Resource::Dsp));
+        assert_all_resources(&device);
         assert_eq!(slr1.wire_cap.south, 18_870);
         assert_eq!(slr1.wire_cap.north, 18_870);
         assert_eq!(slr1.pblock_ranges, ["CLOCKREGION_X0Y5:CLOCKREGION_X9Y7"]);
 
         let slr2 = device.slot(0, 2).expect("SLR2 slot");
-        assert_eq!(slr2.area.lut, 707_808);
-        assert_eq!(slr2.area.ff, 1_415_616);
-        assert_eq!(slr2.area.dsp, 3_120);
-        assert_eq!(slr2.area.bram_18k, 1_950);
         // The remaining 496 URAM288 sites are in SLR2 (592 total).
-        assert_eq!(slr2.area.uram, 496);
+        assert_resources(slr2, [707_808, 1_415_616, 1_950, 3_120, 496]);
         assert_eq!(slr2.wire_cap.south, 18_870);
         assert_eq!(
             slr2.pblock_ranges,
@@ -381,9 +388,7 @@ mod tests {
         let device = select_device("v80").expect("v80 resolves");
         for index in 0..64 {
             let tag = format!("HBM[{index}]");
-            let slots = device.slots_with_tag(&tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify one SLASH endpoint");
-            assert_eq!((slots[0].x, slots[0].y), (0, 2), "{tag}");
+            assert_tag(&device, &tag, (0, 2));
         }
         // The routed RM places DDR NoC NMUs on both usable SLRs: DDR[1] is
         // SLR1, while DDR[0], DDR[2], and DDR[3] are SLR2. The control NSU is
@@ -396,9 +401,7 @@ mod tests {
             ("DDR[3]", 2),
             ("S_AXI_CONTROL", 2),
         ] {
-            let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify one SLASH RM endpoint");
-            assert_eq!((slots[0].x, slots[0].y), (0, expected_y), "{tag}");
+            assert_tag(&device, tag, (0, expected_y));
         }
         assert_eq!(
             device.slots_with_tag("CLK_RST").count(),
@@ -493,27 +496,11 @@ mod tests {
     /// the other two.
     #[test]
     fn u55c_external_interfaces_have_exact_unique_slots() {
-        let device = select_device("u55c").expect("u55c resolves");
+        let device = dynamic_region("u55c", "xilinx_u55c_gen3x16_xdma_3_202210_1");
         assert_eq!(device.part_num, "xcu55c-fsvh2892-2L-e");
-        assert_eq!(
-            device.platform_name.as_deref(),
-            Some("xilinx_u55c_gen3x16_xdma_3_202210_1")
-        );
-        assert_eq!(
-            device.user_pblock_name.as_deref(),
-            Some("pblock_dynamic_region")
-        );
-        for index in 0..32 {
-            let tag = format!("HBM[{index}]");
-            let slots = device.slots_with_tag(&tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!(slots[0].y, 0, "{tag} belongs in the memory-facing row");
-            assert_eq!(slots[0].x, u32::from(index >= 16));
-        }
+        assert_hbm_banks(&device);
         for tag in ["CLK_RST", "S_AXI_CONTROL"] {
-            let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!((slots[0].x, slots[0].y), (1, 1));
+            assert_tag(&device, tag, (1, 1));
         }
         // The U55C carries no DDR, so a `sp=...:DDR[0]` binding must fail to
         // resolve rather than land somewhere plausible.
@@ -541,11 +528,7 @@ mod tests {
             (1, 2, 178_080, 1392, 432, 192),
         ] {
             let slot = device.slot(x, y).expect("slot");
-            assert_eq!(slot.area.lut, lut, "({x},{y}) lut");
-            assert_eq!(slot.area.ff, lut * 2, "({x},{y}) ff");
-            assert_eq!(slot.area.dsp, dsp, "({x},{y}) dsp");
-            assert_eq!(slot.area.bram_18k, bram_18k, "({x},{y}) bram");
-            assert_eq!(slot.area.uram, uram, "({x},{y}) uram");
+            assert_resources(slot, [lut, lut * 2, bram_18k, dsp, uram]);
             assert!(!slot.pblock_ranges.is_empty(), "({x},{y}) ranges");
         }
         // SLL budget is 6 registers per LAGUNA site, and the shell takes a
@@ -582,15 +565,7 @@ mod tests {
     /// PCIe/XDMA control interface enters — occupies SLR1's right half.
     #[test]
     fn u250_external_interfaces_have_exact_unique_slots() {
-        let device = select_device("u250").expect("u250 resolves");
-        assert_eq!(
-            device.platform_name.as_deref(),
-            Some("xilinx_u250_gen3x16_xdma_4_1_202210_1")
-        );
-        assert_eq!(
-            device.user_pblock_name.as_deref(),
-            Some("pblock_dynamic_region")
-        );
+        let device = dynamic_region("u250", "xilinx_u250_gen3x16_xdma_4_1_202210_1");
         for (tag, expected) in [
             ("DDR[0]", (1, 0)),
             // SLR1's right half is entirely shell, so the interfaces that
@@ -601,9 +576,7 @@ mod tests {
             ("CLK_RST", (0, 1)),
             ("S_AXI_CONTROL", (0, 1)),
         ] {
-            let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!((slots[0].x, slots[0].y), expected, "{tag}");
+            assert_tag(&device, tag, expected);
         }
     }
 
@@ -623,43 +596,29 @@ mod tests {
     #[test]
     fn u250_slots_carry_the_platform_dynamic_region() {
         let device = select_device("u250").expect("u250 resolves");
-        for (x, y, pblock, lut) in [
-            (0, 0, "CLOCKREGION_X0Y0:CLOCKREGION_X3Y3", 216_960),
-            (1, 0, "CLOCKREGION_X4Y0:CLOCKREGION_X7Y3", 206_880),
-            (0, 1, "CLOCKREGION_X0Y4:CLOCKREGION_X3Y7", 213_120),
-            // The shell: no user fabric at all, hence no tag either.
-            (1, 1, "CLOCKREGION_X4Y4:CLOCKREGION_X7Y7", 0),
-            (0, 2, "CLOCKREGION_X0Y8:CLOCKREGION_X3Y11", 216_960),
-            (1, 2, "CLOCKREGION_X4Y8:CLOCKREGION_X7Y11", 202_200),
-            (0, 3, "CLOCKREGION_X0Y12:CLOCKREGION_X3Y15", 216_960),
-            (1, 3, "CLOCKREGION_X4Y12:CLOCKREGION_X7Y15", 215_040),
+        // The two 4-column bands align vertically throughout all four
+        // SLRs. SLL placement relies on their physical overlap.
+        assert_eq!((device.cols, device.rows), (2, 4));
+        for (x, y, lut) in [
+            (0, 0, 216_960),
+            (1, 0, 206_880),
+            (0, 1, 213_120),
+            (1, 1, 0), // shell only
+            (0, 2, 216_960),
+            (1, 2, 202_200),
+            (0, 3, 216_960),
+            (1, 3, 215_040),
         ] {
             let slot = device.slot(x, y).expect("slot");
-            assert_eq!(slot.pblock_ranges, vec![pblock.to_string()], "({x},{y})");
+            let (left, bottom) = (4 * x, 4 * y);
+            let pblock = format!(
+                "CLOCKREGION_X{left}Y{bottom}:CLOCKREGION_X{}Y{}",
+                left + 3,
+                bottom + 3
+            );
+            assert_eq!(slot.pblock_ranges, [pblock], "({x},{y})");
             assert_eq!(slot.area.lut, lut, "({x},{y})");
             assert_eq!(slot.area.ff, lut * 2, "({x},{y})");
-        }
-        // Every column is cut at the same place in every row, so a vertical
-        // hop always joins slots that physically overlap. `border_capacity`,
-        // the pipeline planner's SLR-hop register budget, and the XDC's
-        // `USER_SLL_REG` guidance all depend on that.
-        for slot in &device.slots {
-            let columns: Vec<&str> = slot.pblock_ranges[0]
-                .split(':')
-                .map(|end| end.split('Y').next().expect("CLOCKREGION_X<n>Y<m>"))
-                .collect();
-            let expected: [&str; 2] = if slot.x == 0 {
-                ["CLOCKREGION_X0", "CLOCKREGION_X3"]
-            } else {
-                ["CLOCKREGION_X4", "CLOCKREGION_X7"]
-            };
-            assert_eq!(
-                columns.as_slice(),
-                expected.as_slice(),
-                "slot ({},{}) breaks column alignment",
-                slot.x,
-                slot.y,
-            );
         }
     }
 
@@ -714,9 +673,7 @@ mod tests {
         let slot = device.slot(0, 0).expect("slot (0,0)");
         assert_eq!(slot.pblock_ranges, ["CLOCKREGION_X0Y1:CLOCKREGION_X4Y2"]);
         for tag in ["CLK_RST", "S_AXI_CONTROL"] {
-            let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
-            assert_eq!(slots.len(), 1, "{tag} must identify exactly one slot");
-            assert_eq!((slots[0].x, slots[0].y), (0, 0), "{tag}");
+            assert_tag(&device, tag, (0, 0));
         }
     }
 
@@ -735,7 +692,7 @@ mod tests {
                         continue;
                     }
                     assert!(
-                        seen.insert(tag.clone()),
+                        seen.insert(tag.as_str()),
                         "{key}: tag {tag} appears on more than one slot"
                     );
                 }
@@ -746,37 +703,23 @@ mod tests {
     #[test]
     fn u280_platform_slot_capacities_are_precollected() {
         let device = select_device("u280").expect("u280 resolves");
-        let expected = [
-            ((0, 0), (220_800, 441_600, 768, 1_440, 128)),
-            ((0, 1), (220_800, 441_600, 768, 1_536, 128)),
-            ((0, 2), (220_800, 441_600, 768, 1_536, 128)),
-            ((1, 0), (164_160, 328_320, 432, 1_224, 192)),
-            ((1, 1), (142_080, 284_160, 384, 1_248, 192)),
-            ((1, 2), (161_760, 323_520, 432, 1_320, 192)),
-        ];
-        for ((x, y), (lut, ff, bram_18k, dsp, uram)) in expected {
-            let slot = device.slot(x, y).expect("precollected slot");
-            assert_eq!(
-                (
-                    slot.area.lut,
-                    slot.area.ff,
-                    slot.area.bram_18k,
-                    slot.area.dsp,
-                    slot.area.uram,
-                ),
-                (lut, ff, bram_18k, dsp, uram),
-                "slot ({x},{y})",
-            );
+        for ((x, y), counts) in [
+            ((0, 0), [220_800, 441_600, 768, 1_440, 128]),
+            ((0, 1), [220_800, 441_600, 768, 1_536, 128]),
+            ((0, 2), [220_800, 441_600, 768, 1_536, 128]),
+            ((1, 0), [164_160, 328_320, 432, 1_224, 192]),
+            ((1, 1), [142_080, 284_160, 384, 1_248, 192]),
+            ((1, 2), [161_760, 323_520, 432, 1_320, 192]),
+        ] {
+            assert_resources(device.slot(x, y).expect("precollected slot"), counts);
         }
 
-        assert_eq!(device.slot(0, 0).expect("slot").wire_cap.north, 11_520);
-        assert_eq!(device.slot(0, 1).expect("slot").wire_cap.south, 11_520);
-        assert_eq!(device.slot(0, 1).expect("slot").wire_cap.north, 11_520);
-        assert_eq!(device.slot(0, 2).expect("slot").wire_cap.south, 11_520);
-        assert_eq!(device.slot(1, 0).expect("slot").wire_cap.north, 5_277);
-        assert_eq!(device.slot(1, 1).expect("slot").wire_cap.south, 5_277);
-        assert_eq!(device.slot(1, 1).expect("slot").wire_cap.north, 7_253);
-        assert_eq!(device.slot(1, 2).expect("slot").wire_cap.south, 7_253);
+        for (x, y, capacity) in [(0, 0, 11_520), (0, 1, 11_520), (1, 0, 5_277), (1, 1, 7_253)] {
+            let bottom = device.slot(x, y).expect("lower slot");
+            let top = device.slot(x, y + 1).expect("upper slot");
+            assert_eq!(bottom.wire_cap.north, capacity, "({x},{y}) north");
+            assert_eq!(top.wire_cap.south, capacity, "above ({x},{y}) south");
+        }
     }
 
     #[test]
