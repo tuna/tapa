@@ -488,7 +488,7 @@ impl AiePartition {
             pl_less,
         };
         partition.assign_locations(graph)?;
-        partition.assign_plio_widths(graph, &projected, &builder.declarations)?;
+        partition.assign_plio_widths(graph, &expanded, &builder.declarations)?;
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
         let pl = (project_pl && !partition.graph_only())
@@ -527,8 +527,8 @@ impl AiePartition {
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
             let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
-            let kind = &expanded.live[name].kind;
-            if matches!(kind, ScopeKind::Mixed | ScopeKind::HostOnly) {
+            let body = &expanded.live[name];
+            if body.kind != ScopeKind::Retain {
                 let next = call
                     .args
                     .iter()
@@ -537,7 +537,7 @@ impl AiePartition {
                 let local = local();
                 append_scope(&mut scope, &local);
                 let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
-                let inlined = matches!(kind, ScopeKind::Mixed).then_some(def);
+                let inlined = body.inlined().then_some(def);
                 let prefix = if inlined.is_some() || memories.is_empty() {
                     *prefix
                 } else {
@@ -1064,7 +1064,7 @@ impl AiePartition {
     fn assign_plio_widths<'g>(
         &mut self,
         graph: &'g TaskGraph,
-        projected: &TaskGraph,
+        expanded: &Expansion<'_>,
         declarations: &PortDeclarations<'_>,
     ) -> Result<(), AieError> {
         if !graph
@@ -1120,13 +1120,14 @@ impl AiePartition {
                         request(plio, Some((child, port.as_str())))?;
                     }
                 }
-                // Only inlined tasks lift local FIFOs into the top scope.
-                let inlined = (!projected.tasks.contains_key(child)).then_some(def);
-                if def.level == TaskLevel::Lower || (inlined.is_none() && next.is_empty()) {
+                // Only a forwarded crossing or a lifted local FIFO can
+                // contribute another width request below this call.
+                let local = expanded.live[child].lifts_fifos().then_some(def);
+                if def.level == TaskLevel::Lower || (local.is_none() && next.is_empty()) {
                     return Ok(None);
                 }
                 append_scope(&mut path, &instance.canonical_name(child, index));
-                Ok(Some((def, (path.len(), inlined, Cow::Owned(next)))))
+                Ok(Some((def, (path.len(), local, Cow::Owned(next)))))
             },
         )?;
         for (index, (input, width, ..)) in requests {
@@ -1289,7 +1290,10 @@ pub struct MemoryCrossing {
 enum ScopeKind {
     #[default]
     Retain,
-    Mixed,
+    // Internal FIFOs lift through consecutive inlined scopes.
+    Mixed {
+        lifts_fifos: bool,
+    },
     HostOnly,
 }
 
@@ -1310,6 +1314,14 @@ struct Leaves<'g> {
 }
 
 impl Leaves<'_> {
+    fn inlined(&self) -> bool {
+        matches!(self.kind, ScopeKind::Mixed { .. })
+    }
+
+    fn lifts_fifos(&self) -> bool {
+        matches!(self.kind, ScopeKind::Mixed { lifts_fifos: true })
+    }
+
     /// Unresolved names need a visit to diagnose the bad binding.
     fn skips_body(&self, call: &TaskInstance) -> bool {
         self.empty_inputs
@@ -1345,6 +1357,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     ..Leaves::default()
                 };
                 let mut empty = upper && task.fifos.is_empty();
+                let mut lifts_fifos = false;
                 if upper {
                     for (child, calls) in &task.tasks {
                         if calls.is_empty() {
@@ -1362,6 +1375,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         below.pl |= child.pl;
                         below.aie |= child.aie;
                         below.memory |= child.memory;
+                        lifts_fifos |= child.lifts_fifos();
                         let copies = Saturating(calls.len());
                         below.kernels += child.kernels * copies;
                         below.host_entries += child.host_entries * copies;
@@ -1387,7 +1401,8 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                 }
                 let mixed = (aie && below.pl) || (!aie && below.aie);
                 if name != graph.top && mixed {
-                    below.kind = ScopeKind::Mixed;
+                    lifts_fifos |= task.fifos.values().any(|f| f.depth.is_some());
+                    below.kind = ScopeKind::Mixed { lifts_fifos };
                     expanded.rewrite = true;
                 } else {
                     below.slots = Saturating(1);
@@ -1406,10 +1421,8 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         expanded.live.entry(name).or_default();
     }
     for owner in wide {
-        expansion_counts(graph, owner, |child, _| {
-            expanded.live[child].kind == ScopeKind::Mixed
-        })
-        .map_err(|error| AieError(error.to_string()))?;
+        expansion_counts(graph, owner, |child, _| expanded.live[child].inlined())
+            .map_err(|error| AieError(error.to_string()))?;
     }
     Ok(expanded)
 }
@@ -1428,7 +1441,7 @@ fn by_fabric<'g>(
     inline_uppers(
         graph,
         &expanded.live,
-        |s| s.kind == ScopeKind::Mixed,
+        Leaves::inlined,
         // Before substitution only literal arguments are independent of
         // the enclosing scope. A name might still create a crossing.
         |s| s.empty_inputs.as_ref().is_some_and(BTreeSet::is_empty),

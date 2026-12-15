@@ -537,9 +537,13 @@ and its simulator entry point. The runtime writes `rtp.txt` in the order
 the entry point reads host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
-partition and the physical PL kernel. It builds the host schedule from
-the original task graph and stores it as `host_tasks` in `tapa.json` for
-cosimulation or `manifest.json` for an AI Engine simulator.
+partition and the physical PL kernel. PLIO width requests follow the
+original stream bindings. When no crossing enters a subtree, the compiler
+visits it only if inlining lifts an internal FIFO from it.
+
+The compiler builds the host schedule from the original task graph. It
+stores the schedule as `host_tasks` in `tapa.json` for cosimulation or in
+`manifest.json` for an AI Engine simulator.
 The plan starts with the top body and lists calls in source preorder. Each
 entry assigns a call to PL or AI Engine, or expands an upper body with a
 local instance name and its direct call count. When the host expands a

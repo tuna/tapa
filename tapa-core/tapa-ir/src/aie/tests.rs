@@ -389,6 +389,15 @@ fn an_empty_instance_name_keeps_its_own_stream_bindings() {
 #[test]
 fn plio_widths_follow_only_the_instances_on_each_crossing() {
     let mut g = upper_task_graph();
+    // Width requests on Pipe must not expand an unrelated inlined
+    // hierarchy that reaches an empty body 2^32 times.
+    let empty = json!({"level":"upper", "synth":"aie"});
+    let tree = graph(doubled_hierarchy("hls", &empty)).tasks;
+    let top = &mut g.tasks.get_mut("Top").unwrap().tasks;
+    top.insert("H32".into(), tree["Owner"].tasks["H32"].clone());
+    g.tasks
+        .extend(tree.into_iter().filter(|(name, _)| name.starts_with('H')));
+
     let inc = g.tasks.get_mut("Inc").expect("leaf");
     inc.ports[0].aie_plio = Some(128);
     inc.ports[1].aie_plio = Some(32);
