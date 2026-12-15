@@ -261,24 +261,24 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
 
 #[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
-    let tb = xsim(&hls_spec(), 3);
-    let step_idx = tb
-        .find("stream_in_have_next_s = tapa_stream_istream_step(")
-        .expect("istream step");
-    let posedge_idx = tb[..step_idx]
-        .rfind("always @(posedge ap_clk) begin")
-        .expect("posedge stream block");
-    assert!(
-        tb.contains("stream_in_have_next_s = tapa_stream_istream_step("),
-        "{tb}"
-    );
-    assert!(tb.contains("stream_in_have_s && stream_read_s,"), "{tb}");
-    assert!(
-        tb.contains("stream_in_have_s <= stream_in_have_next_s;"),
-        "{tb}"
-    );
-    assert!(!tb[..step_idx].contains("always @(negedge ap_clk) begin"));
-    assert!(posedge_idx < step_idx);
+    let mut spec = hls_spec();
+    spec.args.push(stream(
+        3,
+        "next_s",
+        StreamDir::In,
+        StreamProtocol::ApFifo,
+        16,
+    ));
+    let tb = xsim(&spec, 3);
+    // A temporary for s used to alias the held valid bit of next_s.
+    assert_eq!(tb.matches("reg stream_in_have_next_s ").count(), 1);
+    let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
+    for name in ["s", "next_s"] {
+        assert!(block.contains(&format!("stream_in_have_{name} && stream_read_{name},")));
+        assert!(block.contains(&format!("stream_in_have_{name} <= got;")));
+    }
+    assert_eq!(block.matches("got = tapa_stream_istream_step(").count(), 2);
+    assert!(!tb.contains("always @(negedge ap_clk) begin"));
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
     assert!(tb.contains("always @(posedge ap_clk) begin"), "{tb}");
     assert!(
-        tb.contains("got_stream_s = tapa_stream_try_read(\"s\", stream_in_bytes_s);"),
+        tb.contains("got = tapa_stream_try_read(\"s\", stream_in_bytes_s);"),
         "{tb}"
     );
     assert!(
@@ -374,10 +374,7 @@ fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
         "{tb}"
     );
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
-    assert!(
-        !tb.contains("stream_in_have_s = tapa_stream_istream_step("),
-        "{tb}"
-    );
+    assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
 
 #[test]

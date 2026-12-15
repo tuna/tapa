@@ -533,6 +533,9 @@ that samples `ap_ready` or completion. They retire stream transfers on
 the completion edge before finishing. A stream output transfers with
 `write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
 asserted for AXIS. A held write keeps its place until the handshake.
+XSim keeps each input's refill result local to the sampling block. An
+HLS FIFO can consume and refill on the same edge, even when another
+input is named `next_q` alongside `q`. AXIS inputs refill when empty.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.

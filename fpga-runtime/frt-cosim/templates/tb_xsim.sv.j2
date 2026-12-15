@@ -112,9 +112,6 @@ endfunction
 {% for arg in args.inputs %}
 reg [{{ arg.width_bytes * 8 - 1 }}:0] stream_in_data_{{ arg.ident }} = 0;
 reg stream_in_have_{{ arg.ident }} = 0;
-{% if mode == "hls" %}
-reg stream_in_have_next_{{ arg.ident }} = 0;
-{% endif %}
 byte unsigned stream_in_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
 {% if arg.axis %}
 reg stream_in_tlast_{{ arg.ident }} = 0;
@@ -196,7 +193,6 @@ wire stream_out_tlast_{{ arg.ident }};
 {% endif %}
 );
 
-integer i;
 initial begin
 {% if mode == "vitis" %}
   if ($bits(dut.s_axi_control_AWADDR) < {{ required_control_width }})
@@ -292,7 +288,7 @@ always @(posedge ap_clk) begin
       lane = axi_{{ arg.ident }}_lane(req);
       tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
       m_axi_{{ arg.ident }}_RDATA <= '0;
-      for (i = 0; i < req.bytes; i = i + 1) begin
+      for (int i = 0; i < req.bytes; i = i + 1) begin
         m_axi_{{ arg.ident }}_RDATA[(lane+i)*8 +: 8] <= axi_{{ arg.ident }}_bytes[i];
       end
       m_axi_{{ arg.ident }}_RLAST <= (req.len == 0);
@@ -312,7 +308,7 @@ always @(posedge ap_clk) begin
     lane = axi_{{ arg.ident }}_lane(req);
     // Read-modify-write only the requested bytes, preserving inactive strobes.
     tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
-    for (i = 0; i < req.bytes; i = i + 1) begin
+    for (int i = 0; i < req.bytes; i = i + 1) begin
       if (m_axi_{{ arg.ident }}_WSTRB[lane+i])
         axi_{{ arg.ident }}_bytes[i] = m_axi_{{ arg.ident }}_WDATA[(lane+i)*8 +: 8];
     end
@@ -340,27 +336,43 @@ always @(posedge ap_clk) begin
 
 end
 
-{% if mode == "hls" %}
 always @(posedge ap_clk) begin
 {% for arg in args.inputs %}
-  stream_in_have_next_{{ arg.ident }} = tapa_stream_istream_step(
-      "{{ arg.name }}",
-      stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
-      stream_in_bytes_{{ arg.ident }});
-  stream_in_have_{{ arg.ident }} <= stream_in_have_next_{{ arg.ident }};
-  if (stream_in_have_next_{{ arg.ident }}) begin
-    for (i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
-      stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
-    end
-{% if arg.axis %}
-    stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
+{% if mode == "hls" %}
+  begin
+    bit got;
+    got = tapa_stream_istream_step(
+        "{{ arg.name }}",
+        stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
+        stream_in_bytes_{{ arg.ident }});
+{% else %}
+  if (ap_rst_n && !stream_in_have_{{ arg.ident }}) begin
+    bit got;
+    got = tapa_stream_try_read("{{ arg.name }}", stream_in_bytes_{{ arg.ident }});
 {% endif %}
-    stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
+    stream_in_have_{{ arg.ident }} <= got;
+    if (got) begin
+      for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
+        stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
+      end
+{% if mode == "hls" %}
+      stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
+{% endif %}
+{% if arg.axis %}
+      stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
+{% endif %}
+    end
   end
+{% if mode == "vitis" %}
+  if (stream_in_have_{{ arg.ident }} && stream_ready_{{ arg.ident }}) begin
+    stream_in_have_{{ arg.ident }} <= 1'b0;
+  end
+{% endif %}
 {% endfor %}
 
 {% for arg in args.outputs %}
-  for (i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
+{% if mode == "hls" %}
+  for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
     stream_out_bytes_{{ arg.ident }}[i] = byte'(stream_out_data_{{ arg.ident }} >> (i * 8));
   end
   stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_eos_{{ arg.ident }}};
@@ -368,37 +380,10 @@ always @(posedge ap_clk) begin
       "{{ arg.name }}",
       stream_out_full_n_{{ arg.ident }} && stream_out_write_{{ arg.ident }},
       stream_out_bytes_{{ arg.ident }});
-{% endfor %}
-end
 {% else %}
-always @(posedge ap_clk) begin
-{% for arg in args.inputs %}
-  if (ap_rst_n && !stream_in_have_{{ arg.ident }}) begin
-    bit got_stream_{{ arg.ident }};
-    got_stream_{{ arg.ident }} = tapa_stream_try_read("{{ arg.name }}", stream_in_bytes_{{ arg.ident }});
-    stream_in_have_{{ arg.ident }} <= got_stream_{{ arg.ident }};
-    if (got_stream_{{ arg.ident }}) begin
-      for (i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
-        stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
-      end
-{% if arg.axis %}
-      stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
-{% endif %}
-    end
-  end
-  if (stream_in_have_{{ arg.ident }} && stream_ready_{{ arg.ident }}) begin
-    stream_in_have_{{ arg.ident }} <= 1'b0;
-  end
-{% endfor %}
-
-{% for arg in args.outputs %}
-  // A beat transfers when tvalid and the tready the DUT saw at this same edge
-  // are both high. tready is registered, so it must also be what decides
-  // whether to consume: pairing tvalid with a freshly sampled
-  // `tapa_stream_can_write` consumes beats the DUT is still holding
-  // (duplicating them) and skips beats the DUT already released (losing them).
+  // Commit only on the registered ready seen by the DUT at this edge.
   if (stream_out_valid_{{ arg.ident }} && stream_out_ready_{{ arg.ident }}) begin
-    for (i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
+    for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
       stream_out_bytes_{{ arg.ident }}[i] = stream_out_data_{{ arg.ident }}[i*8 +: 8];
     end
 {% if arg.axis %}
@@ -411,9 +396,9 @@ always @(posedge ap_clk) begin
   end
   // Sampled after the push so the next cycle's tready accounts for it.
   stream_out_ready_{{ arg.ident }} <= tapa_stream_can_write("{{ arg.name }}");
+{% endif %}
 {% endfor %}
 end
-{% endif %}
 
 initial begin
 {% if mode == "hls" %}
