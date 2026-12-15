@@ -625,6 +625,32 @@ TEST(StreamCompletionTest, HybridOutputCountsAndPadsTheLastFrame) {
   EXPECT_TRUE(data->empty());
 }
 
+TEST(StreamCompletionTest, ReplayOwnsBothEndsOfAFeedbackStreamForOneRun) {
+  tapa::stream<int, 1> queue("feedback");
+  queue.write(13);
+  const auto record = [&](bool reads) {
+    auto use = internal::stream_access::use(queue, reads);
+    return std::static_pointer_cast<internal::base_queue<int>>(
+        use.queue->copy(use.task_reads));
+  };
+  auto input = record(true);
+  auto output = record(false);
+  queue.write(queue.read() + 1);
+
+  const auto finish = [](auto& copy, int expected) {
+    ASSERT_FALSE(copy->empty());
+    EXPECT_EQ(copy->pop().val, expected);
+    copy->close();
+    EXPECT_TRUE(copy->pop().eot);
+    const auto path = copy->frt_path();
+    copy.reset();
+    EXPECT_FALSE(fs::exists(path));
+  };
+  finish(input, 13);
+  finish(output, 14);
+  EXPECT_EQ(queue.read(), 14);
+}
+
 TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
   EXPECT_DEATH(
       {

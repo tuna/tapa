@@ -180,15 +180,13 @@ class base_queue : public type_erased_queue,
  protected:
   using type_erased_queue::type_erased_queue;
 
-  // What every push shows the stream log and a recorder of pushes.
   void observe(const elem_t<T>& elem) {
     this->maybe_log(elem);
-    if (recorder_ && !record_pops_) recorder_->push(elem);
+    if (auto copy = pushes_.lock()) copy->push(elem);
   }
 
-  // What every pop shows a recorder of pops.
   void observe_pop(const elem_t<T>& elem) {
-    if (recorder_ && record_pops_) recorder_->push(elem);
+    if (auto copy = pops_.lock()) copy->push(elem);
   }
 
   void log_leftovers(int n) final override {
@@ -199,8 +197,8 @@ class base_queue : public type_erased_queue,
   }
 
  private:
-  std::shared_ptr<stream_copy<T>> recorder_;
-  bool record_pops_ = false;
+  // The run owns the copies. A feedback queue can supply both endpoints.
+  std::weak_ptr<stream_copy<T>> pushes_, pops_;
 };
 
 template <typename T>
@@ -917,9 +915,9 @@ type_erased_queue::Queue base_queue<T>::forward(std::function<void()>& run,
 
 template <typename T>
 type_erased_queue::Queue base_queue<T>::copy(bool reads) {
-  recorder_ = std::make_shared<stream_copy<T>>(this->get_name());
-  record_pops_ = reads;
-  return recorder_;
+  auto copy = std::make_shared<stream_copy<T>>(this->get_name());
+  (reads ? pops_ : pushes_) = copy;
+  return copy;
 }
 
 // Concrete streams and arrays can provide independent queues for PLIOs.

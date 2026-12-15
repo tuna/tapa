@@ -470,8 +470,10 @@ Engine compiler licence. It reads each input in full when it starts, so it
 cannot be fed as the data flows: the host program runs the whole design in
 software, keeping a copy of each PL↔AI Engine stream, and then the
 simulator replays the copies of the inputs. For a top with no PL kernel the
-copies are of its stream arguments: the frames software simulation read
-from each input and wrote to each output. The graph's entry point posts
+copies record the frames software simulation read from each input and
+wrote to each output. If a feedback queue supplies both ports, replay
+records its reads and writes separately. The run releases the copies
+even when the host keeps the original streams. The graph's entry point posts
 every input frame before the run and room for as many output frames as
 software simulation wrote; the kernels must report that many. A replay runs
 from `tapa::invoke`; the host fills the input streams before it and drains
