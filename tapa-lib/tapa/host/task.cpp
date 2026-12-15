@@ -26,6 +26,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include <sys/mman.h>
 #include <time.h>
@@ -50,26 +51,26 @@ struct instance {
   // instance under a detached one, joined or not: the tasks a detached
   // upper task invokes are detached with it.
   bool detached = false;
-  invoke_slot slot;
-  // Its path once known: its slot names it, or its body's function does.
-  std::string path;
-  bool resolved = false;
   int invokes = 0;
+  // A child keeps its slot only until its body supplies the function name.
+  std::variant<std::string, invoke_slot> location;
   std::map<const void*, int> task_invokes;
+  std::function<void()> body;
 };
 
 // The top-level task's body, which runs outside any scheduled task and
 // whose path is empty; reset when an invoke starts.
 instance root_instance;
-// The instance whose body this thread (or coroutine) runs, null in the
-// top-level task's.
-thread_local instance* current_instance = nullptr;
+thread_local instance* current_instance = &root_instance;
 
-instance& running_instance() {
-  return current_instance != nullptr ? *current_instance : root_instance;
+// The body and its identity move together to one worker. Once running, the
+// instance stays in place even when its coroutine yields.
+void run_instance(instance& task) {
+  current_instance = &task;
+  task.body();
 }
 
-void enqueue(bool detach, std::function<void()> run);
+void enqueue(instance&& task);
 
 // The invoke and parameter binding their arguments now (see
 // `binding_log_prefix`).
@@ -80,21 +81,16 @@ thread_local int binding_param = 0;
 
 void schedule(bool detach, const std::function<void()>& f,
               const invoke_slot* slot) {
-  detach = detach || running_instance().detached;
+  const auto& parent = *current_instance;
   instance self;
-  self.detached = detach;
+  self.detached = detach || parent.detached;
   if (slot) {
-    self.slot = *slot;
-  } else {
-    self.path = running_instance().path;
-    self.resolved = true;
+    self.location = *slot;
+  } else if (const auto* path = std::get_if<std::string>(&parent.location)) {
+    self.location = *path;
   }
-  // The scheduler moves each invocation to one worker. Its instance
-  // lives with the callable, including while a coroutine is suspended.
-  enqueue(detach, [self = std::move(self), run = f]() mutable {
-    current_instance = &self;
-    run();
-  });
+  self.body = f;
+  enqueue(std::move(self));
 }
 
 std::string join_path(const std::string& parent, const std::string& child) {
@@ -102,28 +98,21 @@ std::string join_path(const std::string& parent, const std::string& child) {
 }
 
 std::string instance_path(const char* function) {
-  instance& self = running_instance();
-  if (&self == &root_instance) return "";
-  if (!self.resolved) {
-    self.path = join_path(self.slot.parent,
-                          !self.slot.name.empty()
-                              ? self.slot.name
-                              : std::string(function) + "_" +
-                                    std::to_string(self.slot.task_index));
-    self.resolved = true;
+  auto& location = current_instance->location;
+  if (const auto* slot = std::get_if<invoke_slot>(&location)) {
+    const auto name = slot->name.empty() ? std::string(function) + "_" +
+                                               std::to_string(slot->task_index)
+                                         : slot->name;
+    location = join_path(slot->parent, name);
   }
-  return self.path;
+  return std::get<std::string>(location);
 }
 
 invoke_slot next_invoke_slot(const char* invoker, const void* task,
                              const std::string& name) {
-  instance& self = running_instance();
-  invoke_slot slot;
-  slot.parent = instance_path(invoker);
-  slot.name = name;
-  slot.index = self.invokes++;
-  slot.task_index = self.task_invokes[task]++;
-  return slot;
+  instance& self = *current_instance;
+  return {instance_path(invoker), name, self.invokes++,
+          self.task_invokes[task]++};
 }
 
 void reset_root_instance() { root_instance = instance(); }
@@ -687,9 +676,7 @@ void signal_handler(int signal) {
   pool->send(signal);
 }
 
-void enqueue(bool detach, function<void()> run) {
-  pool->add_task(detach, std::move(run));
-}
+void enqueue(instance&& task) { pool->add_task(std::move(task)); }
 
 }  // namespace
 
@@ -762,13 +749,14 @@ void end_if_invoke_ended() {
   }
 }
 
-void enqueue(bool detach, std::function<void()> f) {
+void enqueue(instance&& task) {
   std::unique_lock<std::mutex> lock(internal::mtx);
   const uint64_t invoke = thread_invoke != 0 ? thread_invoke : invokes_begun;
-  auto run = [invoke, f = std::move(f)] {
+  const bool detach = task.detached;
+  auto run = [invoke, task = std::move(task)]() mutable {
     thread_invoke = invoke;
     try {
-      f();
+      run_instance(task);
     } catch (const invoke_ended&) {
     }
   };

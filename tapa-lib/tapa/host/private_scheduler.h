@@ -8,11 +8,12 @@
 // A single OS thread that owns a set of coroutines and round-robins them.
 
 class worker {
-  std::queue<function<void()>> tasks;
+  std::queue<instance> tasks;
   mutex mtx;
   condition_variable task_cv;
   bool done = false;
   std::atomic_int signal{0};
+  const function<void()> joined;
   std::thread thread;
 
   void run() {
@@ -29,13 +30,15 @@ class worker {
         }
 
         while (!tasks.empty()) {
+          auto start = [this, task = std::move(tasks.front())](
+                           pull_type& handle) mutable {
+            current_handle = &handle;
+            run_instance(task);
+            if (!task.detached) joined();
+          };
           // Allow large local arrays on a task's stack.
-          coroutines.emplace_back(
-              coroutine_stack(8 * 1024 * 1024),
-              [f = std::move(tasks.front())](pull_type& handle) {
-                current_handle = &handle;
-                f();
-              });
+          coroutines.emplace_back(coroutine_stack(8 * 1024 * 1024),
+                                  std::move(start));
           tasks.pop();
         }
       }
@@ -44,7 +47,7 @@ class worker {
       for (auto it = coroutines.begin(); it != coroutines.end();) {
         (*it)();
         current_handle = nullptr;
-        current_instance = nullptr;
+        current_instance = &root_instance;
         if (*it) {
           ++it;
         } else {
@@ -55,12 +58,13 @@ class worker {
   }
 
  public:
-  worker() : thread([this] { run(); }) {}
+  explicit worker(function<void()> joined)
+      : joined(std::move(joined)), thread([this] { run(); }) {}
 
-  void add_task(function<void()> f) {
+  void add_task(instance&& task) {
     {
       unique_lock lock(this->mtx);
-      this->tasks.push(std::move(f));
+      this->tasks.push(std::move(task));
     }
     this->task_cv.notify_one();
   }
@@ -113,24 +117,22 @@ class thread_pool {
       worker_count = get_physical_core_count();
     }
     if (worker_count == 0) worker_count = 1;
-    for (size_t i = 0; i < worker_count; ++i) workers.emplace_back();
+    for (size_t i = 0; i < worker_count; ++i) {
+      workers.emplace_back([this] {
+        unique_lock lock(worker_mtx);
+        if (--joined_tasks == 0) wait_cv.notify_all();
+      });
+    }
     it = workers.begin();
   }
 
-  void add_task(bool detach, function<void()> f) {
+  void add_task(instance&& task) {
     unique_lock lock(this->worker_mtx);
-    if (detach) {
-      it->add_task(std::move(f));
-    } else {
-      it->add_task([this, f = std::move(f)] {
-        f();
-        unique_lock lock(this->worker_mtx);
-        if (--this->joined_tasks == 0) this->wait_cv.notify_all();
-      });
-      // The worker cannot decrement this until worker_mtx is released.
-      // Count only after enqueueing succeeds.
-      ++this->joined_tasks;
-    }
+    const bool join = !task.detached;
+    it->add_task(std::move(task));
+    // The worker cannot decrement this until worker_mtx is released.
+    // Count only after enqueueing succeeds.
+    if (join) ++joined_tasks;
     ++it;
     if (it == this->workers.end()) it = this->workers.begin();
   }
