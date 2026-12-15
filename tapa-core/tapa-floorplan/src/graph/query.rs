@@ -122,7 +122,12 @@ impl FloorGraph {
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
     ) -> Result<Self, GraphError> {
-        build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, None)
+        let control = control.filter(|_| {
+            flat.tasks
+                .get(&flat.top)
+                .is_some_and(|top| !top.tasks.is_empty())
+        });
+        build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, &[])
     }
 
     /// Build from the shared physical projection, retaining original upper
@@ -142,7 +147,7 @@ impl FloorGraph {
             noc,
             control,
             global_anchor,
-            Some(projection),
+            &projection.occurrences,
         )
     }
 }

@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tapa_ir::task::PortDeclarations;
-use tapa_ir::transforms::FlatProjection;
+use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
-    floorplanned_fifo_storage_depth, global_controller_instance_name,
-    local_controller_instance_name, Area, ControlChannel, FifoBindings, FifoEndpoint, MemoryBank,
-    TaskGraph,
+    floorplanned_fifo_storage_depth, global_controller_instance_name, Area, ControlChannel,
+    FifoBindings, FifoEndpoint, MemoryBank, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -17,7 +16,7 @@ use crate::graph::floor_graph::{
 };
 
 use super::control_channels;
-use super::validate::{matched_memory_interfaces, reserve_rtl_names};
+use super::validate::{generated_aliases, matched_memory_interfaces};
 
 /// Share declaration lookups across stream, memory and control connections.
 struct FloorGraphBuilder<'g> {
@@ -38,7 +37,7 @@ pub(super) fn build_with_scopes(
     noc: &BTreeSet<MemoryBank>,
     control: Option<ControlInterface>,
     global_anchor: Option<&str>,
-    projection: Option<&FlatProjection>,
+    occurrences: &[TaskOccurrence],
 ) -> Result<FloorGraph, GraphError> {
     let top = flat
         .tasks
@@ -67,30 +66,19 @@ pub(super) fn build_with_scopes(
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
     let axi_nets = builder.add_memory_interfaces(&interfaces, noc)?;
-    let has_children = projection.map_or(!top.tasks.is_empty(), |p| p.occurrences.len() > 1);
-    let aliases = reserve_rtl_names(
+    let aliases = generated_aliases(
         top,
         &builder.vertices,
         &builder.co_located,
         &interfaces,
-        control.filter(|_| has_children),
-        projection,
+        control,
+        occurrences,
     )?;
-
-    // An async bridge is co-located with the task it serves. Its local
-    // FIFO wires stay in the leaf's slot and only AXI crosses the fabric.
-    for (interface, expected) in interfaces {
-        if let Some(bridge) = &interface.bridge_instance {
-            builder.co_located.push(CoLocatedInstance {
-                name: bridge.clone(),
-                host: expected.task_vertex,
-                apart_from: None,
-            });
-        }
-    }
-    let control_nets = match aliases {
-        Some(aliases) => builder.add_control_interface(aliases, global_anchor)?,
-        None => Vec::new(),
+    builder.co_located.extend(aliases);
+    let control_nets = if control.is_some() {
+        builder.add_control_interface(global_anchor)?
+    } else {
+        Vec::new()
     };
     Ok(FloorGraph {
         vertices: builder.vertices,
@@ -334,7 +322,6 @@ impl FloorGraphBuilder<'_> {
     /// Expand distributed control into the global controller vertex and control nets.
     fn add_control_interface(
         &mut self,
-        aliases: Vec<String>,
         global_anchor: Option<&str>,
     ) -> Result<Vec<ControlNet>, GraphError> {
         let global_name = global_controller_instance_name().to_string();
@@ -355,22 +342,10 @@ impl FloorGraphBuilder<'_> {
             nmus: 0,
         });
         self.index.insert(global_name, global);
-        self.co_located
-            .extend(aliases.into_iter().map(|name| CoLocatedInstance {
-                name,
-                host: global,
-                apart_from: None,
-            }));
 
         let mut nets = Vec::new();
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
             let canonical = &self.vertices[child].name;
-            self.co_located.push(CoLocatedInstance {
-                name: local_controller_instance_name(canonical),
-                host: child,
-                apart_from: None,
-            });
-
             let launch_width = self.control_launch_width(definition, instance, canonical)?;
             for channel in control_channels(instance) {
                 let (src, dst, width) = match channel {

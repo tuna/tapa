@@ -6,11 +6,11 @@ use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
 use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
-use tapa_ir::transforms::FlatProjection;
+use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, axi_pipeline_instance_name, control_pipeline_instance_name,
     global_controller_instance_name, local_controller_instance_name,
-    scope_controller_instance_name, AxiEndpoint, PortBinding,
+    scope_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, PortBinding,
 };
 
 use super::control_channels;
@@ -19,96 +19,96 @@ use crate::graph::floor_graph::{
     Vertex, CONTROL_S_AXI_INSTANCE,
 };
 
-/// Claim every placement and RTL name once, before adding generated aliases.
-/// Only a graph with distributed control needs the global controller aliases.
-pub(super) fn reserve_rtl_names(
+/// Reserve every generated RTL name and attach each co-located instance
+/// to its placement vertex while its owner is still known.
+pub(super) fn generated_aliases(
     top: &tapa_ir::Task,
     vertices: &[Vertex],
     fifo_aliases: &[CoLocatedInstance],
     interfaces: &[(&MemoryInterface, ExpectedMemoryEndpoint)],
     control: Option<ControlInterface>,
-    projection: Option<&FlatProjection>,
-) -> Result<Option<Vec<String>>, GraphError> {
+    occurrences: &[TaskOccurrence],
+) -> Result<Vec<CoLocatedInstance>, GraphError> {
     let mut occupied = OccupiedNames::declared(top, vertices, fifo_aliases)?;
-    for &(interface, _) in interfaces {
+    let mut aliases = Vec::new();
+    let mut alias = |name, host| {
+        aliases.push(CoLocatedInstance {
+            name,
+            host,
+            apart_from: None,
+        });
+    };
+    for &(interface, expected) in interfaces {
+        let port = &interface.endpoint.top_port;
         for (channel, _) in interface.channel_widths.enabled_channels() {
-            occupied.generate(
+            occupied.claim(
                 axi_pipeline_instance_name(&interface.endpoint, channel),
-                format!(
-                    "{channel:?} AXI pipeline for `{}`",
-                    interface.endpoint.top_port
-                ),
+                NameOwner::Axi(channel, port),
             )?;
         }
-        if let Some(bridge) = &interface.bridge_instance {
-            occupied.generate(
-                bridge.clone(),
-                format!("async mmap bridge for `{}`", interface.endpoint.top_port),
-            )?;
+        if let Some(bridge) = interface.bridge_instance.as_deref() {
+            // A bridge's local FIFO stays with the leaf. Only AXI crosses.
+            occupied.claim(bridge, NameOwner::Bridge(port))?;
+            alias(bridge.to_owned(), expected.task_vertex);
         }
     }
 
     let Some(control) = control else {
-        return Ok(None);
+        return Ok(aliases);
     };
-    // The memory pass has now established each bridge as an RTL alias.
-    for name in interfaces
-        .iter()
-        .filter_map(|(m, _)| m.bridge_instance.as_deref())
-    {
-        *occupied.0.get_mut(name).expect("reserved bridge") = NameOwner::Alias(name);
-    }
-    occupied.generate(
-        global_controller_instance_name().to_string(),
-        "global controller",
+    // The global controller is the next and last placement vertex.
+    let global = vertices.len();
+    occupied.claim(
+        global_controller_instance_name(),
+        NameOwner::Fixed("global controller"),
     )?;
-    let mut aliases = Vec::new();
     if control.has_s_axi_control {
-        occupied.generate(CONTROL_S_AXI_INSTANCE.to_string(), "S-AXI control block")?;
-        aliases.push(CONTROL_S_AXI_INSTANCE.to_string());
-    }
-    for (vertex, (_, _, instance)) in vertices.iter().zip(top.invocations()) {
-        let canonical = &vertex.name;
-        occupied.generate(
-            local_controller_instance_name(canonical),
-            format!("local controller for `{canonical}`"),
+        occupied.claim(
+            CONTROL_S_AXI_INSTANCE,
+            NameOwner::Fixed("S-AXI control block"),
         )?;
+        alias(CONTROL_S_AXI_INSTANCE.to_owned(), global);
+    }
+    for (child, (_, _, instance)) in top.invocations().enumerate() {
+        let canonical = &vertices[child].name;
+        let local = local_controller_instance_name(canonical);
+        occupied.claim(local.clone(), NameOwner::Local(canonical))?;
+        alias(local, child);
         for channel in control_channels(instance) {
-            occupied.generate(
+            occupied.claim(
                 control_pipeline_instance_name(canonical, channel),
-                format!("{channel:?} pipeline for `{canonical}`"),
+                NameOwner::Control(channel, canonical),
             )?;
         }
     }
-    if let Some(projection) = projection {
-        for scope in projection
-            .occurrences
-            .iter()
-            .filter(|occurrence| occurrence.parent.is_some() && occurrence.flat_endpoint.is_none())
-        {
-            for name in [
-                scope_controller_instance_name(&scope.global_name),
-                local_controller_instance_name(&scope.global_name),
-            ] {
-                occupied.generate(
-                    name.clone(),
-                    format!("upper controller for `{}`", scope.global_name),
-                )?;
-                aliases.push(name);
-            }
+    for scope in occurrences
+        .iter()
+        .filter(|o| o.parent.is_some() && o.flat_endpoint.is_none())
+    {
+        for name in [
+            scope_controller_instance_name(&scope.global_name),
+            local_controller_instance_name(&scope.global_name),
+        ] {
+            occupied.claim(name.clone(), NameOwner::Upper(&scope.global_name))?;
+            alias(name, global);
         }
     }
-    Ok(Some(aliases))
+    Ok(aliases)
 }
 
 /// Placement, RTL and XDC share one namespace. Borrow the logical identity
 /// and render a diagnostic only when two different owners claim a spelling.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum NameOwner<'a> {
     Vertex(&'a Vertex),
     Stream(&'a str),
     Alias(&'a str),
-    Generated(String),
+    Fixed(&'static str),
+    Axi(AxiChannel, &'a str),
+    Bridge(&'a str),
+    Local(&'a str),
+    Control(ControlChannel, &'a str),
+    Upper(&'a str),
 }
 
 #[derive(Default)]
@@ -124,9 +124,9 @@ impl<'a> OccupiedNames<'a> {
         let mut occupied = Self::default();
         let mut declare =
             |name: &'a str, rtl: String, owner: NameOwner<'a>| -> Result<(), GraphError> {
-                occupied.claim(Cow::Borrowed(name), owner.clone())?;
+                occupied.claim(name, owner)?;
                 if name != rtl {
-                    occupied.claim(Cow::Owned(rtl), owner)?;
+                    occupied.claim(rtl, owner)?;
                 }
                 Ok(())
             };
@@ -160,24 +160,13 @@ impl<'a> OccupiedNames<'a> {
         Ok(occupied)
     }
 
-    fn generate(&mut self, name: String, owner: impl Into<String>) -> Result<(), GraphError> {
-        self.claim(Cow::Owned(name), NameOwner::Generated(owner.into()))
-    }
-
-    /// Declarations may use a single spelling for both logical and RTL
-    /// identity. A generated name must always be fresh.
-    fn claim(&mut self, name: Cow<'a, str>, owner: NameOwner<'a>) -> Result<(), GraphError> {
-        match self.0.entry(name) {
-            Entry::Occupied(entry) if matches!(owner, NameOwner::Generated(_)) => {
-                Err(GraphError::GeneratedNameCollision {
-                    generated: entry.key().to_string(),
-                    existing: entry.get().description(),
-                })
-            }
-            Entry::Occupied(entry) if entry.get() != &owner => {
-                Err(entry.get().conflict(&owner, entry.key().to_string()))
-            }
-            Entry::Occupied(_) => Ok(()),
+    fn claim(
+        &mut self,
+        name: impl Into<Cow<'a, str>>,
+        owner: NameOwner<'a>,
+    ) -> Result<(), GraphError> {
+        match self.0.entry(name.into()) {
+            Entry::Occupied(entry) => entry.get().conflict(owner, entry.key()),
             Entry::Vacant(entry) => {
                 entry.insert(owner);
                 Ok(())
@@ -187,21 +176,32 @@ impl<'a> OccupiedNames<'a> {
 }
 
 impl NameOwner<'_> {
-    fn conflict(&self, other: &Self, name: String) -> GraphError {
-        match (self, other) {
+    /// A declaration may claim its own spelling twice. Generated names
+    /// must always be fresh, including multiple aliases of one upper scope.
+    fn conflict(self, other: Self, name: &str) -> Result<(), GraphError> {
+        if !matches!(other, Self::Vertex(_) | Self::Stream(_) | Self::Alias(_)) {
+            return Err(GraphError::GeneratedNameCollision {
+                generated: name.to_owned(),
+                existing: self.description(),
+            });
+        }
+        if self == other {
+            return Ok(());
+        }
+        Err(match (self, other) {
             (Self::Vertex(a), Self::Vertex(b)) if a.materialize && b.materialize => {
                 GraphError::SanitizedNameCollision {
                     first: a.name.clone(),
                     second: b.name.clone(),
-                    sanitized: name,
+                    sanitized: name.to_owned(),
                 }
             }
             _ => GraphError::NameConflict {
-                name,
+                name: name.to_owned(),
                 first: self.description(),
                 second: other.description(),
             },
-        }
+        })
     }
 
     fn description(&self) -> String {
@@ -209,7 +209,12 @@ impl NameOwner<'_> {
             Self::Vertex(vertex) => format!("placement vertex `{}`", vertex.name),
             Self::Stream(name) => format!("stream `{name}`"),
             Self::Alias(name) => format!("co-located RTL instance `{name}`"),
-            Self::Generated(owner) => owner.clone(),
+            Self::Fixed(owner) => (*owner).to_owned(),
+            Self::Axi(channel, port) => format!("{channel:?} AXI pipeline for `{port}`"),
+            Self::Bridge(port) => format!("async mmap bridge for `{port}`"),
+            Self::Local(name) => format!("local controller for `{name}`"),
+            Self::Control(channel, name) => format!("{channel:?} pipeline for `{name}`"),
+            Self::Upper(name) => format!("upper controller for `{name}`"),
         }
     }
 }

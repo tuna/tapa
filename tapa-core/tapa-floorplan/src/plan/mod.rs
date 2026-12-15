@@ -283,13 +283,9 @@ fn prepare_plan(state: &WorkState, inputs: &PlanInputs) -> Result<(Device, Floor
         derived_projection = flatten_with_origins(&state.graph)?;
         &derived_projection
     };
-    let active_control = inputs.control.filter(|_| {
-        state
-            .graph
-            .tasks
-            .get(&state.graph.top)
-            .is_some_and(|top| top.level == tapa_ir::TaskLevel::Upper && !top.tasks.is_empty())
-    });
+    // Only a top with children needs distributed control. Even calls to
+    // empty upper tasks need controllers, although they have no flat leaves.
+    let active_control = inputs.control.filter(|_| projection.occurrences.len() > 1);
     let control_anchor = active_control
         .map(|control| select_control_anchor(&device, control))
         .transpose()?
