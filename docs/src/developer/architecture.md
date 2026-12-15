@@ -548,8 +548,10 @@ the PL kernel and software simulation. Only diagnostics reconstruct
 the full source path from these names. Each PL or AI Engine call lists
 stream arguments in declaration order, expanding each bundle in ascending
 channel order. A slot holds the PLIO name for a crossing and `null` for
-a private stream. Each recorded `async_mmap` has one binding at its
-parameter index. An AI Engine memory crossing takes that binding once.
+a private stream. The top resolves names against the crossing table.
+Nested tasks use their own bindings even when the instance name is empty.
+Each recorded `async_mmap` has one binding at its parameter index.
+An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging.

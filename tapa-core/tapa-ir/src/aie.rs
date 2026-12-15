@@ -516,7 +516,7 @@ impl AiePartition {
         // Keep both spellings of the path through the last retained scope.
         // A mixed scope joins the next retained name before sanitization.
         let root = (0, IdentifierPrefix::default());
-        let mut stack = vec![(Some(top), 0, root, BTreeMap::new(), calls)];
+        let mut stack = vec![(None, 0, root, Cow::Borrowed(&plios), calls)];
         while let Some((owner, end, prefix, bindings, calls)) = stack.last_mut() {
             let Some((name, index, call)) = calls.next() else {
                 stack.pop();
@@ -537,8 +537,8 @@ impl AiePartition {
                 let local = local();
                 append_scope(&mut scope, &local);
                 let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
-                let mixed = matches!(kind, ScopeKind::Mixed);
-                let prefix = if mixed || memories.is_empty() {
+                let inlined = matches!(kind, ScopeKind::Mixed).then_some(def);
+                let prefix = if inlined.is_some() || memories.is_empty() {
                     *prefix
                 } else {
                     // The next component starts after the separator that
@@ -546,7 +546,7 @@ impl AiePartition {
                     let next_start = scope.len() + usize::from(!scope.is_empty());
                     (next_start, parent.append(&mut kernel, &scope[start..]))
                 };
-                stack.push((mixed.then_some(def), scope.len(), prefix, next, calls));
+                stack.push((inlined, scope.len(), prefix, Cow::Owned(next), calls));
                 continue;
             }
 
@@ -1105,7 +1105,7 @@ impl AiePartition {
         let top = task(graph, &graph.top)?;
         let mut path = String::new();
         top.visit_instances(
-            (0, Some(top), BTreeMap::new()),
+            (0, None, Cow::Borrowed(&plios)),
             |(end, owner, bindings), (child, index, instance)| {
                 path.truncate(*end);
                 let def = task(graph, child)?;
@@ -1121,12 +1121,12 @@ impl AiePartition {
                     }
                 }
                 // Only inlined tasks lift local FIFOs into the top scope.
-                let mixed = !projected.tasks.contains_key(child);
-                if def.level == TaskLevel::Lower || (!mixed && next.is_empty()) {
+                let inlined = (!projected.tasks.contains_key(child)).then_some(def);
+                if def.level == TaskLevel::Lower || (inlined.is_none() && next.is_empty()) {
                     return Ok(None);
                 }
                 append_scope(&mut path, &instance.canonical_name(child, index));
-                Ok(Some((def, (path.len(), mixed.then_some(def), next))))
+                Ok(Some((def, (path.len(), inlined, Cow::Owned(next)))))
             },
         )?;
         for (index, (input, width, ..)) in requests {
@@ -1227,8 +1227,8 @@ fn host_calls<'g>(
 /// Stream index and direction as seen from the AI Engine.
 type DataPlio = (usize, bool);
 
-/// Forwarded streams keep their PLIO. Only a mixed scope that gets
-/// inlined or the top itself can introduce a new crossing.
+/// The root borrows the crossing table. Nested calls receive only their
+/// bound ports. An inlined task may also lift one of its local FIFOs.
 fn bound_plio(
     arg: &Arg,
     owner: Option<&Task>,
@@ -1239,9 +1239,6 @@ fn bound_plio(
     let (local, _) = arg.stream_endpoint()?;
     if let Some(&plio) = bindings.get(local) {
         return Some(plio);
-    }
-    if path.is_empty() {
-        return plios.get(local).copied();
     }
     owner?.fifos.get(local)?.depth?;
     plios.get(scoped_name(path, local).as_str()).copied()

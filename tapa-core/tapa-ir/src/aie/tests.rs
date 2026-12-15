@@ -360,6 +360,33 @@ fn upper_task_graph() -> TaskGraph {
 }
 
 #[test]
+fn an_empty_instance_name_keeps_its_own_stream_bindings() {
+    // Store calls an AI Engine sink on the private Add -> Store net.
+    // Its formal a_q shadows the unrelated Load -> Add crossing.
+    let mut g = vadd_graph(64);
+    let mut input = stream("istream", "in", 64);
+    input["aie_plio"] = json!(128);
+    g.tasks.extend(
+        graph(json!({
+            "Store": {"level": "upper", "ports": [stream("istream", "a_q", 64)],
+                "tasks": {"Sink": [{"args": {"in": arg("a_q", "istream")}}]}},
+            "Sink": leaf(&json!([input]), "aie")
+        }))
+        .tasks,
+    );
+    let top = &mut g.tasks.get_mut("Top").unwrap().tasks;
+    let store = &mut top.get_mut("Store").unwrap()[0];
+    store.name = Some(String::new());
+    store.args = BTreeMap::from([("a_q".into(), Arg::named("c_q", ArgCategory::Istream))]);
+    g.validate().unwrap();
+    let part = partition_of(&g);
+    let pl = part.pl_projection(&g).unwrap();
+    assert_eq!(pl.tasks["Top"].port("a_q").unwrap().aie_plio, Some(64));
+    let calls = part.host_tasks(&g).unwrap();
+    assert!(matches!(calls.last(), Some(HostTask::Aie {streams, ..}) if streams == &[None]));
+}
+
+#[test]
 fn plio_widths_follow_only_the_instances_on_each_crossing() {
     let mut g = upper_task_graph();
     let inc = g.tasks.get_mut("Inc").expect("leaf");
