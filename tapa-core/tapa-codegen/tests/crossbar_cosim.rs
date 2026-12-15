@@ -1,4 +1,4 @@
-//! Verilator cosim of the M-AXI crossbar codegen puts behind a memory that
+//! Cosim of the M-AXI crossbar codegen puts behind a memory that
 //! several tasks share.
 //!
 //! Tasks sharing a memory reach it through a generated `axi_crossbar_SxM`
@@ -15,7 +15,54 @@ mod common;
 use common::graph::{design, task};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, rtl_file};
-use common::verilator::run_cosim;
+use common::verilator::{asset_source, run_cosim};
+
+/// An inner crossbar can see neither a request nor downstream readiness
+/// throughout reset. Check the first transfer in a four-state simulator.
+#[test]
+fn idle_axi_slice_accepts_the_first_request_after_reset() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let channel = "tapa_axi_register_channel.v";
+    std::fs::write(dir.path().join(channel), asset_source(channel)).unwrap();
+    let bench = r#"
+`timescale 1ns / 1ps
+module tb;
+  reg clk = 0, rst = 1, s_valid = 0, m_ready = 0;
+  wire s_data = 1;
+  wire s_ready, m_valid, m_data;
+  tapa_axi_register_channel #(.REG_TYPE(1)) dut (.*);
+  always #1 clk = !clk;
+  initial begin
+    repeat (3) @(negedge clk);
+    rst = 0;
+    @(negedge clk);
+    if ({s_ready, m_valid} !== 2'b10) $fatal(1, "slice stuck after reset");
+    s_valid = 1;
+    @(negedge clk);
+    if ({s_ready, m_valid, m_data} !== 3'b011) $fatal(1, "lost first transfer");
+    $finish;
+  end
+endmodule
+"#;
+    std::fs::write(dir.path().join("tb.sv"), bench).unwrap();
+    let build = Command::new("iverilog")
+        .current_dir(dir.path())
+        .args(["-g2012", "-o", "sim", channel, "tb.sv"])
+        .status();
+    if matches!(&build, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        eprintln!("skipping four-state AXI reset test, iverilog not found on PATH");
+        return;
+    }
+    assert!(build.unwrap().success(), "AXI slice compilation failed");
+    let run = Command::new("vvp")
+        .current_dir(dir.path())
+        .arg("sim")
+        .status()
+        .expect("run vvp");
+    assert!(run.success(), "AXI slice failed the idle reset test");
+}
 
 /// A task that writes 60 bursts of 1 to 16 words into its region (`REGION`
 /// bytes from `BASE` in each of `CHANS` channels `CHAN_BYTES` apart), and

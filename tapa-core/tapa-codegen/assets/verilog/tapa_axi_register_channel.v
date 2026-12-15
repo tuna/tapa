@@ -86,19 +86,10 @@ end else if (REG_TYPE == 1) begin : simple
     reg ready = 1'b0;
     reg valid = 1'b0;
     reg [WIDTH-1:0] data = {WIDTH{1'b0}};
-    reg valid_next;
 
     assign s_ready = ready;
     assign m_valid = valid;
     assign m_data = data;
-
-    always @* begin
-        valid_next = valid;
-        if (ready)
-            valid_next = s_valid;
-        else if (m_ready)
-            valid_next = 1'b0;
-    end
 
     always @(posedge clk) begin
         if (ready)
@@ -106,9 +97,14 @@ end else if (REG_TYPE == 1) begin : simple
         if (rst) begin
             ready <= 1'b0;
             valid <= 1'b0;
+        end else if (ready) begin
+            ready <= !s_valid;
+            valid <= s_valid;
+        end else if (m_ready) begin
+            ready <= 1'b1;
+            valid <= 1'b0;
         end else begin
-            ready <= !valid_next;
-            valid <= valid_next;
+            ready <= !valid;
         end
     end
 end else begin : bypass
