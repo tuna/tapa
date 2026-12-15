@@ -230,13 +230,13 @@ pub(super) fn thread_views(
     mm: &mut MutableModule,
     name: &str,
     source: &ModulePorts<'_>,
+    view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), BuilderError> {
     let graph = interfaces.state.data_design();
     let task = &graph.tasks[name];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = BTreeMap::<&str, Vec<_>>::new();
-    let mut view_frame = graph.indexed_view_frames();
     for binding in interfaces.declarations.bindings(name, task) {
         let (Some(name), Some(port)) = (binding.argument.name(), binding.parent_port) else {
             continue;

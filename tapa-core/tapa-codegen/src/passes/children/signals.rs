@@ -27,9 +27,9 @@ pub fn connect(
     task_name: &str,
     connections: &BTreeMap<String, MMapConnection>,
     parent: Option<&mut MutableModule>,
-    control: &mut TaskControl,
+    control: &mut TaskControl<'_>,
     pipelines: &[AxiPipeline<'_>],
-    rings: &[tapa_ir::Ring],
+    views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.state.data_design();
     let task = &graph.tasks[task_name];
@@ -41,7 +41,6 @@ pub fn connect(
     };
     let mut bindings = child_mmaps(connections, pipelines);
     let mut is_done = Vec::new();
-    let mut views = graph.indexed_view_frames();
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
         let local;
@@ -57,7 +56,9 @@ pub fn connect(
                     plan.instantiate_child(wiring.parent.as_deref_mut(), &name)?;
                 (bind(signals), reset_n)
             }
-            TaskControl::Local { fsm, wire_prefix } => {
+            TaskControl::Local {
+                fsm, wire_prefix, ..
+            } => {
                 local = InstanceSignals::for_invocation(&name, instance, wire_prefix);
                 let inst = bind(&local);
                 wiring.wire_local_child(fsm, &inst, source, &interfaces.declarations)?;
@@ -89,7 +90,7 @@ pub fn connect(
         }
     }
 
-    if let TaskControl::Local { fsm, .. } = control {
+    if let TaskControl::Local { fsm, rings, .. } = control {
         // Output rings hold done until their frames are in memory. A
         // distributed plan gates its own root controller on these wires.
         for drained in crate::passes::rings::drained_signals(rings) {

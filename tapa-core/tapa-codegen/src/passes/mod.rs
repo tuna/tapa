@@ -154,10 +154,11 @@ fn wire_prefixes(
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
-enum TaskControl {
+enum TaskControl<'a> {
     Local {
         fsm: MutableModule,
-        wire_prefix: String,
+        wire_prefix: &'a str,
+        rings: &'a [tapa_ir::Ring],
     },
     Distributed(DistributedControlPlan),
 }
@@ -169,6 +170,7 @@ pub fn instrument_task(
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
     connections: &BTreeMap<String, MMapConnection>,
+    views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let state = interfaces.state;
     let graph = state.data_design();
@@ -207,7 +209,7 @@ pub fn instrument_task(
                 !tapa_rtl::module::is_input_peek_port_with(find, &pin.name, &source.pins)
             });
         } else {
-            frames::thread_views(interfaces, &mut module, name, source)?;
+            frames::thread_views(interfaces, &mut module, name, source, views)?;
         }
         Some(module)
     } else {
@@ -218,7 +220,8 @@ pub fn instrument_task(
         Some(plan) => TaskControl::Distributed(plan),
         None => TaskControl::Local {
             fsm: crate::template::fsm_shell(&format!("{name}_fsm"))?,
-            wire_prefix: wires.child,
+            wire_prefix: &wires.child,
+            rings: &rings,
         },
     };
     children::connect(
@@ -228,7 +231,7 @@ pub fn instrument_task(
         parent.as_mut(),
         &mut control,
         &pipelines,
-        &rings,
+        views,
     )?;
     let ring_channels = fifos::instantiate_fifos(interfaces, parent.as_mut(), name)?;
     let empty = ControlNames::default();
