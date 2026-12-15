@@ -535,6 +535,11 @@ different results for mixed signed and unsigned operands.
   `tapa::u` or `tapa::i` counts to get the same conversion in synthesis.
   Oversized native shift counts can give different results in the vendor
   simulator and synthesis.
+- `xor_reduce()` and `xnor_reduce()` use the declared `W` bits in TAPA
+  software simulation and synthesized RTL. The Vitis 2025.2 C++ simulator
+  can include sign-extension bits for negative values such as
+  `ap_int<13>(-1)`. In that simulator, reduce `ap_uint<W>(x)` to get
+  the same parity as the RTL.
 - In software simulation, `lrotate(n)` and `rrotate(n)` rotate the `W` bits
   modulo `W`. A negative count reverses direction. Use counts in
   `[0, W)` for the vendor types.

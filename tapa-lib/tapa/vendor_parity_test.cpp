@@ -35,6 +35,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -102,15 +103,24 @@ std::string VendorBits(const T& x) {
   return s;
 }
 
-template <typename T>
-void SetTapa(T& x, const std::vector<bool>& bits) {
-  for (size_t b = 0; b < bits.size(); ++b)
-    x.set_bit(static_cast<int>(b), bits[b]);
+template <typename Mine, typename Theirs>
+void SetPair(Mine& mine, Theirs& theirs, const std::vector<bool>& bits) {
+  for (size_t b = 0; b < bits.size(); ++b) {
+    mine.set_bit(static_cast<int>(b), bits[b]);
+    theirs[static_cast<int>(b)] = bits[b];
+  }
 }
 
-template <typename T>
-void SetVendor(T& x, const std::vector<bool>& bits) {
-  for (size_t b = 0; b < bits.size(); ++b) x[static_cast<int>(b)] = bits[b];
+template <int W, bool S>
+using Integer = std::conditional_t<S, i<W>, u<W> >;
+template <int W, bool S>
+using VendorInteger = std::conditional_t<S, ap_int<W>, ap_uint<W> >;
+
+template <int W, bool S = false>
+auto IntegerPair(const std::vector<bool>& bits) {
+  std::pair<Integer<W, S>, VendorInteger<W, S> > pair;
+  SetPair(pair.first, pair.second, bits);
+  return pair;
 }
 
 // ---------------------------------------------------------------- layout
@@ -302,14 +312,8 @@ TEST(VendorParity, BuiltinDividend) {
   uint64_t state = 0xd1d;
   for (int r = 0; r < 64; ++r) {
     const std::vector<bool> bits = RandomBits(8, state);
-    i<8> s;
-    u<8> u8;
-    ap_int<8> vs;
-    ap_uint<8> vu8;
-    SetTapa(s, bits);
-    SetTapa(u8, bits);
-    SetVendor(vs, bits);
-    SetVendor(vu8, bits);
+    auto [s, vs] = IntegerPair<8, true>(bits);
+    auto [u8, vu8] = IntegerPair<8>(bits);
     if (s.is_zero()) continue;
     const int n = static_cast<int>(Next(state));
     const std::string where = "n=" + std::to_string(n) + " x=" + TapaBits(s);
@@ -320,135 +324,81 @@ TEST(VendorParity, BuiltinDividend) {
   }
 }
 
-template <int W>
+template <int W, bool S>
 void CheckBinaryOps(uint64_t& state, int rounds) {
+  using T = Integer<W, S>;
+  using V = VendorInteger<W, S>;
+  using Sum = Integer<W + 1, S>;
+  using VendorSum = VendorInteger<W + 1, S>;
+  using Product = Integer<2 * W, S>;
+  using VendorProduct = VendorInteger<2 * W, S>;
   for (int r = 0; r < rounds; ++r) {
-    const std::vector<bool> ba = RandomBits(W, state);
-    const std::vector<bool> bb = RandomBits(W, state);
-    u<W> a;
-    u<W> b;
-    ap_uint<W> va;
-    ap_uint<W> vb;
-    SetTapa(a, ba);
-    SetTapa(b, bb);
-    SetVendor(va, ba);
-    SetVendor(vb, bb);
-    ASSERT_EQ(TapaBits(a), VendorBits(va)) << "width " << W << " round " << r;
-    ASSERT_EQ(TapaBits(b), VendorBits(vb)) << "width " << W << " round " << r;
+    auto [a, va] = IntegerPair<W, S>(RandomBits(W, state));
+    auto [b, vb] = IntegerPair<W, S>(RandomBits(W, state));
+    SCOPED_TRACE(::testing::Message()
+                 << (S ? "i" : "u") << W << " round " << r
+                 << " a=" << TapaBits(a) << " b=" << TapaBits(b));
+    ASSERT_EQ(TapaBits(a), VendorBits(va));
+    ASSERT_EQ(TapaBits(b), VendorBits(vb));
 
-    const std::string where = "width " + std::to_string(W) + " round " +
-                              std::to_string(r) + " a=" + TapaBits(a) +
-                              " b=" + TapaBits(b);
-
-    EXPECT_EQ(TapaBits(u<W + 1>(a + b)), VendorBits(ap_uint<W + 1>(va + vb)))
-        << "add, " << where;
-    EXPECT_EQ(TapaBits(u<W + 1>(a - b)), VendorBits(ap_uint<W + 1>(va - vb)))
-        << "sub, " << where;
-    EXPECT_EQ(TapaBits(u<2 * W>(a * b)), VendorBits(ap_uint<2 * W>(va * vb)))
-        << "mul, " << where;
-    EXPECT_EQ(TapaBits(u<W>(a & b)), VendorBits(ap_uint<W>(va & vb)))
-        << "and, " << where;
-    EXPECT_EQ(TapaBits(u<W>(a | b)), VendorBits(ap_uint<W>(va | vb)))
-        << "or, " << where;
-    EXPECT_EQ(TapaBits(u<W>(a ^ b)), VendorBits(ap_uint<W>(va ^ vb)))
-        << "xor, " << where;
-    EXPECT_EQ(TapaBits(u<W>(~a)), VendorBits(ap_uint<W>(~va)))
-        << "not, " << where;
-
+    EXPECT_EQ(TapaBits(Sum(a + b)), VendorBits(VendorSum(va + vb)));
+    EXPECT_EQ(TapaBits(Sum(a - b)), VendorBits(VendorSum(va - vb)));
+    EXPECT_EQ(TapaBits(Product(a * b)), VendorBits(VendorProduct(va * vb)));
+    EXPECT_EQ(TapaBits(T(a & b)), VendorBits(V(va & vb)));
+    EXPECT_EQ(TapaBits(T(a | b)), VendorBits(V(va | vb)));
+    EXPECT_EQ(TapaBits(T(a ^ b)), VendorBits(V(va ^ vb)));
+    EXPECT_EQ(TapaBits(T(~a)), VendorBits(V(~va)));
+    EXPECT_EQ(TapaBits(T(-a)), VendorBits(V(-va)));
     if (!b.is_zero()) {
-      EXPECT_EQ(TapaBits(u<W>(a / b)), VendorBits(ap_uint<W>(va / vb)))
-          << "div, " << where;
-      EXPECT_EQ(TapaBits(u<W>(a % b)), VendorBits(ap_uint<W>(va % vb)))
-          << "mod, " << where;
+      // Division truncates toward zero. The remainder keeps the dividend's
+      // sign.
+      EXPECT_EQ(TapaBits(T(a / b)), VendorBits(V(va / vb)));
+      EXPECT_EQ(TapaBits(T(a % b)), VendorBits(V(va % vb)));
     }
 
-    // Reductions and the truth test.
-    EXPECT_EQ(a.and_reduce(), va.and_reduce()) << "and_reduce, " << where;
-    EXPECT_EQ(a.or_reduce(), va.or_reduce()) << "or_reduce, " << where;
-    EXPECT_EQ(a.xor_reduce(), va.xor_reduce()) << "xor_reduce, " << where;
+    EXPECT_EQ(a.and_reduce(), va.and_reduce());
+    EXPECT_EQ(a.or_reduce(), va.or_reduce());
+    // HLS reduces exactly W bits. The vendor simulator can include
+    // sign-extension bits in the parity of a narrow signed operand.
+    EXPECT_EQ(a.xor_reduce(), ap_uint<W>(va).xor_reduce());
+    EXPECT_EQ(a.xnor_reduce(), ap_uint<W>(va).xnor_reduce());
 
-    EXPECT_EQ(a == b, va == vb) << "eq, " << where;
-    EXPECT_EQ(a < b, va < vb) << "lt, " << where;
-    EXPECT_EQ(a <= b, va <= vb) << "le, " << where;
-    EXPECT_EQ(a > b, va > vb) << "gt, " << where;
-    EXPECT_EQ(a >= b, va >= vb) << "ge, " << where;
+    EXPECT_EQ(a == b, va == vb);
+    EXPECT_EQ(a < b, va < vb);
+    EXPECT_EQ(a <= b, va <= vb);
+    EXPECT_EQ(a > b, va > vb);
+    EXPECT_EQ(a >= b, va >= vb);
 
-    // Shifts, including the negative amounts that reverse direction.
+    // Negative counts reverse direction. Signed right shifts keep the sign.
     for (int sh : {0, 1, 3, W / 2, W - 1, W, -1, -(W / 2)}) {
-      EXPECT_EQ(TapaBits(u<W>(a << sh)), VendorBits(ap_uint<W>(va << sh)))
-          << "shl " << sh << ", " << where;
-      EXPECT_EQ(TapaBits(u<W>(a >> sh)), VendorBits(ap_uint<W>(va >> sh)))
-          << "shr " << sh << ", " << where;
-    }
-  }
-}
-
-template <int W>
-void CheckSignedOps(uint64_t& state, int rounds) {
-  for (int r = 0; r < rounds; ++r) {
-    const std::vector<bool> ba = RandomBits(W, state);
-    const std::vector<bool> bb = RandomBits(W, state);
-    i<W> a;
-    i<W> b;
-    ap_int<W> va;
-    ap_int<W> vb;
-    SetTapa(a, ba);
-    SetTapa(b, bb);
-    SetVendor(va, ba);
-    SetVendor(vb, bb);
-
-    const std::string where = "signed width " + std::to_string(W) + " round " +
-                              std::to_string(r) + " a=" + TapaBits(a) +
-                              " b=" + TapaBits(b);
-
-    EXPECT_EQ(TapaBits(i<W + 1>(a + b)), VendorBits(ap_int<W + 1>(va + vb)))
-        << "add, " << where;
-    EXPECT_EQ(TapaBits(i<W + 1>(a - b)), VendorBits(ap_int<W + 1>(va - vb)))
-        << "sub, " << where;
-    EXPECT_EQ(TapaBits(i<2 * W>(a * b)), VendorBits(ap_int<2 * W>(va * vb)))
-        << "mul, " << where;
-    EXPECT_EQ(TapaBits(i<W>(-a)), VendorBits(ap_int<W>(-va)))
-        << "neg, " << where;
-    if (!b.is_zero()) {
-      // Division truncates toward zero and the remainder keeps the dividend's
-      // sign -- C rules, not floored ones.
-      EXPECT_EQ(TapaBits(i<W>(a / b)), VendorBits(ap_int<W>(va / vb)))
-          << "div, " << where;
-      EXPECT_EQ(TapaBits(i<W>(a % b)), VendorBits(ap_int<W>(va % vb)))
-          << "mod, " << where;
-    }
-    EXPECT_EQ(a < b, va < vb) << "lt, " << where;
-    EXPECT_EQ(a >= b, va >= vb) << "ge, " << where;
-    // An arithmetic right shift replicates the sign bit.
-    for (int sh : {1, 3, W - 1, -1}) {
-      EXPECT_EQ(TapaBits(i<W>(a >> sh)), VendorBits(ap_int<W>(va >> sh)))
-          << "shr " << sh << ", " << where;
+      EXPECT_EQ(TapaBits(T(a << sh)), VendorBits(V(va << sh))) << sh;
+      EXPECT_EQ(TapaBits(T(a >> sh)), VendorBits(V(va >> sh))) << sh;
     }
   }
 }
 
 TEST(VendorParity, UnsignedArithmetic) {
   uint64_t state = 0x1234;
-  CheckBinaryOps<8>(state, 24);
-  CheckBinaryOps<13>(state, 24);
-  CheckBinaryOps<32>(state, 24);
-  CheckBinaryOps<64>(state, 24);
-  CheckBinaryOps<65>(state, 16);
-  CheckBinaryOps<96>(state, 16);
-  CheckBinaryOps<128>(state, 16);
-  CheckBinaryOps<192>(state, 8);
-  CheckBinaryOps<256>(state, 8);
+  CheckBinaryOps<8, false>(state, 24);
+  CheckBinaryOps<13, false>(state, 24);
+  CheckBinaryOps<32, false>(state, 24);
+  CheckBinaryOps<64, false>(state, 24);
+  CheckBinaryOps<65, false>(state, 16);
+  CheckBinaryOps<96, false>(state, 16);
+  CheckBinaryOps<128, false>(state, 16);
+  CheckBinaryOps<192, false>(state, 8);
+  CheckBinaryOps<256, false>(state, 8);
 }
 
 TEST(VendorParity, SignedArithmetic) {
   uint64_t state = 0x5678;
-  CheckSignedOps<8>(state, 24);
-  CheckSignedOps<13>(state, 24);
-  CheckSignedOps<32>(state, 24);
-  CheckSignedOps<64>(state, 24);
-  CheckSignedOps<65>(state, 16);
-  CheckSignedOps<128>(state, 16);
-  CheckSignedOps<192>(state, 8);
+  CheckBinaryOps<8, true>(state, 24);
+  CheckBinaryOps<13, true>(state, 24);
+  CheckBinaryOps<32, true>(state, 24);
+  CheckBinaryOps<64, true>(state, 24);
+  CheckBinaryOps<65, true>(state, 16);
+  CheckBinaryOps<128, true>(state, 16);
+  CheckBinaryOps<192, true>(state, 8);
 }
 
 // HLS compares at the promoted width. In particular, the vendor software
@@ -456,21 +406,9 @@ TEST(VendorParity, SignedArithmetic) {
 // of the same width. Specify the RTL type independently for each pair.
 template <int W1, bool S1, int W2, bool S2, class Common>
 void CheckMixedCompare(uint64_t& state, int rounds) {
-  using mine1 = typename std::conditional<S1, i<W1>, u<W1> >::type;
-  using mine2 = typename std::conditional<S2, i<W2>, u<W2> >::type;
-  using theirs1 = typename std::conditional<S1, ap_int<W1>, ap_uint<W1> >::type;
-  using theirs2 = typename std::conditional<S2, ap_int<W2>, ap_uint<W2> >::type;
   for (int r = 0; r < rounds; ++r) {
-    const std::vector<bool> ba = RandomBits(W1, state);
-    const std::vector<bool> bb = RandomBits(W2, state);
-    mine1 a;
-    mine2 b;
-    theirs1 va;
-    theirs2 vb;
-    SetTapa(a, ba);
-    SetTapa(b, bb);
-    SetVendor(va, ba);
-    SetVendor(vb, bb);
+    auto [a, va] = IntegerPair<W1, S1>(RandomBits(W1, state));
+    auto [b, vb] = IntegerPair<W2, S2>(RandomBits(W2, state));
     const std::string where = std::string(S1 ? "i" : "u") + std::to_string(W1) +
                               " vs " + (S2 ? "i" : "u") + std::to_string(W2) +
                               " round " + std::to_string(r) +
@@ -495,14 +433,8 @@ void CheckExtendedEquality(uint64_t& state, int rounds) {
     bits[WS - 1] = true;  // negative
     std::vector<bool> extended(bits);
     extended.resize(WU, true);
-    u<WU> a;
-    i<WS> b;
-    ap_uint<WU> va;
-    ap_int<WS> vb;
-    SetTapa(a, extended);
-    SetTapa(b, bits);
-    SetVendor(va, extended);
-    SetVendor(vb, bits);
+    auto [a, va] = IntegerPair<WU>(extended);
+    auto [b, vb] = IntegerPair<WS, true>(bits);
     const std::string where = "u" + std::to_string(WU) + " vs i" +
                               std::to_string(WS) + " b=" + TapaBits(b);
     using Common = std::conditional_t<(WU < 32), ap_int<32>, ap_uint<WU> >;
@@ -553,34 +485,36 @@ TEST(VendorParity, MixedComparison) {
 // Every text form is the vendor's, quirks included: a leading '0' digit
 // for a value whose digits fall short of the width, radix 2 never signed,
 // decimal signed by the type alone, and past 64 bits uppercase hex and a
-// bare "0". Values: random, zero, the sign bit alone, all ones, and a few
-// low bits.
+// bare "0". Both text tests use random bits, zero, the sign bit alone,
+// all ones and a few low bits. Fixed-point also exercises a few high bits.
+std::vector<bool> TextBits(int width, int pattern, uint64_t& state) {
+  auto bits = RandomBits(width, state);
+  for (int b = 0; b < width; ++b) {
+    switch (pattern) {
+      case 1:
+        bits[b] = false;
+        break;
+      case 2:
+        bits[b] = b == width - 1;
+        break;
+      case 3:
+        bits[b] = true;
+        break;
+      case 4:
+        bits[b] = bits[b] && b < 3;
+        break;
+      case 5:
+        bits[b] = bits[b] && b >= width - 3;
+        break;
+    }
+  }
+  return bits;
+}
+
 template <int W, bool S>
 void CheckText(uint64_t& state, int rounds) {
-  using mine = typename std::conditional<S, i<W>, u<W> >::type;
-  using theirs = typename std::conditional<S, ap_int<W>, ap_uint<W> >::type;
   for (int r = 0; r < rounds; ++r) {
-    std::vector<bool> bits = RandomBits(W, state);
-    for (int b = 0; b < W; ++b) {
-      switch (r % 5) {
-        case 1:
-          bits[b] = false;
-          break;
-        case 2:
-          bits[b] = b == W - 1;
-          break;
-        case 3:
-          bits[b] = true;
-          break;
-        case 4:
-          bits[b] = bits[b] && b < 3;
-          break;
-      }
-    }
-    mine a;
-    theirs va;
-    SetTapa(a, bits);
-    SetVendor(va, bits);
+    auto [a, va] = IntegerPair<W, S>(TextBits(W, r % 5, state));
     const std::string where =
         std::string(S ? "i" : "u") + std::to_string(W) + " " + TapaBits(a);
     EXPECT_EQ(a.to_string(), va.to_string()) << where;
@@ -640,10 +574,7 @@ template <int W>
 void CheckRanges(uint64_t& state, int rounds) {
   for (int r = 0; r < rounds; ++r) {
     const std::vector<bool> bits = RandomBits(W, state);
-    u<W> a;
-    ap_uint<W> va;
-    SetTapa(a, bits);
-    SetVendor(va, bits);
+    auto [a, va] = IntegerPair<W>(bits);
     const u<W>& ca = a;
     const ap_uint<W>& cva = va;
 
@@ -660,10 +591,7 @@ void CheckRanges(uint64_t& state, int rounds) {
                   VendorBits(ap_uint<W>(cva.range(hi, lo))))
             << "range(), " << where;
         // The mutable proxy assigns the same bits back.
-        u<W> lhs;
-        ap_uint<W> vlhs;
-        SetTapa(lhs, bits);
-        SetVendor(vlhs, bits);
+        auto [lhs, vlhs] = IntegerPair<W>(bits);
         lhs(hi, lo) = ~u<W>(0);
         vlhs(hi, lo) = ~ap_uint<W>(0);
         EXPECT_EQ(TapaBits(lhs), VendorBits(vlhs)) << "range assign, " << where;
@@ -690,16 +618,8 @@ TEST(VendorParity, RangeAndBitAccess) {
 TEST(VendorParity, Concatenation) {
   uint64_t state = 0xdef0;
   for (int r = 0; r < 16; ++r) {
-    const std::vector<bool> ba = RandomBits(40, state);
-    const std::vector<bool> bb = RandomBits(24, state);
-    u<40> a;
-    u<24> b;
-    ap_uint<40> va;
-    ap_uint<24> vb;
-    SetTapa(a, ba);
-    SetTapa(b, bb);
-    SetVendor(va, ba);
-    SetVendor(vb, bb);
+    auto [a, va] = IntegerPair<40>(RandomBits(40, state));
+    auto [b, vb] = IntegerPair<24>(RandomBits(24, state));
     EXPECT_EQ(TapaBits(u<64>((a, b))), VendorBits(ap_uint<64>((va, vb))))
         << "concat round " << r;
   }
@@ -758,24 +678,23 @@ TEST(VendorParity, ConversionsFromAndToNative) {
 
 // ---------------------------------------------------------- fixed point
 
-template <int W, int I, bool S, q_mode Q, o_mode O, int N>
+template <int W, int I, bool S, q_mode Q = q_mode::trn, o_mode O = o_mode::wrap,
+          int N = 0>
 struct fx {
-  using mine = typename std::conditional<S, fixed<W, I, Q, O, N>,
-                                         ufixed<W, I, Q, O, N> >::type;
-  using theirs = typename std::conditional<
+  using mine =
+      std::conditional_t<S, fixed<W, I, Q, O, N>, ufixed<W, I, Q, O, N> >;
+  using theirs = std::conditional_t<
       S,
       ap_fixed<W, I, static_cast<ap_q_mode>(Q), static_cast<ap_o_mode>(O), N>,
       ap_ufixed<W, I, static_cast<ap_q_mode>(Q), static_cast<ap_o_mode>(O),
-                N> >::type;
-};
+                N> >;
 
-template <typename Mine, typename Theirs>
-void SetPair(Mine& mine, Theirs& theirs, const std::vector<bool>& bits) {
-  for (size_t b = 0; b < bits.size(); ++b) {
-    mine.V.set_bit(static_cast<int>(b), bits[b]);
-    theirs.V[static_cast<int>(b)] = bits[b];
+  static auto Pair(const std::vector<bool>& bits) {
+    std::pair<mine, theirs> pair;
+    SetPair(pair.first.V, pair.second.V, bits);
+    return pair;
   }
-}
+};
 
 // Every conversion in one place: build the same source both ways, assign it
 // into the target type, compare the raw patterns. Quantization and overflow
@@ -785,12 +704,9 @@ template <int W, int I, bool S, q_mode Q, o_mode O, int N, int W2, int I2,
           bool S2>
 void CheckConvert(uint64_t& state, int rounds, const char* what) {
   using target = fx<W, I, S, Q, O, N>;
-  using source = fx<W2, I2, S2, q_mode::trn, o_mode::wrap, 0>;
+  using source = fx<W2, I2, S2>;
   for (int r = 0; r < rounds; ++r) {
-    const std::vector<bool> bits = RandomBits(W2, state);
-    typename source::mine src_mine;
-    typename source::theirs src_theirs;
-    SetPair(src_mine, src_theirs, bits);
+    auto [src_mine, src_theirs] = source::Pair(RandomBits(W2, state));
     ASSERT_EQ(TapaBits(src_mine.V), VendorBits(src_theirs.V));
 
     typename target::mine dst_mine(src_mine);
@@ -912,15 +828,9 @@ TEST(VendorParity, FixedArithmeticResultWidths) {
 template <int W1, int I1, bool S1, int W2, int I2, bool S2,
           typename Divide = std::divides<> >
 void CheckFixedArithmetic(uint64_t& state, int rounds, Divide divide = {}) {
-  using lhs = fx<W1, I1, S1, q_mode::trn, o_mode::wrap, 0>;
-  using rhs = fx<W2, I2, S2, q_mode::trn, o_mode::wrap, 0>;
   for (int r = 0; r < rounds; ++r) {
-    typename lhs::mine a;
-    typename lhs::theirs va;
-    typename rhs::mine b;
-    typename rhs::theirs vb;
-    SetPair(a, va, RandomBits(W1, state));
-    SetPair(b, vb, RandomBits(W2, state));
+    auto [a, va] = fx<W1, I1, S1>::Pair(RandomBits(W1, state));
+    auto [b, vb] = fx<W2, I2, S2>::Pair(RandomBits(W2, state));
     const std::string where = std::to_string(W1) + "," + std::to_string(I1) +
                               " op " + std::to_string(W2) + "," +
                               std::to_string(I2) + " round " +
@@ -1042,11 +952,8 @@ TEST(VendorParity, FixedCompoundAssignmentAndNativeComparison) {
 // `++` and `--` add and subtract 1 through each type's own modes.
 template <int W, int I, bool S, q_mode Q, o_mode O>
 void CheckFixedIncrement(uint64_t& state, int rounds) {
-  using type = fx<W, I, S, Q, O, 0>;
   for (int r = 0; r < rounds; ++r) {
-    typename type::mine a;
-    typename type::theirs va;
-    SetPair(a, va, RandomBits(W, state));
+    auto [a, va] = fx<W, I, S, Q, O>::Pair(RandomBits(W, state));
     const std::string where =
         std::to_string(W) + "," + std::to_string(I) + " a=" + TapaBits(a.V);
     auto b = a;
@@ -1096,18 +1003,9 @@ TEST(VendorParity, FixedToInteger) {
   // No integer bits, and fewer than none.
   uint64_t state = 0x70;
   for (int r = 0; r < 32; ++r) {
-    using zero = fx<8, 0, true, q_mode::trn, o_mode::wrap, 0>;
-    using below = fx<8, -2, true, q_mode::trn, o_mode::wrap, 0>;
-    using above = fx<8, 1, true, q_mode::trn, o_mode::wrap, 0>;
-    zero::mine z;
-    zero::theirs vz;
-    below::mine b;
-    below::theirs vb;
-    above::mine a;
-    above::theirs va;
-    SetPair(z, vz, RandomBits(8, state));
-    SetPair(b, vb, RandomBits(8, state));
-    SetPair(a, va, RandomBits(8, state));
+    auto [z, vz] = fx<8, 0, true>::Pair(RandomBits(8, state));
+    auto [b, vb] = fx<8, -2, true>::Pair(RandomBits(8, state));
+    auto [a, va] = fx<8, 1, true>::Pair(RandomBits(8, state));
     EXPECT_EQ(z.to_int64(), vz.to_int64()) << "I=0 " << TapaBits(z.V);
     EXPECT_EQ(b.to_int(), vb.to_int()) << "I=-2 " << TapaBits(b.V);
     EXPECT_EQ(a.to_int64(), va.to_int64()) << "I=1 " << TapaBits(a.V);
@@ -1116,35 +1014,10 @@ TEST(VendorParity, FixedToInteger) {
 
 // The text of a fixed-point value is the vendor's: `to_string` in every
 // radix, signed and not, and the ostream at several precisions and widths.
-// Values: random, zero, the sign bit alone, all ones, a few low bits (a
-// tiny fraction), and a few high bits (a large integer part).
 template <int W, int I, bool S, q_mode Q, o_mode O>
 void CheckFixedText(uint64_t& state, int rounds) {
-  using type = fx<W, I, S, Q, O, 0>;
   for (int r = 0; r < rounds; ++r) {
-    std::vector<bool> bits = RandomBits(W, state);
-    for (int b = 0; b < W; ++b) {
-      switch (r % 6) {
-        case 1:
-          bits[b] = false;
-          break;
-        case 2:
-          bits[b] = b == W - 1;
-          break;
-        case 3:
-          bits[b] = true;
-          break;
-        case 4:
-          bits[b] = bits[b] && b < 3;
-          break;
-        case 5:
-          bits[b] = bits[b] && b >= W - 3;
-          break;
-      }
-    }
-    typename type::mine a;
-    typename type::theirs va;
-    SetPair(a, va, bits);
+    auto [a, va] = fx<W, I, S, Q, O>::Pair(TextBits(W, r % 6, state));
     const std::string where = std::to_string(W) + "," + std::to_string(I) +
                               (S ? " signed " : " unsigned ") + TapaBits(a.V);
     EXPECT_EQ(a.to_string(), va.to_string()) << where;
