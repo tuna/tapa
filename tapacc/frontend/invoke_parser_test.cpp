@@ -16,7 +16,15 @@
 namespace tapa::cc {
 namespace {
 
+using ::testing::Each;
 using ::testing::HasSubstr;
+using ::testing::SizeIs;
+
+// Match one substring per compiler message, in emission order.
+template <typename... Text>
+auto MessageSubstrings(Text... text) {
+  return ::testing::ElementsAre(HasSubstr(text)...);
+}
 
 constexpr char kProgram[] = R"cpp(
   void Producer(tapa::ostream<float>& out) {}
@@ -40,7 +48,8 @@ using test_support::TreePipelineRun;
 
 // Full pipeline over one TU: index, merge, rewrite (which fills ports,
 // instances, and streams, with is_top true exactly for the requested top).
-TreePipelineRun ParseCode(llvm::StringRef code, llvm::StringRef top) {
+TreePipelineRun ParseCode(llvm::StringRef code = kProgram,
+                          llvm::StringRef top = "Top") {
   auto run = test_support::RunTreePipeline({{"/proj/invoke.cpp", code.str()}},
                                            top.str());
   EXPECT_TRUE(run.ok);
@@ -51,10 +60,8 @@ TreePipelineRun RunTop(const std::string& name, const std::string& code) {
   return test_support::RunTreePipeline({{"/proj/" + name + ".cpp", code}});
 }
 
-TreePipelineRun ParseTop() { return ParseCode(kProgram, "Top"); }
-
 TEST(InvokeParser, StreamsWithDepth) {
-  auto p = ParseTop();
+  auto p = ParseCode();
   const auto& top = p.Upper("Top");
   ASSERT_EQ(top.streams.size(), 3u);
   EXPECT_EQ(top.streams.at("q1").depth, 8u);
@@ -72,7 +79,7 @@ constexpr char kTopStreamProgram[] = R"cpp(
 )cpp";
 
 TEST(InvokeParser, TopLevelStreamPortsBecomeExternalFifos) {
-  auto p = ParseCode(kTopStreamProgram, "Top");
+  auto p = ParseCode(kTopStreamProgram);
   const auto& top = p.Upper("Top");
   ASSERT_EQ(top.streams.size(), 3u);
 
@@ -109,7 +116,7 @@ TEST(InvokeParser, NonTopStreamPortsDoNotBecomeFifos) {
 }
 
 TEST(InvokeParser, ProducerConsumerEndpoints) {
-  auto p = ParseTop();
+  auto p = ParseCode();
   const auto& top = p.Upper("Top");
 
   const StreamDecl& q1 = top.streams.at("q1");
@@ -145,7 +152,7 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
           .invoke<-1, 1>(Worker, "\0tail", 42);
     }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 9u);
   EXPECT_EQ(instances[0].name, "worker_0");
@@ -165,21 +172,19 @@ TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
     void Top() { tapa::task().invoke(Worker, "\xff"); }
   )cpp");
   EXPECT_FALSE(invalid.ok);
-  ASSERT_EQ(invalid.diags.size(), 1u);
-  EXPECT_THAT(invalid.diags.front(),
-              HasSubstr("instance name must be valid UTF-8"));
+  ASSERT_THAT(invalid.diags,
+              MessageSubstrings("instance name must be valid UTF-8"));
 
   const auto parsed = ParseCode(R"cpp(
-                                  void Worker() {}
-                                  void Top() {
-                                    constexpr char opaque[] = "\xff";
-                                    tapa::task()
-                                        .invoke<0, 0>(Worker, "\xff")
-                                        .invoke(Worker, opaque)
-                                        .invoke(Worker, "\xce\xbb\0\xff");
-                                  }
-                                )cpp",
-                                "Top");
+    void Worker() {}
+    void Top() {
+      constexpr char opaque[] = "\xff";
+      tapa::task()
+          .invoke<0, 0>(Worker, "\xff")
+          .invoke(Worker, opaque)
+          .invoke(Worker, "\xce\xbb\0\xff");
+    }
+  )cpp");
   const auto& instances = parsed.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 2u);
   EXPECT_FALSE(instances[0].name);
@@ -191,7 +196,7 @@ TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1, -1>(Worker, 1).invoke<-1, 0>(Worker, 2); }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   EXPECT_TRUE(p.Upper("Top").instances.empty());
   EXPECT_NE(p.builder.FindTask("Worker"), nullptr);
   EXPECT_TRUE(p.warnings.empty());
@@ -206,7 +211,7 @@ TEST(InvokeParser, PositionsFollowTheInvokeChain) {
     void Other() {}
     void Top() { tapa::task().invoke(Other).invoke<0, 2>(Worker, 1).invoke(Other); }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& others = p.Instances("Top", "Other");
   const auto& workers = p.Instances("Top", "Worker");
   ASSERT_EQ(others.size(), 2u);
@@ -225,7 +230,7 @@ TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
     void Worker() {}
     void Top() { tapa::task().invoke(Worker, "worker"); }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
@@ -242,7 +247,7 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
           .invoke((Sink), (q[0]), (mem), (n));
     }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const Instance& source = p.Instances("Top", "Source").at(0);
   EXPECT_EQ(source.name, "source");
   EXPECT_EQ(BoundArg(source, "out"), "q[0]");
@@ -258,7 +263,7 @@ TEST(InvokeParser, ModeWithNameKeepsBoth) {
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1>(Worker, "worker", 42); }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
@@ -341,21 +346,13 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
       {{"/proj/top.cpp", kTop}, {"/proj/finite.cpp", kFinite}});
   ASSERT_TRUE(run.ok);
-  std::string warnings;
-  for (const std::string& warning : run.warnings) warnings += warning + "\n";
-  ASSERT_EQ(run.warnings.size(), 4u) << warnings;
-  EXPECT_THAT(run.warnings[0],
-              HasSubstr("detached task 'Finite' can return: in "
-                        "hardware it runs once per invocation of "
-                        "'Top'"))
-      << warnings;
-  EXPECT_THAT(run.warnings[1], HasSubstr("detached task 'Leave' can return"))
-      << warnings;
-  EXPECT_THAT(run.warnings[2], HasSubstr("detached task 'Quit' can return"))
-      << warnings;
-  EXPECT_THAT(run.warnings[3],
-              HasSubstr("detached task 'Recursive' can return"))
-      << warnings;
+  ASSERT_THAT(run.warnings,
+              MessageSubstrings("detached task 'Finite' can return: in "
+                                "hardware it runs once per invocation of "
+                                "'Top'",
+                                "detached task 'Leave' can return",
+                                "detached task 'Quit' can return",
+                                "detached task 'Recursive' can return"));
 }
 
 TEST(InvokeParser, ConstantUsesChildPortWidth) {
@@ -363,7 +360,7 @@ TEST(InvokeParser, ConstantUsesChildPortWidth) {
     void Worker(short value) {}
     void Top() { tapa::task().invoke(Worker, -1); }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& arg =
       BoundArg<ConstantArg>(p.Instances("Top", "Worker")[0], "value");
   EXPECT_EQ(arg.width, 16u);
@@ -405,7 +402,7 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
           .invoke(Float, kNegative);
     }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   auto value_of = [&](const char* task, unsigned index = 0) {
     return BoundArg<ConstantArg>(p.Instances("Top", task)[index], "value")
         .value;
@@ -462,9 +459,9 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
     }
   )cpp";
   const auto run = RunTop("wrap", kCode);
-  ASSERT_EQ(run.diags.size(), 1u) << run.json;
-  EXPECT_THAT(run.diags.front(),
-              HasSubstr("128-bit task port 'value' does not fit"));
+  ASSERT_THAT(run.diags,
+              MessageSubstrings("128-bit task port 'value' does not fit"))
+      << run.json;
   const auto& wrapped =
       BoundArg<ConstantArg>(run.Instances("Top", "Signed").at(0), "value");
   EXPECT_EQ(wrapped.value, 0xfffu);
@@ -478,24 +475,23 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
 
 TEST(InvokeParser, IntegerBindingsUseTheFixedPointFormat) {
   auto p = ParseCode(R"cpp(
-                       namespace tapa {
-                       template <int W, int I, int Q = 5, int O = 3, int N = 0>
-                       struct fixed {
-                         unsigned short v;
-                       };
-                       template <int W, int I, int Q = 5, int O = 3, int N = 0>
-                       struct ufixed {
-                         unsigned short v;
-                       };
-                       }  // namespace tapa
-                       using Fraction = tapa::fixed<13, 5>;
-                       // Round ties to even and saturate.
-                       using Rounded = tapa::ufixed<7, 9, 4, 0>;
-                       void Leaf(Fraction neg, Fraction lane, Rounded low,
-                                 Rounded high, Rounded huge) {}
-                       void Top() { tapa::task().invoke<0, 2>(Leaf, -3, tapa::seq{}, 2, 6, ~0ULL); }
-                     )cpp",
-                     "Top");
+    namespace tapa {
+    template <int W, int I, int Q = 5, int O = 3, int N = 0>
+    struct fixed {
+      unsigned short v;
+    };
+    template <int W, int I, int Q = 5, int O = 3, int N = 0>
+    struct ufixed {
+      unsigned short v;
+    };
+    }  // namespace tapa
+    using Fraction = tapa::fixed<13, 5>;
+    // Round ties to even and saturate.
+    using Rounded = tapa::ufixed<7, 9, 4, 0>;
+    void Leaf(Fraction neg, Fraction lane, Rounded low, Rounded high,
+              Rounded huge) {}
+    void Top() { tapa::task().invoke<0, 2>(Leaf, -3, tapa::seq{}, 2, 6, ~0ULL); }
+  )cpp");
   const auto& instances = p.Instances("Top", "Leaf");
   ASSERT_EQ(instances.size(), 2u);
   const auto constant = [&](const char* name) {
@@ -510,7 +506,7 @@ TEST(InvokeParser, IntegerBindingsUseTheFixedPointFormat) {
 }
 
 TEST(InvokeParser, InstancesAndArgs) {
-  auto p = ParseTop();
+  auto p = ParseCode();
 
   ASSERT_EQ(p.Instances("Top", "Producer").size(), 2u);
   EXPECT_EQ(BoundArg(p.Instances("Top", "Producer")[0], "out"), "q1");
@@ -534,15 +530,6 @@ TEST(InvokeParser, InstancesAndArgs) {
   EXPECT_EQ(BoundArg(p.Instances("Top", "Consumer")[0], "in"), "qc");
 }
 
-// Parse `code` expecting upper-task diagnostics; returns the error count
-// the pipeline collected (the harness fails a run on any error diagnostic,
-// so the count is what distinguishes rejected from accepted).
-unsigned CountUpperTaskErrors(llvm::StringRef code, llvm::StringRef top) {
-  const test_support::TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/invoke_err.cpp", code.str()}}, top.str());
-  return static_cast<unsigned>(run.diags.size());
-}
-
 TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
   constexpr char kForward[] = R"cpp(
     using Scalar = float;
@@ -554,7 +541,7 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
       tapa::task().invoke(Float, value).invoke(Integer, integer).invoke(Enum, mode);
     }
   )cpp";
-  auto p = ParseCode(kForward, "Top");
+  auto p = ParseCode(kForward);
   EXPECT_EQ(BoundArg(p.Instances("Top", "Float")[0], "value"), "value");
   EXPECT_EQ(BoundArg(p.Instances("Top", "Integer")[0], "value"), "integer");
   EXPECT_EQ(BoundArg(p.Instances("Top", "Enum")[0], "value"), "mode");
@@ -631,10 +618,9 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
   )cpp";
   const auto run = RunTop("arbitrary_int", kCode);
   // Only the two width changes are rejected.
-  ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
-  for (const auto& diag : run.diags) {
-    EXPECT_THAT(diag, HasSubstr("unsupported runtime scalar conversion"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(2));
+  EXPECT_THAT(run.diags,
+              Each(HasSubstr("unsupported runtime scalar conversion")));
   EXPECT_EQ(BoundArg(run.Instances("Top", "Narrow").at(0), "value"), "half");
   EXPECT_EQ(BoundArg(run.Instances("Top", "Word").at(0), "value"), "word");
   EXPECT_EQ(BoundArg(run.Instances("Top", "Signed").at(0), "value"), "raw");
@@ -660,10 +646,9 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
   )cpp";
   const auto run = RunTop("floating_constant", kCode);
   EXPECT_FALSE(run.ok);
-  ASSERT_EQ(run.diags.size(), 3u);
-  for (const auto& diag : run.diags) {
-    EXPECT_THAT(diag, HasSubstr("floating-point constants are unsupported"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(3));
+  EXPECT_THAT(run.diags,
+              Each(HasSubstr("floating-point constants are unsupported")));
   // Read-only parent formals still have real RTL ports and remain forwardable.
   EXPECT_EQ(BoundArg(run.Instances("Top", "Float").at(2), "value"), "runtime");
   EXPECT_EQ(BoundArg(run.Instances("Top", "Double").at(1), "value"), "wide");
@@ -709,7 +694,7 @@ TEST(InvokeParser, NestedScopeStreamDeclIsAnErrorNotSilence) {
       tapa::task().invoke(Producer, ok).invoke(Consumer, ok);
     }
   )cpp";
-  EXPECT_GE(CountUpperTaskErrors(kCode, "Top"), 1u);
+  EXPECT_FALSE(RunTop("invoke_err", kCode).diags.empty());
 }
 
 TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
@@ -736,11 +721,9 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
     }
   )cpp";
   const auto run = RunTop("upper_body", kCode);
-  ASSERT_EQ(run.diags.size(), 3u);
-  for (const std::string& diag : run.diags) {
-    EXPECT_THAT(diag,
-                HasSubstr("upper task 'Top' computes outside its invokes"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(3));
+  EXPECT_THAT(run.diags,
+              Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
 
 TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
@@ -802,9 +785,8 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
       test_support::RunTreePipeline({{"/proj/limit.cpp", kCode}}, "Top", {},
                                     {"-std=c++17", "-ferror-limit=1"});
   ASSERT_FALSE(run.ok);
-  ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_THAT(run.diags.front(), HasSubstr("consumed more than once"));
-  EXPECT_THAT(run.diags.back(), HasSubstr("too many errors"));
+  ASSERT_THAT(run.diags,
+              MessageSubstrings("consumed more than once", "too many errors"));
   // Inspect the partial graph: suppressing diagnostics alone would leave
   // the entire invalid expansion in memory.
   const auto& rows = run.Instances("Top", "Worker");
@@ -825,9 +807,8 @@ TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
     }
   )cpp";
   const auto run = RunTop("empty_arrays", kCode);
-  ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_THAT(run.diags[0], HasSubstr("empty channel array 'q'"));
-  EXPECT_THAT(run.diags[1], HasSubstr("empty channel array 'mem'"));
+  ASSERT_THAT(run.diags, MessageSubstrings("empty channel array 'q'",
+                                           "empty channel array 'mem'"));
 }
 
 TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
@@ -849,11 +830,10 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
     }
   )cpp";
   const auto run = RunTop("stream_index", kCode);
-  ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
-  for (const std::string& diag : run.diags) {
-    EXPECT_THAT(diag,
-                HasSubstr("needs an integer constant index inside the array"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(2));
+  EXPECT_THAT(
+      run.diags,
+      Each(HasSubstr("needs an integer constant index inside the array")));
   EXPECT_EQ(BoundArg(run.Instances("Top", "Src").at(1), "out"), "q[1]");
 }
 
@@ -879,8 +859,7 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
     }
   )cpp";
   const auto run = RunTop("operators", kCode);
-  ASSERT_EQ(run.diags.size(), 1u);
-  EXPECT_THAT(run.diags[0], HasSubstr("cannot bind"));
+  ASSERT_THAT(run.diags, MessageSubstrings("cannot bind"));
   const auto& calls = run.Instances("Top", "Count");
   EXPECT_EQ(BoundArg<ConstantArg>(calls.at(0), "n").value, 3u);
   EXPECT_EQ(BoundArg<ConstantArg>(calls.at(1), "n").value, 5u);
@@ -897,30 +876,28 @@ TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
     }
   )cpp";
   const auto run = RunTop("callee", kCode);
-  ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
-  for (const std::string& diag : run.diags) {
-    EXPECT_THAT(diag, HasSubstr("must name its task function directly"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(2));
+  EXPECT_THAT(run.diags,
+              Each(HasSubstr("must name its task function directly")));
 }
 
 TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
   const auto parsed = ParseCode(R"cpp(
-                                  void Send(tapa::ostream<int>& out) {}
-                                  void Read(tapa::istream<int>& in) {}
-                                  void Top(tapa::istreams<int, 3>& inputs) {
-                                    auto& same = inputs;
-                                    auto&& last = same[2];
-                                    tapa::streams<int, 1> q;
-                                    auto local = q[0];
-                                    tapa::task()
-                                        .invoke(Read, same)
-                                        .invoke(Read, inputs)
-                                        .invoke(Read, last)
-                                        .invoke(Send, q[0])
-                                        .invoke(Read, local);
-                                  }
-                                )cpp",
-                                "Top");
+    void Send(tapa::ostream<int>& out) {}
+    void Read(tapa::istream<int>& in) {}
+    void Top(tapa::istreams<int, 3>& inputs) {
+      auto& same = inputs;
+      auto&& last = same[2];
+      tapa::streams<int, 1> q;
+      auto local = q[0];
+      tapa::task()
+          .invoke(Read, same)
+          .invoke(Read, inputs)
+          .invoke(Read, last)
+          .invoke(Send, q[0])
+          .invoke(Read, local);
+    }
+  )cpp");
   const auto& top = parsed.Upper("Top");
   const auto& reads = parsed.Instances("Top", "Read");
   ASSERT_EQ(reads.size(), 4u);
@@ -942,9 +919,8 @@ TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
     }
   )cpp";
   const auto run = RunTop("stream_identity", kCode);
-  ASSERT_EQ(run.diags.size(), 2u);
-  EXPECT_THAT(run.diags[0], HasSubstr("a port of the parent task"));
-  EXPECT_THAT(run.diags[1], HasSubstr("'q[0]' consumed more than once"));
+  ASSERT_THAT(run.diags, MessageSubstrings("a port of the parent task",
+                                           "'q[0]' consumed more than once"));
 }
 
 TEST(InvokeParser, AStreamPortGoesToOneTask) {
@@ -965,11 +941,9 @@ TEST(InvokeParser, AStreamPortGoesToOneTask) {
     }
   )cpp";
   const auto run = RunTop("passed_port", kCode);
-  ASSERT_EQ(run.diags.size(), 2u) << run.diags.front();
-  EXPECT_THAT(run.diags[0],
-              HasSubstr("stream port 'in' is passed to more than one"));
-  EXPECT_THAT(run.diags[1],
-              HasSubstr("stream port 'out' is passed to more than one"));
+  ASSERT_THAT(run.diags, MessageSubstrings(
+                             "stream port 'in' is passed to more than one",
+                             "stream port 'out' is passed to more than one"));
 }
 
 TEST(InvokeParser, AnInvokeBindsEveryParameter) {
@@ -988,13 +962,11 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
     }
   )cpp";
   const auto run = RunTop("arity", kCode);
-  ASSERT_EQ(run.diags.size(), 2u) << run.json;
-  EXPECT_THAT(
-      run.diags.front(),
-      HasSubstr("invoke binds 1 port arguments to task 'Leaf', which has 2"));
-  EXPECT_THAT(
-      run.diags.back(),
-      HasSubstr("invoke binds 3 port arguments to task 'Leaf', which has 2"));
+  ASSERT_THAT(run.diags,
+              MessageSubstrings(
+                  "invoke binds 1 port arguments to task 'Leaf', which has 2",
+                  "invoke binds 3 port arguments to task 'Leaf', which has 2"))
+      << run.json;
 }
 
 TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
@@ -1008,13 +980,12 @@ TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
     }
   )cpp";
   const auto run = RunTop("memory_origin", kCode);
-  ASSERT_EQ(run.diags.size(), 2u) << run.json;
-  EXPECT_THAT(run.diags.back(),
-              HasSubstr("memory argument 'q[0]' for task port 'm' "
-                        "must name a parent task parameter"));
-  EXPECT_THAT(run.diags.front(),
-              HasSubstr("memory argument 'copy' for task port 'm' "
-                        "must name a parent task parameter"));
+  ASSERT_THAT(run.diags,
+              MessageSubstrings("memory argument 'copy' for task port 'm' "
+                                "must name a parent task parameter",
+                                "memory argument 'q[0]' for task port 'm' "
+                                "must name a parent task parameter"))
+      << run.json;
 }
 
 TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
@@ -1038,10 +1009,11 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
     }
   )cpp";
   const auto run = RunTop("depth", kCode);
-  ASSERT_EQ(run.diags.size(), 3u) << run.json;
-  EXPECT_THAT(run.diags[0], HasSubstr("stream 'q' has depth 0"));
-  EXPECT_THAT(run.diags[1], HasSubstr("stream 'qs' has depth 0"));
-  EXPECT_THAT(run.diags[2], HasSubstr("stream 'invalid' has channel count -1"));
+  ASSERT_THAT(
+      run.diags,
+      MessageSubstrings("stream 'q' has depth 0", "stream 'qs' has depth 0",
+                        "stream 'invalid' has channel count -1"))
+      << run.json;
 }
 
 TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {
@@ -1072,7 +1044,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
       tapa::task().invoke(Fill, a).invoke(Mid, a, h);
     }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const Instance& mid = p.Instances("Top", "Mid").at(0);
   ASSERT_EQ(mid.args.size(), 3u);
   const auto tasks = p.Graph().at("tasks");
@@ -1106,17 +1078,13 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
     }
   )cpp";
   const auto run = RunTop("whole_memory", kCode);
-  ASSERT_EQ(run.diags.size(), 3u) << run.json;
-  for (const auto& [diag, expected] :
-       {std::pair{run.diags[0],
-                  "'a' for task port 'ms' must name a parent "
-                  "task parameter of type 'tapa::mmaps<int, 2>'"},
-        {run.diags[1],
-         "'h' for task port 'hm' must name a parent task "
-         "parameter of type 'tapa::hmap<int, 2, 1024>'"},
-        {run.diags[2], "'copy' for task port 'ms'"}}) {
-    EXPECT_THAT(diag, HasSubstr(expected));
-  }
+  ASSERT_THAT(run.diags, MessageSubstrings(
+                             "'a' for task port 'ms' must name a parent task "
+                             "parameter of type 'tapa::mmaps<int, 2>'",
+                             "'h' for task port 'hm' must name a parent task "
+                             "parameter of type 'tapa::hmap<int, 2, 1024>'",
+                             "'copy' for task port 'ms'"))
+      << run.json;
 }
 
 TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
@@ -1157,8 +1125,7 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
       tapa::task().invoke(Pipe<4>, q).invoke(Drain, q);
     }
   )cpp";
-  const test_support::TreePipelineRun spec =
-      test_support::RunTreePipeline({{"/proj/upper_spec.cpp", kExplicit}});
+  const auto spec = RunTop("upper_spec", kExplicit);
   ASSERT_TRUE(spec.ok);
   const nlohmann::json graph = spec.Graph();
   std::string pipe;
@@ -1189,10 +1156,8 @@ TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
     }
   )cpp";
   const auto run = RunTop("handed_on", kCode);
-  ASSERT_EQ(run.diags.size(), 2u);
-  for (const auto& diag : run.diags) {
-    EXPECT_THAT(diag, HasSubstr("'mem' is handed on more than once"));
-  }
+  ASSERT_THAT(run.diags, SizeIs(2));
+  EXPECT_THAT(run.diags, Each(HasSubstr("'mem' is handed on more than once")));
 }
 
 TEST(InvokeParser, MultiDeclaratorStreamDeclCollectsEveryDeclarator) {
@@ -1211,7 +1176,7 @@ TEST(InvokeParser, MultiDeclaratorStreamDeclCollectsEveryDeclarator) {
           .invoke(Consumer, q2);
     }
   )cpp";
-  auto p = ParseCode(kCode, "Top");
+  auto p = ParseCode(kCode);
   const auto& top = p.Upper("Top");
   ASSERT_EQ(top.streams.size(), 2u);
   EXPECT_EQ(top.streams.at("q1").depth, 8u);
