@@ -1,6 +1,7 @@
 //! Break ties in placement and routing by minimizing the sum of candidate
 //! indices at the achieved primary cost. Coupled choices can still tie.
 
+use crate::solver::assign::rank_terms;
 use crate::solver::solve::SOLUTION_TOLERANCE;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpVar, SolveOpts, Solver, SolverError,
@@ -45,16 +46,7 @@ pub fn refine(
 /// The stable candidate ranking `Σ candidate_index·var` over the one-of-k
 /// rows; the zero-ranked candidate of every row is free.
 fn rank_objective(rank_rows: &[Vec<LpVar>]) -> LinExpr {
-    let mut terms = LinExpr::new();
-    for row in rank_rows {
-        for (index, &var) in row.iter().enumerate() {
-            let rank = u32::try_from(index).expect("candidate count fits u32");
-            if rank > 0 {
-                terms.push(f64::from(rank), var);
-            }
-        }
-    }
-    terms
+    LinExpr::sum(rank_rows.iter().flat_map(|row| rank_terms(row)))
 }
 
 #[cfg(test)]

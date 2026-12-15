@@ -3,7 +3,7 @@
 //!
 //! Each net selects exactly one candidate path. Every bounded boundary
 //! contributes a *hard* `sum(width * selected_path) <= capacity` row, using
-//! the same per-boundary [`Device::boundaries`] budget the placement
+//! the same per-boundary wire budget the placement
 //! cuts model, so a time-limited incumbent is always a physically legal
 //! route. The objective minimizes the worst normalized utilization over the
 //! positive-capacity boundaries; on a device with no bounded boundary at all
@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
-use crate::solver::assign::{add_one_of_k_row, read_one_of_k, OneOfKError};
+use crate::solver::assign::{add_one_of_k_row, rank_terms, read_one_of_k, OneOfKError};
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -277,26 +277,16 @@ fn add_capacity_rows(
 /// width. Without this the search explores the same routing once per
 /// permutation — factorially many for a wide bundle between two slots.
 fn add_symmetry_rows(lp: &mut LpModel, nets: &[RouteNet], path_vars: &[Vec<LpVar>]) {
-    let rank_terms = |vars: &[LpVar], sign: f64, terms: &mut LinExpr| {
-        for (rank, &var) in vars.iter().enumerate() {
-            let rank = u64::try_from(rank).expect("candidate count fits u64");
-            if rank > 0 {
-                terms.push(sign * rank.as_f64(), var);
-            }
-        }
-    };
-
     let mut previous = BTreeMap::<(Cell, Cell, u32), usize>::new();
     for (net_index, net) in nets.iter().enumerate() {
         let Some(earlier) = previous.insert((net.src, net.dst, net.width), net_index) else {
             continue;
         };
-        let mut terms = LinExpr::new();
-        rank_terms(&path_vars[earlier], 1.0, &mut terms);
-        rank_terms(&path_vars[net_index], -1.0, &mut terms);
+        let first = rank_terms(&path_vars[earlier]);
+        let second = rank_terms(&path_vars[net_index]).map(|(rank, var)| (-rank, var));
         lp.add_constraint(
             format!("symmetry_{earlier}_{net_index}"),
-            terms,
+            LinExpr::sum(first.chain(second)),
             Comparison::Le,
             0.0,
         );

@@ -33,6 +33,15 @@ pub fn add_one_of_k_row(
     vars
 }
 
+/// Candidate rank is its index in the choice row. Both tie-breaking and
+/// symmetry constraints omit the zero coefficient of the first choice.
+pub fn rank_terms(vars: &[LpVar]) -> impl Iterator<Item = (f64, LpVar)> + '_ {
+    vars.iter().enumerate().skip(1).map(|(index, &var)| {
+        let rank = u32::try_from(index).expect("candidate index fits u32");
+        (f64::from(rank), var)
+    })
+}
+
 /// Why a solved one-of-k selection failed readback validation. Callers map
 /// these into their formulation-specific error types and wording.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
