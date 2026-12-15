@@ -18,7 +18,7 @@ use crate::instance::ArgSource;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{PortDeclarations, Task, TaskLevel};
-use crate::transforms::BindingPhase;
+use crate::transforms::{BindingPhase, StreamProjection};
 use crate::{InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
@@ -606,8 +606,9 @@ impl TaskGraph {
 
     /// Summarize each definition reachable from `roots` once, after its
     /// children. The callback receives the definition name, task and all
-    /// completed summaries. Callbacks borrow original arguments and endpoint
-    /// checks follow resolved lanes. Missing definitions are left to invocation
+    /// completed summaries. Callbacks borrow original arguments. Endpoint
+    /// checks share one projection and resolve each compact subtree after
+    /// its callback succeeds. Missing definitions are left to invocation
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
     /// # Errors
@@ -629,41 +630,45 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        self.walk_hierarchy(roots, edges, false, |name, task, children| {
+        let mut complete = BTreeMap::new();
+        let mut streams = StreamProjection::new(self, BindingPhase::Flatten);
+        let check = |name, task, children: &BTreeMap<_, _>| {
             // Check before a projection can hide a bound endpoint, but
             // let the callback diagnose incompatible bindings first.
             let result = summarize(name, task, children)?;
             if task.fifos.values().any(|fifo| {
                 fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
             }) {
-                // Borrowed callbacks still receive the original definitions.
-                if self.has_bundle_call(task) {
-                    let graph = self.project_stream_bindings([name], BindingPhase::Flatten)?;
-                    graph.tasks[name].validate_internal_endpoints(name)?;
+                // A sibling's projection error must not outrank this callback.
+                let task = if self.has_bundle_call(task) {
+                    &streams.resolve([name])?.tasks[name]
                 } else {
-                    task.validate_internal_endpoints(name)?;
-                }
+                    task
+                };
+                task.validate_internal_endpoints(name)?;
             }
-            Ok(result)
-        })
+            Ok::<_, E>(result)
+        };
+        self.walk_hierarchy(roots, edges, false, &mut complete, check)?;
+        Ok(complete)
     }
 
-    // Compact bindings have to be resolved before checking endpoints.
+    // Extend the summaries for any roots that have not been visited yet.
     pub(crate) fn walk_hierarchy<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
         inspect: bool,
+        complete: &mut BTreeMap<&'g str, T>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<BTreeMap<&'g str, T>, E> {
+    ) -> Result<(), E> {
         let mut roots = roots.into_iter();
-        let mut complete = BTreeMap::new();
         let mut active = BTreeMap::new();
         let mut path: Vec<(&str, &Task, I)> = Vec::new();
         loop {
             let name = if let Some((parent, task, children)) = path.last_mut() {
                 let Some(child) = children.next() else {
-                    let result = summarize(parent, task, &complete)?;
+                    let result = summarize(parent, task, complete)?;
                     complete.insert(*parent, result);
                     active.remove(*parent);
                     path.pop();
@@ -673,7 +678,7 @@ impl TaskGraph {
             } else if let Some(root) = roots.next() {
                 root
             } else {
-                return Ok(complete);
+                return Ok(());
             };
             if complete.contains_key(name) {
                 continue;

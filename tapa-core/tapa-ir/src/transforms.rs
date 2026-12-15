@@ -574,19 +574,48 @@ impl TaskGraph {
         roots: impl IntoIterator<Item = &'g str>,
         phase: BindingPhase,
     ) -> Result<Cow<'g, Self>, ParseError> {
-        let mut graph = Cow::Borrowed(self);
+        let mut projected = StreamProjection::new(self, phase);
         // Avoid even a declaration index for tapacc's expanded arguments.
         let arrays = self.tasks.values().any(|task| {
             task.level == TaskLevel::Upper
                 && task.ports.iter().any(|p| p.stream_channels().is_some())
         });
-        if !arrays || !self.tasks.values().any(|task| self.has_bundle_call(task)) {
-            return Ok(graph);
+        if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
+            projected.resolve(roots)?;
         }
-        let mut ports = PortDeclarations::default();
-        // Process calls child-first so a slice through several scopes composes.
-        let inspect = phase == BindingPhase::Inspect;
-        self.walk_hierarchy(roots, Task::children, inspect, |owner, task, scopes| {
+        Ok(projected.graph)
+    }
+}
+
+// One projection can grow as endpoint checks reach additional roots. Reuse
+// both the materialized graph and the child-first summaries behind it.
+pub(crate) struct StreamProjection<'g> {
+    source: &'g TaskGraph,
+    graph: Cow<'g, TaskGraph>,
+    phase: BindingPhase,
+    ports: PortDeclarations<'g>,
+    scopes: BTreeMap<&'g str, BundleUses<'g>>,
+}
+
+impl<'g> StreamProjection<'g> {
+    pub fn new(source: &'g TaskGraph, phase: BindingPhase) -> Self {
+        Self {
+            source,
+            graph: Cow::Borrowed(source),
+            phase,
+            ports: PortDeclarations::default(),
+            scopes: BTreeMap::new(),
+        }
+    }
+
+    pub fn resolve(
+        &mut self,
+        roots: impl IntoIterator<Item = &'g str>,
+    ) -> Result<&TaskGraph, ParseError> {
+        let ports = &mut self.ports;
+        let graph = &mut self.graph;
+        let inspect = self.phase == BindingPhase::Inspect;
+        let project = |owner, task: &'g Task, scopes: &BTreeMap<_, BundleUses>| {
             // Direct RTL callers can provide headers without graph declarations.
             // In that case keep the original bindings.
             if task.ports.is_empty() && task.fifos.is_empty() {
@@ -596,26 +625,18 @@ impl TaskGraph {
             'binding: for binding in ports.bindings(owner, task) {
                 let (child, index, call) = binding.invocation;
                 let port = binding.port_name;
-                let Some(uses) = scopes
-                    .get(child)
-                    .and_then(|scope: &BundleUses| scope.get(port))
-                else {
+                let Some(uses) = scopes.get(child).and_then(|scope| scope.get(port)) else {
                     continue;
                 };
-                let source = binding
-                    .argument
-                    .name()
-                    .and_then(|name| task.fifos.get(name));
+                let argument = binding.argument;
+                let source = argument.name().and_then(|name| task.fifos.get(name));
                 if let Err(error) = binding.validate(owner, source) {
                     if inspect {
                         continue;
                     }
                     return Err(error);
                 }
-                let (bound, role) = binding
-                    .argument
-                    .stream_endpoint()
-                    .expect("validated stream");
+                let (bound, role) = argument.stream_endpoint().expect("validated stream");
                 let channel = role.select(ArgCategory::Ostream, ArgCategory::Istream);
                 let array = binding
                     .parent_port
@@ -636,7 +657,7 @@ impl TaskGraph {
                     let name = match target {
                         Ok(name) => name,
                         // Preserve the transform-time diagnostic for offset overflow.
-                        Err(_) if phase != BindingPhase::Wire => continue 'binding,
+                        Err(_) if self.phase != BindingPhase::Wire => continue 'binding,
                         Err(error) => {
                             return Err(ParseError::Schema {
                                 path: format!("tasks.{owner}.tasks.{child}[{index}].args.{port}"),
@@ -664,9 +685,11 @@ impl TaskGraph {
                 }
                 args.extend(lanes);
             }
-            Ok::<_, ParseError>(bundle_uses(owner, &graph.tasks[owner], &ports))
-        })?;
-        Ok(graph)
+            Ok::<_, ParseError>(bundle_uses(owner, &graph.tasks[owner], ports))
+        };
+        self.source
+            .walk_hierarchy(roots, Task::children, inspect, &mut self.scopes, project)?;
+        Ok(&self.graph)
     }
 }
 
