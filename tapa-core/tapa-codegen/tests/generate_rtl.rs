@@ -1682,15 +1682,7 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
 
 #[test]
 fn test_generate_rtl_multithread_mmap() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("mem")]);
-        t["tasks"] = json!({
-            "worker": [
-                {"args": {"data": mmap_arg("mem")}},
-                {"args": {"data": mmap_arg("mem")}}
-            ]
-        });
-    });
+    let top = memory_parent("top", mmap_port("mem"), &[("worker", "data"); 2]);
     let worker = mmap_leaf("worker", "data");
     let prog = design("top", "xilinx-hls", [top, worker]);
 
@@ -1723,22 +1715,8 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     // shares `mem` between `mid` and a plain leaf. The top-level
     // crossbar must provision the aggregated per-slave thread
     // counts (leaf: 1, mid: 2), not a flat 1.
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("mem")]);
-        t["tasks"] = json!({
-            "leaf": [{"args": {"d": mmap_arg("mem")}}],
-            "mid": [{"args": {"data": mmap_arg("mem")}}]
-        });
-    });
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([mmap_port("data")]);
-        t["tasks"] = json!({
-            "leaf": [
-                {"args": {"d": mmap_arg("data")}},
-                {"args": {"d": mmap_arg("data")}}
-            ]
-        });
-    });
+    let top = memory_parent("top", mmap_port("mem"), &[("leaf", "d"), ("mid", "data")]);
+    let mid = memory_parent("mid", mmap_port("data"), &[("leaf", "d"); 2]);
     let leaf = mmap_leaf("leaf", "d");
     let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
@@ -1818,12 +1796,29 @@ fn mmap_leaf(name: &str, port: &str) -> (String, Value) {
     })
 }
 
+/// Each (child, formal) pair invokes one task sharing the same memory.
+/// Repeated pairs are separate instances in source order.
+fn memory_parent(name: &str, memory: Value, calls: &[(&str, &str)]) -> (String, Value) {
+    let arg = mmap_arg(memory["name"].as_str().unwrap());
+    let mut children = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for &(child, port) in calls {
+        children
+            .entry(child)
+            .or_default()
+            .push(json!({"args": {(port): arg}}));
+    }
+    task(name, "upper", |t| {
+        t["ports"] = Value::Array(vec![memory]);
+        t["tasks"] = json!(children);
+    })
+}
+
 fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([hmap_port("mem", channels)]);
-        let worker = json!({"args": {"data": mmap_arg("mem")}});
-        t["tasks"] = json!({"worker": vec![worker;workers]});
-    });
+    let top = memory_parent(
+        "top",
+        hmap_port("mem", channels),
+        &vec![("worker", "data"); workers],
+    );
     design("top", "xilinx-hls", [top, mmap_leaf("worker", "data")])
 }
 
@@ -1844,19 +1839,8 @@ fn mmap_arg(name: &str) -> Value {
 /// task of the parent's taking the hmap whole as one memory.
 #[test]
 fn test_generate_rtl_upper_child_takes_whole_hmap() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([hmap_port("h", 2)]);
-        t["tasks"] = json!({
-            "leaf": [{"args": {"data": mmap_arg("h")}}],
-            "mid": [{"args": {"g": mmap_arg("h")}}]
-        });
-    });
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([hmap_port("g", 2)]);
-        t["tasks"] = json!({
-            "leaf": [{"args": {"data": mmap_arg("g")}}, {"args": {"data": mmap_arg("g")}}]
-        });
-    });
+    let top = memory_parent("top", hmap_port("h", 2), &[("leaf", "data"), ("mid", "g")]);
+    let mid = memory_parent("mid", hmap_port("g", 2), &[("leaf", "data"); 2]);
     let leaf = mmap_leaf("leaf", "data");
     let prog = design("top", "xilinx-hls", [top, mid, leaf]);
 
@@ -1908,10 +1892,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
         t["ports"] = json!([hmap_port("s", 2), hmap_port("unused", 2)]);
         t["tasks"] = json!({"mid": [{"args": {"g": mmap_arg("s")}}]});
     });
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([hmap_port("g", 2)]);
-        t["tasks"] = json!({"leaf": [{"args": {"d": mmap_arg("g")}}]});
-    });
+    let mid = memory_parent("mid", hmap_port("g", 2), &[("leaf", "d")]);
     let leaf = mmap_leaf("leaf", "d");
     let mut prog = design("top", "xilinx-hls", [top, outer, mid, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
@@ -2029,13 +2010,8 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
 
 #[test]
 fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([mmap_port("data")]);
-    });
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("elems")]);
-        t["tasks"] = json!({"mid": [{"args": {"data": mmap_arg("elems")}}]});
-    });
+    let mid = memory_parent("mid", mmap_port("data"), &[]);
+    let top = memory_parent("top", mmap_port("elems"), &[("mid", "data")]);
     let prog = design("top", "xilinx-hls", [mid, top]);
 
     let manifest = run_manifest(prog, &[&stub("top"), &wide_axi_id_module_src("mid")]);
@@ -2054,16 +2030,12 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
 #[test]
 fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
     let leaf = mmap_leaf("leaf", "mmap");
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([mmap_port("data")]);
-    });
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("elems")]);
-        t["tasks"] = json!({
-            "leaf": [{"args": {"mmap": mmap_arg("elems")}}],
-            "mid": [{"args": {"data": mmap_arg("elems")}}]
-        });
-    });
+    let mid = memory_parent("mid", mmap_port("data"), &[]);
+    let top = memory_parent(
+        "top",
+        mmap_port("elems"),
+        &[("leaf", "mmap"), ("mid", "data")],
+    );
     let prog = design("top", "xilinx-hls", [leaf, mid, top]);
 
     let manifest = run_manifest(
@@ -2094,21 +2066,10 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 /// crossbar's padding drives the upper ones.
 #[test]
 fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
-        t["tasks"] = json!({
-            "copy": [{"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}}],
-            "mid": [{"args": {"data": mmap_arg("mem")}}]
-        });
-    });
-    let copy = task("copy", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
-        ]);
-    });
-    let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([{"cat": "mmap", "name": "data", "type": "Elem*", "width": 512}]);
-    });
+    let [mut top, copy] = async_copy_tasks("mem", "mem", 1);
+    top.1["tasks"]["mid"] = json!([{"args": {"data": mmap_arg("mem")}}]);
+    let data = json!({"cat": "mmap", "name": "data", "type": "Elem*", "width": 512});
+    let mid = memory_parent("mid", data, &[]);
     let prog = design("top", "xilinx-hls", [top, copy, mid]);
 
     let manifest = run_manifest(
@@ -2138,17 +2099,12 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
 fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
     let awide = mmap_leaf("Awide", "data");
     let leaf = mmap_leaf("Leaf", "mmap");
-    let store = task("Store", "upper", |t| {
-        t["ports"] = json!([mmap_port("mmap")]);
-        t["tasks"] = json!({"Leaf": [{"args": {"mmap": mmap_arg("mmap")}}]});
-    });
-    let vec_top = task("VecTop", "upper", |t| {
-        t["ports"] = json!([mmap_port("elems")]);
-        t["tasks"] = json!({
-            "Awide": [{"args": {"data": mmap_arg("elems")}}],
-            "Store": [{"args": {"mmap": mmap_arg("elems")}}]
-        });
-    });
+    let store = memory_parent("Store", mmap_port("mmap"), &[("Leaf", "mmap")]);
+    let vec_top = memory_parent(
+        "VecTop",
+        mmap_port("elems"),
+        &[("Awide", "data"), ("Store", "mmap")],
+    );
     let prog = design("VecTop", "xilinx-hls", [awide, leaf, store, vec_top]);
 
     let manifest = run_manifest(
@@ -2239,20 +2195,12 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
 /// channel is a codegen error, never RTL whose crossbar cannot route it.
 #[test]
 fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
-    for (chan_size, bytes) in [(1, 1), (2048, 2048)] {
-        let top = task("top", "upper", |t| {
-            t["ports"] = json!([
-                {
-                    "cat": "mmap",
-                    "name": "mem",
-                    "type": "char*",
-                    "width": 8,
-                    "chan_count": 2,
-                    "chan_size": chan_size
-                }
-            ]);
-            t["tasks"] = json!({"worker": [{"args": {"data": mmap_arg("mem")}}]});
+    for bytes in [1, 2048] {
+        let memory = json!({
+            "cat": "mmap", "name": "mem", "type": "char*", "width": 8,
+            "chan_count": 2, "chan_size": bytes,
         });
+        let top = memory_parent("top", memory, &[("worker", "data")]);
         let worker = task("worker", "lower", |t| {
             t["ports"] = json!([{"cat": "mmap", "name": "data", "type": "char*", "width": 8}]);
         });
@@ -2275,10 +2223,7 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
 
 #[test]
 fn test_generate_rtl_sanitizes_indexed_mmap_names() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("chan[0]")]);
-        t["tasks"] = json!({"worker": [{"args": {"mem": {"arg": "chan[0]", "cat": "mmap"}}}]});
-    });
+    let top = memory_parent("top", mmap_port("chan[0]"), &[("worker", "mem")]);
     let worker = mmap_leaf("worker", "mem");
     let prog = design("top", "xilinx-hls", [top, worker]);
 
@@ -2319,23 +2264,26 @@ const ASYNC_COPY_MODULE_SRC: &str = "module copy(\n\
      assign mem_write_resp_s_read = 1'b0;\n\
      endmodule";
 
+/// A 512-bit memory read by one or more async copies.
+fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value); 2] {
+    let top = task("top", "upper", |t| {
+        t["ports"] = json!([{"cat":"mmap", "name":memory, "type":"Elem*", "width":512}]);
+        let call = json!({"args": {(port): {"arg": memory, "cat":"async_mmap"}}});
+        t["tasks"]["copy"] = json!(vec![call; copies]);
+    });
+    let copy = task("copy", "lower", |t| {
+        t["ports"] = json!([{"cat":"async_mmap", "name":port, "type":"Elem*", "width":512}]);
+    });
+    [top, copy]
+}
+
 fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
     use tapa_ir::{
         async_mmap_bridge_instance_name, AxiChannel, AxiEndpoint, Coor, MemoryBank, PipelineRoute,
         PipelineScheme, RoutedChannel,
     };
 
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([{"cat": "mmap", "name": "chan[0]", "type": "Elem*", "width": 512}]);
-        t["tasks"] = json!({"copy": [{"args": {(port): {"arg": "chan[0]", "cat": "async_mmap"}}}]});
-    });
-    let copy = task("copy", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "async_mmap", "name": port, "type": "Elem*", "width": 512}
-        ]);
-    });
-    let prog = design("top", "xilinx-hls", [top, copy]);
-
+    let prog = design("top", "xilinx-hls", async_copy_tasks("chan[0]", port, 1));
     let rtl_port = tapa_ir::port::sanitize_array_name(port);
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", &format!("{rtl_port}_"));
     let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE]), &child]);
@@ -2726,17 +2674,7 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
 
 #[test]
 fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
-        let arg = json!({"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}});
-        t["tasks"] = json!({"copy": [arg.clone(), arg]});
-    });
-    let copy = task("copy", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
-        ]);
-    });
-    let prog = design("top", "xilinx-hls", [top, copy]);
+    let prog = design("top", "xilinx-hls", async_copy_tasks("mem", "mem", 2));
     let manifest = run_manifest(
         prog,
         &[&module_src("top", &[HANDSHAKE]), ASYNC_COPY_MODULE_SRC],
