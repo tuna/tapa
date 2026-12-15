@@ -83,7 +83,11 @@ localparam [31:0] SLOTS_WORD  = SLOTS;
 localparam [31:0] WORD_BYTES  = DATA_WIDTH / 8;
 localparam SIZE_WIDTH = ADDR_WIDTH > 32 ? ADDR_WIDTH : 32;
 localparam [SIZE_WIDTH-1:0] FRAME_BYTES = FRAME_WORD * WORD_BYTES;
-localparam [SIZE_WIDTH-1:0] RING_BYTES  = FRAME_BYTES * SLOTS_WORD;
+localparam [SIZE_WIDTH-1:0] LAST_SLOT = FRAME_BYTES * SLOTS_WORD - FRAME_BYTES;
+// Only the ring-relative offset needs a register. The base is a full address.
+localparam SLOT_BITS = $clog2({1'b0, LAST_SLOT} + 1'b1);
+localparam OFFSET_WIDTH = SLOT_BITS > ADDR_WIDTH ? ADDR_WIDTH :
+                          SLOT_BITS == 0 ? 1 : SLOT_BITS;
 localparam [LEN_WIDTH+31:0] FRAME_LEN = {{LEN_WIDTH{1'b0}}, FRAME_WORD};
 localparam INDEX_WIDTH = FRAME_WORD > 1 ? $clog2(FRAME_WORD) : 1;
 // The index of a frame's last element.
@@ -92,15 +96,15 @@ localparam [INDEX_WIDTH-1:0] LAST = FRAME_WORD[INDEX_WIDTH-1:0] - 1'b1;
 localparam IS_INPUT = INPUT != 0;
 assign shape = {IS_INPUT, SLOTS_WORD[30:0], FRAME_WORD};
 
-reg [ADDR_WIDTH-1:0]  offset;     // of the slot of the next frame to request
-reg [INDEX_WIDTH-1:0] index;      // of the element moving next in its frame
-reg [31:0]            requested;  // frames requested from memory
-reg [31:0]            frames;     // completed frames
-reg [31:0]            host;       // host_frames, as it last moved forward
-wire [31:0]           ahead = host_frames - host;
-wire [ADDR_WIDTH-1:0] next_slot = offset + FRAME_BYTES[ADDR_WIDTH-1:0];
+reg [OFFSET_WIDTH-1:0] offset;     // of the slot of the next frame to request
+reg [INDEX_WIDTH-1:0]  index;      // of the element moving next in its frame
+reg [31:0]             requested;  // frames requested from memory
+reg [31:0]             frames;     // completed frames
+reg [31:0]             host;       // host_frames, as it last moved forward
+wire [31:0]            ahead = host_frames - host;
+wire [ADDR_WIDTH-1:0] slot = {{(ADDR_WIDTH-OFFSET_WIDTH){1'b0}}, offset};
 wire [LEN_WIDTH+ADDR_WIDTH-1:0] addr =
-    {FRAME_LEN[LEN_WIDTH-1:0], base + offset};
+    {FRAME_LEN[LEN_WIDTH-1:0], base + slot};
 
 wire request, move, complete;
 wire last = move && index == LAST;
@@ -118,7 +122,8 @@ always @(posedge clk) begin
     if (ahead != 0 && !ahead[31]) host <= host_frames;
     if (request) begin
       requested <= requested + 1'b1;
-      offset    <= next_slot == RING_BYTES[ADDR_WIDTH-1:0] ? 0 : next_slot;
+      offset    <= offset == LAST_SLOT[OFFSET_WIDTH-1:0]
+                     ? 0 : offset + FRAME_BYTES[OFFSET_WIDTH-1:0];
     end
     if (move) index <= last ? 0 : index + 1'b1;
     if (complete) frames <= frames + 1'b1;
