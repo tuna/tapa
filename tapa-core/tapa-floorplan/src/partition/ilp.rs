@@ -270,7 +270,7 @@ fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), Il
 }
 
 fn validate_limit(kind: &'static str, value: f64, allow_zero: bool) -> Result<(), IlpError> {
-    if (0.0..=1.0).contains(&value) && (allow_zero || value > 0.0) {
+    if crate::PlanOptions::valid_usage_limit(value) || (allow_zero && value == 0.0) {
         Ok(())
     } else {
         Err(IlpError::InvalidLimit {

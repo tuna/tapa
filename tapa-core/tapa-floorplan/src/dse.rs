@@ -13,13 +13,6 @@ use crate::{ExactDseResourceCaps, PartitionStrategy, PlanError, PlanInputs, Plan
 
 const ADAPTIVE_MARGIN: u32 = EXACT_DSE_CAP_SCALE / 100;
 
-/// Default lowest utilization cap a sweep may attempt.
-const DEFAULT_SWEEP_MIN: f64 = 0.55;
-/// Default first and highest utilization cap attempted.
-const DEFAULT_SWEEP_MAX: f64 = 0.9;
-/// Default nominal decrease between sweep attempts.
-const DEFAULT_SWEEP_STEP: f64 = 0.03;
-
 /// Bounds and spacing for a utilization-cap sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DseOptions {
@@ -34,9 +27,9 @@ pub struct DseOptions {
 impl Default for DseOptions {
     fn default() -> Self {
         Self {
-            min: DEFAULT_SWEEP_MIN,
-            max: DEFAULT_SWEEP_MAX,
-            step: DEFAULT_SWEEP_STEP,
+            min: 0.55,
+            max: 0.9,
+            step: 0.03,
         }
     }
 }
@@ -140,9 +133,17 @@ impl TryFrom<DseOptions> for ValidatedOptions {
     type Error = DseError;
 
     fn try_from(options: DseOptions) -> Result<Self, Self::Error> {
-        validate_fraction("minimum", options.min)?;
-        validate_fraction("maximum", options.max)?;
-        validate_fraction("step", options.step)?;
+        for (name, value) in [
+            ("minimum", options.min),
+            ("maximum", options.max),
+            ("step", options.step),
+        ] {
+            if !PlanOptions::valid_usage_limit(value) {
+                return Err(DseError::InvalidOptions(format!(
+                    "{name} must be finite and in the range (0, 1], got {value}"
+                )));
+            }
+        }
         if options.min > options.max {
             return Err(DseError::InvalidOptions(format!(
                 "the minimum utilization cap {} exceeds the maximum {}",
@@ -156,15 +157,6 @@ impl TryFrom<DseOptions> for ValidatedOptions {
             step: cap_units("step", options.step)?,
         })
     }
-}
-
-fn validate_fraction(name: &str, value: f64) -> Result<(), DseError> {
-    if !value.is_finite() || value <= 0.0 || value > 1.0 {
-        return Err(DseError::InvalidOptions(format!(
-            "{name} must be finite and in the range (0, 1], got {value}"
-        )));
-    }
-    Ok(())
 }
 
 #[allow(

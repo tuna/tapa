@@ -39,9 +39,13 @@ impl Default for PlanOptions {
 }
 
 impl PlanOptions {
+    pub(crate) fn valid_usage_limit(value: f64) -> bool {
+        value > 0.0 && value <= 1.0
+    }
+
     /// Validate public planner inputs before device lookup or solver launch.
     pub fn validate(&self) -> Result<(), PlanOptionsError> {
-        if !self.usage_limit.is_finite() || self.usage_limit <= 0.0 || self.usage_limit > 1.0 {
+        if !Self::valid_usage_limit(self.usage_limit) {
             return Err(PlanOptionsError::UsageLimit(self.usage_limit));
         }
         if self.max_seconds == 0 {

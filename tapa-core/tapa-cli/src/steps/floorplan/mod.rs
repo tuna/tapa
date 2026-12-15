@@ -234,7 +234,7 @@ pub struct FloorplanArgs {
     /// Per-slot resource utilization target for a non-DSE plan; raised on infeasibility.
     #[arg(
         long = "usage-limit",
-        default_value_t = 0.7,
+        default_value_t = PlanOptions::default().usage_limit,
         value_parser = parse_usage_limit,
         conflicts_with = "dse"
     )]
@@ -255,7 +255,7 @@ pub struct FloorplanArgs {
     /// Time limit for a single ILP solve, in seconds. A plan runs several.
     #[arg(
         long = "max-seconds",
-        default_value_t = 600,
+        default_value_t = PlanOptions::default().max_seconds,
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub max_seconds: u64,
@@ -275,7 +275,7 @@ pub struct FloorplanArgs {
     /// Lowest exact logic-utilization cap explored by `--dse`.
     #[arg(
         long = "dse-min",
-        default_value_t = 0.55,
+        default_value_t = DseOptions::default().min,
         value_parser = parse_usage_limit,
         requires = "dse"
     )]
@@ -284,7 +284,7 @@ pub struct FloorplanArgs {
     /// Highest and first exact logic-utilization cap explored by `--dse`.
     #[arg(
         long = "dse-max",
-        default_value_t = 0.90,
+        default_value_t = DseOptions::default().max,
         value_parser = parse_usage_limit,
         requires = "dse"
     )]
@@ -293,7 +293,7 @@ pub struct FloorplanArgs {
     /// Nominal utilization-cap decrease between DSE attempts.
     #[arg(
         long = "dse-step",
-        default_value_t = 0.03,
+        default_value_t = DseOptions::default().step,
         value_parser = parse_usage_limit,
         requires = "dse"
     )]
@@ -319,38 +319,60 @@ pub struct FloorplanArgs {
 }
 
 fn parse_usage_limit(value: &str) -> std::result::Result<f64, String> {
-    let parsed = value
-        .parse::<f64>()
-        .map_err(|_| format!("usage limit `{value}` is not a number"))?;
-    if parsed.is_finite() && parsed > 0.0 && parsed <= 1.0 {
-        Ok(parsed)
-    } else {
-        Err(format!(
-            "usage limit must be finite and in the range (0, 1], got {value}",
-        ))
+    let options = PlanOptions {
+        usage_limit: value
+            .parse()
+            .map_err(|_| format!("usage limit `{value}` is not a number"))?,
+        ..PlanOptions::default()
+    };
+    options
+        .validate()
+        .map_err(|_| format!("usage limit must be finite and in the range (0, 1], got {value}"))?;
+    Ok(options.usage_limit)
+}
+
+fn validated_options(args: &FloorplanArgs) -> Result<(PlanOptions, Option<DseOptions>)> {
+    let options = PlanOptions {
+        usage_limit: args.usage_limit,
+        max_seconds: args.max_seconds,
+        partition_strategy: args.partition_strategy.into(),
+        scheme: args.pp_scheme.into(),
+        ..PlanOptions::default()
+    };
+    options
+        .validate()
+        .map_err(|error| CliError::InvalidArg(error.to_string()))?;
+    let dse = args.dse.then_some(DseOptions {
+        min: args.dse_min,
+        max: args.dse_max,
+        step: args.dse_step,
+    });
+    if let Some(dse) = dse {
+        dse.validate()
+            .map_err(|error| CliError::InvalidArg(error.to_string()))?;
     }
+    Ok((options, dse))
 }
 
 fn plan_implementation_candidates(
-    args: &FloorplanArgs,
     state: &WorkState,
     options: &PlanOptions,
     inputs: &PlanInputs,
-    dse_options: &DseOptions,
+    dse: Option<DseOptions>,
 ) -> Result<Vec<implementation::Attempt<implementation::PlannedCandidate>>> {
     use implementation::{CandidateCaps, CandidateDiagnostic, PlannedCandidate};
-    if !args.dse {
+    let Some(dse) = dse else {
         let floorplan = plan_with_inputs(state, options, inputs)
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
         return Ok(vec![Ok(PlannedCandidate {
             index: 0,
-            caps: CandidateCaps::Relaxing(args.usage_limit),
+            caps: CandidateCaps::Relaxing(options.usage_limit),
             realized_max_utilization: implementation::realized_max_utilization(&floorplan)?,
             floorplan,
         })]);
-    }
+    };
 
-    let explored = explore(state, options, inputs, dse_options)
+    let explored = explore(state, options, inputs, &dse)
         .map_err(|error| CliError::Floorplan(error.to_string()))?;
     Ok(explored
         .into_iter()
@@ -375,36 +397,12 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     run_from(args, ctx, None).map(drop)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the floorplan step keeps planning, optional DSE, and publication in one transaction"
-)]
 pub(crate) fn run_from(
     args: &FloorplanArgs,
     ctx: &CliContext,
     previous: Option<WorkState>,
 ) -> Result<WorkState> {
-    let options = PlanOptions {
-        usage_limit: args.usage_limit,
-        max_seconds: args.max_seconds,
-        threads: 1,
-        partition_strategy: args.partition_strategy.into(),
-        scheme: args.pp_scheme.into(),
-    };
-    options
-        .validate()
-        .map_err(|error| CliError::InvalidArg(error.to_string()))?;
-    let dse_options = DseOptions {
-        min: args.dse_min,
-        max: args.dse_max,
-        step: args.dse_step,
-    };
-    if args.dse {
-        dse_options
-            .validate()
-            .map_err(|error| CliError::InvalidArg(error.to_string()))?;
-    }
-
+    let (options, dse) = validated_options(args)?;
     let mut state = work_io::resume(&ctx.work_dir, previous)?;
     if !state.flow.synthed {
         return Err(CliError::Floorplan(
@@ -415,7 +413,7 @@ pub(crate) fn run_from(
     // preparing shared package inputs, keeping the checkpoint intact on disk.
     state.floorplan = None;
     // Reject program flags for the other backend even without implementation.
-    let implementation_target = if args.run_impl || args.dse {
+    let implementation_target = if args.run_impl || dse.is_some() {
         Some(implementation::validate_target(&state, args)?)
     } else {
         match state.graph.target {
@@ -474,8 +472,7 @@ pub(crate) fn run_from(
 
     let connectivity = connectivity.as_deref();
     let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
-        let candidates =
-            plan_implementation_candidates(args, &state, &options, &inputs, &dse_options)?;
+        let candidates = plan_implementation_candidates(&state, &options, &inputs, dse)?;
         let (plan, winner) = ctx.with_tool_runner(|runner| {
             implementation::Implementation {
                 runner,
