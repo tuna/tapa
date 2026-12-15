@@ -258,7 +258,10 @@ impl Dut {
         let find = |pin: &tapa_protocol::StreamPort| {
             let (name, &(_, direction)) =
                 self.ports.get_key_value(&format!("{base}{}", pin.suffix))?;
-            (!pins.is_scalar(name) && (peek || direction == Some(pin.direction))).then_some(name)
+            (!pins.is_scalar(name)
+                && pins.reported_peek(name).is_none()
+                && (peek || direction == Some(pin.direction)))
+            .then_some(name)
         };
         let [data, status, transfer] = tapa_protocol::stream_ports(writes);
         let name = find(data)?;
@@ -304,6 +307,7 @@ impl Dut {
 
     fn pins<'a>(
         &'a self,
+        fifos: &tapa_ir::port::HlsFifos,
         mode: &Mode,
         controls: &'a [(&ArgSpec, Cow<'_, str>)],
     ) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
@@ -327,7 +331,7 @@ impl Dut {
                 Some(((name, *dir == StreamDir::Out), order))
             })
             .collect();
-        let pins = HlsPins::with_memories(
+        let pins = HlsPins::with_fifos(
             controls.iter().filter_map(|(arg, control)| match arg.kind {
                 ArgKind::Stream { .. } => None,
                 ArgKind::Mmap { .. } if arg.port.is_none() => Some((arg.name.as_str(), true)),
@@ -345,6 +349,9 @@ impl Dut {
                     }
                 }
             },
+            fifos
+                .values()
+                .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes)),
         );
         let primaries = streams
             .into_keys()
@@ -511,7 +518,8 @@ fn classify_args<'a>(
     use crate::metadata::{StreamDir, StreamProtocol};
 
     let controls: Vec<_> = spec.control_args().collect();
-    let (pins, primaries) = dut.pins(&spec.mode, &controls);
+    let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
+    let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
     let mut args = Arguments::default();
     // Distinct host names can escape to the same local variable. State
     // always has a fixed prefix. A numeric suffix cannot be a bare name.
@@ -594,14 +602,23 @@ fn classify_args<'a>(
                     let first = matches.next()?;
                     (peek || matches.all(|other| other == first)).then_some(first)
                 };
-                let mut base = arg.port.as_deref().unwrap_or_else(|| pins.fifo(&arg.name));
-                if spec.mode == Mode::Hls
+                let binding = fifos.get(&arg.name);
+                let mut base = binding
+                    .map(|names| names.primary.as_str())
+                    .or(arg.port.as_deref())
+                    .unwrap_or_else(|| pins.fifo(&arg.name));
+                if binding.is_none()
+                    && spec.mode == Mode::Hls
                     && !axis
                     && !dut.ports.contains_key(&format!("{base}{data}"))
                 {
                     base = alias(&arg.name, false).unwrap_or(base);
                 }
-                let peek = if spec.mode == Mode::Hls && !writes {
+                let peek = if let Some(names) = binding {
+                    let pin = format!("{}{data}", names.peek);
+                    (!writes && dut.ports.contains_key(&pin))
+                        .then(|| (pin, format!("{}{valid}", names.peek)))
+                } else if spec.mode == Mode::Hls && !writes {
                     // For a collapsed q[0], q_0_peek may belong to q_0.
                     // Try the physical q_s group's own peek first.
                     let collapsed = arg.name.strip_suffix("_0")

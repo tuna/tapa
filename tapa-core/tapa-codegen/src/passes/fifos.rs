@@ -365,14 +365,17 @@ pub(super) fn stream_wires<'a>(
         .map(move |pin| (format!("{name}{}", pin.suffix), pin.width(width)))
 }
 
-/// A depthless FIFO normally joins its HLS pins through local wires.
-/// Use the physical group for a collapsed singleton or an occupied
-/// stem. Otherwise `q[0]` and `q_0` can both end up on the `q_0` wires.
+/// Connect a reported group directly. Without a report, local wires
+/// are safe unless HLS collapsed an array or occupied the same stem.
+/// Otherwise `q[0]` and `q_0` can both end up on the `q_0` wires.
 pub(super) fn fifo_base(
     source: &ModulePorts<'_>,
     name: &str,
     fifo: &tapa_ir::InterconnectDefinition,
 ) -> String {
+    if let Some(group) = source.module.fifos.get(name) {
+        return group.primary.clone();
+    }
     let base = sanitize_array_name(name);
     let pins = stream_ports(fifo.consumed_by.is_none());
     let occupied = || {

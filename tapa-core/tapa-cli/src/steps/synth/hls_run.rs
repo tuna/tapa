@@ -23,7 +23,7 @@ use super::{resolve_worker_count, SynthArgs};
 const HLS_MAX_ATTEMPTS: u32 = 3;
 
 pub(super) const HDL_DIR: &str = "verilog";
-const REPORT_DIR: &str = "report";
+pub(super) const REPORT_DIR: &str = "report";
 const SETTINGS: &str = "settings";
 
 pub(super) fn task_hls_dir(work_dir: &Path, task: &str) -> Utf8PathBuf {

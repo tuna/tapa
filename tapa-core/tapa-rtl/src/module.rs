@@ -19,6 +19,8 @@ use crate::signal::Signal;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerilogModule {
     pub name: String,
+    /// Logical stream lanes and their synthesized FIFO groups, when reported.
+    pub fifos: Arc<tapa_ir::port::HlsFifos>,
     /// Ports with direction and width.
     pub ports: Vec<Port>,
     /// Module parameters with defaults.
@@ -143,7 +145,7 @@ impl VerilogModule {
             .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
             .map(|signal| (identifier(&signal.name), Some(PortDir::Input)));
         let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));
-        tapa_protocol::HlsPins::with_memories(
+        tapa_protocol::HlsPins::with_fifos(
             parameters,
             ports.chain(wires),
             |name, index, writes| {
@@ -151,6 +153,9 @@ impl VerilogModule {
                 let (order, port) = stream_declaration(find, name, index)?;
                 (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(order)
             },
+            self.fifos
+                .values()
+                .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes)),
         )
     }
 
@@ -232,6 +237,9 @@ pub fn is_input_peek_port_with<'a>(
     pins: &tapa_protocol::HlsPins<'_>,
 ) -> bool {
     let pin = identifier(pin);
+    if let Some(peek) = pins.reported_peek(pin) {
+        return peek;
+    }
     tapa_protocol::ISTREAM_PORTS
         .iter()
         .find_map(|port| pin.strip_suffix(port.suffix))

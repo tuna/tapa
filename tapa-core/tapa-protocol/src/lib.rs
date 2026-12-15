@@ -103,6 +103,23 @@ pub const fn stream_ports(writes: bool) -> &'static [StreamPort; 3] {
     }
 }
 
+/// Pin name, direction and whether it serves an input peek.
+/// The unused peek on an output stream is a single input.
+pub fn fifo_pins<'a>(
+    primary: &'a str,
+    peek: &'a str,
+    writes: bool,
+) -> impl Iterator<Item = (String, PortDir, bool)> + 'a {
+    let pins = stream_ports(writes);
+    let group = |base: &'a str, peek| {
+        pins.iter()
+            .map(move |pin| (format!("{base}{}", pin.suffix), pin.direction, peek))
+    };
+    group(primary, false)
+        .chain(group(peek, true).take(if writes { 0 } else { pins.len() }))
+        .chain(writes.then(|| (peek.to_owned(), PortDir::Input, false)))
+}
+
 /// An element and the end-of-transmission bit, when the wire width fits.
 pub const fn stream_data_wire_width(elem_width: u32) -> Option<u32> {
     elem_width.checked_add(1)
@@ -487,6 +504,7 @@ fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'
 /// Resolve HLS parameter aliases together, borrowing the declared pins.
 #[derive(Default)]
 pub struct HlsPins<'a> {
+    reported_fifos: HashMap<String, bool>,
     aliases: BTreeSet<&'a str>,
     scalars: BTreeMap<&'a str, Option<&'a str>>,
     fifos: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
@@ -507,6 +525,26 @@ impl<'a> HlsPins<'a> {
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
     ) -> Self {
         Self::with_memories(names.map(|name| (name, false)), ports, fifo_order)
+    }
+
+    /// Reserve synthesized FIFO pins before assigning scalar or address
+    /// aliases. A FIFO can occupy a scalar's entire original spelling.
+    pub fn with_fifos(
+        parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
+        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+        reported: impl Iterator<Item = (String, PortDir, bool)>,
+    ) -> Self {
+        let reserved: HashMap<_, _> = reported.map(|(name, _, peek)| (name, peek)).collect();
+        let available = ports.filter(|(pin, _)| !reserved.contains_key(*pin));
+        let mut pins = Self::with_memories(parameters, available, fifo_order);
+        pins.reported_fifos = reserved;
+        pins
+    }
+
+    /// Whether an explicitly bound FIFO pin is an input peek.
+    pub fn reported_peek(&self, pin: &str) -> Option<bool> {
+        self.reported_fifos.get(pin).copied()
     }
 
     /// Resolve scalars and direct memory buses in declaration order.

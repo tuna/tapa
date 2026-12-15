@@ -15,6 +15,81 @@ use tapa_ir::{Area, Resource};
 
 use crate::error::{Result, XilinxError};
 
+/// Vitis names the data and peek groups independently. The aggregate
+/// report lists all data lanes followed by all peek lanes for each FIFO.
+pub fn fifo_bindings(
+    bytes: &[u8],
+    name: &str,
+    task: &tapa_ir::Task,
+    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
+) -> Result<tapa_ir::port::HlsFifos> {
+    use tapa_ir::port::{HlsFifo, HlsFifos};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Report {
+        user_assignments: UserAssignments,
+        args: Option<Arguments>,
+    }
+    #[derive(Deserialize)]
+    struct Arguments {
+        #[serde(default, rename = "Arg")]
+        list: Vec<Argument>,
+    }
+    #[derive(Deserialize)]
+    struct Argument {
+        #[serde(rename = "@ArgName")]
+        name: String,
+        #[serde(rename = "hwRefs")]
+        ports: Option<Ports>,
+    }
+    #[derive(Deserialize)]
+    struct Ports {
+        #[serde(rename = "hwRef", default)]
+        list: Vec<Interface>,
+    }
+    #[derive(Deserialize)]
+    struct Interface {
+        #[serde(rename = "@interface", default)]
+        name: String,
+    }
+
+    let report: Report = quick_xml::de::from_reader(bytes)
+        .map_err(|error| XilinxError::HlsReportParse(format!("invalid csynth.xml: {error}")))?;
+    let mut fifos = HlsFifos::new();
+    let user = report.user_assignments;
+    if user.top_model_name.or(user.top_module_name).as_deref() != Some(name) {
+        return Ok(fifos);
+    }
+    let find = task.indexed_ports();
+    for arg in report.args.into_iter().flat_map(|args| args.list) {
+        let Some(port) = find(&arg.name) else {
+            continue;
+        };
+        if !port.cat.is_stream() || port.cat.is_frames() || port.name != arg.name {
+            continue;
+        }
+        let Some(mut refs) = arg.ports else { continue };
+        let count = port.kernel_arg_count(tapa_ir::Target::XilinxHls) as usize;
+        if refs.list.len() != 2 * count {
+            continue;
+        }
+        let peeks = refs.list.split_off(count);
+        for ((lane, primary), peek) in port.stream_names().zip(refs.list).zip(peeks) {
+            let group = HlsFifo {
+                primary: primary.name,
+                peek: peek.name,
+                writes: port.cat.is_output_stream(),
+            };
+            if tapa_protocol::fifo_pins(&group.primary, &group.peek, group.writes)
+                .all(|(pin, dir, _)| has_pin(&pin, dir))
+            {
+                fifos.insert(lane.into_owned(), group);
+            }
+        }
+    }
+    Ok(fifos)
+}
+
 /// Path of a task's top-level csynth report under `reports_dir`:
 /// `<task>_csynth.xml`, falling back to `<task>.csynth.xml`.
 ///

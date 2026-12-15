@@ -6,6 +6,21 @@ use strum::{EnumString, IntoStaticStr};
 
 use crate::error::WireText;
 
+/// Physical FIFO groups for a stream lane in an HLS module.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HlsFifo {
+    pub primary: String,
+    pub peek: String,
+    pub writes: bool,
+}
+
+/// Per-lane bindings supplied by synthesis. Keys are source names inside
+/// the compiler and kernel argument names at the simulation boundary.
+pub type HlsFifos = std::collections::BTreeMap<String, HlsFifo>;
+
+/// Companion to the top-level Verilog module in an HLS package.
+pub const FIFO_BINDINGS_EXTENSION: &str = "tapa-fifos.json";
+
 // AxSIZE is the base-two logarithm of the byte count in three bits.
 pub(crate) const MAX_AXI_BEAT_BITS: u32 = 128 * u8::BITS;
 
@@ -313,7 +328,7 @@ impl Port {
     }
 
     /// Formal names in the same order as the host binds each stream channel.
-    pub(crate) fn stream_names(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+    pub fn stream_names(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
         let count = self.stream_channels();
         (0..count.unwrap_or(1)).map(move |i| match count {
             None => std::borrow::Cow::Borrowed(self.name.as_str()),

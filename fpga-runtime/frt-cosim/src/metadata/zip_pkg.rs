@@ -4,6 +4,22 @@ use crate::error::{CosimError, Result};
 use tapa_ir::port::{sanitize_array_name, ArgCategory, Port};
 use tapa_ir::{Target, TaskGraph, TaskLevel};
 
+/// Older archives and custom RTL have only the declarations themselves.
+pub(crate) fn fifo_bindings(spec: &KernelSpec) -> Result<tapa_ir::port::HlsFifos> {
+    if spec.mode == Mode::Hls {
+        if let Some(path) = spec.verilog_files.iter().find(|path| {
+            path.file_stem()
+                .is_some_and(|name| name == spec.top_name.as_str())
+        }) {
+            let path = path.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION);
+            if path.try_exists()? {
+                return serde_json::from_slice(&std::fs::read(path)?).map_err(CosimError::metadata);
+            }
+        }
+    }
+    Ok(tapa_ir::port::HlsFifos::new())
+}
+
 /// Project the packed task graph into the flat kernel argument list.
 ///
 /// The top task's `ports` expand into one or more kernel arguments each,

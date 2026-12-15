@@ -86,6 +86,11 @@ work.zip
 └── tapa.json               # kernel interface and build metadata
 ```
 
+For an HLS top with reported FIFO bindings, `rtl/TOP.tapa-fifos.json`
+maps host stream names to the synthesized data and peek groups. Keep
+it alongside `TOP.v` for cosimulation. Packages without this file
+use the port declarations and the conventional HLS names.
+
 Every package format, the `.xo` included, is a ZIP archive that you can
 inspect with standard archive tools. To replace a task's RTL, prefer the
 supported [`--custom-rtl`](cli.md#tapa-pack) workflow over editing a packed

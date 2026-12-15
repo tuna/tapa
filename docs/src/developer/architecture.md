@@ -176,12 +176,23 @@ stem in declaration order only when the counts and all spellings agree.
 Every suffix must account for earlier uses of the same case-folded name.
 If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with
-the FIFO base can number the entire interface. Only a unique group
-with the expected data and handshake directions can replace the original
-FIFO. Host queues retain their logical argument names. For a custom RTL top, cosimulation uses the
-same pin names as the generated template. For example, a two-channel array
-binds `q_0` to `q_0_s_dout`, while a one-channel array binds it to `q_s_dout`.
-In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.
+the FIFO base can number the entire interface.
+
+Native HLS names the FIFO data and peek groups independently. The
+aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
+groups in channel order followed by its peek groups. Use the source name
+and channel to select each pair. Reserve the pair before assigning scalar
+or address aliases only if the top module name, lane count and every pin
+direction match the RTL. A scalar can have the same name as a data pin
+after HLS normalizes two different identifiers. A connected upper task
+uses the physical group directly and its child uses its own bindings.
+
+For a custom RTL top, cosimulation uses the same pin names as the generated
+template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
+while a one-channel array binds it to `q_s_dout`. When bindings are
+unavailable, resolve the pins by declaration. Only a unique group with
+the expected directions can replace the original FIFO. In native HLS,
+the primary for `q[0]` prefers the bare indexed stem `q_0`.
 A separate stream named `q_0` uses `q_0_s`, in either declaration order.
 A one-channel array uses the unindexed group when present. External
 streams use their physical group directly for these collapsed arrays

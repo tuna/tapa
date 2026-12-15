@@ -25,5 +25,5 @@ static_assert(sizeof(output_ap_int_t) == 4, "output_ap_int_t must be 4 bytes");
 #define OUTPUT_TYPE output_ap_int_t
 #endif
 
-void StreamAdd(tapa::istream<input_t>& a, tapa::istream<input_t>& b,
+void StreamAdd(tapa::istream<input_t>& a, tapa::istream<input_t>& A,
                tapa::ostream<tapa::vec_t<OUTPUT_TYPE, 2>>& c);

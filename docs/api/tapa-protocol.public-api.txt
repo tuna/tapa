@@ -205,7 +205,9 @@ pub fn tapa_protocol::HlsPins<'a>::memory_offset(&self, &str) -> core::option::O
 pub fn tapa_protocol::HlsPins<'a>::new(impl core::iter::traits::iterator::Iterator<Item = &'a str> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>) -> Self
 pub fn tapa_protocol::HlsPins<'a>::peek<'b>(&'b self, &'b str) -> core::option::Option<&'b str>
 pub fn tapa_protocol::HlsPins<'a>::renamed_input(&self, &str) -> core::option::Option<&'a str>
+pub fn tapa_protocol::HlsPins<'a>::reported_peek(&self, &str) -> core::option::Option<bool>
 pub fn tapa_protocol::HlsPins<'a>::scalar(&self, &str) -> core::option::Option<&'a str>
+pub fn tapa_protocol::HlsPins<'a>::with_fifos(impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>, impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)>) -> Self
 pub fn tapa_protocol::HlsPins<'a>::with_memories(impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone, impl core::iter::traits::iterator::Iterator<Item = (&'a str, core::option::Option<tapa_protocol::PortDir>)> + core::clone::Clone, impl core::ops::function::Fn(&str, core::option::Option<&str>, bool) -> core::option::Option<usize>) -> Self
 impl<'a> core::default::Default for tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::default() -> tapa_protocol::HlsPins<'a>
@@ -303,6 +305,7 @@ pub fn tapa_protocol::control_register_offsets(&str) -> alloc::collections::btre
 pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<alloc::string::String, [alloc::string::String; 2]>
 pub fn tapa_protocol::fifo_is_peek(&str, bool, impl core::ops::function::Fn(&str, core::option::Option<&str>) -> bool) -> core::option::Option<bool>
 pub fn tapa_protocol::fifo_names<'a>(&'a str, core::option::Option<(&'a str, &'a str, &'a str)>, bool) -> impl core::iter::traits::iterator::Iterator<Item = alloc::string::String> + 'a
+pub fn tapa_protocol::fifo_pins<'a>(&'a str, &'a str, bool) -> impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)> + 'a
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
 pub fn tapa_protocol::is_control_pin(&str) -> bool

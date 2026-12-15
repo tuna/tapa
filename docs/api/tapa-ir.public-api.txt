@@ -3043,6 +3043,56 @@ impl<T> core::borrow::BorrowMut<T> for tapa_ir::port::ControlNames<'a> where T: 
 pub fn tapa_ir::port::ControlNames<'a>::borrow_mut(&mut self) -> &mut T
 impl<T> core::convert::From<T> for tapa_ir::port::ControlNames<'a>
 pub fn tapa_ir::port::ControlNames<'a>::from(T) -> T
+pub struct tapa_ir::port::HlsFifo
+pub tapa_ir::port::HlsFifo::peek: alloc::string::String
+pub tapa_ir::port::HlsFifo::primary: alloc::string::String
+pub tapa_ir::port::HlsFifo::writes: bool
+impl core::clone::Clone for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::clone(&self) -> tapa_ir::port::HlsFifo
+impl core::cmp::Eq for tapa_ir::port::HlsFifo
+impl core::cmp::PartialEq for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::eq(&self, &tapa_ir::port::HlsFifo) -> bool
+impl core::fmt::Debug for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::port::HlsFifo
+impl serde_core::ser::Serialize for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::port::HlsFifo
+impl core::marker::Send for tapa_ir::port::HlsFifo
+impl core::marker::Sync for tapa_ir::port::HlsFifo
+impl core::marker::Unpin for tapa_ir::port::HlsFifo
+impl core::marker::UnsafeUnpin for tapa_ir::port::HlsFifo
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::HlsFifo
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::HlsFifo
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::HlsFifo where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::port::HlsFifo::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::HlsFifo where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::port::HlsFifo::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::port::HlsFifo where U: core::convert::From<T>
+pub fn tapa_ir::port::HlsFifo::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::HlsFifo where U: core::convert::Into<T>
+pub type tapa_ir::port::HlsFifo::Error = core::convert::Infallible
+pub fn tapa_ir::port::HlsFifo::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::port::HlsFifo where U: core::convert::TryFrom<T>
+pub type tapa_ir::port::HlsFifo::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::port::HlsFifo::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::port::HlsFifo where T: core::clone::Clone
+pub type tapa_ir::port::HlsFifo::Owned = T
+pub fn tapa_ir::port::HlsFifo::clone_into(&self, &mut T)
+pub fn tapa_ir::port::HlsFifo::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::port::HlsFifo where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::port::HlsFifo::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::port::HlsFifo where T: ?core::marker::Sized
+pub fn tapa_ir::port::HlsFifo::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::port::HlsFifo where T: ?core::marker::Sized
+pub fn tapa_ir::port::HlsFifo::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::port::HlsFifo where T: core::clone::Clone
+pub unsafe fn tapa_ir::port::HlsFifo::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::HlsFifo where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::port::Port
 pub tapa_ir::port::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
 pub tapa_ir::port::Port::aie_plio: core::option::Option<u32>
@@ -3059,6 +3109,7 @@ pub tapa_ir::port::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
+pub fn tapa_ir::port::Port::stream_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::port::Port
@@ -3107,11 +3158,13 @@ pub unsafe fn tapa_ir::port::Port::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::Port where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::port::FIFO_BINDINGS_EXTENSION: &str
 pub fn tapa_ir::port::array_parts(&str) -> core::option::Option<(&str, &str, &str)>
 pub fn tapa_ir::port::channel_index(&str) -> core::option::Option<u32>
 pub fn tapa_ir::port::checked_kernel_arg_count(&[tapa_ir::port::Port], tapa_ir::target::Target) -> core::result::Result<u64, alloc::string::String>
 pub fn tapa_ir::port::sanitize_array_name(&str) -> alloc::string::String
 pub fn tapa_ir::port::sanitize_identifier_name(&str) -> alloc::string::String
+pub type tapa_ir::port::HlsFifos = alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::port::HlsFifo>
 pub mod tapa_ir::synth_target
 pub enum tapa_ir::synth_target::SynthTarget
 pub tapa_ir::synth_target::SynthTarget::Aie
@@ -6456,6 +6509,7 @@ pub tapa_ir::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
+pub fn tapa_ir::port::Port::stream_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::plio_axis_width(&self) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::port::Port

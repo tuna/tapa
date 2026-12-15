@@ -395,6 +395,7 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
         .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
     let mut parsed = VerilogModule {
         name: name.into(),
+        fifos: Arc::default(),
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),

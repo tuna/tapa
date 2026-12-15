@@ -194,13 +194,19 @@ impl<'a> ModulePorts<'a> {
     }
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
+        if let Some(names) = self.module.fifos.get(name) {
+            let base = if peek { &names.peek } else { &names.primary };
+            return self.pin(&format!("{base}{suffix}"));
+        }
         let find = |base: &str| {
             let base = if peek {
                 self.pins.peek(base)?
             } else {
                 self.pins.fifo(base)
             };
-            self.bus_pin(&format!("{base}{suffix}"))
+            let pin = format!("{base}{suffix}");
+            self.bus_pin(&pin)
+                .filter(|_| self.pins.reported_peek(&pin).is_none())
         };
         self.singleton(name)
             .into_iter()
@@ -215,6 +221,9 @@ impl<'a> ModulePorts<'a> {
         let Some(stem) = pin.strip_suffix(suffix) else {
             return false;
         };
+        if self.pins.reported_peek(pin).is_some() {
+            return true;
+        }
         tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), writes, |base, index| {
             let indexed = index.map(|i| format!("{base}[{i}]"));
             let name = indexed.as_deref().unwrap_or(base);

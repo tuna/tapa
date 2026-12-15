@@ -12,7 +12,7 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget};
 use tapa_rtl::VerilogModule;
 
-use super::hls_run::{list_hdl_files, task_hls_dir, HDL_DIR};
+use super::hls_run::{self, list_hdl_files, task_hls_dir, HDL_DIR};
 use crate::error::{CliError, Result};
 
 use camino::Utf8PathBuf;
@@ -48,7 +48,7 @@ pub fn prepare_rtl_state(
             ))
         })?;
         let source = fs::read_to_string(module_path)?;
-        let parsed = VerilogModule::parse(&source).map_err(|e| {
+        let mut parsed = VerilogModule::parse(&source).map_err(|e| {
             CliError::Codegen(format!(
                 "cannot parse HLS Verilog `{}` for task `{task_name}`: {e}",
                 module_path.as_str(),
@@ -60,11 +60,45 @@ pub fn prepare_rtl_state(
                 module_path, parsed.name,
             )));
         }
+        if task_name != &state.design.top || state.design.target == tapa_ir::Target::XilinxHls {
+            if let Err(error) = attach_fifos(module_path, task, &mut parsed) {
+                log::warn!("cannot use optional FIFO report for `{task_name}`, resolving by declaration: {error}");
+            }
+        }
         // Each key comes directly from the design's unique task definitions.
         state.module_map.insert(task_name.clone(), parsed.into());
     }
 
     Ok(state)
+}
+
+// Older HLS versions and saved fixtures can lack the aggregate report.
+// Use a binding only when the matching module declares the full interface.
+fn attach_fifos(
+    path: &camino::Utf8Path,
+    task: &tapa_ir::Task,
+    module: &mut VerilogModule,
+) -> Result<()> {
+    let Some(root) = path.parent().and_then(camino::Utf8Path::parent) else {
+        return Ok(());
+    };
+    let xml = root.join(hls_run::REPORT_DIR).join("csynth.xml");
+    if !task.ports.iter().any(|port| port.cat.is_stream()) || !xml.try_exists()? {
+        return Ok(());
+    }
+    let pins: std::collections::HashMap<_, _> = module
+        .ports
+        .iter()
+        .map(|pin| (tapa_rtl::module::identifier(&pin.name), pin.direction))
+        .collect();
+    module.fifos = tapa_xilinx::tools::hls::report::fifo_bindings(
+        &fs::read(xml)?,
+        &module.name,
+        task,
+        |pin, dir| pins.get(pin) == Some(&dir.into()),
+    )?
+    .into();
+    Ok(())
 }
 
 /// Stage both generated trees before invalidating a previous publication.
@@ -115,6 +149,29 @@ pub fn stage_rtl_tree<'a>(
             fs::create_dir_all(parent)?;
         }
         fs::write(&path, content)?;
+    }
+    if let Some(top) = state
+        .module_map
+        .get(&state.design.top)
+        .filter(|top| !top.fifos.is_empty())
+    {
+        let task = &state.design.tasks[&state.design.top];
+        let bindings: BTreeMap<_, _> = task
+            .ports
+            .iter()
+            .filter(|p| p.cat.is_stream())
+            .flat_map(|port| {
+                port.stream_names()
+                    .zip(port.kernel_arg_names(tapa_ir::Target::XilinxHls))
+            })
+            .filter_map(|(lane, arg)| Some((arg, top.fifos.get(lane.as_ref())?)))
+            .collect();
+        let file = format!(
+            "{}.{}",
+            state.design.top,
+            tapa_ir::port::FIFO_BINDINGS_EXTENSION
+        );
+        fs::write(rtl_dir.join(file), serde_json::to_vec(&bindings)?)?;
     }
     // HLS can emit the same helper for several tasks. Only the exact
     // upper module used for instrumentation may differ from its replacement.
