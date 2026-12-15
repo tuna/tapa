@@ -3,6 +3,7 @@
 //! Single source of truth for handshake, stream, FIFO, and M-AXI naming
 //! conventions shared across the TAPA toolchain.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -415,46 +416,45 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
     if names.is_empty() || map.is_empty() {
         return map;
     }
-    let mut spellings = BTreeMap::new();
+    let mut physical: Vec<_> = map
+        .iter()
+        .map(|(name, &offset)| (offset, name.as_str()))
+        .collect();
+    physical.sort_unstable();
+    let mut spellings = vec![None; physical.len()];
     for (pin, offset) in register_comments(verilog) {
-        let key = pin.to_lowercase();
-        if map.get(&key) == Some(&offset) {
-            spellings.entry(key).or_insert(pin);
+        if let Ok(i) = physical.binary_search(&(offset, &pin.to_lowercase())) {
+            spellings[i].get_or_insert(Cow::Borrowed(pin));
         }
     }
 
     // An HLS localparam folds case. Recover just the declared prefix
     // when all offsets line up, respecting every verified spelling.
-    let mut physical: Vec<_> = map
-        .iter()
-        .map(|(name, &offset)| (offset, name.clone()))
-        .collect();
-    physical.sort_unstable();
-    let infer = physical.len() == names.len()
+    if physical.len() == names.len()
         && physical
             .iter()
             .zip(names)
-            .all(|((_, pin), name)| hls_alias(name, pin));
-    for (i, (_, pin)) in physical.iter_mut().enumerate() {
-        if let Some(&spelling) = spellings.get(pin) {
-            spelling.clone_into(pin);
-        } else if infer {
-            let name = &names[i];
-            pin.replace_range(..name.len(), name);
+            .all(|((_, pin), name)| hls_alias(name, pin))
+    {
+        for (i, (_, pin)) in physical.iter().enumerate() {
+            let name = names[i].as_str();
+            spellings[i].get_or_insert_with(|| Cow::Owned([name, &pin[name.len()..]].concat()));
         }
     }
     let pins = HlsPins::new(
         names.iter().map(String::as_str),
         physical
             .iter()
-            .map(|(_, pin)| (pin.as_str(), Some(PortDir::Input))),
+            .zip(&spellings)
+            .map(|((_, pin), spelling)| (spelling.as_deref().unwrap_or(pin), Some(PortDir::Input))),
         |_, _, _| None,
     );
     let bindings: Vec<_> = names
         .iter()
         .filter_map(|name| {
-            let pin = pins.scalar(name)?;
-            Some((name.to_owned(), *map.get(&pin.to_ascii_lowercase())?))
+            let pin = pins.scalar(name)?.to_ascii_lowercase();
+            let &offset = map.get(&pin)?;
+            (pin != *name).then(|| (name.clone(), offset))
         })
         .collect();
     map.extend(bindings);
