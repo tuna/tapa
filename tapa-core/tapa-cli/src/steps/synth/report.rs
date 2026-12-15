@@ -269,6 +269,7 @@ pub(super) fn build_aie_section(
         }
     }
 
+    let mut columns = BTreeMap::new();
     let mut plio_map = BTreeMap::new();
     for (name, plio) in report.plio_map {
         let Some(&(input, width_bits)) = partition_plios.get(name.as_str()) else {
@@ -293,55 +294,40 @@ pub(super) fn build_aie_section(
                 "logical PLIO `{name}` has unsupported width {width_bits} bits; expected 32, 64, or 128"
             )));
         }
+        // Include both controller ports in the physical budget, but
+        // publish only the application's logical streams.
+        let channels = u64::from(width_bits.div_ceil(64));
+        let (inputs, outputs) = columns.entry(plio.column).or_default();
+        match direction {
+            Input => *inputs += channels,
+            Output => *outputs += channels,
+        }
+        if pl_control && matches!(name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
+            continue;
+        }
         plio_map.insert(
             name,
             AiePlioSection {
                 direction,
                 column: plio.column,
                 width_bits,
-                channels: u64::from(width_bits.div_ceil(64)),
+                channels,
             },
         );
     }
-    let mut section = AieSection {
+    check_aie1_channel_limits(columns)?;
+    Ok(AieSection {
         tiles_used: report.tiles_used,
         plio_map,
         per_kernel: report.per_kernel,
-    };
-    check_aie1_channel_limits(&section)?;
-    // Keep the public map keyed by the design's logical ports.
-    if pl_control {
-        section.plio_map.remove(INPUT_PLIO);
-        section.plio_map.remove(OUTPUT_PLIO);
-    }
-    Ok(section)
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Aie1ChannelUsage {
-    input: u64,
-    output: u64,
-}
-
-/// Aggregate 64-bit interface channels by column, in deterministic column
-/// order. A 128-bit PLIO occupies two channels.
-fn aie1_channel_usage(section: &AieSection) -> BTreeMap<u32, Aie1ChannelUsage> {
-    let mut columns = BTreeMap::new();
-    for plio in section.plio_map.values() {
-        let usage: &mut Aie1ChannelUsage = columns.entry(plio.column).or_default();
-        match plio.direction {
-            PlioDirection::Input => usage.input += plio.channels,
-            PlioDirection::Output => usage.output += plio.channels,
-        }
-    }
-    columns
+    })
 }
 
 /// AIE1 interface tiles provide 8 PL→AIE and 6 AIE→PL 64-bit channels.
-fn check_aie1_channel_limits(section: &AieSection) -> Result<()> {
+fn check_aie1_channel_limits(columns: BTreeMap<u32, (u64, u64)>) -> Result<()> {
     const INPUT_LIMIT: u64 = 8;
     const OUTPUT_LIMIT: u64 = 6;
-    for (column, Aie1ChannelUsage { input, output }) in aie1_channel_usage(section) {
+    for (column, (input, output)) in columns {
         log::info!(
             "AI Engine interface column {column}: {input}/{INPUT_LIMIT} PL→AIE and {output}/{OUTPUT_LIMIT} AIE→PL 64-bit channels"
         );
@@ -509,25 +495,21 @@ mod tests {
     }
 
     #[test]
-    fn plio_width_join_and_mixed_column_accounting_use_64_bit_channels() {
-        let (report, partition) = aie_fixture();
-        let section = build_aie_section(report, &partition, false).expect("join PLIOs");
-        assert_eq!(section.plio_map["a_q"].width_bits, 32);
-        assert_eq!(section.plio_map["a_q"].channels, 1);
-        assert_eq!(section.plio_map["b_q"].width_bits, 128);
-        assert_eq!(section.plio_map["b_q"].channels, 2);
-        assert_eq!(section.plio_map["c_q"].width_bits, 64);
-        assert_eq!(section.plio_map["c_q"].channels, 1);
-        assert_eq!(
-            aie1_channel_usage(&section),
-            BTreeMap::from([(
-                7,
-                Aie1ChannelUsage {
-                    input: 3,
-                    output: 1,
-                },
-            )])
-        );
+    fn aie1_counts_wide_inputs_separately_from_outputs_in_one_column() {
+        let (mut report, mut partition) = aie_fixture();
+        // The fixture already uses three input channels and one output.
+        for (i, width) in [128, 128, 64].into_iter().enumerate() {
+            let name = format!("in_{i}");
+            partition.streams.push(plio_stream(&name, true, width));
+            report.plio_map.insert(name, report.plio_map["a_q"]);
+        }
+        build_aie_section(report.clone(), &partition, false).expect("eight inputs");
+        partition.streams.push(plio_stream("extra", true, 32));
+        report
+            .plio_map
+            .insert("extra".into(), report.plio_map["a_q"]);
+        let error = build_aie_section(report, &partition, false).expect_err("ninth input");
+        assert!(error.to_string().contains("column 7 uses 9 PL→AIE (input)"));
     }
 
     #[test]
