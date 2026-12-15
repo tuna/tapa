@@ -77,18 +77,39 @@ struct CellMatch {
     user_sll_reg: bool,
 }
 
-fn region_matches(result: &FloorplanResult) -> BTreeMap<Coor, Vec<CellMatch>> {
-    // A crossing FIFO is split into independently constrained Head/Body/Tail
-    // hierarchy below. Constraining its monolithic parent as well would force
-    // every stage back into the FIFO vertex's old placement region.
-    let routed_streams: BTreeSet<&str> = result
-        .routes
-        .iter()
-        .filter_map(|route| match &route.channel {
-            RoutedChannel::Stream { fifo } => Some(fifo.as_str()),
-            RoutedChannel::Axi { .. } | RoutedChannel::Control { .. } => None,
-        })
-        .collect();
+fn region_matches(
+    result: &FloorplanResult,
+    flat_top: Option<&tapa_ir::Task>,
+    routed_streams: &BTreeSet<&str>,
+) -> Result<BTreeMap<Coor, Vec<CellMatch>>, XdcError> {
+    // A task and a FIFO can share a sanitized stem, e.g. q_0_Top and
+    // q[0]_Top. Only the FIFO owns the suffixed hierarchy. Routes identify
+    // split FIFOs even when rendering a persisted result without the graph.
+    let is_fifo = |key: &str| {
+        routed_streams.contains(key) || flat_top.is_some_and(|top| top.fifos.contains_key(key))
+    };
+    let mut sanitized = BTreeMap::new();
+    let mut exact = BTreeMap::new();
+    for key in result.regions.keys() {
+        if let Some(previous) = sanitized.insert(sanitize_identifier_name(key), key) {
+            let (task, fifo) = match (is_fifo(previous), is_fifo(key)) {
+                (true, false) => (key, previous),
+                (false, true) => (previous, key),
+                _ => continue,
+            };
+            let stem = regex_escape(&sanitize_identifier_name(task));
+            exact.insert(fifo, format!("{stem}_fifo"));
+            exact.insert(task, stem);
+        }
+    }
+    for (name, first) in &sanitized {
+        if let Some(second) = sanitized.get(&format!("{name}_fifo")) {
+            return Err(XdcError::AmbiguousFifoSuffix {
+                first: (*first).clone(),
+                second: (*second).clone(),
+            });
+        }
+    }
 
     // Group cell matches by physical region so each placement constraint is emitted once.
     let mut by_region: BTreeMap<Coor, Vec<CellMatch>> = BTreeMap::new();
@@ -103,7 +124,10 @@ fn region_matches(result: &FloorplanResult) -> BTreeMap<Coor, Vec<CellMatch>> {
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        add_cell(*region, cell_path(instance), instance.clone(), false);
+        let path = exact
+            .remove(instance)
+            .unwrap_or_else(|| cell_path(instance));
+        add_cell(*region, path, instance.clone(), false);
     }
 
     for route in &result.routes {
@@ -158,7 +182,7 @@ fn region_matches(result: &FloorplanResult) -> BTreeMap<Coor, Vec<CellMatch>> {
         );
     }
 
-    by_region
+    Ok(by_region)
 }
 
 /// Render the floorplan as XDC constraints, terminated by a newline.
@@ -169,7 +193,16 @@ fn region_matches(result: &FloorplanResult) -> BTreeMap<Coor, Vec<CellMatch>> {
 /// cell-pattern suffix. Malformed persisted results are a hard error rather
 /// than silently wrong or injectable Tcl.
 pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, XdcError> {
-    validate_result(result, device)?;
+    emit_xdc_with_top(result, device, None)
+}
+
+pub(crate) fn emit_xdc_with_top(
+    result: &FloorplanResult,
+    device: &Device,
+    flat_top: Option<&tapa_ir::Task>,
+) -> Result<String, XdcError> {
+    let routed_streams = validate_result(result, device)?;
+    let regions = region_matches(result, flat_top, &routed_streams)?;
 
     let mut xdc = String::new();
     let nests_in_platform =
@@ -186,7 +219,7 @@ foreach pblock [get_pblocks -quiet] {
 ",
         );
     }
-    for (region, matches) in region_matches(result) {
+    for (region, matches) in regions {
         match device.placement {
             // V80 assigns one SLR per hierarchy without restricting RM capacity.
             PlacementStyle::SlrAssignment => {
@@ -219,8 +252,12 @@ if {[llength $tapa_reset_nets]} {
     Ok(xdc)
 }
 
-/// Validate the persisted contract before emitting any Tcl.
-fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcError> {
+/// Validate the persisted coordinates. A crossing FIFO is placed by stage,
+/// so the hierarchy of its monolithic parent must remain unconstrained.
+fn validate_result<'a>(
+    result: &'a FloorplanResult,
+    device: &Device,
+) -> Result<BTreeSet<&'a str>, XdcError> {
     if result.device != device.key {
         return Err(XdcError::DeviceMismatch {
             result: result.device.clone(),
@@ -242,7 +279,11 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
             });
         }
     }
+    let mut routed_streams = BTreeSet::new();
     for route in &result.routes {
+        if let RoutedChannel::Stream { fifo } = &route.channel {
+            routed_streams.insert(fifo.as_str());
+        }
         if route.route.is_empty() {
             return Err(XdcError::EmptyRoute {
                 channel: format!("{:?}", route.channel),
@@ -257,22 +298,7 @@ fn validate_result(result: &FloorplanResult, device: &Device) -> Result<(), XdcE
             }
         }
     }
-    // `cell_path` matches `{name}` and `{name}_fifo`; two keys related
-    // by that suffix would both claim the second key's RTL hierarchy.
-    let sanitized: BTreeMap<String, &String> = result
-        .regions
-        .keys()
-        .map(|key| (sanitize_identifier_name(key), key))
-        .collect();
-    for (name, first) in &sanitized {
-        if let Some(second) = sanitized.get(&format!("{name}_fifo")) {
-            return Err(XdcError::AmbiguousFifoSuffix {
-                first: (*first).clone(),
-                second: (*second).clone(),
-            });
-        }
-    }
-    Ok(())
+    Ok(routed_streams)
 }
 
 /// A placement region must cover only slots that exist.
@@ -492,8 +518,7 @@ fn tcl_double_quote_escape(text: &str) -> String {
 
 /// `CellQuery` anchors each component so `PEG_Xvec_1` cannot capture
 /// `PEG_Xvec_10`. Codegen adds `_fifo` only to FIFOs and relay instances.
-/// The graph rejects streams whose emitted names are illegal identifiers,
-/// so both tasks and FIFOs use the same identifier spelling here.
+/// The optional suffix covers ordinary names whose stem has one owner.
 fn cell_path(instance: &str) -> String {
     format!(
         "{}(_fifo)?",
@@ -953,6 +978,53 @@ if {[llength $tapa_reset_nets]} {
                 exclude < contain && contain < soft && soft < resize,
                 "{section}"
             );
+        }
+    }
+
+    #[test]
+    fn xdc_separates_a_task_and_a_fifo_with_the_same_rtl_stem() {
+        use crate::graph::fixtures;
+        use crate::{plan_with_inputs, render_xdc, render_xdc_with_top, PlanInputs, PlanOptions};
+
+        let large = Area {
+            lut: 120_000,
+            ..Area::default()
+        };
+        // B and the named task cannot share a slot. Name the producer for a
+        // crossing, then an independent task for a local FIFO. Swap the
+        // bracketed spellings so the keys alone cannot identify the FIFO.
+        for (owner, producer, task, fifo) in [
+            ("A", large, "q_0[1]_Top", "q[0]_1"),
+            ("C", Area::default(), "q[0]_1_Top", "q_0[1]"),
+        ] {
+            let mut graph = fixtures::design("Top", &[("A", producer), ("B", large), ("C", large)]);
+            fixtures::connect(&mut graph, fifo, ("A", "out"), ("B", "in"), 32, 2);
+            let top = graph.tasks.get_mut("Top").unwrap();
+            top.tasks.get_mut(owner).unwrap()[0].name = Some(task.into());
+            graph.validate().unwrap();
+            let mut state = tapa_ir::WorkState::new(graph);
+            state.flow.part_num = Some("xcu280-fsvh2892-2L-e".into());
+            let flat = tapa_ir::transforms::flatten_with_origins(&state.graph).unwrap();
+            let inputs = PlanInputs {
+                projection: Some(&flat),
+                ..PlanInputs::default()
+            };
+            let result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
+            let xdc = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap();
+            let cells = |key: &str| pblock_section(&xdc, &result.regions[key].region_name());
+            assert_ne!(result.regions[task], result.regions["B_0"]);
+            assert!(!xdc.contains("q_0_1_Top(_fifo)?"));
+            assert!(cells(task).contains("^(.*/)?q_0_1_Top(/.*)?$"));
+            if owner == "A" {
+                assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo/TAPA_HS_TAIL(/.*)?$"));
+                assert_eq!(
+                    xdc,
+                    render_xdc(&result).unwrap(),
+                    "the route identifies the FIFO"
+                );
+            } else {
+                assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo(/.*)?$"));
+            }
         }
     }
 

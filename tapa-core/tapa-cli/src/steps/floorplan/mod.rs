@@ -13,7 +13,7 @@ use clap::{Parser, ValueEnum};
 use tapa_codegen::rtl_state::DirectMmapInterface;
 use tapa_floorplan::{
     dse::{explore, DseCandidate, DseOptions},
-    plan_with_inputs, render_xdc, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
+    plan_with_inputs, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
     PlanOptions,
 };
 use tapa_ir::transforms::flatten_with_origins;
@@ -31,6 +31,15 @@ mod implementation;
 pub(crate) const FLOORPLAN_XDC: &str = "floorplan.xdc";
 /// Name of the exact Vitis connectivity input staged with a floorplan.
 pub(crate) const FLOORPLAN_CONNECTIVITY: &str = "floorplan-connectivity.ini";
+
+/// Use the same flattened top as RTL generation in every XDC render.
+fn render_xdc(result: &tapa_ir::FloorplanResult, design: &tapa_ir::Design) -> Result<String> {
+    let top = design.tasks.get(&design.top).ok_or_else(|| {
+        CliError::Floorplan(format!("missing flattened top task `{}`", design.top))
+    })?;
+    tapa_floorplan::render_xdc_with_top(result, top)
+        .map_err(|error| CliError::Floorplan(error.to_string()))
+}
 
 /// The planner and every implementation use the same connectivity snapshot.
 /// Release the parsed assignments once the direct interfaces have banks.
@@ -486,7 +495,7 @@ pub(crate) fn run_from(
             .map_err(|e| CliError::Floorplan(e.to_string()))?;
         (plan, None)
     };
-    let xdc = render_xdc(&result).map_err(|e| CliError::Floorplan(e.to_string()))?;
+    let xdc = render_xdc(&result, rtl_state.data_design())?;
 
     let rtl = stage_rtl_tree(&ctx.work_dir, &rtl_state, &hdl_inputs, Some(&result))?;
     state.floorplan = Some(result);

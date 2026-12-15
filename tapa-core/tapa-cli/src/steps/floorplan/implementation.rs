@@ -251,8 +251,7 @@ impl Implementation<'_> {
         let floorplan = &candidate.floorplan;
         stage_rtl_tree(&paths.root, self.rtl, self.hdl_inputs, Some(floorplan))?.publish()?;
 
-        let xdc = tapa_floorplan::render_xdc(floorplan)
-            .map_err(|error| CliError::Floorplan(error.to_string()))?;
+        let xdc = super::render_xdc(floorplan, self.rtl.data_design())?;
         json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
         if let Some(bytes) = self.connectivity {
             json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;

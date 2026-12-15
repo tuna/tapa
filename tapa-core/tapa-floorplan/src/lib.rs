@@ -39,7 +39,8 @@ pub use crate::error::{PlanError, RenderXdcError};
 pub use crate::graph::{ControlInterface, MemoryInterface};
 pub use crate::partition::PartitionStrategy;
 pub use crate::plan::{
-    plan_with_inputs, render_xdc, ExactDseResourceCaps, PlanInputs, PlanOptions, PlanOptionsError,
+    plan_with_inputs, render_xdc, render_xdc_with_top, ExactDseResourceCaps, PlanInputs,
+    PlanOptions, PlanOptionsError,
 };
 
 /// Model-fingerprint instrumentation consumed by
