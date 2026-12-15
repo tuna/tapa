@@ -748,19 +748,20 @@ bool ProgramBuilder::MergeAndDiscover() {
     }
     task.tu->owned.push_back(&task);
     if (!collision) collision = TaskGuardCollision(guards, task.name);
-    by_name_.emplace(task.name, &task);
-    if (task.IsAieKernel() && task.is_template_spec && task.HasFrame())
-      task.aie_entry = task.EntryOwner()->entry_scope + task.name;
+    const auto* entry = task.IsAieKernel() ? task.EntryOwner() : nullptr;
+    by_name_.emplace(task.name, Entry{task, entry ? entry->tu : nullptr});
+    if (entry && task.is_template_spec && task.HasFrame())
+      task.aie_entry = entry->entry_scope + task.name;
     BindGuards(task);
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
     if (!task.IsAieKernel()) continue;
-    for (unsigned i = 0; i < task.ports.size(); ++i) {
-      const auto& param = task.ports[i];
+    for (const auto& param : task.ports) {
       if (!IsAsyncMmap(param.kind)) continue;
-      auto& movers = mover_names_[{task, i}];
+      auto& movers = movers_[&param];
       for (bool writes : {false, true})
-        movers[writes] = generated(MoverName(task.name, param.name, writes));
+        movers[writes].name =
+            generated(MoverName(task.name, param.name, writes));
     }
   }
   // A duplicate source name takes precedence over a sanitized-key collision.
@@ -915,15 +916,12 @@ void ProgramBuilder::FillAieTask(Function& task, const clang::FunctionDecl* def,
     if (!port.width) continue;
     for (const bool writes : {false, true}) {
       if (!(writes ? use.writes : use.reads)) continue;
-      // The graph owns the generated task. The kernel port and the
-      // rewriter both refer to that stable node.
-      const auto& name = mover_names_.at({task, i})[writes];
-      auto& mover = by_name_[name];
-      if (!mover) mover = &movers_.emplace_back();
-      mover->name = mover->readable_name = name;
-      mover->ports = MoverPorts(port, writes, use.responses);
-      (writes ? port.aie_writes : port.aie_reads) = mover;
-      view.movers.push_back({*mover, writes, def});
+      auto& mover = movers_.at(&port)[writes];
+      mover.readable_name = mover.name;
+      mover.ports = MoverPorts(port, writes, use.responses);
+      by_name_.emplace(mover.name, Entry{mover});
+      (writes ? port.aie_writes : port.aie_reads) = &mover;
+      view.movers.push_back({mover, writes, def});
     }
   }
 }
@@ -995,7 +993,7 @@ bool ProgramBuilder::CheckAieEot() {
 
 const TaskModel* ProgramBuilder::FindTask(const std::string& name) const {
   const auto it = by_name_.find(name);
-  return it == by_name_.end() ? nullptr : it->second;
+  return it == by_name_.end() ? nullptr : &it->second.model;
 }
 
 std::optional<std::string> ProgramBuilder::Emit() {
@@ -1082,14 +1080,14 @@ std::string ProgramBuilder::EmitJson() const {
               {"top", top_},
               {"target", FlowStr(flow_)}};
   auto& tasks = out["tasks"] = json::object();
-  const auto encode = [&](const TaskModel& model,
-                          const TranslationUnit* entry) {
-    auto& t = tasks[model.name];
+  for (const auto& [name, entry] : by_name_) {
+    const auto& model = entry.model;
+    auto& t = tasks[name];
     // HLS builds the whole tree. An AI Engine kernel includes just the TU
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
-    if (entry) {
-      const auto& file = entry->file;
+    if (entry.tu) {
+      const auto& file = entry.tu->file;
       t["srcs"] = json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
     } else {
       t["srcs"] = tree_srcs;
@@ -1121,10 +1119,7 @@ std::string ProgramBuilder::EmitJson() const {
         children[child->name] = instances;
       t["fifos"] = model.body->streams;
     }
-  };
-  for (const Function& task : tasks_)
-    encode(task, task.IsAieKernel() ? task.EntryOwner()->tu : nullptr);
-  for (const auto& mover : movers_) encode(mover, nullptr);
+  }
   return out.dump();
 }
 

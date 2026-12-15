@@ -247,9 +247,10 @@ advance independently for readers and writers. A reference shares its
 source's cursor, and a copied handle advances its own. An `async_mmap`
 can pass to only one child port. Each local FIFO has a link to its
 declaration for diagnostics until the parser checks its endpoints.
-The retained graph owns the generated AI Engine movers and holds no AST
-pointers. It groups instances by child task identity. JSON emission
-orders the groups by hardware name.
+Each AI Engine kernel's `async_mmap` reserves a read and a write mover.
+Only the directions the kernel uses join the task index. The retained
+graph holds no AST pointers. JSON emission uses that index and groups
+instances by child task identity in hardware name order.
 
 Each binding pairs a name or converted constant with a child endpoint
 in parameter and lane order. The endpoint records the child task,

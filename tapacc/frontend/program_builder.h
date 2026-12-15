@@ -265,11 +265,14 @@ class ProgramBuilder {
   // Discovery and declaration order are views of the same stable nodes.
   // Only generated movers have no declaration.
   std::vector<std::reference_wrapper<Function>> tasks_;
-  // Reserve both directions of each AI Engine memory until the owner
-  // determines which movers its kernel needs.
-  std::map<ParameterKey, std::array<std::string, 2>> mover_names_;
-  std::deque<TaskModel> movers_;
-  std::map<std::string_view, TaskModel*> by_name_;
+  // Reserve both directions on each memory port. Only directions used by
+  // the owner join the graph. A null entry TU builds the whole tree.
+  std::map<const Port*, std::array<TaskModel, 2>> movers_;
+  struct Entry {
+    const TaskModel& model;
+    const TranslationUnit* tu = nullptr;
+  };
+  std::map<std::string_view, Entry> by_name_;
   // One selection for all shared headers. An empty define list is the
   // fallback backend, including movers and a top's PL variant.
   TargetGuards helper_guards_;
