@@ -386,7 +386,7 @@ TEST(StreamAccessorTest, OutputSlotsChainWritesWithoutReading) {
   static_assert(!std::is_assignable_v<Slot, Slot>);
   view[0] = 11;
   view[0] = view[1] = 22;
-  view.release();
+  std::invoke(&decltype(view)::release, view);
   EXPECT_EQ(data.read(), 22);
   EXPECT_EQ(data.read(), 22);
 }

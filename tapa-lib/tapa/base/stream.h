@@ -64,7 +64,11 @@ class frame_output : private Frame {
   using Frame::Frame;
 
  public:
-  using Frame::release;
+  // A pointer to the inherited member would require private base access.
+  TAPA_FUNC void release() {
+    TAPA_PRAGMA(HLS inline)
+    Frame::release();
+  }
 
   class slot {
    public:
