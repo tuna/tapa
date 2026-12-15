@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use tapa_ir::aie::package::{AieTile, ScalarArg, GMIO_FRAMES_FILE};
+use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{
@@ -110,11 +110,17 @@ pub struct GraphSources {
 
 /// Render source paths relative to the graph directory.
 pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<GraphSources> {
-    let mut text = GraphText {
+    let mut graph = AdfGraph {
         connections: Vec::with_capacity(partition.streams.len()),
-        // The PL controller restarts a run-forever graph's buffers at each start.
-        pin_frames: options.pl_control && partition.run_forever,
-        ..GraphText::default()
+        graph: graph_instance(partition.run_forever),
+        sim: options.sim.as_ref(),
+        run_forever: partition.run_forever,
+        pl_control: options.pl_control,
+        freq: options
+            .plio_mhz
+            .map(|mhz| format!(", {mhz}"))
+            .unwrap_or_default(),
+        ..AdfGraph::default()
     };
     for (index, stream) in partition.streams.iter().enumerate() {
         if options.pl_control && matches!(stream.name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
@@ -124,10 +130,10 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
             )));
         }
         if stream.ring == Some(RingPlio::Count) {
-            text.counts.entry(&stream.fifo).or_insert(index);
+            graph.counts.entry(&stream.fifo).or_insert(index);
         }
-        text.drain |= matches!(stream.kind, AieStreamKind::Gmio { input: false });
-        text.connections.push(Connection {
+        graph.drain |= matches!(stream.kind, AieStreamKind::Gmio { input: false });
+        graph.connections.push(Connection {
             stream,
             producer: None,
             consumer: None,
@@ -141,7 +147,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
          #pragma once\n\n#include <adf.h>\n#include <tapa/aie/frame.h>\n\n",
     );
     for kernel in &partition.kernels {
-        let (signature, body) = kernel_wrapper(kernel, &mut text, options)?;
+        let (signature, body) = kernel_wrapper(kernel, &mut graph, options)?;
         let _ = writeln!(decls, "{signature};");
         let source = options.sources.get(&kernel.task).ok_or_else(|| {
             XilinxError::AieGraph(format!(
@@ -155,11 +161,14 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         );
     }
     files.insert("kernels.h".to_string(), decls);
-    let (source, runtime_parameters) = graph(partition, options, text)?;
+    graph.bind_external()?;
+    graph.connect()?;
+    let source =
+        askama::Template::render(&graph).map_err(|e| XilinxError::Template(e.to_string()))?;
     files.insert("graph.cpp".to_string(), source);
     Ok(GraphSources {
         files,
-        runtime_parameters,
+        runtime_parameters: graph.rtps.into_iter().map(|(_, _, arg)| arg).collect(),
     })
 }
 
@@ -215,16 +224,33 @@ const GMIO_MBPS: u32 = 1000;
 /// (`tapa_arg<i>`, with the port it carries in a comment) so that no port
 /// name, nor a name TAPA derives from one, can collide with another
 /// parameter or with what the wrapper declares.
-#[derive(Default)]
 struct KernelParams<'a> {
-    kernel: &'a str,
+    kernel: &'a AieKernel,
     /// ADF numbers inputs, outputs and inouts separately in declaration order.
     inputs: usize,
     outputs: usize,
     decls: Vec<String>,
+    ports: KernelPorts,
 }
 
-impl KernelParams<'_> {
+/// Only these bindings survive the wrapper, for ADF declarations and routing.
+#[derive(Default)]
+struct KernelPorts {
+    /// Graph inputs in declaration order, with ADF port index and PL placement.
+    parameters: Vec<(String, usize, bool)>,
+    /// Each output frame count gets the next ADF inout port.
+    counts: Vec<String>,
+    /// Only external frame buffers can be pinned to their kernel.
+    pins: Vec<String>,
+}
+
+impl<'a> KernelParams<'a> {
+    fn parameter(&mut self, rtp: String, pin: bool, ty: &str, what: &str) -> String {
+        self.ports.parameters.push((rtp, self.inputs, pin));
+        self.inputs += 1;
+        self.push(ty, what)
+    }
+
     fn push(&mut self, ty: &str, what: &str) -> String {
         let name = format!("tapa_arg{}", self.decls.len());
         self.decls.push(format!("{ty} {name} /* {what} */"));
@@ -236,7 +262,7 @@ impl KernelParams<'_> {
     /// puts it. Pinning it to both kernels would ask for two locations.
     fn stream<'s>(
         &mut self,
-        graph: &mut GraphText<'s>,
+        graph: &mut AdfGraph<'s>,
         what: &str,
         stream: usize,
         input: bool,
@@ -245,7 +271,7 @@ impl KernelParams<'_> {
         let connection = graph.connections.get_mut(stream).ok_or_else(|| {
             XilinxError::AieGraph(format!(
                 "AI Engine kernel `{}` refers to unknown stream {stream}",
-                self.kernel
+                self.kernel.name
             ))
         })?;
         let (ty, dir, index) = if input {
@@ -253,17 +279,15 @@ impl KernelParams<'_> {
         } else {
             ("output", "out", &mut self.outputs)
         };
-        let kernel = self.kernel;
-        let port = format!("k_{kernel}.{dir}[{index}]");
+        let port = format!("k_{}.{dir}[{index}]", self.kernel.name);
         *index += 1;
-        if graph.pin_frames
+        // PL control restarts a run-forever graph's buffers at each start.
+        if graph.pl_control
+            && graph.run_forever
             && words.is_some()
             && !matches!(connection.stream.kind, AieStreamKind::Net { .. })
         {
-            let _ = writeln!(
-                graph.pins,
-                "    adf::location<adf::buffer>({port}) = adf::location<adf::kernel>(k_{kernel});"
-            );
+            self.ports.pins.push(port.clone());
         }
         connection.bind(!input, port, words.is_some())?;
         let ty = match words {
@@ -277,8 +301,7 @@ impl KernelParams<'_> {
     /// report together with the code that writes it after the task runs.
     fn finish(
         mut self,
-        graph: &mut GraphText<'_>,
-        k: &str,
+        graph: &mut AdfGraph<'a>,
         invoke: &str,
         reports: &[(&AieStream, String, String)],
     ) -> Result<(String, String)> {
@@ -286,8 +309,12 @@ impl KernelParams<'_> {
         // Every output GMIO leaves a transfer posted. On the host's drain
         // run, skip the task and release one frame to retire each transfer.
         if graph.drain {
-            graph.input_parameter(k, &format!("drain_{}", self.kernel), self.inputs, false);
-            let drain = self.push("int32", "drain");
+            let drain = self.parameter(
+                format!("drain_{}", self.kernel.name),
+                false,
+                "int32",
+                "drain",
+            );
             let _ = writeln!(body, "  if ({drain} != 0) {{");
             for (_, frame, _) in reports {
                 let _ = writeln!(body, "    {frame}.acquire();\n    {frame}.release();");
@@ -299,7 +326,6 @@ impl KernelParams<'_> {
         }
         body.push_str(invoke);
 
-        let mut inout = 0usize;
         for (stream, _, local) in reports {
             let what = format!("frames of {}", stream.name);
             if stream.ring == Some(RingPlio::Frames) {
@@ -311,22 +337,17 @@ impl KernelParams<'_> {
                 // TLAST releases the lone word without waiting for a second.
                 let _ = writeln!(body, "  writeincr({report}, {local}, true);");
             } else {
-                let rtp = format!("frames_{}", stream.name);
-                let _ = writeln!(graph.members, "  adf::port<adf::inout> {rtp};");
-                let _ = writeln!(
-                    graph.body,
-                    "    adf::connect<adf::parameter>(adf::async({k}.inout[{inout}]), {rtp});"
-                );
-                inout += 1;
+                self.ports.counts.push(format!("frames_{}", stream.name));
                 let report = self.push("int32 &", &what);
                 let _ = writeln!(body, "  {report} = {local};");
             }
         }
         let signature = format!(
             "void {}({})",
-            kernel_function(self.kernel),
+            kernel_function(&self.kernel.name),
             self.decls.join(", ")
         );
+        graph.kernels.push((self.kernel, self.ports));
         Ok((signature, body))
     }
 
@@ -334,7 +355,7 @@ impl KernelParams<'_> {
     /// never uses has no ADF parameter and is null in the memory argument.
     fn memory(
         &mut self,
-        graph: &mut GraphText<'_>,
+        graph: &mut AdfGraph<'_>,
         name: &str,
         memory: &AieMemoryPort,
     ) -> Result<String> {
@@ -359,19 +380,21 @@ impl KernelParams<'_> {
 /// One ADF kernel parameter per stream channel, frame or runtime scalar,
 /// then the drain flag, then one frame count per GMIO or ring
 /// the kernel writes.
-fn kernel_wrapper(
-    kernel: &AieKernel,
-    graph: &mut GraphText<'_>,
+fn kernel_wrapper<'a>(
+    kernel: &'a AieKernel,
+    graph: &mut AdfGraph<'a>,
     options: &GraphOptions,
 ) -> Result<(String, String)> {
     // Counts follow the output streams in parameter order. Keep each
     // counter with its frame until the trailing report ports are declared.
     let mut reports = Vec::new();
     let mut invoke = format!("  tapa::aie::invoke({}", kernel.call);
-    let k = graph.kernel(kernel);
     let mut params = KernelParams {
-        kernel: &kernel.name,
-        ..KernelParams::default()
+        kernel,
+        inputs: 0,
+        outputs: 0,
+        decls: Vec::new(),
+        ports: KernelPorts::default(),
     };
     for port in &kernel.ports {
         let name = sanitize_identifier_name(&port.name);
@@ -427,11 +450,9 @@ fn kernel_wrapper(
                 let ty = rtp_type(ctype, *width)?;
                 let index = rtp_arg(options, &kernel.name, arg)?;
                 let rtp = rtp_name(&mut graph.rtp_names, index, &kernel.name, &port.name);
-                graph.input_parameter(&k, &rtp, params.inputs, options.pl_control);
-                params.inputs += 1;
-                if options.sim.is_some() {
+                if graph.sim.is_some() {
                     graph.rtps.push((
-                        rtp,
+                        rtp.clone(),
                         ty,
                         ScalarArg {
                             index,
@@ -439,7 +460,7 @@ fn kernel_wrapper(
                         },
                     ));
                 }
-                params.push(ty, &name)
+                params.parameter(rtp, graph.pl_control, ty, &name)
             }
             AiePortKind::Scalar {
                 value: ScalarBinding::Constant(value),
@@ -450,7 +471,7 @@ fn kernel_wrapper(
         let _ = write!(invoke, ", {arg}");
     }
     invoke.push_str(");\n");
-    params.finish(graph, &k, &invoke, &reports)
+    params.finish(graph, &invoke, &reports)
 }
 
 fn kernel_source(kernel: &AieKernel, source: &KernelSource, signature: &str, body: &str) -> String {
@@ -501,409 +522,118 @@ impl Connection<'_> {
     }
 }
 
-/// Class members, constructor body and the buffer placements that follow the connections.
-#[derive(Default)]
-struct GraphText<'s> {
+/// The external port declaration and the corresponding ADF constructor.
+struct External<'a> {
+    name: &'a str,
+    class: String,
+    id: String,
+    args: String,
+}
+
+/// The ADF graph, with kernels and interface bindings in declaration order.
+/// Simulation packages also replay scalar bindings and drive GMIO frames.
+#[derive(Default, askama::Template)]
+#[template(path = "aie_graph.cpp.j2", escape = "none")]
+struct AdfGraph<'s> {
+    graph: &'static str,
+    sim: Option<&'s SimMain>,
+    run_forever: bool,
+    pl_control: bool,
+    freq: String,
     connections: Vec<Connection<'s>>,
     counts: BTreeMap<&'s str, usize>,
     drain: bool,
-    pin_frames: bool,
-    members: String,
-    body: String,
-    pins: String,
+    kernels: Vec<(&'s AieKernel, KernelPorts)>,
+    external: Vec<External<'s>>,
+    nets: String,
     rtp_names: BTreeSet<String>,
     /// The simulation entry point writes each runtime parameter in graph order.
     rtps: Vec<(String, &'static str, ScalarArg)>,
     /// GMIO name, direction and transfer size in declaration order.
-    gmios: Vec<(&'s str, bool, u32)>,
+    gmios: Vec<(&'s str, bool, u64)>,
 }
 
-impl<'s> GraphText<'s> {
-    fn kernel(&mut self, kernel: &AieKernel) -> String {
-        let k = format!("k_{}", kernel.name);
-        let _ = writeln!(self.members, "  adf::kernel {k};");
-        let _ = writeln!(
-            self.body,
-            "    {k} = adf::kernel::create({function});\n    \
-             adf::source({k}) = \"kernels/{name}.cc\";\n    \
-             adf::runtime<adf::ratio>({k}) = 0.9;",
-            function = kernel_function(&kernel.name),
-            name = kernel.name
-        );
-        if let Some(AieTile { column, row }) = kernel.location {
-            let _ = writeln!(
-                self.body,
-                "    adf::location<adf::kernel>({k}) = adf::tile({column}, {row});"
-            );
-        }
-        if let Some(locals) = kernel.stack_bytes {
-            let _ = writeln!(
-                self.body,
-                "    adf::stack_size({k}) = {};",
-                stack_size(locals)
-            );
-        }
-        k
-    }
-
-    fn input_parameter(&mut self, k: &str, rtp: &str, input: usize, pin: bool) {
-        let _ = writeln!(self.members, "  adf::port<adf::input> {rtp};");
-        let _ = writeln!(
-            self.body,
-            "    adf::connect<adf::parameter>({rtp}, adf::async({k}.in[{input}]));"
-        );
-        if pin {
-            let _ = writeln!(
-                self.body,
-                "    adf::single_buffer({k}.in[{input}]);\n    \
-                 adf::location<adf::buffer>({k}.in[{input}]) = \
-                 adf::location<adf::kernel>({k});"
-            );
-        }
-    }
-
+impl AdfGraph<'_> {
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
-    fn external(&mut self, connection: &mut Connection<'s>, freq: &str) -> Result<()> {
-        let stream = connection.stream;
-        let name = &stream.name;
-        let (input, kind, id, args, frame) = match stream.kind {
-            AieStreamKind::Net { .. } => return Ok(()),
-            AieStreamKind::Plio { width, .. } if !PLIO_WIDTHS.contains(&width) => {
-                return Err(XilinxError::AieGraph(format!(
-                    "PLIO `{name}` has unsupported width {width}, expected 32, 64 or 128"
-                )));
-            }
-            AieStreamKind::Plio { input, width } => (
-                input,
-                "plio",
-                format!("p_{name}"),
-                format!("adf::plio_{width}_bits, \"data/{name}.txt\"{freq}"),
-                false,
-            ),
-            AieStreamKind::Gmio { input } => {
-                let words = stream
-                    .frame_words()
-                    .map_err(|err| XilinxError::AieGraph(err.0))?
-                    .unwrap_or(stream.words);
-                self.gmios.push((name, input, words));
-                (
+    fn bind_external(&mut self) -> Result<()> {
+        let freq = &self.freq;
+        for connection in &mut self.connections {
+            let stream = connection.stream;
+            let name = &stream.name;
+            let (input, kind, id, args, frame) = match stream.kind {
+                AieStreamKind::Net { .. } => continue,
+                AieStreamKind::Plio { width, .. } if !PLIO_WIDTHS.contains(&width) => {
+                    return Err(XilinxError::AieGraph(format!(
+                        "PLIO `{name}` has unsupported width {width}, expected 32, 64 or 128"
+                    )));
+                }
+                AieStreamKind::Plio { input, width } => (
                     input,
-                    "gmio",
-                    format!("g_{name}"),
-                    format!("{}, {GMIO_MBPS}", gmio_burst(words)),
-                    true,
-                )
-            }
-        };
-        let (direction, end) = if input {
-            ("input", "out")
-        } else {
-            ("output", "in")
-        };
-        let class = format!("{direction}_{kind}");
-        let _ = writeln!(self.members, "  adf::{class} {id};");
-        let _ = writeln!(
-            self.body,
-            "    {id} = adf::{class}::create(\"{name}\", {args});"
-        );
-        connection.bind(input, format!("{id}.{end}[0]"), frame)
-    }
-
-    /// TAPA's PL controller writes each kernel's tile through the packet
-    /// controller there, `control_<kernel>`: a split routes each packet id
-    /// to one tile (`pl_control::control_tiles`). Each packet controller
-    /// answers a read on its own packet id, merged into `tapa_ctrl_ret`.
-    /// The kernel's stack, and ADF's iteration count beside it, stay on that
-    /// tile. The nets to and from a controller are numbered, apart from the
-    /// streams' `n_<stream>`.
-    fn pl_control(&mut self, kernels: &[AieKernel], freq: &str) {
-        let n = kernels.len();
-        let _ = writeln!(
-            self.members,
-            "  adf::input_plio p_tapa_ctrl;\n  adf::output_plio p_tapa_ctrl_ret;\n  \
-             adf::pktsplit<{n}> tapa_ctrl_split;\n  adf::pktmerge<{n}> tapa_ctrl_merge;"
-        );
-        let _ = writeln!(
-            self.body,
-            "    p_tapa_ctrl = adf::input_plio::create(\"{INPUT_PLIO}\", \
-             adf::plio_32_bits, \"data/{INPUT_PLIO}.txt\"{freq});\n    \
-             p_tapa_ctrl_ret = adf::output_plio::create(\"{OUTPUT_PLIO}\", \
-             adf::plio_32_bits, \"data/{OUTPUT_PLIO}.txt\"{freq});\n    \
-             tapa_ctrl_split = adf::pktsplit<{n}>::create();\n    \
-             tapa_ctrl_merge = adf::pktmerge<{n}>::create();\n    \
-             adf::connect<adf::pktstream> n_tapa_ctrl\
-             (p_tapa_ctrl.out[0], tapa_ctrl_split.in[0]);\n    \
-             adf::connect<adf::pktstream> n_tapa_ctrl_ret\
-             (tapa_ctrl_merge.out[0], p_tapa_ctrl_ret.in[0]);"
-        );
-        for (index, kernel) in kernels.iter().enumerate() {
-            let control = format!("control_{}", kernel.name);
-            let k = format!("k_{}", kernel.name);
-            let _ = writeln!(self.members, "  adf::pktcontrol {control};");
-            let _ = writeln!(
-                self.body,
-                "    {control} = adf::pktcontrol::create(true);\n    \
-                 adf::connect<adf::pktstream, adf::pktstream> tapa_ctrl_to_{index}\
-                 (tapa_ctrl_split.out[{index}], {control}.in[0]);\n    \
-                 adf::connect<adf::pktstream, adf::pktstream> tapa_ctrl_from_{index}\
-                 ({control}.out[0], tapa_ctrl_merge.in[{index}]);\n    \
-                 adf::location<adf::interconnect>({control}) = \
-                 adf::location<adf::kernel>({k});\n    \
-                 adf::location<adf::stack>({k}) = adf::location<adf::kernel>({k});"
-            );
+                    "plio",
+                    format!("p_{name}"),
+                    format!("adf::plio_{width}_bits, \"data/{name}.txt\"{freq}"),
+                    false,
+                ),
+                AieStreamKind::Gmio { input } => {
+                    let words = stream
+                        .frame_words()
+                        .map_err(|err| XilinxError::AieGraph(err.0))?
+                        .unwrap_or(stream.words);
+                    self.gmios.push((name, input, u64::from(words)));
+                    (
+                        input,
+                        "gmio",
+                        format!("g_{name}"),
+                        format!("{}, {GMIO_MBPS}", gmio_burst(words)),
+                        true,
+                    )
+                }
+            };
+            let (direction, end) = if input {
+                ("input", "out")
+            } else {
+                ("output", "in")
+            };
+            connection.bind(input, format!("{id}.{end}[0]"), frame)?;
+            self.external.push(External {
+                name,
+                class: format!("{direction}_{kind}"),
+                id,
+                args,
+            });
         }
+        Ok(())
     }
 
-    fn connect(&mut self, connection: Connection<'_>) -> Result<()> {
-        let stream = connection.stream;
-        let (Some(src), Some(dst)) = (connection.producer, connection.consumer) else {
-            return Err(XilinxError::AieGraph(format!(
-                "AI Engine stream `{}` lacks a producer or a consumer",
-                stream.fifo
-            )));
-        };
-        let net = format!("n_{}", stream.name);
-        let frame = connection.frame;
-        let kind = if frame { "" } else { "<adf::stream>" };
-        let _ = writeln!(self.body, "    adf::connect{kind} {net}({src}, {dst});");
-        if let AieStreamKind::Net { depth_words } = stream.kind {
-            if !frame && depth_words > 0 {
-                let _ = writeln!(self.body, "    adf::fifo_depth({net}) = {depth_words};");
+    /// All external ports must be bound before checking for missing endpoints.
+    fn connect(&mut self) -> Result<()> {
+        for connection in self.connections.drain(..) {
+            let stream = connection.stream;
+            let (Some(src), Some(dst)) = (connection.producer, connection.consumer) else {
+                return Err(XilinxError::AieGraph(format!(
+                    "AI Engine stream `{}` lacks a producer or a consumer",
+                    stream.fifo
+                )));
+            };
+            let net = format!("n_{}", stream.name);
+            let frame = connection.frame;
+            let kind = if frame { "" } else { "<adf::stream>" };
+            let _ = write!(self.nets, "\n    adf::connect{kind} {net}({src}, {dst});");
+            if let AieStreamKind::Net { depth_words } = stream.kind {
+                if !frame && depth_words > 0 {
+                    let _ = write!(self.nets, "\n    adf::fifo_depth({net}) = {depth_words};");
+                }
             }
         }
         Ok(())
     }
 }
 
-fn graph(
-    partition: &AiePartition,
-    options: &GraphOptions,
-    mut text: GraphText<'_>,
-) -> Result<(String, Vec<ScalarArg>)> {
-    let mut connections = std::mem::take(&mut text.connections);
-    let freq = options
-        .plio_mhz
-        .map(|mhz| format!(", {mhz}"))
-        .unwrap_or_default();
-    if options.pl_control {
-        text.pl_control(&partition.kernels, &freq);
-    }
-    for connection in &mut connections {
-        text.external(connection, &freq)?;
-    }
-    for connection in connections {
-        text.connect(connection)?;
-    }
-    text.body.push_str(&text.pins);
-    let graph = graph_instance(partition.run_forever);
-    let mut out = format!(
-        "// Generated by TAPA: the AI Engine graph of this design.\n\
-         #include <adf.h>\n\n#include \"kernels.h\"\n\n\
-         class TapaAieGraph : public adf::graph {{\n public:\n{members}\n  \
-         TapaAieGraph() {{\n{body}  }}\n}};\n\nTapaAieGraph {graph};\n",
-        members = text.members,
-        body = text.body,
-    );
-    // `aiecompiler --target=hw` builds a simulation model of the PS side
-    // too, which needs an entry point even when only `libadf.a` is wanted.
-    match &options.sim {
-        Some(sim) => sim_main(&mut out, graph, partition, &text, sim),
-        None => {
-            let _ = write!(
-                out,
-                "\n#if defined(__AIESIM__) || defined(__X86SIM__)\n\
-                 // A simulation package builds the graph with its own entry point.\n\
-                 int main() {{\n  {graph}.init();\n  {graph}.end();\n  \
-                 return 0;\n}}\n#endif\n"
-            );
-        }
-    }
-    Ok((out, text.rtps.into_iter().map(|(_, _, arg)| arg).collect()))
-}
-
-/// What a simulator entry point needs to move GMIO frames. A stream file
-/// holds 32-bit words with `TLAST` lines between frames, as frt writes and
-/// reads a PLIO's. Live, x86sim lets host threads post and wait on GMIOs,
-/// so each frame moves as it arrives; aiesim does not, so a replay posts
-/// every input frame, and room for every output frame software simulation
-/// wrote, before the graph runs.
-const GMIO_SIM_HELPERS: &str = r#"
-namespace {
-
-// The next 32-bit word of a stream file, past its `TLAST` markers.
-bool tapa_word(std::istream& in, int32_t& word) {
-  std::string token;
-  while (in >> token) {
-    if (token != "TLAST") {
-      word = static_cast<int32_t>(std::stoll(token));
-      return true;
-    }
-  }
-  return false;
-}
-
-// Appends one frame to a stream file.
-void tapa_put(std::ostream& out, const int32_t* frame, size_t words) {
-  for (size_t i = 0; i < words; ++i) out << frame[i] << '\n';
-  out.flush();
-}
-
-#if defined(__X86SIM__)
-// Posts each frame of `path` as it arrives, one transfer at a time.
-void tapa_feed(adf::input_gmio& gmio, const char* path, size_t words) {
-  std::ifstream in(path);
-  auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
-  for (;;) {
-    for (size_t i = 0; i < words; ++i) {
-      if (!tapa_word(in, frame[i])) return;
-    }
-    gmio.gm2aie_nb(frame, words * 4);
-    gmio.wait();
-  }
-}
-
-// Appends each frame `gmio` delivers to `path`, one transfer at a time.
-void tapa_drain(adf::output_gmio& gmio, const char* path, size_t words,
-                std::atomic<int>& done) {
-  std::ofstream out(path);
-  auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
-  for (;;) {
-    gmio.aie2gm_nb(frame, words * 4);
-    gmio.wait();
-    tapa_put(out, frame, words);
-    done.fetch_add(1);
-  }
-}
-#else
-// Posts every frame of `path` in one transfer.
-void tapa_feed(adf::input_gmio& gmio, const char* path) {
-  std::ifstream in(path);
-  std::vector<int32_t> words;
-  for (int32_t word = 0; tapa_word(in, word);) words.push_back(word);
-  if (words.empty()) return;
-  void* buf = adf::GMIO::malloc(words.size() * 4);
-  std::memcpy(buf, words.data(), words.size() * 4);
-  gmio.gm2aie_nb(buf, words.size() * 4);
-}
-#endif
-
-}  // namespace
-"#;
-
-fn sim_main(
-    out: &mut String,
-    graph: &str,
-    partition: &AiePartition,
-    text: &GraphText<'_>,
-    sim: &SimMain,
-) {
-    out.push_str(
-        "\n#if defined(__AIESIM__) || defined(__X86SIM__)\n#include <cstdint>\n\
-         #include <cstring>\n#include <fstream>\n",
-    );
-    if !text.gmios.is_empty() {
-        out.push_str(
-            "#include <atomic>\n#include <cstdio>\n#include <cstdlib>\n#include <string>\n\
-             #include <thread>\n#include <vector>\n",
-        );
-        out.push_str(GMIO_SIM_HELPERS);
-    }
-    let _ = write!(
-        out,
-        "\nint main() {{\n  {graph}.init();\n  std::ifstream rtp(\"rtp.txt\");\n"
-    );
-    // A simulation runs once, so it never drains.
-    if text.drain {
-        for kernel in &partition.kernels {
-            let _ = writeln!(out, "  {graph}.update({graph}.drain_{}, 0);", kernel.name);
-        }
-    }
-    for (rtp, ty, _) in &text.rtps {
-        let _ = writeln!(
-            out,
-            "  {{\n    uint64_t bits = 0;\n    rtp >> bits;\n    {ty} value;\n    \
-             std::memcpy(&value, &bits, sizeof value);\n    \
-             {graph}.update({graph}.{rtp}, value);\n  }}"
-        );
-    }
-    // ADF's `run(0)` runs zero iterations; `run()` runs until `end()`.
-    if partition.run_forever {
-        let _ = writeln!(out, "  {graph}.run();\n  {graph}.wait({});", sim.cycles);
-    } else if text.gmios.is_empty() {
-        let _ = writeln!(out, "  {graph}.run(1);");
-    } else {
-        gmio_run(out, graph, &text.gmios);
-    }
-    let _ = writeln!(out, "  {graph}.end();\n  return 0;\n}}\n#endif");
-}
-
-/// One run of a graph with GMIOs: live on x86sim, a replay on aiesim. Each
-/// waits until every output has the frames the kernels report writing.
-fn gmio_run(out: &mut String, graph: &str, gmios: &[(&str, bool, u32)]) {
-    let mut live = String::new();
-    let mut replay = format!("  std::ifstream expected(\"{GMIO_FRAMES_FILE}\");\n");
-    let mut live_wait = String::new();
-    let mut replay_wait = String::new();
-    for &(name, input, words) in gmios {
-        if input {
-            let _ = writeln!(
-                live,
-                "  std::thread(tapa_feed, std::ref({graph}.g_{name}), \"data/{name}.txt\", \
-                 size_t{{{words}}}).detach();"
-            );
-            let _ = writeln!(
-                replay,
-                "  tapa_feed({graph}.g_{name}, \"data/{name}.txt\");"
-            );
-            continue;
-        }
-        let _ = writeln!(
-            live,
-            "  std::atomic<int> done_{name}{{0}};\n  \
-             std::thread(tapa_drain, std::ref({graph}.g_{name}), \"data/{name}.txt\", \
-             size_t{{{words}}}, std::ref(done_{name})).detach();"
-        );
-        let _ = writeln!(
-            replay,
-            "  long expected_{name} = 0;\n  expected >> expected_{name};\n  \
-             int32_t* out_{name} = nullptr;\n  \
-             if (expected_{name} != 0) {{\n    \
-             out_{name} = static_cast<int32_t*>(\n        \
-             adf::GMIO::malloc(expected_{name} * {bytes}));\n    \
-             {graph}.g_{name}.aie2gm_nb(out_{name}, expected_{name} * {bytes});\n  }}",
-            bytes = u64::from(words) * 4
-        );
-        let _ = writeln!(
-            live_wait,
-            "  {{\n    int32 frames = 0;\n    {graph}.read({graph}.frames_{name}, frames);\n    \
-             while (done_{name}.load() < frames) std::this_thread::yield();\n  }}"
-        );
-        let _ = writeln!(
-            replay_wait,
-            "  {{\n    int32 frames = 0;\n    {graph}.read({graph}.frames_{name}, frames);\n    \
-             if (frames != expected_{name}) {{\n      \
-             std::printf(\"TAPA: the graph wrote %d frame(s) to `{name}`; software \
-             simulation wrote %ld\\n\", (int)frames, expected_{name});\n      \
-             std::fflush(stdout);\n      std::_Exit(1);\n    }}\n    \
-             if (expected_{name} != 0) {graph}.g_{name}.wait();\n    \
-             std::ofstream out(\"data/{name}.txt\");\n    \
-             for (long f = 0; f < expected_{name}; ++f)\n      \
-             tapa_put(out, out_{name} + f * {words}, {words});\n  }}"
-        );
-    }
-    let run = format!("  {graph}.run(1);\n  {graph}.wait();\n");
-    // Feeds and drains still wait on transfers no run will fill.
-    live_wait.push_str("  std::fflush(nullptr);\n  std::_Exit(0);\n");
-    let _ = write!(
-        out,
-        "#if defined(__X86SIM__)\n{live}{run}{live_wait}#else\n{replay}{run}{replay_wait}#endif\n"
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use tapa_ir::aie::package::AieTile;
     use tapa_ir::{AieKernelPort, WireValue};
 
     fn streams(input: bool, streams: Vec<usize>, frame: Option<u32>) -> AiePortKind {

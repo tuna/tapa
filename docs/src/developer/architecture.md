@@ -396,9 +396,11 @@ cosimulation, so a pending register reply cannot block host polling.
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package
 readers check that each GMIO transfer carries one frame of whole elements.
 The simulator checks that PLIO transfers contain whole 32-, 64- or
-128-bit beats before starting either input or output workers. The graph
-renderer records host argument indices in the order its entry point reads
-parameters. The runtime writes `rtp.txt` in that same order.
+128-bit beats before starting either input or output workers. The AI Engine
+wrapper assigns ADF port indices as it declares kernel parameters.
+`tapa-xilinx/templates/aie_graph.cpp.j2` uses those bindings for the graph
+and its simulator entry point. The runtime writes `rtp.txt` in the order
+the entry point reads host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. It builds the host schedule from
