@@ -268,6 +268,8 @@ Kernels without an `aie_entry` call `readable_name` directly.
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
 selects physical RTL lowering without replacing that semantic graph.
+Flattening counts task occurrences before visiting individual calls.
+These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
 the parent. A flat leaf retains both its physical endpoint and its original
 invocation. Each controller collects completions from its own joined

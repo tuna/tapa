@@ -104,7 +104,7 @@ pub enum TransformError {
     #[error("offset {offset} from stream binding `{binding}` exceeds a 32-bit channel index")]
     ArrayOffset { binding: String, offset: u32 },
 
-    /// The hierarchy has a cycle, a leaf invokes a child, or flat indices overflow.
+    /// Invalid hierarchy or insufficient space for the expanded task instances.
     #[error("{0}")]
     Hierarchy(String),
 
@@ -118,6 +118,8 @@ pub enum TransformError {
     },
 }
 
+type ExpansionCounts<'g> = BTreeMap<&'g str, (&'g Task, u64)>;
+
 /// Count the instances lifted into one owner before materializing them.
 /// In reverse postorder every caller contributes its multiplicity before
 /// its callees. Only children kept in that scope need global indices.
@@ -125,7 +127,7 @@ pub(crate) fn expansion_counts<'g>(
     graph: &'g TaskGraph,
     owner: &'g str,
     expand: impl Fn(&str, &Task) -> bool,
-) -> Result<BTreeMap<&'g str, (&'g Task, u64)>, TransformError> {
+) -> Result<ExpansionCounts<'g>, TransformError> {
     let mut order = Vec::new();
     let mut counts = graph
         .summarize_over([owner], Task::children, |name, task, _| {
@@ -158,28 +160,24 @@ pub(crate) fn expansion_counts<'g>(
     Ok(counts)
 }
 
-fn flat_definitions(graph: &TaskGraph) -> Result<BTreeMap<String, Task>, TransformError> {
+fn flat_definitions(graph: &TaskGraph) -> Result<(usize, ExpansionCounts<'_>), TransformError> {
     let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
-    let mut tasks = BTreeMap::new();
-    let mut total = 0_usize;
-    for (name, (task, copies)) in counts {
-        if copies == 0 {
-            continue;
-        }
-        total = total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX));
-        if task.level == TaskLevel::Lower {
-            tasks.insert(name.to_owned(), task.clone());
-            for (mover, def) in graph.movers(task) {
-                if def.level == TaskLevel::Lower {
-                    tasks.entry(mover.to_owned()).or_insert_with(|| def.clone());
-                }
-            }
-        }
-    }
+    let total = counts.values().fold(0_usize, |total, &(_, copies)| {
+        total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX))
+    });
     std::alloc::Layout::array::<TaskOccurrence>(total).map_err(|_| {
         TransformError::Hierarchy("too many task occurrences to flatten the hierarchy".into())
     })?;
-    Ok(tasks)
+    Ok((total, counts))
+}
+
+// A compact hierarchy may be representable but too large to materialize.
+fn instance_list<T>(count: usize) -> Result<Vec<T>, TransformError> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(count).map_err(|_| {
+        TransformError::Hierarchy(format!("cannot allocate space for {count} task instances"))
+    })?;
+    Ok(list)
 }
 
 /// Build a fresh [`TaskGraph`] with all leaf-task instances re-parented
@@ -200,8 +198,8 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 ///
 /// # Errors
 /// Reject missing definitions, a leaf top, a leaf invoking children, a cyclic
-/// hierarchy, unrepresentable occurrence or channel indices, and distinct
-/// FIFOs with the same flat name.
+/// hierarchy, unrepresentable occurrence or channel indices, allocation
+/// failure for the instance lists, and distinct FIFOs with the same flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
     let top_def = graph
@@ -212,21 +210,39 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         return Err(TransformError::TopIsLeaf(top_name.clone()));
     }
 
-    let mut new_tasks = flat_definitions(graph)?;
+    // The same counts that check endpoint indices size the output lists.
+    // Movers need definitions here, but PL projection supplies their calls.
+    let (total, counts) = flat_definitions(graph)?;
+    let mut occurrences = instance_list(total)?;
+    let mut new_tasks = BTreeMap::new();
     let mut top = top_def.clone_interface();
-    let mut occurrences = vec![TaskOccurrence {
+    for (name, (task, copies)) in counts {
+        if copies == 0 || task.level != TaskLevel::Lower {
+            continue;
+        }
+        let count = usize::try_from(copies).expect("fits the checked occurrence total");
+        top.tasks.insert(name.to_owned(), instance_list(count)?);
+        new_tasks.insert(name.to_owned(), task.clone());
+        for (mover, def) in graph.movers(task) {
+            if def.level == TaskLevel::Lower {
+                new_tasks
+                    .entry(mover.to_owned())
+                    .or_insert_with(|| def.clone());
+            }
+        }
+    }
+    occurrences.push(TaskOccurrence {
         parent: None,
         source: None,
         global_name: top_name.clone(),
         flat_endpoint: None,
-    }];
+    });
     let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
         format!("{name}_{top_name}")
     })?;
     top_def.visit_instances(
         (OccurrenceId(0), names, BTreeMap::<&str, Arg>::new()),
         |(owner, names, bindings), (child, index, instance)| {
-            let def = &graph.tasks[child];
             let endpoint = |index| {
                 EndpointRef(
                     child.to_owned(),
@@ -235,33 +251,30 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             };
             let path = &occurrences[owner.0].global_name;
             let qualify = |name: &str| format!("{name}_{path}");
-            let (global_name, flat_endpoint, next) = match def.level {
-                TaskLevel::Lower => {
-                    // Only explicit names nested below the top need a scope.
-                    let leaf = TaskInstance {
-                        name: if *owner == OccurrenceId(0) {
-                            instance.name.clone()
-                        } else {
-                            instance.name.as_deref().map(qualify)
-                        },
-                        args: scoped_args(instance, names, bindings)?,
-                        step: instance.step,
-                        position: instance.position,
-                    };
-                    let leaves = top.tasks.entry(child.to_owned()).or_default();
-                    let index = leaves.len();
-                    let name = leaf.canonical_name(child, index).into_owned();
-                    leaves.push(leaf);
-                    (name, Some(endpoint(index)), None)
-                }
-                TaskLevel::Upper => {
-                    let args = scoped_args(instance, names, bindings)?;
-                    let path = qualify(&instance.canonical_name(child, index));
-                    let names =
-                        lift_fifos(def, &mut top.fifos, false, |name| format!("{name}_{path}"))?;
-                    let id = OccurrenceId(occurrences.len());
-                    (path, None, Some((def, (id, names, args))))
-                }
+            let (global_name, flat_endpoint, next) = if let Some(leaves) = top.tasks.get_mut(child)
+            {
+                // Only explicit names nested below the top need a scope.
+                let leaf = TaskInstance {
+                    name: if *owner == OccurrenceId(0) {
+                        instance.name.clone()
+                    } else {
+                        instance.name.as_deref().map(qualify)
+                    },
+                    args: scoped_args(instance, names, bindings)?,
+                    ..*instance
+                };
+                let index = leaves.len();
+                let name = leaf.canonical_name(child, index).into_owned();
+                leaves.push(leaf);
+                (name, Some(endpoint(index)), None)
+            } else {
+                let def = &graph.tasks[child];
+                let args = scoped_args(instance, names, bindings)?;
+                let path = qualify(&instance.canonical_name(child, index));
+                let names =
+                    lift_fifos(def, &mut top.fifos, false, |name| format!("{name}_{path}"))?;
+                let id = OccurrenceId(occurrences.len());
+                (path, None, Some((def, (id, names, args))))
             };
             occurrences.push(TaskOccurrence {
                 parent: Some(*owner),
