@@ -106,7 +106,7 @@ TAPA_FUNC std::enable_if_t<sizeof(To) == sizeof(From), To> bit_cast(
 #else
   TAPA_PRAGMA(HLS inline)
   To to;
-  std::memcpy(&to, &from, sizeof(To));
+  std::memcpy(static_cast<void*>(&to), &from, sizeof(To));
   return to;
 #endif
 }

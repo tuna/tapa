@@ -43,6 +43,11 @@ int main(int argc, char** argv) {
   tapa::stream<Small> small_in("small_in"), small_out("small_out");
   tapa::stream<Packed> packed_in("packed_in"), packed_out("packed_out");
   tapa::stream<Flags> flags_in("flags_in"), flags_out("flags_out");
+  static MemoryRecord records[2];
+  records[0].tag = 0x53;
+  records[0].lanes[0] = -60123;
+  records[0].lanes[1] = 45123;
+  records[0].tail = 0x12345678;
   bool failed = false;
   tapa::task()
       .invoke(
@@ -68,7 +73,8 @@ int main(int argc, char** argv) {
           wide_in, signed_in, small_in, packed_in, flags_in)
       .invoke(StreamWidthAlignment, tapa::executable(FLAGS_bitstream), wide_in,
               signed_in, small_in, packed_in, flags_in, wide_out, signed_out,
-              small_out, packed_out, flags_out)
+              small_out, packed_out, flags_out,
+              tapa::read_write_mmap<MemoryRecord>(records, 2))
       .invoke(
           [&](tapa::istream<Wide>& wide, tapa::istream<Signed>& signed_values,
               tapa::istream<Small>& small, tapa::istream<Packed>& packed,
@@ -98,6 +104,8 @@ int main(int argc, char** argv) {
             }
           },
           wide_out, signed_out, small_out, packed_out, flags_out);
+  failed |= records[1].tag != 0x53 || records[1].lanes[0] != 45123 ||
+            records[1].lanes[1] != -60123 || records[1].tail != 0x12345678;
   std::cout << (failed ? "FAIL\n" : "PASS\n");
   return failed;
 }

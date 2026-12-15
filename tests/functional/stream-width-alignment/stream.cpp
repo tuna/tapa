@@ -52,12 +52,28 @@ void Forward(tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
   }
 }
 
+void Exchange(tapa::async_mmap<MemoryRecord>& records) {
+  records.read_addr.write(0);
+  records.write_addr.write(1);
+  tapa::fence();
+  MemoryRecord peek;
+  while (!records.read_data.try_peek(peek)) {
+  }
+  auto value = records.read_data.read();
+  value.lanes[0] = peek.lanes[1];
+  value.lanes[1] = peek.lanes[0];
+  records.write_data.write(value);
+  tapa::fence();
+  records.write_resp.read();
+}
+
 void StreamWidthAlignment(
     tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
     tapa::istream<Small>& small_in, tapa::istream<Packed>& packed_in,
     tapa::istream<Flags>& flags_in, tapa::ostream<Wide>& wide_out,
     tapa::ostream<Signed>& signed_out, tapa::ostream<Small>& small_out,
-    tapa::ostream<Packed>& packed_out, tapa::ostream<Flags>& flags_out) {
+    tapa::ostream<Packed>& packed_out, tapa::ostream<Flags>& flags_out,
+    tapa::mmap<MemoryRecord> records) {
   tapa::stream<Wide> wide("wide");
   tapa::stream<Signed> signed_values("signed_values");
   tapa::stream<Small> small("small");
@@ -66,6 +82,7 @@ void StreamWidthAlignment(
   tapa::streams<Flags, 2> to_frames("to_frames");
   tapa::streams<Codes, 2> from_frames("from_frames");
   tapa::task()
+      .invoke(Exchange, records)
       .invoke(Forward, wide_in, signed_in, small_in, packed_in, flags_in, wide,
               signed_values, small, packed, flags, to_frames, from_frames)
       .invoke(Forward, wide, signed_values, small, packed, flags, wide_out,
