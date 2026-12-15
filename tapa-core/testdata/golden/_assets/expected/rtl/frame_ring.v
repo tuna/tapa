@@ -87,118 +87,88 @@ localparam INDEX_WIDTH = FRAME > 1 ? $clog2(FRAME) : 1;
 // The index of a frame's last element.
 localparam [INDEX_WIDTH-1:0] LAST = FRAME_WORD[INDEX_WIDTH-1:0] - 1'b1;
 
-assign shape = {INPUT != 0, SLOTS_WORD[30:0], FRAME_WORD};
+localparam IS_INPUT = INPUT != 0;
+assign shape = {IS_INPUT, SLOTS_WORD[30:0], FRAME_WORD};
 
-// The offset of the slot after `offset`.
-function [ADDR_WIDTH-1:0] next_slot(input [ADDR_WIDTH-1:0] offset);
-  next_slot = offset + FRAME_BYTES == RING_BYTES ? {ADDR_WIDTH{1'b0}}
-                                                 : offset + FRAME_BYTES;
-endfunction
-
-reg [ADDR_WIDTH-1:0]  offset;  // of the slot of the next frame to request
-reg [INDEX_WIDTH-1:0] index;   // of the element moving next in its frame
-reg [31:0]            frames;  // kernel_frames
-reg [31:0]            host;    // host_frames, as it last moved forward
+reg [ADDR_WIDTH-1:0]  offset;     // of the slot of the next frame to request
+reg [INDEX_WIDTH-1:0] index;      // of the element moving next in its frame
+reg [31:0]            requested;  // frames requested from memory
+reg [31:0]            frames;     // completed frames
+reg [31:0]            host;       // host_frames, as it last moved forward
 wire [31:0]           ahead = host_frames - host;
+wire [ADDR_WIDTH-1:0] next_slot = offset + FRAME_BYTES;
+wire [LEN_WIDTH+ADDR_WIDTH-1:0] addr = {FRAME_LEN, base + offset};
+
+wire request, move, complete;
+wire last = move && index == LAST;
 
 assign kernel_frames = frames;
 
 always @(posedge clk) begin
-  if (rst) host <= 32'd0;
-  else if (ahead != 32'd0 && !ahead[31]) host <= host_frames;
+  if (rst) begin
+    host      <= 0;
+    requested <= 0;
+    offset    <= 0;
+    index     <= 0;
+    frames    <= 0;
+  end else begin
+    if (ahead != 0 && !ahead[31]) host <= host_frames;
+    if (request) begin
+      requested <= requested + 1'b1;
+      offset    <= next_slot == RING_BYTES ? 0 : next_slot;
+    end
+    if (move) index <= last ? 0 : index + 1'b1;
+    if (complete) frames <= frames + 1'b1;
+  end
 end
 
+assign read_addr_din    = IS_INPUT ? addr : 0;
+assign read_addr_write  = IS_INPUT && request;
+assign read_data_read   = IS_INPUT && move;
+assign out_din          = IS_INPUT ? {1'b0, read_data_dout} : 0;
+assign out_write        = read_data_read;
+
+assign write_addr_din   = IS_INPUT ? 0 : addr;
+assign write_addr_write = !IS_INPUT && request;
+assign write_data_din   = IS_INPUT ? 0 : {1'b0, in_dout[DATA_WIDTH-1:0]};
+assign write_data_write = !IS_INPUT && move;
+assign write_resp_read  = IS_INPUT ? 1'b0 : write_resp_empty_n;
+assign in_read          = write_data_write;
+
 generate
-  if (INPUT) begin : reads
-    reg [31:0] requested;  // frames requested from memory
-    wire request = host != requested && read_addr_full_n;
-    wire move    = read_data_empty_n && out_full_n;
-    wire last    = move && index == LAST;
-
-    assign read_addr_din   = {FRAME_LEN, base + offset};
-    assign read_addr_write = request;
-    assign read_data_read  = move;
-    assign out_din         = {1'b0, read_data_dout};
-    assign out_write       = move;
-
-    assign write_addr_din   = {(LEN_WIDTH + ADDR_WIDTH){1'b0}};
-    assign write_addr_write = 1'b0;
-    assign write_data_din   = {(DATA_WIDTH + 1){1'b0}};
-    assign write_data_write = 1'b0;
-    assign write_resp_read  = 1'b0;
-    assign in_read          = 1'b0;
-    assign drained          = 1'b1;
-
-    always @(posedge clk) begin
-      if (rst) begin
-        requested <= 32'd0;
-        offset    <= {ADDR_WIDTH{1'b0}};
-        index     <= {INDEX_WIDTH{1'b0}};
-        frames    <= 32'd0;
-      end else begin
-        if (request) begin
-          requested <= requested + 32'd1;
-          offset    <= next_slot(offset);
-        end
-        if (move) index <= last ? {INDEX_WIDTH{1'b0}} : index + 1'b1;
-        if (last) frames <= frames + 32'd1;
-      end
-    end
+  if (IS_INPUT) begin : reads
+    assign request  = host != requested && read_addr_full_n;
+    assign move     = read_data_empty_n && out_full_n;
+    assign complete = last;
+    assign drained  = 1'b1;
   end else begin : writes
-    reg [31:0] opened;    // frames whose write was requested
-    reg [31:0] released_count;  // frames, or elements with RELEASED_ELEMENTS
     reg        open;      // the frame moving now has its write requested
+    reg [31:0] released_count;  // frames, or elements with RELEASED_ELEMENTS
     reg [31:0] acked;     // elements memory acknowledged, over all frames
     reg [31:0] frame_end; // acked once the oldest unacknowledged frame is in
     wire [31:0] lead = acked - frame_end;
-    // A frame's write is requested only with its first element there: a
-    // request outliving its data could land in a later process's memory.
-    wire start = !open && in_empty_n && opened - host < SLOTS_WORD &&
-                 write_addr_full_n;
-    wire move  = open && in_empty_n && write_data_full_n;
-    wire last  = move && index == LAST;
 
-    assign write_addr_din   = {FRAME_LEN, base + offset};
-    assign write_addr_write = start;
-    assign write_data_din   = {1'b0, in_dout[DATA_WIDTH-1:0]};
-    assign write_data_write = move;
-    assign write_resp_read  = write_resp_empty_n;
-    assign in_read          = move;
-    assign drained          = released_count ==
-                              (RELEASED_ELEMENTS != 0 ? acked : frames);
-
-    assign read_addr_din   = {(LEN_WIDTH + ADDR_WIDTH){1'b0}};
-    assign read_addr_write = 1'b0;
-    assign read_data_read  = 1'b0;
-    assign out_din         = {(DATA_WIDTH + 1){1'b0}};
-    assign out_write       = 1'b0;
+    // A write request outliving its data could land in a later process's
+    // memory. Wait for the first element before opening a slot.
+    assign request  = !open && in_empty_n && requested - host < SLOTS_WORD &&
+                      write_addr_full_n;
+    assign move     = open && in_empty_n && write_data_full_n;
+    assign complete = !lead[31];
+    assign drained  = released_count == (RELEASED_ELEMENTS != 0 ? acked : frames);
 
     always @(posedge clk) begin
       if (rst) begin
-        opened          <= 32'd0;
-        released_count  <= 32'd0;
-        open            <= 1'b0;
-        acked           <= 32'd0;
-        frame_end       <= FRAME_WORD;
-        offset          <= {ADDR_WIDTH{1'b0}};
-        index           <= {INDEX_WIDTH{1'b0}};
-        frames          <= 32'd0;
+        open           <= 1'b0;
+        released_count <= 0;
+        acked          <= 0;
+        frame_end      <= FRAME_WORD;
       end else begin
-        if (start) begin
-          opened <= opened + 32'd1;
-          offset <= next_slot(offset);
-          open   <= 1'b1;
-        end else if (last) begin
-          open <= 1'b0;
-        end
-        if (move) index <= last ? {INDEX_WIDTH{1'b0}} : index + 1'b1;
-        if (released) released_count <= released_count + 32'd1;
-        if (write_resp_empty_n) acked <= acked + {24'd0, write_resp_dout} + 32'd1;
+        if (request) open <= 1'b1;
+        else if (last) open <= 1'b0;
+        if (released) released_count <= released_count + 1'b1;
+        if (write_resp_empty_n) acked <= acked + {24'd0, write_resp_dout} + 1'b1;
         // One frame a cycle: a response may complete several small ones.
-        if (!lead[31]) begin
-          frames    <= frames + 32'd1;
-          frame_end <= frame_end + FRAME_WORD;
-        end
+        if (complete) frame_end <= frame_end + FRAME_WORD;
       end
     end
   end
