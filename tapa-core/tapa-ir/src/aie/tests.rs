@@ -117,7 +117,7 @@ fn a_pl_only_graph_has_no_partition() {
 }
 
 /// Two owners, each reaching H0 through 32 levels of two calls apiece.
-fn doubled_hierarchy(synth: &str, base: &Value) -> TaskGraph {
+fn doubled_hierarchy(synth: &str, base: &Value) -> Value {
     let pair = json!([{"args": {}}, {"args": {}, "position": 1}]);
     let mut tasks = json!({
         "Top": {"level": "upper", "synth": "hls", "tasks": {"Owner": pair}},
@@ -132,20 +132,33 @@ fn doubled_hierarchy(synth: &str, base: &Value) -> TaskGraph {
             "level": "upper", "synth": synth, "tasks": {(child): pair}
         });
     }
-    graph(tasks)
+    tasks
 }
 
 #[test]
 fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     // H0's invoke<tapa::join, 0> creates no instances. Other still runs.
-    let mut g = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
+    let mut tasks = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
+    // A literal from H2 passes through H1 to H0's unused parameter.
+    for name in ["H0", "H1"] {
+        tasks[name]["ports"] = json!([scalar("n")]);
+    }
+    for i in 0..2 {
+        tasks["H2"]["tasks"]["H1"][i]["args"]["n"] =
+            json!({"arg": {"width": 32, "value": i}, "cat": "scalar"});
+        tasks["H1"]["tasks"]["H0"][i]["args"]["n"] = arg("n", "scalar");
+    }
+    let mut g = graph(tasks);
     g.validate().unwrap();
     let mut derive = |step| {
         let calls = &mut g.tasks.get_mut("H1").unwrap().tasks;
         calls.get_mut("H0").unwrap()[0].step = step;
         // A detached call at the bottom must not force 2^32 visits.
         if step <= 0 {
-            assert!(expansion(&g).unwrap().live["H32"].kind == ScopeKind::Empty);
+            assert!(matches!(
+                expansion(&g).unwrap().live["H32"].kind,
+                ScopeKind::Empty(_)
+            ));
         }
         AiePartition::derive(&g, TopFrames::Gmio).map(Option::unwrap)
     };
@@ -153,13 +166,19 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     assert_eq!(joined.kernels.len(), 2);
     assert!(!joined.run_forever);
     // A step on a call still applies even if the callee has no work.
-    assert!(derive(-1).unwrap().run_forever);
     assert!(derive(1).unwrap_err().0.contains("sequentially"));
+    assert!(derive(-1).unwrap().run_forever);
+    // A missing forwarding argument must still be diagnosed inside H1.
+    g.tasks.get_mut("H2").unwrap().tasks.get_mut("H1").unwrap()[1]
+        .args
+        .clear();
+    let error = AiePartition::derive(&g, TopFrames::Gmio).unwrap_err();
+    assert!(error.0.contains("`n` bound to `H0.n`"));
 }
 
 #[test]
 fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
-    let mut g = doubled_hierarchy("hls", &leaf(&json!([]), "aie"));
+    let mut g = graph(doubled_hierarchy("hls", &leaf(&json!([]), "aie")));
     // Two retained owners each have 2^32 H0 calls and a distinct Other.
     // Check the same preflight used by the host and hardware, without allocating them.
     expansion(&g).expect("the last H0 index is u32::MAX");

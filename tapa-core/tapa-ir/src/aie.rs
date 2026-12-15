@@ -517,7 +517,7 @@ impl AiePartition {
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
             let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
-            let kind = expanded.live[name].kind;
+            let kind = &expanded.live[name].kind;
             if matches!(kind, ScopeKind::Mixed | ScopeKind::HostOnly) {
                 let next = call
                     .args
@@ -527,7 +527,7 @@ impl AiePartition {
                 let local = local();
                 append_scope(&mut scope, &local);
                 let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
-                let mixed = kind == ScopeKind::Mixed;
+                let mixed = matches!(kind, ScopeKind::Mixed);
                 let prefix = if mixed || memories.is_empty() {
                     *prefix
                 } else {
@@ -1276,22 +1276,30 @@ pub struct MemoryCrossing {
 
 /// Mixed scopes expand on both sides. The host also expands the top and
 /// pure AI Engine scopes with memory users. An empty body needs no
-/// traversal once its join or detach policy is known.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ScopeKind {
+/// traversal once its invocation policy and bindings are known.
+#[derive(Default, PartialEq, Eq)]
+enum ScopeKind<'g> {
     #[default]
     Retain,
     Mixed,
     HostOnly,
-    Empty,
+    Empty(BTreeSet<&'g str>),
+}
+
+impl ScopeKind<'_> {
+    /// An empty body has no local FIFOs. Every name it passes on must
+    /// come from this call. Otherwise visit it to report the bad binding.
+    fn skips_body(&self, call: &TaskInstance) -> bool {
+        matches!(self, Self::Empty(inputs) if inputs.iter().all(|&p| call.args.contains_key(p)))
+    }
 }
 
 #[derive(Default)]
-struct Leaves {
+struct Leaves<'g> {
     pl: bool,
     aie: bool,
     memory: bool,
-    kind: ScopeKind,
+    kind: ScopeKind<'g>,
     // Independent counts per invocation. One retained host call can
     // represent many kernels. Saturation exceeds any allocatable vector.
     slots: Saturating<u64>,
@@ -1301,7 +1309,7 @@ struct Leaves {
 
 #[derive(Default)]
 struct Expansion<'g> {
-    live: BTreeMap<&'g str, Leaves>,
+    live: BTreeMap<&'g str, Leaves<'g>>,
     rewrite: bool,
     run_forever: bool,
 }
@@ -1315,7 +1323,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
-            |name, task, descendants: &BTreeMap<_, Leaves>| {
+            |name, task, descendants: &BTreeMap<_, Leaves<'_>>| {
                 movers.extend(graph.movers(task).map(|(name, _)| name));
                 let aie = task.synth == SynthTarget::Aie;
                 let upper = task.level == TaskLevel::Upper;
@@ -1340,8 +1348,9 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         // Only a call reaching the array affects its lifetime.
                         expanded.run_forever |= child.aie && calls.iter().any(|c| c.step < 0);
                         empty = empty
-                            && child.kind == ScopeKind::Empty
-                            && calls.iter().all(|c| c.step <= 0 && c.args.is_empty());
+                            && calls
+                                .iter()
+                                .all(|c| c.step <= 0 && child.kind.skips_body(c));
                         below.pl |= child.pl;
                         below.aie |= child.aie;
                         below.memory |= child.memory;
@@ -1372,7 +1381,11 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     } else {
                         below.host_entries = Saturating(1);
                         if empty {
-                            below.kind = ScopeKind::Empty;
+                            below.kind = ScopeKind::Empty(
+                                task.arguments()
+                                    .filter_map(|(_, _, arg)| arg.name())
+                                    .collect(),
+                            );
                         }
                     }
                 }
@@ -1515,7 +1528,7 @@ struct Builder<'g> {
     graph: &'g TaskGraph,
     top: &'g Task,
     declarations: PortDeclarations<'g>,
-    expanded: &'g BTreeMap<&'g str, Leaves>,
+    expanded: &'g BTreeMap<&'g str, Leaves<'g>>,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
     // prefix ends, so even a deep hierarchy needs one copy of its names.
@@ -1766,7 +1779,7 @@ impl<'g> Builder<'g> {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
         let def = task(self.graph, child)?;
-        if self.expanded[child].kind == ScopeKind::Empty {
+        if self.expanded[child].kind.skips_body(instance) {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);
