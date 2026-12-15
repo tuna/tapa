@@ -17,11 +17,10 @@ module detect_burst #(
   input wire rst,
 
   input wire [WaitTimeWidth-1:0] max_wait_time,
-  input wire [BurstLenWidth-1:0] max_burst_len,  // 0 disables detection
+  input wire [BurstLenWidth-1:0] max_burst_len,  // 0 disables element-only merging
   input wire [BurstLenWidth-1:0] max_request_burst_len,
-  // While hold is high an open burst waits for its next address past
-  // max_wait_time: the address is late only because its user is blocked
-  // on something that frees itself.
+  // Pause the element timeout while the producer waits for write data
+  // space. A burst request still goes out on the first gap.
   input wire                     hold,
 
   input  wire [BurstLenWidth+AddrWidth-1:0] addr_dout,
@@ -40,139 +39,77 @@ module detect_burst #(
   input  wire                     burst_len_1_full_n,
   output wire                     burst_len_1_write
 );
-  // parameter
   localparam NextAddrWidth = AddrWidth - DataWidthBytesLog;
-  // AXI burst must not cross a 4KB boundary
-  localparam BurstBoundaryLenWidth = $clog2(4096);
 
-  // state
-  reg [AddrWidth-1:0]     base_addr;
-  reg                     base_valid;
-  reg                     eager;  // the open burst holds a burst request's piece
-  reg [BurstLenWidth-1:0] burst_len;
-  reg [WaitTimeWidth-1:0] wait_time;
-  reg [NextAddrWidth-1:0] next_addr;
-
-  // logic
-  reg                     write_enable;
-  reg [AddrWidth-1:0]     base_addr_next;
-  reg                     base_valid_next;
-  reg                     eager_next;
-  reg [BurstLenWidth-1:0] burst_len_next;
-  reg [WaitTimeWidth-1:0] wait_time_next;
-
+  // All three outputs advance together. Backpressure also freezes the
+  // registered input and the timeout of the open burst.
   wire ready = addr_full_n && burst_len_0_full_n && burst_len_1_full_n;
   assign addr_read = ready && addr_empty_n;
-  assign addr_write = write_enable;
-  assign burst_len_0_write = write_enable;
-  assign burst_len_1_write = write_enable;
+
+  reg                     piece_valid;
+  reg [AddrWidth-1:0]     piece_addr;
+  reg [BurstLenWidth-1:0] piece_len;
+
+  reg                     base_valid;
+  reg [AddrWidth-1:0]     base_addr;
+  reg [NextAddrWidth-1:0] next_addr;
+  reg [BurstLenWidth-1:0] burst_len;
+  reg                     eager;  // includes a multi-beat piece
+  reg [WaitTimeWidth-1:0] wait_time;
+
+  // The extra bit detects length overflow. Even adjacent pieces must
+  // start separate AXI bursts at a 4 KB boundary.
+  wire [NextAddrWidth-1:0] beat = piece_addr[AddrWidth-1:DataWidthBytesLog];
+  wire [BurstLenWidth:0] merged_len = burst_len + piece_len + 1'b1;
+  wire merged_eager = eager || piece_len != 0;
+  wire fits = merged_eager ? merged_len <= {1'b0, max_request_burst_len}
+                           : burst_len < max_burst_len;
+  wire merge = base_valid && beat == next_addr && piece_addr[11:0] != 0 && fits;
+  wire expire = eager || (!hold && wait_time >= max_wait_time);
+
+  assign addr_write = ready && base_valid && (piece_valid ? !merge : expire);
+  assign burst_len_0_write = addr_write;
+  assign burst_len_1_write = addr_write;
   assign addr_din = {burst_len, base_addr};
   assign burst_len_0_din = burst_len;
   assign burst_len_1_din = burst_len;
 
-  // register the input for timing closure
-  reg addr_empty_n_q;
-  reg [BurstLenWidth+AddrWidth-1:0] addr_dout_q;
   always @(posedge clk) begin
     if (rst) begin
-      addr_empty_n_q <= 1'b0;
-    end else if (ready) begin
-      addr_empty_n_q <= addr_empty_n;
-      addr_dout_q <= addr_dout;
-    end
-  end
-  wire [AddrWidth-1:0]     curr_addr = addr_dout_q[AddrWidth-1:0];
-  wire [BurstLenWidth-1:0] curr_len  = addr_dout_q[BurstLenWidth+AddrWidth-1:AddrWidth];
-  // the open burst extended by the current piece, and whether it fits
-  wire [BurstLenWidth:0] merged_len = burst_len + curr_len + 1'b1;
-  wire                   merged_fits = eager || curr_len != 0 ?
-      merged_len <= {1'b0, max_request_burst_len} : burst_len < max_burst_len;
-
-  always @* begin
-    // defaults
-    write_enable = 1'b0;
-    base_addr_next = base_addr;
-    base_valid_next = base_valid;
-    eager_next = eager;
-    wait_time_next = wait_time;
-    burst_len_next = burst_len;
-    if (!ready) begin
-      // output FIFO full, do nothing
-    end else if (addr_empty_n_q) begin
-      wait_time_next = 0;
-      if (!base_valid) begin
-        base_addr_next = curr_addr;
-        base_valid_next = 1'b1;
-        eager_next = curr_len != 0;
-
-        write_enable = 1'b0;
-        burst_len_next = curr_len;
-      end else begin
-        if (next_addr == curr_addr[AddrWidth-1:DataWidthBytesLog] &&
-            curr_addr[BurstBoundaryLenWidth-1:0] != {BurstBoundaryLenWidth{1'b0}} &&
-            merged_fits) begin
-          burst_len_next = merged_len[BurstLenWidth-1:0];
-          eager_next = eager || curr_len != 0;
-
-          write_enable = 1'b0;
-          base_addr_next = base_addr;
-          base_valid_next = base_valid;
-        end else begin
-          // no more burst detected
-          write_enable = 1'b1;
-          burst_len_next = curr_len;
-          base_addr_next = curr_addr;
-          eager_next = curr_len != 0;
-
-          base_valid_next = base_valid;
-        end
-      end
-    end else if (base_valid && eager) begin
-      // a burst request does not wait
-      write_enable = 1'b1;
-      base_valid_next = 1'b0;
-      eager_next = 1'b0;
-      burst_len_next = 0;
-    end else if (base_valid && hold) begin
-      // keep the open burst, and its wait time
-    end else if (base_valid) begin
-      if (wait_time < max_wait_time) begin
-        wait_time_next = wait_time + 1;
-
-        write_enable = 1'b0;
-        base_addr_next = base_addr;
-        base_valid_next = base_valid;
-        burst_len_next = burst_len;
-      end else begin
-        write_enable = 1'b1;
-        wait_time_next = 0;
-        base_valid_next = 1'b0;
-        burst_len_next = 0;
-
-        base_addr_next = base_addr;
-      end
-    end
-  end
-
-  always @(posedge clk) begin
-    if (rst) begin
-      base_addr <= {AddrWidth{1'b0}};
-      base_valid <= 1'd0;
+      // The upstream FIFO may still present its old head on the reset edge.
+      piece_valid <= 1'b0;
+      base_valid <= 1'b0;
+      base_addr <= 0;
+      next_addr <= 1;
+      burst_len <= 0;
       eager <= 1'b0;
-      burst_len <= {BurstLenWidth{1'b0}};
-      wait_time <= {WaitTimeWidth{1'b0}};
-      next_addr <= {{(NextAddrWidth-1){1'b0}}, 1'b1};
-    end else begin
-      base_addr <= base_addr_next;
-      base_valid <= base_valid_next;
-      eager <= eager_next;
-      burst_len <= burst_len_next;
-      wait_time <= wait_time_next;
-      // Whether this piece starts a burst or extends one, its end
-      // is the next address. Compute it independently of the merge.
-      if (ready && addr_empty_n_q) begin
-        next_addr <= curr_addr[AddrWidth-1:DataWidthBytesLog] +
-                     {{(NextAddrWidth-BurstLenWidth){1'b0}}, curr_len} + 1'b1;
+      wait_time <= 0;
+    end else if (ready) begin
+      piece_valid <= addr_empty_n;
+      {piece_len, piece_addr} <= addr_dout;
+
+      if (piece_valid) begin
+        // A new burst may start on the edge that emits the previous one.
+        // Either way, the next address follows this piece.
+        base_valid <= 1'b1;
+        next_addr <= beat +
+                     {{(NextAddrWidth-BurstLenWidth){1'b0}}, piece_len} + 1'b1;
+        wait_time <= 0;
+        if (merge) begin
+          burst_len <= merged_len[BurstLenWidth-1:0];
+          eager <= merged_eager;
+        end else begin
+          base_addr <= piece_addr;
+          burst_len <= piece_len;
+          eager <= piece_len != 0;
+        end
+      end else if (base_valid && expire) begin
+        base_valid <= 1'b0;
+        burst_len <= 0;
+        eager <= 1'b0;
+        wait_time <= 0;
+      end else if (base_valid && !hold) begin
+        wait_time <= wait_time + 1'b1;
       end
     end
   end
