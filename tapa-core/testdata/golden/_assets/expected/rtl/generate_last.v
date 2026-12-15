@@ -15,55 +15,36 @@ module generate_last #(
   output reg  last_write
 );
 
-  // state
-  reg                     busy;
-  reg [BurstLenWidth-1:0] count;
+  reg busy;
+  reg [BurstLenWidth-1:0] count, remaining;
 
-  // logic
-  reg                     busy_next;
-  reg [BurstLenWidth-1:0] count_next;
-
+  // The length gives the number of beats after the first one. Stalls
+  // hold the current burst and leave the next length in its FIFO.
   always @* begin
-    busy_next = busy;
-    count_next = count;
     burst_len_read = 1'b0;
     last_write = 1'b0;
-    last_din = 1'bx;
-
     if (last_full_n) begin
-      if (busy == 1'b0) begin
-        if (burst_len_empty_n) begin
-          // read from burst_len
-          burst_len_read = 1'b1;
-          count_next = burst_len_dout;
-
-          // write to last
-          last_write = 1'b1;
-          last_din = ~|count_next;
-
-          // change busy
-          if (|count_next) busy_next = 1'b1;
-        end
+      if (!busy) begin
+        if (burst_len_empty_n) burst_len_read = 1'b1;
+        last_write = burst_len_read;
       end else begin
-        count_next = count - 1'b1;
-
-        // write to last
         last_write = 1'b1;
-        last_din = ~|count_next;
-
-        // change busy
-        if (~|count_next) busy_next = 1'b0;
       end
     end
+    remaining = burst_len_read ? burst_len_dout : count - 1'b1;
+    last_din = last_write ? ~|remaining : 1'bx;
   end
 
   always @(posedge clk) begin
     if (rst) begin
       busy <= 1'b0;
-      count <= {BurstLenWidth{1'b0}};
-    end else begin
-      busy <= busy_next;
-      count <= count_next;
+      count <= 0;
+    end else if (last_write) begin
+      count <= remaining;
+      if (last_din)
+        busy <= 1'b0;
+      else if (burst_len_read && |remaining)
+        busy <= 1'b1;
     end
   end
 
