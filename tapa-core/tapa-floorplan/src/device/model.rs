@@ -511,13 +511,8 @@ impl Device {
                 });
             }
         }
-        let expected = usize::try_from(u64::from(self.rows) * u64::from(self.cols))
-            .expect("grid size fits usize");
-        if seen.len() != expected {
-            let (x, y) = (0..self.rows)
-                .flat_map(|y| (0..self.cols).map(move |x| (x, y)))
-                .find(|cell| !seen.contains(cell))
-                .expect("a shorter seen set implies a missing cell");
+        let grid = Coor::span(0, 0, self.cols - 1, self.rows - 1);
+        if let Some((x, y)) = grid.slot_coors().find(|cell| !seen.contains(cell)) {
             return Err(DeviceValidationError::MissingSlot { x, y });
         }
 
@@ -576,24 +571,29 @@ impl Device {
 
     /// Row-major order, east before north, fixes the routing model's row order.
     pub(crate) fn boundaries(&self) -> Vec<Boundary> {
-        let mut out = Vec::new();
-        for y in 0..self.rows {
-            for x in 0..self.cols {
-                let Some(a) = self.slot(x, y) else { continue };
-                let mut add = |b: &Slot, near, far| {
-                    out.push(Boundary {
-                        a: (x, y),
-                        b: (b.x, b.y),
-                        capacity: bounded_border_capacity(near, far),
-                        has_fabric: a.has_fabric() && b.has_fabric(),
-                    });
-                };
-                if let Some(b) = self.slot(x + 1, y) {
-                    add(b, a.wire_cap.east, b.wire_cap.west);
-                }
-                if let Some(b) = self.slot(x, y + 1) {
-                    add(b, a.wire_cap.north, b.wire_cap.south);
-                }
+        // Before validation, honor slot()'s first match and skip undeclared cells.
+        let mut slots = std::collections::BTreeMap::new();
+        for slot in &self.slots {
+            slots.entry((slot.y, slot.x)).or_insert(slot);
+        }
+        let mut out = Vec::with_capacity(slots.len() * 2);
+        for (&(y, x), &a) in &slots {
+            if x >= self.cols || y >= self.rows {
+                continue;
+            }
+            let mut add = |b: &Slot, near, far| {
+                out.push(Boundary {
+                    a: (x, y),
+                    b: (b.x, b.y),
+                    capacity: bounded_border_capacity(near, far),
+                    has_fabric: a.has_fabric() && b.has_fabric(),
+                });
+            };
+            if let Some(b) = slots.get(&(y, x + 1)) {
+                add(b, a.wire_cap.east, b.wire_cap.west);
+            }
+            if let Some(b) = slots.get(&(y + 1, x)) {
+                add(b, a.wire_cap.north, b.wire_cap.south);
             }
         }
         out
