@@ -220,6 +220,13 @@ stream helper. The eight 4-bit lanes above occupy a 64-bit memory beat.
 A write request for one such vector sends the 128-bit request header in
 two 64-bit beats, then the vector in one more beat.
 
+Simulator replay compares complete write requests. For numeric scalars
+and vectors, the host and AI Engine zero the unused high bits of each
+lane. Records travel as a complete object representation, including
+padding. After arithmetic, a signed `_BitInt(17)` field can have different
+padding bits on the host and the AI Engine even when its value agrees.
+For bit-exact replay, pack such fields into `uint32_t` words explicitly.
+
 ```cpp
 [[tapa::target("aie")]] void Scale(tapa::async_mmap<float>& src,
                                    tapa::async_mmap<float>& dst, uint64_t n) {

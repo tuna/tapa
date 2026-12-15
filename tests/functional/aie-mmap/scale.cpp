@@ -87,6 +87,22 @@ void Reverse(tapa::istream<Nibbles>& in, tapa::ostream<Nibbles>& out) {
   out.write(reversed);
 }
 
+// Negative 33-bit values have 31 padding bits per lane. Replay
+// compares every word of the two beats carrying these four lanes.
+[[tapa::target("aie")]] void Widen(tapa::istream<Nibbles>& in,
+                                   tapa::ostream<Nibbles>& out,
+                                   tapa::async_mmap<Wide>& dst) {
+  const auto word = in.read();
+  out.write(word);
+  Wide values;
+  for (int i = 0; i < Wide::length; ++i)
+    values[i] = int64_t(word[i]) - (int64_t{1} << 32);
+  dst.write_addr.write(0);
+  dst.write_data.write(values);
+  tapa::fence();
+  dst.write_resp.read();
+}
+
 [[tapa::target("aie")]] void WriteWord(tapa::istream<Nibbles>& in,
                                        tapa::async_mmap<Nibbles>& dst) {
   dst.write_addr.write(kWriteIndex);
@@ -98,13 +114,14 @@ void Reverse(tapa::istream<Nibbles>& in, tapa::ostream<Nibbles>& out) {
 // The first quarter is in place. Each tile flows from Load through Double
 // before Store can overwrite it. The other quarters use scalar memory beats.
 void Top(tapa::mmap<Tile> first, tapa::mmap<float> src, tapa::mmap<float> dst,
-         uint64_t n, tapa::mmap<Nibbles> words) {
+         uint64_t n, tapa::mmap<Nibbles> words, tapa::mmap<Wide> wide) {
   tapa::stream<Tile> raw("raw"), scaled("scaled");
-  tapa::stream<Nibbles> word("word"), reversed("reversed");
+  tapa::stream<Nibbles> word("word"), reversed("reversed"), copied("copied");
   tapa::task()
       .invoke(ReadWord, words, word)
       .invoke(Reverse, word, reversed)
-      .invoke(WriteWord, reversed, words)
+      .invoke(Widen, reversed, copied, wide)
+      .invoke(WriteWord, copied, words)
       .invoke(Load, first, raw, n)
       .invoke(Double, raw, scaled, n)
       .invoke(Store, scaled, first, n)

@@ -28,13 +28,21 @@ int main(int argc, char* argv[]) {
   std::vector<Nibbles, tapa::aligned_allocator<Nibbles>> words(
       kWriteIndex + 1, tapa::make_vec<Nibbles::length>(Nibble{0}));
   for (int i = 0; i < Nibbles::length; ++i) words[kReadIndex][i] = i + 1;
+  auto wide = tapa::make_vec<Wide::length>(Signed{0});
   tapa::invoke(Top, FLAGS_bitstream,
                tapa::read_write_mmap<float>(first).vectorized<kTile>(),
                tapa::read_only_mmap<float>(src),
                tapa::write_only_mmap<float>(dst), n,
-               tapa::read_write_mmap<Nibbles>(words));
+               tapa::read_write_mmap<Nibbles>(words),
+               tapa::write_only_mmap<Wide>(&wide, 1));
 
   uint64_t errors = 0;
+  for (int i = 0; i < Wide::length; ++i) {
+    if (int64_t(wide[i]) != Nibbles::length - i - (int64_t{1} << 32)) {
+      std::clog << "incorrect signed lane " << i << std::endl;
+      ++errors;
+    }
+  }
   for (int i = 0; i < Nibbles::length; ++i) {
     if (words[kWriteIndex][i] != Nibbles::length - i) {
       std::clog << "incorrect nibble " << i << std::endl;
