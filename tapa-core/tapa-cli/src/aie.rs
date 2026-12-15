@@ -231,17 +231,12 @@ pub fn dir(work_dir: &Path, name: &str) -> Utf8PathBuf {
 /// Warn about a crossing that cannot use a full 128-bit PL beat.
 pub fn warn_narrow_boundaries(partition: &AiePartition) {
     // A write acknowledgement is one word, which no element type widens.
-    let responses: std::collections::BTreeSet<usize> = partition
-        .kernels
-        .iter()
-        .flat_map(|kernel| &kernel.ports)
-        .filter_map(|port| {
-            let tapa_ir::AiePortKind::Memory(memory) = &port.kind else {
-                return None;
-            };
-            memory.writes.as_ref().and_then(|writes| writes.responses)
-        })
-        .collect();
+    let mut responses = BTreeSet::new();
+    for port in partition.kernels.iter().flat_map(|kernel| &kernel.ports) {
+        if let tapa_ir::AiePortKind::Memory(memory) = &port.kind {
+            responses.extend(memory.writes.as_ref().and_then(|writes| writes.responses));
+        }
+    }
     for (index, stream) in partition.streams.iter().enumerate() {
         // So is a ring's frame count.
         if responses.contains(&index) || stream.ring == Some(tapa_ir::RingPlio::Count) {
@@ -264,19 +259,18 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
 pub fn report_crossings(partition: &AiePartition) {
     let mut owners = vec![Vec::new(); partition.streams.len()];
     for kernel in &partition.kernels {
-        let channels: BTreeSet<_> = kernel
-            .ports
-            .iter()
-            .flat_map(|port| port.kind.streams())
-            .collect();
-        for channel in channels {
-            owners[channel].push(kernel.name.as_str());
+        for channel in kernel.ports.iter().flat_map(|port| port.kind.streams()) {
+            if matches!(partition.streams[channel].kind, AieStreamKind::Plio { .. }) {
+                owners[channel].push(kernel.name.as_str());
+            }
         }
     }
-    for (stream, kernels) in partition.streams.iter().zip(owners) {
+    for (stream, mut kernels) in partition.streams.iter().zip(owners) {
         let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
         };
+        // Every reference from one kernel is adjacent in the owner list.
+        kernels.dedup();
         let (direction, verb) = if input {
             ("PL -> AI Engine", "feeds")
         } else {
