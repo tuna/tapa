@@ -134,26 +134,23 @@ impl EnabledAxiDirections {
     }
 }
 
+// The ring and AXI passes already supply a physical wire prefix.
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
-    format!(
-        "{}_{}_{suffix}",
-        sanitize_array_name(base),
-        fifo_tag(channel)
-    )
+    format!("{base}_{}_{suffix}", fifo_tag(channel))
 }
 
 /// The bridge and its user have opposite FIFO port directions.
-fn fifo_portargs(mut connect: impl FnMut(AxiChannel, &StreamPort) -> Expr) -> Vec<PortArg> {
-    let mut ports = Vec::new();
-    for channel in fifo_channels() {
-        for pin in stream_ports(channel.flows_to_memory()) {
-            ports.push(PortArg::new(
+fn fifo_portargs(
+    connect: impl Fn(AxiChannel, StreamPort) -> Expr,
+) -> impl Iterator<Item = PortArg> {
+    fifo_channels().flat_map(move |channel| {
+        stream_ports(channel.flows_to_memory()).map(|pin| {
+            PortArg::new(
                 format!("{}{}", fifo_tag(channel), pin.suffix),
                 connect(channel, pin),
-            ));
-        }
-    }
-    ports
+            )
+        })
+    })
 }
 
 pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> &str {
@@ -171,33 +168,32 @@ pub enum MmapPins {
 }
 
 impl MmapPins {
-    pub(crate) fn resolve(
-        child: Option<&ModulePorts<'_>>,
-        port: &str,
+    /// Return the physical master together with its selected interface.
+    /// Only the alias table looks up the original logical port.
+    pub(crate) fn resolve<'a>(
+        child: Option<&ModulePorts<'a>>,
+        logical: &'a str,
         category: ArgCategory,
-    ) -> Self {
-        let logical = port;
-        let port = child.map_or(port, |child| child.pins.memory(port));
+    ) -> (&'a str, Self) {
+        let port = child.map_or(logical, |child| child.pins.memory(logical));
+        let direct = |pin| (port, Self::Direct(pin));
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
             child.is_some_and(|child| child.bus_pin(pin).is_some())
         }) {
-            Ok(pin) => return Self::Direct(pin),
+            Ok(pin) => return direct(pin),
             Err([fallback, _]) => fallback,
         };
         // An upper PL shell may have escaped an address owned by a scalar.
         if let Some(pin) = child.and_then(|child| child.address_pin(port)) {
-            return Self::Direct(pin.name.clone());
+            return direct(pin.name.clone());
         }
         let alias = || {
-            child.and_then(|child| {
-                child
-                    .pins
-                    .memory_offset(logical)
-                    .or_else(|| child.pins.renamed_input(port))
-            })
+            let pins = &child?.pins;
+            pins.memory_offset(logical)
+                .or_else(|| pins.renamed_input(port))
         };
         if category == ArgCategory::Mmap {
-            return Self::Direct(alias().map_or(fallback, str::to_owned));
+            return direct(alias().map_or(fallback, str::to_owned));
         }
         let pins: Vec<_> = child
             .into_iter()
@@ -205,25 +201,30 @@ impl MmapPins {
             .filter_map(|(entry, pin)| pin.map(|_| entry))
             .collect();
         if pins.is_empty() {
-            Self::Fifo
+            (port, Self::Fifo)
         } else {
-            alias().map_or(Self::Partial(pins), |name| Self::Direct(name.to_owned()))
+            alias().map_or((port, Self::Partial(pins)), |pin| direct(pin.to_owned()))
         }
     }
 }
 
-fn child_connection_expr(base: &str, channel: AxiChannel, suffix: &str) -> Expr {
-    let signal = Expr::ident(signal_name(base, channel, suffix));
-    if suffix == "_dout" {
+fn child_connection_expr(base: &str, channel: AxiChannel, pin: StreamPort) -> Expr {
+    let signal = Expr::ident(signal_name(base, channel, pin.suffix));
+    if pin.is_data && pin.direction == PortDir::Input {
         Expr::concat(vec![Expr::lit("1'b0"), signal])
     } else {
         signal
     }
 }
 
-fn bridge_connection_expr(base: &str, channel: AxiChannel, suffix: &str, data_width: u32) -> Expr {
-    let signal = Expr::ident(signal_name(base, channel, suffix));
-    if channel == WriteData && suffix == "_din" {
+fn bridge_connection_expr(
+    base: &str,
+    channel: AxiChannel,
+    pin: StreamPort,
+    data_width: u32,
+) -> Expr {
+    let signal = Expr::ident(signal_name(base, channel, pin.suffix));
+    if channel == WriteData && pin.is_data {
         Expr::range(
             signal,
             Expr::int(u64::from(data_width.saturating_sub(1))),
@@ -243,15 +244,15 @@ pub(super) fn connect_child(
     data_width: u32,
     args: &mut Vec<PortArg>,
 ) -> Option<Bridge> {
-    for (channel, group) in fifo_groups(module, port) {
-        for (signal, pins) in stream_ports(channel.flows_to_memory())
+    Bridge::from_fifo(module, port, data_width, |channel, group| {
+        for (&signal, pins) in stream_ports(channel.flows_to_memory())
             .iter()
             .zip(group.pins)
         {
             for pin in pins.into_iter().flatten() {
                 args.push(PortArg::new(
                     &pin.name,
-                    child_connection_expr(base, channel, signal.suffix),
+                    child_connection_expr(base, channel, signal),
                 ));
             }
         }
@@ -261,16 +262,7 @@ pub(super) fn connect_child(
         if let Some(pin) = group.offset {
             args.push(PortArg::signal(&pin.name, offset));
         }
-    }
-    Bridge::from_fifo(module, port, data_width)
-}
-
-fn fifo_groups<'a>(
-    child: &'a ModulePorts<'_>,
-    port: &'a str,
-) -> impl Iterator<Item = (AxiChannel, &'a FifoChannel<'a>)> {
-    fifo_channels()
-        .filter_map(move |channel| Some((channel, child.async_fifos.get(&(port, channel))?)))
+    })
 }
 
 /// Present FIFO pins and enabled AXI halves are separate facts. HLS can
@@ -284,11 +276,21 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn from_fifo(module: &ModulePorts<'_>, port: &str, data_width: u32) -> Option<Self> {
+    pub(crate) fn from_fifo(
+        module: &ModulePorts<'_>,
+        port: &str,
+        data_width: u32,
+        mut wire: impl FnMut(AxiChannel, &FifoChannel<'_>),
+    ) -> Option<Self> {
         let mut channels = Vec::with_capacity(READ.len() + WRITE.len());
         let mut enabled = EnabledAxiDirections::default();
         let mut request_width = None;
-        for (channel, group) in fifo_groups(module, port) {
+        for channel in fifo_channels() {
+            let Some(group) = module.async_fifos.get(&(port, channel)) else {
+                continue;
+            };
+            // Even an otherwise absent channel can have an unused peek pin.
+            wire(channel, group);
             if !group.present {
                 continue;
             }
@@ -324,8 +326,8 @@ impl Bridge {
         }
     }
 
-    pub(super) fn user_portargs(&self, base: &str) -> Vec<PortArg> {
-        fifo_portargs(|channel, pin| {
+    pub(super) fn user_portargs<'a>(&'a self, base: &'a str) -> impl Iterator<Item = PortArg> + 'a {
+        fifo_portargs(move |channel, pin| {
             if self.channels.contains(&channel) {
                 Expr::ident(signal_name(base, channel, pin.suffix))
             } else if pin.direction == PortDir::Input {
@@ -412,9 +414,9 @@ impl Bridge {
 
         ports.extend(fifo_portargs(|channel, pin| {
             if self.channels.contains(&channel) {
-                bridge_connection_expr(bridge_base, channel, pin.suffix, data_width)
+                bridge_connection_expr(bridge_base, channel, pin, data_width)
             } else {
-                super::idle_stream_pin(pin, PortDir::Output)
+                super::idle_stream_pin(&pin, PortDir::Output)
             }
         }));
         ModuleInstance::new("async_mmap", instance_name)
@@ -429,7 +431,7 @@ mod tests {
     use tapa_rtl::VerilogModule;
 
     fn bridge(module: &VerilogModule) -> Option<Bridge> {
-        Bridge::from_fifo(&ModulePorts::new(module, None, None), "mem", 512)
+        Bridge::from_fifo(&ModulePorts::new(module, None, None), "mem", 512, |_, _| {})
     }
 
     #[test]
@@ -538,7 +540,7 @@ mod tests {
 
     #[test]
     fn child_connection_expr_prepends_eot_for_data() {
-        let expr = child_connection_expr("base", ReadData, "_dout");
+        let expr = child_connection_expr("base", ReadData, stream_ports(false)[0]);
         let text = expr.to_string();
         assert!(text.contains("1'b0"), "expected EOT prepend, got: {text}");
         assert!(text.contains("base_read_data__dout"), "got: {text}");
@@ -546,14 +548,14 @@ mod tests {
 
     #[test]
     fn child_connection_expr_no_eot_for_addr() {
-        let expr = child_connection_expr("base", ReadAddress, "_din");
+        let expr = child_connection_expr("base", ReadAddress, stream_ports(true)[0]);
         let text = expr.to_string();
         assert_eq!(text, "base_read_addr__din");
     }
 
     #[test]
     fn bridge_discards_write_data_eot_explicitly() {
-        let expr = bridge_connection_expr("base", WriteData, "_din", 512);
+        let expr = bridge_connection_expr("base", WriteData, stream_ports(true)[0], 512);
         assert_eq!(expr.to_string(), "base_write_data__din[511:0]");
     }
 
