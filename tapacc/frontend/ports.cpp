@@ -16,45 +16,33 @@ namespace {
 
 // Stream channels and async_mmap have connection identity. Other memory
 // interfaces are pointer-like handles, passed by value like scalars.
-void CheckParamShape(const clang::ASTContext& ctx,
-                     const clang::ParmVarDecl* param, TapaKind kind) {
+void CheckParamShape(const clang::ParmVarDecl* param, TapaKind kind) {
   const auto type = param->getType();
-  const auto loc = param->getLocation();
-  constexpr auto error = clang::DiagnosticsEngine::Error;
-  if (IsStreamInterface(kind) || IsAsyncMmap(kind)) {
-    if (!type->isLValueReferenceType()) {
-      ReportCustomDiag(ctx, error, loc,
-                       "tapa::%0 parameter '%1' must be passed by reference")
-          << TapaTypeName(kind) << param->getNameAsString();
-    }
-  } else if (IsStreamInstance(kind)) {
+  const bool by_ref = IsStreamInterface(kind) || IsAsyncMmap(kind);
+  if (IsStreamInstance(kind)) {
     // A channel has no direction. Treating it as a scalar would bind it to
     // the s_axilite control bundle and fail only much later in Vitis HLS.
     const bool array = kind == TapaKind::kStreams;
-    ReportCustomDiag(ctx, error, loc,
-                     "tapa::%0 parameter '%1' declares a channel rather than a "
-                     "port; a task reads a channel through tapa::%2 and writes "
-                     "one through tapa::%3. tapa::%0 belongs in the body of an "
-                     "upper task, where it connects two invocations")
+    DeclError(param,
+              "tapa::%0 parameter '%1' declares a channel rather than a "
+              "port; a task reads a channel through tapa::%2 and writes "
+              "one through tapa::%3. tapa::%0 belongs in the body of an "
+              "upper task, where it connects two invocations")
         << TapaTypeName(kind) << param->getNameAsString()
         << (array ? "istreams" : "istream") << (array ? "ostreams" : "ostream");
-  } else if (IsMmapInterface(kind)) {
-    if (type->isReferenceType()) {
-      ReportCustomDiag(ctx, error, loc,
-                       "tapa::%0 parameter '%1' must be passed by value "
-                       "(not by reference)")
-          << TapaTypeName(kind) << param->getNameAsString();
-    }
   } else if (type.getNonReferenceType()->isPointerType()) {
-    ReportCustomDiag(ctx, error, loc,
-                     "raw pointer task parameter '%0' is not a TAPA memory "
-                     "port; use tapa::mmap<T> by value for off-chip memory")
+    DeclError(param,
+              "raw pointer task parameter '%0' is not a TAPA memory "
+              "port; use tapa::mmap<T> by value for off-chip memory")
         << param->getNameAsString();
-  } else if (type->isReferenceType()) {
-    ReportCustomDiag(ctx, error, loc,
-                     "scalar task parameter '%0' must be passed by value "
-                     "(not by reference)")
-        << param->getNameAsString();
+  } else if (by_ref ? !type->isLValueReferenceType()
+                    : type->isReferenceType()) {
+    const auto category = by_ref || IsMmapInterface(kind)
+                              ? std::string("tapa::") + TapaTypeName(kind)
+                              : "scalar task";
+    DeclError(param, "%0 parameter '%1' must be passed by %2")
+        << category << param->getNameAsString()
+        << (by_ref ? "reference" : "value (not by reference)");
   }
 }
 
@@ -92,14 +80,13 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
     auto& port = task.ports.at(param->getFunctionScopeIndex());
     const auto kind = port.kind;
     const auto& name = port.name;
-    CheckParamShape(ctx, param, kind);
+    CheckParamShape(param, kind);
     if (name.empty()) {
       // A port is known by its parameter's name, in the graph and in the
       // vendor's RTL alike.
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       param->getLocation(),
-                       "parameter %0 of task '%1' has no name; every task "
-                       "parameter is a port, which its name identifies")
+      DeclError(param,
+                "parameter %0 of task '%1' has no name; every task "
+                "parameter is a port, which its name identifies")
           << std::to_string(param->getFunctionScopeIndex() + 1)
           << def->getNameAsString();
     }
@@ -121,18 +108,16 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       // A stream of arbitrary-precision numbers can carry its declared
       // width even if only a declaration of its element is visible.
       if (!bits && !type.isNull() && type->isIncompleteType()) {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         param->getLocation(),
-                         "element type '%0' of %3 parameter '%1' is "
-                         "incomplete where task '%2' is defined; the port's "
-                         "width is the element's, so define the type there")
+        DeclError(param,
+                  "element type '%0' of %3 parameter '%1' is "
+                  "incomplete where task '%2' is defined; the port's "
+                  "width is the element's, so define the type there")
             << port.element << name << def->getNameAsString()
             << (stream ? "stream" : "memory");
       } else {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         param->getLocation(),
-                         "type '%0' of port '%1' of task '%2' has a width "
-                         "outside the task graph's range of 1 to 2^32 - 1 bits")
+        DeclError(param,
+                  "type '%0' of port '%1' of task '%2' has a width "
+                  "outside the task graph's range of 1 to 2^32 - 1 bits")
             << port.element << name << def->getNameAsString();
       }
       port.width = 0;
@@ -147,11 +132,10 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       if (hmap) port.chan_size = GraphSizeArg(param, 2, "chan_size");
     } else if (IsFramesPort(kind)) {
       if (task.level != TaskLevel::kLower) {
-        ReportCustomDiag(
-            ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
-            "tapa::%0 parameter '%1' of upper task '%2': a frame port "
-            "belongs to a leaf task, and its stream to the task "
-            "that invokes it")
+        DeclError(param,
+                  "tapa::%0 parameter '%1' of upper task '%2': a frame port "
+                  "belongs to a leaf task, and its stream to the task "
+                  "that invokes it")
             << TapaTypeName(kind) << name << task.name;
       }
       port.frame = GraphSizeArg(param, 1, "frame size");

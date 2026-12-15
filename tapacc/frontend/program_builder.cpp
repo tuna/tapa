@@ -828,10 +828,9 @@ bool ProgramBuilder::BindTasks(Program& view, clang::ASTContext& ctx) {
       const auto bits = StreamElementWidth(param);
       if (!bits && &tu.unit != task.tu) continue;
       if (bits != formal.width)
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         param->getLocation(),
-                         "stream parameter '%0' of task '%1' has width %2 "
-                         "bits, but its definition at %3 has width %4 bits")
+        DeclError(param,
+                  "stream parameter '%0' of task '%1' has width %2 "
+                  "bits, but its definition at %3 has width %4 bits")
             << formal.name << task.name << std::to_string(bits) << task.loc
             << std::to_string(formal.width);
     }
@@ -891,9 +890,7 @@ bool ProgramBuilder::FillOwnedTasks(Program& view, TuIndex& tu) {
     if (task.target != SynthTarget::Ignore &&
         !ParseTaskBody(*source, task, tu) &&
         !ctx.getDiagnostics().hasFatalErrorOccurred()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       local->getLocation(),
-                       "task '%0' changed its invokes between compiler passes")
+      DeclError(local, "task '%0' changed its invokes between compiler passes")
           << task.name;
       return false;
     }

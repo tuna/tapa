@@ -208,48 +208,37 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
 };
 
 void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
-  const auto& ctx = def->getASTContext();
   for (const clang::ParmVarDecl* param : def->parameters()) {
     const auto& port = task.Parameter(param);
     const auto kind = port.kind;
-    // An upper task may also hand on a 'tapa::mmap<T>', which each of its
-    // tasks takes as its own async_mmap, as on the PL.
-    const bool upper_mmap =
-        task.level == TaskLevel::kUpper && kind == TapaKind::kMmap;
-    if (IsMmapInterface(kind) && !IsAsyncMmap(kind) && !upper_mmap) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       param->getLocation(),
-                       "AI Engine task '%0' takes the memory port '%1'; an AI "
-                       "Engine task reaches memory through a "
-                       "'tapa::async_mmap<T>&' port, which TAPA serves from "
-                       "the PL (an upper task may also hand on a "
-                       "'tapa::mmap<T>')")
-          << task.name << param->getNameAsString();
-      continue;
-    }
-    if (!port.width) continue;  // Already diagnosed at the definition.
     if (IsAsyncMmap(kind)) {
+      if (!port.width) continue;  // Already diagnosed at the definition.
       // A memory beat holds a whole number of AI Engine words. The AXI
       // size field encodes up to 128 bytes per beat.
       if (port.width < 32 || port.width > 1024 ||
           (port.width & (port.width - 1)) != 0) {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                         param->getLocation(),
-                         "async_mmap '%0' of AI Engine task '%1' has %2-bit "
-                         "elements. Use a power-of-two width from 32 to 1024 "
-                         "bits")
+        DeclError(param,
+                  "async_mmap '%0' of AI Engine task '%1' has %2-bit "
+                  "elements. Use a power-of-two width from 32 to 1024 "
+                  "bits")
             << param->getNameAsString() << task.name << port.width;
       }
-      continue;
-    }
-    if (!IsStreamInterface(kind)) continue;
-    if (port.width % 32 != 0) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       param->getLocation(),
-                       "stream '%0' of AI Engine task '%1' carries %2-bit "
-                       "elements; an AI Engine stream element must be a "
-                       "multiple of 32 bits, so pack narrower data into a "
-                       "tapa::vec_t or a wider integer")
+    } else if (IsMmapInterface(kind)) {
+      // An upper task can hand an mmap to each child as its own async_mmap.
+      if (task.level == TaskLevel::kUpper && kind == TapaKind::kMmap) continue;
+      DeclError(param,
+                "AI Engine task '%0' takes the memory port '%1'; an AI "
+                "Engine task reaches memory through a "
+                "'tapa::async_mmap<T>&' port, which TAPA serves from "
+                "the PL (an upper task may also hand on a "
+                "'tapa::mmap<T>')")
+          << task.name << param->getNameAsString();
+    } else if (IsStreamInterface(kind) && port.width % 32 != 0) {
+      DeclError(param,
+                "stream '%0' of AI Engine task '%1' carries %2-bit "
+                "elements; an AI Engine stream element must be a "
+                "multiple of 32 bits, so pack narrower data into a "
+                "tapa::vec_t or a wider integer")
           << param->getNameAsString() << task.name << port.width;
     }
   }

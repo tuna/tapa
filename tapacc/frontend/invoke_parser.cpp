@@ -364,10 +364,9 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
     if (!IsStreamInstance(kind)) continue;
     const std::string name = var->getNameAsString();
     if (nested) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                       var->getLocation(),
-                       "tapa::stream '%0' must be declared at the top "
-                       "level of the task body")
+      DeclError(var,
+                "tapa::stream '%0' must be declared at the top "
+                "level of the task body")
           << name;
       continue;
     }
@@ -376,10 +375,9 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
     const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
     if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                       var->getLocation(),
-                       "stream '%0' has depth %1; a stream holds 1 to "
-                       "2^32 - 1 elements")
+      DeclError(var,
+                "stream '%0' has depth %1; a stream holds 1 to "
+                "2^32 - 1 elements")
           << name << std::to_string(static_cast<uint64_t>(depth));
     }
     const uint32_t n =
@@ -625,10 +623,10 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   // like any upper task's; an instantiated body is not.
   if (func->isTemplateInstantiation() ||
       func->getDescribedFunctionTemplate() != nullptr) {
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, func->getLocation(),
-                     "upper task '%0' is instantiated from a template; only a "
-                     "leaf task may be, and an upper task may be an explicit "
-                     "specialization (template <>) instead")
+    DeclError(func,
+              "upper task '%0' is instantiated from a template; only a "
+              "leaf task may be, and an upper task may be an explicit "
+              "specialization (template <>) instead")
         .AddString(func->getNameAsString());
   }
   // Only direct function references identify hardware tasks. An indirect

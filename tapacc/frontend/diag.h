@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_DIAG_H_
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/StringRef.h"
@@ -17,6 +18,13 @@ inline clang::DiagnosticBuilder ReportCustomDiag(
   return diags.Report(
       loc, diags.getDiagnosticIDs()->getCustomDiagID(
                static_cast<clang::DiagnosticIDs::Level>(level), fmt));
+}
+
+inline clang::DiagnosticBuilder DeclError(const clang::Decl* decl,
+                                          llvm::StringLiteral format) {
+  return ReportCustomDiag(decl->getASTContext(),
+                          clang::DiagnosticsEngine::Error, decl->getLocation(),
+                          format);
 }
 
 }  // namespace tapa::cc

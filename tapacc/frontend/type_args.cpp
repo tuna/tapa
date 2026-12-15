@@ -87,9 +87,7 @@ std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
   if (!n.isNegative() && n.getActiveBits() <= 32)
     return static_cast<uint32_t>(n.getZExtValue());
   if (what) {
-    ReportCustomDiag(decl->getASTContext(), clang::DiagnosticsEngine::Error,
-                     decl->getLocation(),
-                     "%0 '%1' has %2 %3; the task graph records it in 32 bits")
+    DeclError(decl, "%0 '%1' has %2 %3; the task graph records it in 32 bits")
         << (llvm::isa<clang::ParmVarDecl>(decl) ? "parameter" : "stream")
         << decl->getNameAsString() << what << llvm::toString(n, 10);
   }
