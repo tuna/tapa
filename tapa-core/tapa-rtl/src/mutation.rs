@@ -38,7 +38,7 @@ pub struct MutableModule {
 }
 
 /// A port and a signal can share a name. Keep the first of each kind.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Positions {
     port: Option<usize>,
     signal: Option<usize>,
@@ -59,38 +59,34 @@ impl Declarations<'_> {
             .is_some_and(|p| p.port.is_some())
     }
 
+    fn entry(&mut self, name: &str) -> (&mut MutableModule, &mut Positions) {
+        let key = identifier(name).to_owned();
+        (self.module, self.names.entry(key).or_default())
+    }
+
     /// Declare a fresh port, rejecting duplicate interface entries.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let key = identifier(&port.name).to_owned();
-        let slot = &mut self.names.entry(key).or_default().port;
-        self.module.add_port_at(port, slot)
+        let (module, pos) = self.entry(&port.name);
+        module.declare_port(port, pos, false)
     }
 
     /// Declare a fresh wire or register, rejecting duplicate storage.
     pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
-        let key = identifier(&signal.name).to_owned();
-        let slot = &mut self.names.entry(key).or_default().signal;
-        self.module.add_signal_at(signal, slot)
+        let (module, pos) = self.entry(&signal.name);
+        module.declare_signal(signal, pos, false).map(drop)
     }
 
     /// Require a compatible port in the current interface.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let key = identifier(&port.name).to_owned();
-        let position = self.names.entry(key).or_default();
-        let index = self.module.inner.ports.len();
-        self.module.port_at(port, *position)?;
-        position.port.get_or_insert(index);
-        Ok(())
+        let (module, pos) = self.entry(&port.name);
+        module.declare_port(port, pos, true)
     }
 
     /// Require a compatible wire in the current interface.
     pub fn require_wire(&mut self, name: impl Into<String>, bits: u32) -> Result<(), BuilderError> {
-        let name = name.into();
-        let position = self.names.entry(identifier(&name).to_owned()).or_default();
-        let index = self.module.inner.signals.len();
-        self.module.wire_at(name, bits, *position)?;
-        position.signal.get_or_insert(index);
-        Ok(())
+        let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
+        let (module, pos) = self.entry(&signal.name);
+        module.declare_signal(signal, pos, true).map(drop)
     }
 
     /// Drive a net without ending the declaration batch.
@@ -170,31 +166,24 @@ impl MutableModule {
     /// Add a port, rejecting duplicates.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
         let mut pos = self.positions(&port.name);
-        self.add_port_at(port, &mut pos.port)
-    }
-
-    fn add_port_at(&mut self, port: Port, index: &mut Option<usize>) -> Result<(), BuilderError> {
-        if port.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
-        if index.is_some() {
-            return Err(BuilderError::DuplicatePort(port.name));
-        }
-        *index = Some(self.inner.ports.len());
-        self.inner.ports.push(port);
-        Ok(())
+        self.declare_port(port, &mut pos, false)
     }
 
     /// Reuse an existing port when its direction and known width agree.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let position = self.positions(&port.name);
-        self.port_at(port, position)
+        let mut pos = self.positions(&port.name);
+        self.declare_port(port, &mut pos, true)
     }
 
-    fn port_at(&mut self, port: Port, position: Positions) -> Result<(), BuilderError> {
+    fn declare_port(
+        &mut self,
+        port: Port,
+        position: &mut Positions,
+        reuse: bool,
+    ) -> Result<(), BuilderError> {
         // An unbounded reg can mark an output's storage without specifying
         // a separate range. A wire or an explicit range fixes a width.
-        if let Some(i) = position.signal {
+        if let Some(i) = position.signal.filter(|_| reuse) {
             let signal = &self.inner.signals[i];
             if (signal.kind == SignalKind::Wire || signal.width.is_some())
                 && self.widths_conflict(port.width.as_ref(), signal.width.as_ref())
@@ -206,6 +195,9 @@ impl MutableModule {
             return Err(BuilderError::EmptyName);
         }
         if let Some(i) = position.port {
+            if !reuse {
+                return Err(BuilderError::DuplicatePort(port.name));
+            }
             let existing = &self.inner.ports[i];
             if existing.direction != port.direction
                 || self.widths_conflict(existing.width.as_ref(), port.width.as_ref())
@@ -214,6 +206,7 @@ impl MutableModule {
             }
             return Ok(());
         }
+        position.port = Some(self.inner.ports.len());
         self.inner.ports.push(port);
         Ok(())
     }
@@ -221,23 +214,7 @@ impl MutableModule {
     /// Add a signal, rejecting duplicates.
     pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
         let mut pos = self.positions(&signal.name);
-        self.add_signal_at(signal, &mut pos.signal)
-    }
-
-    fn add_signal_at(
-        &mut self,
-        signal: Signal,
-        index: &mut Option<usize>,
-    ) -> Result<(), BuilderError> {
-        if signal.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
-        if index.is_some() {
-            return Err(BuilderError::DuplicateSignal(signal.name));
-        }
-        *index = Some(self.inner.signals.len());
-        self.inner.signals.push(signal);
-        Ok(())
+        self.declare_signal(signal, &mut pos, false).map(drop)
     }
 
     /// Reuse a compatible wire and allow the caller to set synthesis attributes.
@@ -246,9 +223,9 @@ impl MutableModule {
         name: impl Into<String>,
         bits: u32,
     ) -> Result<&mut Signal, BuilderError> {
-        let name = name.into();
-        let position = self.positions(&name);
-        self.wire_at(name, bits, position)
+        let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
+        let mut pos = self.positions(&signal.name);
+        self.declare_signal(signal, &mut pos, true)
     }
 
     /// Apply [`Self::require_wire`] in order with one index for this batch.
@@ -263,16 +240,15 @@ impl MutableModule {
         Ok(())
     }
 
-    fn wire_at(
+    fn declare_signal(
         &mut self,
-        name: String,
-        bits: u32,
-        position: Positions,
+        signal: Signal,
+        position: &mut Positions,
+        reuse: bool,
     ) -> Result<&mut Signal, BuilderError> {
-        let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
         // A port can provide the net directly. Its width is authoritative
         // when emission folds the two declarations into one.
-        if let Some(i) = position.port {
+        if let Some(i) = position.port.filter(|_| reuse) {
             let port = &self.inner.ports[i];
             if self.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
                 return Err(self.conflict(port, &signal));
@@ -283,12 +259,16 @@ impl MutableModule {
         }
         let index = position.signal.unwrap_or(self.inner.signals.len());
         if let Some(existing) = self.inner.signals.get(index) {
+            if !reuse {
+                return Err(BuilderError::DuplicateSignal(signal.name));
+            }
             if existing.kind != signal.kind
                 || self.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
             {
                 return Err(self.conflict(existing, &signal));
             }
         } else {
+            position.signal = Some(index);
             self.inner.signals.push(signal);
         }
         Ok(&mut self.inner.signals[index])
