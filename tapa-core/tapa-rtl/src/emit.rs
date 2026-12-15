@@ -234,19 +234,20 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 /// storage, and the port determines the width. Preserve both source orders.
 pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        let mut kinds: BTreeMap<_, _> = module
+        let mut regs: BTreeMap<_, _> = module
             .ports
             .iter()
-            .map(|p| (identifier(&p.name), SignalKind::Wire))
+            .map(|p| identifier(&p.name))
+            .map(|name| (name, module.port_regs.contains(name)))
             .collect();
         for signal in &module.signals {
-            if let Some(kind) = kinds.get_mut(identifier(&signal.name)) {
-                *kind = signal.kind;
+            if let Some(reg) = regs.get_mut(identifier(&signal.name)) {
+                *reg = signal.kind == SignalKind::Reg;
             }
         }
         let ports = module.ports.iter().map(|port| {
-            let kind = if port.direction == Direction::Output {
-                kinds[identifier(&port.name)]
+            let kind = if port.direction == Direction::Output && regs[identifier(&port.name)] {
+                SignalKind::Reg
             } else {
                 SignalKind::Wire
             };
@@ -256,7 +257,7 @@ pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
         write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
         writeln!(f)?;
         for signal in &module.signals {
-            if !kinds.contains_key(identifier(&signal.name)) {
+            if !regs.contains_key(identifier(&signal.name)) {
                 writeln!(f, "{signal}")?;
             }
         }

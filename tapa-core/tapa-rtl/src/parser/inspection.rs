@@ -191,17 +191,17 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
 /// and surrounding comments. Everything after this contiguous prefix remains
 /// original source text, including nested declarations and instance closures.
 /// A `localparam` is not reconstructed, so the prefix ends at one.
-fn is_declaration_prefix(node: Node, src: &[u8]) -> bool {
+fn is_declaration_prefix(node: Node) -> bool {
     match node.kind() {
         "port_declaration"
         | "parameter_declaration"
         | "attribute_instance"
         | "one_line_comment"
         | "block_comment" => true,
-        "net_declaration" | "data_declaration" => signal_kind_of(node, src).is_some(),
+        "net_declaration" | "data_declaration" => signal_kind_of(node).is_some(),
         "module_item" => node
             .named_children(&mut node.walk())
-            .all(|child| is_declaration_prefix(child, src)),
+            .all(is_declaration_prefix),
         _ => false,
     }
 }
@@ -215,7 +215,6 @@ pub(super) fn source_ranges(
     header: Node,
     source: &str,
 ) -> Option<(Range<usize>, usize)> {
-    let src = source.as_bytes();
     let body_end = children_of(module)
         .find(|node| node.kind() == "endmodule")
         .map_or_else(|| module.end_byte(), |node| node.start_byte());
@@ -224,7 +223,7 @@ pub(super) fn source_ranges(
         if child.end_byte() <= header.end_byte() {
             continue;
         }
-        if child.kind() == "endmodule" || !is_declaration_prefix(child, src) {
+        if child.kind() == "endmodule" || !is_declaration_prefix(child) {
             break;
         }
         if !matches!(

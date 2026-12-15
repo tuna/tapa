@@ -311,6 +311,7 @@ impl MutableModule {
     /// Mark a port for removal by name.
     pub fn remove_port(&mut self, name: &str) {
         let name = identifier(name);
+        self.inner.port_regs.remove(name);
         self.inner.ports.retain(|p| identifier(&p.name) != name);
     }
 
@@ -321,6 +322,7 @@ impl MutableModule {
     /// are then driven by continuous assignments or submodule outputs and
     /// must be emitted as nets.
     pub fn demote_output_port_regs_to_wires(&mut self) {
+        self.inner.port_regs.clear();
         let output_ports: BTreeSet<_> = self
             .inner
             .ports
@@ -817,26 +819,31 @@ endmodule
 
     #[test]
     fn demote_output_port_regs_emits_net_ports() {
-        let source = "
-module Upper (
-    out_read
-);
-output out_read;
-reg out_read;
-endmodule
-";
-        let mut mm = mutable(source);
-        mm.demote_output_port_regs_to_wires();
-
-        let emitted = mm.emit().unwrap();
-        assert!(
-            emitted.contains("output wire out_read"),
-            "demoted output should be emitted as a net:\n{emitted}"
-        );
-        assert!(
-            !emitted.contains("output reg out_read"),
-            "stale output reg should not remain:\n{emitted}"
-        );
+        for interface in [
+            "(clk,q,r,y); input clk; output [7:0] q,r; reg [7:0] q,r; output y;",
+            "(clk,q,r,y); input clk; output reg [7:0] q,r; output y;",
+            "(input clk, output reg [7:0] q,r, output /* reg */ y);",
+        ] {
+            let mut mm = mutable(&format!(
+                "module Upper {interface} always @(posedge clk) begin q <= r; r <= q; end endmodule"
+            ));
+            let original = mm.emit().unwrap();
+            assert!(original.contains("output wire y"), "{original}");
+            mm.body_text.clear();
+            mm.demote_output_port_regs_to_wires();
+            let demoted = mm.emit().unwrap();
+            for name in ["q", "r"] {
+                assert!(
+                    original.contains(&format!("output reg [7:0] {name}")),
+                    "{original}"
+                );
+                assert!(
+                    demoted.contains(&format!("output wire [7:0] {name}")),
+                    "{demoted}"
+                );
+            }
+            assert!(!demoted.contains("output reg"), "{demoted}");
+        }
     }
 
     #[test]

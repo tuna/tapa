@@ -3,7 +3,7 @@
 //! Provides CST-based extraction for module headers, port declarations,
 //! and parameter declarations.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use tree_sitter::{Node, Parser};
 
@@ -74,69 +74,55 @@ fn identifiers<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = &'a st
         .map(move |child| text_of(child, src))
 }
 
-/// Extract ports from a `port_declaration` node (body port, non-ANSI).
-fn extract_ports_from_node(node: Node, src: &[u8], ports: &mut Vec<Port>) {
-    for declaration in children_of(node) {
-        let direction = match declaration.kind() {
-            "input_declaration" => Direction::Input,
-            "output_declaration" => Direction::Output,
-            "inout_declaration" => Direction::Inout,
-            _ => continue,
-        };
-        let mut width = None;
-        for child in children_of(declaration) {
-            match child.kind() {
-                "net_port_type" | "variable_port_type" | "data_type_or_implicit" => {
-                    width = extract_width(child, src);
-                }
-                "list_of_port_identifiers" | "list_of_variable_port_identifiers" => {
-                    ports.extend(
-                        identifiers(child, src)
-                            .map(|name| Port::new(name, direction, width.clone())),
-                    );
-                }
-                _ => {}
+/// Both port syntaxes carry a direction and type across comma-separated
+/// names. Stop at each type or identifier so references in dimensions and
+/// initializers cannot introduce ports.
+fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
+    let fields = walk(node, |parent, child| match parent.kind() {
+        "list_of_port_declarations" => child.kind() == "ansi_port_declaration",
+        "port_declaration" => matches!(
+            child.kind(),
+            "input_declaration" | "output_declaration" | "inout_declaration"
+        ),
+        "input_declaration"
+        | "output_declaration"
+        | "inout_declaration"
+        | "ansi_port_declaration"
+        | "net_port_header"
+        | "variable_port_header"
+        | "list_of_port_identifiers"
+        | "list_of_variable_port_identifiers" => true,
+        _ => false,
+    });
+    let mut direction = Direction::Input;
+    let mut width = None;
+    let mut reg = false;
+    for field in fields {
+        match field.kind() {
+            "input" | "output" | "inout" | "port_direction" => {
+                direction = match text_of(field, src).trim() {
+                    "output" => Direction::Output,
+                    "inout" => Direction::Inout,
+                    _ => Direction::Input,
+                };
+                width = None;
+                reg = false;
             }
-        }
-    }
-}
-
-/// Extract ports from an `ansi_port_declaration` node (header port, ANSI).
-/// Inherits `direction` and `width` from the previous port when the current
-/// port has no explicit type specification, matching Verilog semantics.
-fn extract_ansi_port(
-    node: Node,
-    src: &[u8],
-    last_dir: &mut Direction,
-    last_width: &mut Option<Width>,
-) -> Option<Port> {
-    let mut name = None;
-    for child in children_of(node) {
-        match child.kind() {
-            "net_port_header" | "variable_port_header" => {
-                if let Some(dir) = children_of(child).find(|c| c.kind() == "port_direction") {
-                    *last_dir = parse_direction(text_of(dir, src).trim());
-                }
-                *last_width = extract_width(child, src);
-            }
-            "port_direction" => {
-                *last_dir = parse_direction(text_of(child, src).trim());
-                *last_width = None;
+            "net_port_type" | "variable_port_type" | "data_type_or_implicit" => {
+                width = extract_width(field, src);
+                reg = field.kind() == "variable_port_type"
+                    && first_node(field, "data_type").and_then(signal_kind_of)
+                        == Some(SignalKind::Reg);
             }
             "port_identifier" | "simple_identifier" | "escaped_identifier" => {
-                name = Some(text_of(child, src));
+                let name = text_of(field, src);
+                module.ports.push(Port::new(name, direction, width.clone()));
+                if reg && direction == Direction::Output {
+                    module.port_regs.insert(identifier(name).to_owned());
+                }
             }
             _ => {}
         }
-    }
-    Some(Port::new(name?, *last_dir, last_width.clone()))
-}
-
-fn parse_direction(text: &str) -> Direction {
-    match text {
-        "output" => Direction::Output,
-        "inout" => Direction::Inout,
-        _ => Direction::Input,
     }
 }
 
@@ -184,21 +170,16 @@ fn interface_issue(node: Node, src: &[u8]) -> Option<&'static str> {
 
 // ── Signal extraction ───────────────────────────────────────────────
 
-/// Whether a module-level declaration node is a wire/reg signal
-/// declaration: only declarations whose text begins with `wire` or
-/// `reg` are signals; `logic`/`integer`/procedural-local declarations
-/// are not.
-pub(super) fn signal_kind_of(node: Node, src: &[u8]) -> Option<SignalKind> {
-    if !matches!(node.kind(), "net_declaration" | "data_declaration") {
-        return None;
+/// Only a leading keyword declares storage. A user type can start with
+/// the same letters or contain a member with its own storage type.
+pub(super) fn signal_kind_of(mut node: Node) -> Option<SignalKind> {
+    while let Some(first) = node.child(0) {
+        node = first;
     }
-    let text = text_of(node, src).trim_start();
-    if text.starts_with("wire") {
-        Some(SignalKind::Wire)
-    } else if text.starts_with("reg") {
-        Some(SignalKind::Reg)
-    } else {
-        None
+    match node.kind() {
+        "wire" => Some(SignalKind::Wire),
+        "reg" => Some(SignalKind::Reg),
+        _ => None,
     }
 }
 
@@ -214,7 +195,7 @@ fn malformed_signal(module: &str, node: Node, src: &[u8]) -> ParseError {
 /// Extract signals from a wire/reg declaration, rejecting malformed
 /// declarations.
 fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result<(), ParseError> {
-    let Some(kind) = signal_kind_of(node, src) else {
+    let Some(kind) = signal_kind_of(node) else {
         return Ok(());
     };
     if node.has_error() {
@@ -268,17 +249,7 @@ fn collect_declarations<'a>(
             "list_of_param_assignments" => {
                 extract_parameters(parent, node, src, &mut module.parameters);
             }
-            "list_of_port_declarations" => {
-                let mut direction = Direction::Input;
-                let mut width = None;
-                module.ports.extend(
-                    children_of(node)
-                        .filter(|entry| entry.kind() == "ansi_port_declaration")
-                        .filter_map(|entry| {
-                            extract_ansi_port(entry, src, &mut direction, &mut width)
-                        }),
-                );
-            }
+            "list_of_port_declarations" | "port_declaration" => extract_ports(node, src, module),
             // Non-ANSI headers list names whose declarations follow in the body.
             "list_of_ports" => {
                 header_names.extend(
@@ -287,13 +258,9 @@ fn collect_declarations<'a>(
                         .flat_map(|entry| identifiers(entry, src)),
                 );
             }
-            "port_declaration" => extract_ports_from_node(node, src, &mut module.ports),
             "net_declaration" | "data_declaration" => extract_signals(node, src, module)?,
-            "ERROR" => {
-                let trimmed = text_of(node, src).trim_start();
-                if trimmed.starts_with("wire") || trimmed.starts_with("reg") {
-                    return Err(malformed_signal(&module.name, node, src));
-                }
+            "ERROR" if signal_kind_of(node).is_some() => {
+                return Err(malformed_signal(&module.name, node, src));
             }
             _ => {}
         }
@@ -390,6 +357,7 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),
+        port_regs: BTreeSet::new(),
         original: OriginalSource {
             text: source.into(),
             body,

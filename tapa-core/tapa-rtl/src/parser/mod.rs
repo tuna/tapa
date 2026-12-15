@@ -80,6 +80,8 @@ module NotSignals;
 logic l;
 integer i;
 tri t;
+registry_t state;
+wired_t bus;
 reg actual;
 endmodule
 ";

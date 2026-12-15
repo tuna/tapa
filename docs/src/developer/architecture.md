@@ -175,7 +175,10 @@ Each records the first port and first storage declaration for a Verilog
 identifier, including escaped spellings. A fresh declaration must be unique
 in its namespace. A request for an existing wire or port checks compatibility.
 The index lives only for the exclusive borrow of the module. Edits between
-batches are visible immediately.
+batches are visible immediately. Both ANSI and body declarations retain
+inline `output reg` storage when the module is emitted. Separate storage
+declarations take precedence. Replacing the upper-task body demotes both
+forms of registered output to nets for child and controller wiring.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend
