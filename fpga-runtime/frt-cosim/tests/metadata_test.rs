@@ -103,15 +103,8 @@ fn port(name: &str, cat: ArgCategory, width: u32, chan_count: Option<u32>) -> Po
         chan_size: None,
         frame: None,
         aie_plio: None,
-        stream_depth: matches!(
-            cat,
-            ArgCategory::Istream
-                | ArgCategory::Ostream
-                | ArgCategory::Istreams
-                | ArgCategory::Ostreams
-        )
-        .then_some(16),
-        mmap_addr_width: matches!(cat, ArgCategory::Mmap | ArgCategory::AsyncMmap).then_some(64),
+        stream_depth: (cat.is_stream() && !cat.is_frames()).then_some(16),
+        mmap_addr_width: cat.is_mmap_like().then_some(64),
         aie_movers: None,
         ring: None,
     }
@@ -226,6 +219,19 @@ fn missing_cosim_port_metadata_is_an_archive_error() {
     }
 }
 
+// Expected arguments for the ordinary, stamped HLS ports. Keep these
+// independent of the graph fixture so both wire and typed inputs check them.
+const PLAIN_MMAP: ArgKind = ArgKind::Mmap {
+    data_width: 512,
+    addr_width: 64,
+};
+const PLAIN_INPUT: ArgKind = ArgKind::Stream {
+    width: 32,
+    depth: 16,
+    dir: StreamDir::In,
+    protocol: StreamProtocol::ApFifo,
+};
+
 /// A fan-out (`hmap` / plural streams) carries the port's stamped metadata
 /// to every channel it spawns.
 #[test]
@@ -241,41 +247,20 @@ fn stamped_metadata_propagates_across_fanout() {
         port("plain", ArgCategory::Istream, 32, None),
     ]);
     let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let kinds: Vec<&ArgKind> = spec.args.iter().map(|a| &a.kind).collect();
+    let bank = ArgKind::Mmap {
+        data_width: 512,
+        addr_width: 48,
+    };
+    let output = ArgKind::Stream {
+        width: 32,
+        depth: 4,
+        dir: StreamDir::Out,
+        protocol: StreamProtocol::ApFifo,
+    };
+    let kinds: Vec<_> = spec.args.iter().map(|a| &a.kind).collect();
     assert_eq!(
         kinds,
-        vec![
-            &ArgKind::Mmap {
-                data_width: 512,
-                addr_width: 48,
-            },
-            &ArgKind::Mmap {
-                data_width: 512,
-                addr_width: 48,
-            },
-            &ArgKind::Mmap {
-                data_width: 512,
-                addr_width: 64,
-            },
-            &ArgKind::Stream {
-                width: 32,
-                depth: 4,
-                dir: StreamDir::Out,
-                protocol: StreamProtocol::ApFifo,
-            },
-            &ArgKind::Stream {
-                width: 32,
-                depth: 4,
-                dir: StreamDir::Out,
-                protocol: StreamProtocol::ApFifo,
-            },
-            &ArgKind::Stream {
-                width: 32,
-                depth: 16,
-                dir: StreamDir::In,
-                protocol: StreamProtocol::ApFifo,
-            },
-        ],
+        [&bank, &bank, &PLAIN_MMAP, &output, &output, &PLAIN_INPUT],
         "every fan-out channel inherits its port's stamped value",
     );
 }
@@ -297,22 +282,8 @@ fn stamped_metadata_survives_the_archive_json_round_trip() {
     }"#;
     let graph: TaskGraph = serde_json::from_str(json).expect("parse task graph");
     let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    assert_eq!(
-        spec.args[0].kind,
-        ArgKind::Mmap {
-            data_width: 512,
-            addr_width: 64,
-        },
-    );
-    assert_eq!(
-        spec.args[1].kind,
-        ArgKind::Stream {
-            width: 32,
-            depth: 16,
-            dir: StreamDir::In,
-            protocol: StreamProtocol::ApFifo,
-        },
-    );
+    assert_eq!(spec.args[0].kind, PLAIN_MMAP);
+    assert_eq!(spec.args[1].kind, PLAIN_INPUT);
 }
 
 /// `async_mmap` binds exactly like `mmap`.
@@ -348,11 +319,7 @@ fn hmap_port_fans_out_one_arg_per_channel() {
     assert_eq!(ids, vec![0, 1, 2, 3], "ids stay dense across the fan-out");
     for arg in &spec.args[..2] {
         assert_eq!(
-            arg.kind,
-            ArgKind::Mmap {
-                data_width: 512,
-                addr_width: 64,
-            },
+            arg.kind, PLAIN_MMAP,
             "every channel carries the port's own width",
         );
     }
