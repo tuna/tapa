@@ -28,43 +28,6 @@ using ::testing::Not;
 
 using test_support::TreePipelineRun;
 
-constexpr char kVadd[] = R"cpp(
-  void Mmap2Stream(tapa::mmap<const float> mem, unsigned long long n,
-                   tapa::ostream<float>& out) {
-    for (unsigned long long i = 0; i < n; ++i) out.write(mem[i]);
-  }
-  void Add(tapa::istream<float>& a, tapa::istream<float>& b,
-           tapa::ostream<float>& c, unsigned long long n) {
-    for (unsigned long long i = 0; i < n; ++i) c.write(a.read() + b.read());
-  }
-  void Stream2Mmap(tapa::istream<float>& in, tapa::mmap<float> mem,
-                   unsigned long long n) {
-    for (unsigned long long i = 0; i < n; ++i) mem[i] = in.read();
-  }
-  void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
-              tapa::mmap<float> c, unsigned long long n) {
-    tapa::stream<float, 8> a_q;
-    tapa::stream<float, 8> b_q;
-    tapa::stream<float, 8> c_q;
-    tapa::task()
-        .invoke(Mmap2Stream, a, n, a_q)
-        .invoke(Mmap2Stream, b, n, b_q)
-        .invoke(Add, a_q, b_q, c_q, n)
-        .invoke(Stream2Mmap, c_q, c, n);
-  }
-  void UnusedTask(tapa::mmap<const float> a, tapa::mmap<const float> b,
-                  tapa::mmap<float> c, unsigned long long n) {
-    tapa::stream<float, 8> a_q;
-    tapa::stream<float, 8> b_q;
-    tapa::stream<float, 8> c_q;
-    tapa::task()
-        .invoke(Mmap2Stream, a, n, a_q)
-        .invoke(Mmap2Stream, b, n, b_q)
-        .invoke(Add, a_q, b_q, c_q, n)
-        .invoke(Stream2Mmap, c_q, c, n);
-  }
-)cpp";
-
 // One clean single-TU run over `code`, top `top`: the mirrored TU the way
 // tapacc writes it.
 std::string Rewrite(const std::string& name, const std::string& code,
@@ -76,7 +39,9 @@ std::string Rewrite(const std::string& name, const std::string& code,
   return run.files.at(name + ".cpp");
 }
 
-std::string RewriteVadd() { return Rewrite("vadd", kVadd, "VecAdd"); }
+std::string RewriteVadd() {
+  return test_support::VectorAdd().files.at("vadd.cpp");
+}
 
 // The expression forms a deep AST even though it is never evaluated.
 // Attribute lowering must still reach the declaration that follows it.
@@ -615,12 +580,7 @@ TEST(Rewrite, EmitsGuardsAndExactRewrittenStubs) {
   // exactly two occurrences.
   constexpr llvm::StringLiteral kTopSignature(
       "void VecAdd(uint64_t a_offset, uint64_t b_offset,");
-  size_t count = 0;
-  for (size_t pos = code.find(kTopSignature); pos != std::string::npos;
-       pos = code.find(kTopSignature, pos + kTopSignature.size())) {
-    ++count;
-  }
-  EXPECT_EQ(count, 2u) << code;
+  EXPECT_EQ(llvm::StringRef(code).count(kTopSignature), 2u) << code;
 }
 
 TEST(Rewrite, UpperTaskBecomesShellWithOffsets) {

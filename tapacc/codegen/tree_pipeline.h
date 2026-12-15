@@ -79,6 +79,9 @@ TreePipelineRun RunTreePipeline(
     std::map<std::string, SynthTarget> task_targets = {},
     FlowTarget flow = FlowTarget::kXilinxHls);
 
+// Run one vector-add design through both graph construction and rewriting.
+TreePipelineRun VectorAdd();
+
 }  // namespace tapa::cc::test_support
 
 #endif  // TAPA_CODEGEN_TREE_PIPELINE_H_

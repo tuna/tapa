@@ -13,6 +13,50 @@
 
 namespace tapa::cc::test_support {
 
+constexpr char kVadd[] = R"cpp(
+  void Mmap2Stream(tapa::mmap<const float> mem, unsigned long long n,
+                   tapa::ostream<float>& out) {
+    for (unsigned long long i = 0; i < n; ++i) out.write(mem[i]);
+  }
+  void Add(tapa::istream<float>& a, tapa::istream<float>& b,
+           tapa::ostream<float>& c, unsigned long long n) {
+    for (unsigned long long i = 0; i < n; ++i) c.write(a.read() + b.read());
+  }
+  void Stream2Mmap(tapa::istream<float>& in, tapa::mmap<float> mem,
+                   unsigned long long n) {
+    for (unsigned long long i = 0; i < n; ++i) mem[i] = in.read();
+  }
+  void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
+              tapa::mmap<float> c, unsigned long long n) {
+    tapa::stream<float, 8> a_q;
+    tapa::stream<float, 8> b_q;
+    tapa::stream<float, 8> c_q;
+    tapa::task()
+        .invoke(Mmap2Stream, a, n, a_q)
+        .invoke(Mmap2Stream, b, n, b_q)
+        .invoke(Add, a_q, b_q, c_q, n)
+        .invoke(Stream2Mmap, c_q, c, n);
+  }
+  void UnusedTask(tapa::mmap<const float> a, tapa::mmap<const float> b,
+                  tapa::mmap<float> c, unsigned long long n) {
+    tapa::stream<float, 8> a_q;
+    tapa::stream<float, 8> b_q;
+    tapa::stream<float, 8> c_q;
+    tapa::task()
+        .invoke(Mmap2Stream, a, n, a_q)
+        .invoke(Mmap2Stream, b, n, b_q)
+        .invoke(Add, a_q, b_q, c_q, n)
+        .invoke(Stream2Mmap, c_q, c, n);
+  }
+)cpp";
+
+TreePipelineRun VectorAdd() {
+  auto run = RunTreePipeline({{"/proj/src/vadd.cpp", kVadd}}, "VecAdd");
+  EXPECT_TRUE(run.ok);
+  EXPECT_EQ(run.files.size(), 1u);
+  return run;
+}
+
 const TaskModel& TreePipelineRun::Task(const std::string& name) const {
   const auto* task = builder.FindTask(name);
   if (!task) throw std::out_of_range("missing task '" + name + "'");
