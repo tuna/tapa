@@ -408,6 +408,16 @@ pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
 mod tests {
     use super::*;
 
+    fn port(name: &str, category: PortCategory, width: u32, ctype: &str) -> KernelXmlPort {
+        KernelXmlPort {
+            name: name.into(),
+            category,
+            width,
+            port: String::new(),
+            ctype: ctype.into(),
+        }
+    }
+
     #[test]
     fn empty_ports_rejected() {
         let args = KernelXmlArgs {
@@ -422,13 +432,7 @@ mod tests {
     fn mmap_port_produces_m_axi_prefix() {
         let mut args = KernelXmlArgs {
             top_name: "k".into(),
-            ports: vec![KernelXmlPort {
-                name: "a".into(),
-                category: PortCategory::MAxi,
-                width: 512,
-                port: String::new(),
-                ctype: "int*".into(),
-            }],
+            ports: vec![port("a", PortCategory::MAxi, 512, "int*")],
         };
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("<port name=\"m_axi_a\""));
@@ -437,11 +441,8 @@ mod tests {
         assert!(xml.contains("dataWidth=\"512\""));
 
         args.ports.push(KernelXmlPort {
-            name: "q".into(),
-            category: PortCategory::IStream,
-            width: 32,
             port: "m_axi_b".into(),
-            ctype: "tapa::istream<int>".into(),
+            ..port("q", PortCategory::IStream, 32, "tapa::istream<int>")
         });
         emit_kernel_xml(&args).expect("distinct physical interfaces");
         for collision in ["m_axi_a", S_AXI_NAME] {
@@ -457,19 +458,10 @@ mod tests {
             top_name: "k".into(),
             ports: vec![
                 KernelXmlPort {
-                    name: "i0".into(),
-                    category: PortCategory::IStream,
-                    width: 17,
                     port: "input_bus".into(),
-                    ctype: "tapa::istream<int>".into(),
+                    ..port("i0", PortCategory::IStream, 17, "tapa::istream<int>")
                 },
-                KernelXmlPort {
-                    name: "o0".into(),
-                    category: PortCategory::OStream,
-                    width: 544,
-                    port: String::new(),
-                    ctype: "tapa::ostream<int>".into(),
-                },
+                port("o0", PortCategory::OStream, 544, "tapa::ostream<int>"),
             ],
         };
         let xml = emit_kernel_xml(&args).unwrap();
@@ -514,13 +506,7 @@ mod tests {
     fn ctype_is_xml_escaped() {
         let args = KernelXmlArgs {
             top_name: "k".into(),
-            ports: vec![KernelXmlPort {
-                name: "x".into(),
-                category: PortCategory::Scalar,
-                width: 32,
-                port: String::new(),
-                ctype: "std::vector<int> &".into(),
-            }],
+            ports: vec![port("x", PortCategory::Scalar, 32, "std::vector<int> &")],
         };
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("std::vector&lt;int&gt; &amp;"));
@@ -535,13 +521,6 @@ mod tests {
     #[test]
     fn scalar_registers_follow_the_hls_register_map() {
         let hls = include_str!("../../testdata/xilinx/real/scalars_control_s_axi.v");
-        let port = |name: &str, category, width, ctype: &str| KernelXmlPort {
-            name: name.into(),
-            category,
-            width,
-            port: String::new(),
-            ctype: ctype.into(),
-        };
         let args = KernelXmlArgs {
             top_name: "Scalars".into(),
             ports: vec![
@@ -614,13 +593,7 @@ mod tests {
     fn scalar_port_generates_s_axi_control_and_offset() {
         let args = KernelXmlArgs {
             top_name: "k".into(),
-            ports: vec![KernelXmlPort {
-                name: "n".into(),
-                category: PortCategory::Scalar,
-                width: 32,
-                port: String::new(),
-                ctype: "int".into(),
-            }],
+            ports: vec![port("n", PortCategory::Scalar, 32, "int")],
         };
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("<port name=\"s_axi_control\""));
@@ -636,27 +609,9 @@ mod tests {
         let args = KernelXmlArgs {
             top_name: "mix".into(),
             ports: vec![
-                KernelXmlPort {
-                    name: "a".into(),
-                    category: PortCategory::Scalar,
-                    width: 64,
-                    port: String::new(),
-                    ctype: "long".into(),
-                },
-                KernelXmlPort {
-                    name: "b".into(),
-                    category: PortCategory::MAxi,
-                    width: 512,
-                    port: String::new(),
-                    ctype: "void*".into(),
-                },
-                KernelXmlPort {
-                    name: "c".into(),
-                    category: PortCategory::IStream,
-                    width: 32,
-                    port: String::new(),
-                    ctype: "tapa::istream<int>".into(),
-                },
+                port("a", PortCategory::Scalar, 64, "long"),
+                port("b", PortCategory::MAxi, 512, "void*"),
+                port("c", PortCategory::IStream, 32, "tapa::istream<int>"),
             ],
         };
         let xml = emit_kernel_xml(&args).unwrap();
@@ -680,20 +635,8 @@ mod tests {
         KernelXmlArgs {
             top_name: "vadd".into(),
             ports: vec![
-                KernelXmlPort {
-                    name: "a".into(),
-                    category: PortCategory::MAxi,
-                    width: 64,
-                    port: String::new(),
-                    ctype: "const int*".into(),
-                },
-                KernelXmlPort {
-                    name: "n".into(),
-                    category: PortCategory::Scalar,
-                    width: 64,
-                    port: String::new(),
-                    ctype: "uint64_t".into(),
-                },
+                port("a", PortCategory::MAxi, 64, "const int*"),
+                port("n", PortCategory::Scalar, 64, "uint64_t"),
             ],
         }
     }
