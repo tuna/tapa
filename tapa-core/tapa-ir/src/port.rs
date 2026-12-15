@@ -30,34 +30,34 @@ pub fn channel_index(digits: &str) -> Option<u32> {
 /// The frontend spells an array channel as `identifier[digits]`. RTL
 /// projections may add a suffix and preserve the index's original digits.
 pub(crate) fn array_channel(name: &str) -> Option<(&str, &str, &str)> {
+    channel_fragment(name, false)
+}
+
+// A fragment appended to an identifier may start with a digit or a subscript.
+fn channel_fragment(name: &str, continuation: bool) -> Option<(&str, &str, &str)> {
     let (base, index, suffix) = array_parts(name)?;
-    let identifier = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    let identifier = |s: &str, continued: bool| {
+        (continued || s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     };
-    (identifier(base)
+    (identifier(base, continuation)
         && !index.is_empty()
         && index.bytes().all(|b| b.is_ascii_digit())
-        && (suffix.is_empty() || identifier(suffix)))
+        && (suffix.is_empty() || identifier(suffix, false)))
     .then_some((base, index, suffix))
 }
 
-fn rtl_array_name(name: &str) -> Option<String> {
-    let (base, index, suffix) = array_channel(name)?;
-    Some(format!("{base}_{index}{suffix}"))
+fn rtl_array_name(name: &str, continuation: bool) -> Option<[&str; 4]> {
+    let (base, index, suffix) = channel_fragment(name, continuation)?;
+    Some([base, "_", index, suffix])
 }
 
-/// Collapse `name[idx]` into `name_{idx}`.
-///
-/// The frontend spells the channels of an array interface (`mmaps`,
-/// `streams`) `name[i]`, and the brackets are load-bearing in the graph --
-/// they let consumers recover which logical argument a channel belongs to.
-/// Every projection to an RTL identifier collapses them, so this lives here,
-/// on the schema, rather than in any one consumer: `tapa-codegen`,
-/// `tapa pack` and `frt-cosim` must all agree on the name a port binds to.
+/// Collapse `name[idx]` into `name_idx` at the RTL boundary shared by
+/// codegen, packaging and cosimulation. The graph retains the brackets
+/// to identify the logical argument of each channel.
 #[must_use]
 pub fn sanitize_array_name(name: &str) -> String {
-    rtl_array_name(name).unwrap_or_else(|| name.to_owned())
+    rtl_array_name(name, false).map_or_else(|| name.to_owned(), |parts| parts.concat())
 }
 
 /// Convert a frontend name into a plain Verilog identifier.
@@ -67,27 +67,41 @@ pub fn sanitize_array_name(name: &str) -> String {
 #[must_use]
 pub fn sanitize_identifier_name(name: &str) -> String {
     let mut out = String::new();
-    append_identifier_name(&mut out, name);
+    IdentifierPrefix::default().append(&mut out, name);
     out
 }
 
-/// Append to an already sanitized identifier. Only an array subscript
-/// needs the whole prefix to decide whether it denotes a channel.
-pub(crate) fn append_identifier_name(out: &mut String, name: &str) {
-    if name.contains('[') {
-        let full = (!out.is_empty()).then(|| format!("{out}{name}"));
-        if let Some(rtl) = rtl_array_name(full.as_deref().unwrap_or(name)) {
-            *out = rtl;
-            return;
-        }
-    }
-    out.reserve(name.len());
-    for character in name.chars() {
-        let valid = character.is_ascii_alphanumeric() || matches!(character, '_' | '$');
-        if out.is_empty() && character.is_ascii_digit() {
+/// End of a sanitized scope. Only `$` in the prefix would prevent a
+/// subscript in a later component from naming an RTL array channel.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct IdentifierPrefix {
+    end: usize,
+    dollar: bool,
+}
+
+impl IdentifierPrefix {
+    pub fn append(self, out: &mut String, name: &str) -> Self {
+        out.truncate(self.end);
+        if !out.is_empty() {
             out.push('_');
         }
-        out.push(if valid { character } else { '_' });
+        let dollar = self.dollar || name.contains('$');
+        out.reserve(name.len());
+        if let Some(parts) = rtl_array_name(name, self.end != 0).filter(|_| !dollar) {
+            out.extend(parts);
+        } else {
+            for ch in name.chars() {
+                let valid = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$');
+                if out.is_empty() && ch.is_ascii_digit() {
+                    out.push('_');
+                }
+                out.push(if valid { ch } else { '_' });
+            }
+        }
+        Self {
+            end: out.len(),
+            dollar,
+        }
     }
 }
 

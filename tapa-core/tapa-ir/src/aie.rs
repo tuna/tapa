@@ -23,7 +23,7 @@ use std::num::Saturating;
 use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
-use crate::port::{append_identifier_name, sanitize_identifier_name, ArgCategory, Port};
+use crate::port::{sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port};
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{append_scope, expansion_counts, inline_uppers, scoped_name};
@@ -505,15 +505,15 @@ impl AiePartition {
         let mut kernel = String::new();
         // Keep both spellings of the path through the last retained scope.
         // A mixed scope joins the next retained name before sanitization.
-        let mut stack = vec![(Some(top), 0, (0, 0), BTreeMap::new(), calls)];
+        let root = (0, IdentifierPrefix::default());
+        let mut stack = vec![(Some(top), 0, root, BTreeMap::new(), calls)];
         while let Some((owner, end, prefix, bindings, calls)) = stack.last_mut() {
             let Some((name, index, call)) = calls.next() else {
                 stack.pop();
                 continue;
             };
             scope.truncate(*end);
-            let (start, cut) = *prefix;
-            kernel.truncate(cut);
+            let (start, parent) = *prefix;
             let def = task(graph, name)?;
             let local = || call.canonical_name(name, index);
             let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
@@ -531,8 +531,10 @@ impl AiePartition {
                 let prefix = if mixed || memories.is_empty() {
                     *prefix
                 } else {
-                    append_identifier_name(&mut kernel, &scope[start..]);
-                    (scope.len(), kernel.len())
+                    // The next component starts after the separator that
+                    // append_scope and the identifier each supply.
+                    let next_start = scope.len() + usize::from(!scope.is_empty());
+                    (next_start, parent.append(&mut kernel, &scope[start..]))
                 };
                 stack.push((mixed.then_some(def), scope.len(), prefix, next, calls));
                 continue;
@@ -561,7 +563,7 @@ impl AiePartition {
                     Vec::new()
                 } else {
                     append_scope(&mut scope, &local());
-                    append_identifier_name(&mut kernel, &scope[start..]);
+                    parent.append(&mut kernel, &scope[start..]);
                     memories.remove(kernel.as_str()).unwrap_or_default()
                 };
                 HostTask::Aie { streams, memories }
@@ -1519,7 +1521,7 @@ fn unique<T>(
 
 struct Scope<'g> {
     task: &'g str,
-    path_end: usize,
+    prefix: IdentifierPrefix,
     source_end: usize,
     bindings: BTreeMap<&'g str, Binding<'g>>,
 }
@@ -1741,7 +1743,7 @@ impl<'g> Builder<'g> {
     fn visit(&mut self) -> Result<(), AieError> {
         let mut root = Scope {
             task: &self.graph.top,
-            path_end: 0,
+            prefix: IdentifierPrefix::default(),
             source_end: 0,
             bindings: BTreeMap::new(),
         };
@@ -1772,7 +1774,6 @@ impl<'g> Builder<'g> {
                  AI Engine kernels run concurrently, so invoke it joined or detached"
             )));
         }
-        self.path.truncate(parent.path_end);
         self.source.truncate(parent.source_end);
         let mut bindings = BTreeMap::new();
         for (port, arg) in &instance.args {
@@ -1783,15 +1784,14 @@ impl<'g> Builder<'g> {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);
-        if !self.path.is_empty() {
-            self.path.push('_');
+        let prefix = parent.prefix.append(&mut self.path, &name);
+        if !self.source.is_empty() {
             self.source.push('/');
         }
-        append_identifier_name(&mut self.path, &name);
         self.source.push_str(&name);
         let mut scope = Scope {
             task: child,
-            path_end: self.path.len(),
+            prefix,
             source_end: self.source.len(),
             bindings,
         };
