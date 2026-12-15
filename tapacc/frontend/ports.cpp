@@ -107,38 +107,38 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
     const bool stream = IsStreamInterface(kind);
     const bool memory = IsMmapInterface(kind);
     const bool scalar = !stream && !memory;
-    const std::string elem =
-        scalar ? param->getType().getAsString(ctx.getPrintingPolicy())
-               : ElementTypeName(param);
+    const auto* arg = scalar ? nullptr : ElementArgument(param);
+    const auto type = arg && arg->getKind() == clang::TemplateArgument::Type
+                          ? arg->getAsType()
+                          : clang::QualType{};
+    port.element = scalar
+                       ? param->getType().getAsString(ctx.getPrintingPolicy())
+                       : TemplateArgName(arg);
     const uint64_t bits = scalar   ? ScalarType(ctx, param->getType()).Width()
                           : stream ? port.width
-                                   : ElementWidth(param);
+                                   : BitWidth(ctx, type);
     if (!bits || bits > UINT32_MAX) {
       // A stream of arbitrary-precision numbers can carry its declared
       // width even if only a declaration of its element is visible.
-      if (const auto* arg =
-              scalar ? nullptr : GetTemplateArg(param->getType(), 0);
-          !bits && arg && arg->getKind() == clang::TemplateArgument::Type &&
-          arg->getAsType()->isIncompleteType()) {
+      if (!bits && !type.isNull() && type->isIncompleteType()) {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "element type '%0' of %3 parameter '%1' is "
                          "incomplete where task '%2' is defined; the port's "
                          "width is the element's, so define the type there")
-            << elem << name << def->getNameAsString()
+            << port.element << name << def->getNameAsString()
             << (stream ? "stream" : "memory");
       } else {
         ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
                          param->getLocation(),
                          "type '%0' of port '%1' of task '%2' has a width "
                          "outside the task graph's range of 1 to 2^32 - 1 bits")
-            << elem << name << def->getNameAsString();
+            << port.element << name << def->getNameAsString();
       }
       port.width = 0;
       continue;
     }
     port.width = bits;
-    port.ctype = memory ? elem + "*" : elem;
     if (port.IsArray()) {
       const bool hmap = kind == TapaKind::kHmap;
       port.channels =

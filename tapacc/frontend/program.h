@@ -36,8 +36,8 @@ struct TaskModel;
 struct Port {
   std::string name;
   TapaKind kind;
-  std::string ctype;   // Graph spelling, e.g. "const float*" or "uint64_t".
-  uint64_t width = 0;  // Stream payload at index time, all widths at emission.
+  std::string element;  // Scalar or payload, including qualifiers and aliases.
+  uint64_t width = 0;   // Stream payload at index time, all widths at emission.
   uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
   std::optional<uint32_t> chan_size = std::nullopt;  // hmap
   std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.
@@ -60,8 +60,8 @@ struct Port {
   uint64_t AxisDataWidth() const { return (width + 7) / 8 * 8; }
 
   // The graph spells memory ports as pointers to their element.
-  std::string ElementType() const {
-    return IsMmapInterface(kind) ? ctype.substr(0, ctype.size() - 1) : ctype;
+  std::string GraphType() const {
+    return IsMmapInterface(kind) ? element + "*" : element;
   }
 };
 

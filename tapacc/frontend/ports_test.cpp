@@ -61,27 +61,27 @@ TEST(Ports, MixedSignature) {
 
   EXPECT_EQ(ports[0].name, "a");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "mmap");
-  EXPECT_EQ(ports[0].ctype, "const float*");
+  EXPECT_EQ(ports[0].GraphType(), "const float*");
   EXPECT_EQ(ports[0].width, 32u);
 
   EXPECT_EQ(ports[1].name, "s");
   EXPECT_STREQ(TapaKindCat(ports[1].kind), "istream");
-  EXPECT_EQ(ports[1].ctype, "float");
+  EXPECT_EQ(ports[1].GraphType(), "float");
   EXPECT_EQ(ports[1].width, 32u);
 
   EXPECT_EQ(ports[2].name, "n");
   EXPECT_STREQ(TapaKindCat(ports[2].kind), "scalar");
-  EXPECT_EQ(ports[2].ctype, "int");
+  EXPECT_EQ(ports[2].GraphType(), "int");
   EXPECT_EQ(ports[2].width, 32u);
 
   EXPECT_EQ(ports[3].name, "m");
   EXPECT_EQ(ports[3].channels, 2u);
   EXPECT_STREQ(TapaKindCat(ports[3].kind), "mmap");
-  EXPECT_EQ(ports[3].ctype, "float*");
+  EXPECT_EQ(ports[3].GraphType(), "float*");
 
   EXPECT_EQ(ports[4].name, "h");
   EXPECT_STREQ(TapaKindCat(ports[4].kind), "mmap");
-  EXPECT_EQ(ports[4].ctype, "int*");
+  EXPECT_EQ(ports[4].GraphType(), "int*");
   EXPECT_EQ(ports[4].channels, 4u);
   EXPECT_EQ(ports[4].chan_size, 8u);
 }
@@ -101,7 +101,7 @@ TEST(Ports, AsyncMmap) {
   const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 1u);
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "async_mmap");
-  EXPECT_EQ(ports[0].ctype, "int*");
+  EXPECT_EQ(ports[0].GraphType(), "int*");
 }
 
 // The graph records an hmap's chan_size in 32 bits: the largest that fits
@@ -250,8 +250,8 @@ TEST(Ports, ScalarTypesAreSpelledAsInCpp) {
       "void probe(bool flag, Config config);");
   const std::vector<Port> ports = ProbePorts(b);
   ASSERT_EQ(ports.size(), 2u);
-  EXPECT_EQ(ports[0].ctype, "bool");
-  EXPECT_EQ(ports[1].ctype, "Config");
+  EXPECT_EQ(ports[0].GraphType(), "bool");
+  EXPECT_EQ(ports[1].GraphType(), "Config");
 }
 
 TEST(Ports, StreamsAndAsyncMmapRequireReference) {

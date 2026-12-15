@@ -44,15 +44,14 @@ clang::QualType PeelType(clang::QualType type) {
   }
 }
 
-const clang::TemplateArgument* GetTemplateArg(clang::QualType type,
-                                              unsigned idx) {
-  type = PeelType(type);
-  // Keep the element's source spelling, including typedefs.
+const clang::TemplateArgument* ElementArgument(
+    const clang::ParmVarDecl* param) {
+  const auto type = PeelType(param->getType());
   if (const auto* spec = type->getAs<clang::TemplateSpecializationType>()) {
     const auto args = spec->template_arguments();
-    if (idx < args.size()) return &args[idx];
+    if (!args.empty()) return &args.front();
   }
-  return CanonicalArg(type, idx);
+  return CanonicalArg(type, 0);
 }
 
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx) {
@@ -63,36 +62,21 @@ std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx) {
   return arg->getAsIntegral().getSExtValue();
 }
 
-std::string TemplateArgName(const clang::TemplateArgument& arg) {
+std::string TemplateArgName(const clang::TemplateArgument* arg) {
+  if (!arg) return {};
   std::string name;
   llvm::raw_string_ostream os(name);
   clang::LangOptions options;
   options.CPlusPlus = true;
   options.Bool = true;
   const clang::PrintingPolicy policy(options);
-  arg.print(policy, os, /*IncludeType=*/false);
+  arg->print(policy, os, /*IncludeType=*/false);
   return name;
 }
 
 uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type) {
-  if (type->isIncompleteType()) return 0;
+  if (type.isNull() || type->isIncompleteType()) return 0;
   return ctx.getTypeSize(type);
-}
-
-std::string ElementTypeName(const clang::ParmVarDecl* param) {
-  if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
-    return TemplateArgName(*arg);
-  }
-  return "";
-}
-
-uint64_t ElementWidth(const clang::ParmVarDecl* param) {
-  if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
-    if (arg->getKind() == clang::TemplateArgument::Type) {
-      return BitWidth(param->getASTContext(), arg->getAsType());
-    }
-  }
-  return 0;
 }
 
 std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
@@ -184,7 +168,7 @@ uint64_t ScalarType::Convert(const llvm::APSInt& value) const {
 }
 
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
-  const auto* arg = GetTemplateArg(param->getType(), 0);
+  const auto* arg = ElementArgument(param);
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
   }

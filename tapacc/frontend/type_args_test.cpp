@@ -15,18 +15,18 @@ namespace {
 
 TEST(TypeArgs, ElementTypeName) {
   auto b = ParseProbe("void probe(tapa::mmap<const float> a);");
-  EXPECT_EQ(ElementTypeName(b.Param()), "const float");
+  EXPECT_EQ(TemplateArgName(ElementArgument(b.Param())), "const float");
 
   auto alias = ParseProbe(
       "using Word = unsigned; "
       "template<class T> using Read = tapa::mmap<const T>; "
       "void probe(Read<Word> m);");
-  EXPECT_EQ(ElementTypeName(alias.Param()), "const Word");
+  EXPECT_EQ(TemplateArgName(ElementArgument(alias.Param())), "const Word");
 
   auto stream = ParseProbe(
       "template<int N> using In = tapa::istreams<float, N>; "
       "void probe(In<3>& input);");
-  EXPECT_EQ(ElementTypeName(stream.Param()), "float");
+  EXPECT_EQ(TemplateArgName(ElementArgument(stream.Param())), "float");
   EXPECT_EQ(StreamElementWidth(stream.Param()), 32u);
   EXPECT_EQ(ArraySize(stream.Param()), 3);
 }
@@ -57,14 +57,14 @@ TEST(TypeArgs, IntArgMissingIsNullopt) {
 TEST(TypeArgs, MissingArgIsNullNotAssert) {
   auto b = ParseProbe("void probe(int n);");
   // A non-templated scalar has no template arguments: null, no crash.
-  EXPECT_EQ(GetTemplateArg(b.Param()->getType(), 0), nullptr);
+  EXPECT_EQ(ElementArgument(b.Param()), nullptr);
 }
 
 TEST(TypeArgs, ReferenceIsPeeled) {
   auto b = ParseProbe("void probe(tapa::istream<float>& s);");
-  const auto* arg = GetTemplateArg(b.Param()->getType(), 0);
+  const auto* arg = ElementArgument(b.Param());
   ASSERT_NE(arg, nullptr);
-  EXPECT_EQ(TemplateArgName(*arg), "float");
+  EXPECT_EQ(TemplateArgName(arg), "float");
 }
 
 TEST(TypeArgs, BitWidth) {

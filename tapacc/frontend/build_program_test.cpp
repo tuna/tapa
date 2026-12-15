@@ -241,9 +241,9 @@ TEST(BuildProgram, TopPorts) {
   ASSERT_EQ(ports.size(), 4u);
   EXPECT_EQ(ports[0].name, "a");
   EXPECT_STREQ(TapaKindCat(ports[0].kind), "mmap");
-  EXPECT_EQ(ports[0].ctype, "const float*");
+  EXPECT_EQ(ports[0].GraphType(), "const float*");
   EXPECT_EQ(ports[2].name, "c");
-  EXPECT_EQ(ports[2].ctype, "float*");
+  EXPECT_EQ(ports[2].GraphType(), "float*");
   EXPECT_EQ(ports[3].name, "n");
   EXPECT_STREQ(TapaKindCat(ports[3].kind), "scalar");
 }

@@ -20,32 +20,20 @@ namespace tapa::cc {
 // must agree on it or they disagree about what a port is.
 clang::QualType PeelType(clang::QualType type);
 
-// The `idx`-th template argument of a (reference/substitution-peeled) type, or
-// nullptr if there is none; never asserts on absence.
-const clang::TemplateArgument* GetTemplateArg(clang::QualType type,
-                                              unsigned idx);
-
-// Print a template argument as its C++ spelling (e.g. "const float"); the
-// spelling is the element-type string port metadata carries.
-std::string TemplateArgName(const clang::TemplateArgument& arg);
+// Source-spelled element argument of a stream or memory port. The same
+// argument supplies the type spelling and the canonical object layout.
+const clang::TemplateArgument* ElementArgument(const clang::ParmVarDecl* param);
+std::string TemplateArgName(const clang::TemplateArgument* arg);
 
 // The `idx`-th template argument as a compile-time integer, resolved via the
 // canonical class-template specialization so as-written non-type arguments are
 // evaluated (channel counts, FIFO depths, hmap sizes). nullopt if absent or
-// non-integral. Prefer this over GetTemplateArg + TemplateArgAsInt for ints.
+// non-integral.
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx);
 
 // Keep Clang's full width until the port owner checks it against the graph.
 // An incomplete object has no layout and returns 0.
 uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type);
-
-// The element (0th template arg) type of a stream/mmap port, printed as its
-// C++ spelling (e.g. "const float" for `tapa::mmap<const float>`). Empty if
-// absent. Shared by the frontend port model and the codegen backends.
-std::string ElementTypeName(const clang::ParmVarDecl* param);
-
-// Object-layout width of the element, or 0 if absent or incomplete.
-uint64_t ElementWidth(const clang::ParmVarDecl* param);
 
 // A scalar port or stream payload uses the declared precision for non-bool
 // integers and fixed-point numbers and the object layout otherwise. Memory

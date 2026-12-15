@@ -183,7 +183,7 @@ std::string GenerateMover(const Mover& mover) {
   std::vector<std::string> params;
   for (const auto& port : mover.task.ports) {
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
-                     port.ElementType() + ">& " + port.name);
+                     port.element + ">& " + port.name);
     EmitStreamFifos(port, sink);
   }
   return Wrapper(mover.task, params, sink,

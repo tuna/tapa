@@ -98,13 +98,11 @@ std::vector<Port> MoverPorts(const Port& memory, bool writes, bool responses) {
   constexpr uint64_t kBurstBits = 128;
   const bool burst = !writes || memory.width > kBurstBits;
   std::vector<Port> ports{
-      {"mem", TapaKind::kAsyncMmap, memory.ctype, memory.width},
-      {"requests", TapaKind::kIStream,
-       burst ? "tapa::burst" : memory.ElementType(),
+      {"mem", TapaKind::kAsyncMmap, memory.element, memory.width},
+      {"requests", TapaKind::kIStream, burst ? "tapa::burst" : memory.element,
        burst ? kBurstBits : memory.width}};
   if (!writes) {
-    ports.push_back(
-        {"data", TapaKind::kOStream, memory.ElementType(), memory.width});
+    ports.push_back({"data", TapaKind::kOStream, memory.element, memory.width});
   } else if (responses) {
     ports.push_back({"responses", TapaKind::kOStream, "uint32_t", 32});
   }
@@ -1026,7 +1024,7 @@ static void AppendPort(json& ports, const Port& port, const std::string& name) {
   auto& j = ports.emplace_back();
   j["cat"] = TapaKindCat(port.kind);
   j["name"] = name;
-  j["type"] = port.ctype;
+  j["type"] = port.GraphType();
   j["width"] = port.width;
   if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
     j["chan_count"] = port.channels;

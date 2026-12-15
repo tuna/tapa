@@ -82,7 +82,8 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, const Port& formal,
     // multi-token types and still calls explicit default constructors.
     type = qdma ? "qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
                       ", 0, 0, 0>"
-                : "::std::remove_reference_t<" + ElementTypeName(param) + ">";
+                : "::std::remove_reference_t<" +
+                      TemplateArgName(ElementArgument(param)) + ">";
   }
   for (uint32_t i = 0; i < formal.channels; ++i) {
     const std::string n = array ? ArrayNameAt(name, i) : name;
