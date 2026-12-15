@@ -208,10 +208,20 @@ impl MmapPins {
     }
 }
 
-fn child_connection_expr(base: &str, channel: AxiChannel, pin: StreamPort) -> Expr {
+// Object layout reserves whole bytes above the beat for EoT and alignment.
+// Bit-packed and unresolved tokens use the original single EoT bit.
+fn token_padding(module: &ModulePorts<'_>, pin: &Port, data_width: u32) -> u32 {
+    module
+        .pin_with_width(&pin.name)
+        .and_then(|(_, bits)| bits?.checked_sub(data_width))
+        .filter(|&extra| extra > 0 && extra.is_multiple_of(8))
+        .unwrap_or(1)
+}
+
+fn child_connection_expr(base: &str, channel: AxiChannel, pin: StreamPort, padding: u32) -> Expr {
     let signal = Expr::ident(signal_name(base, channel, pin.suffix));
     if pin.is_data && pin.direction == PortDir::Input {
-        Expr::concat(vec![Expr::lit("1'b0"), signal])
+        Expr::concat(vec![Expr::lit(format!("{padding}'b0")), signal])
     } else {
         signal
     }
@@ -250,9 +260,14 @@ pub(super) fn connect_child(
             .zip(group.pins)
         {
             for pin in pins.into_iter().flatten() {
+                let padding = if channel == ReadData && signal.is_data {
+                    token_padding(module, pin, data_width)
+                } else {
+                    1
+                };
                 args.push(PortArg::new(
                     &pin.name,
-                    child_connection_expr(base, channel, signal),
+                    child_connection_expr(base, channel, signal, padding),
                 ));
             }
         }
@@ -271,6 +286,7 @@ pub struct Bridge {
     channels: Vec<AxiChannel>,
     pub(crate) enabled: EnabledAxiDirections,
     data_width: u32,
+    write_padding: u32,
     request_width: u32,
     connect_optional_axi_ports: bool,
 }
@@ -285,6 +301,7 @@ impl Bridge {
         let mut channels = Vec::with_capacity(READ.len() + WRITE.len());
         let mut enabled = EnabledAxiDirections::default();
         let mut request_width = None;
+        let mut write_padding = 1;
         for channel in fifo_channels() {
             let Some(group) = module.async_fifos.get(&(port, channel)) else {
                 continue;
@@ -298,6 +315,10 @@ impl Bridge {
                 .request
                 .and_then(|pin| module.pin_with_width(&pin.name)?.1);
             request_width = request_width.max(bits);
+            if channel == WriteData {
+                let [[data, _], ..] = group.pins;
+                write_padding = data.map_or(1, |pin| token_padding(module, pin, data_width));
+            }
             channels.push(channel);
             if READ.contains(&channel) {
                 enabled.read |= group.idle != Some(true);
@@ -310,6 +331,7 @@ impl Bridge {
             channels,
             enabled,
             data_width,
+            write_padding,
             request_width: request_width.unwrap_or(AXI_ADDR_WIDTH),
             // The M-AXI pass drives optional address outputs on child buses.
             connect_optional_axi_ports: false,
@@ -321,6 +343,7 @@ impl Bridge {
             channels: if read { READ.into() } else { WRITE.into() },
             enabled: EnabledAxiDirections { read, write: !read },
             data_width,
+            write_padding: 1,
             request_width,
             connect_optional_axi_ports: true,
         }
@@ -343,9 +366,10 @@ impl Bridge {
             let width = match channel {
                 ReadAddress | WriteAddress => self.request_width,
                 ReadData => self.data_width,
-                // The child's write-data stream carries EoT in the MSB.
-                WriteData => tapa_protocol::stream_data_wire_width(self.data_width)
-                    .expect("byte-aligned width fits the EoT bit"),
+                WriteData => self
+                    .data_width
+                    .checked_add(self.write_padding)
+                    .expect("the child's data FIFO width fits a u32"),
                 WriteResponse => 8,
             };
             super::fifos::stream_wires(
@@ -552,7 +576,7 @@ mod tests {
 
     #[test]
     fn child_connection_expr_prepends_eot_for_data() {
-        let expr = child_connection_expr("base", ReadData, stream_ports(false)[0]);
+        let expr = child_connection_expr("base", ReadData, stream_ports(false)[0], 1);
         let text = expr.to_string();
         assert!(text.contains("1'b0"), "expected EOT prepend, got: {text}");
         assert!(text.contains("base_read_data__dout"), "got: {text}");
@@ -560,7 +584,7 @@ mod tests {
 
     #[test]
     fn child_connection_expr_no_eot_for_addr() {
-        let expr = child_connection_expr("base", ReadAddress, stream_ports(true)[0]);
+        let expr = child_connection_expr("base", ReadAddress, stream_ports(true)[0], 1);
         let text = expr.to_string();
         assert_eq!(text, "base_read_addr__din");
     }
@@ -573,13 +597,15 @@ mod tests {
 
     #[test]
     fn child_portargs_maps_peek_for_istream() {
+        // Four i<17> lanes occupy 128 bits in memory. HLS aligns the
+        // token's EoT field to another 32 bits on both read pins.
         let mut module = VerilogModule::parse(
             "module child(\n\
              input wire ap_clk,\n\
-             input wire [63:0] mem_read_data_s_dout,\n\
+             input wire [159:0] mem_read_data_s_dout,\n\
              input wire mem_read_data_s_empty_n,\n\
              output wire mem_read_data_s_read,\n\
-             input wire [63:0] mem_read_data_peek_dout,\n\
+             input wire [159:0] mem_read_data_peek_dout,\n\
              input wire mem_read_data_peek_empty_n,\n\
              output wire mem_read_data_peek_read\n\
              );\n\
@@ -592,7 +618,7 @@ mod tests {
             let mut ports = Vec::new();
             let pins = ModulePorts::new(&module, None, None);
             let bridge =
-                connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
+                connect_child(&pins, "mem", "chan", "chan_offset", 128, &mut ports).unwrap();
             assert_eq!(
                 ports
                     .iter()
@@ -606,6 +632,9 @@ mod tests {
                     "mem_read_data_s_read",
                 ]
             );
+            for data in &ports[..2] {
+                assert_eq!(data.connection.to_string(), "{32'b0, chan_read_data__dout}");
+            }
             assert!(bridge.enabled.read);
             module.ports.reverse();
         }
@@ -615,16 +644,20 @@ mod tests {
     fn child_portargs_ties_off_ostream_peek_artifact() {
         let module = VerilogModule::parse(
             "module child(\n\
-             output wire [64:0] mem_write_data_s_din,\n\
+             output wire [159:0] mem_write_data_s_din,\n\
              input wire mem_write_data_s_full_n,\n\
              output wire mem_write_data_s_write,\n\
-             input wire [64:0] mem_write_data_peek\n\
+             input wire [159:0] mem_write_data_peek\n\
              ); endmodule",
         )
         .unwrap();
         let mut ports = Vec::new();
         let pins = ModulePorts::new(&module, None, None);
-        connect_child(&pins, "mem", "chan", "chan_offset", 512, &mut ports).unwrap();
+        let bridge = connect_child(&pins, "mem", "chan", "chan_offset", 128, &mut ports).unwrap();
+        assert_eq!(
+            bridge.signals("chan").next(),
+            Some(("chan_write_data__din".into(), 160))
+        );
         let peek = ports
             .iter()
             .find(|port| port.port_name == "mem_write_data_peek")
