@@ -11,6 +11,7 @@ use common::{
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, render_rtl};
+use tapa_ir::{AxiChannel, AxiEndpoint, PipelineRoute, PipelineScheme};
 
 /// Assert that `rtl` contains every `contains` needle and none of the
 /// `rejects`, printing the RTL once on failure.
@@ -878,10 +879,7 @@ fn test_generate_rtl_with_fifo() {
 
 #[test]
 fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
-    let top_v = generate_floorplanned_stream_pipeline(
-        tapa_ir::PipelineScheme::Double,
-        vec![(0, 0), (0, 1)],
-    );
+    let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Double, vec![(0, 0), (0, 1)]);
 
     check(
         &top_v,
@@ -894,7 +892,7 @@ fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
 
 #[test]
 fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
-    let top_v = generate_floorplanned_stream_pipeline(tapa_ir::PipelineScheme::Single, Vec::new());
+    let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Single, Vec::new());
 
     check(
         &top_v,
@@ -907,8 +905,7 @@ fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
 /// Ambiguous routes and tail overflow must fail before RTL mutation.
 #[test]
 fn floorplanned_stream_checks_routes_and_tail_capacity() {
-    let crossing =
-        |depth| floorplanned_stream_state(depth, tapa_ir::PipelineScheme::Single, Vec::new());
+    let crossing = |depth| floorplanned_stream_state(depth, PipelineScheme::Single, Vec::new());
     let mut duplicate = crossing(16);
     let routes = &mut duplicate.floorplan.as_mut().unwrap().routes;
     routes.push(routes[0].clone());
@@ -941,7 +938,7 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
 }
 
 fn generate_floorplanned_stream_pipeline(
-    scheme: tapa_ir::PipelineScheme,
+    scheme: PipelineScheme,
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> String {
     let mut state = floorplanned_stream_state(16, scheme, reg_regions);
@@ -958,11 +955,11 @@ fn generate_floorplanned_stream_pipeline(
 
 fn floorplanned_stream_state(
     depth: u32,
-    scheme: tapa_ir::PipelineScheme,
+    scheme: PipelineScheme,
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> TopologyWithRtl {
     use std::collections::BTreeMap;
-    use tapa_ir::{FloorplanResult, PipelineRoute, RoutedChannel};
+    use tapa_ir::{FloorplanResult, RoutedChannel};
 
     let mut state = stream_state(depth);
     state.floorplan = Some(FloorplanResult {
@@ -983,7 +980,7 @@ fn floorplanned_stream_state(
 }
 
 fn distributed_control_state() -> TopologyWithRtl {
-    use tapa_ir::{local_controller_instance_name, Coor, PipelineScheme};
+    use tapa_ir::{local_controller_instance_name, Coor};
 
     let top = task("top", "upper", |task| {
         task["ports"] = json!([
@@ -1278,7 +1275,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     let floorplan = state.floorplan.as_mut().unwrap();
     let control = common::control_floorplan(
         [(1, 0), (0, 0)],
-        tapa_ir::PipelineScheme::Single,
+        PipelineScheme::Single,
         &[("reader#0", true)],
     );
     floorplan.regions.extend(control.regions);
@@ -1289,19 +1286,42 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     check(top, &[".WIDTH(66)", "assign __tapa_control_reader_0__field0 = mem_offset;", "assign __tapa_control_reader_0__launch_input = {__tapa_control_reader_0__field0, __tapa_control_release, __tapa_control_start}", "assign reader_0__data_offset = __tapa_control_reader_0__launch_output[65:2]", ".FLUSH_CYCLES(8)"], &[]);
 }
 
-fn direct_axi_endpoint() -> tapa_ir::AxiEndpoint {
-    tapa_ir::AxiEndpoint {
+fn direct_axi_endpoint() -> AxiEndpoint {
+    AxiEndpoint {
         instance: "reader#0".to_string(),
         port: "data".to_string(),
         top_port: "mem".to_string(),
     }
 }
 
-fn direct_axi_routes() -> Vec<tapa_ir::PipelineRoute> {
-    use tapa_ir::{AxiChannel, MemoryBank, PipelineRoute, PipelineScheme, RoutedChannel};
+/// An HLS child in slot 0 talks to HBM in slot 1.
+fn axi_route(
+    endpoint: &AxiEndpoint,
+    channel: AxiChannel,
+    scheme: PipelineScheme,
+    registers: usize,
+) -> PipelineRoute {
+    use tapa_ir::{MemoryBank, RoutedChannel};
+    let route = match channel {
+        AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
+            vec![(0, 0), (1, 0)]
+        }
+        AxiChannel::ReadData | AxiChannel::WriteResponse => vec![(1, 0), (0, 0)],
+    };
+    PipelineRoute {
+        channel: RoutedChannel::Axi {
+            endpoint: endpoint.clone(),
+            bank: MemoryBank::Hbm { index: 0 },
+            channel,
+        },
+        route,
+        scheme,
+        reg_regions: vec![(0, 0); registers],
+    }
+}
 
+fn direct_axi_routes() -> Vec<PipelineRoute> {
     let endpoint = direct_axi_endpoint();
-    let bank = MemoryBank::Hbm { index: 0 };
     [
         AxiChannel::ReadAddress,
         AxiChannel::ReadData,
@@ -1311,30 +1331,11 @@ fn direct_axi_routes() -> Vec<tapa_ir::PipelineRoute> {
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, channel)| {
-        let outgoing = matches!(
-            channel,
-            AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData
-        );
-        PipelineRoute {
-            channel: RoutedChannel::Axi {
-                endpoint: endpoint.clone(),
-                bank,
-                channel,
-            },
-            route: if outgoing {
-                vec![(0, 0), (1, 0)]
-            } else {
-                vec![(1, 0), (0, 0)]
-            },
-            scheme: PipelineScheme::Double,
-            reg_regions: vec![(0, 0); index],
-        }
-    })
+    .map(|(index, channel)| axi_route(&endpoint, channel, PipelineScheme::Double, index))
     .collect()
 }
 
-fn compact_m_axi_child_module_src(data_width: u32) -> String {
+fn compact_axi_module(name: &str, bus: &str, data_width: u32, offset_ports: &str) -> String {
     use tapa_protocol::{m_axi_compact_ports, PortDir, AXI_ADDR_WIDTH};
     let mut ports = Vec::new();
     for pin in m_axi_compact_ports() {
@@ -1348,36 +1349,38 @@ fn compact_m_axi_child_module_src(data_width: u32) -> String {
         } else {
             format!(" [{}:0]", width - 1)
         };
-        ports.push(format!("{direction} wire{width} m_axi_data{}", pin.suffix));
+        ports.push(format!("{direction} wire{width} m_axi_{bus}{}", pin.suffix));
     }
     module_src(
-        "reader",
+        name,
         &[
             HANDSHAKE,
-            "input wire [63:0] data_offset",
+            &format!("input wire [63:0] {offset_ports}"),
             &ports.join(",\n  "),
         ],
     )
 }
 
-fn direct_axi_state(routes: Option<Vec<tapa_ir::PipelineRoute>>) -> TopologyWithRtl {
-    direct_axi_state_with(routes, 32, 32)
+fn reader_module(bus_width: u32) -> String {
+    compact_axi_module("reader", "data", bus_width, "data_offset")
 }
 
-/// `top` handing its memory to `reader`, whose elements are `element_width`
-/// bits and whose M-AXI bus, as HLS made it, `bus_width`.
+fn direct_axi_state(routes: Option<Vec<PipelineRoute>>) -> TopologyWithRtl {
+    direct_axi_state_with(routes, 32, &reader_module(32))
+}
+
+/// HLS may give `reader` a bus wider than the elements of its mmap.
 fn direct_axi_state_with(
-    routes: Option<Vec<tapa_ir::PipelineRoute>>,
+    routes: Option<Vec<PipelineRoute>>,
     element_width: u32,
-    bus_width: u32,
+    reader_src: &str,
 ) -> TopologyWithRtl {
     use std::collections::BTreeMap;
     use tapa_ir::FloorplanResult;
 
+    let memory = |name| json!([{"cat":"mmap", "name":name, "type":"int*", "width":element_width}]);
     let top = task("top", "upper", |t| {
-        t["ports"] = json!(
-            [{"cat": "mmap", "name": "mem", "type": "int*", "width": element_width}]
-        );
+        t["ports"] = memory("mem");
         t["tasks"] = json!({
             "reader": [{
                 "name": "reader#0",
@@ -1385,17 +1388,13 @@ fn direct_axi_state_with(
             }]
         });
     });
-    let reader = task("reader", "lower", |t| {
-        t["ports"] = json!(
-            [{"cat": "mmap", "name": "data", "type": "int*", "width": element_width}]
-        );
-    });
+    let reader = task("reader", "lower", |t| t["ports"] = memory("data"));
     let graph = design("top", "xilinx-hls", [top, reader]);
     let mut state = prepare(
         graph,
         &[
             &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset"]),
-            &compact_m_axi_child_module_src(bus_width),
+            reader_src,
         ],
     );
     state.floorplan = routes.map(|routes| FloorplanResult {
@@ -1454,13 +1453,11 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
 #[test]
 fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     for msb in ["127", "2*64-1"] {
-        let mut state = direct_axi_state_with(None, 96, 128);
-        let child = compact_m_axi_child_module_src(128).replace(
+        let child = reader_module(128).replace(
             "[127:0] m_axi_data_RDATA",
             &format!("[{msb}:0] m_axi_data_RDATA"),
         );
-        state.module_map.remove("reader");
-        state.attach_module("reader", parse_module(&child)).unwrap();
+        let mut state = direct_axi_state_with(None, 96, &child);
         let manifest = generate_manifest(&mut state);
         let top_v = rtl_file(&manifest, "top.v");
         check(
@@ -1476,11 +1473,9 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
 
     // A single physical bus cannot carry two conflicting known widths.
     for floorplan in [None, Some(Vec::new())] {
-        let mut state = direct_axi_state_with(floorplan, 96, 128);
-        let child = compact_m_axi_child_module_src(128)
-            .replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
-        state.module_map.remove("reader");
-        state.attach_module("reader", parse_module(&child)).unwrap();
+        let child =
+            reader_module(128).replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
+        let mut state = direct_axi_state_with(floorplan, 96, &child);
         let before = state.module_map.clone();
         let error = generate_rtl(&mut state).expect_err("inconsistent physical widths");
         check(
@@ -1502,7 +1497,8 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
 #[test]
 fn generated_axi_rejects_conflicting_upper_ports() {
     for declaration in ["input [127:0]", "output [63:0]", "output [4294967295:0]"] {
-        let mut state = direct_axi_state_with(None, 96, 128);
+        let child = reader_module(128);
+        let mut state = direct_axi_state_with(None, 96, &child);
         let pin = parse_module(&format!(
             "module top({declaration} m_axi_mem_WDATA); endmodule"
         ));
@@ -1846,7 +1842,7 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
 
     // HLS widened the reader to sixteen floats per beat. Both
     // crossbars must still split the host buffer every 1024 floats.
-    let reader = compact_m_axi_child_module_src(512).replace("reader", "leaf");
+    let reader = compact_axi_module("leaf", "data", 512, "data_offset");
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &reader]);
 
     check(
@@ -2277,16 +2273,11 @@ fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value)
     [top, copy]
 }
 
-fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
-    use tapa_ir::{
-        async_mmap_bridge_instance_name, AxiChannel, AxiEndpoint, Coor, MemoryBank, PipelineRoute,
-        PipelineScheme, RoutedChannel,
-    };
+fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWithRtl {
+    use tapa_ir::{async_mmap_bridge_instance_name, Coor};
 
     let prog = design("top", "xilinx-hls", async_copy_tasks("chan[0]", port, 1));
-    let rtl_port = tapa_ir::port::sanitize_array_name(port);
-    let child = ASYNC_COPY_MODULE_SRC.replace("mem_", &format!("{rtl_port}_"));
-    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE]), &child]);
+    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE]), child]);
 
     if floorplanned {
         let endpoint = AxiEndpoint {
@@ -2294,7 +2285,6 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
             port: port.to_owned(),
             top_port: "chan[0]".to_string(),
         };
-        let bank = MemoryBank::Hbm { index: 0 };
         let mut plan = common::control_floorplan(
             [(1, 0), (0, 0)],
             PipelineScheme::Single,
@@ -2302,21 +2292,8 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
         );
         plan.regions
             .insert(async_mmap_bridge_instance_name("chan[0]"), Coor::slot(0, 0));
-        let data_routes =
-            [AxiChannel::ReadAddress, AxiChannel::ReadData].map(|channel| PipelineRoute {
-                channel: RoutedChannel::Axi {
-                    endpoint: endpoint.clone(),
-                    bank,
-                    channel,
-                },
-                route: if channel == AxiChannel::ReadAddress {
-                    vec![(0, 0), (1, 0)]
-                } else {
-                    vec![(1, 0), (0, 0)]
-                },
-                scheme: PipelineScheme::Single,
-                reg_regions: Vec::new(),
-            });
+        let data_routes = [AxiChannel::ReadAddress, AxiChannel::ReadData]
+            .map(|channel| axi_route(&endpoint, channel, PipelineScheme::Single, 0));
         plan.routes.splice(0..0, data_routes);
         state.floorplan = Some(plan);
     }
@@ -2325,8 +2302,9 @@ fn async_mmap_state(floorplanned: bool, port: &str) -> TopologyWithRtl {
 
 #[test]
 fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
+    let child = ASYNC_COPY_MODULE_SRC.replace("mem_", "mem_0_");
     for planned in [false, true] {
-        let mut state = async_mmap_state(planned, "mem[0]");
+        let mut state = async_mmap_state(planned, "mem[0]", &child);
         check(
             rtl_file(&generate_manifest(&mut state), "top.v"),
             &[
@@ -2337,13 +2315,6 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
             &["mem[0]"],
         );
     }
-}
-
-fn direct_copy_module_src(offset: &str) -> String {
-    compact_m_axi_child_module_src(512)
-        .replace("module reader", "module copy")
-        .replace("m_axi_data", "m_axi_mem")
-        .replace("data_offset", offset)
 }
 
 /// HLS collapses one-element arrays. All three streams still own
@@ -2509,12 +2480,16 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
 fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
     use serde_json::from_value;
 
-    let direct = direct_copy_module_src("mem_r1");
+    let direct = compact_axi_module("copy", "mem", 512, "mem_r1");
     for (fifo, rtl, offset, scalar) in [
         (true, ASYNC_COPY_MODULE_SRC, "mem_read_addr_offset", "mem_r"),
         (false, direct.as_str(), "mem_r1", "mem_r_r"),
     ] {
-        let mut state = async_mmap_state(fifo, "mem");
+        let inputs = format!(
+            "input wire [31:0] mem_offset, {scalar}, mem_read_addr_tag_din, input wire ap_clk"
+        );
+        let rtl = rtl.replace("input wire ap_clk", &inputs);
+        let mut state = async_mmap_state(fifo, "mem", &rtl);
         for name in ["mem_offset", "mem_r", "mem_read_addr_tag_din"] {
             let copy = state.design.tasks.get_mut("copy").unwrap();
             let port = json!({"cat": "scalar", "name": name, "type": "int", "width": 32});
@@ -2524,14 +2499,6 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
             let arg = json!({"cat": "scalar", "arg": {"width": 32, "value": 7}});
             args.insert(name.into(), from_value(arg).unwrap());
         }
-        let inputs = format!(
-            "input wire [31:0] mem_offset, {scalar}, mem_read_addr_tag_din, input wire ap_clk"
-        );
-        let rtl = rtl.replace("input wire ap_clk", &inputs);
-        state
-            .module_map
-            .insert("copy".into(), parse_module(&rtl).into());
-
         let bus = state.direct_mmap_interfaces("top").unwrap();
         assert_eq!(bus[0].bridge_instance.is_some(), fifo);
         let manifest = generate_manifest(&mut state);
@@ -2566,12 +2533,12 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
             "mem":n, "mem_r":n, "MEM":mmap_arg("data"), "MEM_r_r":n
         }}]});
     });
-    let rtl = compact_m_axi_child_module_src(32)
-        .replace("m_axi_data", "m_axi_MEM_r_r")
-        .replace(
-            "data_offset",
-            "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
-        );
+    let rtl = compact_axi_module(
+        "reader",
+        "MEM_r_r",
+        32,
+        "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
+    );
     let mut state = prepare(
         design("top", "xilinx-hls", [top, child]),
         &[&stub("top"), &rtl],
@@ -2593,10 +2560,13 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
 
 #[test]
 fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
-    let mut state = async_mmap_state(false, "mem");
-    let source = direct_copy_module_src("mem_offset, output wire mem_read_addr_s_write");
-    state.module_map.remove("copy");
-    state.attach_module("copy", parse_module(&source)).unwrap();
+    let source = compact_axi_module(
+        "copy",
+        "mem",
+        512,
+        "mem_offset, output wire mem_read_addr_s_write",
+    );
+    let mut state = async_mmap_state(false, "mem", &source);
 
     check(
         rtl_file(&generate_manifest(&mut state), "top.v"),
@@ -2607,11 +2577,16 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
 
 #[test]
 fn test_generate_rtl_instantiates_async_mmap_bridge() {
-    let mut state = async_mmap_state(false, "mem");
     // An unrelated output can precede the disabled write FIFO in the HLS
     // header. It must neither enable AXI writes nor get wired twice.
     let stream = "mem_write_data_s";
     let aux = "mem_write_data_aux";
+    let rtl = ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!(
+        "output wire [32:0] {stream}_s_din, input wire {stream}_s_full_n, output wire {stream}_s_write,
+         output wire [63:0] {aux}_read_addr_s_din, input wire {aux}_read_addr_s_full_n, output wire {aux}_read_addr_s_write,
+         input wire ap_clk"
+    ));
+    let mut state = async_mmap_state(false, "mem", &rtl);
     for name in ["top", "copy"] {
         let task = state.design.tasks.get_mut(name).unwrap();
         let mut memory = task.ports[0].clone();
@@ -2634,14 +2609,6 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
         aux.into(),
         tapa_ir::Arg::named(aux, tapa_ir::ArgCategory::AsyncMmap),
     );
-    let rtl = ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!(
-        "output wire [32:0] {stream}_s_din, input wire {stream}_s_full_n, output wire {stream}_s_write,
-         output wire [63:0] {aux}_read_addr_s_din, input wire {aux}_read_addr_s_full_n, output wire {aux}_read_addr_s_write,
-         input wire ap_clk"
-    ));
-    state
-        .module_map
-        .insert("copy".into(), parse_module(&rtl).into());
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
     assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));
@@ -2689,7 +2656,7 @@ fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge(
 
 #[test]
 fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
-    let mut state = async_mmap_state(true, "mem");
+    let mut state = async_mmap_state(true, "mem", ASYNC_COPY_MODULE_SRC);
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");
