@@ -1079,6 +1079,15 @@ mod tests {
         let args = classify(&spec, &dut).unwrap();
         assert_eq!(args.mmaps[0].offset_port, "data_offset_tapa_tapa");
         assert_eq!(args.scalars[4].port, "data_offset_tapa");
+
+        // If HLS also renames the master, its predicted address can
+        // become the physical pin of the scalar data_r.
+        spec.args[1].name = "data_r_offset".into();
+        let dut = Dut::parse(
+            "output [63:0] m_axi_data_r_ARADDR;
+             input [31:0] data_r_offset, data_r_r, data_r1, data_r2, data_offset_tapa;",
+        );
+        assert!(classify(&spec, &dut).is_err());
     }
 
     #[test]

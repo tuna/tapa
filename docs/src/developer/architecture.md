@@ -150,7 +150,8 @@ HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
 for its AXI master and one for its address. Both can collide with
-scalars or other memories. An upper HLS task fixes the bus name and
+scalars or other memories. An address candidate remains usable only
+if no scalar resolves to that pin. An upper HLS task fixes the bus name and
 passes its address to HLS as a scalar. Floorplanning, wiring and
 cosimulation use the declared master. The graph and host buffer keep
 the logical port name. Upper task ports and the top's AXI-Lite slave

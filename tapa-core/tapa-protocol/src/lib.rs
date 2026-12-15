@@ -765,9 +765,12 @@ impl<'a> HlsPins<'a> {
         self.memories.get(name).map_or(name, |&(bus, _)| bus)
     }
 
-    /// Declared direct address associated with the logical memory.
+    /// A direct address must still be free after scalar binding.
     pub fn memory_offset(&self, name: &str) -> Option<&'a str> {
-        self.memories.get(name)?.1
+        self.memories
+            .get(name)?
+            .1
+            .filter(|pin| !self.is_scalar(pin))
     }
 
     /// All data and handshake pins of a FIFO share its selected name.
