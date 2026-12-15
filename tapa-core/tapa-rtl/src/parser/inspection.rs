@@ -126,24 +126,6 @@ fn is_zero_expression(mut node: Node, src: &[u8]) -> bool {
     }
 }
 
-/// Only assignments directly in the module, without delay or drive strength,
-/// establish a constant driver. Generate and procedural scopes stay unknown.
-fn zero_driver<'a>(lhs: Node, module: Node, src: &'a [u8]) -> Option<&'a str> {
-    let mut node = lhs.parent().filter(|n| n.kind() == "net_assignment")?;
-    if !is_zero_expression(node.named_child(1)?, src) {
-        return None;
-    }
-    loop {
-        node = node.parent()?;
-        match node.kind() {
-            "list_of_net_assignments" | "module_item" => {}
-            "continuous_assign" if node.named_child_count() == 1 => {}
-            _ if node == module => return Some(identifier(text_of(lhs, src))),
-            _ => return None,
-        }
-    }
-}
-
 fn driver_use(node: Node) -> bool {
     match node.kind() {
         "net_decl_assignment" | "variable_decl_assignment" => {
@@ -162,27 +144,39 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
         return BTreeSet::new();
     }
 
-    // Every identifier under an ambiguous use is ambiguous, so process
-    // only the outermost such uses and visit their contents just once.
     let mut names = BTreeMap::new();
-    let uses = walk(module, |parent, child| {
-        child.child_count() > 0 && !driver_use(parent)
-    });
-    for driver in uses.filter(|node| driver_use(*node)) {
-        let zero = zero_driver(driver, module, src);
-        for node in walk(driver, |_, _| true) {
-            match node.kind() {
-                // Without the child interface, any pin might be connected.
-                ".*" => return BTreeSet::new(),
-                "simple_identifier" | "escaped_identifier" => {
-                    let name = identifier(text_of(node, src));
-                    let proven = zero == Some(name);
-                    names
-                        .entry(name)
-                        .and_modify(|prior| *prior &= proven)
-                        .or_insert(proven);
+    let mut pending = vec![(module, true)];
+    let mut cursor = module.walk();
+    while let Some((node, direct)) = pending.pop() {
+        // Only a plain continuous assignment in the module can prove zero.
+        let plain = direct
+            && match node.kind() {
+                "module_item" | "list_of_net_assignments" => true,
+                "continuous_assign" => node.named_child_count() == 1,
+                _ => node == module,
+            };
+        let zero = direct
+            && node.kind() == "net_assignment"
+            && node
+                .named_child(1)
+                .is_some_and(|rhs| is_zero_expression(rhs, src));
+        for driver in node.children(&mut cursor).filter(|n| n.child_count() > 0) {
+            if !driver_use(driver) {
+                pending.push((driver, plain));
+                continue;
+            }
+            // All identifiers under the outermost driver share its ambiguity.
+            let zero = zero.then(|| identifier(text_of(driver, src)));
+            for node in walk(driver, |_, _| true) {
+                match node.kind() {
+                    // Without the child interface, any pin might be connected.
+                    ".*" => return BTreeSet::new(),
+                    "simple_identifier" | "escaped_identifier" => {
+                        let name = identifier(text_of(node, src));
+                        *names.entry(name).or_insert(true) &= zero == Some(name);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
