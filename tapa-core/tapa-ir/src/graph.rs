@@ -439,62 +439,63 @@ impl TaskGraph {
         &self,
         leaf_streams: bool,
     ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
-        use FrameLink::{Forward, Value};
-        let mut declarations = BTreeMap::new();
-        let mut forwarded = BTreeMap::new();
-        let mut pending = Vec::new();
+        let mut indexes = BTreeMap::new();
+        // Each visited task has one contiguous range of results, indexed
+        // like its forwarding edges. A cached miss is distinct from unvisited.
+        let mut resolved = Vec::new();
         let mut path = Vec::new();
+        let mut pending = Vec::new();
         move |task, port, mut declaration| {
-            let mut next = Some(Forward(task, port));
-            pending.clear();
+            let mut next = Some((task, port));
+            let mut frame = None;
             let mut linear = true;
-            let frame = loop {
-                let (task, port) = match next.take().or_else(|| pending.pop()) {
-                    Some(Forward(task, port)) => (task, port),
-                    Some(Value(None)) => continue,
-                    Some(Value(frame)) => break frame,
-                    None => break None,
-                };
+            pending.clear();
+            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
                 let Some((key, def)) = self.tasks.get_key_value(task) else {
                     continue;
                 };
-                let Some(own) = declaration.take().or_else(|| {
-                    declarations
-                        .entry(key)
-                        .or_insert_with(|| def.indexed_ports())(port)
-                }) else {
+                let (ports, links) = indexes.entry(key).or_insert((None, None));
+                let Some(own) = declaration
+                    .take()
+                    .or_else(|| ports.get_or_insert_with(|| def.indexed_ports())(port))
+                else {
                     continue;
                 };
                 let leaf = def.level == TaskLevel::Lower;
                 if own.cat.is_frames() || (leaf_streams && leaf) {
-                    if own.frame.is_some() {
-                        break own.frame;
-                    }
+                    frame = own.frame;
                 } else if !leaf && own.cat.is_stream() {
-                    let links = forwarded
-                        .entry(key)
-                        .or_insert_with(|| def.forwarded_ports());
-                    let start = links.partition_point(|&(source, _)| source < port);
-                    let end = links.partition_point(|&(source, _)| source <= port);
-                    let Some(((_, first), others)) = links[start..end].split_first_mut() else {
+                    let (base, edges) = links.get_or_insert_with(|| {
+                        let base = resolved.len();
+                        let edges = def.forwarded_ports();
+                        resolved.resize(base + edges.len(), None);
+                        (base, edges)
+                    });
+                    let start = edges.partition_point(|&(source, ..)| source.as_str() < port);
+                    let end = edges.partition_point(|&(source, ..)| source.as_str() <= port);
+                    let Some((&(_, child, name), others)) = edges[start..end].split_first() else {
                         continue;
                     };
-                    next = Some(*first);
-                    if matches!(first, Forward(..)) {
-                        // Revisiting an active port must skip this path.
-                        path.push((key, start, *first));
-                        *first = Value(None);
+                    let index = *base + start;
+                    if let Some(known) = resolved[index] {
+                        frame = known;
+                    } else {
+                        // Avoid following a cycle back through an active port.
+                        resolved[index] = Some(None);
+                        path.push(index);
+                        next = Some((child, name));
                         linear &= others.is_empty();
-                        pending.extend(others.iter().rev().map(|&(_, target)| target));
+                        pending.extend(others.iter().rev().map(|&(_, child, port)| (child, port)));
                     }
                 }
-            };
-            // A single chain shares one result. Before validation a branch
-            // can loop back to an earlier node, so its first reachable frame
-            // depends on the starting point. Forget those visits.
-            while let Some((key, index, original)) = path.pop() {
-                let link = &mut forwarded.get_mut(key).expect("indexed task")[index];
-                link.1 = if linear { Value(frame) } else { original };
+                if frame.is_some() {
+                    break;
+                }
+            }
+            // The first reachable frame on a malformed branch can depend on
+            // where the search started. Only a single chain shares one result.
+            while let Some(index) = path.pop() {
+                resolved[index] = linear.then_some(frame);
             }
             frame
         }
@@ -755,27 +756,19 @@ impl<'g> PortBinding<'g> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FrameLink<'g> {
-    Forward(&'g str, &'g str),
-    Value(Option<u32>),
-}
-
 impl Task {
-    /// A stream has one reader or writer. Before binding validation,
-    /// ring queries can encounter duplicates. Keep the first port per
-    /// child in definition order to preserve their diagnostics.
-    fn forwarded_ports(&self) -> Vec<(&str, FrameLink<'_>)> {
+    /// Before validation keep the first binding per child in definition order.
+    fn forwarded_ports(&self) -> Vec<(&String, &str, &str)> {
         let mut links: Vec<_> = self
             .arguments()
-            .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
+            .filter_map(|((child, ..), port, arg)| match &arg.arg {
+                ArgSource::Name(name) => Some((name, child, port)),
+                ArgSource::Literal(_) => None,
+            })
             .collect();
         links.sort_by_key(|&(name, ..)| name);
         links.dedup_by_key(|&mut (name, child, _)| (name, child));
         links
-            .into_iter()
-            .map(|(name, child, port)| (name, FrameLink::Forward(child, port)))
-            .collect()
     }
 
     /// Validate every argument once, after its child's frame sizes are
