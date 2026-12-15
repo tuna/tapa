@@ -1390,11 +1390,12 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
 /// ("Unsupported AXI-MM data width: 96").
 #[test]
 fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
-    for msb in ["127", "2*64-1"] {
-        let child = reader_module(128).replace(
-            "[127:0] m_axi_data_RDATA",
-            &format!("[{msb}:0] m_axi_data_RDATA"),
-        );
+    let reader = reader_module(128);
+    for child in [
+        reader.replace("[127:0]", "[128 - 1:0]"),
+        reader.replace("[127:0] m_axi_data_RDATA", "[2*64-1:0] m_axi_data_RDATA"),
+        reader,
+    ] {
         let mut state = direct_axi_state_with(None, 96, &child);
         let manifest = generate_manifest(&mut state);
         let top_v = rtl_file(&manifest, "top.v");

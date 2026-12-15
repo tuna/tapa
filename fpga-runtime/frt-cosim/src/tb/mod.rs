@@ -150,7 +150,7 @@ impl Dut {
             LazyLock::new(|| Regex::new(r"^\s*=\s*([0-9]+)\s*[,;)]").unwrap());
         static RANGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*(\d+)\s*:\s*(\d+)\s*\]").unwrap());
-        static PARAM_RANGE: LazyLock<Regex> =
+        static WIDTH_RANGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*([\w$]+)\s*-\s*1\s*:\s*0\s*\]").unwrap());
 
         let mut widths = HashMap::new();
@@ -197,8 +197,12 @@ impl Dut {
                             left.abs_diff(c[2].parse().ok()?).checked_add(1)
                         })
                         .or_else(|| {
-                            let range = PARAM_RANGE.captures(rest)?;
-                            widths.get(&range[1]).map(|&bits| bits as usize)
+                            let range = WIDTH_RANGE.captures(rest)?;
+                            let bits = &range[1];
+                            bits.parse::<u32>()
+                                .ok()
+                                .or_else(|| widths.get(bits).copied())
+                                .map(|bits| bits as usize)
                         })
                         .filter(|&width| width != 0)
                         .unwrap_or(1);
@@ -993,6 +997,7 @@ mod tests {
         spec.scalar_register_map.insert("src".into(), 0x10);
         for (mode, high, bytes) in [
             (Mode::Hls, "127", 16),
+            (Mode::Hls, "128 - 1", 16),
             (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1", 16),
             (Mode::Hls, "CUSTOM_WIDTH - 1", 12),
             (Mode::Vitis, "127", 12),

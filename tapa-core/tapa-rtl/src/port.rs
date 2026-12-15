@@ -57,16 +57,16 @@ impl Width {
         };
         let endpoint = |expr: &Expression| {
             let (name, offset) = match expr.as_slice() {
-                [name] => match name.parse() {
-                    Ok(value) => return Some(value),
-                    Err(_) => (name, 0),
-                },
+                [name] => (name, 0),
                 [name, op, one] if op == "-" && one == "1" => (name, 1),
                 _ => return expression_as_u32(expr),
             };
-            let name = identifier(name);
-            let parameter = parameters.iter().find(|p| identifier(&p.name) == name)?;
-            expression_as_u32(&parameter.default)?.checked_sub(offset)
+            let value = name.parse::<u32>().ok().or_else(|| {
+                let name = identifier(name);
+                let parameter = parameters.iter().find(|p| identifier(&p.name) == name)?;
+                expression_as_u32(&parameter.default)
+            })?;
+            value.checked_sub(offset)
         };
         let msb = endpoint(&width.msb)?;
         let lsb = endpoint(&width.lsb)?;
@@ -99,8 +99,8 @@ impl Port {
         self.bit_width_with_parameters(&[])
     }
 
-    /// Resolve a range using literal parameter defaults. Along with plain
-    /// integers, accept `PARAM` and `PARAM - 1` at either end of the range.
+    /// Resolve decimal literals and literal parameter defaults at either
+    /// end of the range. Both allow a trailing `- 1`.
     /// Other symbolic expressions and unrepresentable spans return `None`.
     #[must_use]
     pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
