@@ -44,8 +44,7 @@ template <int W1, bool S1, int W2, bool S2>
 struct rtype {
   static constexpr int kAdjustedW1 = W1 + (S2 && !S1 ? 1 : 0);
   static constexpr int kAdjustedW2 = W2 + (S1 && !S2 ? 1 : 0);
-  static constexpr int kPlusW =
-      kAdjustedW1 > kAdjustedW2 ? kAdjustedW1 : kAdjustedW2;
+  static constexpr int kPlusW = std::max(kAdjustedW1, kAdjustedW2);
   static constexpr bool kSigned = S1 || S2;
   static constexpr int kModW2 = kAdjustedW2;
   template <int W, bool S>
@@ -54,14 +53,14 @@ struct rtype {
   using plus = kind<kPlusW + 1, kSigned>;
   using minus = kind<kPlusW + 1, true>;
   using div = kind<W1 + S2, kSigned>;
-  using mod = kind<(W1 < kModW2 ? W1 : kModW2), S1>;
+  using mod = kind<std::min(W1, kModW2), S1>;
   using logic = kind<kPlusW, kSigned>;
   using arg1 = kind<W1, S1>;
   using predicate = bool;
   // HLS promotes narrow operands to int. An unsigned operand at the
   // resulting width makes the operation unsigned, even on a tie.
-  static constexpr int kWider = W1 > W2 ? W1 : W2;
-  static constexpr int kCommonWidth = kWider < 32 ? 32 : kWider;
+  static constexpr int kWider = std::max(W1, W2);
+  static constexpr int kCommonWidth = std::max(kWider, 32);
   static constexpr bool kCommonSigned =
       (S1 || W1 < kCommonWidth) && (S2 || W2 < kCommonWidth);
   using common = kind<kCommonWidth, kCommonSigned>;
@@ -450,8 +449,7 @@ class int_base {
   // radix defaults to 2. Defined after tapa::to_string below.
   std::string to_string(int base = 2, bool sign = S) const;
   typename rtype<1, false, W, S>::minus operator-() const {
-    typename rtype<1, false, W, S>::minus zero(0);
-    return zero - *this;
+    return int_base<1, false>{} - *this;
   }
 
   // ── Compound assignment ─────────────────────────────────────────────
@@ -499,9 +497,10 @@ class int_base {
   // operators and to_string build on it).
   int_base magnitude() const {
     if (!S || !negative()) return *this;
-    int_base t = *this;
-    t.negate();
-    return t;
+    int_base result = *this;
+    internal::sum_limbs</*Subtract=*/true>(int_base{}, result, result.v_);
+    result.v_.trim();
+    return result;
   }
 
   // ── Storage access for the operators and the proxies ────────────────
@@ -567,10 +566,6 @@ class int_base {
     for (int li = storage::count - 1; li >= 0; --li)
       d = d * 18446744073709551616.0 + v_[li];
     return d;
-  }
-  void negate() {
-    internal::sum_limbs</*Subtract=*/true>(int_base{}, *this, v_);
-    v_.trim();
   }
 
   // A shifted limb spans at most two adjacent source limbs. Reading

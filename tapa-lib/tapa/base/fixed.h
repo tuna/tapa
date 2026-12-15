@@ -50,6 +50,7 @@ enum class o_mode {
 // tapa/xilinx/hls/fixed.h aliases the vendor types.
 #if !defined(TAPA_TARGET_XILINX_HLS_)
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -67,9 +68,6 @@ template <int W, int I, q_mode Q, o_mode O, int N>
 class ufixed;
 
 namespace internal {
-
-constexpr int imax(int a, int b) { return a > b ? a : b; }
-constexpr int imin(int a, int b) { return a < b ? a : b; }
 
 constexpr int clamp(int64_t value, int lo, int hi) {
   return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
@@ -214,7 +212,7 @@ class fixed_base {
 
   template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
   fixed_base(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {  // NOLINT
-    assign_raw(x.V, kScale - W2 + I2);
+    *this = x;
   }
 
   template <int W2, bool S2>
@@ -235,8 +233,7 @@ class fixed_base {
                                              std::is_floating_point<T>::value,
                                          int> = 0>
   fixed_base& operator=(T x) {
-    *this = fixed_base(x);
-    return *this;
+    return *this = fixed_base(x);
   }
 
   /// The exact value as a double, which loses bits beyond the mantissa the
@@ -252,8 +249,8 @@ class fixed_base {
     if constexpr (I <= 0) {
       return S && V.get_bit(W - 1) ? -1 : 0;
     } else {
-      return static_cast<int64_t>(internal::quantize<internal::imax(W, 64) + 2>(
-          V, I - W, q_mode::trn_zero));
+      return static_cast<int64_t>(
+          internal::quantize<std::max(W, 64) + 2>(V, I - W, q_mode::trn_zero));
     }
   }
   /// An `int`, as the vendor's: the integer part's low 32 bits.
@@ -267,8 +264,7 @@ class fixed_base {
 #define TAPA_FIXED_COMPOUND(op)              \
   template <typename T>                      \
   fixed_base& operator op## = (const T& x) { \
-    *this = *this op x;                      \
-    return *this;                            \
+    return *this = *this op x;               \
   }
   TAPA_FIXED_COMPOUND(+)
   TAPA_FIXED_COMPOUND(-)
@@ -279,14 +275,8 @@ class fixed_base {
   /// Adds or subtracts 1 as the vendor does: through `+=` or `-=` with a
   /// one of `W - I + 1` unsigned bits, so the type's own quantization and
   /// overflow modes apply.
-  fixed_base& operator++() {
-    *this += fixed_base<W - I + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
-    return *this;
-  }
-  fixed_base& operator--() {
-    *this -= fixed_base<W - I + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
-    return *this;
-  }
+  fixed_base& operator++() { return *this += one(); }
+  fixed_base& operator--() { return *this -= one(); }
   fixed_base operator++(int) {
     const fixed_base old(*this);
     ++*this;
@@ -311,6 +301,9 @@ class fixed_base {
   bool operator!() const { return V.is_zero(); }
 
  private:
+  static auto one() {
+    return fixed_base<fwidth + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
+  }
   static constexpr int64_t kScale = int64_t{W} - I;
 
   template <int W2, bool S2>
@@ -382,7 +375,7 @@ inline decltype(auto) aligned(const fixed_base<W, I, S, Q, O, N>& x) {
             int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
   inline auto operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,   \
                           const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) { \
-    constexpr int f = internal::imax(W1 - I1, W2 - I2);                    \
+    constexpr int f = std::max(W1 - I1, W2 - I2);                          \
     return internal::with_fraction<f>(internal::aligned<f>(lhs)            \
                                           op internal::aligned<f>(rhs));   \
   }
@@ -409,8 +402,8 @@ inline auto operator/(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
   constexpr int f2 = W2 - I2;
   // HLS promotes the scaled raw dividend and the original divisor before
   // division. Widening both to a signed type would change the quotient.
-  return internal::with_fraction<f1 - internal::imin(f2, 0)>(
-      internal::aligned<f1 + internal::imax(f2, 0)>(lhs) / rhs.V);
+  return internal::with_fraction<f1 - std::min(f2, 0)>(
+      internal::aligned<f1 + std::max(f2, 0)>(lhs) / rhs.V);
 }
 
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
@@ -476,7 +469,7 @@ inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
             int I2, bool S2, q_mode Q2, o_mode O2, int N2>                  \
   inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,    \
                           const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {  \
-    constexpr int f = internal::imax(W1 - I1, W2 - I2);                     \
+    constexpr int f = std::max(W1 - I1, W2 - I2);                           \
     using internal::alignment;                                              \
     return internal::aligned<f, alignment::compare_left>(lhs)               \
         op internal::aligned<f, alignment::compare_right>(rhs);             \
@@ -523,10 +516,10 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
   std::string text = minus ? "-" : "";
   // A negative fractional width shifts the W + 1 bits left, discarding
   // any overflow at that width before the whole part widens.
-  u<internal::imax(I, 0) + 1> whole;
+  u<std::max(I, 0) + 1> whole;
   if constexpr (I > 0) whole = pattern >> (W - I);
   text += internal::vendor_text(whole, format, false);
-  constexpr int F = internal::imax(W - I, 1);
+  constexpr int F = std::max(W - I, 1);
   // Sign-extended: an unsigned fraction of a negative value wraps.
   const u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
   if (fraction.is_zero()) return text;
