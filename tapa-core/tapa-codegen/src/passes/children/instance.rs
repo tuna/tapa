@@ -11,7 +11,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::Declarations;
 
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
@@ -69,7 +69,7 @@ pub(super) fn child_mmaps<'a>(
 impl ChildMmap<'_> {
     fn add_bridge(
         &self,
-        module: &mut MutableModule,
+        module: &mut Declarations<'_>,
         bridge: &Bridge,
         reset: &Expr,
     ) -> Result<(), tapa_rtl::BuilderError> {
@@ -118,7 +118,7 @@ pub(super) enum StreamSource<'a> {
 impl ChildInstance<'_> {
     pub(super) fn build<'p, 'm, I: IntoIterator<Item = ChildMmap<'m>>>(
         &self,
-        parent: &mut MutableModule,
+        parent: &mut Declarations<'_>,
         mmaps: impl Fn(&str) -> I,
         source: impl Fn(&str) -> StreamSource<'p>,
         mut view_frame: impl FnMut(&str) -> bool,
@@ -235,7 +235,7 @@ fn stream_signal(ports: Option<&ModulePorts<'_>>, name: &str, suffix: &str) -> S
 impl ChildMmap<'_> {
     fn connect(
         &self,
-        parent: &mut MutableModule,
+        parent: &mut Declarations<'_>,
         port_args: &mut Vec<PortArg>,
         child: &ChildInstance<'_>,
         category: ArgCategory,

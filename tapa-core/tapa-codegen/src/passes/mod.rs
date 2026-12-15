@@ -20,12 +20,11 @@ use tapa_ir::floorplan::Slot;
 use tapa_ir::port::ControlNames;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::{Arg, ArgSource, Task};
-use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::module::{identifier, sanitize_array_name, sanitize_identifier_name};
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
+use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
+use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
-use tapa_rtl::BuilderError::{DuplicatePort, DuplicateSignal};
 use tapa_rtl::{BuilderError, VerilogModule};
 
 use self::axi_pipeline::AxiPipeline;
@@ -156,12 +155,16 @@ fn wire_prefixes(
 
 /// One controller owns a task's launches and completions throughout wiring.
 enum TaskControl<'a> {
-    Local {
-        fsm: MutableModule,
-        wire_prefix: &'a str,
-        rings: &'a [tapa_ir::Ring],
-    },
-    Distributed(DistributedControlPlan),
+    Local(LocalControl<'a>),
+    Distributed(&'a DistributedControlPlan),
+}
+
+struct LocalControl<'a> {
+    fsm: Declarations<'a>,
+    instance: ModuleInstance,
+    wire_prefix: &'a str,
+    rings: &'a [tapa_ir::Ring],
+    completions: Vec<String>,
 }
 
 /// Instrument one upper task in emission order. Distributed control owns
@@ -216,86 +219,73 @@ pub fn instrument_task(
     } else {
         None
     };
-    let retained = parent.as_ref().map_or(0, |m| m.inner.signals.len());
-    let mut control = match distributed {
-        Some(plan) => TaskControl::Distributed(plan),
-        None => TaskControl::Local {
-            fsm: crate::template::fsm_shell(&format!("{name}_fsm"))?,
+    let mut pins = parent.as_mut().map(MutableModule::declarations);
+    let mut fsm = None;
+    let control = if let Some(plan) = &distributed {
+        TaskControl::Distributed(plan)
+    } else {
+        let name = format!("{name}_fsm");
+        let controller = fsm.insert(crate::template::fsm_shell(&name)?);
+        TaskControl::Local(LocalControl {
+            fsm: controller.declarations(),
+            instance: ModuleInstance::new(name, "__tapa_fsm_unit")
+                .with_ports(tapa_protocol::task_handshake().map(passthrough).collect()),
+            completions: Vec::new(),
             wire_prefix: &wires.child,
             rings: &rings,
-        },
+        })
     };
     children::connect(
         interfaces,
         name,
         connections,
-        parent.as_mut(),
-        &mut control,
+        pins.as_mut(),
+        control,
         &pipelines,
         views,
     )?;
-    let mut pins = parent.as_mut().map(MutableModule::declarations);
     let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name)?;
     let empty = ControlNames::default();
     let controls = source.map_or(&empty, |s| &s.controls);
     rings::instantiate_rings(task, &rings, controls, pins.as_mut(), &ring_channels)?;
-    m_axi::add_m_axi_and_crossbars(pins, artifacts, connections, source)?;
-    if let Some(module) = &mut parent {
+    m_axi::add_m_axi_and_crossbars(pins.as_mut(), artifacts, connections, source)?;
+    if let Some(mut pins) = pins {
         for pipeline in pipelines {
-            pipeline.instantiate(module)?;
+            pipeline.instantiate(&mut pins)?;
         }
-        if let TaskControl::Distributed(plan) = &control {
-            plan.instantiate_global(module, &rings);
+        if let Some(plan) = distributed {
+            plan.instantiate_global(&mut pins, &rings)?;
         }
-        check_names(
-            &module.inner.signals,
-            retained,
-            |s| &s.name,
-            DuplicateSignal,
-        )?;
+        if let Some(source) = source.filter(|_| top && state.top_instantiates_control_s_axi()) {
+            s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;
+        }
     }
-    if let TaskControl::Local { fsm, .. } = control {
-        check_names(&fsm.inner.ports, 0, |p| &p.name, DuplicatePort)?;
-        check_names(&fsm.inner.signals, 0, |s| &s.name, DuplicateSignal)?;
+    if let Some(fsm) = fsm {
         artifacts.add_rtl(&fsm.inner.name, fsm.emit()?)?;
     }
-    if let Some(mut module) = parent {
-        if let Some(source) = source.filter(|_| top && state.top_instantiates_control_s_axi()) {
-            s_axi::instantiate_top_control_s_axi(name, task, source, &mut module)?;
-        }
+    if let Some(module) = parent {
         artifacts.add_rtl(name, module.emit()?)?;
     }
     Ok(())
 }
 
-fn add_wire(module: &mut MutableModule, name: impl Into<String>, bits: u32) {
-    module
-        .inner
-        .signals
-        .push(Signal::new(name, Wire, Width::bits(bits)));
+fn add_wire(
+    module: &mut Declarations<'_>,
+    name: impl Into<String>,
+    bits: u32,
+) -> Result<(), BuilderError> {
+    module.add_signal(Signal::new(name, Wire, Width::bits(bits)))
 }
 
-/// Controllers and pipelines append declarations directly in RTL order.
-/// Check each new name once, allowing repeated original HLS declarations
-/// and keeping port and storage names in separate namespaces.
-fn check_names<T>(
-    entries: &[T],
-    retained: usize,
-    name: impl Fn(&T) -> &str,
-    duplicate: fn(String) -> BuilderError,
-) -> Result<(), BuilderError> {
-    let mut seen = HashSet::with_capacity(entries.len());
-    let (original, added) = entries.split_at(retained);
-    seen.extend(original.iter().map(&name).map(identifier));
-    for name in added.iter().map(name) {
-        if name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
-        if !seen.insert(identifier(name)) {
-            return Err(duplicate(name.to_owned()));
-        }
-    }
-    Ok(())
+/// One control pipeline stage, for local FSMs and retained scopes.
+fn register(output: &str, value: Expr) -> AlwaysBlock {
+    AlwaysBlock::posedge(
+        tapa_protocol::HANDSHAKE_CLK,
+        vec![Statement::NonblockingAssign {
+            lhs: Expr::ident(output),
+            rhs: value,
+        }],
+    )
 }
 
 /// Check the physical FIFO capacity before emitting a handshake pipeline.

@@ -397,7 +397,7 @@ pub(super) fn slave_signal(prefix: &str, port: &AxiPort, widths: Option<(u32, u3
 
 /// Unused high bits of an output ID are driven low on a wider shared bus.
 pub(super) fn pad_slave_ids(
-    module: &mut MutableModule,
+    module: &mut Declarations<'_>,
     wire_prefix: &str,
     target_width: u32,
     child_width: u32,
@@ -438,7 +438,7 @@ fn tie_optional_address_ports(module: &mut Declarations<'_>, name: &str) {
 ///
 /// The caller has checked each connection's geometry.
 pub(crate) fn add_m_axi_and_crossbars(
-    mut module: Option<Declarations<'_>>,
+    mut module: Option<&mut Declarations<'_>>,
     artifacts: &mut crate::ArtifactManifest,
     mmap_conns: &BTreeMap<String, MMapConnection>,
     controls: Option<&ModulePorts<'_>>,

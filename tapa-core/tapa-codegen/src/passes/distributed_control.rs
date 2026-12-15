@@ -13,9 +13,9 @@ use tapa_protocol::{
     HANDSHAKE_CLK, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N,
     HANDSHAKE_START,
 };
-use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
+use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
@@ -245,13 +245,15 @@ impl DistributedControlPlan {
 
     pub(super) fn instantiate_child(
         &self,
-        module: Option<&mut MutableModule>,
+        module: Option<&mut Declarations<'_>>,
         instance: &str,
     ) -> Result<(&InstanceSignals, Option<String>), CodegenError> {
         let child = self.children.get(instance).ok_or_else(|| {
             invalid_floorplan(format!("generated child `{instance}` has no control plan"))
         })?;
-        let reset_n = module.map(|module| self.instantiate(module, child, Wire));
+        let reset_n = module
+            .map(|module| self.instantiate(module, child, Wire))
+            .transpose()?;
         Ok((&child.signals, reset_n))
     }
 
@@ -269,10 +271,10 @@ impl DistributedControlPlan {
 
     fn instantiate(
         &self,
-        module: &mut MutableModule,
+        module: &mut Declarations<'_>,
         child: &ChildControlPlan,
         payload_kind: SignalKind,
-    ) -> String {
+    ) -> Result<String, CodegenError> {
         use ControlChannel::{Completion, Launch, Reset};
 
         let owner = child
@@ -287,10 +289,10 @@ impl DistributedControlPlan {
             signals.handshake()
         };
         for pin in pins {
-            add_wire(module, signals.name(pin), 1);
+            add_wire(module, signals.name(pin), 1)?;
         }
         if !signals.is_autorun {
-            add_wire(module, signals.is_done_name(), 1);
+            add_wire(module, signals.is_done_name(), 1)?;
         }
 
         let wire = |name: &str| self.signal(Some(instance), name);
@@ -300,10 +302,10 @@ impl DistributedControlPlan {
         let local_completion = wire("local_completion");
 
         for name in [&launch_input, &launch_output] {
-            add_wire(module, name, child.launch_width);
+            add_wire(module, name, child.launch_width)?;
         }
-        add_wire(module, &reset_n, 1);
-        add_wire(module, &local_completion, 1);
+        add_wire(module, &reset_n, 1)?;
+        add_wire(module, &local_completion, 1)?;
 
         // Each field enters the bundle at its own width, through a wire of
         // that width: a parent wire wider or narrower than the child's port
@@ -311,7 +313,7 @@ impl DistributedControlPlan {
         let mut launch_fields = Vec::new();
         for (index, field) in child.payload.iter().enumerate().rev() {
             let sized = self.signal(Some(instance), format_args!("field{index}"));
-            add_wire(module, &sized, field.width);
+            add_wire(module, &sized, field.width)?;
             module.drive(&sized, field.source.clone());
             launch_fields.push(Expr::ident(sized));
         }
@@ -325,19 +327,13 @@ impl DistributedControlPlan {
         child.connect(module, Reset, HANDSHAKE_RST_N, &reset_n);
 
         for field in &child.payload {
-            module.inner.signals.push(Signal::new(
+            module.add_signal(Signal::new(
                 &field.output,
                 payload_kind,
                 Width::bits(field.width),
-            ));
+            ))?;
             if payload_kind == Reg {
-                module.add_always(AlwaysBlock::posedge(
-                    HANDSHAKE_CLK,
-                    vec![Statement::NonblockingAssign {
-                        lhs: Expr::ident(&field.output),
-                        rhs: field.source.clone(),
-                    }],
-                ));
+                module.add_always(super::register(&field.output, field.source.clone()));
             } else {
                 module.drive(
                     &field.output,
@@ -355,36 +351,40 @@ impl DistributedControlPlan {
                 &signals.is_done_name(),
             );
         }
-        reset_n
+        Ok(reset_n)
     }
 
-    pub(super) fn instantiate_global(&self, module: &mut MutableModule, rings: &[tapa_ir::Ring]) {
+    pub(super) fn instantiate_global(
+        &self,
+        module: &mut Declarations<'_>,
+        rings: &[tapa_ir::Ring],
+    ) -> Result<(), CodegenError> {
         for scope in self.scopes.values() {
-            self.instantiate(module, &scope.child, Reg);
+            self.instantiate(module, &scope.child, Reg)?;
             self.instantiate_controller(
                 module,
                 Some(&scope.child.signals),
                 &scope.completion_signals,
                 &[],
-            );
+            )?;
         }
-        self.instantiate_controller(module, None, &self.root_completion_signals, rings);
+        self.instantiate_controller(module, None, &self.root_completion_signals, rings)
     }
 
     /// The root and retained scopes use the same controller. Only the
     /// root owns the fabric reset and waits for output rings to drain.
     fn instantiate_controller(
         &self,
-        module: &mut MutableModule,
+        module: &mut Declarations<'_>,
         scope: Option<&InstanceSignals>,
         completions: &[String],
         rings: &[tapa_ir::Ring],
-    ) {
+    ) -> Result<(), CodegenError> {
         let owner = scope.map(InstanceSignals::instance_name);
         let start = self.signal(owner, "start");
         let release = self.signal(owner, "release");
-        add_wire(module, &start, 1);
-        add_wire(module, &release, 1);
+        add_wire(module, &start, 1)?;
+        add_wire(module, &release, 1)?;
         let name = owner.map_or_else(
             || global_controller_instance_name().to_owned(),
             scope_controller_instance_name,
@@ -409,7 +409,7 @@ impl DistributedControlPlan {
             let clear_name = self.signal(None, "children_clear");
             let reset_name = self.fabric_reset_n();
             for name in [&done_name, &clear_name, &reset_name] {
-                add_wire(module, name, 1);
+                add_wire(module, name, 1)?;
             }
             module.drive(&done_name, done);
             module.drive(&clear_name, clear);
@@ -439,6 +439,7 @@ impl DistributedControlPlan {
             handshake(HANDSHAKE_READY),
             handshake(HANDSHAKE_IDLE),
         ]));
+        Ok(())
     }
 }
 
@@ -783,7 +784,7 @@ impl ChildControlPlan {
     /// Launch and reset take the same path. Completion travels back alone.
     fn connect(
         &self,
-        module: &mut MutableModule,
+        module: &mut Declarations<'_>,
         channel: ControlChannel,
         input: &str,
         output: &str,

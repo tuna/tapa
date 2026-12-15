@@ -15,7 +15,7 @@ pub fn instantiate_top_control_s_axi(
     task_name: &str,
     task: &tapa_ir::Task,
     source: &super::ModulePorts<'_>,
-    mm: &mut tapa_rtl::mutation::MutableModule,
+    declarations: &mut tapa_rtl::mutation::Declarations<'_>,
 ) -> Result<(), tapa_rtl::BuilderError> {
     let mut ports = vec![
         PortArg::signal("ACLK", HANDSHAKE_CLK),
@@ -51,7 +51,6 @@ pub fn instantiate_top_control_s_axi(
         .map(|(name, _)| name.as_str())
         .chain(counters.iter().map(|r| r.name.as_str()));
     let pins = HlsPins::new(names, signals, |_, _, _| None);
-    let mut declarations = mm.declarations();
     for (name, width) in &inputs {
         let wire = source.pins.scalar(name).unwrap_or(name);
         declarations.require_wire(wire, *width)?;

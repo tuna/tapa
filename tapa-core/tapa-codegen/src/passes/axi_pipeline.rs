@@ -15,7 +15,7 @@ use super::{add_wire, invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;
 use crate::rtl_state::DirectMmapInterface;
 use tapa_ir::floorplan::{slot_tag, AXI_PIPELINE_DEPTH};
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::Declarations;
 
 type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 
@@ -127,7 +127,7 @@ impl<'a> AxiPipeline<'a> {
         (&self.interface.endpoint.top_port, &self.child_prefix)
     }
 
-    pub(super) fn instantiate(&self, module: &mut MutableModule) -> Result<(), CodegenError> {
+    pub(super) fn instantiate(&self, module: &mut Declarations<'_>) -> Result<(), CodegenError> {
         let top = super::m_axi::wire_prefix(&self.interface.endpoint.top_port);
         for &(channel, level) in &self.body_levels {
             self.add_channel(module, &top, channel, level)?;
@@ -137,7 +137,7 @@ impl<'a> AxiPipeline<'a> {
 
     fn add_channel(
         &self,
-        module: &mut MutableModule,
+        module: &mut Declarations<'_>,
         top_prefix: &str,
         channel: AxiChannel,
         body_level: u32,
@@ -162,7 +162,7 @@ impl<'a> AxiPipeline<'a> {
                 top.push(Expr::ident(format!("{top_prefix}{suffix}")));
                 payload_width += u64::from(width);
             }
-            add_wire(module, wire, width);
+            add_wire(module, wire, width)?;
         }
         let name = display_endpoint(&interface.endpoint);
         let width = interface.channel_widths.physical_width(channel);

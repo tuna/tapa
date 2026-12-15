@@ -5,7 +5,7 @@ use tapa_protocol::{
     HANDSHAKE_START,
 };
 use tapa_rtl::builder::{AlwaysBlock, CaseItem, Expr, Statement};
-use tapa_rtl::mutation::MutableModule;
+use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::Signal;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
@@ -97,7 +97,7 @@ pub fn launch() -> Expr {
 /// The global controller accepts a start in IDLE. Every joined child
 /// holds its completion until the controller enters DONE for a cycle.
 pub fn apply_global_fsm(
-    module: &mut MutableModule,
+    module: &mut Declarations<'_>,
     completions: &[String],
 ) -> Result<(), tapa_rtl::BuilderError> {
     use State::{Done, Idle, Running};
@@ -137,6 +137,7 @@ pub fn apply_global_fsm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::VerilogModule;
 
     #[test]
@@ -145,7 +146,7 @@ mod tests {
         let module = VerilogModule::parse(source).unwrap();
         let mut mm = MutableModule::from_parsed(module);
         apply_global_fsm(
-            &mut mm,
+            &mut mm.declarations(),
             &["child_a__is_done".into(), "child_b__is_done".into()],
         )
         .unwrap();
@@ -182,7 +183,7 @@ mod tests {
         // With no children, RUNNING -> DONE is unconditional.
         let module = VerilogModule::parse(source).unwrap();
         let mut mm = MutableModule::from_parsed(module);
-        apply_global_fsm(&mut mm, &[]).unwrap();
+        apply_global_fsm(&mut mm.declarations(), &[]).unwrap();
         let emitted = mm.emit().unwrap();
         assert!(
             emitted.contains("1'b1"),

@@ -169,10 +169,13 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
-FIFO, ring and AXI wiring share one RTL declaration index per parent.
-It records the first port and first storage declaration for each Verilog
-identifier, including escaped spellings. The index lives only for the
-exclusive borrow of the module. Edits between batches are visible immediately.
+Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
+declaration index per parent. A separate index covers the local FSM.
+Each records the first port and first storage declaration for a Verilog
+identifier, including escaped spellings. A fresh declaration must be unique
+in its namespace. A request for an existing wire or port checks compatibility.
+The index lives only for the exclusive borrow of the module. Edits between
+batches are visible immediately.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend

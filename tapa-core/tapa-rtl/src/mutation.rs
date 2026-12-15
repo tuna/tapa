@@ -59,6 +59,20 @@ impl Declarations<'_> {
             .is_some_and(|p| p.port.is_some())
     }
 
+    /// Declare a fresh port, rejecting duplicate interface entries.
+    pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
+        let key = identifier(&port.name).to_owned();
+        let slot = &mut self.names.entry(key).or_default().port;
+        self.module.add_port_at(port, slot)
+    }
+
+    /// Declare a fresh wire or register, rejecting duplicate storage.
+    pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
+        let key = identifier(&signal.name).to_owned();
+        let slot = &mut self.names.entry(key).or_default().signal;
+        self.module.add_signal_at(signal, slot)
+    }
+
     /// Require a compatible port in the current interface.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
         let key = identifier(&port.name).to_owned();
@@ -87,6 +101,16 @@ impl Declarations<'_> {
     /// Append an instance without ending the declaration batch.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
         self.module.add_instance(instance);
+    }
+
+    /// Append a continuous assignment without ending the declaration batch.
+    pub fn add_assign(&mut self, assign: ContinuousAssign) {
+        self.module.add_assign(assign);
+    }
+
+    /// Append a clocked block without ending the declaration batch.
+    pub fn add_always(&mut self, always: AlwaysBlock) {
+        self.module.add_always(always);
     }
 }
 
@@ -145,12 +169,18 @@ impl MutableModule {
 
     /// Add a port, rejecting duplicates.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
+        let mut pos = self.positions(&port.name);
+        self.add_port_at(port, &mut pos.port)
+    }
+
+    fn add_port_at(&mut self, port: Port, index: &mut Option<usize>) -> Result<(), BuilderError> {
         if port.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.positions(&port.name).port.is_some() {
+        if index.is_some() {
             return Err(BuilderError::DuplicatePort(port.name));
         }
+        *index = Some(self.inner.ports.len());
         self.inner.ports.push(port);
         Ok(())
     }
@@ -190,12 +220,22 @@ impl MutableModule {
 
     /// Add a signal, rejecting duplicates.
     pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
+        let mut pos = self.positions(&signal.name);
+        self.add_signal_at(signal, &mut pos.signal)
+    }
+
+    fn add_signal_at(
+        &mut self,
+        signal: Signal,
+        index: &mut Option<usize>,
+    ) -> Result<(), BuilderError> {
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if self.positions(&signal.name).signal.is_some() {
+        if index.is_some() {
             return Err(BuilderError::DuplicateSignal(signal.name));
         }
+        *index = Some(self.inner.signals.len());
         self.inner.signals.push(signal);
         Ok(())
     }
@@ -425,37 +465,34 @@ mod tests {
     }
 
     #[test]
-    fn add_port_rejects_duplicate() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        let result = mm.add_port(Port::new("ap_clk", Direction::Input, None));
-        assert!(
-            matches!(result, Err(BuilderError::DuplicatePort(_))),
-            "should reject duplicate port, got: {result:?}"
-        );
-    }
+    fn fresh_declarations_reject_duplicates_in_both_namespaces() {
+        use BuilderError::{DuplicatePort, DuplicateSignal, EmptyName};
+        let mut mm = MutableModule::from_parsed(parse_fixture("LowerLevelTask.v"));
+        let port = |name| Port::new(name, Direction::Input, None);
+        let reg = |name| Signal::new(name, Reg, None);
+        assert!(matches!(mm.add_port(port("ap_clk")), Err(DuplicatePort(_))));
+        assert!(matches!(
+            mm.add_signal(reg("ap_done")),
+            Err(DuplicateSignal(_))
+        ));
+        assert!(matches!(mm.add_port(port("")), Err(EmptyName)));
 
-    #[test]
-    fn add_port_rejects_empty_name() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        let result = mm.add_port(Port::new("", Direction::Input, None));
-        assert!(
-            matches!(result, Err(BuilderError::EmptyName)),
-            "should reject empty name"
-        );
-    }
-
-    #[test]
-    fn add_signal_rejects_duplicate() {
-        let module = parse_fixture("LowerLevelTask.v");
-        let mut mm = MutableModule::from_parsed(module);
-        // ap_done is already a signal in LowerLevelTask.v
-        let result = mm.add_signal(Signal::new("ap_done", Reg, None));
-        assert!(
-            matches!(result, Err(BuilderError::DuplicateSignal(_))),
-            "should reject duplicate signal, got: {result:?}"
-        );
+        // A fresh port and its storage can coexist. An escaped spelling
+        // of either must still find the first declaration in the batch.
+        let mut batch = mm.declarations();
+        assert!(matches!(batch.add_signal(reg("")), Err(EmptyName)));
+        batch.add_port(port("flag")).unwrap();
+        batch.add_signal(reg(r"\flag ")).unwrap();
+        assert!(matches!(
+            batch.add_port(port(r"\flag")),
+            Err(DuplicatePort(_))
+        ));
+        assert!(matches!(
+            batch.add_signal(reg("flag")),
+            Err(DuplicateSignal(_))
+        ));
+        batch.require_port(port("flag")).unwrap();
+        batch.require_wire("flag", 1).unwrap_err();
     }
 
     #[test]

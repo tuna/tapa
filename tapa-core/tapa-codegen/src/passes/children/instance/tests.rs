@@ -35,9 +35,10 @@ fn check_instance(
         args: &args,
     }
     .build(
-        &mut MutableModule::from_interface(
+        &mut tapa_rtl::mutation::MutableModule::from_interface(
             VerilogModule::parse("module parent(); endmodule").unwrap(),
-        ),
+        )
+        .declarations(),
         |port| {
             let parent = args[port].name().unwrap();
             [ChildMmap {
