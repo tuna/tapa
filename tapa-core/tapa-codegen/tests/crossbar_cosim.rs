@@ -407,6 +407,7 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
                 "axi_crossbar_wr.v",
                 "axi_register_rd.v",
                 "axi_register_wr.v",
+                "tapa_axi_register_channel.v",
                 "arbiter.v",
                 "priority_encoder.v",
             ],

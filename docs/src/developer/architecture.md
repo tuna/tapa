@@ -169,6 +169,12 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
+The crossbar's read and write register slices use one
+`tapa_axi_register_channel` per AXI channel. Each channel moves its payload
+and sidebands together. Register type 0 bypasses storage, 1 inserts a
+single slot and higher values use a skid buffer. Synchronous reset clears
+the handshake state while the payload registers keep their clock enables.
+
 Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
 declaration index per parent. A separate index covers the local FSM.
 Each records the first port and first storage declaration for a Verilog

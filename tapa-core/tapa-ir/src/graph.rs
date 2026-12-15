@@ -171,6 +171,7 @@ pub const SUPPORT_MODULES: &[&str] = &[
     "relay_station",
     "ring_count",
     "stream_to_axis_adapter",
+    "tapa_axi_register_channel",
     "tapa_control_pipeline",
     "tapa_control_pipeline_stage",
     "tapa_global_controller",
