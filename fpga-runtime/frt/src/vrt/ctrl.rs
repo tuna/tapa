@@ -19,7 +19,6 @@ const FINISH_POLL: Duration = Duration::from_millis(1);
 /// Register bindings and the lifecycle shared by the board and simulator.
 pub(super) struct Control<B: Backend> {
     kernel: Kernel,
-    scalars: BTreeMap<u32, u64>,
     state: ExecutionState,
     // Drop device allocations before the connection that owns them.
     pub(super) buffers: BTreeMap<u32, (HostBuffer, B::Buffer)>,
@@ -30,7 +29,6 @@ impl<B: Backend> Control<B> {
     pub(super) fn new(kernel: Kernel, backend: B) -> Self {
         Self {
             kernel,
-            scalars: BTreeMap::new(),
             state: ExecutionState::Idle,
             buffers: BTreeMap::new(),
             backend,
@@ -42,8 +40,8 @@ impl<B: Backend> Control<B> {
         let mut words = Vec::with_capacity(self.kernel.args.len());
         for arg in self.kernel.args.iter().filter(|arg| arg.writable) {
             let (kind, value) = match arg.kind {
-                ArgKind::Scalar => ("scalar", self.scalars.get(&arg.index).copied()),
-                ArgKind::Buffer => (
+                ArgKind::Scalar(value) => ("scalar", value),
+                ArgKind::Buffer(_) => (
                     "buffer",
                     self.buffers.get(&arg.index).map(|(_, b)| B::address(b)),
                 ),
@@ -102,9 +100,7 @@ impl<B: Backend> Device for Control<B> {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
         self.state
             .ensure_not_running("change an argument", B::LABEL)?;
-        let value = self.kernel.scalar_value(index, value)?;
-        self.scalars.insert(index, value);
-        Ok(())
+        self.kernel.bind_scalar(index, value)
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {

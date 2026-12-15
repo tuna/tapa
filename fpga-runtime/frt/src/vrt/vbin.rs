@@ -32,10 +32,12 @@ pub(super) enum ShellType {
     Compute = 2,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ArgKind {
-    Scalar,
-    Buffer,
+    /// Register value once the host has bound the scalar.
+    Scalar(Option<u64>),
+    /// AXI port, if named by the system map.
+    Buffer(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,14 +57,13 @@ pub(super) struct Arg {
     pub(super) address: u64,
     pub(super) bits: u32,
     pub(super) writable: bool,
-    port: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Kernel {
     pub(super) name: String,
     pub(super) base_address: u64,
-    pub(super) args: Vec<Arg>,
+    pub(super) args: Box<[Arg]>,
     /// AXI port to its typed memory target.
     pub(super) connections: BTreeMap<String, MemoryTarget>,
 }
@@ -89,37 +90,22 @@ impl Kernel {
         Ok(())
     }
 
-    fn arg(&self, index: u32) -> Result<&Arg> {
-        let Ok(pos) = self.args.binary_search_by_key(&index, |arg| arg.index) else {
-            return Err(FrtError::Vrt(format!("unknown VRT argument index {index}")));
-        };
-        Ok(&self.args[pos])
-    }
-
-    fn memory_target(&self, arg: &Arg) -> Result<MemoryTarget> {
-        let port = arg.port.as_deref().ok_or_else(|| {
-            FrtError::Vrt(format!(
-                "buffer argument {} (`{}`) has no AXI port",
-                arg.index, arg.name
-            ))
-        })?;
-        self.connections.get(port).copied().ok_or_else(|| {
-            FrtError::Vrt(format!(
-                "kernel `{}` has no memory connection for port `{port}`",
-                self.name
-            ))
-        })
+    fn position(&self, index: u32) -> Result<usize> {
+        self.args
+            .binary_search_by_key(&index, |arg| arg.index)
+            .map_err(|_insertion| FrtError::Vrt(format!("unknown VRT argument index {index}")))
     }
 
     /// Zero-pad one scalar to its register image before staging it.
-    pub(super) fn scalar_value(&self, index: u32, value: &[u8]) -> Result<u64> {
-        let arg = self.arg(index)?;
-        if arg.kind != ArgKind::Scalar {
+    pub(super) fn bind_scalar(&mut self, index: u32, value: &[u8]) -> Result<()> {
+        let pos = self.position(index)?;
+        let arg = &mut self.args[pos];
+        let ArgKind::Scalar(slot) = &mut arg.kind else {
             return Err(FrtError::Vrt(format!(
                 "argument {index} (`{}`) is not a scalar",
                 arg.name
             )));
-        }
+        };
         if value.len() > arg.bits.div_ceil(8) as usize {
             return Err(FrtError::Vrt(format!(
                 "{}-byte value does not fit the {}-bit register at {:#x}",
@@ -128,7 +114,8 @@ impl Kernel {
                 arg.address
             )));
         }
-        Ok(u64::from_le_bytes(frt_cosim::metadata::scalar_word(value)))
+        *slot = Some(u64::from_le_bytes(frt_cosim::metadata::scalar_word(value)));
+        Ok(())
     }
 
     /// Reject an invalid buffer binding and resolve its memory target and
@@ -140,14 +127,25 @@ impl Kernel {
         index: u32,
         bytes: usize,
     ) -> Result<(MemoryTarget, u64)> {
-        let arg = self.arg(index)?;
-        if arg.kind != ArgKind::Buffer || arg.bits != 64 {
+        let arg = &self.args[self.position(index)?];
+        let (ArgKind::Buffer(port), 64) = (&arg.kind, arg.bits) else {
             return Err(FrtError::Vrt(format!(
                 "argument {index} (`{}`) is not a 64-bit buffer pointer",
                 arg.name
             )));
-        }
-        let target = self.memory_target(arg)?;
+        };
+        let port = port.as_deref().ok_or_else(|| {
+            FrtError::Vrt(format!(
+                "buffer argument {index} (`{}`) has no AXI port",
+                arg.name
+            ))
+        })?;
+        let target = self.connections.get(port).copied().ok_or_else(|| {
+            FrtError::Vrt(format!(
+                "kernel `{}` has no memory connection for port `{port}`",
+                self.name
+            ))
+        })?;
         let size = u64::try_from(bytes)
             .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
         Ok((target, if size == 0 { PLACEHOLDER_BYTES } else { size }))
@@ -429,7 +427,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         .entries
         .into_iter()
         .map(|arg| parse_arg(arg, base_address))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Box<[_]>>>()?;
     args.sort_by_key(|arg| arg.index);
     if let Some(pair) = args.windows(2).find(|pair| pair[0].index == pair[1].index) {
         return Err(FrtError::Vrt(format!(
@@ -468,8 +466,11 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
 fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
     let index = parse_u32(&raw.index, "argument idx")?;
     let kind = match raw.kind.trim() {
-        "scalar" => ArgKind::Scalar,
-        "buffer" => ArgKind::Buffer,
+        "scalar" => ArgKind::Scalar(None),
+        "buffer" => {
+            let port = raw.port.trim();
+            ArgKind::Buffer((!port.is_empty()).then(|| port.to_owned()))
+        }
         other => {
             return Err(FrtError::Vrt(format!(
                 "argument {index} has unsupported type `{other}`"
@@ -510,7 +511,6 @@ fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
         address: base + u64::from(offset),
         bits,
         writable: parse_bool(&raw.writable, "argument w")?,
-        port: (!raw.port.trim().is_empty()).then(|| raw.port.trim().to_owned()),
     })
 }
 
@@ -638,7 +638,7 @@ mod tests {
             assert_eq!(vbin.kernel.name, "VecAdd_0");
             assert_eq!(vbin.kernel.base_address, 0x202_0000_0000);
             assert_eq!(vbin.kernel.args.len(), 3);
-            assert_eq!(vbin.kernel.args[2].kind, ArgKind::Scalar);
+            assert_eq!(vbin.kernel.args[2].kind, ArgKind::Scalar(None));
             assert_eq!(vbin.kernel.connections["m_axi_a"], MemoryTarget::Hbm(0));
             assert_eq!(vbin.kernel.connections["m_axi_b"], MemoryTarget::Ddr);
             assert_eq!(vbin.pdi_paths.len(), 1);
@@ -727,16 +727,12 @@ mod tests {
     fn register_writes_zero_pad_narrow_values() {
         for (bits, bytes) in [(0, 4), (16, 2), (32, 4), (33, 5), (64, 8)] {
             let xml = VADD_MAP.replace(r#"range="64""#, &format!(r#"range="{bits}""#));
-            let kernel = parse_system_map(&xml).expect("valid register width").kernel;
-            assert_eq!(
-                kernel.scalar_value(2, &[0x34, 0x12]).expect("u16 scalar"),
-                0x1234
-            );
-            kernel
-                .scalar_value(2, &[1; 8][..bytes])
-                .expect("value fits");
+            let mut kernel = parse_system_map(&xml).expect("valid register width").kernel;
+            kernel.bind_scalar(2, &[0x34, 0x12]).expect("u16 scalar");
+            assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(0x1234)));
+            kernel.bind_scalar(2, &[1; 8][..bytes]).expect("value fits");
             assert!(kernel
-                .scalar_value(2, &[1; 9][..=bytes])
+                .bind_scalar(2, &[1; 9][..=bytes])
                 .expect_err("wide scalar")
                 .to_string()
                 .contains("does not fit"));
