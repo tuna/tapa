@@ -622,13 +622,12 @@ impl<'g> StreamProjection<'g> {
                 return Ok(BundleUses::new());
             }
             ports.add(owner, task);
-            'binding: for binding in ports.bindings(owner, task) {
-                let (child, index, call) = binding.invocation;
-                let port = binding.port_name;
+            'binding: for arg @ (invocation, port, argument) in task.arguments() {
+                let (child, index, call) = invocation;
                 let Some(uses) = scopes.get(child).and_then(|scope| scope.get(port)) else {
                     continue;
                 };
-                let argument = binding.argument;
+                let binding = ports.binding(owner, arg);
                 let source = argument.name().and_then(|name| task.fifos.get(name));
                 if let Err(error) = binding.validate(owner, source) {
                     if inspect {
@@ -670,7 +669,7 @@ impl<'g> StreamProjection<'g> {
                     if !inspect {
                         // Direct lowering may start with an unchecked graph.
                         ports
-                            .binding(owner, (binding.invocation, lane, &arg))
+                            .binding(owner, (invocation, lane, &arg))
                             .validate(owner, fifo)?;
                     }
                     lanes.push((lane.clone(), arg));

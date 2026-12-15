@@ -172,13 +172,14 @@ impl<'g> PortDeclarations<'g> {
         if fifos.is_empty() {
             return fifos;
         }
-        for binding in self.bindings(owner, parent) {
-            let Some((name, role)) = binding.argument.stream_endpoint() else {
+        for arg @ (_, _, argument) in parent.arguments() {
+            let Some((name, role)) = argument.stream_endpoint() else {
                 continue;
             };
             let Some(fifo) = fifos.get_mut(name) else {
                 continue;
             };
+            let binding = self.binding(owner, arg);
             let (end, width) = role.select(
                 (&mut fifo.producer, &mut fifo.producer_width),
                 (&mut fifo.consumer, &mut fifo.consumer_width),
