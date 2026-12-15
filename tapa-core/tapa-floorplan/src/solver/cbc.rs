@@ -155,6 +155,7 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
     }
 
     let lower = header.to_ascii_lowercase();
+    let reported = lower.split_once("objective value");
     let status = if lower.starts_with("optimal") {
         LpStatus::Optimal
     } else if lower.starts_with("infeasible") || lower.starts_with("integer infeasible") {
@@ -162,7 +163,7 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
     } else if lower.starts_with("unbounded") {
         LpStatus::Unbounded
     } else if lower.starts_with("stopped") {
-        if lower.contains("no integer solution") || !lower.contains("objective value") {
+        if lower.contains("no integer solution") || reported.is_none() {
             LpStatus::NotSolved
         } else {
             LpStatus::Feasible
@@ -173,36 +174,37 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
         )));
     };
 
-    let objective = if matches!(status, LpStatus::Optimal | LpStatus::Feasible) {
-        parse_objective(header).ok_or_else(|| {
-            SolverError::BadOutput(format!(
-                "CBC reported an incumbent without an objective: `{header}`",
-            ))
-        })?
-    } else {
-        parse_objective(header).unwrap_or(0.0)
+    let mut solution = LpSolution {
+        status,
+        objective: 0.0,
+        values: HashMap::new(),
     };
-    if !objective.is_finite() {
-        return Err(SolverError::BadOutput(
-            "CBC reported a non-finite objective".to_string(),
-        ));
+    if let Some(value) =
+        reported.and_then(|(_, text)| text.split_whitespace().next()?.parse::<f64>().ok())
+    {
+        if !value.is_finite() {
+            return Err(SolverError::BadOutput(
+                "CBC reported a non-finite objective".to_string(),
+            ));
+        }
+        solution.objective = value;
+    } else if solution.is_found() {
+        return Err(SolverError::BadOutput(format!(
+            "CBC reported an incumbent without an objective: `{header}`",
+        )));
     }
 
-    let mut values = HashMap::new();
     for (line_index, line) in lines.enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let (var, value) = parse_value_line(line).map_err(|message| {
+        let Some((var, value)) = parse_value_line(line).map_err(|message| {
             SolverError::BadOutput(format!(
                 "invalid CBC value on line {}: {message}",
                 line_index + 2,
             ))
-        })?;
-        let Some(var) = var else {
+        })?
+        else {
             continue;
         };
-        if values.insert(var, value).is_some() {
+        if solution.values.insert(var, value).is_some() {
             return Err(SolverError::BadOutput(format!(
                 "CBC listed variable x{} more than once",
                 var.0,
@@ -210,16 +212,14 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
         }
     }
 
-    Ok(LpSolution {
-        status,
-        objective,
-        values,
-    })
+    Ok(solution)
 }
 
-fn parse_value_line(line: &str) -> Result<(Option<LpVar>, f64), String> {
+fn parse_value_line(line: &str) -> Result<Option<(LpVar, f64)>, String> {
     let mut tokens = line.split_whitespace();
-    let first = tokens.next().ok_or_else(|| "empty line".to_string())?;
+    let Some(first) = tokens.next() else {
+        return Ok(None);
+    };
     let index = if first == "**" {
         tokens
             .next()
@@ -250,19 +250,7 @@ fn parse_value_line(line: &str) -> Result<(Option<LpVar>, f64), String> {
     if !value.is_finite() {
         return Err(format!("non-finite value `{value}` for `{name}`"));
     }
-    Ok((var, value))
-}
-
-/// Pull the objective off a header like `Optimal - objective value 12.0`.
-fn parse_objective(header: &str) -> Option<f64> {
-    let lower = header.to_ascii_lowercase();
-    let offset = lower.find("objective value")? + "objective value".len();
-    header
-        .get(offset..)?
-        .split_whitespace()
-        .next()?
-        .parse::<f64>()
-        .ok()
+    Ok(var.map(|var| (var, value)))
 }
 
 /// Fail a solver test when the CBC binary is not installed.
