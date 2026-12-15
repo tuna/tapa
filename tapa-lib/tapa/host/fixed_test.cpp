@@ -86,6 +86,11 @@ TEST(FixedTest, OverflowModes) {
   EXPECT_EQ((fixed<4, 4, q_mode::trn, o_mode::sat>(-100).V), i<4>(-8));
   // Symmetric saturation gives up the extra negative value.
   EXPECT_EQ((fixed<4, 4, q_mode::trn, o_mode::sat_sym>(-100).V), i<4>(-7));
+  // At width one Vitis keeps the sign bit for both -1 and underflow.
+  using OneBit = fixed<1, 1, q_mode::trn, o_mode::sat_sym>;
+  EXPECT_EQ(OneBit(-1).V, i<1>(-1));
+  EXPECT_EQ(OneBit(-8).V, i<1>(-1));
+  EXPECT_EQ(OneBit(1).V, i<1>(0));
   EXPECT_EQ((fixed<4, 4, q_mode::trn, o_mode::sat_zero>(100).V), i<4>(0));
   EXPECT_EQ((fixed<4, 4, q_mode::trn, o_mode::sat_zero>(-100).V), i<4>(0));
   // Wrapping keeps the low bits: 100 mod 16 == 4.

@@ -637,7 +637,7 @@ class ufixed;  // unsigned
 | `wrap_sm` | `AP_WRAP_SM` | sign-magnitude wrap; signed types only |
 | `sat` | `AP_SAT` | clamp to the largest representable magnitude |
 | `sat_zero` | `AP_SAT_ZERO` | replace with zero |
-| `sat_sym` | `AP_SAT_SYM` | clamp to a range symmetric about zero |
+| `sat_sym` | `AP_SAT_SYM` | clamp to a range symmetric about zero, except that signed one-bit results retain both raw values (−1 and 0) |
 
 `+`, `-` and `*` widen to keep the result exact. The result uses the
 default quantization and overflow modes. In software simulation a builtin

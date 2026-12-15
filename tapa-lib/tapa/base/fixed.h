@@ -131,7 +131,8 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   const i<Wq> one(1);
   const i<Wq> hi((one << (width - sign)) - one);
   i<Wq> lo = sign ? i<Wq>(-(one << (width - 1))) : i<Wq>(0);
-  if (sign && overflow == o_mode::sat_sym) lo = lo + one;
+  // Vitis sets the low bit of the minimum. At width one it is already set.
+  if (sign && overflow == o_mode::sat_sym) lo.set_bit(0, true);
   if (raw >= lo && raw <= hi) return raw;
   if (overflow == o_mode::sat_zero) return i<Wq>(0);
   if (overflow == o_mode::sat || overflow == o_mode::sat_sym)
