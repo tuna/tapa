@@ -116,49 +116,39 @@ void bulk_copy(U& dst, const U& src) {
   }
 }
 
-// `istream<T>::read(dst, n)` on every target with a stream port.
-template <typename T, typename U, typename Stream>
-void bulk_read(Stream& s, U* dst, int n) {
+// Each step gathers one group from the source, then scatters the
+// same bytes to the destination. Matching types transfer directly,
+// without a temporary array or bit cast.
+template <bool Write, typename T, typename U, typename Stream>
+void bulk_transfer(Stream& s, std::conditional_t<Write, const U, U>* data,
+                   int n) {
   TAPA_PRAGMA(HLS inline)
   using layout = bulk_layout<T, U>;
   for (int i = 0; i < n; i += layout::kValues) {
     TAPA_PRAGMA(HLS pipeline II = 1)
     if constexpr (std::is_same<T, U>::value) {
-      dst[i] = s.read();
+      if constexpr (Write)
+        s.write(data[i]);
+      else
+        data[i] = s.read();
     } else {
-      typename layout::elements parts;
-      for (int k = 0; k < layout::kElements; ++k) {
+      // Read T into U. Reverse the grouping to write U into T.
+      using order = std::conditional_t<Write, bulk_layout<U, T>, layout>;
+      typename order::elements source;
+      for (int k = 0; k < order::kElements; ++k) {
         TAPA_PRAGMA(HLS unroll)
-        parts[k] = s.read();
+        if constexpr (Write)
+          bulk_copy(source[k], data[i + k]);
+        else
+          source[k] = s.read();
       }
-      const auto values = ::tapa::bit_cast<typename layout::values>(parts);
-      for (int k = 0; k < layout::kValues; ++k) {
+      const auto dest = ::tapa::bit_cast<typename order::values>(source);
+      for (int k = 0; k < order::kValues; ++k) {
         TAPA_PRAGMA(HLS unroll)
-        bulk_copy(dst[i + k], values[k]);
-      }
-    }
-  }
-}
-
-// `ostream<T>::write(src, n)` on every target with a stream port.
-template <typename T, typename U, typename Stream>
-void bulk_write(Stream& s, const U* src, int n) {
-  TAPA_PRAGMA(HLS inline)
-  using layout = bulk_layout<T, U>;
-  for (int i = 0; i < n; i += layout::kValues) {
-    TAPA_PRAGMA(HLS pipeline II = 1)
-    if constexpr (std::is_same<T, U>::value) {
-      s.write(src[i]);
-    } else {
-      typename layout::values values;
-      for (int k = 0; k < layout::kValues; ++k) {
-        TAPA_PRAGMA(HLS unroll)
-        bulk_copy(values[k], src[i + k]);
-      }
-      const auto parts = ::tapa::bit_cast<typename layout::elements>(values);
-      for (int k = 0; k < layout::kElements; ++k) {
-        TAPA_PRAGMA(HLS unroll)
-        s.write(parts[k]);
+        if constexpr (Write)
+          s.write(dest[k]);
+        else
+          bulk_copy(data[i + k], dest[k]);
       }
     }
   }

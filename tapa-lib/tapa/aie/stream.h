@@ -134,7 +134,7 @@ struct frame_cursor {
   }
   // Transfer whole runs directly in tile memory. A scalar access may
   // have left us between the boundaries of wider values. In that case,
-  // or when a value straddles frames, let bulk_read/bulk_write move
+  // or when a value straddles frames, let bulk_transfer move
   // complete stream elements through the ordinary cursor instead.
   template <typename T, typename U>
   TAPA_AIE_INLINE bool copy_values(U* values, int n) {
@@ -215,7 +215,7 @@ class istream {
   }
   template <typename U>
   TAPA_AIE_INLINE void read(U* dst, int n) {
-    internal::bulk_read<T>(*this, dst, n);
+    internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
   }
 
  private:
@@ -240,7 +240,7 @@ class ostream {
   }
   template <typename U>
   TAPA_AIE_INLINE void write(const U* src, int n) {
-    internal::bulk_write<T>(*this, src, n);
+    internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
   }
 
  private:
@@ -378,7 +378,7 @@ class iframe {
   template <typename U>
   TAPA_AIE_INLINE void read(U* dst, int n) {
     if (!cursor_.template copy_values<T>(dst, n)) {
-      internal::bulk_read<T>(*this, dst, n);
+      internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
     }
   }
   // A final frame may be padded; unread padding is discarded on release.
@@ -409,7 +409,7 @@ class oframe {
   template <typename U>
   TAPA_AIE_INLINE void write(const U* src, int n) {
     if (!cursor_.template copy_values<T>(src, n)) {
-      internal::bulk_write<T>(*this, src, n);
+      internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
     }
   }
   // Zero-pad and release any final partial frame.

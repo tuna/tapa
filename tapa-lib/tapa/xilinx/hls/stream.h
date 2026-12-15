@@ -113,7 +113,7 @@ class tapa_stream {
   template <typename U>
   void read(U* dst, int n) {
 #pragma HLS inline
-    internal::bulk_read<T>(*this, dst, n);
+    internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
   }
 
   bool try_open() {
@@ -154,7 +154,7 @@ class tapa_stream {
   template <typename U>
   void write(const U* src, int n) {
 #pragma HLS inline
-    internal::bulk_write<T>(*this, src, n);
+    internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
   }
 
   bool try_close() {
