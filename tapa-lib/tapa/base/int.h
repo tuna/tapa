@@ -236,23 +236,31 @@ inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
   }
 }
 
-// A shifted limb spans at most two adjacent source limbs. Read the
-// extended source before narrowing, even for a one-limb destination.
+// Copy bits starting at `from` into [lo, hi]. Only slice writes can alias,
+// as in x(hi, lo) = x. They copy toward higher bits, so start at the top.
+template <int W, typename A>
+inline void copy_bits(limbs<W>& out, int lo, int hi, const A& x, int64_t from) {
+  // Split even a negative offset into a whole number of limbs and a
+  // right shift of 0 to 63 bits. Read at most two extended limbs.
+  const auto offset = from - lo;
+  const int bits = static_cast<uint64_t>(offset) & 63;
+  const int whole = static_cast<int>((offset - bits) / 64);
+  const int first = lo >> 6, last = hi >> 6;
+  for (int li = last; li >= first; --li) {
+    const int src = li + whole;
+    uint64_t word = x.extended_limb(src) >> bits;
+    if (bits) word |= x.extended_limb(src + 1) << (64 - bits);
+    auto mask = ~uint64_t(0);
+    if (li == first) mask <<= lo & 63;
+    if (li == last) mask &= ~uint64_t(0) >> (63 - (hi & 63));
+    out[li] = (out[li] & ~mask) | (word & mask);
+  }
+}
+
 template <int W, typename A>
 inline limbs<W> shift_limbs(const A& x, uint32_t count, bool left) {
-  const int whole = static_cast<int>(count >> 6);
-  const int bits = static_cast<int>(count & 63);
   limbs<W> out{};
-  for (int li = 0; li < limbs<W>::count; ++li) {
-    const int src = left ? li - whole : li + whole;
-    uint64_t word = x.extended_limb(src);
-    if (bits) {
-      word = left ? (word << bits) | (x.extended_limb(src - 1) >> (64 - bits))
-                  : (word >> bits) | (x.extended_limb(src + 1) << (64 - bits));
-    }
-    out[li] = word;
-  }
-  out.trim();
+  internal::copy_bits(out, 0, W - 1, x, left ? -int64_t{count} : count);
   return out;
 }
 
@@ -318,8 +326,7 @@ class int_base {
   // Truncating on narrowing, value-preserving on widening.
   template <int W2, bool S2>
   int_base(const int_base<W2, S2>& x) {
-    for (int li = 0; li < storage::count; ++li) v_[li] = x.extended_limb(li);
-    v_.trim();
+    internal::copy_bits(v_, 0, W - 1, x, 0);
   }
   template <int W2, bool S2>
   int_base(const range_ref<W2, S2>& x) : int_base(x.value()) {}
@@ -390,7 +397,10 @@ class int_base {
   }
   internal::slice_value<W, S> operator()(int hi, int lo) const& {
     internal::slice_value<W, S> bits;
-    for (int b = lo; b <= hi; ++b) bits.set_bit(b - lo, get_bit(b));
+    if (hi >= lo) {
+      assert(lo >= 0 && hi < W);
+      internal::copy_bits(bits.raw(), 0, hi - lo, *this, lo);
+    }
     return bits;
   }
   range_ref<W, S> range(int hi, int lo) & { return (*this)(hi, lo); }
@@ -850,10 +860,7 @@ class range_ref {
   TAPA_INT_PROXY_ASSIGN(range_ref)
   template <int W2, bool S2>
   range_ref& operator=(const int_base<W2, S2>& x) {
-    // Widen or truncate once, before writing any bit. In x(7, 1) = x,
-    // the first write would otherwise overwrite the next source bit.
-    const u<W> bits(x);
-    for (int b = lo_; b <= hi_; ++b) ref_.set_bit(b, bits.get_bit(b - lo_));
+    internal::copy_bits(ref_.raw(), lo_, hi_, x, 0);
     return *this;
   }
   template <int W2, bool S2>

@@ -232,6 +232,11 @@ TEST(IntTest, SliceWrite) {
   tapa::u<8> x = 5;
   x(7, 1) = x;
   EXPECT_EQ(x, 11);
+
+  // The top limb needs bit 63 before the lower limb overwrites it.
+  tapa::u<65> wide = uint64_t{1} << 63;
+  wide(64, 1) = wide;
+  EXPECT_TRUE(wide[64]);
 }
 
 TEST(IntTest, SliceAsIndex) {
