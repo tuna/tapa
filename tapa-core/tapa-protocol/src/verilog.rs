@@ -46,6 +46,15 @@ pub fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// Digit separators do not affect the value of an unsigned literal.
+pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
+    if word.contains('_') {
+        word.replace('_', "").into()
+    } else {
+        word.into()
+    }
+}
+
 /// Read one packed range endpoint. HLS uses a decimal literal or a
 /// parameter, optionally minus one. Leave the delimiter for the caller
 /// to check so a prefix of an opaque expression cannot supply a width.
@@ -60,11 +69,7 @@ pub fn port_bound<'a>(
     let _ = words.next_if_eq(&"+");
     let word = words.next()?;
     let mut value = if word.as_bytes().first()?.is_ascii_digit() {
-        if word.contains('_') {
-            word.replace('_', "").parse().ok()?
-        } else {
-            word.parse().ok()?
-        }
+        digits(word).parse().ok()?
     } else {
         u64::from(parameter(
             word.strip_prefix('\\').map_or(word, str::trim_ascii_end),

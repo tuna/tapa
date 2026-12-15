@@ -601,6 +601,9 @@ input is named `next_q` alongside `q`. AXIS inputs refill when empty.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.
+Packaging and cosimulation read the same control register offsets. Digit
+separators in a hexadecimal address leave its value unchanged, so
+`8'h1_c` and `8'h1c` both select byte 28.
 A frame ring can also issue a read during the run. The drivers sample
 address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.

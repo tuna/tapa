@@ -381,8 +381,9 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
             _ => name,
         };
         let (_, hex) = value.split_once(['h', 'H'])?;
-        let hex = &hex[..hex.bytes().take_while(u8::is_ascii_hexdigit).count()];
-        Some((name, u32::from_str_radix(hex, 16).ok()?))
+        let (digits, _) = verilog::tokens(hex, |c| !c.is_ascii_hexdigit() && c != '_').next()?;
+        let offset = u32::from_str_radix(&verilog::digits(digits), 16).ok()?;
+        Some((name, offset))
     });
     let mut map = BTreeMap::new();
     for (name, offset) in params {
