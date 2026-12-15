@@ -81,18 +81,6 @@ struct RawArg {
 }
 
 #[derive(Default, Deserialize)]
-struct Ports {
-    #[serde(rename = "port", default)]
-    entries: Vec<PortInfo>,
-}
-
-#[derive(Default, Deserialize)]
-struct Args {
-    #[serde(rename = "arg", default)]
-    entries: Vec<RawArg>,
-}
-
-#[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawKernel {
     #[serde(rename = "@name")]
@@ -107,9 +95,15 @@ struct RawKernel {
 #[serde(rename_all = "lowercase")]
 enum KernelElement {
     Port(PortInfo),
-    Ports(Ports),
+    Ports {
+        #[serde(rename = "port", default)]
+        entries: Vec<PortInfo>,
+    },
     Arg(RawArg),
-    Args(Args),
+    Args {
+        #[serde(rename = "arg", default)]
+        entries: Vec<RawArg>,
+    },
     #[serde(other)]
     Other,
 }
@@ -143,52 +137,50 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
 
     loop {
         let start = reader.buffer_position() as usize;
-        match reader.read_event() {
-            Ok(Event::Start(e)) => match e.name().0 {
-                "kernel" => {
-                    let is_aie = e.attributes().flatten().any(|a| {
-                        a.key.0 == "vlnv" && a.value.as_ref() == "xilinx.com:ip:ai_engine:1.0"
-                    });
-                    let is_pl_control = e
-                        .attributes()
-                        .flatten()
-                        .any(|a| a.key.0 == "name" && a.value.as_ref() == "tapa_aie_pl_control");
-                    reader.read_to_end(e.name()).map_err(CosimError::metadata)?;
-                    if is_pl_control {
-                        aie_pl_control = true;
-                        continue;
-                    }
-                    if is_aie {
-                        continue;
-                    }
-                    if kernel.is_some() {
-                        return Err(CosimError::Metadata(
-                            "multiple <kernel> elements in kernel metadata XML; cosim packages must contain exactly one kernel".into(),
-                        ));
-                    }
-                    kernel = Some(
-                        quick_xml::de::from_str(&xml[start..reader.buffer_position() as usize])
-                            .map_err(CosimError::metadata)?,
-                    );
-                }
-                "platform" => {
-                    if platform.is_empty() {
-                        platform = platform_name(&e);
-                    }
-                }
-                "core" => {
-                    for a in e.attributes().flatten() {
-                        if a.key.0 == "target" {
-                            target = parse_target(&a.value);
-                        }
-                    }
-                }
-                _ => {}
-            },
+        let element = match reader.read_event() {
+            Ok(Event::Start(e)) if matches!(e.name().0, "core" | "kernel") => e,
+            Ok(Event::Start(e)) if e.name().0 == "platform" && platform.is_empty() => e,
             Ok(Event::Eof) => break,
+            Ok(_) => continue,
             Err(e) => return Err(CosimError::metadata(e)),
-            _ => {}
+        };
+        let name = element.name();
+        let mut auxiliary = false;
+        for attr in element.attributes().flatten() {
+            match (name.0, attr.key.0, attr.value.as_ref()) {
+                ("platform", "name" | "vbnv" | "platformVBNV", value) => {
+                    value.trim().clone_into(&mut platform);
+                    if !platform.is_empty() {
+                        break;
+                    }
+                }
+                ("core", "target", value) => target = parse_target(value),
+                ("kernel", "name", "tapa_aie_pl_control") => {
+                    aie_pl_control = true;
+                    auxiliary = true;
+                    break;
+                }
+                ("kernel", "vlnv", "xilinx.com:ip:ai_engine:1.0") => auxiliary = true,
+                _ => {}
+            }
         }
+        if name.0 != "kernel" {
+            continue;
+        }
+        // Also check the XML structure of auxiliary and duplicate kernels.
+        reader.read_to_end(name).map_err(CosimError::metadata)?;
+        if auxiliary {
+            continue;
+        }
+        if kernel.is_some() {
+            return Err(CosimError::Metadata(
+                "multiple <kernel> elements in kernel metadata XML; cosim packages must contain exactly one kernel".into(),
+            ));
+        }
+        kernel = Some(
+            quick_xml::de::from_str(&xml[start..reader.buffer_position() as usize])
+                .map_err(CosimError::metadata)?,
+        );
     }
 
     let kernel = kernel
@@ -201,9 +193,9 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
     for entry in kernel.entries {
         match entry {
             KernelElement::Port(port) => ports.push(port),
-            KernelElement::Ports(group) => ports.extend(group.entries),
+            KernelElement::Ports { entries } => ports.extend(entries),
             KernelElement::Arg(arg) => raw_args.push(arg),
-            KernelElement::Args(group) => raw_args.extend(group.entries),
+            KernelElement::Args { entries } => raw_args.extend(entries),
             KernelElement::Other => {}
         }
     }
@@ -240,19 +232,6 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
 
 /// Vitis writes 32-bit ports when it writes no width at all.
 const DEFAULT_DATA_WIDTH: u32 = 32;
-
-fn platform_name(e: &quick_xml::events::BytesStart) -> String {
-    for a in e.attributes().flatten() {
-        let key = a.key.0;
-        if key == "name" || key == "vbnv" || key == "platformVBNV" {
-            let value = a.value.trim().to_owned();
-            if !value.is_empty() {
-                return value;
-            }
-        }
-    }
-    String::new()
-}
 
 fn parse_target(raw: &str) -> XclbinTarget {
     let target = raw.to_ascii_lowercase();
