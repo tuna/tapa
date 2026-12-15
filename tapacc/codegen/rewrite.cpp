@@ -420,23 +420,15 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
   return {begin, end};
 }
 
-// `defined(A) || defined(B) || ...` — one guard condition over a define set.
-std::string DefinedAny(const std::vector<std::string>& defines) {
-  std::string condition;
+std::string GuardOpening(const std::vector<std::string>& defines,
+                         bool first = true) {
+  if (first && defines.size() == 1) return "#ifdef " + defines.front() + "\n";
+  std::string condition = first ? "#if " : "#elif ";
   for (size_t i = 0; i < defines.size(); ++i) {
     if (i > 0) condition += " || ";
     condition += "defined(" + defines[i] + ")";
   }
-  return condition;
-}
-
-std::string GuardOpening(const std::vector<std::string>& defines) {
-  if (defines.size() == 1) return "#ifdef " + defines.front() + "\n";
-  return "#if " + DefinedAny(defines) + "\n";
-}
-
-std::string GuardElif(const std::vector<std::string>& defines) {
-  return "#elif " + DefinedAny(defines) + "\n";
+  return condition + "\n";
 }
 
 std::string GuardClosing(const std::string& fallback) {
@@ -476,7 +468,7 @@ void GuardVariants(EditSink& edits, const std::vector<SkippedAttr>& attrs,
       fallback = std::move(text);
       continue;
     }
-    guarded += guarded.empty() ? GuardOpening(defines) : GuardElif(defines);
+    guarded += GuardOpening(defines, guarded.empty());
     guarded += text + "\n";
   }
   guarded += GuardClosing(fallback);
@@ -505,38 +497,54 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
                              task.signature.name == program.top);
   };
 
-  // The stub branch is the spelled signature text (CaptureStub). A
-  // definition whose signature is macro-owned -- the whole definition spelled
-  // by one invocation, not merely its body, which the splice machinery
-  // rewrites through -- has no spelled text: the stub would collapse to a
-  // bare `;` and lose the declaration. Reject the shape before emitting
-  // anything.
-  auto reject_macro_owned_definition = [&](const clang::SourceRange& definition,
-                                           const std::string& task_name) {
-    if (!definition.getBegin().isMacroID()) return false;
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                     definition.getBegin(),
-                     "task '%0' is defined by a macro invocation: its "
-                     "signature has no spelled source text for the "
-                     "guard's signature-only stub (a macro may spell "
-                     "the body, not the whole definition); spell the "
-                     "definition outside the macro")
-        .AddString(task_name);
-    return true;
-  };
+  // A shared header must render identically even when its including TUs see
+  // different subsets of the tasks. Select helpers by the whole graph.
+  const auto& guards = program.helper_guards;
+  // One macro invocation can spell several helpers. Rewrite it once with
+  // every helper's edits composed into the same expansion.
+  std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
+      mixed_helpers;
 
-  const auto rewrite_task = [&](const TaskDecl& model, const Backend& backend,
-                                EditSink& sink) {
-    const bool keep_body = backend.RewriteTaskFunc(model, sink);
-    if (keep_body) LowerSignaturePragmas(model.def, backend, sink);
-    LowerAttrs(model.def->getBody(), backend, sink, keep_body);
-  };
-
-  const auto guard_definition = [&](const TaskDecl& model,
-                                    const std::vector<std::string>& defines) {
+  const auto guard_task = [&](TaskDecl model, const auto& variants) {
     const auto& name = model.signature.name;
     const auto definition = DefinitionRange(model.def, edits);
-    if (reject_macro_owned_definition(definition, name)) return;
+    // A macro may spell the body, but a macro spelling the whole definition
+    // leaves no signature for the fallback stub.
+    if (definition.getBegin().isMacroID()) {
+      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
+                       definition.getBegin(),
+                       "task '%0' is defined by a macro invocation: its "
+                       "signature has no spelled source text for the "
+                       "guard's signature-only stub (a macro may spell "
+                       "the body, not the whole definition); spell the "
+                       "definition outside the macro")
+          .AddString(name);
+      return;
+    }
+
+    const auto rewrite = [&](const Backend& backend, EditSink& sink) {
+      const bool keep_body = backend.RewriteTaskFunc(model, sink);
+      if (keep_body) LowerSignaturePragmas(model.def, backend, sink);
+      LowerAttrs(model.def->getBody(), backend, sink, keep_body);
+    };
+    // Multiple backends need independent edits. A single backend can
+    // preserve the original line mapping by guarding the source in place.
+    if (variants.size() != 1) {
+      GuardVariants(
+          edits, attrs, definition, variants,
+          [&](SynthTarget target, EditSink& sink) {
+            model.target = target;
+            const auto backend = backend_for(model);
+            CleanSignature(model.def, sink, &model);
+            if (name == program.top && target == SynthTarget::HLS)
+              backend.RewritePlKernel(model, sink);
+            else
+              rewrite(backend, sink);
+          },
+          &model);
+      return;
+    }
+    const auto& defines = variants.begin()->second;
     const auto backend = backend_for(model);
     edits.Describe("signature of task '" + name + "'");
     // A template keeps its portable signature. Its mangled wrapper carries
@@ -550,35 +558,8 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
     if (!edits.CanRewrite(definition) ||
         edits.InsertTextAfter(definition.getBegin(), GuardOpening(defines)))
       return;
-    rewrite_task(model, backend, edits);
+    rewrite(backend, edits);
     edits.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
-  };
-
-  // A shared header must render identically even when its including TUs see
-  // different subsets of the tasks. Select helpers by the whole graph.
-  const auto& guards = program.helper_guards;
-  // One macro invocation can spell several helpers. Rewrite it once with
-  // every helper's edits composed into the same expansion.
-  std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
-      mixed_helpers;
-
-  const auto guard_mixed_task = [&](TaskDecl model, const auto& variants) {
-    const auto& name = model.signature.name;
-    const auto definition = DefinitionRange(model.def, edits);
-    if (reject_macro_owned_definition(definition, name)) return;
-    GuardVariants(
-        edits, attrs, definition, variants,
-        [&](SynthTarget target, EditSink& sink) {
-          model.target = target;
-          const auto backend = backend_for(model);
-          CleanSignature(model.def, sink, &model);
-          if (name == program.top && target == SynthTarget::HLS) {
-            backend.RewritePlKernel(model, sink);
-          } else {
-            rewrite_task(model, backend, sink);
-          }
-        },
-        &model);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -600,19 +581,13 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
       backend_for(model).RewriteSignature(model, edits);
       continue;
     }
-    if (name == program.top && model.signature.HasPlKernelVariant()) {
-      // An AI Engine top whose frame arguments have rings: its graph's
-      // definition, and the PL kernel carrying those arguments where only
-      // PL drives the graph (see PlKernelGuardDefine); which one a platform
-      // builds is synth's choice.
-      using Variant = std::pair<SynthTarget, std::vector<std::string>>;
-      guard_mixed_task(model,
-                       std::vector<Variant>{
-                           {model.target, {TaskGuardDefine(name)}},
-                           {SynthTarget::HLS, {PlKernelGuardDefine(name)}}});
-      continue;
-    }
-    guard_definition(model, {TaskGuardDefine(name)});
+    using Variant = std::pair<SynthTarget, std::vector<std::string>>;
+    llvm::SmallVector<Variant, 2> variants;
+    variants.push_back({model.target, {TaskGuardDefine(name)}});
+    // An AI Engine top with frame rings also has a host-facing PL kernel.
+    if (name == program.top && model.signature.HasPlKernelVariant())
+      variants.push_back({SynthTarget::HLS, {PlKernelGuardDefine(name)}});
+    guard_task(model, variants);
   }
 
   // A helper and a task can share an unqualified name. Only the
@@ -626,10 +601,7 @@ void RewriteTreeFiles(const Program& program, FlowTarget flow,
       const TaskDecl model{signature, def};
       const bool defined = func->isThisDeclarationADefinition();
       if (variants && defined && signature.level == TaskLevel::kLower) {
-        if (variants->size() == 1)
-          guard_definition(model, variants->begin()->second);
-        else
-          guard_mixed_task(model, *variants);
+        guard_task(model, *variants);
         continue;
       }
       // An upper specialization keeps its portable signature. Its
