@@ -191,9 +191,13 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
-The crossbar's read and write register slices use one
-`tapa_axi_register_channel` per AXI channel. Each channel moves its payload
-and sidebands together. Register type 0 bypasses storage, 1 inserts a
+The crossbar selects a complete AXI channel payload, including its USER
+sideband, and uses `tapa_axi_register_channel` directly on both sides.
+Address decoding supplies the region. The arbiter tags the selected ID
+with its source, and the return path drops that tag after routing.
+The standalone `axi_register_rd` and `axi_register_wr` modules expose the
+same register slices on separate field pins.
+Register type 0 bypasses storage, 1 inserts a
 single slot and higher values use a skid buffer. Synchronous reset clears
 the handshake state while the payload registers keep their clock enables.
 Both sides of the crossbar honor their per-channel register settings.

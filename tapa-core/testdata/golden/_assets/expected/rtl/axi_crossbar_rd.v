@@ -167,53 +167,74 @@ initial begin
     end
 
     for (i = 0; i < M_COUNT*M_REGIONS; i = i + 1) begin
-        if (M_ADDR_WIDTH[i*32 +: 32] && (M_ADDR_WIDTH[i*32 +: 32] < 12 || M_ADDR_WIDTH[i*32 +: 32] > ADDR_WIDTH)) begin
+        if (M_ADDR_WIDTH[i*32 +: 32] != 0 &&
+            (M_ADDR_WIDTH[i*32 +: 32] < 12 || M_ADDR_WIDTH[i*32 +: 32] > ADDR_WIDTH)) begin
             $error("Error: value out of range (instance %m)");
             $finish;
         end
     end
 end
 
-wire [S_COUNT*S_ID_WIDTH-1:0]    int_s_axi_arid;
-wire [S_COUNT*ADDR_WIDTH-1:0]    int_s_axi_araddr;
-wire [S_COUNT*8-1:0]             int_s_axi_arlen;
-wire [S_COUNT*3-1:0]             int_s_axi_arsize;
-wire [S_COUNT*2-1:0]             int_s_axi_arburst;
-wire [S_COUNT-1:0]               int_s_axi_arlock;
-wire [S_COUNT*4-1:0]             int_s_axi_arcache;
-wire [S_COUNT*3-1:0]             int_s_axi_arprot;
-wire [S_COUNT*4-1:0]             int_s_axi_arqos;
-wire [S_COUNT*4-1:0]             int_s_axi_arregion;
-wire [S_COUNT*ARUSER_WIDTH-1:0]  int_s_axi_aruser;
-wire [S_COUNT-1:0]               int_s_axi_arvalid;
-wire [S_COUNT-1:0]               int_s_axi_arready;
+// The one-port arbiter's public [-1:0] index has two bits.
+localparam SourceWidth = CL_S_COUNT > 0 ? CL_S_COUNT : 2;
+localparam ErrorIndex = M_COUNT_P1 - 1;
 
-wire [S_COUNT*M_COUNT-1:0]       int_axi_arvalid;
-wire [M_COUNT*S_COUNT-1:0]       int_axi_arready;
+// Each channel is registered and selected as a unit, including sidebands.
+// Address decoding inserts a four-bit region. The response drops the source tag.
+localparam AttrWidth = 3 + 2 + 1 + 4 + ARUSER_WIDTH;
+localparam AddressWidth = ADDR_WIDTH + 8 + 3 + 4 + AttrWidth;
+localparam RequestWidth = S_ID_WIDTH + AddressWidth + 4;
+localparam ResponseWidth = 1 + DATA_WIDTH + 2 + RUSER_WIDTH;
+localparam ReplyWidth = S_ID_WIDTH + ResponseWidth;
+wire [S_COUNT*RequestWidth-1:0] addresses;
+wire [M_COUNT*ReplyWidth-1:0] replies;
 
-wire [M_COUNT*M_ID_WIDTH-1:0]    int_m_axi_rid;
-wire [M_COUNT*DATA_WIDTH-1:0]    int_m_axi_rdata;
-wire [M_COUNT*2-1:0]             int_m_axi_rresp;
-wire [M_COUNT-1:0]               int_m_axi_rlast;
-wire [M_COUNT*RUSER_WIDTH-1:0]   int_m_axi_ruser;
-wire [M_COUNT-1:0]               int_m_axi_rvalid;
-wire [M_COUNT-1:0]               int_m_axi_rready;
-
-wire [M_COUNT*S_COUNT-1:0]       int_axi_rvalid;
-wire [S_COUNT*M_COUNT-1:0]       int_axi_rready;
+wire [S_COUNT*M_COUNT-1:0] ar_valid;
+wire [M_COUNT*S_COUNT-1:0] ar_ready;
+wire [M_COUNT*S_COUNT-1:0] r_valid;
+wire [S_COUNT*M_COUNT-1:0] r_ready;
 
 generate
 
     genvar m, n;
 
     for (m = 0; m < S_COUNT; m = m + 1) begin : s_ifaces
-        // address decode and admission control
+        wire [S_ID_WIDTH-1:0] id;
+        wire [ADDR_WIDTH-1:0] addr;
+        wire [7:0] len;
+        wire [2:0] prot;
+        wire [3:0] qos, region;
+        wire [AttrWidth-1:0] attributes;
+        wire address_valid, address_ready;
+        assign addresses[m*RequestWidth +: RequestWidth] =
+            {id, addr, len, prot, qos, region, attributes};
+
+        tapa_axi_register_channel #(
+            .WIDTH(S_ID_WIDTH + AddressWidth),
+            .REG_TYPE(S_AR_REG_TYPE[m*2 +: 2])
+        ) ar_reg (
+            .clk(clk),
+            .rst(rst),
+            .s_data({s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH],
+                     s_axi_araddr[m*ADDR_WIDTH +: ADDR_WIDTH],
+                     s_axi_arlen[m*8 +: 8], s_axi_arprot[m*3 +: 3],
+                     s_axi_arqos[m*4 +: 4], s_axi_arsize[m*3 +: 3],
+                     s_axi_arburst[m*2 +: 2], s_axi_arlock[m],
+                     s_axi_arcache[m*4 +: 4],
+                     s_axi_aruser[m*ARUSER_WIDTH +: ARUSER_WIDTH]}),
+            .s_valid(s_axi_arvalid[m]),
+            .s_ready(s_axi_arready[m]),
+            .m_data({id, addr, len, prot, qos, attributes}),
+            .m_valid(address_valid),
+            .m_ready(address_ready)
+        );
+
+        // Address decode and admission control
         wire [CL_M_COUNT-1:0] a_select;
 
         wire m_axi_avalid;
         wire m_axi_aready;
 
-        wire m_rc_decerr;
         wire m_rc_valid;
         wire m_rc_ready;
 
@@ -242,17 +263,17 @@ generate
             /*
              * Address input
              */
-            .s_axi_aid(int_s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH]),
-            .s_axi_aaddr(int_s_axi_araddr[m*ADDR_WIDTH +: ADDR_WIDTH]),
-            .s_axi_aprot(int_s_axi_arprot[m*3 +: 3]),
-            .s_axi_aqos(int_s_axi_arqos[m*4 +: 4]),
-            .s_axi_avalid(int_s_axi_arvalid[m]),
-            .s_axi_aready(int_s_axi_arready[m]),
+            .s_axi_aid(id),
+            .s_axi_aaddr(addr),
+            .s_axi_aprot(prot),
+            .s_axi_aqos(qos),
+            .s_axi_avalid(address_valid),
+            .s_axi_aready(address_ready),
 
             /*
              * Address output
              */
-            .m_axi_aregion(int_s_axi_arregion[m*4 +: 4]),
+            .m_axi_aregion(region),
             .m_select(a_select),
             .m_axi_avalid(m_axi_avalid),
             .m_axi_aready(m_axi_aready),
@@ -268,7 +289,7 @@ generate
             /*
              * Response command output
              */
-            .m_rc_decerr(m_rc_decerr),
+            .m_rc_decerr(),
             .m_rc_valid(m_rc_valid),
             .m_rc_ready(m_rc_ready),
 
@@ -279,8 +300,8 @@ generate
             .s_cpl_valid(s_cpl_valid)
         );
 
-        assign int_axi_arvalid[m*M_COUNT +: M_COUNT] = m_axi_avalid << a_select;
-        assign m_axi_aready = int_axi_arready[a_select*S_COUNT+m];
+        assign ar_valid[m*M_COUNT +: M_COUNT] = {{(M_COUNT-1){1'b0}}, m_axi_avalid} << a_select;
+        assign m_axi_aready = ar_ready[a_select*S_COUNT+m];
 
         // A failed read still returns ARLEN+1 beats with the original ID.
         reg [S_ID_WIDTH-1:0] error_id = 0;
@@ -292,8 +313,8 @@ generate
         assign m_rc_ready = !error_valid;
         always @(posedge clk) begin
             if (m_rc_valid && m_rc_ready) begin
-                error_id <= int_s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH];
-                error_len <= int_s_axi_arlen[m*8 +: 8];
+                error_id <= id;
+                error_len <= len;
                 error_valid <= 1'b1;
             end else if (error_valid && error_ready) begin
                 if (error_len > 0)
@@ -328,88 +349,51 @@ generate
             .grant_encoded(r_grant_encoded)
         );
 
-        // read response mux
         wire [M_COUNT_P1-1:0] r_routed_valid;
         assign r_routed_valid[M_COUNT] = error_valid;
         for (n = 0; n < M_COUNT; n = n + 1)
-            assign r_routed_valid[n] = int_axi_rvalid[n*S_COUNT+m];
-        wire [S_ID_WIDTH-1:0]  m_axi_rid_mux    = {error_id, int_m_axi_rid} >> r_grant_encoded*M_ID_WIDTH;
-        wire [DATA_WIDTH-1:0]  m_axi_rdata_mux  = {{DATA_WIDTH{1'b0}}, int_m_axi_rdata} >> r_grant_encoded*DATA_WIDTH;
-        wire [1:0]             m_axi_rresp_mux  = {2'b11, int_m_axi_rresp} >> r_grant_encoded*2;
-        wire                   m_axi_rlast_mux  = {error_last, int_m_axi_rlast} >> r_grant_encoded;
-        wire [RUSER_WIDTH-1:0] m_axi_ruser_mux  = {{RUSER_WIDTH{1'b0}}, int_m_axi_ruser} >> r_grant_encoded*RUSER_WIDTH;
-        wire                   m_axi_rvalid_mux = r_grant_valid && r_routed_valid[r_grant_encoded];
-        wire                   m_axi_rready_mux;
+            assign r_routed_valid[n] = r_valid[n*S_COUNT+m];
 
-        assign int_axi_rready[m*M_COUNT +: M_COUNT] = (r_grant_valid && m_axi_rready_mux) << r_grant_encoded;
-        assign error_ready = (r_grant_valid && m_axi_rready_mux) && (r_grant_encoded == M_COUNT_P1-1);
+        // The last choice supplies the local decode error.
+        wire [M_COUNT_P1*ReplyWidth-1:0] choices = {
+            error_id, error_last, {DATA_WIDTH{1'b0}}, 2'b11, {RUSER_WIDTH{1'b0}}, replies
+        };
+        wire [ReplyWidth-1:0] reply = choices[r_grant_encoded*ReplyWidth +: ReplyWidth];
+        assign s_cpl_id = reply[ReplyWidth-1 -: S_ID_WIDTH];
+        wire last = reply[ResponseWidth-1];
+        wire reply_valid = r_grant_valid && r_routed_valid[r_grant_encoded];
+        wire reply_ready;
 
-        assign s_cpl_id = m_axi_rid_mux;
-        assign s_cpl_valid = m_axi_rvalid_mux && m_axi_rready_mux && m_axi_rlast_mux;
+        assign r_ready[m*M_COUNT +: M_COUNT] =
+            {{(M_COUNT-1){1'b0}}, r_grant_valid && reply_ready} << r_grant_encoded;
+        assign error_ready = r_grant_valid && reply_ready &&
+                             r_grant_encoded == ErrorIndex[CL_M_COUNT_P1-1:0];
+
+        assign s_cpl_valid = reply_valid && reply_ready && last;
 
         // An interleaved beat may be for another input. Two memories
         // can each be waiting on the other's grant. Let a waiting beat
         // take an idle grant, but never switch away from a stalled beat.
         assign r_request = r_routed_valid & ~r_grant;
-        wire switch_source = !m_axi_rvalid_mux && |r_request;
+        wire switch_source = !reply_valid && |r_request;
         assign r_acknowledge = r_grant & {M_COUNT_P1{s_cpl_valid || switch_source}};
 
-        // S side register
-        axi_register_rd #(
-            .DATA_WIDTH(DATA_WIDTH),
-            .ADDR_WIDTH(ADDR_WIDTH),
-            .STRB_WIDTH(STRB_WIDTH),
-            .ID_WIDTH(S_ID_WIDTH),
-            .ARUSER_ENABLE(ARUSER_ENABLE),
-            .ARUSER_WIDTH(ARUSER_WIDTH),
-            .RUSER_ENABLE(RUSER_ENABLE),
-            .RUSER_WIDTH(RUSER_WIDTH),
-            .AR_REG_TYPE(S_AR_REG_TYPE[m*2 +: 2]),
-            .R_REG_TYPE(S_R_REG_TYPE[m*2 +: 2])
-        )
-        reg_inst (
+        wire [RUSER_WIDTH-1:0] ruser;
+        assign s_axi_ruser[m*RUSER_WIDTH +: RUSER_WIDTH] = RUSER_ENABLE != 0 ? ruser : 0;
+        tapa_axi_register_channel #(
+            .WIDTH(ReplyWidth),
+            .REG_TYPE(S_R_REG_TYPE[m*2 +: 2])
+        ) r_reg (
             .clk(clk),
             .rst(rst),
-            .s_axi_arid(s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH]),
-            .s_axi_araddr(s_axi_araddr[m*ADDR_WIDTH +: ADDR_WIDTH]),
-            .s_axi_arlen(s_axi_arlen[m*8 +: 8]),
-            .s_axi_arsize(s_axi_arsize[m*3 +: 3]),
-            .s_axi_arburst(s_axi_arburst[m*2 +: 2]),
-            .s_axi_arlock(s_axi_arlock[m]),
-            .s_axi_arcache(s_axi_arcache[m*4 +: 4]),
-            .s_axi_arprot(s_axi_arprot[m*3 +: 3]),
-            .s_axi_arqos(s_axi_arqos[m*4 +: 4]),
-            .s_axi_arregion(4'd0),
-            .s_axi_aruser(s_axi_aruser[m*ARUSER_WIDTH +: ARUSER_WIDTH]),
-            .s_axi_arvalid(s_axi_arvalid[m]),
-            .s_axi_arready(s_axi_arready[m]),
-            .s_axi_rid(s_axi_rid[m*S_ID_WIDTH +: S_ID_WIDTH]),
-            .s_axi_rdata(s_axi_rdata[m*DATA_WIDTH +: DATA_WIDTH]),
-            .s_axi_rresp(s_axi_rresp[m*2 +: 2]),
-            .s_axi_rlast(s_axi_rlast[m]),
-            .s_axi_ruser(s_axi_ruser[m*RUSER_WIDTH +: RUSER_WIDTH]),
-            .s_axi_rvalid(s_axi_rvalid[m]),
-            .s_axi_rready(s_axi_rready[m]),
-            .m_axi_arid(int_s_axi_arid[m*S_ID_WIDTH +: S_ID_WIDTH]),
-            .m_axi_araddr(int_s_axi_araddr[m*ADDR_WIDTH +: ADDR_WIDTH]),
-            .m_axi_arlen(int_s_axi_arlen[m*8 +: 8]),
-            .m_axi_arsize(int_s_axi_arsize[m*3 +: 3]),
-            .m_axi_arburst(int_s_axi_arburst[m*2 +: 2]),
-            .m_axi_arlock(int_s_axi_arlock[m]),
-            .m_axi_arcache(int_s_axi_arcache[m*4 +: 4]),
-            .m_axi_arprot(int_s_axi_arprot[m*3 +: 3]),
-            .m_axi_arqos(int_s_axi_arqos[m*4 +: 4]),
-            .m_axi_arregion(),
-            .m_axi_aruser(int_s_axi_aruser[m*ARUSER_WIDTH +: ARUSER_WIDTH]),
-            .m_axi_arvalid(int_s_axi_arvalid[m]),
-            .m_axi_arready(int_s_axi_arready[m]),
-            .m_axi_rid(m_axi_rid_mux),
-            .m_axi_rdata(m_axi_rdata_mux),
-            .m_axi_rresp(m_axi_rresp_mux),
-            .m_axi_rlast(m_axi_rlast_mux),
-            .m_axi_ruser(m_axi_ruser_mux),
-            .m_axi_rvalid(m_axi_rvalid_mux),
-            .m_axi_rready(m_axi_rready_mux)
+            .s_data(reply),
+            .s_valid(reply_valid),
+            .s_ready(reply_ready),
+            .m_data({s_axi_rid[m*S_ID_WIDTH +: S_ID_WIDTH], s_axi_rlast[m],
+                     s_axi_rdata[m*DATA_WIDTH +: DATA_WIDTH],
+                     s_axi_rresp[m*2 +: 2], ruser}),
+            .m_valid(s_axi_rvalid[m]),
+            .m_ready(s_axi_rready[m])
         );
     end // s_ifaces
 
@@ -455,94 +439,73 @@ generate
             .grant_encoded(a_grant_encoded)
         );
 
-        // address mux
-        wire [M_ID_WIDTH-1:0]   s_axi_arid_mux     = int_s_axi_arid[a_grant_encoded*S_ID_WIDTH +: S_ID_WIDTH] | (a_grant_encoded << S_ID_WIDTH);
-        wire [ADDR_WIDTH-1:0]   s_axi_araddr_mux   = int_s_axi_araddr[a_grant_encoded*ADDR_WIDTH +: ADDR_WIDTH];
-        wire [7:0]              s_axi_arlen_mux    = int_s_axi_arlen[a_grant_encoded*8 +: 8];
-        wire [2:0]              s_axi_arsize_mux   = int_s_axi_arsize[a_grant_encoded*3 +: 3];
-        wire [1:0]              s_axi_arburst_mux  = int_s_axi_arburst[a_grant_encoded*2 +: 2];
-        wire                    s_axi_arlock_mux   = int_s_axi_arlock[a_grant_encoded];
-        wire [3:0]              s_axi_arcache_mux  = int_s_axi_arcache[a_grant_encoded*4 +: 4];
-        wire [2:0]              s_axi_arprot_mux   = int_s_axi_arprot[a_grant_encoded*3 +: 3];
-        wire [3:0]              s_axi_arqos_mux    = int_s_axi_arqos[a_grant_encoded*4 +: 4];
-        wire [3:0]              s_axi_arregion_mux = int_s_axi_arregion[a_grant_encoded*4 +: 4];
-        wire [ARUSER_WIDTH-1:0] s_axi_aruser_mux   = int_s_axi_aruser[a_grant_encoded*ARUSER_WIDTH +: ARUSER_WIDTH];
-        wire                    s_axi_arvalid_mux  = int_axi_arvalid[a_grant_encoded*M_COUNT+n] && a_grant_valid;
-        wire                    s_axi_arready_mux;
+        // Tag the selected address with its source for response routing.
+        wire [S_ID_WIDTH-1:0] id;
+        wire [AddressWidth+4-1:0] address;
+        assign {id, address} = addresses[a_grant_encoded*RequestWidth +: RequestWidth];
+        wire [M_ID_WIDTH+SourceWidth-1:0] tag = {{M_ID_WIDTH{1'b0}}, a_grant_encoded};
+        wire [M_ID_WIDTH+S_ID_WIDTH-1:0] padded_id = {{M_ID_WIDTH{1'b0}}, id};
+        wire [M_ID_WIDTH-1:0] routed_id =
+            (tag[M_ID_WIDTH-1:0] << S_ID_WIDTH) | padded_id[M_ID_WIDTH-1:0];
+        wire address_valid = ar_valid[a_grant_encoded*M_COUNT+n] && a_grant_valid;
+        wire address_ready;
 
-        assign int_axi_arready[n*S_COUNT +: S_COUNT] = (a_grant_valid && s_axi_arready_mux) << a_grant_encoded;
+        assign ar_ready[n*S_COUNT +: S_COUNT] =
+            {{(S_COUNT-1){1'b0}}, a_grant_valid && address_ready} << a_grant_encoded;
 
         for (m = 0; m < S_COUNT; m = m + 1) begin
-            assign a_request[m] = int_axi_arvalid[m*M_COUNT+n] && !a_grant[m] && !trans_limit;
-            assign a_acknowledge[m] = a_grant[m] && int_axi_arvalid[m*M_COUNT+n] && s_axi_arready_mux;
+            assign a_request[m] = ar_valid[m*M_COUNT+n] && !a_grant[m] && !trans_limit;
+            assign a_acknowledge[m] = a_grant[m] && ar_valid[m*M_COUNT+n] && address_ready;
         end
 
-        assign trans_start = s_axi_arvalid_mux && s_axi_arready_mux && a_grant_valid;
+        assign trans_start = address_valid && address_ready;
 
-        // read response forwarding
-        wire [CL_S_COUNT-1:0] r_select = int_m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH] >> S_ID_WIDTH;
-
-        assign int_axi_rvalid[n*S_COUNT +: S_COUNT] = int_m_axi_rvalid[n] << r_select;
-        assign int_m_axi_rready[n] = int_axi_rready[r_select*M_COUNT+n];
-
-        assign trans_complete = int_m_axi_rvalid[n] && int_m_axi_rready[n] && int_m_axi_rlast[n];
-
-        // M side register
-        axi_register_rd #(
-            .DATA_WIDTH(DATA_WIDTH),
-            .ADDR_WIDTH(ADDR_WIDTH),
-            .STRB_WIDTH(STRB_WIDTH),
-            .ID_WIDTH(M_ID_WIDTH),
-            .ARUSER_ENABLE(ARUSER_ENABLE),
-            .ARUSER_WIDTH(ARUSER_WIDTH),
-            .RUSER_ENABLE(RUSER_ENABLE),
-            .RUSER_WIDTH(RUSER_WIDTH),
-            .AR_REG_TYPE(M_AR_REG_TYPE[n*2 +: 2]),
-            .R_REG_TYPE(M_R_REG_TYPE[n*2 +: 2])
-        )
-        reg_inst (
+        wire [ARUSER_WIDTH-1:0] aruser;
+        assign m_axi_aruser[n*ARUSER_WIDTH +: ARUSER_WIDTH] = ARUSER_ENABLE != 0 ? aruser : 0;
+        tapa_axi_register_channel #(
+            .WIDTH(M_ID_WIDTH + AddressWidth + 4),
+            .REG_TYPE(M_AR_REG_TYPE[n*2 +: 2])
+        ) ar_reg (
             .clk(clk),
             .rst(rst),
-            .s_axi_arid(s_axi_arid_mux),
-            .s_axi_araddr(s_axi_araddr_mux),
-            .s_axi_arlen(s_axi_arlen_mux),
-            .s_axi_arsize(s_axi_arsize_mux),
-            .s_axi_arburst(s_axi_arburst_mux),
-            .s_axi_arlock(s_axi_arlock_mux),
-            .s_axi_arcache(s_axi_arcache_mux),
-            .s_axi_arprot(s_axi_arprot_mux),
-            .s_axi_arqos(s_axi_arqos_mux),
-            .s_axi_arregion(s_axi_arregion_mux),
-            .s_axi_aruser(s_axi_aruser_mux),
-            .s_axi_arvalid(s_axi_arvalid_mux),
-            .s_axi_arready(s_axi_arready_mux),
-            .s_axi_rid(int_m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH]),
-            .s_axi_rdata(int_m_axi_rdata[n*DATA_WIDTH +: DATA_WIDTH]),
-            .s_axi_rresp(int_m_axi_rresp[n*2 +: 2]),
-            .s_axi_rlast(int_m_axi_rlast[n]),
-            .s_axi_ruser(int_m_axi_ruser[n*RUSER_WIDTH +: RUSER_WIDTH]),
-            .s_axi_rvalid(int_m_axi_rvalid[n]),
-            .s_axi_rready(int_m_axi_rready[n]),
-            .m_axi_arid(m_axi_arid[n*M_ID_WIDTH +: M_ID_WIDTH]),
-            .m_axi_araddr(m_axi_araddr[n*ADDR_WIDTH +: ADDR_WIDTH]),
-            .m_axi_arlen(m_axi_arlen[n*8 +: 8]),
-            .m_axi_arsize(m_axi_arsize[n*3 +: 3]),
-            .m_axi_arburst(m_axi_arburst[n*2 +: 2]),
-            .m_axi_arlock(m_axi_arlock[n]),
-            .m_axi_arcache(m_axi_arcache[n*4 +: 4]),
-            .m_axi_arprot(m_axi_arprot[n*3 +: 3]),
-            .m_axi_arqos(m_axi_arqos[n*4 +: 4]),
-            .m_axi_arregion(m_axi_arregion[n*4 +: 4]),
-            .m_axi_aruser(m_axi_aruser[n*ARUSER_WIDTH +: ARUSER_WIDTH]),
-            .m_axi_arvalid(m_axi_arvalid[n]),
-            .m_axi_arready(m_axi_arready[n]),
-            .m_axi_rid(m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH]),
-            .m_axi_rdata(m_axi_rdata[n*DATA_WIDTH +: DATA_WIDTH]),
-            .m_axi_rresp(m_axi_rresp[n*2 +: 2]),
-            .m_axi_rlast(m_axi_rlast[n]),
-            .m_axi_ruser(m_axi_ruser[n*RUSER_WIDTH +: RUSER_WIDTH]),
-            .m_axi_rvalid(m_axi_rvalid[n]),
-            .m_axi_rready(m_axi_rready[n])
+            .s_data({routed_id, address}),
+            .s_valid(address_valid),
+            .s_ready(address_ready),
+            .m_data({m_axi_arid[n*M_ID_WIDTH +: M_ID_WIDTH],
+                     m_axi_araddr[n*ADDR_WIDTH +: ADDR_WIDTH],
+                     m_axi_arlen[n*8 +: 8], m_axi_arprot[n*3 +: 3],
+                     m_axi_arqos[n*4 +: 4], m_axi_arregion[n*4 +: 4],
+                     m_axi_arsize[n*3 +: 3], m_axi_arburst[n*2 +: 2],
+                     m_axi_arlock[n], m_axi_arcache[n*4 +: 4], aruser}),
+            .m_valid(m_axi_arvalid[n]),
+            .m_ready(m_axi_arready[n])
+        );
+
+        wire [M_ID_WIDTH-1:0] response_id;
+        wire [ResponseWidth-1:0] response;
+        wire response_valid, response_ready;
+        wire [SourceWidth+M_ID_WIDTH-1:0] route = {{SourceWidth{1'b0}}, response_id};
+        wire [SourceWidth-1:0] source = route[S_ID_WIDTH +: SourceWidth];
+        assign replies[n*ReplyWidth +: ReplyWidth] = {response_id[S_ID_WIDTH-1:0], response};
+        assign r_valid[n*S_COUNT +: S_COUNT] = {{(S_COUNT-1){1'b0}}, response_valid} << source;
+        assign response_ready = r_ready[source*M_COUNT+n];
+        assign trans_complete = response_valid && response_ready && response[ResponseWidth-1];
+
+        tapa_axi_register_channel #(
+            .WIDTH(M_ID_WIDTH + ResponseWidth),
+            .REG_TYPE(M_R_REG_TYPE[n*2 +: 2])
+        ) r_reg (
+            .clk(clk),
+            .rst(rst),
+            .s_data({m_axi_rid[n*M_ID_WIDTH +: M_ID_WIDTH], m_axi_rlast[n],
+                     m_axi_rdata[n*DATA_WIDTH +: DATA_WIDTH],
+                     m_axi_rresp[n*2 +: 2],
+                     m_axi_ruser[n*RUSER_WIDTH +: RUSER_WIDTH]}),
+            .s_valid(m_axi_rvalid[n]),
+            .s_ready(m_axi_rready[n]),
+            .m_data({response_id, response}),
+            .m_valid(response_valid),
+            .m_ready(response_ready)
         );
     end // m_ifaces
 
