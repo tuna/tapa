@@ -447,7 +447,7 @@ impl TaskGraph {
     /// channel independently under its indexed name.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
-        self.frame_lookup(false)(task, port, Some(self.tasks.get(task)?.port(port)?))
+        self.frame_lookup(false)(task, port, None)
     }
 
     /// Build a lookup for repeated [`Self::view_frame`] queries. Reuse each
@@ -463,15 +463,8 @@ impl TaskGraph {
         &self,
         leaf_streams: bool,
     ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
-        self.follow_frames(leaf_streams, true)
-    }
-
-    fn follow_frames(
-        &self,
-        leaf_streams: bool,
-        resolve_bundles: bool,
-    ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
-        let mut projected = None;
+        let mut streams = StreamProjection::new(self, BindingPhase::Inspect);
+        let mut roots = self.tasks.keys().map(String::as_str).peekable();
         let mut indexes = BTreeMap::new();
         // Each visited task has one contiguous range of results, indexed
         // like its forwarding edges. A cached miss is distinct from unvisited.
@@ -479,18 +472,24 @@ impl TaskGraph {
         let mut path = Vec::new();
         let mut pending = Vec::new();
         move |task, port, mut declaration| {
-            let mut next = Some((task, port));
+            let mut next = Some((Cow::Borrowed(task), Cow::Borrowed(port)));
             let mut frame = None;
             let mut linear = true;
             pending.clear();
-            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
+            while let Some(query) = next.take().or_else(|| pending.pop()) {
+                let (task, port) = (query.0.as_ref(), query.1.as_ref());
                 let Some((key, def)) = self.tasks.get_key_value(task) else {
                     continue;
                 };
-                let (ports, links) = indexes.entry(key).or_insert((None, None));
-                let Some(own) = declaration
-                    .take()
-                    .or_else(|| ports.get_or_insert_with(|| def.indexed_ports())(port))
+                // A single visit to a definition needs no declaration index.
+                let hint = declaration.take();
+                let mut own = hint;
+                let (ports, links) = indexes.entry(key).or_insert_with(|| {
+                    own = own.or_else(|| def.port(port));
+                    (None, None)
+                });
+                let Some(own) =
+                    own.or_else(|| ports.get_or_insert_with(|| def.indexed_ports())(port))
                 else {
                     continue;
                 };
@@ -498,28 +497,34 @@ impl TaskGraph {
                 if own.cat.is_frames() || (leaf_streams && leaf) {
                     frame = own.frame;
                 } else if !leaf && own.cat.is_stream() {
-                    let (base, edges) = links.get_or_insert_with(|| {
+                    let (base, edges, projected) = links.get_or_insert_with(|| {
                         let base = resolved.len();
-                        if resolve_bundles && projected.is_none() && self.has_bundle_call(def) {
-                            projected = Some(self.projected_frames(leaf_streams));
-                        }
-                        if projected.as_ref().is_some_and(|all| all.contains_key(task)) {
-                            return (base, Vec::new());
-                        }
-                        let edges = def.forwarded_ports();
+                        // Keep definition order even before a cycle has been diagnosed.
+                        let roots = std::iter::from_fn(|| roots.next_if(|&name| name <= task));
+                        let changed = self
+                            .has_bundle_call(def)
+                            .then(|| streams.resolve(roots).ok()?.get(task))
+                            .flatten();
+                        let edges = match changed {
+                            Some(projection) => {
+                                projection.forwarded_ports(|s| Cow::Owned(s.to_owned()))
+                            }
+                            None => def.forwarded_ports(Cow::Borrowed),
+                        };
                         resolved.resize(base + edges.len(), None);
-                        (base, edges)
+                        (base, edges, changed.is_some())
                     });
-                    let start = edges.partition_point(|&(source, ..)| source.as_str() < port);
-                    let end = edges.partition_point(|&(source, ..)| source.as_str() <= port);
-                    let Some((&(_, child, name), others)) = edges[start..end].split_first() else {
-                        let sizes = projected.as_ref().and_then(|all| all.get(task));
-                        if let Some(size) = sizes.and_then(|sizes| sizes.get(port)) {
-                            frame = Some(*size);
-                            break;
-                        }
+                    let start = edges.partition_point(|(source, ..)| source.as_ref() < port);
+                    let end = edges.partition_point(|(source, ..)| source.as_ref() <= port);
+                    let Some(((_, _, link), others)) = edges[start..end].split_first() else {
                         continue;
                     };
+                    // Bound projected lanes resolve their own declarations. A ring
+                    // supplies the array as a hint even before schema validation.
+                    if *projected && hint.is_some() && own.name != port {
+                        next = Some(query);
+                        continue;
+                    }
                     let index = *base + start;
                     if let Some(known) = resolved[index] {
                         frame = known;
@@ -527,9 +532,9 @@ impl TaskGraph {
                         // Avoid following a cycle back through an active port.
                         resolved[index] = Some(None);
                         path.push(index);
-                        next = Some((child, name));
+                        next = Some(link.clone());
                         linear &= others.is_empty();
-                        pending.extend(others.iter().rev().map(|&(_, child, port)| (child, port)));
+                        pending.extend(others.iter().rev().map(|(_, _, link)| link.clone()));
                     }
                 }
                 if frame.is_some() {
@@ -543,27 +548,6 @@ impl TaskGraph {
             }
             frame
         }
-    }
-
-    // A raw query can reach a compact call before schema validation.
-    // Index its forwarded sizes once, without retaining a second graph.
-    fn projected_frames(&self, leaf_streams: bool) -> BTreeMap<&str, BTreeMap<String, u32>> {
-        let roots = self.tasks.keys().map(String::as_str);
-        let mut projected = BTreeMap::new();
-        if let Ok(Cow::Owned(graph)) = self.project_stream_bindings(roots, BindingPhase::Inspect) {
-            let mut frame = graph.follow_frames(leaf_streams, false);
-            for (name, original) in &self.tasks {
-                let task = &graph.tasks[name];
-                if task.tasks != original.tasks {
-                    let lanes = task.arguments().filter_map(|(_, _, arg)| {
-                        let source = arg.name()?;
-                        frame(name, source, None).map(|size| (source.to_owned(), size))
-                    });
-                    projected.insert(name.as_str(), lanes.collect());
-                }
-            }
-        }
-        projected
     }
 
     /// The top's stream arguments a device-memory ring carries (see
@@ -641,7 +625,7 @@ impl TaskGraph {
             }) {
                 // A sibling's projection error must not outrank this callback.
                 let task = if self.has_bundle_call(task) {
-                    &streams.resolve([name])?.tasks[name]
+                    streams.resolve([name])?.get(name).unwrap_or(task)
                 } else {
                     task
                 };
@@ -849,16 +833,18 @@ impl<'g> PortBinding<'g> {
 
 impl Task {
     /// Before validation keep the first binding per child in definition order.
-    fn forwarded_ports(&self) -> Vec<(&String, &str, &str)> {
-        let mut links: Vec<_> = self
-            .arguments()
-            .filter_map(|((child, ..), port, arg)| match &arg.arg {
-                ArgSource::Name(name) => Some((name, child, port)),
-                ArgSource::Literal(_) => None,
-            })
-            .collect();
-        links.sort_by_key(|&(name, ..)| name);
-        links.dedup_by_key(|&mut (name, child, _)| (name, child));
+    fn forwarded_ports<'a, K: Ord>(
+        &'a self,
+        keep: impl Fn(&'a str) -> K,
+    ) -> Vec<(K, usize, (K, K))> {
+        let mut links = Vec::with_capacity(self.tasks.len());
+        for ((child, ..), port, arg) in self.arguments() {
+            if let Some(source) = arg.name() {
+                links.push((keep(source), links.len(), (keep(child), keep(port))));
+            }
+        }
+        links.sort_unstable();
+        links.dedup_by(|(s, _, (c, _)), (t, _, (d, _))| s == t && c == d);
         links
     }
 

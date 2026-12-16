@@ -583,15 +583,26 @@ impl TaskGraph {
         if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
             projected.resolve(roots)?;
         }
-        Ok(projected.graph)
+        if projected.changed.is_empty() {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut tasks = BTreeMap::new();
+        for (name, task) in &self.tasks {
+            let task = projected
+                .changed
+                .remove(name.as_str())
+                .unwrap_or_else(|| task.clone());
+            tasks.insert(name.clone(), task);
+        }
+        Ok(Cow::Owned(with_tasks(self, tasks)))
     }
 }
 
-// One projection can grow as endpoint checks reach additional roots. Reuse
-// both the materialized graph and the child-first summaries behind it.
+// Frame and endpoint queries reach new roots incrementally. Keep only the
+// edited callers alongside their child-first summaries until a graph is needed.
 pub(crate) struct StreamProjection<'g> {
     source: &'g TaskGraph,
-    graph: Cow<'g, TaskGraph>,
+    changed: BTreeMap<&'g str, Task>,
     phase: BindingPhase,
     ports: PortDeclarations<'g>,
     scopes: BTreeMap<&'g str, BundleUses<'g>>,
@@ -601,7 +612,7 @@ impl<'g> StreamProjection<'g> {
     pub fn new(source: &'g TaskGraph, phase: BindingPhase) -> Self {
         Self {
             source,
-            graph: Cow::Borrowed(source),
+            changed: BTreeMap::new(),
             phase,
             ports: PortDeclarations::default(),
             scopes: BTreeMap::new(),
@@ -611,9 +622,9 @@ impl<'g> StreamProjection<'g> {
     pub fn resolve(
         &mut self,
         roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<&TaskGraph, ParseError> {
+    ) -> Result<&BTreeMap<&'g str, Task>, ParseError> {
         let ports = &mut self.ports;
-        let graph = &mut self.graph;
+        let changed = &mut self.changed;
         let inspect = self.phase == BindingPhase::Inspect;
         let project = |owner, task: &'g Task, scopes: &BTreeMap<_, BundleUses>| {
             // Direct RTL callers can provide headers without graph declarations.
@@ -677,18 +688,19 @@ impl<'g> StreamProjection<'g> {
                 if direct && lanes.is_empty() {
                     continue;
                 }
-                let parent = graph.to_mut().tasks.get_mut(owner).expect("calling task");
+                let parent = changed.entry(owner).or_insert_with(|| task.clone());
                 let args = &mut parent.tasks.get_mut(child).expect("bound child")[index].args;
                 if !direct {
                     args.remove(port);
                 }
                 args.extend(lanes);
             }
-            Ok::<_, ParseError>(bundle_uses(owner, &graph.tasks[owner], ports))
+            let task = changed.get(owner).unwrap_or(task);
+            Ok::<_, ParseError>(bundle_uses(owner, task, ports))
         };
         self.source
             .walk_hierarchy(roots, Task::children, inspect, &mut self.scopes, project)?;
-        Ok(&self.graph)
+        Ok(changed)
     }
 }
 
