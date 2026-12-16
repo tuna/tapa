@@ -250,7 +250,6 @@ class ProgramBuilder {
 
     clang::ASTContext& ctx;
     TranslationUnit& unit;
-    ReturnCache returns;
     Table visible;
     // Only written functions have their own spelling to rewrite.
     std::vector<const clang::FunctionDecl*> file_funcs, instantiated;

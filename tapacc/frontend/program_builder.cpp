@@ -174,12 +174,6 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   owner.is_template_spec = specialization;
   owner.name = specialization ? owner.key.substr(0, source.name_length)
                               : owner.plain_name;
-  // Methods and internal helpers cannot become tasks. A leaf's return
-  // analysis still follows any helper it calls, through the same cache.
-  if (!owner.internal) {
-    owner.returns =
-        !source.chain && !owner.pattern && CanReturn(def, tu.returns);
-  }
   if (source.chain || owner.is_template_spec) {
     const auto* scope =
         source.chain ? def->getLexicalDeclContext() : def->getDeclContext();
@@ -248,6 +242,8 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   file_funcs = CollectSourceFunctions(
       ctx, files, !index && builder.stream_closes_ ? &instantiated : nullptr,
       check);
+  const bool single = builder.tree_writer_->main_files().size() == 1;
+  llvm::SmallPtrSet<const Function*, 8> detached;
   const auto written = file_funcs.size();
   for (size_t i = 0; i < file_funcs.size(); ++i) {
     const auto* func = file_funcs[i];
@@ -269,10 +265,25 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
            PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
            invoke->getNumArgs(),
            InvokeArguments(invoke, func, callee, positions)});
+      const auto& edge = invokes.back();
+      if (single && edge.args.step < 0 && edge.args.Count())
+        detached.insert(&edge.callee);
     }
     if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
   }
   file_funcs.resize(written);
+
+  // Only a detached invoke can warn about a returning leaf. With more
+  // than one input its invoker may be in another translation unit.
+  if (!index_ || (single && detached.empty())) return;
+  ReturnCache returns;
+  for (const auto& [key, source] : visible) {
+    auto* task = source.task;
+    if (task && task->tu == &unit && task->level == TaskLevel::kLower &&
+        !task->internal && !task->pattern &&
+        (!single || detached.contains(task)))
+      task->returns = CanReturn(source.decl, returns);
+  }
 }
 
 ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
