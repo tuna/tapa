@@ -8,7 +8,7 @@
 //! through `tapa::aie::invoke`, which builds each parameter from its ADF port.
 //! Invoke-site constants are compiled into the wrapper.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
@@ -79,16 +79,20 @@ pub struct GraphOptions {
 /// the top scalar argument `arg` of the PL kernel. The leading index lets
 /// the runtime find which argument value to write: `rtp_<arg>_<kernel>_<port>`.
 #[must_use]
-fn rtp_name(used: &mut BTreeSet<String>, arg: u32, kernel: &str, port: &str) -> String {
+fn rtp_name(used: &mut BTreeMap<Box<str>, usize>, arg: u32, kernel: &str, port: &str) -> String {
     // Kernel and port names can both contain underscores. Keep the argument
     // index intact when disambiguating, including an already taken suffix.
-    let base = format!("rtp_{arg}_{kernel}_{}", sanitize_identifier_name(port));
-    let mut name = base.clone();
-    let mut ordinal = 1_usize;
-    while !used.insert(name.clone()) {
-        ordinal += 1;
-        name = format!("{base}_{ordinal}");
+    let mut name = format!("rtp_{arg}_{kernel}_{port}");
+    let base_len = name.len();
+    while let Some(ordinal) = used.get_mut(&name[..base_len]) {
+        *ordinal += 1;
+        name.truncate(base_len);
+        let _ = write!(name, "_{ordinal}");
+        if !used.contains_key(name.as_str()) {
+            break;
+        }
     }
+    used.insert(name.as_str().into(), 1);
     name
 }
 
@@ -451,7 +455,7 @@ fn kernel_wrapper<'a>(
             } => {
                 let ty = rtp_type(ctype, *width)?;
                 let index = rtp_arg(options, &kernel.name, arg)?;
-                let rtp = rtp_name(&mut graph.rtp_names, index, &kernel.name, &port.name);
+                let rtp = rtp_name(&mut graph.rtp_names, index, &kernel.name, &name);
                 if graph.sim.is_some() {
                     graph.rtps.push((
                         rtp.clone(),
@@ -551,7 +555,8 @@ struct AdfGraph<'s> {
     counts: BTreeMap<&'s str, usize>,
     drain: bool,
     kernels: Vec<(&'s AieKernel, KernelPorts)>,
-    rtp_names: BTreeSet<String>,
+    /// Ordinals 1 through this value are taken for each base (1 is the bare name).
+    rtp_names: BTreeMap<Box<str>, usize>,
     /// The simulation entry point writes each runtime parameter in graph order.
     rtps: Vec<(String, &'static str, ScalarArg)>,
 }
