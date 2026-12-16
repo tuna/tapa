@@ -679,9 +679,14 @@ whether programmed through control registers or wired to direct HLS pins.
 
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
-extend to the next whitespace, even across `//` or `/*`. XSim uses a
-literal decimal control address width when available. For an expression
-such as `8 + 1`, it sizes the testbench from the register offsets.
+extend to the next whitespace, even across `//` or `/*`. The
+scanner borrows the top module's declarations and resolves ranges after
+collecting parameter defaults. Each XSim bus keeps its ID and LOCK widths
+alongside its address and data widths. This lets the renderer release the
+RTL source before expanding the template.
+
+XSim uses a literal decimal control address width when available. For
+an expression such as `8 + 1`, it sizes the testbench from the register offsets.
 XSim rejects a literal width too small to address the highest register.
 Both backends warn about writes that would truncate on the elaborated
 AXI-Lite port. XSim checks the port in SystemVerilog and Verilator

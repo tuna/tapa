@@ -5,18 +5,19 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{Backend, Dut, MmapArg};
+use crate::tb::{Backend, MmapBus};
 
-/// The testbench drives the AXI-Lite master. It shares the catalog's
-/// direction and width rules with the memory master, with 32-bit data.
-pub(super) fn control_port(signal: &str, address: u32) -> (&'static AxiPort, Option<u32>) {
-    let port = tapa_protocol::m_axi_ports()
-        .find(|port| port.suffix.strip_prefix('_') == Some(signal))
-        .expect("AXI-Lite is a subset of AXI");
-    let width = port.width(32, address, 1);
-    (port, (width != 1).then_some(width))
+impl super::Testbench<'_> {
+    /// The testbench drives the AXI-Lite master. It shares the catalog's
+    /// direction and width rules with the memory master, with 32-bit data.
+    pub(super) fn control_port(&self, signal: &str) -> (&'static AxiPort, Option<u32>) {
+        let port = tapa_protocol::m_axi_ports()
+            .find(|port| port.suffix.strip_prefix('_') == Some(signal))
+            .expect("AXI-Lite is a subset of AXI");
+        let width = port.width(32, self.control_addr_width, 1);
+        (port, (width != 1).then_some(width))
+    }
 }
-
 pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
     match (port.direction == driven, port.suffix) {
         (false, _) => ("wire", ""),
@@ -26,32 +27,21 @@ pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static 
     }
 }
 
-impl MmapArg<'_> {
-    pub(super) fn pin_width(&self, port: &AxiPort, dut: &Dut) -> Option<usize> {
-        let pins = |suffixes: &[&str]| {
-            suffixes
-                .iter()
-                .find_map(|suffix| dut.width(&[self.axi.as_ref(), suffix].concat()))
-                .unwrap_or(1)
-        };
+impl MmapBus<'_> {
+    pub(super) fn pin_width(&self, pin: &AxiPort) -> Option<usize> {
         // Keep a packed range for parameterized pins even at one bit.
         // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
-        match port.width_rule() {
-            AxiWidth::Fixed(1) if port.suffix.ends_with("LOCK") => {
-                Some(pins(&[port.suffix, "_ARLOCK"]))
+        Some(match (pin.width_rule(), pin.suffix) {
+            (AxiWidth::Fixed(1), "_ARLOCK") => self.read_lock_width,
+            (AxiWidth::Fixed(1), "_AWLOCK") => self.write_lock_width,
+            (AxiWidth::Fixed(1), _) => return None,
+            (AxiWidth::Data, _) => self.port.data_width_bytes() * 8,
+            (AxiWidth::Id, "_AWID" | "_BID") => self.write_id_width,
+            (AxiWidth::Id, _) => self.read_id_width,
+            (AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Strobe, _) => {
+                pin.width(self.port.data_width, AXI_ADDR_WIDTH, 1) as usize
             }
-            AxiWidth::Fixed(1) => None,
-            AxiWidth::Data => Some(self.data_width_bytes() * 8),
-            // Match each response to its request. If a symbolic range is
-            // unresolved, prefer its partner over the opposite channel.
-            AxiWidth::Id => Some(match port.suffix {
-                "_AWID" | "_BID" => pins(&["_AWID", "_BID", "_ARID", "_RID"]),
-                _ => pins(&["_ARID", "_RID", "_AWID", "_BID"]),
-            }),
-            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Strobe => {
-                Some(port.width(self.data_width, AXI_ADDR_WIDTH, 1) as usize)
-            }
-        }
+        })
     }
 }
 
@@ -140,6 +130,7 @@ fn tcl_word(path: &Path) -> impl std::fmt::Display + '_ {
 mod tests {
     use super::*;
     use crate::metadata::{ArgKind, ArgSpec, Mode};
+    use crate::tb::Dut;
 
     /// A work directory, and the files under it, may have spaces and other
     /// characters Tcl splits or substitutes on: each stays one word.
@@ -175,14 +166,15 @@ mod tests {
         let verilog = vec![concat!(
             "module Child #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 5) ",
             "(output [7:0] m_axi_mem_ARID); endmodule ",
-            "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 6) ",
-            "(output [2:0] m_axi_mem_ARID, output m_axi_mem_ARLOCK); endmodule"
+            "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH /* = 5 */ = (6)) ",
+            "(output [2 /* :1 */ :0] m_axi_mem_ARID, output m_axi_mem_ARLOCK); endmodule"
         )
         .to_owned()];
-        let dut = Dut::find(verilog, "Top", Dut::parse);
+        let top = Dut::find(verilog, "Top");
+        let dut = Dut::parse(&top);
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));
-        assert_eq!(dut.control_width, Some(6));
+        assert_eq!(dut.parameter("C_S_AXI_CONTROL_ADDR_WIDTH"), Some(6));
     }
 
     /// A 64-bit mmap address occupies two consecutive AXI-Lite words.

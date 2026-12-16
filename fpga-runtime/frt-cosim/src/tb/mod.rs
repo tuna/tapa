@@ -47,23 +47,29 @@ fn required_registers(
 /// Inspect only the DUT, once, for both simulation backends. HLS writes
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
-struct Dut {
-    ports: IndexMap<String, (Option<usize>, Option<PortDir>)>,
-    control_width: Option<u32>,
+struct Dut<'src> {
+    ports: IndexMap<&'src str, (Option<&'src str>, Option<PortDir>)>,
+    parameters: HashMap<&'src str, &'src str>,
+}
+
+fn comment_or_string(word: &str) -> bool {
+    word.len() > 1 && word.starts_with(['/', '"'])
+}
+
+fn code_tokens(src: &str) -> impl Iterator<Item = (&str, &str)> {
+    rtl_tokens(src).filter(|(word, _)| !comment_or_string(word))
 }
 
 /// Hide comments and string literals while keeping byte offsets and line breaks
 /// aligned with the source for edits to the staged Verilog.
 pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     let mut masked = None;
-    for (word, tail) in rtl_tokens(src) {
-        if word.len() > 1 && word.starts_with(['/', '"']) {
-            let end = src.len() - tail.len();
-            let bytes = masked.get_or_insert_with(|| src.as_bytes().to_vec());
-            for byte in &mut bytes[end - word.len()..end] {
-                if !matches!(*byte, b'\r' | b'\n') {
-                    *byte = b' ';
-                }
+    for (word, tail) in rtl_tokens(src).filter(|(word, _)| comment_or_string(word)) {
+        let end = src.len() - tail.len();
+        let bytes = masked.get_or_insert_with(|| src.as_bytes().to_vec());
+        for byte in &mut bytes[end - word.len()..end] {
+            if !matches!(*byte, b'\r' | b'\n') {
+                *byte = b' ';
             }
         }
     }
@@ -72,55 +78,50 @@ pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     })
 }
 
-impl Dut {
-    fn read<T>(spec: &KernelSpec, inspect: impl FnOnce(&str) -> T) -> T {
+impl<'src> Dut<'src> {
+    fn read(spec: &KernelSpec) -> String {
         Self::find(
             spec.verilog_files
                 .iter()
                 .filter_map(|path| std::fs::read_to_string(path).ok()),
             &spec.top_name,
-            inspect,
         )
     }
 
-    fn find<T>(
-        files: impl IntoIterator<Item = String>,
-        top: &str,
-        inspect: impl FnOnce(&str) -> T,
-    ) -> T {
-        for file in files {
-            if !file.contains(top) {
+    fn find(files: impl IntoIterator<Item = String>, top: &str) -> String {
+        for mut file in files.into_iter().filter(|text| text.contains(top)) {
+            let Some((_, body)) = modules(&file).find(|(name, _)| *name == top) else {
                 continue;
-            }
-            if let Some((_, body)) = modules(&file).find(|(name, _)| *name == top) {
-                return inspect(&rtl_code(body));
             };
+            // Keep the file allocation for all borrowed names and expressions.
+            let range = file.substr_range(body).unwrap();
+            file.truncate(range.end);
+            file.drain(..range.start);
+            return file;
         }
-        inspect("")
+        String::new()
     }
 
-    fn parse(code: &str) -> Self {
-        // Resolve ranges after scanning the declarations. A non-ANSI
+    fn parse(code: &'src str) -> Self {
+        // Save references to ranges and parameter defaults. A non-ANSI
         // module can put a parameter after the port that uses it.
         let mut parameters = HashMap::new();
         let mut declarations = Vec::new();
         let (mut declaration, mut range, mut name) = ("", None, "");
-        let mut tokens = rtl_tokens(code);
+        let mut tokens = code_tokens(code).peekable();
         while let Some((token, rest)) = tokens.next() {
             match token {
                 "function" | "task" => {
                     tokens.find(|(word, _)| matches!(*word, "endfunction" | "endtask"));
                 }
                 "parameter" | "localparam" | "input" | "output" | "inout" => {
-                    declaration = token;
-                    range = None;
-                    name = "";
+                    (declaration, range, name) = (token, None, "");
                 }
                 _ if declaration.is_empty() => {}
                 _ if matches!(declaration, "parameter" | "localparam") => {
                     if token == ";" {
                         declaration = "";
-                    } else if let Some(rhs) = rest.trim_start().strip_prefix('=') {
+                    } else if let Some(&("=", rhs)) = tokens.peek() {
                         // A nonliteral default still owns the name. A nested
                         // localparam cannot supply its value.
                         let key = token.strip_prefix('\\').unwrap_or(token);
@@ -150,35 +151,30 @@ impl Dut {
                 _ => name = token.trim_start_matches('\\'),
             }
         }
-        let parameter = |name: &str| {
-            let mut tokens = rtl_tokens(parameters.get(name)?).map(|(t, _)| t).peekable();
-            let value = tapa_protocol::verilog::port_bound(&mut tokens, |_| None)?;
-            matches!(tokens.next(), Some("," | ";" | ")")).then_some(u32::try_from(value).ok()?)
-        };
-        let width = |text| {
-            let mut tokens = rtl_tokens(text).map(|(t, _)| t).peekable();
-            let msb = tapa_protocol::verilog::port_bound(&mut tokens, parameter)?;
-            tokens.next_if_eq(&":")?;
-            let lsb = tapa_protocol::verilog::port_bound(&mut tokens, parameter)?;
-            tokens.next_if_eq(&"]")?;
-            usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
-        };
         let mut ports = IndexMap::with_capacity(declarations.len());
         for (name, range, dir) in declarations {
-            ports
-                .entry(name.to_owned())
-                .or_insert_with(|| (range.map_or(Some(1), width), dir));
+            ports.entry(name).or_insert((range, dir));
         }
-        Self {
-            ports,
-            control_width: parameter("C_S_AXI_CONTROL_ADDR_WIDTH"),
-        }
+        Self { ports, parameters }
+    }
+
+    fn parameter(&self, name: &str) -> Option<u32> {
+        let rhs = self.parameters.get(name)?;
+        let mut tokens = code_tokens(rhs).map(|(t, _)| t).peekable();
+        let value = tapa_protocol::verilog::port_bound(&mut tokens, |_| None)?;
+        matches!(tokens.next(), Some("," | ";" | ")")).then_some(u32::try_from(value).ok()?)
     }
 
     fn width(&self, name: &str) -> Option<usize> {
-        self.ports
-            .get(name.trim_start_matches('\\').trim_end())
-            .and_then(|&(width, _)| width)
+        let &(range, _) = self.ports.get(name.trim_start_matches('\\').trim_end())?;
+        let Some(text) = range else { return Some(1) };
+        let mut tokens = code_tokens(text).map(|(t, _)| t).peekable();
+        let bound = |name: &str| self.parameter(name);
+        let msb = tapa_protocol::verilog::port_bound(&mut tokens, bound)?;
+        tokens.next_if_eq(&":")?;
+        let lsb = tapa_protocol::verilog::port_bound(&mut tokens, bound)?;
+        tokens.next_if_eq(&"]")?;
+        usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
     }
 
     /// A ZIP records the element width. HLS may put a 96-bit element
@@ -201,8 +197,9 @@ impl Dut {
             pins.fifo(stem)
         };
         let find = |pin: &tapa_protocol::StreamPort| {
-            let (name, &(_, direction)) =
-                self.ports.get_key_value(&format!("{base}{}", pin.suffix))?;
+            let (name, &(_, direction)) = self
+                .ports
+                .get_key_value(format!("{base}{}", pin.suffix).as_str())?;
             (!pins.is_scalar(name)
                 && pins.reported_peek(name).is_none()
                 && (peek || direction == Some(pin.direction)))
@@ -282,9 +279,7 @@ impl Dut {
                 ArgKind::Mmap { .. } if arg.port.is_none() => Some((arg.name.as_str(), true)),
                 ArgKind::Mmap { .. } | ArgKind::Scalar { .. } => Some((control.as_ref(), false)),
             }),
-            self.ports
-                .iter()
-                .map(|(name, &(_, dir))| (name.as_str(), dir)),
+            self.ports.iter().map(|(&name, &(_, dir))| (name, dir)),
             |base, index, writes| {
                 let order = |name: &str| streams.get(&(name, writes)).copied();
                 match index {
@@ -349,7 +344,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         // Both Type inst (...) and Type #(...) inst (...) identify Type.
         let mut names = HashSet::new();
         let mut pair = ["", ""];
-        for (word, _) in rtl_tokens(top) {
+        for (word, _) in code_tokens(top) {
             let [module, instance] = pair;
             if word == "("
                 && instance
@@ -430,8 +425,9 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
 /// Verilog. Resolve explicit XML ports before both placement and rendering.
 /// Exact spellings win. Only a unique match can establish different case.
 pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
-    let (dut, registers) = Dut::read(spec, |top| (Dut::parse(top), control_registers(spec, top)));
-    spec.scalar_register_map = registers?;
+    let top = Dut::read(spec);
+    spec.scalar_register_map = control_registers(spec, &top)?;
+    let dut = Dut::parse(&top);
     let mut aliases = HashMap::new();
     for pin in dut.ports.keys() {
         if let Some((base, suffix @ ("ARADDR" | "TDATA"))) = pin.rsplit_once('_') {
@@ -455,7 +451,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
             // the conventional name only if that pin exists on the DUT.
             None if dut
                 .ports
-                .contains_key(&format!("{prefix}{}_{suffix}", arg.name)) =>
+                .contains_key(format!("{prefix}{}_{suffix}", arg.name).as_str()) =>
             {
                 arg.port = None;
             }
@@ -591,13 +587,13 @@ fn classify_args<'a>(
                 if binding.is_none()
                     && spec.mode == Mode::Hls
                     && !axis
-                    && !dut.ports.contains_key(&format!("{base}{data}"))
+                    && !dut.ports.contains_key(format!("{base}{data}").as_str())
                 {
                     base = alias(&arg.name, false).unwrap_or(base);
                 }
                 let peek = if let Some(names) = binding {
                     let pin = format!("{}{data}", names.peek);
-                    (!writes && dut.ports.contains_key(&pin))
+                    (!writes && dut.ports.contains_key(pin.as_str()))
                         .then(|| (pin, format!("{}{valid}", names.peek)))
                 } else if spec.mode == Mode::Hls && !writes {
                     // For a collapsed q[0], q_0_peek may belong to q_0.
@@ -646,7 +642,6 @@ fn classify_args<'a>(
 #[template(
     source = r#"{% let hls = spec.mode == Mode::Hls -%}
                 {% if let Backend::Xsim = backend -%}
-                    {% let (dut, control_addr_width) = xsim -%}
                     {% include "tb_xsim.sv.j2" %}
                 {%- else -%}
                     {% include "tb_verilator.cpp.j2" %}
@@ -659,8 +654,7 @@ struct Testbench<'a> {
     /// The host reads and writes registers during the run (rings).
     control: bool,
     required_control_width: u32,
-    /// `XSim` declares the control and memory wires with the DUT widths.
-    xsim: (&'a Dut, u32),
+    control_addr_width: u32,
     backend: Backend<'a>,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
@@ -686,48 +680,54 @@ impl Backend<'_> {
         base_addresses: &HashMap<String, u64>,
         scalar_values: &HashMap<u32, Vec<u8>>,
     ) -> Result<String> {
-        let dut = match self {
-            Self::Verilator(_, control_width) if spec.mode == Mode::Vitis => Dut {
-                control_width,
-                ..Dut::default()
-            },
-            Self::Xsim | Self::Verilator(..) => Dut::read(spec, Dut::parse),
-        };
-        let args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
-        let required_control_width = args
-            .mmaps
-            .iter()
-            .map(|a| a.registers.end())
-            .chain(args.scalars.iter().map(|a| a.registers.end()))
-            .copied()
-            .fold(0x0c, u32::max)
-            .bit_width();
-        let width = dut
-            .control_width
-            .unwrap_or_else(|| required_control_width.max(8));
-        if width < required_control_width {
-            let message = format!(
+        // Keep only resolved pin widths while rendering the testbench.
+        let args;
+        let testbench = {
+            let top;
+            let (dut, control_width) = match self {
+                Self::Verilator(_, width) if spec.mode == Mode::Vitis => (Dut::default(), width),
+                Self::Xsim | Self::Verilator(..) => {
+                    top = Dut::read(spec);
+                    let dut = Dut::parse(&top);
+                    let width = dut.parameter("C_S_AXI_CONTROL_ADDR_WIDTH");
+                    (dut, width)
+                }
+            };
+            args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
+            let required_control_width = args
+                .mmaps
+                .iter()
+                .map(|a| a.registers.end())
+                .chain(args.scalars.iter().map(|a| a.registers.end()))
+                .copied()
+                .fold(0x0c, u32::max)
+                .bit_width();
+            let width = control_width.unwrap_or_else(|| required_control_width.max(8));
+            if width < required_control_width {
+                let message = format!(
                 "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
             );
-            match self {
-                Self::Xsim => return Err(CosimError::Metadata(message)),
-                Self::Verilator(..) if spec.mode == Mode::Vitis => {
-                    eprintln!("frt-cosim: warning: {message}. Control writes will truncate.");
+                match self {
+                    Self::Xsim => return Err(CosimError::Metadata(message)),
+                    Self::Verilator(..) if spec.mode == Mode::Vitis => {
+                        eprintln!("frt-cosim: warning: {message}. Control writes will truncate.");
+                    }
+                    Self::Verilator(..) => {}
                 }
-                Self::Verilator(..) => {}
             }
-        }
-        Testbench {
-            spec,
-            control: !spec.rings.is_empty(),
-            xsim: (&dut, width),
-            required_control_width,
-            backend: self,
-            args: &args,
-            buses: mmap_buses(&args.mmaps)?,
-        }
-        .render()
-        .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
+            Testbench {
+                spec,
+                control: !spec.rings.is_empty(),
+                control_addr_width: width,
+                required_control_width,
+                backend: self,
+                args: &args,
+                buses: mmap_buses(&args.mmaps, matches!(self, Self::Xsim).then_some(&dut))?,
+            }
+        };
+        testbench
+            .render()
+            .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
     }
 }
 
@@ -775,9 +775,14 @@ impl MmapArg<'_> {
 struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
     regions: Vec<&'a MmapArg<'a>>,
+    // XSim declares a separate packed width for each ID and LOCK channel.
+    read_id_width: usize,
+    write_id_width: usize,
+    read_lock_width: usize,
+    write_lock_width: usize,
 }
 
-fn mmap_buses<'a>(args: &'a [MmapArg<'a>]) -> Result<Vec<MmapBus<'a>>> {
+fn mmap_buses<'a>(args: &'a [MmapArg<'a>], xsim: Option<&Dut>) -> Result<Vec<MmapBus<'a>>> {
     let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_ref().into(), arg)));
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups {
@@ -795,7 +800,19 @@ fn mmap_buses<'a>(args: &'a [MmapArg<'a>]) -> Result<Vec<MmapBus<'a>>> {
                 )));
             }
         }
-        buses.push(MmapBus { port, regions });
+        // Prefer each ID's response over the opposite channel for a symbolic range.
+        let pin = |suffix: &str| xsim?.width(&[port.axi.as_ref(), suffix].concat());
+        let read = pin("_ARID").or_else(|| pin("_RID"));
+        let write = pin("_AWID").or_else(|| pin("_BID"));
+        let read_lock_width = pin("_ARLOCK").unwrap_or(1);
+        buses.push(MmapBus {
+            port,
+            regions,
+            read_id_width: read.or(write).unwrap_or(1),
+            write_id_width: write.or(read).unwrap_or(1),
+            read_lock_width,
+            write_lock_width: pin("_AWLOCK").unwrap_or(read_lock_width),
+        });
     }
     Ok(buses)
 }
@@ -1056,7 +1073,7 @@ mod tests {
             (Mode::Vitis, "127:0", 12),
         ] {
             spec.mode = mode;
-            let dut = Dut::parse(&format!(
+            let code = format!(
                 r"parameter C_M_AXI_SRC_DATA_WIDTH = 128;
                  parameter CUSTOM_WIDTH = 64 + 64;
                  parameter BUS = (1_28);
@@ -1067,8 +1084,8 @@ mod tests {
                  generate if (1) begin : inner
                      localparam CUSTOM_WIDTH = 256;
                  end endgenerate"
-            ));
-            let args = classify(&spec, &dut).unwrap();
+            );
+            let args = classify(&spec, &Dut::parse(&code)).unwrap();
             assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
         }
     }
@@ -1083,10 +1100,9 @@ mod tests {
             .collect();
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         for (first, last) in [("ap_done_r", "ap_done_r_r"), ("ap_done_r_r", "ap_done_r")] {
-            let dut = Dut::parse(&format!(
-                "output ap_done; input [31:0] {first}, AP_DONE_r1, {last}, q, Q, Q_r;"
-            ));
-            let args = classify(&spec, &dut).unwrap();
+            let code =
+                format!("output ap_done; input [31:0] {first}, AP_DONE_r1, {last}, q, Q, Q_r;");
+            let args = classify(&spec, &Dut::parse(&code)).unwrap();
             assert_eq!(args.scalars[0].port, first);
             assert_eq!(args.scalars[2].port, last);
             assert_eq!(args.scalars[4].port, "Q");
@@ -1110,8 +1126,8 @@ mod tests {
                 .push(ArgSpec::new(id, name.into(), ArgKind::Scalar { width: 32 }));
         }
         let ports = "input [31:0] data_offset, data_r_r, data_r1, data_r2;";
-        let dut = Dut::parse(&format!("{ports} input [63:0] data_r3;"));
-        let args = classify(&spec, &dut).unwrap();
+        let code = format!("{ports} input [63:0] data_r3;");
+        let args = classify(&spec, &Dut::parse(&code)).unwrap();
         assert_eq!(args.mmaps[0].offset_port, "data_r3");
         let signals = args
             .scalars
@@ -1133,10 +1149,9 @@ mod tests {
             "data_offset_tapa".into(),
             ArgKind::Scalar { width: 32 },
         ));
-        let dut = Dut::parse(&format!(
-            "{ports} input [31:0] data_offset_tapa; input [63:0] data_offset_tapa_tapa;"
-        ));
-        let args = classify(&spec, &dut).unwrap();
+        let code =
+            format!("{ports} input [31:0] data_offset_tapa; input [63:0] data_offset_tapa_tapa;");
+        let args = classify(&spec, &Dut::parse(&code)).unwrap();
         assert_eq!(args.mmaps[0].offset_port, "data_offset_tapa_tapa");
         assert_eq!(args.scalars[4].port, "data_offset_tapa");
 
@@ -1164,7 +1179,8 @@ mod tests {
             "); endmodule"
         )
         .to_owned()];
-        let dut = Dut::find(verilog, "Top", Dut::parse);
+        let top = Dut::find(verilog, "Top");
+        let dut = Dut::parse(&top);
         assert_eq!(dut.width("a//b"), Some(7));
         assert_eq!(dut.width("x/*y*/"), Some(6));
         assert_eq!(dut.width("endmodule"), Some(5));
@@ -1188,7 +1204,7 @@ mod tests {
     #[test]
     fn direct_offset_probe_order_follows_naming_fixture() {
         super::direct_offsets::check(|base, rtl| {
-            Dut::find(rtl.map(str::to_owned), "m", Dut::parse)
+            Dut::parse(&Dut::find(rtl.map(str::to_owned), "m"))
                 .direct_offset(base, &tapa_protocol::HlsPins::default())
                 .unwrap()
         });
