@@ -92,22 +92,24 @@ fn redact_element_attrs(elem: &mut BytesStart<'_>) {
 }
 
 fn redact_source_location(text: &str) -> &str {
+    // Attributes can contain a whole path with spaces.
     for marker in ["rootfscpp/", "cpp/"] {
-        if let Some(idx) = text.rfind(marker) {
-            return &text[idx..];
+        if let Some((start, _)) = text
+            .rmatch_indices(marker)
+            .find(|&(i, _)| i == 0 || text[..i].ends_with('/'))
+        {
+            return &text[start..];
         }
     }
     text
 }
 
 fn redact_cpp_paths(text: &str) -> String {
-    use std::sync::OnceLock;
-    static RE_CPP_PATH: OnceLock<regex::Regex> = OnceLock::new();
-    let re_cpp_path = RE_CPP_PATH.get_or_init(|| {
-        regex::Regex::new(r#"(?:\.\./|/)?(?:[^\s<>"|]*/)+((?:cpp|rootfscpp)/)"#)
-            .expect("static regex compiles")
+    use std::sync::LazyLock;
+    static CPP_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"[^\s<>"|]*/((?:rootfs)?cpp/)"#).expect("static regex compiles")
     });
-    re_cpp_path.replace_all(text, "$1").into_owned()
+    CPP_PATH.replace_all(text, "$1").into_owned()
 }
 
 /// Rewrite a `.xo` ZIP in place so two invocations on the same inputs
@@ -269,6 +271,14 @@ mod tests {
         let xml = redact_xml_payload(&format!(r#"<Pragma location="{left}" SOURCE="{left}"/>"#));
         assert!(xml.contains(r#"location="cpp/VecAdd.cpp:31""#));
         assert!(xml.contains(r#"SOURCE="cpp/VecAdd.cpp:31""#));
+
+        let xml = r#"<Pragma location="logic/mycpp/a.cpp:27" SOURCE="/build dir/rootfscpp/cpp/a.cpp:27"/>"#;
+        let out = redact_xml_payload(xml);
+        assert_eq!(redact_xml_payload(&out), out);
+        assert_eq!(
+            out,
+            r#"<Pragma location="logic/mycpp/a.cpp:27" SOURCE="rootfscpp/cpp/a.cpp:27"/>"#
+        );
     }
 
     #[test]

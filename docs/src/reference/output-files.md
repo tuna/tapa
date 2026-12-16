@@ -193,6 +193,9 @@ an input or the requested output. The hook reports follow the hooks.
 - **`pack_reports/`** holds the per-task HLS reports `tapa pack` bundles into
   the `.xo`. Each pack rewrites this directory and shortens absolute and
   parent-relative paths to generated sources to `rewritten/<path>`.
+  The `.xo` also strips build prefixes before a `cpp/` or `rootfscpp/`
+  directory in XML source attributes. A name such as `mycpp/` keeps
+  its original path.
 - **`floorplan.xdc`** contains the constraints produced by `tapa floorplan`.
   TAPA writes this file last. If publication stops after TAPA records
   a plan in `tapa.json`, rerun `tapa floorplan` before packing. The
