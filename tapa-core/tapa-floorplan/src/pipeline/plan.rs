@@ -77,14 +77,24 @@ enum Channel<'g> {
     Stream(&'g Stream),
     Axi(&'g AxiNet),
     Control(&'g ControlNet),
+    /// Launch and its companion Reset share a path and have separate RTL stages.
+    Launch(&'g [ControlNet; 2]),
 }
 
-impl Channel<'_> {
+impl<'g> Channel<'g> {
+    fn reset(self) -> Option<&'g ControlNet> {
+        match self {
+            Self::Launch([_, reset]) => Some(reset),
+            Self::Stream(_) | Self::Axi(_) | Self::Control(_) => None,
+        }
+    }
+
+    /// Only the router counts Reset with Launch.
     fn net(self, regions: &[Cell]) -> RouteNet {
         let (src, dst, width) = match self {
             Self::Stream(e) => (e.src, e.dst, e.width),
             Self::Axi(e) => (e.src, e.dst, e.width),
-            Self::Control(e) => (e.src, e.dst, e.width),
+            Self::Control(e) | Self::Launch([e, _]) => (e.src, e.dst, e.width),
         };
         RouteNet {
             src: regions[src],
@@ -103,7 +113,7 @@ impl Channel<'_> {
                 bank: edge.bank,
                 channel: edge.channel,
             },
-            Self::Control(edge) => RoutedChannel::Control {
+            Self::Control(edge) | Self::Launch([edge, _]) => RoutedChannel::Control {
                 instance: edge.instance.clone(),
                 channel: edge.channel,
             },
@@ -111,23 +121,13 @@ impl Channel<'_> {
     }
 }
 
-/// One routing decision per crossing. Launch and Reset always travel
-/// together, but each gets its own RTL pipeline and placement.
-struct Crossing<'g> {
-    channel: Channel<'g>,
-    reset: Option<&'g ControlNet>,
-}
-
 fn cross_slot_nets<'g>(
     graph: &'g FloorGraph,
     regions: &[Cell],
-) -> (Vec<RouteNet>, Vec<Crossing<'g>>) {
+) -> (Vec<RouteNet>, Vec<Channel<'g>>) {
     let streams = graph.streams().iter().map(Channel::Stream);
     let axi = graph.axi_nets().iter().map(Channel::Axi);
-    let data = streams.chain(axi).map(|channel| Crossing {
-        channel,
-        reset: None,
-    });
+    let data = streams.chain(axi);
     // FloorGraph emits Launch and Reset together, then an optional
     // Completion in the reverse direction for the same child.
     let controls = graph
@@ -135,23 +135,19 @@ fn cross_slot_nets<'g>(
         .chunk_by(|a, b| a.src == b.src && a.dst == b.dst)
         .map(|group| {
             use ControlChannel::{Completion, Launch, Reset};
-            debug_assert!(
-                match group {
-                    [a, b] => (a.channel, b.channel) == (Launch, Reset),
-                    [only] => only.channel == Completion,
-                    _ => false,
-                },
-                "invalid control channels for a directed vertex pair: {group:?}"
-            );
-            Crossing {
-                channel: Channel::Control(&group[0]),
-                reset: group.get(1),
+            if let Some(pair @ [a, b]) = group.first_chunk() {
+                let forward = (a.channel, b.channel, group.len());
+                debug_assert_eq!(forward, (Launch, Reset, 2), "forward control channels");
+                Channel::Launch(pair)
+            } else {
+                debug_assert_eq!(group[0].channel, Completion, "return control channel");
+                Channel::Control(&group[0])
             }
         });
     data.chain(controls)
         .filter_map(|crossing| {
-            let mut net = crossing.channel.net(regions);
-            if let Some(reset) = crossing.reset {
+            let mut net = crossing.net(regions);
+            if let Some(reset) = crossing.reset() {
                 // Placement already checked the total for this vertex pair.
                 net.width += reset.width;
             }
@@ -226,9 +222,9 @@ fn routed<'g>(
             };
             let registers = bodies(&route);
             let reset = crossing
-                .reset
+                .reset()
                 .map(|edge| publish(Channel::Control(edge), route.clone(), registers.clone()));
-            std::iter::once(publish(crossing.channel, route, registers)).chain(reset)
+            std::iter::once(publish(crossing, route, registers)).chain(reset)
         }))
 }
 
@@ -294,7 +290,9 @@ impl Channel<'_> {
                 "{}.{} {:?}",
                 net.endpoint.instance, net.endpoint.port, net.channel
             ),
-            Self::Control(net) => format!("{} {}", net.instance, net.channel.rtl_name()),
+            Self::Control(net) | Self::Launch([net, _]) => {
+                format!("{} {}", net.instance, net.channel.rtl_name())
+            }
         };
         accounting_error(link, detail)
     }
@@ -345,7 +343,7 @@ impl Channel<'_> {
                 Some((payload, stream.depth))
             }
             Self::Axi(net) => Some((net.payload_width, AXI_PIPELINE_DEPTH)),
-            Self::Control(_) => None,
+            Self::Control(_) | Self::Launch(_) => None,
         };
         let mut add = |region, area| {
             let current = usage.entry(region).or_default();
@@ -541,7 +539,7 @@ mod tests {
         for route in routes {
             crossings
                 .iter()
-                .flat_map(|c| std::iter::once(c.channel).chain(c.reset.map(Channel::Control)))
+                .flat_map(|c| std::iter::once(*c).chain(c.reset().map(Channel::Control)))
                 .find(|edge| edge.routed() == route.channel)
                 .expect("test route must name a crossing")
                 .account(&mut usage, regions, route)?;
@@ -617,7 +615,7 @@ mod tests {
                 streams
                     .iter()
                     .zip(&nets)
-                    .any(|(stream, net)| stream.channel.routed() == expected && net.width == width),
+                    .any(|(stream, net)| stream.routed() == expected && net.width == width),
                 "{fifo}"
             );
         }
@@ -629,7 +627,7 @@ mod tests {
         let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 5);
         for (net, crossing) in nets.iter().zip(crossings) {
-            let RoutedChannel::Axi { channel, .. } = crossing.channel.routed() else {
+            let RoutedChannel::Axi { channel, .. } = crossing.routed() else {
                 panic!("expected AXI net")
             };
             match channel {
@@ -688,7 +686,7 @@ mod tests {
         assert_eq!(nets.len(), 2, "one forward bundle and one completion");
         assert_eq!(nets[0].width, 35, "34-bit launch plus one reset bit");
         assert_eq!(
-            crossings[0].channel.routed(),
+            crossings[0].routed(),
             RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: tapa_ir::ControlChannel::Launch,
@@ -696,7 +694,7 @@ mod tests {
         );
         assert_eq!(
             crossings[0]
-                .reset
+                .reset()
                 .map(|edge| Channel::Control(edge).routed()),
             Some(RoutedChannel::Control {
                 instance: "worker#0".to_string(),

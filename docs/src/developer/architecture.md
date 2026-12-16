@@ -370,7 +370,9 @@ It accepts start while idle and releases its joined children on done.
 A floorplanned controller keeps its placement boundary, waits for the
 reset pipeline to clear and can remember one new start during a run.
 It waits for the routed release to clear all completions before
-reporting done. In both modes, a detached child can hold a start and
+reporting done. For a child in another slot, Launch and Reset follow
+one route through separate pipeline stages. Only joined children send
+Completion back. In both modes, a detached child can hold a start and
 queue one more while waiting for ready.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate
