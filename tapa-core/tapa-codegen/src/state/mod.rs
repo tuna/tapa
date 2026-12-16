@@ -176,9 +176,13 @@ impl<'a> ModulePorts<'a> {
         self.pin_with_width(self.pins.scalar(name).unwrap_or(name))
     }
 
+    pub fn pin_width(&self, name: &str) -> Option<u32> {
+        self.pin_with_width(name)?.1
+    }
+
     /// Resolve parameter bounds at most once per physical pin,
     /// regardless of how many times the task is instantiated.
-    pub fn pin_with_width(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
+    fn pin_with_width(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
         let (pin, width) = self.by_name.get(identifier(name))?;
         let bits = width.get_or_init(|| pin.bit_width_with_parameters(&self.module.parameters));
         Some((pin, *bits))

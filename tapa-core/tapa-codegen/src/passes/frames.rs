@@ -69,7 +69,7 @@ pub(super) fn frame_channel(
     let rtl = |suffix: &str| {
         pins.iter()
             .flatten()
-            .filter_map(|(module, base)| module.pin_with_width(&format!("{base}{suffix}"))?.1)
+            .filter_map(|(module, base)| module.pin_width(&format!("{base}{suffix}")))
             .max()
     };
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);

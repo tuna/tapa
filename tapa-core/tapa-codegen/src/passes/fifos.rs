@@ -331,7 +331,7 @@ fn resolve_fifo_width(
         if let Some(binding) = producer.binding {
             data.into_iter().find_map(|suffix| {
                 let pin = header.stream(binding.port_name, suffix, false)?;
-                header.pin_with_width(&pin.name)?.1
+                header.pin_width(&pin.name)
             })
         } else {
             // Incomplete external topology may lack a logical port. Use

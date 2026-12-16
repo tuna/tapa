@@ -42,11 +42,10 @@ pub type FifoMembers<'a> = HashMap<(&'a str, AxiChannel), FifoChannel<'a>>;
 /// primary and peek inputs in either order, and multiple activity outputs.
 #[derive(Default)]
 pub struct FifoChannel<'a> {
-    // Protocol order, then primary before peek.
+    // Both protocols put data first. Each pair lists the primary before peek.
     pins: [[Option<&'a Port>; 2]; tapa_protocol::ISTREAM_PORTS.len()],
     offset: Option<&'a Port>,
     unused_peek: Option<&'a Port>,
-    request: Option<&'a Port>,
     // Only explicit zeros on every activity output prove a channel idle.
     idle: Option<bool>,
     present: bool,
@@ -84,10 +83,6 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                 Some((i, p)) => {
                     let group = entry.or_default();
                     group.present = true;
-                    if address && p.is_data {
-                        // A burst request carries both count and address.
-                        group.request.get_or_insert(pin);
-                    }
                     let peek = tail.starts_with("_peek");
                     if !peek || (!writes && p.direction == PortDir::Input) {
                         group.pins[i][usize::from(peek)].get_or_insert(pin);
@@ -210,10 +205,9 @@ impl MmapPins {
 
 // Object layout reserves whole bytes above the beat for EoT and alignment.
 // Bit-packed and unresolved tokens use the original single EoT bit.
-fn token_padding(module: &ModulePorts<'_>, pin: &Port, data_width: u32) -> u32 {
-    module
-        .pin_with_width(&pin.name)
-        .and_then(|(_, bits)| bits?.checked_sub(data_width))
+fn token_padding(width: Option<u32>, data_width: u32) -> u32 {
+    width
+        .and_then(|bits| bits.checked_sub(data_width))
         .filter(|&extra| extra > 0 && extra.is_multiple_of(8))
         .unwrap_or(1)
 }
@@ -243,7 +237,7 @@ pub(super) fn connect_child(
         {
             for pin in pins.into_iter().flatten() {
                 let padding = if channel == ReadData && signal.is_data {
-                    token_padding(module, pin, data_width)
+                    token_padding(module.pin_width(&pin.name), data_width)
                 } else {
                     1
                 };
@@ -281,12 +275,9 @@ impl Bridge {
         mut wire: impl FnMut(AxiChannel, &FifoChannel<'_>),
     ) -> Option<Self> {
         let fifos = module.async_fifos.get_or_init(|| fifo_members(module));
-        let request_bits = |channel| {
-            let pin = fifos.get(&(port, channel))?.request?;
-            module.pin_with_width(&pin.name)?.1
-        };
-        let read = request_bits(ReadAddress);
-        let write = request_bits(WriteAddress);
+        let primary_width = |group: &FifoChannel<'_>| module.pin_width(&group.pins[0][0]?.name);
+        let read = fifos.get(&(port, ReadAddress)).and_then(primary_width);
+        let write = fifos.get(&(port, WriteAddress)).and_then(primary_width);
         // Both pipelines in async_mmap.v share a request format. Keep
         // that width on an opaque pin whose own format is unknown.
         let request_width = read.max(write).unwrap_or(AXI_ADDR_WIDTH);
@@ -305,13 +296,9 @@ impl Bridge {
                 ReadAddress => read.unwrap_or(request_width),
                 WriteAddress => write.unwrap_or(request_width),
                 ReadData => data_width,
-                WriteData => {
-                    let [[data, _], ..] = group.pins;
-                    let padding = data.map_or(1, |pin| token_padding(module, pin, data_width));
-                    data_width
-                        .checked_add(padding)
-                        .expect("validated data FIFO width")
-                }
+                WriteData => data_width
+                    .checked_add(token_padding(primary_width(group), data_width))
+                    .expect("validated data FIFO width"),
                 WriteResponse => u8::BITS,
             };
             channels.insert(channel, width);
@@ -681,6 +668,7 @@ mod tests {
         for (msb, write_msb, high) in [("95", 63, "32'd1"), ("REQUEST - 1", 71, "24'd0")] {
             let module = VerilogModule::parse(&format!(
                 "module child #(parameter REQUEST = 96) (\n\
+                 output wire [63:0] mem_read_addr_peek_din,\n\
                  output wire [{msb}:0] mem_read_addr_s_din,\n\
                  output wire [{write_msb}:0] mem_write_addr_s_din,\n\
                  input wire [512:0] mem_read_data_s_dout\n\

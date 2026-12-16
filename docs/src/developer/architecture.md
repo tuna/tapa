@@ -139,7 +139,8 @@ The minimum is one byte on PL and one 32-bit word on the AI Engine.
 Loading a saved graph checks these limits even for definitions with
 no live calls.
 
-The two address FIFOs keep their declared widths up to the bridge.
+Each address FIFO keeps the width of its connected data output up to the
+bridge. An unused peek pin cannot set the request width.
 A 64-bit byte address requests one element. Wider requests carry an
 unsigned element count above the address. Both bridge pipelines use the
 wider request format, so codegen supplies a count of one for a bare
