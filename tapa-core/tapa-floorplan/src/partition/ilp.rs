@@ -22,13 +22,14 @@ use std::collections::BTreeMap;
 
 use tapa_ir::Area;
 
-use crate::device::model::{Boundary, Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
+use crate::device::model::{Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
 use crate::graph::{FloorGraph, PlacementEdge, Vertex};
 use crate::partition::cut::{self, Cut};
+use crate::plan::PreparedPlan;
 use crate::route::paths::Cell;
 use crate::solver::assign::{ChoiceRow, OneOfKError};
 use crate::solver::{
-    Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
+    Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, Solver, SolverError,
 };
 use crate::{ExactDseResourceCaps, ExactInt};
 
@@ -156,51 +157,6 @@ pub(crate) enum Utilization {
     Exact(ExactDseResourceCaps),
 }
 
-/// The final pipeline may use the full retry ceiling even if placement
-/// succeeded earlier. An exact candidate retains its requested caps.
-pub(crate) fn floorplan(
-    graph: &FloorGraph,
-    device: &Device,
-    strategy: PartitionStrategy,
-    usage: Utilization,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<(Assignment, ExactDseResourceCaps), IlpError> {
-    let strategy = resolve_strategy(graph, device, strategy);
-    let (base, caps, block_limit) = match usage {
-        Utilization::Retry { base, ceiling } => {
-            (base, ExactDseResourceCaps::uniform(ceiling), None)
-        }
-        Utilization::Exact(caps) => {
-            // A multilevel solve retains its margin on a flat fallback.
-            let block = (strategy == PartitionStrategy::MultiLevel)
-                .then_some(caps.effective_block_utilization_cap);
-            (caps.logic_utilization_cap, caps, block)
-        }
-    };
-    let assignment = Placer {
-        graph,
-        device,
-        borders: cut::placement_boundaries(device, graph),
-        retry_ceiling: caps.logic_utilization_cap,
-        block_limit,
-        solver,
-        opts,
-    }
-    .solve(base, strategy)?;
-    Ok((assignment, caps))
-}
-
-struct Placer<'a> {
-    graph: &'a FloorGraph,
-    device: &'a Device,
-    borders: Vec<Boundary>,
-    retry_ceiling: f64,
-    block_limit: Option<f64>,
-    solver: &'a dyn Solver,
-    opts: &'a SolveOpts,
-}
-
 /// Reject NoC-bound memory ports no placement can give NMUs: a task with
 /// more than any slot holds, or more in all than the device holds. Only slots
 /// with fabric count, since no task lands anywhere else.
@@ -324,15 +280,6 @@ fn row_regions(device: &Device) -> Vec<Coor> {
         .collect()
 }
 
-/// A completed partition iteration and the rung of the utilization ladder it
-/// was found on.
-struct SolvedIteration {
-    placements: Vec<Coor>,
-    /// The utilization limit this placement was found at. Every lower rung was
-    /// proven infeasible for this iteration.
-    usage_limit: f64,
-}
-
 impl IlpError {
     /// Raising the limit can repair an empty domain or an infeasible LP.
     /// Never hide a solver failure behind a utilization retry.
@@ -354,110 +301,133 @@ fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
     .collect()
 }
 
-impl Placer<'_> {
-    fn solve(&self, mut base: f64, strategy: PartitionStrategy) -> Result<Assignment, IlpError> {
-        validate_limits(base, self.retry_ceiling, self.block_limit)?;
-        check_nmu_supply(self.graph, self.device)?;
-        let slots = atomic_regions(self.device);
-        if strategy == PartitionStrategy::MultiLevel {
-            // Every atomic assignment induces a row assignment. The rows
-            // therefore prove every lower utilization rung infeasible.
-            let rows = self.iteration(&row_regions(self.device), None, base)?;
-            base = rows.usage_limit;
-            match self.iteration(&slots, Some(&rows.placements), base) {
-                Ok(refined) => return complete_assignment(self.graph, &refined.placements),
-                // A row assignment need not decompose. Retry globally.
-                Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {}
-                Err(error) => return Err(error),
+impl PreparedPlan<'_> {
+    /// Routing may use the full retry ceiling even when placement succeeded
+    /// earlier. An exact DSE candidate retains its requested caps.
+    pub(crate) fn place(
+        &self,
+        usage: Utilization,
+        solver: &dyn Solver,
+    ) -> Result<(Assignment, ExactDseResourceCaps), IlpError> {
+        let multilevel = self.strategy() == PartitionStrategy::MultiLevel;
+        let (base, caps, block_limit) = match usage {
+            Utilization::Retry { base, ceiling } => {
+                (base, ExactDseResourceCaps::uniform(ceiling), None)
             }
-        }
-        let assignment = self.iteration(&slots, None, base)?;
-        complete_assignment(self.graph, &assignment.placements)
+            Utilization::Exact(caps) => {
+                // Keep the multilevel margin on a flat fallback.
+                let block = multilevel.then_some(caps.effective_block_utilization_cap);
+                (caps.logic_utilization_cap, caps, block)
+            }
+        };
+        let ceiling = caps.logic_utilization_cap;
+        validate_limits(base, ceiling, block_limit)?;
+        check_nmu_supply(&self.graph, self.device)?;
+        let ladder = usage_ladder(base, ceiling);
+        let run = |regions: &[Coor], parents: Option<&[Coor]>, limits: &[f64]| {
+            self.iteration(regions, parents, limits, block_limit, solver)
+        };
+        // Every atomic assignment induces a row assignment. Lower rungs
+        // proven infeasible for rows remain infeasible on a flat fallback.
+        let mut limits = ladder.as_slice();
+        let rows = if multilevel {
+            let (parents, first) = run(&row_regions(self.device), None, limits)?;
+            limits = &limits[first..];
+            Some(parents)
+        } else {
+            None
+        };
+        let slots = atomic_regions(self.device);
+        let (assignment, _) = match run(&slots, rows.as_deref(), limits) {
+            // A row assignment need not decompose. Retry globally.
+            Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) if rows.is_some() => {
+                run(&slots, None, limits)?
+            }
+            result => result?,
+        };
+        Ok((complete_assignment(&self.graph, &assignment)?, caps))
     }
 
-    /// Find the lowest feasible utilization, then refine just its incumbent.
+    /// Return the refined placement and the first feasible rung.
     fn iteration(
         &self,
         regions: &[Coor],
         parents: Option<&[Coor]>,
-        base: f64,
-    ) -> Result<SolvedIteration, IlpError> {
+        ladder: &[f64],
+        block_limit: Option<f64>,
+        solver: &dyn Solver,
+    ) -> Result<(Vec<Coor>, usize), IlpError> {
         let cuts = cut::find_cuts(&self.borders, regions);
         let capacities = region_capacities(self.device, regions)?;
-        let ladder = usage_ladder(base, self.retry_ceiling);
-        let probe = |index: usize| self.place(&capacities, parents, &cuts, ladder[index]);
-
-        // Increasing utilization can only widen domains and relax capacity
-        // rows. Probe 0, 1, 3, 7, ... through the ceiling, then bisect the
-        // bracket. A design fitting the base rung needs just one probe.
-        let last = ladder.len() - 1;
-        let (mut low, mut high) = (0, 0);
-        let mut incumbent = loop {
-            match probe(high) {
-                Ok(found) => break found,
-                Err(error) if high < last && error.retryable() => {
-                    low = high;
-                    high = (2 * high + 1).min(last);
+        let probe = |usage_limit| {
+            let block = block_limit.unwrap_or(usage_limit);
+            let budgets = derate(&capacities, |_, resource| {
+                resource_limit(self.device, resource, usage_limit, block)
+            });
+            let domains = candidate_domains(&self.graph, self.device, &budgets, parents)?;
+            let model = FloorplanModel::build(&self.graph, self.device, &budgets, domains, &cuts)?;
+            let solution = solver.solve(&model.lp, &self.solve_opts)?;
+            match solution.status {
+                LpStatus::Optimal | LpStatus::Feasible => Ok((model, solution)),
+                LpStatus::Infeasible => {
+                    log::info!("placement infeasible at usage limit {usage_limit:.2}");
+                    Err(IlpError::Infeasible {
+                        limit: usage_limit,
+                        demand: describe_demand(self.device, &self.graph, &budgets),
+                    })
                 }
-                Err(error) => return Err(error),
+                LpStatus::NotSolved | LpStatus::Unbounded => {
+                    Err(IlpError::NoIncumbent(solution.status))
+                }
             }
         };
-        while high > low + 1 {
-            let mid = low + (high - low) / 2;
-            match probe(mid) {
-                Ok(found) => {
-                    high = mid;
-                    incumbent = found;
-                }
-                Err(error) if error.retryable() => low = mid,
-                Err(error) => return Err(error),
-            }
-        }
 
+        let ((mut model, primary), high) = lowest_feasible(ladder, probe)?;
         let usage_limit = ladder[high];
         log::info!("placement succeeded at usage limit {usage_limit:.2}");
-        let (mut model, primary) = incumbent;
         let solution = crate::solver::lexicographic::refine(
             &mut model.lp,
-            self.solver,
-            self.opts,
+            solver,
+            &self.solve_opts,
             primary,
             &model.x,
         )?;
-        Ok(SolvedIteration {
-            placements: model.read_back(self.graph, &solution)?,
-            usage_limit,
-        })
+        Ok((model.read_back(&self.graph, &solution)?, high))
     }
+}
 
-    fn place(
-        &self,
-        capacities: &RegionBudgets,
-        parents: Option<&[Coor]>,
-        cuts: &[Cut],
-        usage_limit: f64,
-    ) -> Result<(FloorplanModel, LpSolution), IlpError> {
-        let block = self.block_limit.unwrap_or(usage_limit);
-        let budgets = derate(capacities, |_, resource| {
-            resource_limit(self.device, resource, usage_limit, block)
-        });
-        let domains = candidate_domains(self.graph, self.device, &budgets, parents)?;
-        let model = FloorplanModel::build(self.graph, self.device, &budgets, domains, cuts)?;
-        let solution = self.solver.solve(&model.lp, self.opts)?;
-        match solution.status {
-            LpStatus::Optimal | LpStatus::Feasible => Ok((model, solution)),
-            LpStatus::Infeasible => {
-                log::info!("placement infeasible at usage limit {usage_limit:.2}");
-                Err(IlpError::Infeasible {
-                    limit: usage_limit,
-                    demand: describe_demand(self.device, self.graph, &budgets),
-                })
+fn lowest_feasible<T>(
+    ladder: &[f64],
+    probe: impl Fn(f64) -> Result<T, IlpError>,
+) -> Result<(T, usize), IlpError> {
+    // Increasing utilization can only widen domains and relax capacity
+    // rows. Probe 0, 1, 3, 7, ... through the ceiling, then bisect the
+    // bracket. A design fitting the base rung needs just one probe.
+    let last = ladder.len() - 1;
+    let (mut low, mut high) = (0, 0);
+    let mut incumbent = loop {
+        match probe(ladder[high]) {
+            Ok(found) => break found,
+            Err(error) if high < last && error.retryable() => {
+                low = high;
+                high = (2 * high + 1).min(last);
             }
-            LpStatus::NotSolved | LpStatus::Unbounded => {
-                Err(IlpError::NoIncumbent(solution.status))
+            Err(error) => return Err(error),
+        }
+    };
+    while high > low + 1 {
+        let mid = low + (high - low) / 2;
+        match probe(ladder[mid]) {
+            Ok(found) => {
+                high = mid;
+                incumbent = found;
             }
+            Err(error) if error.retryable() => low = mid,
+            Err(error) => return Err(error),
         }
     }
+
+    Ok((incumbent, high))
 }
 
 /// Name the resource the design asks most of, so an infeasible placement says

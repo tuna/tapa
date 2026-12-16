@@ -14,11 +14,11 @@ use std::time::Duration;
 use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
 use tapa_ir::{FloorplanResult, WorkState};
 
-use crate::device::model::Device;
+use crate::device::model::{Boundary, Device};
 use crate::device::select;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
-use crate::partition::ilp::{floorplan, resolve_strategy, Utilization, MAX_USAGE_LIMIT};
+use crate::partition::ilp::{resolve_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
 use crate::solver::{CbcSolver, SolveOpts, Solver};
@@ -89,7 +89,7 @@ pub fn plan_with_stream_widths(
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<FloorplanResult, PlanError> {
     let solver = CbcSolver::new();
-    PreparedPlan::new(state, *options, inputs, width)?.solve(&solver, &solver)
+    prepare_plan(state, *options, inputs, width)?.solve(&solver, &solver)
 }
 
 /// A pass-through [`Solver`](Solver) that counts invocations, so
@@ -124,34 +124,29 @@ impl Solver for CountingSolver<'_> {
 }
 
 /// Immutable inputs shared by placement and routing across all caps.
-pub struct PreparedPlan {
-    pub device: &'static Device,
-    graph: FloorGraph,
+pub struct PreparedPlan<'d> {
+    pub device: &'d Device,
+    pub graph: FloorGraph,
+    pub borders: Vec<Boundary>,
+    pub solve_opts: SolveOpts,
     options: PlanOptions,
-    solve_opts: SolveOpts,
 }
 
-impl PreparedPlan {
-    pub fn new(
-        state: &WorkState,
-        mut options: PlanOptions,
-        inputs: &PlanInputs,
-        width: &crate::StreamDataWidth<'_>,
-    ) -> Result<Self, PlanError> {
-        options.validate()?;
-        let (device, graph) = prepare_plan(state, inputs, width)?;
+impl<'d> PreparedPlan<'d> {
+    pub fn new(device: &'d Device, graph: FloorGraph, mut options: PlanOptions) -> Self {
         options.partition_strategy = resolve_strategy(&graph, device, options.partition_strategy);
         let solve_opts = SolveOpts {
             time_limit: Some(Duration::from_secs(options.max_seconds)),
             threads: Some(options.threads),
             mip_gap_abs: None,
         };
-        Ok(Self {
+        Self {
             device,
+            borders: crate::partition::cut::placement_boundaries(device, &graph),
             graph,
             options,
             solve_opts,
-        })
+        }
     }
 
     pub fn strategy(&self) -> PartitionStrategy {
@@ -208,14 +203,7 @@ impl PreparedPlan {
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
         let device = self.device;
-        let (mut assignment, caps) = floorplan(
-            graph,
-            device,
-            self.strategy(),
-            usage,
-            placement,
-            &self.solve_opts,
-        )?;
+        let (mut assignment, caps) = self.place(usage, placement)?;
         let routes = route_assignment(
             graph,
             &mut assignment,
@@ -237,11 +225,13 @@ impl PreparedPlan {
     }
 }
 
-fn prepare_plan(
+pub fn prepare_plan(
     state: &WorkState,
+    options: PlanOptions,
     inputs: &PlanInputs,
     width: &crate::StreamDataWidth<'_>,
-) -> Result<(&'static Device, FloorGraph), PlanError> {
+) -> Result<PreparedPlan<'static>, PlanError> {
+    options.validate()?;
     // Resolve a named SLASH shell. Other platforms keep the part-only
     // default (service on V80).
     let part = state.flow.part_num.as_deref().ok_or(PlanError::NoPartNum)?;
@@ -293,7 +283,7 @@ fn prepare_plan(
         control_anchor,
         width,
     )?;
-    Ok((device, graph))
+    Ok(PreparedPlan::new(device, graph, options))
 }
 
 fn select_control_anchor(
@@ -609,8 +599,9 @@ mod tests {
         )]);
         let mut state = WorkState::new(source);
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".into());
-        let (_, graph) = prepare_plan(
+        let graph = prepare_plan(
             &state,
+            PlanOptions::default(),
             &PlanInputs {
                 control: Some(ControlInterface::default()),
                 projection: Some(&flatten_with_origins(&state.graph).expect("shared projection")),
@@ -618,7 +609,8 @@ mod tests {
             },
             &|_| None,
         )
-        .expect("empty scoped control graph");
+        .expect("empty scoped control graph")
+        .graph;
         assert_eq!(
             graph.vertices().len(),
             1,

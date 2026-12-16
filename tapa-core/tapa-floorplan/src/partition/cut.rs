@@ -39,7 +39,7 @@ pub fn find_cuts_for_regions(device: &Device, regions: &[Coor]) -> Vec<Cut> {
 /// the load there could not exceed the largest subset sum that fits.
 /// Splitting the control groups into their constituent signals here is a
 /// relaxation. Routing still moves Launch and Reset together.
-pub(super) fn placement_boundaries(device: &Device, graph: &FloorGraph) -> Vec<Boundary> {
+pub(crate) fn placement_boundaries(device: &Device, graph: &FloorGraph) -> Vec<Boundary> {
     let mut borders = device.boundaries();
     let widths = graph
         .streams()

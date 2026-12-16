@@ -5,7 +5,7 @@ use tapa_ir::{FloorplanResult, WorkState};
 use crate::device::model::{Coor, Device};
 use crate::partition::ilp::IlpError;
 use crate::pipeline::plan::PipelineError;
-use crate::plan::{PreparedPlan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
+use crate::plan::{prepare_plan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
 use crate::route::ilp::RouteError;
 use crate::solver::CbcSolver;
 use crate::ExactInt;
@@ -123,11 +123,10 @@ pub fn explore_with_stream_widths(
         usage_limit: cap_value(options.max),
         ..*plan_options
     };
-    let plan =
-        PreparedPlan::new(state, initial, inputs, width).map_err(|source| DseError::Plan {
-            logic_utilization_cap: initial.usage_limit,
-            source,
-        })?;
+    let plan = prepare_plan(state, initial, inputs, width).map_err(|source| DseError::Plan {
+        logic_utilization_cap: initial.usage_limit,
+        source,
+    })?;
     let solver = CbcSolver::new();
     sweep_with(options, plan.device, plan.strategy(), |caps| {
         plan.exact(caps, &solver)

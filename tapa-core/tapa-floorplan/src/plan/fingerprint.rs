@@ -15,7 +15,7 @@
 use serde_json::{json, Value};
 use tapa_ir::WorkState;
 
-use super::{PlanInputs, PlanOptions, PreparedPlan};
+use super::{prepare_plan, PlanInputs, PlanOptions};
 use crate::error::PlanError;
 use crate::solver::fingerprint::{RecordingSolver, SolveFingerprint};
 use crate::solver::CbcSolver;
@@ -32,7 +32,7 @@ pub fn fingerprint_plan_models_json(
 ) -> Result<String, PlanError> {
     let placement = RecordingSolver::new(CbcSolver::new());
     let finish = RecordingSolver::new(CbcSolver::new());
-    PreparedPlan::new(state, *options, inputs, &|_| None)?.solve(&placement, &finish)?;
+    prepare_plan(state, *options, inputs, &|_| None)?.solve(&placement, &finish)?;
     let mut models = Vec::new();
     for (phase, records) in [
         ("partition", placement.into_records()),

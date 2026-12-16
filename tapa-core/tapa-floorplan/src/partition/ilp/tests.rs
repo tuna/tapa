@@ -8,7 +8,7 @@ use crate::graph::fixtures::{design, stream_graph, vadd_graph};
 use crate::partition::cut::find_cuts_for_regions;
 use crate::solver::fixtures::{solution, uniform};
 use crate::solver::model::ConstraintDef;
-use crate::solver::{LpSolution, VarKind};
+use crate::solver::{LpSolution, SolveOpts, VarKind};
 use crate::ExactInt;
 use Comparison::{Eq, Le};
 use PartitionStrategy::{Auto, Flat, MultiLevel};
@@ -39,14 +39,15 @@ fn place(
     usage: Utilization,
     solver: &dyn Solver,
 ) -> Result<Assignment, IlpError> {
-    floorplan(
-        graph,
+    PreparedPlan::new(
         device,
-        strategy,
-        usage,
-        solver,
-        &SolveOpts::default(),
+        graph.clone(),
+        crate::PlanOptions {
+            partition_strategy: strategy,
+            ..crate::PlanOptions::default()
+        },
     )
+    .place(usage, solver)
     .map(|(assignment, _)| assignment)
 }
 

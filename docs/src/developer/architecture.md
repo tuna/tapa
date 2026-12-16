@@ -129,6 +129,11 @@ and unresolved pins use the declared widths. The planner uses this data
 width for storage estimates and adds two handshake wires for crossings.
 The graph and its saved port widths stay unchanged.
 
+The planner resolves the partition strategy and whole-channel boundary
+budgets once per sweep. In multilevel placement, column refinement and
+any flat retry reuse the utilization limits still feasible after the
+row search.
+
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
 An upper task drops the replaced FIFO pins together before adding
