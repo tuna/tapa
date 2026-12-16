@@ -3203,6 +3203,7 @@ pub const tapa_ir::port::FIFO_BINDINGS_EXTENSION: &str
 pub fn tapa_ir::port::array_parts(&str) -> core::option::Option<(&str, &str, &str)>
 pub fn tapa_ir::port::channel_index(&str) -> core::option::Option<u32>
 pub fn tapa_ir::port::checked_kernel_arg_count(&[tapa_ir::port::Port], tapa_ir::target::Target) -> core::result::Result<u64, alloc::string::String>
+pub fn tapa_ir::port::private_prefix(&str, impl core::iter::traits::iterator::Iterator<Item = impl core::convert::AsRef<str>>) -> alloc::string::String
 pub fn tapa_ir::port::sanitize_array_name(&str) -> alloc::string::String
 pub fn tapa_ir::port::sanitize_identifier_name(&str) -> alloc::string::String
 pub type tapa_ir::port::HlsFifos = alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::port::HlsFifo>

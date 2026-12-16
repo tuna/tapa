@@ -23,7 +23,7 @@ use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
-    sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
+    array_channel, sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
@@ -644,9 +644,10 @@ impl AiePartition {
 
     /// The PL half of `graph`, the design `tapa synth` builds as RTL: the AI
     /// Engine tasks and their instances are gone, a net the top declares is
-    /// gone, and every PLIO becomes a top-level stream port of the top task,
-    /// named after its FIFO, carrying `aie_plio`. Codegen gives such a port
-    /// its AXIS interface; `v++` wires it to the PLIO of the same name.
+    /// gone, and every PLIO becomes a top-level stream port carrying
+    /// `aie_plio`. A lifted FIFO keeps its graph name if it already projects
+    /// to the AXIS identifier. Otherwise the PL graph uses the PLIO name.
+    /// `v++` connects that AXIS interface to the corresponding PLIO.
     /// The projected top must keep a scalar or memory argument: only those
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
@@ -751,7 +752,7 @@ impl AiePartition {
                 }
             }
         }
-        self.project_plios(pl, top)?;
+        let aliases = self.project_plios(pl, top)?;
         // Record only original PL owners, before movers join the top.
         let mut owners = BTreeMap::new();
         for ((child, ..), _, arg) in top.arguments() {
@@ -796,12 +797,13 @@ impl AiePartition {
         }
         // PLIOs and generated movers add ports beyond the source signature.
         crate::port::checked_kernel_arg_count(&top.ports, pl.target).map_err(AieError)?;
+        name_pl_fifos(top, aliases);
         Ok(())
     }
 
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
-    fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<(), AieError> {
+    fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<PinNames, AieError> {
         // Only the retained PL calls can supply endpoints. The top itself
         // may now declare individual ring lanes.
         let mut ports = PortDeclarations::default();
@@ -850,11 +852,15 @@ impl AiePartition {
             let port = plio_port(name.clone(), input, ctype, bits, width);
             plios.push((stream, port));
         }
+        let mut aliases = BTreeMap::new();
         top.ports.reserve(plios.len());
         for (stream, port) in plios {
             if stream.ring.is_some() {
                 top.fifos.remove(&stream.fifo);
             } else if let Some(fifo) = top.fifos.get_mut(&stream.fifo) {
+                if stream.name != stream.fifo && array_channel(&stream.fifo).is_none() {
+                    aliases.insert(stream.fifo.clone(), stream.name.clone());
+                }
                 fifo.depth = None;
                 if port.cat.is_output_stream() {
                     fifo.consumed_by = None;
@@ -864,7 +870,7 @@ impl AiePartition {
             }
             top.ports.push(port);
         }
-        Ok(())
+        Ok(aliases)
     }
 
     /// Memory ports in kernel and parameter order, shared by PL and host lowering.
@@ -1538,6 +1544,63 @@ fn pl_end(graph: &TaskGraph, fifo: &InterconnectDefinition) -> Option<EndpointRo
                 .and_then(|end| graph.tasks.get(&end.0))
                 .is_none_or(|task| task.synth != SynthTarget::Aie)
         })
+}
+
+type PinNames = BTreeMap<String, String>;
+
+/// Resolve lifted crossings after the movers join. Keep source bindings
+/// for ambiguous public pins, including depthless FIFOs without ports.
+fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
+    use crate::port::{channel_index, private_prefix, sanitize_array_name};
+    if aliases.is_empty() {
+        return;
+    }
+    let mut ports = BTreeMap::new();
+    for p in &top.ports {
+        let count = ports.entry(sanitize_array_name(&p.name)).or_insert(0);
+        *count = (*count).max(p.chan_count.unwrap_or(0));
+    }
+    for (name, fifo) in &top.fifos {
+        if fifo.depth.is_none() {
+            ports.entry(sanitize_array_name(name)).or_insert(0);
+        }
+    }
+    for pin in aliases.values() {
+        let lane = pin.rsplit_once('_').is_some_and(|(base, digits)| {
+            channel_index(digits).is_some_and(|i| i < ports.get(base).copied().unwrap_or(0))
+        });
+        if lane || pin != &sanitize_identifier_name(pin) || ports.insert(pin.clone(), 0).is_some() {
+            return;
+        }
+    }
+    for port in &mut top.ports {
+        if let Some(pin) = aliases.get(&port.name) {
+            port.name.clone_from(pin);
+        }
+    }
+
+    // Give conflicting or unrepresentable local FIFOs private wire names.
+    let calls = top
+        .invocations()
+        .map(|(def, i, call)| sanitize_identifier_name(&call.canonical_name(def, i)));
+    let wires = top.fifos.keys().map(|n| sanitize_array_name(n));
+    let fixed = calls.chain(wires).chain(ports.keys().cloned());
+    let prefix = private_prefix("__tapa_fifo_", fixed);
+    for (i, (raw, fifo)) in std::mem::take(&mut top.fifos).into_iter().enumerate() {
+        let pin = sanitize_identifier_name(&raw);
+        if fifo.depth.is_some() && (pin != sanitize_array_name(&raw) || ports.contains_key(&raw)) {
+            aliases.insert(raw.clone(), format!("{prefix}{i}_{pin}"));
+        }
+        top.fifos
+            .insert(aliases.get(&raw).cloned().unwrap_or(raw), fifo);
+    }
+    for call in top.tasks.values_mut().flatten() {
+        for arg in call.args.values_mut() {
+            if let Some(name) = arg.stream_endpoint().and_then(|(n, _)| aliases.get(n)) {
+                arg.arg = ArgSource::Name(name.clone());
+            }
+        }
+    }
 }
 
 /// Forward references to the original top argument or invoke-site constant

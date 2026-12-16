@@ -125,17 +125,11 @@ fn wire_prefixes(
     if let Some(module) = module {
         fixed.extend(module.declared_names().map(Cow::Borrowed));
     }
-    let fresh = |stem: &str| {
-        let padding = fixed
-            .iter()
-            .map(AsRef::as_ref)
-            .chain(bases.iter().map(String::as_str))
-            .filter_map(|name| name.strip_prefix(stem))
-            .map(|tail| 1 + tail.bytes().take_while(|&b| b == b'_').count())
-            .max()
-            .unwrap_or(0);
-        format!("{stem}{}", "_".repeat(padding))
-    };
+    let names = fixed
+        .iter()
+        .map(AsRef::as_ref)
+        .chain(bases.iter().map(String::as_str));
+    let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
     let control = fresh("__tapa_control_");
     let axi = fresh("__tapa_axi_");
     let child = fresh("__tapa_child_");

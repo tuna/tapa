@@ -89,6 +89,19 @@ pub fn sanitize_array_name(name: &str) -> String {
     rtl_array_name(name, false).map_or_else(|| name.to_owned(), |parts| parts.concat())
 }
 
+/// Return a private prefix disjoint from every existing name. Each
+/// generated name must start with this prefix and have a nonempty suffix.
+#[must_use]
+pub fn private_prefix(stem: &str, names: impl Iterator<Item = impl AsRef<str>>) -> String {
+    let mut padding = 0;
+    for name in names {
+        if let Some(tail) = name.as_ref().strip_prefix(stem) {
+            padding = padding.max(1 + tail.bytes().take_while(|&b| b == b'_').count());
+        }
+    }
+    format!("{stem}{}", "_".repeat(padding))
+}
+
 /// Convert a frontend name into a plain Verilog identifier.
 ///
 /// Array channels keep their established `foo[3]` to `foo_3` spelling;

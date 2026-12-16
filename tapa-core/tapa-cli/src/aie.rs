@@ -324,9 +324,12 @@ pub fn host_streams(
     let (mut plios, mut gmios) = (Vec::new(), Vec::new());
     for stream in &partition.streams {
         let frame_words = stream.frame_words()?.unwrap_or(1);
-        let (list, input, beat_words) = match stream.kind {
-            AieStreamKind::Plio { input, width } => (&mut plios, input, width / 32),
-            AieStreamKind::Gmio { input } => (&mut gmios, input, frame_words),
+        let (list, input, beat_words, pin) = match stream.kind {
+            AieStreamKind::Plio { input, width } => {
+                let pin = stream.ring.is_none().then_some(stream.name.as_str());
+                (&mut plios, input, width / 32, pin)
+            }
+            AieStreamKind::Gmio { input } => (&mut gmios, input, frame_words, None),
             AieStreamKind::Net { .. } => continue,
         };
         let words = |count| {
@@ -346,9 +349,11 @@ pub fn host_streams(
             ))
         })?;
         list.push(HostStream {
-            index: index(&stream.fifo).ok_or_else(|| {
-                CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
-            })?,
+            index: index(&stream.fifo)
+                .or_else(|| pin.and_then(&index))
+                .ok_or_else(|| {
+                    CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
+                })?,
             name: stream.name.clone(),
             input,
             element_words: words(stream.words)?,

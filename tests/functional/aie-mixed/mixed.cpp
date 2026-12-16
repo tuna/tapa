@@ -1,6 +1,5 @@
-// A mixed hierarchy: the top makes the AI Engine the default, its memory
-// movers are PL, and the upper task Stage mixes an AI Engine Add with a PL
-// Double, so the stream between them crosses inside Stage (Stage_0_mid).
+// Stage mixes an AI Engine Add with a PL Double. Its unnamed stream
+// becomes the PLIO stage_0_mid. A local PL queue already uses that name.
 #include "mixed.h"
 
 [[tapa::target("hls")]]
@@ -40,10 +39,10 @@ void Mixed(tapa::mmap<vec4f> a, tapa::mmap<vec4f> b, tapa::mmap<vec4f> c, int n,
            float bias) {
   tapa::stream<vec4f> a_q("lhs");
   tapa::stream<vec4f> b_q("rhs");
-  tapa::stream<vec4f> c_q("c_q");
+  tapa::stream<vec4f> stage_0_mid("c_q");
   tapa::task()
       .invoke(Load, a, n, a_q)
       .invoke(Load, b, n, b_q)
-      .invoke(Stage, a_q, b_q, c_q, n, bias)
-      .invoke(Store, c_q, c, n);
+      .invoke(Stage, "stage-0", a_q, b_q, stage_0_mid, n, bias)
+      .invoke(Store, stage_0_mid, c, n);
 }

@@ -822,6 +822,14 @@ only if inlining lifts an internal FIFO from it. A retained AI Engine
 scope emits no net for a FIFO with neither endpoint. Inlining a mixed PL
 scope lifts even unused local FIFOs and checks their names.
 
+The source graph and host schedule keep the original invocation labels.
+The PL graph must expose the AXIS identifier used by ADF and the link
+configuration. For a mixed call named `stage-0`, the local crossing
+`mid` becomes `stage_0_mid` on the PL side. After adding the memory
+movers, the compiler renames a conflicting private FIFO and its child
+bindings together. A private name cannot resolve collisions between
+public arguments, including individual memory lanes.
+
 A lifted PLIO and a local queue can have distinct graph names but the
 same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become
 `x_0_mid`. Keep the AXIS interface and local queue names. In that case
