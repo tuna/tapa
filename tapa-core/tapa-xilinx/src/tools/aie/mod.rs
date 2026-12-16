@@ -53,7 +53,7 @@ pub struct AieCompileJob {
     /// Kernel include directories.
     #[builder(default)]
     pub include_dirs: Vec<Utf8PathBuf>,
-    /// Preprocessor definitions, `NAME` or `NAME=VALUE`.
+    /// Ordered preprocessor definitions (`NAME` or `NAME=VALUE`) and undefinitions (`-UNAME`).
     #[builder(default)]
     pub defines: Vec<String>,
     /// The PL clock in MHz, which every PLIO runs at.
@@ -97,7 +97,8 @@ fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&s
         inv = inv.input_arg(ToolValue::prefixed_path("--include=", dir));
     }
     for define in &job.defines {
-        inv = inv.arg(format!("--Xpreproc=-D{define}"));
+        let prefix = if define.starts_with("-U") { "" } else { "-D" };
+        inv = inv.arg(format!("--Xpreproc={prefix}{define}"));
     }
     if let Some(mhz) = job.pl_freq_mhz {
         inv = inv.arg(format!("--pl-freq={mhz}"));

@@ -431,7 +431,10 @@ mod tests {
     fn aie_only_runs_no_pl_stage_or_fabricates_a_report() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path();
-        let state = aie_work_state();
+        let mut state = aie_work_state();
+        state.graph.cflags = ["-DMODE=1", "-U", "MODE", "-D", "MODE=2", "-UMODE"]
+            .map(str::to_string)
+            .into();
         prepare_aie_work(work, &state);
         let runner = mock_aie_compile(work, 4096);
         let mut args = aie_only_args(AIE_PART, "3.33");
@@ -443,13 +446,25 @@ mod tests {
             b"compiled graph"
         );
 
+        let calls = runner.calls();
+        let [compiler] = calls.as_slice() else {
+            panic!("expected just aiecompiler, got {calls:?}");
+        };
+        assert_eq!(compiler.program, "aiecompiler");
         assert_eq!(
-            runner
-                .calls()
+            compiler
+                .local_args()
                 .iter()
-                .map(|call| call.program.as_str())
+                .filter_map(|arg| arg.strip_prefix("--Xpreproc="))
                 .collect::<Vec<_>>(),
-            ["aiecompiler"]
+            [
+                "-DMODE=1",
+                "-UMODE",
+                "-DMODE=2",
+                "-UMODE",
+                "-DTAPA_TARGET_DEVICE_",
+                "-DTAPA_TARGET_AIE_"
+            ]
         );
         for artifact in [
             "hls",

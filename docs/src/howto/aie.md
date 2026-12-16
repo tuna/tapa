@@ -434,6 +434,10 @@ or rerun without `--aie-place`. With `tapa compile --aie-sim aiesim` the
 same switch places the simulated graph. The functional x86 simulator
 does not model tile distances.
 
+AI Engine kernels receive `-D` and `-U` options in the order you pass them
+to `--cflags`. For example, `--cflags=-DTRACE --cflags=-UTRACE` leaves
+`TRACE` undefined. TAPA defines its target macros after these options.
+
 Where the two targets want different code, guard the AI Engine side with
 `#if defined(TAPA_TARGET_AIE_)`. The AI Engine compile defines it, on x86sim
 as on hardware; software simulation, tapacc and HLS compile the other branch.

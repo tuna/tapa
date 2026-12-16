@@ -193,30 +193,24 @@ pub fn prepare(
             job.include_dirs.push(tree.join(include));
         }
     }
-    job.defines.extend([
-        "TAPA_TARGET_DEVICE_".to_string(),
-        "TAPA_TARGET_AIE_".to_string(),
-    ]);
     let mut flags = graph.cflags.iter().map(String::as_str);
     while let Some(flag) = flags.next() {
-        for (prefix, is_include) in [("-I", true), ("-isystem", true), ("-D", false)] {
-            let Some(rest) = flag.strip_prefix(prefix) else {
-                continue;
-            };
-            let value = if rest.is_empty() {
-                flags.next().unwrap_or_default()
-            } else {
-                rest
-            };
-            if is_include {
-                job.include_dirs
-                    .push(crate::util::utf8(std::path::absolute(value)?));
-            } else {
-                job.defines.push(value.to_owned());
-            }
-            break;
+        let mut value = |prefix: &str| match flag.strip_prefix(prefix)? {
+            "" => Some(flags.next().unwrap_or_default()),
+            tail => Some(tail),
+        };
+        if let Some(dir) = value("-I").or_else(|| value("-isystem")) {
+            job.include_dirs
+                .push(crate::util::utf8(std::path::absolute(dir)?));
+        } else if let Some(name) = value("-D") {
+            job.defines.push(name.to_owned());
+        } else if let Some(name) = value("-U") {
+            job.defines.push(format!("-U{name}"));
         }
     }
+    // As in tapacc and HLS, supply the target macros after the user flags.
+    job.defines
+        .extend(["TAPA_TARGET_DEVICE_", "TAPA_TARGET_AIE_"].map(str::to_owned));
     if let Some(lib) = find_resource(Resource::TAPA_INCLUDE) {
         job.include_dirs.push(crate::util::utf8(lib));
     }
