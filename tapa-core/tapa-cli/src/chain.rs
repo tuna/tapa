@@ -155,10 +155,7 @@ impl Step {
                 Self::Floorplan(step) => {
                     published = Some(floorplan::run_from(&step.args, ctx, previous)?);
                 }
-                Self::Pack(step) => {
-                    let state = work::resume(&ctx.work_dir, previous)?;
-                    pack::package(&step.args, ctx, state)?;
-                }
+                Self::Pack(step) => pack::run_from(&step.args, ctx, previous)?,
                 Self::Compile(step) => meta::run_compile_composite(&step.args, ctx)?,
                 Self::Gpp(args) => gcc::run(&args, ctx)?,
                 Self::Version(step) => version::run(&step.args, ctx)?,

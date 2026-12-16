@@ -1,6 +1,6 @@
 //! `tapa pack` orchestration.
 //!
-//! Reloads `<work_dir>/tapa.json`, projects the top task's external
+//! Resumes the synthesis checkpoint, projects the top task's external
 //! ports into a [`PackageXoInputs`] block, and drives
 //! `tapa_xilinx::pack_xo` against `<work_dir>/rtl` to produce the
 //! `.xo`. One optional overlay is applied around the core pack:
@@ -74,11 +74,16 @@ pub(super) fn require_extension(path: &Path, expected: &str, label: &str) -> Res
 
 /// Package a previously synthesized work directory.
 pub fn run(args: &PackArgs, ctx: &CliContext) -> Result<()> {
-    package(args, ctx, work_io::load(&ctx.work_dir)?)
+    run_from(args, ctx, None)
 }
 
 /// Check and package the same synthesis snapshot for every target.
-pub(crate) fn package(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
+pub(crate) fn run_from(
+    args: &PackArgs,
+    ctx: &CliContext,
+    previous: Option<WorkState>,
+) -> Result<()> {
+    let state = work_io::resume(&ctx.work_dir, previous)?;
     if !state.flow.synthed {
         return Err(CliError::MissingState {
             name: "completed synthesis (run `tapa synth` first)".into(),
@@ -256,7 +261,7 @@ mod tests {
     use super::*;
     use crate::testutil::{ctx_at, port, state_with_top, top_task};
     use std::path::Path;
-    use tapa_ir::{ArgCategory, ClockPeriod, Port, TaskLevel};
+    use tapa_ir::{Area, ArgCategory, ClockPeriod, TaskLevel};
 
     fn parse_pack(extra: &[&str]) -> PackArgs {
         let mut argv = vec!["pack"];
@@ -264,7 +269,7 @@ mod tests {
         PackArgs::try_parse_from(argv).expect("parse pack args")
     }
 
-    fn write_state(work_dir: &Path, target: Target) {
+    fn write_state(work_dir: &Path, target: Target) -> WorkState {
         fs_err::create_dir_all(work_dir).expect("mkdir work");
         let mut top = top_task(TaskLevel::Upper);
         top.ports = vec![
@@ -272,11 +277,17 @@ mod tests {
             port("s_in", ArgCategory::Istream, "int", 32),
         ];
         top.clock_period = Some(ClockPeriod::from_picoseconds(3330));
+        top.self_area = Some(Area::default());
+        top.total_area = Some(Area {
+            lut: 1,
+            ..Area::default()
+        });
         let mut state = state_with_top(target, top);
         state.flow.part_num = Some("xcu250-figd2104-2L-e".to_string());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
         state.flow.synthed = true;
         work_io::store(work_dir, &state).expect("store state");
+        state
     }
 
     fn activate_floorplan(work_dir: &Path) {
@@ -316,28 +327,12 @@ mod tests {
         );
     }
 
-    /// Extract the archive's `tapa.json` entry and strict-parse it the way
-    /// `frt-cosim` does.
-    fn packed_state(zr: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>) -> WorkState {
-        let mut packed = Vec::new();
-        std::io::Read::read_to_end(&mut zr.by_name("tapa.json").unwrap(), &mut packed)
-            .expect("read tapa.json");
-        tapa_ir::WorkState::from_json(std::str::from_utf8(&packed).expect("utf-8 tapa.json"))
-            .expect("packed tapa.json must strict-parse as WorkState (frt-cosim does exactly this)")
-    }
-
-    fn top_port<'a>(state: &'a WorkState, name: &str) -> &'a Port {
-        state.graph.tasks["Top"]
-            .ports
-            .iter()
-            .find(|p| p.name == name)
-            .unwrap_or_else(|| panic!("no port {name}"))
-    }
-
     #[test]
     fn xilinx_hls_target_produces_zip() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_state(dir.path(), Target::XilinxHls);
+        let published = write_state(dir.path(), Target::XilinxHls);
+        let checkpoint = work_io::to_bytes(&published).expect("serialize checkpoint");
+        let mut expected = published.clone();
 
         // Minimal synthesis artifacts: one RTL file + a csynth report
         // whose `Date:` line should be normalized by the redactor.
@@ -364,13 +359,14 @@ mod tests {
         let output_path = rtl_dir.join("work.zip");
         let output_str = output_path.to_str().expect("utf-8 output");
         let ctx = ctx_at(dir.path());
-        run(&parse_pack(&["--output", output_str]), &ctx).expect("xilinx-hls pack must succeed");
+        let args = parse_pack(&["--output", output_str]);
+        run(&args, &ctx).expect("xilinx-hls pack must succeed");
         assert!(output_path.exists(), "expected {output_str} to be written");
 
-        // Inspect the archive: the state snapshot is present and the
-        // csynth report has the redacted reproducible Date.
         let zip_bytes = fs_err::read(&output_path).expect("read zip");
-        run(&parse_pack(&["--output", output_str]), &ctx).expect("repack nested output");
+        // Compare bytes before parsing. The reader would hide a raw
+        // all-zero area in the archive made from the in-memory state.
+        run_from(&args, &ctx, Some(published)).expect("repack nested output");
         assert_eq!(fs_err::read(&output_path).unwrap(), zip_bytes);
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("open zip");
         let names: Vec<String> = (0..zr.len())
@@ -386,47 +382,21 @@ mod tests {
             "tapa.json missing: {names:?}"
         );
 
-        // The `tapa.json` entry is `frt-cosim`'s contract: the work-dir
-        // state plus the cosim port metadata `pack` stamps — a pure
-        // function of the on-disk state, so the two cannot drift. Cosim
-        // parses the entry with `tapa_ir::WorkState`, so a reshaped
-        // archive fails at the strict parse here, not in the runtime.
-        let state = packed_state(&mut zr);
-        assert_eq!(state.graph.top, "Top", "cosim recovers the top task name");
-        assert!(
-            state.graph.tasks.contains_key("Top"),
-            "cosim recovers the top task's ports from the tasks map",
-        );
-        let gmem0 = top_port(&state, "gmem0");
-        let s_in = top_port(&state, "s_in");
+        // Keep the entire state except for the missing measurement and
+        // the two cosimulation port defaults. The runtime parses these bytes.
+        let top = expected.graph.tasks.get_mut("Top").unwrap();
+        top.self_area = None;
+        top.ports[0].mmap_addr_width = Some(64);
+        top.ports[1].stream_depth = Some(16);
+        let mut read_entry =
+            |name: &str| std::io::read_to_string(zr.by_name(name).unwrap()).unwrap();
+        let json = read_entry("tapa.json");
+        assert_eq!(json.as_bytes(), work_io::to_bytes(&expected).unwrap());
+        assert_eq!(WorkState::from_json(&json).unwrap(), expected);
         assert_eq!(
-            gmem0.mmap_addr_width,
-            Some(64),
-            "the archive copy stamps the mmap address width frt-cosim reads",
-        );
-        assert_eq!(
-            s_in.stream_depth,
-            Some(16),
-            "the archive copy stamps the stream depth frt-cosim reads",
-        );
-        assert_eq!(gmem0.stream_depth, None, "a mmap grows no stream depth");
-        assert_eq!(
-            s_in.mmap_addr_width, None,
-            "a stream grows no address width"
-        );
-        // The work-dir state file itself stays untouched: it is the
-        // pipeline's interchange state, not a cosim artifact, so its ports
-        // keep carrying no cosim metadata.
-        let on_disk =
-            fs_err::read_to_string(crate::state::work::path_in(dir.path())).expect("read state");
-        assert!(
-            !on_disk.contains("mmap_addr_width") && !on_disk.contains("stream_depth"),
-            "pack must not mutate the work-dir state file: {on_disk}",
-        );
-        assert_eq!(
-            state.flow.part_num.as_deref(),
-            Some("xcu250-figd2104-2L-e"),
-            "cosim recovers the part number from the flow block",
+            fs_err::read(work_io::path_in(dir.path())).unwrap(),
+            checkpoint,
+            "pack must leave the raw areas and unstamped ports in the work directory",
         );
         assert!(names.iter().any(|n| n == "rtl/Top.v"));
         assert!(names.iter().any(|n| n == "report/Top/Top_csynth.rpt"));
@@ -446,12 +416,7 @@ mod tests {
             );
         }
 
-        let mut rpt = String::new();
-        std::io::Read::read_to_string(
-            &mut zr.by_name("report/Top/Top_csynth.rpt").unwrap(),
-            &mut rpt,
-        )
-        .expect("read rpt");
+        let rpt = read_entry("report/Top/Top_csynth.rpt");
         assert!(
             rpt.contains("Date:           Tue Jan 01 00:00:00 1980"),
             "csynth Date not redacted: {rpt}"
@@ -470,8 +435,7 @@ mod tests {
     #[test]
     fn incomplete_synthesis_is_rejected_before_packaging() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_state(dir.path(), Target::XilinxVitis);
-        let mut state = work_io::load(dir.path()).expect("load");
+        let mut state = write_state(dir.path(), Target::XilinxVitis);
         state.flow.synthed = false;
         work_io::store(dir.path(), &state).expect("store");
 

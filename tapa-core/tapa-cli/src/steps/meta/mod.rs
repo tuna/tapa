@@ -42,7 +42,7 @@ pub fn run_compile_composite(args: &CompileArgs, ctx: &CliContext) -> Result<()>
         return aie_sim::package(sim, args, ctx, &state.graph);
     }
     let state = synth::run(&args.synth, ctx, state)?;
-    pack::package(&args.pack, ctx, state)
+    pack::run_from(&args.pack, ctx, Some(state))
 }
 
 #[cfg(test)]

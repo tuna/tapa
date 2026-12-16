@@ -98,6 +98,10 @@ artifact by hand.
 
 ## Reproducibility
 
+Both `tapa compile` and `tapa pack` omit an all-zero `self_area` or
+`total_area` from the packaged `tapa.json`. An all-zero entry in the work
+directory represents a missing measurement.
+
 `tapa pack` removes timestamps, absolute paths, and random IDs from the `.xo`
 and `.zip` packages it writes. Given the same sources, compiler options, and
 tool versions, repeated packaging produces byte-identical archives. This
