@@ -633,7 +633,9 @@ argument keeps its control register and bounded host segment. The host
 assigns disjoint ranges after binding the segments.
 A resumed configuration must already have disjoint ranges on each bus.
 Each read or write address queue uses the crossbar limit from
-`tapa-protocol`. A request advances its beat address on a data handshake.
+`tapa-protocol`. The read queue returns `ARID` on `RID` and the write queue
+returns `AWID` on `BID`. The two ID widths can differ. A request advances its
+beat address on a data handshake.
 A stalled read holds its offered data even across concurrent writes.
 
 Both runtimes check scalar and memory bindings against the argument kind

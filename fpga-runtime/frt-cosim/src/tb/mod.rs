@@ -48,7 +48,7 @@ fn required_registers(
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
 struct Dut {
-    ports: IndexMap<String, (usize, Option<PortDir>)>,
+    ports: IndexMap<String, (Option<usize>, Option<PortDir>)>,
     control_width: Option<u32>,
 }
 
@@ -167,7 +167,7 @@ impl Dut {
         for (name, range, dir) in declarations {
             ports
                 .entry(name.to_owned())
-                .or_insert_with(|| (range.and_then(width).unwrap_or(1), dir));
+                .or_insert_with(|| (range.map_or(Some(1), width), dir));
         }
         Self {
             ports,
@@ -178,7 +178,7 @@ impl Dut {
     fn width(&self, name: &str) -> Option<usize> {
         self.ports
             .get(name.trim_start_matches('\\').trim_end())
-            .map(|&(width, _)| width)
+            .and_then(|&(width, _)| width)
     }
 
     /// A ZIP records the element width. HLS may put a 96-bit element

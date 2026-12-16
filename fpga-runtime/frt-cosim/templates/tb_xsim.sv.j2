@@ -80,31 +80,29 @@ bit control_finished = 1'b0;
 {% endif %}
 
 {% for bus in buses %}{% let arg = bus.port %}
-{% let id_width = dut.axi_width(arg, "_ARID") -%}
-{% let lock_width = dut.axi_width(arg, "_ARLOCK") -%}
-{% for channel in ["AR", "AW", "R", "W", "B"] -%}
-{% for port in tapa_protocol::m_axi_channel(channel).unwrap().ports -%}
-{{ arg.declaration(port, (id_width, lock_width)) }}
-{% endfor %}
+{% for port in tapa_protocol::m_axi_ports() -%}
+{{ arg.declaration(port, dut) }}
 {% endfor -%}
 byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes() - 1 }}];
 
 // One queued request per accepted address. The head points to the
 // current beat. RLAST follows the remaining length, WLAST comes from the DUT.
+{% for (channel, queue) in [("AR", "rd"), ("AW", "wr")] %}
 typedef struct {
   logic [63:0] addr;
   logic [7:0]  len;
-  logic [{{ id_width - 1 }}:0] id;
+  logic [$bits(m_axi_{{ arg.ident }}_{{ channel }}ID)-1:0] id;
   int unsigned bytes;
-} axi_{{ arg.ident }}_req_t;
-axi_{{ arg.ident }}_req_t axi_{{ arg.ident }}_rd_q[$], axi_{{ arg.ident }}_wr_q[$];
-logic [{{ id_width - 1 }}:0] axi_{{ arg.ident }}_b_q[$];
+} axi_{{ arg.ident }}_{{ queue }}_req_t;
+axi_{{ arg.ident }}_{{ queue }}_req_t axi_{{ arg.ident }}_{{ queue }}_q[$];
+{% endfor %}
+logic [$bits(m_axi_{{ arg.ident }}_BID)-1:0] axi_{{ arg.ident }}_b_q[$];
 
-function automatic int unsigned axi_{{ arg.ident }}_lane(input axi_{{ arg.ident }}_req_t req);
+function automatic int unsigned axi_{{ arg.ident }}_lane(input longint unsigned addr, input int unsigned bytes);
   int unsigned lane;
-  lane = int'(req.addr % {{ arg.data_width_bytes() }});
-  if (req.bytes > {{ arg.data_width_bytes() }} - lane)
-    $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", {{ backend.dpi_port(arg.name) }}, req.bytes, req.addr);
+  lane = int'(addr % {{ arg.data_width_bytes() }});
+  if (bytes > {{ arg.data_width_bytes() }} - lane)
+    $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", {{ backend.dpi_port(arg.name) }}, bytes, addr);
   return lane;
 endfunction
 {% endfor %}
@@ -259,7 +257,7 @@ always @(posedge ap_clk) begin
 {% let pending %}axi_{{ arg.ident }}_{{ queue }}_q{% endlet %}
   {{ pin }}READY <= ({{ pending }}.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }}) && !({{ pin }}VALID && {{ pin }}READY);
   if ({{ pin }}VALID && {{ pin }}READY) begin : {{ queue }}_addr_{{ arg.ident }}
-    automatic axi_{{ arg.ident }}_req_t req;
+    automatic axi_{{ arg.ident }}_{{ queue }}_req_t req;
     req.addr = {{ pin }}ADDR;
     req.len = {{ pin }}LEN;
     req.id = {{ pin }}ID;
@@ -275,7 +273,7 @@ always @(posedge ap_clk) begin
   end else if (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY) begin
     m_axi_{{ arg.ident }}_RVALID <= axi_{{ arg.ident }}_rd_q.size() > 0;
     if (axi_{{ arg.ident }}_rd_q.size() > 0) begin : rd_data_{{ arg.ident }}
-      automatic axi_{{ arg.ident }}_req_t req;
+      automatic axi_{{ arg.ident }}_rd_req_t req;
       automatic longint unsigned addr;
       automatic int unsigned lane;
       req = axi_{{ arg.ident }}_rd_q[0];
@@ -285,7 +283,7 @@ always @(posedge ap_clk) begin
         axi_{{ arg.ident }}_rd_q[0] = req;
       end
       addr = req.addr;
-      lane = axi_{{ arg.ident }}_lane(req);
+      lane = axi_{{ arg.ident }}_lane(addr, req.bytes);
       tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
       m_axi_{{ arg.ident }}_RDATA <= '0;
       for (int i = 0; i < req.bytes; i = i + 1) begin
@@ -302,10 +300,10 @@ always @(posedge ap_clk) begin
   if (m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && axi_{{ arg.ident }}_wr_q.size() > 0) begin : wr_data_{{ arg.ident }}
     automatic longint unsigned addr;
     automatic int unsigned lane;
-    automatic axi_{{ arg.ident }}_req_t req;
+    automatic axi_{{ arg.ident }}_wr_req_t req;
     req = axi_{{ arg.ident }}_wr_q[0];
     addr = req.addr;
-    lane = axi_{{ arg.ident }}_lane(req);
+    lane = axi_{{ arg.ident }}_lane(addr, req.bytes);
     // Read-modify-write only the requested bytes, preserving inactive strobes.
     tapa_axi_read({{ memory }}, addr, req.bytes, axi_{{ arg.ident }}_bytes);
     for (int i = 0; i < req.bytes; i = i + 1) begin

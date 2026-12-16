@@ -26,7 +26,7 @@ module narrow_axi_incr (
     output wire [63:0] m_axi_a_AWADDR,
     output wire [1:0] m_axi_a_AWBURST,
     output wire [3:0] m_axi_a_AWCACHE,
-    output wire [0:0] m_axi_a_AWID,
+    output wire [2:0] m_axi_a_AWID,
     output wire [7:0] m_axi_a_AWLEN,
     output wire [1:0] m_axi_a_AWLOCK,
     output wire [2:0] m_axi_a_AWPROT,
@@ -39,7 +39,7 @@ module narrow_axi_incr (
     input wire m_axi_a_WREADY,
     output reg [7:0] m_axi_a_WSTRB,
     output wire m_axi_a_WVALID,
-    input wire [0:0] m_axi_a_BID,
+    input wire [2:0] m_axi_a_BID,
     output wire m_axi_a_BREADY,
     input wire [1:0] m_axi_a_BRESP,
     input wire m_axi_a_BVALID
@@ -63,7 +63,8 @@ module narrow_axi_incr (
   assign m_axi_a_ARADDR = a_offset;
   assign m_axi_a_ARBURST = 2'b01;
   assign m_axi_a_ARCACHE = 4'd0;
-  assign m_axi_a_ARID = 1'b0;
+  // The two directions return independent IDs, including the high write bit.
+  assign m_axi_a_ARID = 1'b1;
   assign m_axi_a_ARLEN = 8'd2;
   assign m_axi_a_ARLOCK = 2'd0;
   assign m_axi_a_ARPROT = 3'd0;
@@ -74,7 +75,7 @@ module narrow_axi_incr (
   assign m_axi_a_AWADDR = a_offset;
   assign m_axi_a_AWBURST = 2'b01;
   assign m_axi_a_AWCACHE = 4'd0;
-  assign m_axi_a_AWID = 1'b0;
+  assign m_axi_a_AWID = 3'h5;
   assign m_axi_a_AWLEN = 8'd2;
   assign m_axi_a_AWLOCK = 2'd0;
   assign m_axi_a_AWPROT = 3'd0;
@@ -120,7 +121,7 @@ module narrow_axi_incr (
         READ_ADDR: if (m_axi_a_ARREADY) state <= READ_DATA;
         READ_DATA: if (m_axi_a_RVALID) begin
           if (read_value != expected_value || m_axi_a_RLAST != (read_beat == 2) ||
-              m_axi_a_RRESP != 0 || m_axi_a_RID != 0) begin
+              m_axi_a_RRESP != 0 || m_axi_a_RID !== m_axi_a_ARID) begin
             $fatal(1, "narrow AXI read beat %0d: expected %h, got %h", read_beat,
                    expected_value, read_value);
           end
@@ -133,7 +134,7 @@ module narrow_axi_incr (
           else write_beat <= write_beat + 1'b1;
         end
         WRITE_RESP: if (m_axi_a_BVALID) begin
-          if (m_axi_a_BID != 0 || m_axi_a_BRESP != 0) begin
+          if (m_axi_a_BID !== m_axi_a_AWID || m_axi_a_BRESP != 0) begin
             $fatal(1, "narrow AXI write response mismatch");
           end
           state <= DONE;

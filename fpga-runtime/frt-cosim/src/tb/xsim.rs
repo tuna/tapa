@@ -7,12 +7,6 @@ use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::{Backend, Dut, MmapArg, MmapBus};
 
-impl Dut {
-    pub(super) fn axi_width(&self, arg: &MmapArg, suffix: &str) -> usize {
-        self.width(&format!("{}{suffix}", arg.axi)).unwrap_or(1)
-    }
-}
-
 /// The testbench drives the AXI-Lite master. It shares the catalog's
 /// direction and width rules with the memory master, with 32-bit data.
 pub(super) fn control_declaration(signal: &str, address: u32) -> String {
@@ -31,21 +25,30 @@ pub(super) fn control_declaration(signal: &str, address: u32) -> String {
 }
 
 impl MmapArg<'_> {
-    pub(super) fn declaration(
-        &self,
-        port: &AxiPort,
-        &(id_width, lock_width): &(usize, usize),
-    ) -> String {
+    pub(super) fn declaration(&self, port: &AxiPort, dut: &Dut) -> String {
+        let pins = |suffixes: &[&str]| {
+            suffixes
+                .iter()
+                .find_map(|suffix| dut.width(&format!("{}{suffix}", self.axi)))
+                .unwrap_or(1)
+        };
         // Keep a packed range for parameterized pins even at one bit.
         // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
         let width = match port.width_rule() {
-            AxiWidth::Fixed(1) if port.suffix.ends_with("LOCK") => Some(lock_width),
+            AxiWidth::Fixed(1) if port.suffix.ends_with("LOCK") => {
+                Some(pins(&[port.suffix, "_ARLOCK"]))
+            }
             AxiWidth::Fixed(1) => None,
             AxiWidth::Fixed(n) => Some(n as usize),
             AxiWidth::Address => Some(AXI_ADDR_WIDTH as usize),
             AxiWidth::Data => Some(self.data_width_bytes() * 8),
             AxiWidth::Strobe => Some(self.data_width_bytes()),
-            AxiWidth::Id => Some(id_width),
+            // Match each response to its request. If a symbolic range is
+            // unresolved, prefer its partner over the opposite channel.
+            AxiWidth::Id => Some(match port.suffix {
+                "_AWID" | "_BID" => pins(&["_AWID", "_BID", "_ARID", "_RID"]),
+                _ => pins(&["_ARID", "_RID", "_AWID", "_BID"]),
+            }),
         };
         let range = width.map_or_else(String::new, |bits| format!("[{}:0] ", bits - 1));
         let (kind, init) = match (port.direction, port.suffix) {
