@@ -400,7 +400,9 @@ invocation, before composing offsets through nested tasks. Lane zero keeps
 the name of a single parent stream or FIFO. A parent array starts at its
 indexed channel zero unless the binding specifies another offset. For
 parents with port or FIFO declarations, each inferred channel must name
-a declared stream.
+a declared stream. Flattening preserves an indexed kernel port such as
+`q[0]` when a local FIFO is named `q`, even if the saved graph omits
+the port's depthless FIFO entry.
 `TaskGraph::explicit_stream_bindings` resolves just the lanes the children
 use. Validation, frame and ring inference, flattening, AI Engine partitioning,
 host scheduling and RTL generation share this interpretation. The checkpoint

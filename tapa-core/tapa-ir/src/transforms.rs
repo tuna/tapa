@@ -253,6 +253,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
         format!("{name}_{top_name}")
     })?;
+    let mut top_ports = None;
     top_def.visit_instances(
         (OccurrenceId(0), names, BTreeMap::<&str, Arg>::new()),
         |(owner, names, bindings), (child, index, instance)| {
@@ -262,18 +263,22 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                     u32::try_from(index).expect("flat_definitions checked endpoint indices"),
                 )
             };
+            let at_top = *owner == OccurrenceId(0);
+            let is_top_port = |name: &str| {
+                at_top && top_ports.get_or_insert_with(|| top_def.indexed_ports())(name).is_some()
+            };
             let path = &occurrences[owner.0].global_name;
             let qualify = |name: &str| format!("{name}_{path}");
             let (global_name, flat_endpoint, next) = if let Some(leaves) = top.tasks.get_mut(child)
             {
                 // Only explicit names nested below the top need a scope.
                 let leaf = TaskInstance {
-                    name: if *owner == OccurrenceId(0) {
+                    name: if at_top {
                         instance.name.clone()
                     } else {
                         instance.name.as_deref().map(qualify)
                     },
-                    args: scoped_args(instance, names, bindings)?,
+                    args: scoped_args(instance, names, bindings, is_top_port)?,
                     ..*instance
                 };
                 let index = leaves.len();
@@ -282,7 +287,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 (name, Some(endpoint(index)), None)
             } else {
                 let def = counts[child].0;
-                let args = scoped_args(instance, names, bindings)?;
+                let args = scoped_args(instance, names, bindings, is_top_port)?;
                 let path = qualify(&instance.canonical_name(child, index));
                 let names =
                     lift_fifos(def, &mut top.fifos, false, |name| format!("{name}_{path}"))?;
@@ -480,7 +485,7 @@ fn expand(
                 .or_default()
                 .push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner_instance, &fifos, &instance.args)?,
+                    args: scoped_args(inner_instance, &fifos, &instance.args, |_| false)?,
                     step: if instance.step < 0 {
                         -1
                     } else {
@@ -524,17 +529,20 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
     instance: &'g TaskInstance,
     fifos: &BTreeMap<&str, Cow<'_, str>>,
     bindings: &BTreeMap<impl Borrow<str> + Ord, Arg>,
+    mut is_top_port: impl FnMut(&str) -> bool,
 ) -> Result<BTreeMap<K, Arg>, TransformError> {
     let global = |name: &str| fifos.get(name).map(AsRef::as_ref);
     // A whole bundle binding supplies the base channel of a slice.
-    let slice = |name: &str| {
+    // A declared kernel lane keeps its own identity even when its
+    // external FIFO is implicit and a local FIFO has the same base.
+    let mut slice = |name: &str| {
         let (base, offset, "") = split_array_index(name)? else {
             return None;
         };
         let source = bindings
             .get(base)
             .and_then(Arg::name)
-            .or_else(|| global(base))?;
+            .or_else(|| global(base).filter(|_| !is_top_port(name)))?;
         Some((source, offset))
     };
     let mut args = BTreeMap::new();

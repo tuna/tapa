@@ -123,12 +123,8 @@ fn flatten_preserves_external_stream_boundary_names() {
     }
 }
 
-/// A boundary port can have the same spelling as another FIFO's global name;
-/// flattening must report the collision before it overwrites either connection.
-#[test]
-fn flatten_rejects_external_internal_fifo_name_collision() {
+fn vadd_with_input(boundary_name: &str) -> Value {
     let mut graph = vadd_two_level_graph();
-    let boundary_name = "fifo_VecAdd";
     let top = &mut graph["tasks"]["VecAdd"];
     top["ports"]
         .as_array_mut()
@@ -138,7 +134,31 @@ fn flatten_rejects_external_internal_fifo_name_collision() {
     let mut external = consumers[0].clone();
     external["args"]["in"] = arg(boundary_name, "istream");
     consumers.push(external);
-    top["fifos"][boundary_name] = json!({"consumed_by": ["B", 1]});
+    graph
+}
+
+#[test]
+fn flatten_keeps_a_declared_port_lane_beside_a_local_fifo() {
+    // Without a depthless FIFO entry, lifting the base would silently
+    // bind the second reader to a different, also declared, input.
+    let mut graph = vadd_with_input("fifo[0]");
+    graph["tasks"]["VecAdd"]["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(stream("istream", "fifo_VecAdd[0]", 32));
+    let flat = flatten(&parse(&graph)).unwrap();
+    let readers = &flat.tasks["VecAdd"].tasks["B"];
+    assert_eq!(readers[0].args["in"].name(), Some("fifo_VecAdd"));
+    assert_eq!(readers[1].args["in"].name(), Some("fifo[0]"));
+}
+
+/// A boundary port can have the same spelling as another FIFO's global name;
+/// flattening must report the collision before it overwrites either connection.
+#[test]
+fn flatten_rejects_external_internal_fifo_name_collision() {
+    let boundary_name = "fifo_VecAdd";
+    let mut graph = vadd_with_input(boundary_name);
+    graph["tasks"]["VecAdd"]["fifos"][boundary_name] = json!({"consumed_by": ["B", 1]});
 
     let error = flatten(&parse(&graph)).expect_err("distinct FIFOs must not merge");
     assert!(error.to_string().contains(boundary_name), "{error}");
