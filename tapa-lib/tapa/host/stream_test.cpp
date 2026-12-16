@@ -7,7 +7,6 @@
 #include "tapa/host/tapa.h"
 
 #include <array>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -494,6 +493,9 @@ TEST(StreamReadTest, EmptyReadsReturnValueInitializedElements) {
 
 TEST(StreamBulkDeathTest, PartialElementsWouldOverrunTheBuffer) {
   tapa::stream<std::array<int, 4>, 1> stream("wide");
+  // A re-executed death test creates its own queue and skips destruction.
+  // The mapping stays usable after unlinking the file.
+  fs::remove(internal::stream_access::use(stream, true).queue->frt_path());
   int row[3] = {};
   EXPECT_DEATH(stream.write(row, 3), "whole stream elements");
   stream.write({1, 2, 3, 4});
@@ -556,8 +558,7 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
   EXPECT_EXIT(
       {
         internal::frt_queue<int> queue(1, "completed_output");
-        // The queue is mapped locally; unlink it before the child exits.
-        std::remove(queue.frt_path().c_str());
+        fs::remove(queue.frt_path());
         queue.set_kernel_bound(true);
         // The blocked poll yielded before the final output arrived and the
         // kernel finished. The guard must recheck current readiness.
@@ -571,7 +572,7 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
   EXPECT_EXIT(
       {
         internal::frt_queue<int> queue(1, "completed_input");
-        std::remove(queue.frt_path().c_str());
+        fs::remove(queue.frt_path());
         queue.set_kernel_bound(true);
         queue.push({41, false});
         // The formerly full queue has room after the kernel consumed its
@@ -676,11 +677,14 @@ TEST(StreamCompletionDeathTest, HybridForwarderMarksDestinationDone) {
         tapa::stream<int> stream("hybrid_done");
         auto use = internal::stream_access::use(stream, /*task_reads=*/true);
         std::function<void()> forward;
-        use.queue->forward(forward)->mark_peer_done();
+        auto beats = use.queue->forward(forward);
+        fs::remove(use.queue->frt_path());
+        fs::remove(beats->frt_path());
+        beats->mark_peer_done();
         forward();
         (void)stream.read();
       },
-      "still empty after its peer finished");
+      "'hybrid_done' is still empty after its peer finished the transaction");
 }
 
 // A depth past 32 bits used to wrap: 2^32 + 1 became 1.
@@ -695,7 +699,7 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
   EXPECT_DEATH(
       {
         internal::frt_queue<int> queue(1, "empty_after_completion");
-        std::remove(queue.frt_path().c_str());
+        fs::remove(queue.frt_path());
         queue.set_kernel_bound(true);
         queue.mark_peer_done();
         queue.check_read_wait();
@@ -707,9 +711,9 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
         {
           auto source = std::make_shared<internal::frt_queue<int>>(
               1, "full_after_completion");
-          std::remove(source->frt_path().c_str());
+          fs::remove(source->frt_path());
           auto sink = replay ? source->copy(false) : source;
-          if (replay) std::remove(sink->frt_path().c_str());
+          if (replay) fs::remove(sink->frt_path());
           sink->set_kernel_bound(true);
           while (!sink->full()) {
             source->push({42, false});
