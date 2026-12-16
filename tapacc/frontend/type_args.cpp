@@ -189,8 +189,11 @@ uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {
     lane = inner->getAsType();
   }
   const ScalarType scalar(ctx, lane);
-  return scalar.HasDeclaredWidth() ? lanes * scalar.Width()
-                                   : BitWidth(ctx, element);
+  if (!scalar.HasDeclaredWidth()) return BitWidth(ctx, element);
+  // Clang classifies unscoped enums as integers. Their stream lanes still
+  // occupy the object's storage, even for a one-bit control value.
+  return lanes *
+         (lane->isEnumeralType() ? BitWidth(ctx, lane) : scalar.Width());
 }
 
 }  // namespace tapa::cc
