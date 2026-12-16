@@ -1,15 +1,9 @@
-//! The pipeline plan.
+//! Route cross-slot streams, AXI and control channels. Each [`PipelineRoute`]
+//! records its Body cells in order. Head and Tail are separate.
 //!
-//! From a placement, find the stream channels that cross slot boundaries,
-//! route them, and turn each path into a typed [`PipelineRoute`] with a
-//! distribution scheme and exact per-register slot regions.
-//!
-//! `Single` places one Body register per intermediate slot, `Double` two per
-//! hop, and `SingleHDoubleV` one per intermediate slot horizontally — the
-//! separately generated Head and Tail cover the first and last hop — plus,
-//! for every vertical (SLR) hop, one extra Body register in each of the hop's
-//! two endpoint slots, i.e. two per vertical hop; a slot shared by two
-//! vertical hops hosts one register per hop.
+//! `Single` places one Body in each intermediate slot. `Double` uses both
+//! ends of each hop. `SingleHDoubleV` adds both ends of every vertical hop
+//! to `Single`, so a slot between two vertical hops holds three Body cells.
 
 use std::collections::BTreeMap;
 
@@ -51,29 +45,29 @@ pub enum PipelineError {
     },
 }
 
-/// Return the exact ordered Body-cell regions for `route` and `scheme`.
-///
-/// - Single uses only the intermediate route slots.
-/// - Double places one cell on each side of every boundary.
-/// - Single-H/Double-V adds one cell at each endpoint of every vertical
-///   boundary to Single's intermediate cells.
+/// The router's register budget and the published stages use this same order.
 fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(route.len());
-    for (index, hop) in route.windows(2).enumerate() {
-        // Each intermediate slot starts exactly one hop after the first.
-        if scheme != PipelineScheme::Double && index != 0 {
-            cells.push(hop[0]);
-        }
-        let register_both_ends = match scheme {
-            PipelineScheme::Single => false,
-            PipelineScheme::Double => true,
-            PipelineScheme::SingleHDoubleV => hop[0].1 != hop[1].1,
-        };
-        if register_both_ends {
-            cells.extend_from_slice(hop);
+    let [_, middle @ .., _] = route else {
+        return Vec::new();
+    };
+    let hops = route.array_windows::<2>();
+    match scheme {
+        PipelineScheme::Single => middle.to_vec(),
+        PipelineScheme::Double => hops.flatten().copied().collect(),
+        PipelineScheme::SingleHDoubleV => {
+            let vertical = hops.clone().filter(|[a, b]| a.1 != b.1).count();
+            let mut cells = Vec::with_capacity(middle.len() + 2 * vertical);
+            for (index, hop @ [a, b]) in hops.enumerate() {
+                if index != 0 {
+                    cells.push(*a);
+                }
+                if a.1 != b.1 {
+                    cells.extend_from_slice(hop);
+                }
+            }
+            cells
         }
     }
-    cells
 }
 
 /// A generated pipeline keeps its graph edge through resource accounting.
@@ -166,7 +160,7 @@ fn cross_slot_nets<'g>(
         .unzip()
 }
 
-/// Plan every cross-slot stream and AXI route for a placed design.
+/// Plan every cross-slot stream, AXI and control route for a placed design.
 ///
 /// `baseline` is the placed-but-unrouted per-slot usage and `logic_capacity_limit`
 /// the derating it was placed under; together they give the router the
