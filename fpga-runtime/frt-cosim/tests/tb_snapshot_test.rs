@@ -156,15 +156,30 @@ fn tcl(spec: &KernelSpec, options: XsimOptions) -> String {
     .unwrap()
 }
 
+trait TestbenchText {
+    /// Check the exact spelling and return its first position for ordering checks.
+    #[track_caller]
+    fn require(&self, marker: &str) -> usize;
+}
+
+impl TestbenchText for str {
+    fn require(&self, marker: &str) -> usize {
+        let Some(offset) = self.find(marker) else {
+            panic!("missing {marker:?} in\n{self}");
+        };
+        offset
+    }
+}
+
 #[test]
 fn verilator_hls_tb_snapshot() {
     let tb = verilator(&hls_spec());
-    assert!(tb.contains("service_all_axi"));
-    assert!(tb.contains("tapa_stream_try_read"));
-    assert!(tb.contains("tapa_stream_try_write"));
-    assert!(tb.contains("tapa_stream_can_write"));
-    assert!(tb.contains("m_axi_a_ARADDR"));
-    assert!(tb.contains("for (uint64_t cycle = 0;; ++cycle)"));
+    tb.require("service_all_axi");
+    tb.require("tapa_stream_try_read");
+    tb.require("tapa_stream_try_write");
+    tb.require("tapa_stream_can_write");
+    tb.require("m_axi_a_ARADDR");
+    tb.require("for (uint64_t cycle = 0;; ++cycle)");
     assert!(!tb.contains("kTimeoutCycles"));
     assert!(!tb.contains("simulation timeout"));
 }
@@ -174,11 +189,8 @@ fn verilator_models_device_memory_as_a_flat_array_per_port() {
     let tb = verilator(&hls_spec());
 
     // One region per port: the host's segment for it, mapped in.
-    assert!(
-        tb.contains("static MemRegion mem_a(0x0000000010000000ULL);"),
-        "{tb}"
-    );
-    assert!(tb.contains("mem_a.attach(\"a\");"), "{tb}");
+    tb.require("static MemRegion mem_a(0x0000000010000000ULL);");
+    tb.require("mem_a.attach(\"a\");");
     // A hash map over the address space costs ~43 bytes of node per modeled
     // byte: a 16 MiB buffer took 738 MB of resident memory, versus 34 MB here.
     // (The header, not the word -- the region's comment names the type it
@@ -190,49 +202,35 @@ fn verilator_models_device_memory_as_a_flat_array_per_port() {
 fn verilator_hls_escapes_banked_mmap_names() {
     let tb = verilator(&banked_hls_spec());
     // Setup uses the conventional array spelling before Verilator emits its header.
-    assert!(tb.contains("axi_bus_chan_0().capture();"), "{tb}");
-    assert!(tb.contains("dut->m_axi_chan_0_ARREADY"), "{tb}");
+    tb.require("axi_bus_chan_0().capture();");
+    tb.require("dut->m_axi_chan_0_ARREADY");
     // Attaching the port's segment still uses the original name
-    assert!(tb.contains("mem_chan_0.attach(\"chan[0]\")"), "{tb}");
+    tb.require("mem_chan_0.attach(\"chan[0]\")");
 }
 
 #[test]
 fn xsim_hls_tb_snapshot() {
     let spec = hls_spec();
     let tb = xsim(&spec, 3);
-    assert!(tb.contains("module tb_vadd"));
-    assert!(tb.contains("tapa_axi_read"));
-    assert!(tb.contains("repeat (2) @(posedge ap_clk);"));
+    tb.require("module tb_vadd");
+    tb.require("tapa_axi_read");
+    tb.require("repeat (2) @(posedge ap_clk);");
     assert!(!tb.contains("simulation timeout"));
     let tcl = tcl(&spec, XsimOptions::default());
-    assert!(tcl.contains("set_property top tb_vadd"));
-    assert!(tcl.contains("set_property XELAB.MT_LEVEL off [get_filesets sim_1]"));
-    assert!(
-        tcl.contains("set custom_tcl \"/tmp/tb/xsim_init.tcl\""),
-        "{tcl}"
-    );
+    tcl.require("set_property top tb_vadd");
+    tcl.require("set_property XELAB.MT_LEVEL off [get_filesets sim_1]");
+    tcl.require("set custom_tcl \"/tmp/tb/xsim_init.tcl\"");
     // The generated simulate.sh does not quote the script's path: a batch
     // run names it relative to the simulation directory and copies it there.
-    assert!(
-        tcl.contains("set_property -name {xsim.simulate.custom_tcl} -value xsim_init.tcl"),
-        "{tcl}"
-    );
-    assert!(
-        tcl.contains("file copy -force $custom_tcl xsim_init.tcl"),
-        "{tcl}"
-    );
-    assert!(
-        tcl.contains("set_property -name {xsim.simulate.runtime} -value {0ns}"),
-        "{tcl}"
-    );
+    tcl.require("set_property -name {xsim.simulate.custom_tcl} -value xsim_init.tcl");
+    tcl.require("file copy -force $custom_tcl xsim_init.tcl");
+    tcl.require("set_property -name {xsim.simulate.runtime} -value {0ns}");
     // Headless runs drive the generated scripts: Vivado's in-process bridge
     // crashes while spawning the engine on 2025.2.
-    assert!(tcl.contains("launch_simulation -scripts_only"), "{tcl}");
-    assert!(tcl.contains("exec ./$step.sh"), "{tcl}");
-    let write_run_idx = tcl
-        .find("puts $custom_tcl_fd \"run all\"")
-        .expect("run all");
-    let launch_idx = tcl.find("launch_simulation").expect("launch");
+    tcl.require("launch_simulation -scripts_only");
+    tcl.require("exec ./$step.sh");
+    let write_run_idx = tcl.require("puts $custom_tcl_fd \"run all\"");
+    let launch_idx = tcl.require("launch_simulation");
     assert!(write_run_idx < launch_idx, "{tcl}");
 }
 
@@ -246,7 +244,7 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
         },
     );
     assert!(!tcl.contains("-scripts_only"), "{tcl}");
-    assert!(tcl.contains("launch_simulation"), "{tcl}");
+    tcl.require("launch_simulation");
     // The GUI stays open for inspection once the run finishes.
     assert!(!tcl.contains("quit"), "{tcl}");
 }
@@ -254,9 +252,9 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = xsim(&hls_stream_out_spec(), 3);
-    assert!(tb.contains("always @(posedge ap_clk) begin"));
-    assert!(tb.contains("stream_out_full_n_s_out <= tapa_hls_stream_ostream_step("));
-    assert!(tb.contains("stream_out_full_n_s_out && stream_out_write_s_out,"));
+    tb.require("always @(posedge ap_clk) begin");
+    tb.require("stream_out_full_n_s_out <= tapa_hls_stream_ostream_step(");
+    tb.require("stream_out_full_n_s_out && stream_out_write_s_out,");
 }
 
 #[test]
@@ -265,8 +263,8 @@ fn xsim_preserves_utf8_queue_keys_separately_from_physical_pins() {
     spec.args[2].name = "naïve_s".into();
     spec.args[2].port = Some("s".into());
     let tb = xsim(&spec, 3);
-    assert!(tb.contains("string'(64'h6e61c3af76655f73)"));
-    assert!(tb.contains(".s_dout("));
+    tb.require("string'(64'h6e61c3af76655f73)");
+    tb.require(".s_dout(");
 }
 
 #[test]
@@ -294,18 +292,13 @@ fn xsim_hls_stream_input_refills_without_bubble() {
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
     let tb = verilator(&hls_spec());
-    assert!(
-        tb.contains("stream_in_have_s = tapa_stream_istream_step("),
-        "{tb}"
-    );
-    let tick = tb.find("static void tick()").expect("clock driver");
-    let settled = tick + tb[tick..].find("dut->eval();").expect("settle inputs");
-    let sample = tb
-        .find("stream_in_consumed_s = stream_in_have_s && dut->s_read;")
-        .expect("sample input handshake");
-    let edge = tick + tb[tick..].find("dut->ap_clk = 1;").expect("rising edge");
+    tb.require("stream_in_have_s = tapa_stream_istream_step(");
+    let tick = tb.require("static void tick()");
+    let settled = tick + tb[tick..].require("dut->eval();");
+    let sample = tb.require("stream_in_consumed_s = stream_in_have_s && dut->s_read;");
+    let edge = tick + tb[tick..].require("dut->ap_clk = 1;");
     assert!(settled < sample && sample < edge, "{tb}");
-    let service = &tb[tb.find("static void service_streams()").expect("streams")..];
+    let service = &tb[tb.require("static void service_streams()")..];
     assert!(service.contains("stream_in_consumed_s,"), "{tb}");
     assert!(!service.contains("&& dut->s_read"), "{tb}");
 }
@@ -327,9 +320,9 @@ fn xsim_hls_escapes_banked_mmap_names() {
             1
         );
     }
-    assert!(tb.contains("m_axi_chan__05b0__05d_ARADDR"));
-    assert!(tb.contains("\\m_axi_chan[0]_ARADDR"));
-    assert!(tb.contains("\\chan[0]_offset"));
+    tb.require("m_axi_chan__05b0__05d_ARADDR");
+    tb.require("\\m_axi_chan[0]_ARADDR");
+    tb.require("\\chan[0]_offset");
 }
 
 #[test]
@@ -362,41 +355,35 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let sv = render_sv(&spec);
     assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
     assert_eq!(cpp.matches("dut->m_axi_gmem_ARADDR").count(), 1);
-    assert!(cpp.contains("addr >= 0x0000000000002000ULL ? mem_a : mem_result"));
-    assert!(sv.contains(r#"addr >= 64'h0000000000002000 ? string'("a") : string'("result")"#));
-    assert!(sv.contains("ctrl_write(8'h10, 32'h00002000)"));
-    assert!(sv.contains("ctrl_write(8'h1c, 32'h00001000)"));
+    cpp.require("addr >= 0x0000000000002000ULL ? mem_a : mem_result");
+    sv.require(r#"addr >= 64'h0000000000002000 ? string'("a") : string'("result")"#);
+    sv.require("ctrl_write(8'h10, 32'h00002000)");
+    sv.require("ctrl_write(8'h1c, 32'h00001000)");
 
     // Direct addresses also belong to the arguments, even on one bus.
     spec.mode = Mode::Hls;
     let sv = render_sv(&spec);
     assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
-    assert!(sv.contains(".a_offset(64'h0000000000002000)"));
-    assert!(sv.contains(".result_offset(64'h0000000000001000)"));
+    sv.require(".a_offset(64'h0000000000002000)");
+    sv.require(".result_offset(64'h0000000000001000)");
 }
 
 #[test]
 fn xsim_vitis_tb_contains_control_sequence() {
     let tb = xsim(&vitis_spec(), 7);
-    assert!(tb.contains("task automatic ctrl_write"));
-    assert!(tb.contains("ctrl_write(8'h00, 32'h00000001);"));
-    assert!(tb.contains("wait (interrupt === 1'b1);"));
-    assert!(tb.contains("repeat (2) @(posedge ap_clk);"));
+    tb.require("task automatic ctrl_write");
+    tb.require("ctrl_write(8'h00, 32'h00000001);");
+    tb.require("wait (interrupt === 1'b1);");
+    tb.require("repeat (2) @(posedge ap_clk);");
     assert!(!tb.contains("simulation timeout"));
 }
 
 #[test]
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
-    assert!(tb.contains("always @(posedge ap_clk) begin"), "{tb}");
-    assert!(
-        tb.contains("got = tapa_stream_try_read(\"s\", stream_in_bytes_s);"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("if (stream_in_have_s && stream_ready_s) begin"),
-        "{tb}"
-    );
+    tb.require("always @(posedge ap_clk) begin");
+    tb.require("got = tapa_stream_try_read(\"s\", stream_in_bytes_s);");
+    tb.require("if (stream_in_have_s && stream_ready_s) begin");
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
     assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
@@ -407,47 +394,24 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // The beat must be consumed on the tready the DUT saw, not on a freshly
     // sampled queue state: the latter duplicates held beats and drops
     // released ones whenever the queue changes fullness mid-transfer.
-    assert!(
-        tb.contains("if (stream_out_valid_s_out && stream_out_ready_s_out) begin"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("stream_out_ready_s_out <= tapa_stream_can_write(\"s_out\");"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out))"),
-        "{tb}"
-    );
+    tb.require("if (stream_out_valid_s_out && stream_out_ready_s_out) begin");
+    tb.require("stream_out_ready_s_out <= tapa_stream_can_write(\"s_out\");");
+    tb.require("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out))");
     // tready must be refreshed after the push so the next cycle sees the
     // room the push consumed.
-    let consume = tb.find("tapa_stream_try_write(\"s_out\"").expect("push");
-    let refresh = tb
-        .find("stream_out_ready_s_out <= tapa_stream_can_write")
-        .expect("tready refresh");
+    let consume = tb.require("tapa_stream_try_write(\"s_out\"");
+    let refresh = tb.require("stream_out_ready_s_out <= tapa_stream_can_write");
     assert!(consume < refresh, "{tb}");
 }
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     let tb = verilator(&vitis_spec());
-    assert!(
-        tb.contains("bool tapa_stream_try_read(const char* port, uint8_t* out);"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("stream_in_have_s = tapa_stream_try_read(\"s\", stream_in_data_s.data());"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("if (stream_in_have_s && dut->s_TVALID && dut->s_TREADY) {"),
-        "{tb}"
-    );
-    let settle = tb.find("dut->eval();").expect("settle driven inputs");
-    let consume = tb
-        .find("if (stream_in_have_s && dut->s_TVALID && dut->s_TREADY) {")
-        .expect("input handshake");
-    let edge = tb.find("dut->ap_clk = 1;").expect("rising edge");
+    tb.require("bool tapa_stream_try_read(const char* port, uint8_t* out);");
+    tb.require("stream_in_have_s = tapa_stream_try_read(\"s\", stream_in_data_s.data());");
+    let consume = tb.require("if (stream_in_have_s && dut->s_TVALID && dut->s_TREADY) {");
+    let settle = tb.require("dut->eval();");
+    let edge = tb.require("dut->ap_clk = 1;");
     assert!(settle < consume && consume < edge, "{tb}");
     assert!(
         !tb.contains("stream_in_have_s = tapa_stream_istream_step("),
@@ -458,34 +422,15 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec());
-    assert!(
-        tb.contains("bool tapa_stream_try_write(const char* port, const uint8_t* data);"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("bool tapa_stream_can_write(const char* port);"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("bool can_write_s_out = tapa_stream_can_write(\"s_out\");"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("dut->s_out_TREADY = can_write_s_out ? 1 : 0;"),
-        "{tb}"
-    );
-    assert!(
-        tb.contains("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out.data()))"),
-        "{tb}"
-    );
-    let settle = tb.find("dut->eval();").expect("settle driven inputs");
-    let transfer = tb
-        .find("if (dut->s_out_TVALID && dut->s_out_TREADY) {")
-        .expect("output handshake");
-    let capture = tb
-        .find("std::memcpy(stream_out_bytes_s_out.data()")
-        .expect("capture output payload");
-    let edge = tb.find("dut->ap_clk = 1;").expect("rising edge");
+    tb.require("bool tapa_stream_try_write(const char* port, const uint8_t* data);");
+    tb.require("bool tapa_stream_can_write(const char* port);");
+    tb.require("bool can_write_s_out = tapa_stream_can_write(\"s_out\");");
+    tb.require("dut->s_out_TREADY = can_write_s_out ? 1 : 0;");
+    tb.require("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out.data()))");
+    let settle = tb.require("dut->eval();");
+    let transfer = tb.require("if (dut->s_out_TVALID && dut->s_out_TREADY) {");
+    let capture = tb.require("std::memcpy(stream_out_bytes_s_out.data()");
+    let edge = tb.require("dut->ap_clk = 1;");
     assert!(
         settle < transfer && transfer < capture && capture < edge,
         "{tb}"
@@ -499,8 +444,8 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
 fn verilator_names_each_output_stream_buffer_after_its_argument() {
     for mode in [Mode::Hls, Mode::Vitis] {
         let tb = verilator(&two_stream_out_spec(mode));
-        assert!(tb.contains("stream_out_bytes_s_out{};"), "{tb}");
-        assert!(tb.contains("stream_out_bytes_t_out{};"), "{tb}");
+        tb.require("stream_out_bytes_s_out{};");
+        tb.require("stream_out_bytes_t_out{};");
         assert!(!tb.contains("> data{};"), "{tb}");
     }
 }
@@ -511,12 +456,9 @@ fn verilator_names_each_output_stream_buffer_after_its_argument() {
 #[test]
 fn verilator_vitis_tb_drains_output_streams_after_completion() {
     let tb = verilator(&vitis_stream_out_spec());
-    assert!(
-        tb.contains("if (dut->s_out_TVALID) idle_cycles = 0;"),
-        "{tb}"
-    );
-    let interrupt = tb.find("__SYM__interrupt").expect("completion check");
-    let drain = tb.find("drain_output_streams();").expect("drain call");
+    tb.require("if (dut->s_out_TVALID) idle_cycles = 0;");
+    let interrupt = tb.require("__SYM__interrupt");
+    let drain = tb.require("drain_output_streams();");
     assert!(interrupt < drain, "{tb}");
 }
 
@@ -525,15 +467,10 @@ fn verilator_vitis_tb_drains_output_streams_after_completion() {
 #[test]
 fn xsim_vitis_tb_drains_output_streams_before_finish() {
     let tb = xsim(&vitis_stream_out_spec(), 7);
-    assert!(
-        tb.contains("if (stream_out_valid_s_out) idle_cycles = 0;"),
-        "{tb}"
-    );
-    let interrupt = tb
-        .find("wait (interrupt === 1'b1);")
-        .expect("completion wait");
-    let drain = tb.find("while (idle_cycles < 4)").expect("drain loop");
-    let finish = tb.find("$finish;").expect("finish");
+    tb.require("if (stream_out_valid_s_out) idle_cycles = 0;");
+    let interrupt = tb.require("wait (interrupt === 1'b1);");
+    let drain = tb.require("while (idle_cycles < 4)");
+    let finish = tb.require("$finish;");
     assert!(interrupt < drain && drain < finish, "{tb}");
 }
 
@@ -552,9 +489,9 @@ fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
             start_gui: false,
         },
     );
-    assert!(tcl.contains("add_files -norecurse -scan_for_includes [list /tmp/ip/example.xci]"));
-    assert!(tcl.contains("source /tmp/ip/setup_ip.tcl"));
-    assert!(tcl.contains("upgrade_ip -quiet [get_ips *]"));
-    assert!(tcl.contains("set_property -name {xelab.more_options}"));
-    assert!(tcl.contains("set_property -name {xsim.simulate.wdb}"));
+    tcl.require("add_files -norecurse -scan_for_includes [list /tmp/ip/example.xci]");
+    tcl.require("source /tmp/ip/setup_ip.tcl");
+    tcl.require("upgrade_ip -quiet [get_ips *]");
+    tcl.require("set_property -name {xelab.more_options}");
+    tcl.require("set_property -name {xsim.simulate.wdb}");
 }
