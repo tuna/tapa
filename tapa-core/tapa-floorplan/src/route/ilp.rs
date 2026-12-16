@@ -448,40 +448,8 @@ mod tests {
     use super::*;
     use crate::device::model::{test_grid, DirCaps};
     use crate::device::select::select_device;
-    use crate::solver::{CbcSolver, LpSolution, LpStatus};
-
-    /// Model the answers the router must distinguish, including an
-    /// optimal status with missing variables and an explicit all-zero row.
-    enum Answer {
-        Never,
-        Empty(LpStatus),
-        Uniform(f64),
-        Select(LpVar, f64),
-    }
-
-    impl Solver for Answer {
-        fn solve(&self, model: &LpModel, _: &SolveOpts) -> Result<LpSolution, SolverError> {
-            let mut solution = LpSolution {
-                status: LpStatus::Optimal,
-                objective: 0.0,
-                values: std::collections::HashMap::new(),
-            };
-            let value = match *self {
-                Self::Never => panic!("invalid routing input must be rejected before solving"),
-                Self::Empty(status) => return Ok(LpSolution { status, ..solution }),
-                Self::Uniform(value) => value,
-                Self::Select(var, objective) => {
-                    solution.objective = objective;
-                    solution.values.insert(var, 1.0);
-                    0.0
-                }
-            };
-            for index in 0..u32::try_from(model.num_vars()).expect("small test model") {
-                solution.values.entry(LpVar(index)).or_insert(value);
-            }
-            Ok(solution)
-        }
-    }
+    use crate::solver::fixtures::Answer;
+    use crate::solver::CbcSolver;
 
     fn net(src: Cell, dst: Cell, width: u32) -> RouteNet {
         RouteNet { src, dst, width }
@@ -514,15 +482,14 @@ mod tests {
         test_grid("toy", 2, 2)
     }
 
-    fn route_with_cbc(nets: &[RouteNet], device: &Device) -> Vec<Vec<Cell>> {
+    fn route_with_cbc(nets: &[RouteNet], device: &Device) -> Result<Vec<Vec<Cell>>, RouteError> {
         let opts = SolveOpts {
             threads: Some(1),
             ..SolveOpts::default()
         };
         match route_nets(nets, device, None, &CbcSolver::new(), &opts) {
-            Ok(routes) => routes,
             Err(RouteError::Solver(SolverError::Spawn { .. })) => crate::solver::missing_cbc(),
-            Err(other) => panic!("routing failed: {other}"),
+            result => result,
         }
     }
 
@@ -530,7 +497,7 @@ mod tests {
     fn single_path_net_routes_straight() {
         let device = select_device("u280").expect("u280");
         let nets = [net((0, 0), (0, 2), 33)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (0, 1), (0, 2)],
@@ -542,7 +509,7 @@ mod tests {
     fn minimax_router_uses_a_detour_around_a_narrow_boundary() {
         let device = toy_device(5);
         let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (0, 1), (1, 1), (1, 0)],
@@ -554,7 +521,7 @@ mod tests {
     fn unconstrained_routing_prefers_the_shortest_path() {
         let device = toy_unbounded_device();
         let nets = [net((0, 0), (1, 1), 1)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0].len(),
             3,
@@ -591,7 +558,7 @@ mod tests {
     fn staircase_route_is_found_when_shaped_paths_are_blocked() {
         let device = staircase_only_device();
         let nets = [net((0, 0), (2, 2), 1)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (1, 0), (1, 1), (2, 1), (2, 2)],
@@ -606,7 +573,7 @@ mod tests {
         // (direct) candidate deterministically.
         let device = toy_device(100);
         let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (1, 0)],
@@ -620,7 +587,7 @@ mod tests {
         // the two-hop detour crosses capacity-70 boundaries instead.
         let device = toy_device(10);
         let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (0, 1), (1, 1), (1, 0)],
@@ -628,15 +595,16 @@ mod tests {
         );
     }
 
+    fn scripted(
+        net: RouteNet,
+        device: &Device,
+        answer: &Answer,
+    ) -> Result<Vec<Vec<Cell>>, RouteError> {
+        route_nets(&[net], device, None, answer, &SolveOpts::default())
+    }
+
     fn invalid_solution(capacity: u64, width: u32, answer: &Answer, expected: &str) {
-        let err = route_nets(
-            &[across(width)],
-            &toy_device(capacity),
-            None,
-            answer,
-            &SolveOpts::default(),
-        )
-        .expect_err(expected);
+        let err = scripted(across(width), &toy_device(capacity), answer).expect_err(expected);
         assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
         assert!(err.to_string().contains(expected), "got {err}");
     }
@@ -695,16 +663,13 @@ mod tests {
 
         // A positive-width net may not cross: a zero-capacity boundary carries
         // no wires, derated or not.
-        let nets = [across(1)];
-        let err = route_nets(&nets, &device, None, &solver, &SolveOpts::default())
-            .expect_err("wire over a zero-capacity boundary");
+        let err =
+            scripted(across(1), &device, &solver).expect_err("wire over a zero-capacity boundary");
         assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
 
         // A zero-width net crosses nothing and is legal.
-        let nets = [across(0)];
         assert_eq!(
-            route_nets(&nets, &device, None, &solver, &SolveOpts::default())
-                .expect("zero-width net crosses nothing"),
+            scripted(across(0), &device, &solver).expect("zero-width net crosses nothing"),
             vec![vec![(0, 0), (1, 0)]],
         );
     }
@@ -714,10 +679,9 @@ mod tests {
         // Every boundary defaults to the unconstrained sentinel, so no
         // max_crossings variable exists: x0 is the direct path's variable.
         let device = toy_unbounded_device();
-        let nets = [across(1_000_000)];
         let solver = Answer::Select(LpVar(0), 1.0);
         assert_eq!(
-            route_nets(&nets, &device, None, &solver, &SolveOpts::default())
+            scripted(across(1_000_000), &device, &solver)
                 .expect("an unconstrained device imposes no wire budget"),
             vec![vec![(0, 0), (1, 0)]],
         );
@@ -730,15 +694,8 @@ mod tests {
     fn infeasible_routing_names_the_congested_boundary() {
         let device = toy_device(0);
         let nets = [across(40), net((0, 1), (1, 1), 40)];
-        let opts = SolveOpts {
-            threads: Some(1),
-            ..SolveOpts::default()
-        };
-        let error = match route_nets(&nets, &device, None, &CbcSolver::new(), &opts) {
-            Err(RouteError::Solver(SolverError::Spawn { .. })) => crate::solver::missing_cbc(),
-            Err(error) => error,
-            Ok(routes) => panic!("a zero-capacity crossing must not route: {routes:?}"),
-        };
+        let error =
+            route_with_cbc(&nets, &device).expect_err("a zero-capacity crossing must not route");
         let message = error.to_string();
         assert!(matches!(error, RouteError::Infeasible(_)), "got {message}");
         assert!(
@@ -751,23 +708,15 @@ mod tests {
     #[test]
     fn infeasible_routing_status_is_propagated() {
         let device = toy_device(100);
-        let nets = [across(1)];
-        let err = route_nets(
-            &nets,
-            &device,
-            None,
-            &Answer::Empty(LpStatus::Infeasible),
-            &SolveOpts::default(),
-        )
-        .expect_err("an over-congested design proves infeasible");
+        let err = scripted(across(1), &device, &Answer::Empty(LpStatus::Infeasible))
+            .expect_err("an over-congested design proves infeasible");
         assert!(matches!(err, RouteError::Infeasible(_)), "got {err}");
     }
 
     #[test]
     fn invalid_endpoint_is_rejected_before_solving() {
         let device = toy_device(100);
-        let nets = [net((0, 0), (2, 0), 1)];
-        let err = route_nets(&nets, &device, None, &Answer::Never, &SolveOpts::default())
+        let err = scripted(net((0, 0), (2, 0), 1), &device, &Answer::Never)
             .expect_err("outside endpoint");
         assert!(
             matches!(err, RouteError::InvalidEndpoint { .. }),
@@ -778,17 +727,9 @@ mod tests {
     #[test]
     fn routing_preserves_non_infeasible_solver_statuses() {
         let device = toy_device(100);
-        let nets = [across(1)];
-
         for status in [LpStatus::NotSolved, LpStatus::Unbounded] {
-            let err = route_nets(
-                &nets,
-                &device,
-                None,
-                &Answer::Empty(status),
-                &SolveOpts::default(),
-            )
-            .expect_err("non-incumbent status");
+            let err = scripted(across(1), &device, &Answer::Empty(status))
+                .expect_err("non-incumbent status");
             assert!(
                 matches!(err, RouteError::NoIncumbent(actual) if actual == status),
                 "got {err}"
@@ -862,7 +803,7 @@ mod tests {
         let device = toy_device(100);
         let net = across(10);
         let nets = [net, net, net];
-        let routes = route_with_cbc(&nets, &device);
+        let routes = route_with_cbc(&nets, &device).expect("routing failed");
         assert_eq!(routes.len(), 3);
 
         let candidates = candidates_for(&nets, &device, None).expect("candidates");

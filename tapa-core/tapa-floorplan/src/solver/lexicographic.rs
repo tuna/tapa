@@ -50,28 +50,8 @@ fn rank_objective(rank_rows: &[ChoiceRow]) -> LinExpr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::{LpStatus, LpVar};
-
-    /// Return a scripted result without invoking an external solver.
-    struct ScriptedSolver {
-        solution: LpSolution,
-    }
-
-    impl Solver for ScriptedSolver {
-        fn solve(&self, model: &LpModel, _opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-            let mut solution = self.solution.clone();
-            if solution.is_found() {
-                solution.values = model
-                    .vars
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _)| (LpVar::at(index), 0.0))
-                    .collect();
-                solution.objective = 0.0;
-            }
-            Ok(solution)
-        }
-    }
+    use crate::solver::fixtures::{solution, Answer};
+    use crate::solver::LpStatus;
 
     fn tiny_model() -> (LpModel, [ChoiceRow; 2]) {
         let mut model = LpModel::new();
@@ -104,18 +84,8 @@ mod tests {
         let cost = LinExpr::sum([(1_000_001.0, rows[0].var(0)), (1_000_000.0, rows[0].var(1))]);
         model.set_objective(cost.clone());
         let rows_before = model.num_constraints();
-        let solver = ScriptedSolver {
-            solution: LpSolution {
-                status: LpStatus::Optimal,
-                objective: 0.0,
-                values: std::collections::HashMap::new(),
-            },
-        };
-
-        let primary = LpSolution {
-            objective: 1_000_000.0,
-            ..solver.solution.clone()
-        };
+        let solver = Answer::Uniform(0.0);
+        let primary = solution(LpStatus::Optimal, 1_000_000.0, []);
         let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
         assert_eq!(refined.objective.to_bits(), 0.0_f64.to_bits());
@@ -156,18 +126,8 @@ mod tests {
     #[test]
     fn refine_keeps_the_primary_when_the_refinement_finds_nothing() {
         let (mut model, rows) = tiny_model();
-        let solver = ScriptedSolver {
-            solution: LpSolution {
-                status: LpStatus::Infeasible,
-                objective: 0.0,
-                values: std::collections::HashMap::new(),
-            },
-        };
-        let primary = LpSolution {
-            status: LpStatus::Feasible,
-            objective: 1.0,
-            values: [(rows[0].var(0), 1.0)].into(),
-        };
+        let solver = Answer::Empty(LpStatus::Infeasible);
+        let primary = solution(LpStatus::Feasible, 1.0, [(rows[0].var(0), 1.0)]);
         let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
         assert_eq!(refined.status, LpStatus::Feasible);

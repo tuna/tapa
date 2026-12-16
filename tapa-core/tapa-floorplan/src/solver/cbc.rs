@@ -408,11 +408,16 @@ Optimal - objective value 12.00000000
         ));
     }
 
-    #[test]
-    fn objective_header_accepts_affine_constant_conventions() {
+    fn affine_model(coefficient: f64) -> (LpModel, LpVar) {
         let mut model = LpModel::new();
         let x = model.add_binary("x");
-        model.set_objective(LinExpr::sum([(2.0, x)]).plus_constant(1.0));
+        model.set_objective(LinExpr::sum([(coefficient, x)]).plus_constant(1.0));
+        (model, x)
+    }
+
+    #[test]
+    fn objective_header_accepts_affine_constant_conventions() {
+        let (model, _) = affine_model(2.0);
 
         for reported in [2.0, 3.0] {
             let solution = parse_sol(&format!("Optimal - objective value {reported}\n0 x0 1 0\n"))
@@ -424,9 +429,7 @@ Optimal - objective value 12.00000000
 
     #[test]
     fn objective_header_rejects_an_unrelated_value() {
-        let mut model = LpModel::new();
-        let x = model.add_binary("x");
-        model.set_objective(LinExpr::sum([(2.0, x)]).plus_constant(1.0));
+        let (model, _) = affine_model(2.0);
         let solution = parse_sol("Optimal - objective value 4\n0 x0 1 0\n").expect("parse");
 
         assert!(matches!(
@@ -437,9 +440,7 @@ Optimal - objective value 12.00000000
 
     #[test]
     fn objective_is_canonicalized_when_constant_is_within_tolerance() {
-        let mut model = LpModel::new();
-        let x = model.add_binary("x");
-        model.set_objective(LinExpr::sum([(2_000_000.0, x)]).plus_constant(1.0));
+        let (model, _) = affine_model(2_000_000.0);
         let solution = parse_sol("Optimal - objective value 2000000\n0 x0 1 0\n").expect("parse");
 
         let solution = validate_solution(solution, &model).expect("valid incumbent");
@@ -457,6 +458,14 @@ Optimal - objective value 12.00000000
         let solution = parse_sol("Optimal - objective value -2\n      0 x0 1 0\n").expect("parse");
         validate_solution(solution, &model)
             .expect_err("a wrong objective report must stay rejected");
+    }
+
+    fn solve(model: &LpModel, opts: &SolveOpts) -> LpSolution {
+        match CbcSolver::new().solve(model, opts) {
+            Ok(solution) => solution,
+            Err(SolverError::Spawn { .. }) => missing_cbc(),
+            Err(other) => panic!("cbc failed unexpectedly: {other}"),
+        }
     }
 
     #[test]
@@ -486,37 +495,25 @@ Optimal - objective value 12.00000000
             threads: Some(1),
             ..SolveOpts::default()
         };
-        match CbcSolver::new().solve(&model, &opts) {
-            Ok(sol) => {
-                assert!(
-                    sol.is_found(),
-                    "a feasible MILP must solve; got {:?}",
-                    sol.status
-                );
-                assert!(approx(sol.value(x0), 1.0), "x0 = {}", sol.value(x0));
-                assert!(approx(sol.value(x1), 1.0), "x1 = {}", sol.value(x1));
-                assert!(approx(sol.objective, -5.0), "objective = {}", sol.objective);
-            }
-            Err(SolverError::Spawn { .. }) => missing_cbc(),
-            Err(other) => panic!("cbc failed unexpectedly: {other}"),
-        }
+        let sol = solve(&model, &opts);
+        assert!(
+            sol.is_found(),
+            "a feasible MILP must solve; got {:?}",
+            sol.status
+        );
+        assert!(approx(sol.value(x0), 1.0), "x0 = {}", sol.value(x0));
+        assert!(approx(sol.value(x1), 1.0), "x1 = {}", sol.value(x1));
+        assert!(approx(sol.objective, -5.0), "objective = {}", sol.objective);
     }
 
     #[test]
     fn cbc_returns_the_full_affine_objective() {
-        let mut model = LpModel::new();
-        let x = model.add_binary("x");
-        model.set_objective(LinExpr::sum([(2.0, x)]).plus_constant(1.0));
+        let (mut model, x) = affine_model(2.0);
         model.add_constraint("pick", LinExpr::sum([(1.0, x)]), Comparison::Eq, 1.0);
 
-        match CbcSolver::new().solve(&model, &SolveOpts::default()) {
-            Ok(solution) => {
-                assert_eq!(solution.status, LpStatus::Optimal);
-                assert!(approx(solution.objective, 3.0));
-            }
-            Err(SolverError::Spawn { .. }) => missing_cbc(),
-            Err(other) => panic!("cbc failed unexpectedly: {other}"),
-        }
+        let solution = solve(&model, &SolveOpts::default());
+        assert_eq!(solution.status, LpStatus::Optimal);
+        assert!(approx(solution.objective, 3.0));
     }
 
     /// A placement with no edge prices nothing but the formulation's
@@ -534,15 +531,10 @@ Optimal - objective value 12.00000000
             1.0,
         );
 
-        match CbcSolver::new().solve(&model, &SolveOpts::default()) {
-            Ok(solution) => {
-                assert_eq!(solution.status, LpStatus::Optimal);
-                assert_eq!(solution.values.len(), 2);
-                assert!(approx(solution.objective, 1.0));
-            }
-            Err(SolverError::Spawn { .. }) => missing_cbc(),
-            Err(other) => panic!("cbc failed unexpectedly: {other}"),
-        }
+        let solution = solve(&model, &SolveOpts::default());
+        assert_eq!(solution.status, LpStatus::Optimal);
+        assert_eq!(solution.values.len(), 2);
+        assert!(approx(solution.objective, 1.0));
     }
 
     #[test]
@@ -553,10 +545,7 @@ Optimal - objective value 12.00000000
         model.add_constraint("lo", LinExpr::sum([(-1.0, x)]), Comparison::Le, -1.0);
         model.add_constraint("hi", LinExpr::sum([(1.0, x)]), Comparison::Le, 0.0);
 
-        match CbcSolver::new().solve(&model, &SolveOpts::default()) {
-            Ok(sol) => assert_eq!(sol.status, LpStatus::Infeasible, "must be infeasible"),
-            Err(SolverError::Spawn { .. }) => missing_cbc(),
-            Err(other) => panic!("cbc failed unexpectedly: {other}"),
-        }
+        let sol = solve(&model, &SolveOpts::default());
+        assert_eq!(sol.status, LpStatus::Infeasible, "must be infeasible");
     }
 }

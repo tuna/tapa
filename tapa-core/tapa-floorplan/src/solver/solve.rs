@@ -250,6 +250,7 @@ pub trait Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solver::fixtures::solution;
 
     fn binary_model() -> (LpModel, LpVar) {
         let mut model = LpModel::new();
@@ -272,11 +273,11 @@ mod tests {
             Comparison::Le,
             0.0,
         );
-        let incumbent = LpSolution {
-            status: LpStatus::Optimal,
-            objective: reported_max,
-            values: HashMap::from([(max_crossings, reported_max), (path, 1.0)]),
-        };
+        let incumbent = solution(
+            LpStatus::Optimal,
+            reported_max,
+            [(max_crossings, reported_max), (path, 1.0)],
+        );
         (model, incumbent)
     }
 
@@ -312,45 +313,25 @@ mod tests {
     #[test]
     fn incumbent_validation_fails_closed() {
         let (model, x) = binary_model();
-        let mut missing = LpSolution {
-            status: LpStatus::Optimal,
-            objective: 0.0,
-            values: HashMap::new(),
-        };
-        assert!(matches!(
-            missing.checked_objective(&model),
-            Err(SolverError::InvalidSolution(_))
-        ));
-
-        let mut fractional = LpSolution {
-            status: LpStatus::Feasible,
-            objective: 0.5,
-            values: HashMap::from([(x, 0.5)]),
-        };
-        assert!(matches!(
-            fractional.checked_objective(&model),
-            Err(SolverError::InvalidSolution(_))
-        ));
-
-        let mut infeasible = LpSolution {
-            status: LpStatus::Optimal,
-            objective: 0.0,
-            values: HashMap::from([(x, 0.0)]),
-        };
-        assert!(matches!(
-            infeasible.checked_objective(&model),
-            Err(SolverError::InvalidSolution(_))
-        ));
+        for mut invalid in [
+            solution(LpStatus::Optimal, 0.0, []),
+            solution(LpStatus::Feasible, 0.5, [(x, 0.5)]),
+            solution(LpStatus::Optimal, 0.0, [(x, 0.0)]),
+        ] {
+            assert!(
+                matches!(
+                    invalid.checked_objective(&model),
+                    Err(SolverError::InvalidSolution(_))
+                ),
+                "accepted {invalid:?}"
+            );
+        }
     }
 
     #[test]
     fn incumbent_validation_accepts_verified_early_solution() {
         let (model, x) = binary_model();
-        let mut incumbent = LpSolution {
-            status: LpStatus::Feasible,
-            objective: 1.0,
-            values: HashMap::from([(x, 1.0)]),
-        };
+        let mut incumbent = solution(LpStatus::Feasible, 1.0, [(x, 1.0)]);
         incumbent
             .checked_objective(&model)
             .expect("valid incumbent");
@@ -369,11 +350,7 @@ mod tests {
             2_000_000.0,
         );
         for value in [1.0, 1.0 - 5e-7] {
-            let mut solution = LpSolution {
-                status: LpStatus::Feasible,
-                objective: value,
-                values: [(x, value), (flow, 0.0)].into(),
-            };
+            let mut solution = solution(LpStatus::Feasible, value, [(x, value), (flow, 0.0)]);
             assert!(matches!(solution.checked_objective(&model),
                 Err(SolverError::InvalidSolution(message)) if message.contains("wires")));
         }

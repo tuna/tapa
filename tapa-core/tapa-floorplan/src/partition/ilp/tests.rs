@@ -5,6 +5,7 @@ use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
 use crate::graph::fixtures::{design, stream_graph, vadd_graph};
+use crate::solver::fixtures::{solution, uniform};
 use crate::solver::model::ConstraintDef;
 use crate::solver::{LpSolution, VarKind};
 use crate::ExactInt;
@@ -109,18 +110,11 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
         let mut models = self.models.borrow_mut();
         let status = (self.status)(models.len(), model);
         models.push(model.clone());
-        let mut solution = LpSolution {
-            status,
-            objective: 0.0,
-            values: HashMap::new(),
-        };
         if status != LpStatus::Optimal {
-            return Ok(solution);
+            return Ok(solution(status, 0.0, []));
         }
+        let mut solution = uniform(model, 0.0);
         let values = &mut solution.values;
-        for index in 0..u32::try_from(model.num_vars()).expect("small test model") {
-            values.insert(LpVar(index), 0.0);
-        }
 
         let rows = |prefix: &'static str| {
             model
@@ -581,30 +575,19 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let domains = vec![regions.to_vec(); graph.vertices().len()];
     let model = model_for_domains(&graph, &device, domains, &[]);
 
-    let missing = LpSolution {
-        status: LpStatus::Optimal,
-        objective: 0.0,
-        values: HashMap::new(),
-    };
-    assert!(matches!(
-        model.read_back(&graph, &missing),
-        Err(IlpError::InvalidSolution(_))
-    ));
-
-    let mut values = HashMap::new();
-    for row in &model.x {
-        values.insert(row.var(0), 0.5);
-        values.insert(row.var(1), 0.5);
+    let fractional = model.x.iter().flat_map(|row| row.vars().map(|x| (x, 0.5)));
+    for invalid in [
+        solution(LpStatus::Optimal, 0.0, []),
+        solution(LpStatus::Optimal, 0.0, fractional),
+    ] {
+        assert!(
+            matches!(
+                model.read_back(&graph, &invalid),
+                Err(IlpError::InvalidSolution(_))
+            ),
+            "accepted {invalid:?}"
+        );
     }
-    let fractional = LpSolution {
-        status: LpStatus::Optimal,
-        objective: 0.0,
-        values,
-    };
-    assert!(matches!(
-        model.read_back(&graph, &fractional),
-        Err(IlpError::InvalidSolution(_))
-    ));
 }
 
 #[test]

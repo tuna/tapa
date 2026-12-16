@@ -97,11 +97,8 @@ mod tests {
     }
 
     fn solution(row: ChoiceRow, values: &[f64]) -> LpSolution {
-        LpSolution {
-            status: LpStatus::Optimal,
-            objective: 0.0,
-            values: row.vars().zip(values.iter().copied()).collect(),
-        }
+        let columns = row.vars().zip(values.iter().copied());
+        crate::solver::fixtures::solution(LpStatus::Optimal, 0.0, columns)
     }
 
     #[test]

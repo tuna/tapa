@@ -4,6 +4,8 @@
 pub(crate) mod assign;
 pub(crate) mod cbc;
 pub(crate) mod fingerprint;
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub(crate) mod lexicographic;
 pub mod lp_writer;
 pub mod model;
