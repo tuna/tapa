@@ -168,7 +168,11 @@ fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates)
     let Ok(src) = fs_err::read_to_string(path) else {
         return log::warn!("custom-rtl: skipping format check for unreadable verilog {file}");
     };
-    let Ok(module) = VerilogModule::parse(&src) else {
+    let top = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let Ok(module) = VerilogModule::parse_top(&src, top) else {
         return log::warn!("custom-rtl: skipping format check for unparsable verilog {file}");
     };
     if !templates.contains_key(&module.name) {

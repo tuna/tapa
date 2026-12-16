@@ -11,7 +11,6 @@ pub use tree_sitter::{is_literal_token, parse_module, requires_instance_escape};
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::port::Direction;
     use crate::signal::SignalKind;
     use crate::{ParseError, VerilogModule};
@@ -41,7 +40,7 @@ reg done;
 
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(m.name, "Simple");
         assert_eq!(m.ports.len(), 2, "ports");
         assert!(m.parameters.is_empty(), "no params");
@@ -68,7 +67,7 @@ reg [3:0] mem [0:255];
 wire [7:0] init = {1'b1, 2'b10};
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(signal_names(&m), ["a", "b", "c", "s", "mem", "init"]);
         assert!(m.signals.iter().all(|s| s.width.is_some()), "all widths");
     }
@@ -85,7 +84,7 @@ wired_t bus;
 reg actual;
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(signal_names(&m), ["actual"]);
     }
 
@@ -112,13 +111,13 @@ end
 endgenerate
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(signal_names(&m), ["own", "top"]);
         assert!(m.ports.is_empty());
         assert_eq!(m.parameters.len(), 1);
         assert_eq!(m.parameters[0].name, "W");
         let missing = "module Outer(p); module Inner(p); input p; endmodule endmodule";
-        let error = parse_module(missing).unwrap_err().to_string();
+        let error = VerilogModule::parse(missing).unwrap_err().to_string();
         assert!(
             error.contains("port `p` listed in header but has no declaration"),
             "{error}"
@@ -127,9 +126,9 @@ endmodule
 
     #[test]
     fn err_on_malformed_signal() {
-        let err = parse_module("module M;\nwire [31:0] ;\nendmodule\n").unwrap_err();
+        let err = VerilogModule::parse("module M;\nwire [31:0] ;\nendmodule\n").unwrap_err();
         assert!(err.to_string().contains("malformed signal"), "err: {err}");
-        let err = parse_module("module M;\nreg [3:0] a, ;\nendmodule\n").unwrap_err();
+        let err = VerilogModule::parse("module M;\nreg [3:0] a, ;\nendmodule\n").unwrap_err();
         assert!(err.to_string().contains('M'), "err: {err}");
     }
 
@@ -139,7 +138,7 @@ endmodule
             ("module NoHeader(.*);\nendmodule\n", "NoHeader"),
             ("module Unclosed (input a\n", "Unclosed"),
         ] {
-            let err = parse_module(src).unwrap_err();
+            let err = VerilogModule::parse(src).unwrap_err();
             assert!(
                 matches!(&err, ParseError::ParseFailed { module, .. } if module == name),
                 "err: {err:?}"
@@ -161,7 +160,7 @@ parameter [31:0] DATA_WIDTH = 32;
 input ap_clk;
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         let names: Vec<&str> = m.parameters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["WIDTH", "DEPTH", "ap_ST_fsm_state1", "DATA_WIDTH"]);
         assert!(m.parameters[3].width.is_some(), "typed param has width");
@@ -170,10 +169,10 @@ endmodule
 
     #[test]
     fn empty_and_non_verilog_rejected() {
-        parse_module("").unwrap_err();
-        parse_module("   ").unwrap_err();
-        parse_module("hello world this is not verilog").unwrap_err();
-        parse_module("logic stray;\nmodule M;\nendmodule\n").unwrap_err();
+        VerilogModule::parse("").unwrap_err();
+        VerilogModule::parse("   ").unwrap_err();
+        VerilogModule::parse("hello world this is not verilog").unwrap_err();
+        VerilogModule::parse("logic stray;\nmodule M;\nendmodule\n").unwrap_err();
     }
 
     /// Verilog-2001 declares a body port as a variable with `output reg`;
@@ -192,7 +191,7 @@ output reg signed [3:0] q;
 output reg r;
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(port(&m, "q").direction, Direction::Output);
         assert_eq!(port(&m, "q").bit_width(), Some(4));
         assert_eq!(port(&m, "r").direction, Direction::Output);
@@ -206,14 +205,14 @@ parameter N = 4, \seed.bits = 8'hff;
 input [7:0] a [0:N-1];
 output reg [7:0] q = \seed.bits , r;
 endmodule";
-        let module = parse_module(source).expect("parse non-ANSI declarations");
+        let module = VerilogModule::parse(source).expect("parse non-ANSI declarations");
         let names: Vec<_> = module.ports.iter().map(|port| port.name.as_str()).collect();
         assert_eq!(names, ["a", "q", "r"]);
         assert_eq!(module.parameters[1].name, r"\seed.bits");
         assert_eq!(module.parameters[1].default, ["8'hff"]);
 
         let missing = source.replace("a, q, r", "a, q, r, N");
-        let error = parse_module(&missing).unwrap_err().to_string();
+        let error = VerilogModule::parse(&missing).unwrap_err().to_string();
         assert!(
             error.contains("port `N` listed in header but has no declaration"),
             "{error}"
@@ -222,9 +221,10 @@ endmodule";
 
     #[test]
     fn literal_range_span_must_fit_in_a_port_width() {
-        let module =
-            parse_module("module Wide(input [4294967295:0] a, output [1:4294967295] b); endmodule")
-                .expect("valid literal endpoints");
+        let module = VerilogModule::parse(
+            "module Wide(input [4294967295:0] a, output [1:4294967295] b); endmodule",
+        )
+        .expect("valid literal endpoints");
         assert_eq!(port(&module, "a").bit_width(), None);
         assert_eq!(port(&module, "b").bit_width(), Some(u32::MAX));
     }
@@ -239,7 +239,7 @@ module AnsiMod (
 );
 endmodule
 ";
-        let m = parse_module(src).expect("parse");
+        let m = VerilogModule::parse(src).expect("parse");
         assert_eq!(m.name, "AnsiMod");
         assert_eq!(m.ports.len(), 3, "ports");
         assert_eq!(port(&m, "a").direction, Direction::Input);

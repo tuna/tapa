@@ -5,9 +5,7 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use super::tree_sitter::{
-    children_of, find_first_module, signal_kind_of, sv_parser, text_of, walk,
-};
+use super::tree_sitter::{children_of, modules, signal_kind_of, sv_parser, text_of, walk};
 use crate::module::{identifier, is_handshake_output};
 
 pub fn is_hls_signal(name: &str) -> bool {
@@ -59,7 +57,7 @@ pub fn clean_hls_body(body: &str) -> Option<String> {
     let source = format!("{HEADER}{body}\nendmodule");
     let src = source.as_bytes();
     let tree = sv_parser().parse(src, None)?;
-    let module = find_first_module(tree.root_node())?;
+    let module = modules(tree.root_node()).next()?;
     let mut result = String::new();
     let mut start = HEADER.len();
     let end = start + body.len();
@@ -223,7 +221,7 @@ fn is_declaration_prefix(node: Node) -> bool {
 }
 
 /// Preserve the original body after the leading declarations, and the
-/// source after the first module. Validate every byte boundary before
+/// source after the selected module. Validate every byte boundary before
 /// dropping the syntax tree.
 pub(super) fn source_ranges(
     root: Node,

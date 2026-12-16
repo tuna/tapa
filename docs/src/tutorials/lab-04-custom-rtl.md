@@ -99,6 +99,11 @@ The XO this step packs still holds the empty template for `Rsqrt`, so `tapa` war
 
 Write or adapt your RTL files so their port declarations match the generated templates. Each time you run `tapa pack --custom-rtl`, TAPA checks the ports in replacement `.v` modules against the shells in `work.out/template/`. It warns about mismatches and continues packaging. Resolve any reported mismatches before moving to hardware.
 
+A replacement file can contain helper modules before or after the task.
+Use the generated file and module names. When packaging a custom top,
+TAPA reads its AXI pins from the named module and keeps surrounding
+helpers intact if it renames a bus for Vivado.
+
 If you have an older eight-bit input for a [Boolean scalar](../reference/api.md#boolean-scalar-ports),
 repeat Step 4 and match the new one-bit input. If the logic inside the
 module still needs eight bits, zero-extend the value there. For example,

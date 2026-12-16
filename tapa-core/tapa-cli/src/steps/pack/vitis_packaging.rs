@@ -416,7 +416,7 @@ fn project_rtl_ports(
             rtl_path.display(),
         ))
     })?;
-    let module = VerilogModule::parse(&source).map_err(|e| {
+    let module = VerilogModule::parse_top(&source, &design.top).map_err(|e| {
         CliError::Codegen(format!(
             "cannot parse top RTL `{}` for kernel.xml port projection: {e}",
             rtl_path.display(),
@@ -866,7 +866,8 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Top.v");
-        let rtl = r"module Top(input [3:0] m_axi_a_ARREGION,
+        let rtl = r"module Helper(input [127:0] m_axi_A_RDATA); endmodule
+                      (* keep_hierarchy = 1 *) module Top(input [3:0] m_axi_a_ARREGION,
                       input [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
                       output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
                       input [31:0] m_axi_b_TDATA);
@@ -897,6 +898,7 @@ mod tests {
         assert_eq!(ports[1].port, "A_tapa_tapa");
         assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
+        assert!(src.starts_with(rtl.split_once("Top(").unwrap().0));
         assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
         assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));

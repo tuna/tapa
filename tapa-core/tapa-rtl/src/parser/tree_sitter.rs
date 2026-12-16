@@ -311,9 +311,10 @@ fn collect_declarations<'a>(
 
 // ── Module location & preamble trivia ───────────────────────────────
 
-/// First `module_declaration` in document order, anywhere in the tree.
-pub(super) fn find_first_module(root: Node) -> Option<Node> {
-    first_node(root, "module_declaration")
+/// Visit modules in document order without searching their bodies.
+pub(super) fn modules(root: Node) -> impl Iterator<Item = Node> {
+    walk(root, |parent, _| parent.kind() != "module_declaration")
+        .filter(|node| node.kind() == "module_declaration")
 }
 
 fn module_header(module: Node) -> Option<Node> {
@@ -361,29 +362,37 @@ fn parse_failure(name: Option<&str>, message: impl Into<String>) -> ParseError {
 }
 
 /// Parse a TAPA-generated Verilog module, extracting all interface elements.
-pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
+pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModule, ParseError> {
     const BAD_HEADER: &str = "module header: tree-sitter failed to extract header";
+    if source.trim().is_empty() {
+        return Err(ParseError::EmptyInput);
+    }
     let src = source.as_bytes();
     let tree = sv_parser()
         .parse(src, None)
         .ok_or(ParseError::NoModuleFound)?;
     let root = tree.root_node();
-    let Some(module) = find_first_module(root) else {
+    let mut modules = modules(root).peekable();
+    let Some(&first) = modules.peek() else {
         return Err(match broken_header_name(root, src) {
             Some(name) => parse_failure(Some(name), BAD_HEADER),
             None => ParseError::NoModuleFound,
         });
     };
     if children_of(root)
-        .take_while(|child| child.end_byte() <= module.start_byte())
+        .take_while(|child| child.end_byte() <= first.start_byte())
         .any(|child| !is_preamble_trivia(child, src))
     {
         return Err(ParseError::NoModuleFound);
     }
 
     // Even a broken header may leave a module name for diagnostics.
+    let module_name = |node| identifiers(module_header(node).unwrap_or(node), src).next();
+    let selected = preferred
+        .and_then(|top| modules.find(|&node| module_name(node).map(identifier) == Some(top)));
+    let module = selected.unwrap_or(first);
     let header = module_header(module);
-    let name = identifiers(header.unwrap_or(module), src).next();
+    let name = module_name(module);
     if let Some(message) = interface_issue(root, src) {
         return Err(parse_failure(name, message));
     }
@@ -393,6 +402,11 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
 
     let (body, tail_start) = super::inspection::source_ranges(root, module, header, source)
         .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
+    // Keep helper modules, attributes and lifetime qualifiers up to the
+    // selected name. An ordinary interface parse writes a fresh header.
+    let start = selected
+        .and_then(|_| source.substr_range(name))
+        .map_or(0, |span| span.start);
     let mut parsed = VerilogModule {
         name: name.into(),
         fifos: Arc::default(),
@@ -403,7 +417,7 @@ pub fn parse_module(source: &str) -> Result<VerilogModule, ParseError> {
         original: OriginalSource {
             text: source.into(),
             body,
-            tail_start,
+            declaration: start..tail_start,
             zero_driven: super::inspection::zero_driven(module, src),
         }
         .into(),

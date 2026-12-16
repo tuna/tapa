@@ -258,7 +258,11 @@ pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
             };
             port_declaration(port, kind)
         });
-        write!(f, "module {}", module.name)?;
+        let prefix = match module.original.declaration.start {
+            0 => "module ",
+            start => &module.source()[..start],
+        };
+        write!(f, "{prefix}{}", module.name)?;
         write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
         writeln!(f)?;
         for signal in &module.signals {

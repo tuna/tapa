@@ -113,8 +113,8 @@ impl Declarations<'_> {
 impl MutableModule {
     /// Create a mutable module from a parsed `VerilogModule`.
     ///
-    /// Only the editable body is copied. Later modules and trailing text
-    /// are emitted directly from the original source.
+    /// Only the editable body is copied. Emit surrounding modules directly
+    /// from the original source.
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
             body_text: module.source()[module.original.body.clone()].to_owned(),
@@ -123,7 +123,7 @@ impl MutableModule {
     }
 
     /// Start with the parsed declarations and an empty body. Replacing the
-    /// first module's logic leaves later modules and trailing text intact.
+    /// selected module's logic leaves the surrounding modules intact.
     pub fn from_interface(module: VerilogModule) -> Self {
         Self {
             body_text: String::new(),
@@ -397,7 +397,7 @@ impl MutableModule {
 
         // Later modules and trailing text pass through untouched; only the
         // boundary before this suffix is normalized by the terminator above.
-        out.push_str(&self.inner.source()[self.inner.original.tail_start..]);
+        out.push_str(&self.inner.source()[self.inner.original.declaration.end..]);
         Ok(out)
     }
 

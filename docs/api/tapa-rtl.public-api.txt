@@ -502,6 +502,7 @@ pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::O
 pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::hls_pins_for<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>, impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
+pub fn tapa_rtl::module::VerilogModule::parse_top(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl core::clone::Clone for tapa_rtl::module::VerilogModule
@@ -1038,6 +1039,7 @@ pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::O
 pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::hls_pins_for<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>, impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self, tapa_rtl::ParseError>
+pub fn tapa_rtl::module::VerilogModule::parse_top(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl core::clone::Clone for tapa_rtl::module::VerilogModule

@@ -39,7 +39,8 @@ pub struct VerilogModule {
 pub(crate) struct OriginalSource {
     pub(crate) text: Box<str>,
     pub(crate) body: Range<usize>,
-    pub(crate) tail_start: usize,
+    // Replace this span on emission, retaining helpers on either side.
+    pub(crate) declaration: Range<usize>,
     pub(crate) zero_driven: BTreeSet<String>,
 }
 
@@ -67,10 +68,13 @@ impl VerilogModule {
     /// Parse a Verilog module from source text, extracting ports,
     /// parameters, and body signal declarations.
     pub fn parse(source: &str) -> Result<Self, ParseError> {
-        if source.trim().is_empty() {
-            return Err(ParseError::EmptyInput);
-        }
-        parser::parse_module(source)
+        parser::parse_module(source, None)
+    }
+
+    /// Prefer the named module in a file of helpers. Preserve the surrounding
+    /// source on emission. If absent, parse the first module as usual.
+    pub fn parse_top(source: &str, name: &str) -> Result<Self, ParseError> {
+        parser::parse_module(source, Some(name))
     }
 
     /// The original Verilog source, including later modules and trailing text.
