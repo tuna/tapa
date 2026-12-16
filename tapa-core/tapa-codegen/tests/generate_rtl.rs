@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::graph::{design, plain, task};
+use common::graph::{
+    channelized, design, hmap_port, memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port,
+    nested_shared_mmap, plain, task, typed_mmap_port,
+};
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
 };
@@ -1372,17 +1375,9 @@ fn direct_axi_state_with(
     use std::collections::BTreeMap;
     use tapa_ir::FloorplanResult;
 
-    let memory = |name| json!([{"cat":"mmap", "name":name, "type":"int*", "width":element_width}]);
-    let top = task("top", "upper", |t| {
-        t["ports"] = memory("mem");
-        t["tasks"] = json!({
-            "reader": [{
-                "name": "reader#0",
-                "args": {"data": mmap_arg("mem")}
-            }]
-        });
-    });
-    let reader = task("reader", "lower", |t| t["ports"] = memory("data"));
+    let port = |name| typed_mmap_port(name, "int*", element_width);
+    let [mut top, reader] = memory_tasks("reader", port("mem"), port("data"), 1);
+    top.1["tasks"]["reader"][0]["name"] = "reader#0".into();
     let graph = design("top", "xilinx-hls", [top, reader]);
     let mut state = prepare(
         graph,
@@ -1649,11 +1644,7 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     // shares `mem` between `mid` and a plain leaf. The top-level
     // crossbar must provision the aggregated per-slave thread
     // counts (leaf: 1, mid: 2), not a flat 1.
-    let top = memory_parent("top", mmap_port("mem"), &[("leaf", "d"), ("mid", "data")]);
-    let mid = memory_parent("mid", mmap_port("data"), &[("leaf", "d"); 2]);
-    let leaf = mmap_leaf("leaf", "d");
-    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
-
+    let prog = nested_shared_mmap(mmap_port("mem"), "d");
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
@@ -1720,51 +1711,14 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
     );
 }
 
-fn mmap_port(name: &str) -> Value {
-    json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
-}
-
-fn mmap_leaf(name: &str, port: &str) -> (String, Value) {
-    task(name, "lower", |t| {
-        t["ports"] = json!([mmap_port(port)]);
-    })
-}
-
-/// Each (child, formal) pair invokes one task sharing the same memory.
-/// Repeated pairs are separate instances in source order.
-fn memory_parent(name: &str, memory: Value, calls: &[(&str, &str)]) -> (String, Value) {
-    let arg = mmap_arg(memory["name"].as_str().unwrap());
-    let mut children = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for &(child, port) in calls {
-        children
-            .entry(child)
-            .or_default()
-            .push(json!({"args": {(port): arg}}));
-    }
-    task(name, "upper", |t| {
-        t["ports"] = Value::Array(vec![memory]);
-        t["tasks"] = json!(children);
-    })
-}
-
 fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
-    let top = memory_parent(
-        "top",
+    let tasks = memory_tasks(
+        "worker",
         hmap_port("mem", channels),
-        &vec![("worker", "data"); workers],
+        mmap_port("data"),
+        workers,
     );
-    design("top", "xilinx-hls", [top, mmap_leaf("worker", "data")])
-}
-
-fn hmap_port(name: &str, channels: u32) -> Value {
-    let mut port = mmap_port(name);
-    port["chan_count"] = channels.into();
-    port["chan_size"] = 1024.into();
-    port
-}
-
-fn mmap_arg(name: &str) -> Value {
-    json!({"arg": name, "cat": "mmap"})
+    design("top", "xilinx-hls", tasks)
 }
 
 /// An upper task takes its parent's hmap whole, through one M-AXI port a
@@ -1858,19 +1812,18 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
 #[test]
 fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
     for chan_count in [None, Some(2)] {
-        let mut mem = json!({"cat": "mmap", "name": "mem", "type": "int*", "width": 32});
-        if let Some(count) = chan_count {
-            mem["chan_count"] = count.into();
-            mem["chan_size"] = 1024.into();
-        }
+        let port = |name| typed_mmap_port(name, "int*", 32);
+        let mem = port("mem");
+        let mem = match chan_count {
+            Some(count) => channelized(mem, count, 1024),
+            None => mem,
+        };
         let bind = mmap_arg("mem");
         let top = task("top", "upper", |t| {
             t["ports"] = json!([mem]);
             t["tasks"] = json!({"copy": [{"args": {"src": bind, "dst": bind}}]});
         });
         let copy = task("copy", "lower", |t| {
-            let port =
-                |name: &str| json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
             t["ports"] = json!([port("src"), port("dst")]);
         });
         let prog = design("top", "xilinx-hls", [top, copy]);
@@ -2004,7 +1957,7 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
     let [mut top, copy] = async_copy_tasks("mem", "mem", 1);
     top.1["tasks"]["mid"] = json!([{"args": {"data": mmap_arg("mem")}}]);
-    let data = json!({"cat": "mmap", "name": "data", "type": "Elem*", "width": 512});
+    let data = typed_mmap_port("data", "Elem*", 512);
     let mid = memory_parent("mid", data, &[]);
     let prog = design("top", "xilinx-hls", [top, copy, mid]);
 
@@ -2132,27 +2085,13 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
 #[test]
 fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
     for bytes in [1, 2048] {
-        let memory = json!({
-            "cat": "mmap", "name": "mem", "type": "char*", "width": 8,
-            "chan_count": 2, "chan_size": bytes,
-        });
-        let top = memory_parent("top", memory, &[("worker", "data")]);
-        let worker = task("worker", "lower", |t| {
-            t["ports"] = json!([{"cat": "mmap", "name": "data", "type": "char*", "width": 8}]);
-        });
-        let mut state = prepare(
-            design("top", "xilinx-hls", [top, worker]),
-            &[&stub("top"), &stub("worker")],
-        );
-
-        let Err(error) = generate_rtl(&mut state) else {
-            panic!("a {bytes}-byte hmap channel must be rejected");
-        };
-        let diagnostic = error.to_string();
-        assert!(
-            diagnostic.contains(&format!("`mem` has {bytes}-byte channels"))
-                && diagnostic.contains("4096"),
-            "{diagnostic}"
+        let port = |name| typed_mmap_port(name, "char*", 8);
+        let memory = channelized(port("mem"), 2, bytes);
+        let tasks = memory_tasks("worker", memory, port("data"), 1);
+        let graph = design("top", "xilinx-hls", tasks);
+        reject_preserving_modules(
+            prepare(graph, &[&stub("top"), &stub("worker")]),
+            &[&format!("`mem` has {bytes}-byte channels"), "4096"],
         );
     }
 }
@@ -2202,15 +2141,9 @@ const ASYNC_COPY_MODULE_SRC: &str = "module copy(\n\
 
 /// A 512-bit memory read by one or more async copies.
 fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value); 2] {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([{"cat":"mmap", "name":memory, "type":"Elem*", "width":512}]);
-        let call = json!({"args": {(port): {"arg": memory, "cat":"async_mmap"}}});
-        t["tasks"]["copy"] = json!(vec![call; copies]);
-    });
-    let copy = task("copy", "lower", |t| {
-        t["ports"] = json!([{"cat":"async_mmap", "name":port, "type":"Elem*", "width":512}]);
-    });
-    [top, copy]
+    let mut child = typed_mmap_port(port, "Elem*", 512);
+    child["cat"] = "async_mmap".into();
+    memory_tasks("copy", typed_mmap_port(memory, "Elem*", 512), child, copies)
 }
 
 fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWithRtl {

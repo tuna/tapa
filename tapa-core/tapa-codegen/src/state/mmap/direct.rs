@@ -274,8 +274,8 @@ fn validate_compact_m_axi_ports(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{design, task};
-    use serde_json::json;
+    use crate::fixture::{channelized, design, memory_tasks, typed_mmap_port};
+    use crate::state::mmap::check_mmap_error;
     use tapa_protocol::{m_axi_compact_ports, PortDir};
     use tapa_rtl::VerilogModule;
 
@@ -283,32 +283,24 @@ mod tests {
         instance_name: Option<&str>,
         instance_count: usize,
         binding_category: &str,
-        channelized: bool,
+        hmap: bool,
     ) -> tapa_ir::Design {
-        let port = |name: &str, cat: &str| {
-            let mut port = json!({"cat": cat, "name": name, "type": "int*", "width": 32});
-            if channelized {
-                port["chan_count"] = json!(2);
-                port["chan_size"] = json!(1024);
+        let port = |name| {
+            let memory = typed_mmap_port(name, "int*", 32);
+            if hmap {
+                channelized(memory, 2, 1024)
+            } else {
+                memory
             }
-            port
         };
-        let top = task("top", "upper", |t| {
-            t["ports"] = json!([port("elems", "mmap")]);
-            t["tasks"]["leaf"] = (0..instance_count)
-                .map(|index| {
-                    let mut instance =
-                        json!({"args": {"data": {"arg": "elems", "cat": binding_category}}});
-                    if let Some(name) = instance_name {
-                        instance["name"] = json!(format!("{name}_{index}"));
-                    }
-                    instance
-                })
-                .collect();
-        });
-        let leaf = task("leaf", "lower", |t| {
-            t["ports"] = json!([port("data", binding_category)]);
-        });
+        let mut child = port("data");
+        child["cat"] = binding_category.into();
+        let [mut top, leaf] = memory_tasks("leaf", port("elems"), child, instance_count);
+        if let Some(name) = instance_name {
+            for index in 0..instance_count {
+                top.1["tasks"]["leaf"][index]["name"] = format!("{name}_{index}").into();
+            }
+        }
         design("top", "xilinx-hls", [top, leaf])
     }
 
@@ -345,23 +337,30 @@ mod tests {
         .expect("valid compact M-AXI fixture")
     }
 
-    fn plain_direct_mmap_state(instance_name: Option<&str>) -> TopologyWithRtl {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(instance_name, 1, "mmap", false));
-        state
-            .attach_module("leaf", compact_m_axi_module(32, 3))
-            .unwrap();
-        state
+    /// Catalog a single leaf and check its cardinality on every success.
+    #[track_caller]
+    fn catalog(
+        name: Option<&str>,
+        category: &str,
+        module: VerilogModule,
+    ) -> Result<DirectMmapInterface, CodegenError> {
+        let design = direct_mmap_program(name, 1, category, false);
+        let mut state = TopologyWithRtl::new(design);
+        state.attach_module("leaf", module).unwrap();
+        let mut interfaces = state.direct_mmap_interfaces("top")?;
+        assert_eq!(interfaces.len(), 1);
+        Ok(interfaces.pop().unwrap())
+    }
+
+    #[track_caller]
+    fn reject(category: &str, module: VerilogModule, expected: &[&str]) {
+        check_mmap_error(catalog(None, category, module), expected);
     }
 
     #[test]
     fn direct_mmap_catalog_resolves_symbolic_id_and_physical_widths() {
-        let state = plain_direct_mmap_state(Some("reader"));
-
-        let interfaces = state.direct_mmap_interfaces("top").unwrap();
-
-        assert_eq!(interfaces.len(), 1);
         assert_eq!(
-            interfaces[0],
+            catalog(Some("reader"), "mmap", compact_m_axi_module(32, 3)).unwrap(),
             DirectMmapInterface {
                 endpoint: AxiEndpoint {
                     instance: "reader_0".to_owned(),
@@ -388,46 +387,29 @@ mod tests {
         // With three ID bits the R channel adds eight bits, while W also
         // carries one strobe bit per byte. Both data widths fit individually.
         for (width, channel) in [(u32::MAX - 7, "R"), (u32::MAX - 15, "W")] {
-            let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
-            state
-                .attach_module("leaf", compact_m_axi_module(width, 3))
-                .unwrap();
-            let error = state.direct_mmap_interfaces("top").unwrap_err().to_string();
-            assert!(
-                error.contains(&format!("channel width exceeding u32 on {channel}")),
-                "{error}"
+            reject(
+                "mmap",
+                compact_m_axi_module(width, 3),
+                &[&format!("channel width exceeding u32 on {channel}")],
             );
         }
     }
 
     #[test]
     fn direct_mmap_catalog_uses_canonical_instance_name() {
-        let state = plain_direct_mmap_state(None);
-
-        let interfaces = state.direct_mmap_interfaces("top").unwrap();
-
-        assert_eq!(interfaces[0].endpoint.instance, "leaf_0");
+        let interface = catalog(None, "mmap", compact_m_axi_module(32, 3)).unwrap();
+        assert_eq!(interface.endpoint.instance, "leaf_0");
     }
 
     #[test]
     fn direct_mmap_catalog_rejects_shared_and_hmap_interfaces() {
-        let cases = [
-            (
-                direct_mmap_program(None, 2, "mmap", false),
-                "shared by 2 child ports",
-            ),
-            (direct_mmap_program(None, 1, "mmap", true), "is an hmap"),
-        ];
-
-        for (design, expected) in cases {
+        for (copies, hmap, expected) in [
+            (2, false, "shared by 2 child ports"),
+            (1, true, "is an hmap"),
+        ] {
+            let design = direct_mmap_program(None, copies, "mmap", hmap);
             let state = TopologyWithRtl::new(design);
-            let error = state
-                .direct_mmap_interfaces("top")
-                .expect_err("unsupported memory topology must be rejected");
-            assert!(
-                error.to_string().contains(expected),
-                "expected `{expected}`, got: {error}"
-            );
+            check_mmap_error(state.direct_mmap_interfaces("top"), &[expected]);
         }
     }
 
@@ -457,19 +439,12 @@ mod tests {
 
     #[test]
     fn direct_mmap_catalog_models_read_only_async_bridge() {
-        let mut state =
-            TopologyWithRtl::new(direct_mmap_program(Some("reader"), 1, "async_mmap", false));
-        state
-            .attach_module("leaf", fifo_style_async_module(true))
-            .unwrap();
-
-        let interfaces = state.direct_mmap_interfaces("top").unwrap();
-
-        assert_eq!(interfaces.len(), 1);
-        assert_eq!(interfaces[0].id_width, AXI_ID_WIDTH);
-        assert_eq!(interfaces[0].addr_width, AXI_ADDR_WIDTH);
+        let interface =
+            catalog(Some("reader"), "async_mmap", fifo_style_async_module(true)).unwrap();
+        assert_eq!(interface.id_width, AXI_ID_WIDTH);
+        assert_eq!(interface.addr_width, AXI_ADDR_WIDTH);
         assert_eq!(
-            interfaces[0].channel_widths,
+            interface.channel_widths,
             AxiChannelWidths {
                 read_address: 80,
                 read_data: 38,
@@ -478,21 +453,12 @@ mod tests {
                 write_response: 0,
             }
         );
-        assert_eq!(
-            interfaces[0].bridge_instance.as_deref(),
-            Some("elems__m_axi")
-        );
+        assert_eq!(interface.bridge_instance.as_deref(), Some("elems__m_axi"));
     }
 
     #[test]
     fn direct_mmap_catalog_preserves_complete_direct_axi_async_child() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "async_mmap", false));
-        state
-            .attach_module("leaf", compact_m_axi_module(32, 3))
-            .unwrap();
-
-        let interface = state.direct_mmap_interfaces("top").unwrap().remove(0);
-
+        let interface = catalog(None, "async_mmap", compact_m_axi_module(32, 3)).unwrap();
         assert_eq!(interface.id_width, 3);
         assert!(interface
             .channel_widths
@@ -504,35 +470,17 @@ mod tests {
 
     #[test]
     fn direct_mmap_catalog_rejects_partial_direct_axi_async_child() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "async_mmap", false));
-        state
-            .attach_module(
-                "leaf",
-                VerilogModule::parse(
-                    "module leaf(input wire [63:0] data_offset, output wire [63:0] m_axi_data_ARADDR); endmodule",
-                )
-                .unwrap(),
-            )
-            .unwrap();
-
-        let error = state.direct_mmap_interfaces("top").unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("missing required child RTL port"));
+        let module = VerilogModule::parse(
+            "module leaf(input wire [63:0] data_offset, output wire [63:0] m_axi_data_ARADDR); endmodule",
+        )
+        .unwrap();
+        reject("async_mmap", module, &["missing required child RTL port"]);
     }
 
     #[test]
     fn direct_mmap_catalog_rejects_async_without_fifo_or_axi_shape() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "async_mmap", false));
-        state
-            .attach_module(
-                "leaf",
-                VerilogModule::parse("module leaf(input wire ap_clk); endmodule").unwrap(),
-            )
-            .unwrap();
-
-        let error = state.direct_mmap_interfaces("top").unwrap_err();
-        assert!(error.to_string().contains("neither FIFO-style async ports"));
+        let module = VerilogModule::parse("module leaf(input wire ap_clk); endmodule").unwrap();
+        reject("async_mmap", module, &["neither FIFO-style async ports"]);
     }
 
     #[test]
@@ -541,32 +489,25 @@ mod tests {
         design.tasks.get_mut("leaf").expect("leaf").level = TaskLevel::Upper;
         let state = TopologyWithRtl::new(design);
 
-        let error = state
-            .direct_mmap_interfaces("top")
-            .expect_err("an upper child can hide unmodeled memory infrastructure");
-
-        assert!(error.to_string().contains("catalog a flattened design"));
+        check_mmap_error(
+            state.direct_mmap_interfaces("top"),
+            &["catalog a flattened design"],
+        );
     }
 
     #[test]
     fn direct_mmap_catalog_requires_every_compact_port() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
         let mut module = compact_m_axi_module(32, 3);
         module.ports.retain(|port| port.name != "m_axi_data_WVALID");
-        state.attach_module("leaf", module).unwrap();
-
-        let error = state
-            .direct_mmap_interfaces("top")
-            .expect_err("missing compact port must be rejected");
-        assert!(error
-            .to_string()
-            .contains("missing required child RTL port"));
-        assert!(error.to_string().contains("leaf.m_axi_data_WVALID"));
+        reject(
+            "mmap",
+            module,
+            &["missing required child RTL port", "leaf.m_axi_data_WVALID"],
+        );
     }
 
     #[test]
     fn direct_mmap_catalog_validates_master_side_directions() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
         let mut module = compact_m_axi_module(32, 3);
         module
             .ports
@@ -574,32 +515,22 @@ mod tests {
             .find(|port| port.name == "m_axi_data_ARREADY")
             .expect("fixture ARREADY")
             .direction = Direction::Output;
-        state.attach_module("leaf", module).unwrap();
-
-        let error = state
-            .direct_mmap_interfaces("top")
-            .expect_err("wrong child port direction must be rejected");
-        assert!(error.to_string().contains("m_axi_data_ARREADY"));
-        assert!(error.to_string().contains("expected Input"));
+        reject("mmap", module, &["m_axi_data_ARREADY", "expected Input"]);
     }
 
     #[test]
     fn direct_mmap_catalog_rejects_unresolved_id_width() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
         let mut module = compact_m_axi_module(32, 3);
         module.parameters.clear();
-        state.attach_module("leaf", module).unwrap();
-
-        let error = state
-            .direct_mmap_interfaces("top")
-            .expect_err("unresolved child ID width must be rejected");
-        assert!(error.to_string().contains("cannot resolve ID width"));
-        assert!(error.to_string().contains("m_axi_data_ARID"));
+        reject(
+            "mmap",
+            module,
+            &["cannot resolve ID width", "m_axi_data_ARID"],
+        );
     }
 
     #[test]
     fn direct_mmap_catalog_rejects_inconsistent_id_widths() {
-        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
         let mut module = compact_m_axi_module(32, 3);
         module
             .ports
@@ -607,14 +538,10 @@ mod tests {
             .find(|port| port.name == "m_axi_data_RID")
             .expect("fixture RID")
             .width = tapa_rtl::port::Width::bits(2);
-        state.attach_module("leaf", module).unwrap();
-
-        let error = state
-            .direct_mmap_interfaces("top")
-            .expect_err("inconsistent child ID widths must be rejected");
-        assert!(error
-            .to_string()
-            .contains("inconsistent child RTL ID widths"));
-        assert!(error.to_string().contains("m_axi_data_RID"));
+        reject(
+            "mmap",
+            module,
+            &["inconsistent child RTL ID widths", "m_axi_data_RID"],
+        );
     }
 }

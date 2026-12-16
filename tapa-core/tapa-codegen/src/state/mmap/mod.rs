@@ -385,21 +385,29 @@ fn id_width_for_slaves(child_id_width: u32, n: u32) -> Option<u32> {
     child_id_width.checked_add(routing_id_bits(n))
 }
 
+/// Check both the memory error variant and the offending connection.
+#[cfg(test)]
+#[track_caller]
+fn check_mmap_error(result: Result<impl std::fmt::Debug, CodegenError>, expected: &[&str]) {
+    let Err(CodegenError::InvalidMmapConnection(error)) = result else {
+        panic!("expected an invalid mmap connection, got {result:?}");
+    };
+    for text in expected {
+        assert!(error.contains(text), "expected '{text}', got {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::fixture::{design, task};
+    use crate::fixture::{
+        channelized, design, hmap_port, mmap_arg, mmap_port, nested_shared_mmap, task,
+        typed_mmap_port,
+    };
     use serde_json::{json, Value};
     use tapa_ir::Design;
     use tapa_rtl::VerilogModule;
 
     use super::*;
-
-    /// The shared mmap fixture port: `float*`/32-bit with no channel
-    /// geometry. Tests override the 1-2 fields that make a parent-child
-    /// connection invalid.
-    fn mmap_port(name: &str) -> Value {
-        json!({"cat": "mmap", "name": name, "type": "float*", "width": 32})
-    }
 
     /// The shared reject-fixture design: `top` owns `parent_ports` and
     /// forwards its `elems` mmap argument to one leaf child per
@@ -409,7 +417,7 @@ mod tests {
             t["ports"] = json!(parent_ports);
             for (name, port) in children {
                 t["tasks"][*name] = json!([{
-                    "args": {port["name"].as_str().unwrap(): {"arg": "elems", "cat": "mmap"}}
+                    "args": {port["name"].as_str().unwrap(): mmap_arg("elems")}
                 }]);
             }
         });
@@ -428,9 +436,7 @@ mod tests {
 
     #[test]
     fn channelized_children_count_all_slaves_without_expanding_the_graph() {
-        let mut port = mmap_port("elems");
-        port["chan_count"] = u32::MAX.into();
-        port["chan_size"] = 1024.into();
+        let port = hmap_port("elems", u32::MAX);
         let plan = |children: &[(&str, Value)]| {
             TopologyWithRtl::new(mmap_design(std::slice::from_ref(&port), children))
                 .aggregate_mmap_connections("top")
@@ -442,23 +448,22 @@ mod tests {
         assert_eq!(conn.connect_bits(), u64::from(u32::MAX).pow(2));
         assert_eq!(conn.slaves().nth(1).unwrap().1, Some(1));
 
-        let err = plan(&[("wide", port.clone()), ("other", mmap_port("data"))]).unwrap_err();
-        assert!(err.to_string().contains("slave count exceeds u32"), "{err}");
+        check_mmap_error(
+            plan(&[("wide", port.clone()), ("other", mmap_port("data"))]),
+            &["slave count exceeds u32"],
+        );
     }
 
     #[test]
     fn hmap_regions_cannot_wrap_back_to_address_zero() {
         // Each region spans 2^31 four-byte words. Exactly 2^31 fit.
         let plan = |count: u32| {
-            let mut port = mmap_port("elems");
-            port["chan_size"] = (1_u32 << 31).into();
-            port["chan_count"] = count.into();
+            let port = channelized(mmap_port("elems"), count, 1_u32 << 31);
             TopologyWithRtl::new(mmap_design(&[port], &[("leaf", mmap_port("data"))]))
                 .aggregate_mmap_connections("top")
         };
         plan(1 << 31).unwrap();
-        let err = plan((1 << 31) + 1).unwrap_err();
-        assert!(err.to_string().contains("65 address bits"), "{err}");
+        check_mmap_error(plan((1 << 31) + 1), &["65 address bits"]);
     }
 
     #[test]
@@ -472,11 +477,9 @@ mod tests {
         state
             .attach_module("wide", VerilogModule::parse(rtl).unwrap())
             .unwrap();
-        let err = state.aggregate_mmap_connections("top").unwrap_err();
-        assert!(
-            matches!(err, CodegenError::InvalidMmapConnection(ref message)
-                  if message.contains("ID width") && message.contains("`elems`")),
-            "{err}"
+        check_mmap_error(
+            state.aggregate_mmap_connections("top"),
+            &["ID width", "`elems`"],
         );
     }
 
@@ -541,27 +544,9 @@ mod tests {
         assert_eq!(outer["elems"].id_width(), 34);
     }
 
-    /// Top binds the same mmap to a leaf and an upper child. The upper
-    /// child forwards its data port to two instances of that leaf.
-    fn shared_child_design(parent_port: Value, leaf_port: &str) -> Design {
-        let mut program = mmap_design(
-            &[parent_port],
-            &[("leaf", mmap_port(leaf_port)), ("mid", mmap_port("data"))],
-        );
-        let mut leaf = program.tasks["top"].tasks["leaf"][0].clone();
-        leaf.args.insert(
-            leaf_port.into(),
-            tapa_ir::Arg::named("data", tapa_ir::ArgCategory::Mmap),
-        );
-        let mid = program.tasks.get_mut("mid").unwrap();
-        mid.level = TaskLevel::Upper;
-        mid.tasks.insert("leaf".into(), vec![leaf; 2]);
-        program
-    }
-
     #[test]
     fn aggregate_propagates_nested_slave_threads() {
-        let program = shared_child_design(mmap_port("elems"), "d");
+        let program = nested_shared_mmap(mmap_port("elems"), "d");
         let state = TopologyWithRtl::new(program);
 
         let mid_conns = state.aggregate_mmap_connections("mid").unwrap();
@@ -581,16 +566,12 @@ mod tests {
     fn aggregate_rejects_hmap_with_internally_shared_child() {
         // A single hmap child port whose task internally shares the
         // mmap: unsupported, rejected at aggregation time.
-        let mut port = mmap_port("elems");
-        port["chan_count"] = 2.into();
-        port["chan_size"] = 1024.into();
-        let mut program = shared_child_design(port, "d");
+        let mut program = nested_shared_mmap(hmap_port("elems", 2), "d");
         program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
         let state = TopologyWithRtl::new(program);
-        let result = state.aggregate_mmap_connections("top");
-        assert!(
-            matches!(result, Err(CodegenError::InvalidMmapConnection(_))),
-            "got: {result:?}"
+        check_mmap_error(
+            state.aggregate_mmap_connections("top"),
+            &["internally shares the mmap", "mid.data"],
         );
     }
 
@@ -598,75 +579,67 @@ mod tests {
     fn aggregate_rejects_conflicting_channel_shapes() {
         // One consumer declares channel geometry on its `d` port while
         // the other is plain: the shapes must agree across consumers.
-        let mut chan_port = mmap_port("d");
-        chan_port["chan_count"] = json!(2);
-        chan_port["chan_size"] = json!(1024);
         let state = TopologyWithRtl::new(mmap_design(
             &[],
-            &[("chan_leaf", chan_port), ("plain_leaf", mmap_port("d"))],
+            &[
+                ("chan_leaf", hmap_port("d", 2)),
+                ("plain_leaf", mmap_port("d")),
+            ],
         ));
-        let result = state.aggregate_mmap_connections("top");
-        assert!(
-            matches!(result, Err(CodegenError::InvalidMmapConnection(_))),
-            "got: {result:?}"
+        check_mmap_error(
+            state.aggregate_mmap_connections("top"),
+            &["conflicting data widths or channel shapes", "plain_leaf.d"],
         );
+    }
+
+    #[track_caller]
+    fn reject_mismatch(parent: Value, child: Value, expected: &[&str]) {
+        let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
+        check_mmap_error(state.aggregate_mmap_connections("top"), expected);
     }
 
     #[test]
     fn aggregate_rejects_parent_child_data_width_mismatch() {
-        let mut parent = mmap_port("elems");
-        parent["type"] = json!("long*");
-        parent["width"] = json!(64);
-        let mut child = mmap_port("data");
-        child["type"] = json!("int*");
-        let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
-
-        let err = state
-            .aggregate_mmap_connections("top")
-            .expect_err("mismatched AXI widths must be rejected");
-        assert!(err.to_string().contains("64 bits"), "got: {err}");
-        assert!(err.to_string().contains("32 bits"), "got: {err}");
+        reject_mismatch(
+            typed_mmap_port("elems", "long*", 64),
+            typed_mmap_port("data", "int*", 32),
+            &[
+                "width mismatch",
+                "top.elems` declares 64 bits",
+                "leaf.data` declares 32 bits",
+            ],
+        );
     }
 
     #[test]
     fn aggregate_rejects_parent_child_channel_count_mismatch() {
-        let mut parent = mmap_port("elems");
-        parent["chan_count"] = json!(2);
-        parent["chan_size"] = json!(1024);
-        let mut child = mmap_port("data");
-        child["chan_count"] = json!(4);
-        child["chan_size"] = json!(1024);
-        let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
-
-        let err = state
-            .aggregate_mmap_connections("top")
-            .expect_err("mismatched channel counts must be rejected");
-        assert!(err.to_string().contains("channel-count mismatch"));
-        assert!(err.to_string().contains("top.elems` declares 2"));
-        assert!(err.to_string().contains("leaf.data` declares 4"));
+        reject_mismatch(
+            hmap_port("elems", 2),
+            hmap_port("data", 4),
+            &[
+                "channel-count mismatch",
+                "top.elems` declares 2",
+                "leaf.data` declares 4",
+            ],
+        );
     }
 
     #[test]
     fn aggregate_rejects_parent_child_channel_size_mismatch() {
-        let mut parent = mmap_port("elems");
-        parent["chan_count"] = json!(2);
-        parent["chan_size"] = json!(1024);
-        let mut child = mmap_port("data");
-        child["chan_count"] = json!(2);
-        child["chan_size"] = json!(2048);
-        let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
-
-        let err = state
-            .aggregate_mmap_connections("top")
-            .expect_err("mismatched channel sizes must be rejected");
-        assert!(err.to_string().contains("channel-size mismatch"));
-        assert!(err.to_string().contains("top.elems` declares 1024"));
-        assert!(err.to_string().contains("leaf.data` declares 2048"));
+        reject_mismatch(
+            hmap_port("elems", 2),
+            channelized(mmap_port("data"), 2, 2048),
+            &[
+                "channel-size mismatch",
+                "top.elems` declares 1024",
+                "leaf.data` declares 2048",
+            ],
+        );
     }
 
     #[test]
     fn aggregate_mmap_connections_preserves_nested_child_crossbar_id_width() {
-        let mut program = shared_child_design(mmap_port("elems"), "mmap");
+        let mut program = nested_shared_mmap(mmap_port("elems"), "mmap");
         program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
         let state = TopologyWithRtl::new(program);
 
@@ -680,7 +653,7 @@ mod tests {
 
     #[test]
     fn aggregate_mmap_connections_expands_wide_child_id_for_parent_crossbar() {
-        let program = shared_child_design(mmap_port("elems"), "mmap");
+        let program = nested_shared_mmap(mmap_port("elems"), "mmap");
         let state = TopologyWithRtl::new(program);
 
         let conns = state.aggregate_mmap_connections("top").unwrap();

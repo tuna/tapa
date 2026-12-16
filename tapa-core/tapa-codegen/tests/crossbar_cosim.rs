@@ -12,9 +12,9 @@
 
 mod common;
 
-use common::graph::{design, task};
+use common::graph::{channelized, design, memory_parent, task, typed_mmap_port};
 use common::parse_module;
-use common::run_manifest::{generate_manifest, rtl_file};
+use common::run_manifest::{generate_manifest, prepare, rtl_file};
 use common::verilator::{run_cosim, stage_assets};
 
 /// An inner crossbar can see neither a request nor downstream readiness
@@ -392,48 +392,30 @@ fn shared_memory_state(
     tapa_codegen::rtl_state::TopologyWithRtl,
     Vec<(String, String)>,
 ) {
-    let mut mem = serde_json::json!({"cat": "mmap", "name": "mem", "type": "int*", "width": 32});
-    if hmap {
-        mem["chan_count"] = 2.into();
-        mem["chan_size"] = 2048.into();
-    }
-    let names: Vec<String> = (0..masters).map(|i| format!("m{i}")).collect();
-    let top = task("top", "upper", |t| {
-        t["ports"] = serde_json::json!([mem]);
-        t["tasks"] = names
-            .iter()
-            .map(|name| {
-                let args = serde_json::json!([{"args": {"mem": {"arg": "mem", "cat": "mmap"}}}]);
-                (name.clone(), args)
-            })
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-    });
-    let leaf = |name: &str| {
-        task(name, "lower", |t| {
-            t["ports"] =
-                serde_json::json!([{"cat": "mmap", "name": "mem", "type": "int*", "width": 32}]);
-        })
+    let port = typed_mmap_port("mem", "int*", 32);
+    let parent = if hmap {
+        channelized(port.clone(), 2, 2048)
+    } else {
+        port.clone()
     };
-    let mut tasks = vec![top];
-    tasks.extend(names.iter().map(|name| leaf(name)));
-    let mut state =
-        tapa_codegen::rtl_state::TopologyWithRtl::new(design("top", "xilinx-hls", tasks));
+    let names: Vec<_> = (0..masters).map(|i| format!("m{i}")).collect();
+    let calls: Vec<_> = names.iter().map(|name| (name.as_str(), "mem")).collect();
+    let top = memory_parent("top", parent, &calls);
+    let leaves = names
+        .iter()
+        .map(|name| task(name, "lower", |t| t["ports"] = serde_json::json!([port])));
+    let graph = design("top", "xilinx-hls", std::iter::once(top).chain(leaves));
     let offsets = if hmap {
         "input wire [63:0] mem_0_offset, input wire [63:0] mem_1_offset"
     } else {
         "input wire [63:0] mem_offset"
     };
-    state
-        .attach_module(
-            "top",
-            parse_module(&format!(
-                "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
-                 output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-                 {offsets});\nendmodule"
-            )),
-        )
-        .unwrap();
+    let header = format!(
+        "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
+         output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
+         {offsets});\nendmodule"
+    );
+    let mut state = prepare(graph, &[&header]);
     let (chans, chan_bytes) = if hmap { (2, 8192) } else { (1, 0) };
     let mut sources = Vec::new();
     for (name, i) in names.iter().zip(0u32..) {
