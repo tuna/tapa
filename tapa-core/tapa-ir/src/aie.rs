@@ -476,11 +476,10 @@ impl AiePartition {
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
         let projected = by_fabric(graph, &expanded)?;
         let top = task(&projected, &graph.top)?;
-        let pl_less = top.synth == SynthTarget::Aie;
         let mut builder = Builder {
             graph: &projected,
             top,
-            declarations: PortDeclarations::of_tasks(&graph.tasks),
+            declarations: PortDeclarations::default(),
             expanded: &expanded.live,
             top_frames,
             path: String::new(),
@@ -488,15 +487,27 @@ impl AiePartition {
             kernels,
             streams: Vec::new(),
         };
+        // Any PLIO annotation enables width checking. The live names form
+        // a sorted subset of the source tasks, including inlined definitions.
+        let mut check_widths = false;
+        let mut live = expanded.live.keys().copied().peekable();
+        for (name, def) in &graph.tasks {
+            check_widths = check_widths || def.ports.iter().any(|p| p.aie_plio.is_some());
+            if live.next_if_eq(name).is_some() {
+                builder.declarations.add(name, def);
+            }
+        }
         builder.visit()?;
         let mut partition = Self {
             kernels: unique("kernel", builder.kernels, |k| &k.name)?,
             streams: unique("stream", builder.streams, |s| &s.name)?,
             run_forever: expanded.run_forever,
-            pl_less,
+            pl_less: top.synth == SynthTarget::Aie,
         };
         partition.assign_locations(graph)?;
-        partition.assign_plio_widths(graph, &expanded, &builder.declarations)?;
+        if check_widths {
+            partition.assign_plio_widths(graph, &expanded, &builder.declarations)?;
+        }
         partition.check_top_frames(&graph.top)?;
         partition.mark_cycles(&projected, top);
         let pl = (project_pl && !partition.graph_only())
@@ -504,7 +515,7 @@ impl AiePartition {
             .transpose()?;
         // A zero-repeat invoke retains a definition, but instantiates no
         // kernel. Still validate explicit pin requests and project the PL.
-        let runs_on_array = pl_less || !partition.kernels.is_empty();
+        let runs_on_array = partition.pl_less || !partition.kernels.is_empty();
         Ok((runs_on_array.then_some(partition), pl))
     }
 
@@ -1057,16 +1068,13 @@ impl AiePartition {
     /// Only data PLIOs inherit a stream binding. Ring counts share
     /// the FIFO of the frames they count.
     fn data_plios(&self) -> impl Iterator<Item = (&str, DataPlio)> {
-        self.streams
-            .iter()
-            .enumerate()
-            .filter_map(|(index, stream)| {
-                let AieStreamKind::Plio { input, .. } = stream.kind else {
-                    return None;
-                };
-                (stream.ring != Some(RingPlio::Count))
-                    .then_some((stream.fifo.as_str(), (index, input)))
-            })
+        let indexed = self.streams.iter().enumerate();
+        indexed.filter_map(|(index, s)| match s.kind {
+            AieStreamKind::Plio { input, .. } => {
+                (s.ring != Some(RingPlio::Count)).then_some((s.fifo.as_str(), (index, input)))
+            }
+            AieStreamKind::Net { .. } | AieStreamKind::Gmio { .. } => None,
+        })
     }
 
     /// Follow each crossing through its original stream bindings. A mixed
@@ -1077,14 +1085,6 @@ impl AiePartition {
         expanded: &Expansion<'_>,
         declarations: &PortDeclarations<'_>,
     ) -> Result<(), AieError> {
-        if !graph
-            .tasks
-            .values()
-            .flat_map(|t| &t.ports)
-            .any(|p| p.aie_plio.is_some())
-        {
-            return Ok(());
-        }
         let mut requests = BTreeMap::new();
         let mut request = |(index, input): DataPlio, source: Option<(&'g str, &'g str)>| {
             let fifo = self.streams[index].fifo.as_str();
@@ -1126,15 +1126,17 @@ impl AiePartition {
                         continue;
                     };
                     if input == arg.cat.is_input_stream() {
-                        next.insert(port.as_str(), plio);
                         request(plio, Some((child, port.as_str())))?;
+                        if def.level == TaskLevel::Upper {
+                            next.insert(port.as_str(), plio);
+                        }
                     }
                 }
                 // Only a forwarded crossing or a lifted local FIFO can
                 // contribute another width request below this call.
                 let body = &expanded.live[child];
                 let local = body.lifts_fifos().then_some(def);
-                if def.level == TaskLevel::Lower || (local.is_none() && next.is_empty()) {
+                if local.is_none() && next.is_empty() {
                     return Ok(None);
                 }
                 let name = instance.canonical_name(child, index);
@@ -1872,33 +1874,28 @@ impl<'g> Builder<'g> {
         let task_name = scope.task;
         let bindings = scope.bindings;
         let path = self.path.clone();
-        let mut ports = Vec::new();
+        let mut ports = Vec::with_capacity(def.ports.len().min(bindings.len()));
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
-                let mut stream = |channel: &str| match bindings.get(channel) {
-                    Some(&Binding::Stream(index)) => {
-                        // A PLIO, GMIO or ring takes its frame from the leaf,
-                        // even through upper tasks. Nets have two kernel ends.
-                        let stream = &mut self.streams[index].0;
-                        if port.frame.is_some() && !matches!(stream.kind, AieStreamKind::Net { .. })
-                        {
-                            stream.frame = port.frame;
-                        }
-                        Ok(index)
+                let mut streams = Vec::new();
+                for channel in port.stream_names() {
+                    let Some(&Binding::Stream(index)) = bindings.get(channel.as_ref()) else {
+                        return Err(AieError(format!(
+                            "stream port `{channel}` of the AI Engine task `{task_name}` \
+                             is not bound to a stream"
+                        )));
+                    };
+                    // A PLIO, GMIO or ring takes its frame from the leaf,
+                    // even through upper tasks. Nets have two kernel ends.
+                    let stream = &mut self.streams[index].0;
+                    if port.frame.is_some() && !matches!(stream.kind, AieStreamKind::Net { .. }) {
+                        stream.frame = port.frame;
                     }
-                    _ => Err(AieError(format!(
-                        "stream port `{channel}` of the AI Engine task `{task_name}` \
-                         is not bound to a stream"
-                    ))),
-                };
-                let channels = port.stream_channels();
-                let streams = port
-                    .stream_names()
-                    .map(|name| stream(&name))
-                    .collect::<Result<_, _>>()?;
+                    streams.push(index);
+                }
                 AiePortKind::Streams {
                     input: port.cat.is_input_stream(),
-                    plural: channels.is_some(),
+                    plural: port.stream_channels().is_some(),
                     streams,
                     words: port.aie_transfer_words(task_name)?,
                     frame: port.frame,
