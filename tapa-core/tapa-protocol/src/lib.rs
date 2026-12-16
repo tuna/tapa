@@ -510,6 +510,16 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
 
+/// Find the first declaration of base + suffix without materializing the name.
+fn declared(sorted: &[(&str, Option<PortDir>)], base: &str, suffix: &str, dir: PortDir) -> bool {
+    let i = sorted.partition_point(|&(name, _)| {
+        name < base || name.strip_prefix(base).is_some_and(|tail| tail < suffix)
+    });
+    sorted
+        .get(i)
+        .is_some_and(|&(name, d)| d == Some(dir) && name.strip_prefix(base) == Some(suffix))
+}
+
 /// Pins with the same prefix form one contiguous run in name order.
 fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'a [T] {
     let start = pins.partition_point(|pin| name(pin) < prefix);
@@ -599,11 +609,10 @@ impl<'a> HlsPins<'a> {
             pins
         });
         let matching = |prefix: &str| prefixed(&sorted, prefix, |pin| pin.0).iter().copied();
-        let declared = |key: &str, dir| matching(key).next() == Some((key, Some(dir)));
         let complete = |base: &str, group: &[StreamPort; 3]| {
             group
                 .iter()
-                .all(|pin| declared(&format!("{base}{}", pin.suffix), pin.direction))
+                .all(|pin| declared(&sorted, base, pin.suffix, pin.direction))
         };
         // For each physical x_peek_0, a complete sibling can disambiguate
         // two owners. HLS adds _r to the second declaration. Custom shells
@@ -650,14 +659,14 @@ impl<'a> HlsPins<'a> {
         // the compact fabric and the packaged interface omit them.
         let has_master = !buses.is_empty();
         let master_pin = |name: &str| {
-            name.strip_prefix(M_AXI_PREFIX)
-                .and_then(|pin| pin.rsplit_once('_'))
-                .is_some_and(|(bus, field)| {
-                    has_master
+            has_master
+                && name.starts_with(M_AXI_PREFIX)
+                && name.rsplit_once('_').is_some_and(|(bus, field)| {
+                    bus.len() >= M_AXI_PREFIX.len()
                         && (m_axi_suffixes().any(|suffix| name.ends_with(suffix))
                             || field == "WID"
                             || field.strip_suffix("USER").and_then(m_axi_channel).is_some())
-                        && declared(&format!("{M_AXI_PREFIX}{bus}_ARADDR"), PortDir::Output)
+                        && declared(&sorted, bus, "_ARADDR", PortDir::Output)
                 })
         };
         let repeated = pins.bind_buses(parameters.clone(), buses);
