@@ -99,9 +99,13 @@ impl LinExpr {
         self.terms.iter().copied().filter(|&(coef, _)| coef != 0.0)
     }
 
-    /// Append a sparse term in model-build order.
+    /// Append generated coefficients in model order, skipping zero loads.
+    /// Expressions built from arbitrary terms may still contain zeros after
+    /// repeated coefficients have been summed.
     pub(crate) fn push(&mut self, coefficient: f64, var: LpVar) {
-        self.terms.push((coefficient, var));
+        if coefficient != 0.0 {
+            self.terms.push((coefficient, var));
+        }
     }
 
     /// Set the constant offset.

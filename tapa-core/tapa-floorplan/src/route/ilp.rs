@@ -223,10 +223,7 @@ fn add_capacity_rows(
         let mut terms = LinExpr::new();
         for ((net, paths), choices) in nets.iter().zip(candidates.paths.iter()).zip(vars) {
             for (path, var) in paths.iter().zip(choices.vars()) {
-                let units = path.loads[row];
-                if units > 0 && net.width > 0 {
-                    terms.push(units.as_f64() * f64::from(net.width), var);
-                }
+                terms.push(path.loads[row].as_f64() * f64::from(net.width), var);
             }
         }
         let name = match limit {
@@ -373,9 +370,7 @@ fn hop_objective(candidates: &Candidates, path_vars: &[ChoiceRow]) -> LinExpr {
         for (path, var) in paths.iter().zip(row.vars()) {
             let hops =
                 u32::try_from(path.cells.len().saturating_sub(1)).expect("hop count fits u32");
-            if hops > 0 {
-                terms.push(f64::from(hops), var);
-            }
+            terms.push(f64::from(hops), var);
         }
     }
     terms

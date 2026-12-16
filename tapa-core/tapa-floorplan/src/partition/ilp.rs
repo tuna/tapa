@@ -696,9 +696,7 @@ impl FloorplanModel {
                     let to = location(edge.dst, b);
                     let quarters =
                         (from.0 - to.0).abs() + VERTICAL_DIST_PENALTY * (from.1 - to.1).abs();
-                    if quarters != 0 {
-                        objective.push(f64::from(edge.width) * quarters.as_f64() / 4.0, var);
-                    }
+                    objective.push(f64::from(edge.width) * quarters.as_f64() / 4.0, var);
                 }
             }
             y.push(choices);
@@ -785,10 +783,7 @@ impl CapacityRows<'_> {
             .entry(region)
             .or_insert_with(|| vec![LinExpr::new(); self.resources.len()]);
         for (resource, row) in self.resources.iter().zip(rows) {
-            let amount = resource.amount(&vertex.area);
-            if amount != 0 {
-                row.push(amount.as_f64(), var);
-            }
+            row.push(resource.amount(&vertex.area).as_f64(), var);
         }
         if vertex.nmus != 0 {
             self.nmus
