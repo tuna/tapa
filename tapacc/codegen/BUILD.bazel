@@ -28,6 +28,7 @@ cc_test(
         ":conventions",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
+        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
@@ -262,6 +263,7 @@ cc_test(
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@nlohmann_json//:json",
+        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
@@ -276,5 +278,6 @@ cc_test(
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@nlohmann_json//:json",
+        "@tapa-llvm-project//llvm:Support",
     ],
 )

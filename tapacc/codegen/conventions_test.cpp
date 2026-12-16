@@ -3,9 +3,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
-#include <vector>
 
 #include "gtest/gtest.h"
+
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include "code_sink.h"
 
@@ -26,17 +28,6 @@ std::string FixturePath() {
   return "tapa-core/tapa-ir/testdata/naming_conventions.tsv";
 }
 
-std::vector<std::string> SplitTabs(const std::string& line) {
-  std::vector<std::string> fields;
-  size_t begin = 0;
-  while (true) {
-    size_t end = line.find('\t', begin);
-    fields.push_back(line.substr(begin, end - begin));
-    if (end == std::string::npos) return fields;
-    begin = end + 1;
-  }
-}
-
 TEST(Conventions, MatchesCrossLanguageFixture) {
   std::ifstream fixture(FixturePath());
   ASSERT_TRUE(fixture.is_open()) << "cannot open fixture: " << FixturePath();
@@ -44,7 +35,8 @@ TEST(Conventions, MatchesCrossLanguageFixture) {
   std::string line;
   while (std::getline(fixture, line)) {
     if (line.empty() || line[0] == '#') continue;
-    std::vector<std::string> f = SplitTabs(line);
+    llvm::SmallVector<llvm::StringRef, 6> f;
+    llvm::StringRef(line).split(f, '\t');
     ++productions;
     if (f[0] == "offset_name") {
       ASSERT_EQ(f.size(), 3u) << line;
@@ -52,7 +44,7 @@ TEST(Conventions, MatchesCrossLanguageFixture) {
     } else if (f[0] == "array_channel") {
       // f[4] is the RTL identifier; its projection belongs to tapa-ir.
       ASSERT_EQ(f.size(), 6u) << line;
-      int index = std::stoi(f[2]);
+      int index = std::stoi(f[2].str());
       EXPECT_EQ(ArrayNameAt(f[1], index), f[3]) << line;
       EXPECT_EQ(OffsetName(ArrayElemName(f[1], index)), f[5]) << line;
     } else if (f[0] == "fifo_var") {
@@ -63,7 +55,7 @@ TEST(Conventions, MatchesCrossLanguageFixture) {
       EXPECT_EQ(PeekVar(f[1]), f[2]) << line;
     } else if (f[0] == "mangled_prefix") {
       ASSERT_EQ(f.size(), 2u) << line;
-      EXPECT_EQ(kMangledPrefix, f[1]) << line;
+      EXPECT_EQ(llvm::StringRef(kMangledPrefix), f[1]) << line;
     } else if (f[0] == "direct_offset_port") {
       // Vitis HLS names this RTL port; the probe order is owned by the
       // Rust consumers (tapa-codegen child pinning, frt-cosim
