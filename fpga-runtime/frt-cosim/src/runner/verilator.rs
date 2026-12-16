@@ -12,10 +12,16 @@ use std::process::Command;
 use std::sync::LazyLock;
 use which::which;
 
-/// Creates the file (and parent directories) if needed; the returned open
-/// `File` holds the exclusive `flock` lock for its lifetime.
+/// Create the file and its parent directories if needed. The open file
+/// holds the exclusive `flock` through build and launch.
 #[cfg(unix)]
-fn acquire_exclusive_lock(lock_path: &Path) -> Result<std::fs::File> {
+fn lock_verilator_build() -> Result<std::fs::File> {
+    let lock_path = std::env::var_os(frt_shm::env::FRT_VERILATOR_BUILD_LOCK)
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || std::env::temp_dir().join("frt-verilator-build.lock"),
+            PathBuf::from,
+        );
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -129,54 +135,55 @@ impl SimRunner for VerilatorRunner {
             std::env::var_os("VERILATOR_BIN").map(PathBuf::from),
             runfiles_root,
         )?;
-        let _build_gate = VerilatorBuildGate::acquire()?;
+        #[cfg(unix)]
+        let _build_lock = lock_verilator_build()?;
 
-        let top = &spec.top_name;
         let rtl_dir = tb_dir.join("rtl");
-        let mut args = vec![
-            "--cc".to_owned(),
-            "--top-module".to_owned(),
-            top.clone(),
-            "--no-timing".to_owned(),
+        let sources = std::fs::read_dir(&rtl_dir)?;
+        let mut verilate = Command::new(&verilator_bin);
+        verilate.args([
+            "--cc",
+            "--top-module",
+            &spec.top_name,
+            "--no-timing",
             // HLS-generated sequential-init loops can explode during Verilation.
             // Disabling automatic procedural unrolling keeps compile memory bounded
             // without changing RTL semantics.
-            "--unroll-count".to_owned(),
-            "0".to_owned(),
-            "--exe".to_owned(),
-            "tb.cpp".to_owned(),
-            "-LDFLAGS".to_owned(),
-            self.dpi_lib.to_string_lossy().to_string(),
-            "-Wno-fatal".to_owned(),
-            "-Wno-PINMISSING".to_owned(),
-            "-Wno-WIDTH".to_owned(),
-            "-Wno-UNUSEDSIGNAL".to_owned(),
-            "-Wno-UNDRIVEN".to_owned(),
-            "-Wno-UNOPTFLAT".to_owned(),
-            "-Wno-STMTDLY".to_owned(),
-            "-Wno-CASEINCOMPLETE".to_owned(),
-            "-Wno-SYMRSVDWORD".to_owned(),
-            "-Wno-COMBDLY".to_owned(),
-            "-Wno-TIMESCALEMOD".to_owned(),
-            "-Wno-MULTIDRIVEN".to_owned(),
-            "-y".to_owned(),
-            rtl_dir.to_string_lossy().to_string(),
-        ];
-        for f in std::fs::read_dir(&rtl_dir)? {
-            let path = f?.path();
+            "--unroll-count",
+            "0",
+            "--exe",
+            "tb.cpp",
+            "-LDFLAGS",
+            &self.dpi_lib.to_string_lossy(),
+            "-Wno-fatal",
+            "-Wno-PINMISSING",
+            "-Wno-WIDTH",
+            "-Wno-UNUSEDSIGNAL",
+            "-Wno-UNDRIVEN",
+            "-Wno-UNOPTFLAT",
+            "-Wno-STMTDLY",
+            "-Wno-CASEINCOMPLETE",
+            "-Wno-SYMRSVDWORD",
+            "-Wno-COMBDLY",
+            "-Wno-TIMESCALEMOD",
+            "-Wno-MULTIDRIVEN",
+            "-y",
+            &rtl_dir.to_string_lossy(),
+        ]);
+        for source in sources {
+            let path = source?.path();
             if crate::has_ext(&path, &["v", "sv", "vh"], false) {
-                args.push(path.to_string_lossy().to_string());
+                verilate.arg(path.to_string_lossy().as_ref());
             }
         }
-        let mut verilate = Command::new(&verilator_bin);
-        verilate.args(&args).envs(
-            verilator_root_env(&verilator_bin)
-                .into_iter()
-                .map(|root| ("VERILATOR_ROOT", root)),
-        );
+        if let Some(root) = verilator_root_env(&verilator_bin) {
+            verilate.env("VERILATOR_ROOT", root);
+        }
         run_status(&mut verilate, tb_dir)?;
 
-        let header = std::fs::read_to_string(tb_dir.join("obj_dir").join(format!("V{top}.h")))?;
+        let output = tb_dir.join("obj_dir");
+        let model = format!("V{}", spec.top_name);
+        let header = std::fs::read_to_string(output.join(format!("{model}.h")))?;
         let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, &ctx.scalars);
         if let Some(bound) = generator.bind_header(&header)? {
             std::fs::write(tb_dir.join("tb.cpp"), bound)?;
@@ -189,12 +196,12 @@ impl SimRunner for VerilatorRunner {
             "-C",
             "obj_dir",
             "-f",
-            &format!("V{top}.mk"),
-            &format!("V{top}"),
+            &format!("{model}.mk"),
+            &model,
         ]);
         run_status(&mut make, tb_dir)?;
 
-        let top = tb_dir.join("obj_dir").join(format!("V{top}"));
+        let top = output.join(model);
         if !top.is_file() {
             return Err(CosimError::ToolNotFound(
                 "Verilator binary in obj_dir".into(),
@@ -229,34 +236,6 @@ fn run_status(cmd: &mut Command, tb_dir: &Path) -> Result<()> {
         return Err(CosimError::SimFailed(status));
     }
     Ok(())
-}
-
-struct VerilatorBuildGate {
-    #[cfg(unix)]
-    _file: std::fs::File,
-}
-
-impl VerilatorBuildGate {
-    fn acquire() -> Result<Self> {
-        #[cfg(unix)]
-        {
-            let file = acquire_exclusive_lock(&verilator_build_lock_path())?;
-            Ok(Self { _file: file })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Self {})
-        }
-    }
-}
-
-fn verilator_build_lock_path() -> PathBuf {
-    std::env::var_os(frt_shm::env::FRT_VERILATOR_BUILD_LOCK)
-        .filter(|path| !path.is_empty())
-        .map_or_else(
-            || std::env::temp_dir().join("frt-verilator-build.lock"),
-            PathBuf::from,
-        )
 }
 
 fn num_cpus_str() -> String {
