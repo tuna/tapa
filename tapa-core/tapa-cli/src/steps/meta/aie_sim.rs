@@ -56,7 +56,8 @@ pub fn package(
             AieDevice::Part(part) => part.clone(),
             AieDevice::Platform(xpfm) => {
                 let dir = xpfm.parent().expect("resolved platform file").to_owned();
-                platform_info(&dir, synth)?.part_num
+                let (info, _) = platform_info(&dir, synth, false)?;
+                info.part_num
             }
         };
         tapa_floorplan::aie::place(&mut partition, &part)?;

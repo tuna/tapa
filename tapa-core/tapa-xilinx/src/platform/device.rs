@@ -218,12 +218,14 @@ fn xpfm_hardware_platform(xml: &[u8]) -> std::result::Result<Utf8PathBuf, String
 /// its `deviceInfo` declaring the `versal` architecture: `v++ --link` makes
 /// an `.xsa` for it, which `v++ --package` turns into the xclbin.
 pub fn platform_is_versal(platform_path: &Utf8PathBuf) -> Result<bool> {
-    read_platform(platform_path, |xml| {
-        let Some(device) = first_element(xml, "deviceInfo")? else {
-            return Ok(false);
-        };
-        Ok(attr_value(&device, "architecture")?.as_deref() == Some("versal"))
-    })
+    read_platform(platform_path, hpfm_is_versal)
+}
+
+fn hpfm_is_versal(xml: &[u8]) -> Result<bool> {
+    let Some(device) = first_element(xml, "deviceInfo")? else {
+        return Ok(false);
+    };
+    Ok(attr_value(&device, "architecture")?.as_deref() == Some("versal"))
 }
 
 /// Resolve the `.xsa`/`.dsa` file under `<platform_path>/hw/`, then
@@ -233,11 +235,31 @@ pub fn parse_device_info(
     part_num_override: Option<&str>,
     clock_period_override: Option<ClockPeriod>,
 ) -> Result<DeviceInfo> {
-    let mut info = read_platform(platform_path, |xml| read_device(xml, clock_period_override))?;
-    if let Some(p) = part_num_override {
-        info.part_num = p.to_string();
-    }
-    Ok(info)
+    let (device, _) = parse_platform_info(
+        platform_path,
+        part_num_override,
+        clock_period_override,
+        false,
+    )?;
+    Ok(device)
+}
+
+/// Resolve the device and, for a Vitis link, its Versal flag from the same
+/// archive. Part and clock overrides leave the architecture unchanged.
+pub fn parse_platform_info(
+    platform_path: &Utf8PathBuf,
+    part_num_override: Option<&str>,
+    clock_period_override: Option<ClockPeriod>,
+    vitis_link: bool,
+) -> Result<(DeviceInfo, Option<bool>)> {
+    read_platform(platform_path, |xml| {
+        let mut info = read_device(xml, clock_period_override)?;
+        if let Some(p) = part_num_override {
+            info.part_num = p.to_string();
+        }
+        let versal = vitis_link.then(|| hpfm_is_versal(xml)).transpose()?;
+        Ok((info, versal))
+    })
 }
 
 #[cfg(test)]

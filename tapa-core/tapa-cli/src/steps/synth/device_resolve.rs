@@ -8,9 +8,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
 use tapa_ir::Target;
-use tapa_xilinx::{
-    find_slash_platform, parse_device_info as xilinx_parse_device_info, DeviceInfo, SLASH_PLATFORMS,
-};
+use tapa_xilinx::{find_slash_platform, parse_platform_info, DeviceInfo, SLASH_PLATFORMS};
 
 use crate::error::{CliError, Result};
 
@@ -18,22 +16,34 @@ use super::SynthArgs;
 
 /// The graph compiler takes a platform in preference to a part. Place on
 /// that same array, even when the PL build has a part override.
-pub(in crate::steps) fn platform_info(dir: &Utf8PathBuf, args: &SynthArgs) -> Result<DeviceInfo> {
+pub(in crate::steps) fn platform_info(
+    dir: &Utf8PathBuf,
+    args: &SynthArgs,
+    vitis_link: bool,
+) -> Result<(DeviceInfo, Option<bool>)> {
     let part = args.part_num.as_deref();
-    let info = xilinx_parse_device_info(dir, part.filter(|_| !args.aie_place), args.clock_period)?;
+    let (info, versal) = parse_platform_info(
+        dir,
+        part.filter(|_| !args.aie_place),
+        args.clock_period,
+        vitis_link,
+    )?;
     if let Some(part) = part.filter(|part| !part.eq_ignore_ascii_case(&info.part_num)) {
         return Err(CliError::InvalidArg(format!(
             "`--aie-place` requires `--part-num {part}` to match platform part `{}`",
             info.part_num
         )));
     }
-    Ok(info)
+    Ok((info, versal))
 }
 
 /// Check built-in SLASH shells first. Each requires the SLASH target and
 /// a matching part. Other targets use the installed platform or explicit
 /// part and clock.
-pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<DeviceInfo> {
+pub(super) fn resolve_device_info(
+    args: &SynthArgs,
+    target: Target,
+) -> Result<(DeviceInfo, Option<bool>)> {
     let part = args.part_num.as_deref();
     let platform = args.platform.as_deref();
     if let Some(shell) = platform.and_then(find_slash_platform) {
@@ -52,10 +62,11 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
                 shell.part_num,
             )));
         }
-        return Ok(DeviceInfo {
+        let device = DeviceInfo {
             part_num: shell.part_num.to_string(),
             clock_period: args.clock_period.unwrap_or(shell.default_clock_period),
-        });
+        };
+        return Ok((device, None));
     }
     if target == Target::XilinxSlash {
         let prefix = platform.map_or_else(String::new, |name| {
@@ -77,7 +88,7 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
                  been installed, e.g., in `/opt/xilinx/platforms`?",
             ))
         })?;
-        return platform_info(&resolved, args);
+        return platform_info(&resolved, args, target == Target::XilinxVitis);
     }
 
     let missing = |field: &str, flag: &str| {
@@ -87,14 +98,15 @@ pub(super) fn resolve_device_info(args: &SynthArgs, target: Target) -> Result<De
              specify `{flag}` directly."
         ))
     };
-    Ok(DeviceInfo {
+    let device = DeviceInfo {
         part_num: part
             .ok_or_else(|| missing("part number", "--part-num"))?
             .to_owned(),
         clock_period: args
             .clock_period
             .ok_or_else(|| missing("clock period", "--clock-period"))?,
-    })
+    };
+    Ok((device, None))
 }
 
 pub fn resolve_platform_dir(platform: &str) -> Option<Utf8PathBuf> {
@@ -150,7 +162,8 @@ mod tests {
             "--clock-period",
             "3.33",
         ]);
-        let info = resolve_device_info(&args, Target::XilinxVitis).expect("must resolve");
+        let (info, versal) = resolve_device_info(&args, Target::XilinxVitis).expect("must resolve");
+        assert_eq!(versal, None);
         assert_eq!(info.part_num, "xcvu37p-fsvh2892-2L-e");
         assert_eq!(info.clock_period.picoseconds(), 3330);
     }
@@ -186,7 +199,8 @@ mod tests {
     #[test]
     fn slash_platform_on_slash_target_takes_the_table_defaults() {
         let args = parse_synth(&["--platform", "slash_v80_service"]);
-        let info = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
+        let (info, versal) = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
+        assert_eq!(versal, None);
         assert_eq!(info.part_num, V80_PART);
         assert_eq!(info.clock_period.picoseconds(), 3330);
     }
@@ -194,14 +208,14 @@ mod tests {
     #[test]
     fn slash_platform_clock_override_wins_over_the_table_default() {
         let args = parse_synth(&["--platform", "slash_v80_service", "--clock-period", "5"]);
-        let info = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
+        let (info, _) = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
         assert_eq!(info.clock_period.picoseconds(), 5000);
     }
 
     #[test]
     fn slash_platform_accepts_only_the_table_part() {
         let args = parse_synth(&["--platform", "slash_v80_service", "--part-num", V80_PART]);
-        let info = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
+        let (info, _) = resolve_device_info(&args, Target::XilinxSlash).expect("must resolve");
         assert_eq!(info.part_num, V80_PART);
 
         let args = parse_synth(&["--platform", "slash_v80_service", "--part-num", "xcu280"]);

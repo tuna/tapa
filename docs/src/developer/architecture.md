@@ -328,6 +328,15 @@ between compiler steps. `WorkState` has a version stamp, and the nested
 `TaskGraph` has its own frontend schema version. Readers reject unsupported
 versions instead of attempting to interpret stale data.
 
+For `xilinx-vitis` builds with `--platform`, synthesis records
+`flow.versal` from the same hardware archive as the part and clock.
+A part or clock override leaves this flag unchanged. Both `tapa link`
+and floorplan implementation use the recorded value, including `false`,
+and check the local platform only for older states that omit the field.
+The optional field keeps those states readable. Older readers that reject
+unknown fields cannot open states containing it. Rust struct literals
+that list every `FlowSettings` field must include `versal`.
+
 For a FIFO with a depth, each child writer must have a matching
 `produced_by` reference and each child reader a matching `consumed_by`
 reference. The hierarchy walk checks for missing references when reading

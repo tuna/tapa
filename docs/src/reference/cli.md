@@ -377,7 +377,12 @@ for the guided workflows.
 
 For a Vitis kernel link, TAPA selects Vivado's `Explore` placement directive
 on Versal, including designs with an AI Engine graph. Other Vitis platforms
-use `EarlyBlockPlacement`.
+use `EarlyBlockPlacement`. Synthesis records whether the platform is Versal
+so the linking client can select the output format and placement directive
+even when only the tool host has the platform installed. For older packages
+the client checks its local installation. If the platform is missing, a
+PL-only link defaults to a direct xclbin build. Rebuild older Versal packages
+with `tapa synth --platform` and `tapa pack` before linking on such a client.
 
 ### Required flags
 

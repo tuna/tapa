@@ -330,7 +330,7 @@ mod tests {
         args.part_num.get_or_insert_with(|| "xcvu37p".into());
         args.clock_period
             .get_or_insert(ClockPeriod::from_picoseconds(3330));
-        let device = resolve_device_info(&args, tapa_ir::Target::XilinxHls).unwrap();
+        let (device, _) = resolve_device_info(&args, tapa_ir::Target::XilinxHls).unwrap();
         (args, device)
     }
 

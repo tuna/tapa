@@ -3735,6 +3735,7 @@ pub tapa_ir::work_state::FlowSettings::part_num: core::option::Option<alloc::str
 pub tapa_ir::work_state::FlowSettings::platform: core::option::Option<alloc::string::String>
 pub tapa_ir::work_state::FlowSettings::skip_aie: bool
 pub tapa_ir::work_state::FlowSettings::synthed: bool
+pub tapa_ir::work_state::FlowSettings::versal: core::option::Option<bool>
 impl core::clone::Clone for tapa_ir::work_state::FlowSettings
 pub fn tapa_ir::work_state::FlowSettings::clone(&self) -> tapa_ir::work_state::FlowSettings
 impl core::cmp::Eq for tapa_ir::work_state::FlowSettings
@@ -6009,6 +6010,7 @@ pub tapa_ir::FlowSettings::part_num: core::option::Option<alloc::string::String>
 pub tapa_ir::FlowSettings::platform: core::option::Option<alloc::string::String>
 pub tapa_ir::FlowSettings::skip_aie: bool
 pub tapa_ir::FlowSettings::synthed: bool
+pub tapa_ir::FlowSettings::versal: core::option::Option<bool>
 impl core::clone::Clone for tapa_ir::work_state::FlowSettings
 pub fn tapa_ir::work_state::FlowSettings::clone(&self) -> tapa_ir::work_state::FlowSettings
 impl core::cmp::Eq for tapa_ir::work_state::FlowSettings

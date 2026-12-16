@@ -240,8 +240,16 @@ impl PlTarget {
         let backend = match state.graph.target {
             Target::XilinxVitis => {
                 let platform = vitis_platform(state)?;
+                // Only older packages rely on a locally installed platform.
+                let versal = if let Some(versal) = state.flow.versal {
+                    versal
+                } else if let Some(dir) = crate::steps::synth::resolve_platform_dir(&platform) {
+                    tapa_xilinx::platform_is_versal(&dir)?
+                } else {
+                    false
+                };
                 PlBackend::Vitis {
-                    versal: platform_is_versal(&platform)?,
+                    versal,
                     platform,
                     vpp: programs.vitis()?.into(),
                 }
@@ -369,16 +377,6 @@ fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) ->
             .vpp(vpp.into())
             .build(),
     ))
-}
-
-/// Whether `platform` is a Versal device, whose `v++ --link` makes an `.xsa`
-/// that `v++ --package` turns into the xclbin. A platform not installed here,
-/// as for a remote tool host, is left to v++ to judge.
-pub(crate) fn platform_is_versal(platform: &str) -> Result<bool> {
-    Ok(crate::steps::synth::resolve_platform_dir(platform)
-        .map(|dir| tapa_xilinx::platform_is_versal(&dir))
-        .transpose()?
-        .unwrap_or(false))
 }
 
 pub(crate) fn slash_platform(state: &WorkState) -> Result<&'static tapa_xilinx::SlashPlatform> {
@@ -751,9 +749,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut parsed = args("Top.xo", "Top.xclbin");
         parsed.package = dir.path().join("Top.xo");
-        write_package(&parsed.package, &state(Target::XilinxVitis), &[]);
-        let plan = read_package_plan(&parsed, dir.path()).expect("packaged flow");
-        assert!(matches!(plan, LinkPlan::Vitis(_)));
+        let mut state = state(Target::XilinxVitis);
+        // The linking host has no local copy of this platform.
+        for (recorded, expected) in [(None, false), (Some(true), true), (Some(false), false)] {
+            state.flow.versal = recorded;
+            write_package(&parsed.package, &state, &[]);
+            let plan = read_package_plan(&parsed, dir.path()).expect("packaged flow");
+            let LinkPlan::Vitis(job) = plan else {
+                panic!("expected a Vitis link");
+            };
+            assert_eq!(job.versal, expected, "packaged flag {recorded:?}");
+        }
         assert!(!dir.path().join("tapa.json").exists());
     }
 }

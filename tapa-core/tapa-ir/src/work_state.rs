@@ -222,6 +222,10 @@ pub struct FlowSettings {
     /// AIE-only synthesis preserves this only while the PL inputs remain valid.
     #[serde(default)]
     pub synthed: bool,
+    /// Whether the Vitis platform declares the Versal architecture.
+    /// With older checkpoints the linker checks the local installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versal: Option<bool>,
 }
 
 #[cfg(test)]
@@ -259,6 +263,7 @@ mod tests {
         state.flow.part_num = Some("xcvu37p".to_string());
         state.flow.platform = Some("xilinx_u250_gen3x16_xdma_4_1_202210_1".to_string());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
+        state.flow.versal = Some(false);
         state.flow.synthed = true;
         state.flow.flatten_hierarchy = true;
         let json = serde_json::to_string(&state).expect("serialize");

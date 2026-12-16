@@ -34,7 +34,7 @@ pub(super) fn run_native(
         Some(partition) => partition.host_tasks(&state.graph)?,
         None => Vec::new(),
     };
-    let device = resolve_device_info(args, state.graph.target)?;
+    let (device, versal) = resolve_device_info(args, state.graph.target)?;
     if args.aie_place {
         let p = partition.as_mut().ok_or_else(|| {
             CliError::InvalidArg("`--aie-place` requires an AI Engine task".into())
@@ -54,6 +54,7 @@ pub(super) fn run_native(
     }
     state.flow.part_num = Some(device.part_num.clone());
     state.flow.platform.clone_from(&args.platform);
+    state.flow.versal = versal;
     state.flow.clock_period = Some(clock_period);
     // Keep the previous skip policy until an AIE-only rebuild succeeds.
     if !args.aie_only {
@@ -744,6 +745,34 @@ mod tests {
             task.total_area.is_none(),
             "stale post-synthesis totals must not survive a new HLS run"
         );
+    }
+
+    #[test]
+    fn vitis_synthesis_records_the_platform_architecture() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let platform = work.join("shell");
+        let hw = platform.join("hw");
+        std::fs::create_dir_all(&hw).unwrap();
+        let hpfm = br#"<platformInfo><deviceInfo name="xcvc1902" architecture="versal"/>
+              <clock id="0" period="3.2"/></platformInfo>"#;
+        let archive = crate::testutil::zip_bytes([("shell.hpfm", hpfm.as_slice())]);
+        std::fs::write(hw.join("hw.xsa"), archive).unwrap();
+
+        let mut graph = fixtures::vadd_design();
+        graph.target = Target::XilinxVitis;
+        let names = vec!["Add", "VecAdd"];
+        fixtures::write_sources(work, &names);
+        let runner = StubHls(Mutex::new(names));
+        let args = parse_synth(&[
+            "--platform",
+            platform.to_str().unwrap(),
+            "--part-num",
+            "xcvu37p",
+        ]);
+        let state = run_native(&args, &ctx_at(work), &runner, WorkState::new(graph)).unwrap();
+        assert_eq!(state.flow.part_num.as_deref(), Some("xcvu37p"));
+        assert_eq!(work_io::load(work).unwrap().flow.versal, Some(true));
     }
 
     #[test]
