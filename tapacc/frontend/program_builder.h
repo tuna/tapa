@@ -194,16 +194,6 @@ class ProgramBuilder {
     // Order annotation diagnostics by declaration key.
     bool operator<(const Function& other) const { return key < other.key; }
 
-    bool Matches(const std::string& task) const {
-      if (plain_name == task || name == task || readable_name == task)
-        return true;
-      // A spelling disagreement gets the merge diagnostic, even when
-      // --task-target names the later spelling.
-      for (const auto& other : others)
-        if (other.readable_name == task) return true;
-      return false;
-    }
-
     // A wrapper follows the declaration containing the first selected invoke.
     const Function* invoker = nullptr;
     const Function* EntryOwner() const { return primary ? invoker : this; }
@@ -294,7 +284,7 @@ class ProgramBuilder {
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
   TranslationUnit& UnitFor(const clang::ASTContext& ctx, bool index);
   bool Fail(std::string message);
-  bool ApplyTaskAnnotations();
+  void ApplyTaskAnnotations();
   bool CheckAieEot();
   std::string EmitJson() const;
   bool PropagateAie(Function& top);

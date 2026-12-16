@@ -313,23 +313,7 @@ void ProgramBuilder::SetTaskTargets(
   task_targets_ = std::move(targets);
 }
 
-bool ProgramBuilder::ApplyTaskAnnotations() {
-  // A `--task-target` mapping wins over the source attribute, so one source
-  // builds both PL-only and PL+AI Engine. Apply it once per definition
-  // before any merge rule reads a task's level or target.
-  for (const auto& [name, target] : task_targets_) {
-    bool matched = false;
-    for (auto& [key, def] : functions_) {
-      if (!def.tu || def.internal || !def.Matches(name)) continue;
-      matched = true;
-      def.SetTarget(target);
-    }
-    if (!matched)
-      return Fail("--target maps '" + name +
-                  "', but no task of that name is defined (scanned translation "
-                  "units: " +
-                  ScannedTus() + ")");
-  }
+void ProgramBuilder::ApplyTaskAnnotations() {
   for (auto& [key, spec] : functions_) {
     // A specialization may inherit attributes from just one redeclaration.
     // Bind the primary's merged annotations, including in a different TU.
@@ -346,7 +330,6 @@ bool ProgramBuilder::ApplyTaskAnnotations() {
     // An ignored task's body serves only as its software model.
     if (spec.target == SynthTarget::Ignore) spec.invokes.clear();
   }
-  return true;
 }
 
 bool ProgramBuilder::PropagateAie(Function& top) {
@@ -533,9 +516,32 @@ bool ProgramBuilder::MergeAndDiscover() {
       name.insert(0, "tapa_");
     return name;
   };
-  for (auto& [key, def] : functions_)
-    if (def.is_template_spec && !def.internal) def.name = generated(def.name);
-  if (!ApplyTaskAnnotations()) return false;
+  std::map<std::string_view, llvm::SmallPtrSet<Function*, 2>> mapped;
+  for (auto& [key, def] : functions_) {
+    if (!def.tu || def.internal) continue;
+    if (def.is_template_spec) def.name = generated(def.name);
+    if (task_targets_.empty()) continue;
+    // Keep every requested spelling, even when a later TU disagrees.
+    const auto bind = [&, task = &def](const std::string& name) {
+      if (task_targets_.count(name)) mapped[name].insert(task);
+    };
+    bind(def.name);
+    bind(def.plain_name);
+    bind(def.readable_name);
+    for (const auto& other : def.others) bind(other.readable_name);
+  }
+  // A mapping overrides source annotations. Preserve map order when
+  // several spellings select the same definition.
+  for (const auto& [name, target] : task_targets_) {
+    const auto& matches = mapped[name];
+    if (matches.empty())
+      return Fail("--target maps '" + name +
+                  "', but no task of that name is defined (scanned translation "
+                  "units: " +
+                  ScannedTus() + ")");
+    for (auto* def : matches) def->SetTarget(target);
+  }
+  ApplyTaskAnnotations();
 
   // An upper body becomes a shell in the mirror. Compare each TU's
   // selected invokes before taking the owner's graph and ring routes.
@@ -681,13 +687,9 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
   // A mapping must name a task of this graph: one naming a helper or a
   // task the top never reaches would otherwise be ignored, typo or not.
-  for (const auto& mapping : task_targets_) {
-    const std::string& name = mapping.first;
-    const bool reached =
-        std::any_of(tasks_.begin(), tasks_.end(),
-                    [&](const Function& task) { return task.Matches(name); });
-    if (!reached)
-      return Fail("--target maps '" + name +
+  for (const auto& [name, matches] : mapped) {
+    if (llvm::none_of(matches, [](const auto* def) { return def->selected; }))
+      return Fail("--target maps '" + std::string(name) +
                   "', but no task of that name runs "
                   "under the top-level task '" +
                   top_ + "'");
