@@ -637,9 +637,9 @@ impl<'g> StreamProjection<'g> {
         let changed = &mut self.changed;
         let inspect = self.phase == BindingPhase::Inspect;
         let project = |owner, task: &'g Task, scopes: &BTreeMap<_, BundleUses>| {
-            // Direct RTL callers can provide headers without graph declarations.
-            // In that case keep the original bindings.
-            if task.ports.is_empty() && task.fifos.is_empty() {
+            // Only callers can forward lanes. Direct RTL callers without
+            // graph declarations keep their original bindings.
+            if task.tasks.is_empty() || (task.ports.is_empty() && task.fifos.is_empty()) {
                 return Ok(BundleUses::new());
             }
             ports.add(owner, task);
