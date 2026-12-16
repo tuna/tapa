@@ -645,6 +645,9 @@ XRT retains pumps across launches and restores each host counter on close.
 Cosimulation owns its pumps for one run and closes the register queues
 before joining them. Only the pump samples the final kernel count in
 cosimulation, so a pending register reply cannot block host polling.
+Before starting the next simulation, the host discards any pending ring
+register requests and replies from the previous run. This leaves the
+host stream queues and their bindings intact.
 
 `tapa-ir::aie::package` defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package

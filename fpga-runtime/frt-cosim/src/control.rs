@@ -86,10 +86,18 @@ impl Control {
         self.closed.store(true, Ordering::Release);
     }
 
-    /// The simulation has started again.
+    /// Start a new simulation after the old testbench and its pumps exit.
     pub fn reopen(&self) {
-        self.closed.store(false, Ordering::Release);
+        if self.closed.load(Ordering::Acquire) {
+            // An input pump can post a request behind Finish. A testbench
+            // that exits early can also leave a reply or DONE behind.
+            let queues = self.queues.lock().expect("control queues");
+            for queue in [&queues.0, &queues.1] {
+                while queue.read_prefix(&mut [], true).is_some() {}
+            }
+        }
         self.done.store(false, Ordering::Release);
+        self.closed.store(false, Ordering::Release);
     }
 
     fn call(&self, request: Request) -> Result<u32> {
@@ -131,5 +139,34 @@ impl Control {
             return Err(CosimError::Unanswered);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_simulation_reuses_the_queues_without_replaying_old_traffic() {
+        let control = Control::create().unwrap();
+        let entry = control.entry();
+        let requests = SharedMemoryQueue::open(&entry.requests).unwrap();
+        let replies = SharedMemoryQueue::open(&entry.replies).unwrap();
+
+        // This testbench exited without taking the host's last request.
+        assert!(control.try_finish());
+        control.close();
+        control.reopen();
+        assert!(requests.is_empty());
+
+        // The next run left both DONE and a register value unread.
+        replies.try_push(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        replies.try_push(&[0, 0, 0, 0, 3, 0, 0, 0]).unwrap();
+        control.close();
+        control.reopen();
+        assert!(replies.is_empty());
+        assert!(!control.done());
+        assert!(control.try_finish());
+        assert!(!requests.is_empty());
     }
 }
