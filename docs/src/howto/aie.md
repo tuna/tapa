@@ -108,14 +108,13 @@ handles and reference casts that keep the stream type. For example,
 uses each alias's initializer. It cannot reliably follow later assignments,
 pointers or references returned by helpers.
 
-An AI Engine task that a cycle of streams runs through, such as a ring of
-tasks or a round trip through a PL task, keeps every stream access behind its
-earlier writes, the order software simulation runs it in. The AI Engine
-compiler would otherwise issue a read ahead of an earlier write, which the
-cycle turns into a deadlock. The price is less overlap between the loop
-iterations of that task; tasks off any cycle keep it. HLS keeps no such order
-for a PL task: it may issue a read in the same cycle as an earlier write, or
-ahead of it.
+A stream cycle, such as a ring of tasks or a round trip through the PL,
+can deadlock if the AI Engine compiler moves a read ahead of an earlier
+write. By default, TAPA keeps later stream accesses behind each write in
+AI Engine tasks on a cycle. It applies the same rule to every AI Engine
+task with `tapa::async_mmap`, even when a PL mover drains write responses.
+This can reduce overlap between loop iterations. In a PL task, HLS may
+issue a read in the same cycle as an earlier write or ahead of it.
 
 `tapa::fence()` keeps every stream access after it behind every one before
 it: on the AI Engine as a scheduler barrier, in HLS as a clock boundary, and

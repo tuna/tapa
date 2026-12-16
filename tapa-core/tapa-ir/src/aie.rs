@@ -88,10 +88,9 @@ pub struct AieKernel {
     /// The bytes of the task's local variables, which the kernel's stack
     /// must hold on top of its own needs.
     pub stack_bytes: Option<u32>,
-    /// A cycle of streams runs through the kernel, so its stream accesses
-    /// must keep program order: the AI Engine compiler may otherwise issue
-    /// a read ahead of an earlier write, which the cycle turns into a
-    /// deadlock.
+    /// Keep stream accesses behind earlier writes. A read that overtakes
+    /// a write on a stream cycle can deadlock the kernel. This ordering
+    /// also applies to every kernel with an `async_mmap` port.
     pub ordered: bool,
 }
 
@@ -1171,6 +1170,9 @@ impl AiePartition {
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
     /// through, by way of other kernels or the top's PL instances.
     fn mark_cycles(&mut self, graph: &TaskGraph, top: &Task) {
+        if self.streams.is_empty() || self.kernels.iter().all(|kernel| kernel.ordered) {
+            return;
+        }
         // Number PL instances after the kernels. An upper PL task is one node.
         let mut edges = vec![Vec::new(); self.kernels.len()];
         let mut pl_nodes = BTreeMap::new();
@@ -1200,13 +1202,7 @@ impl AiePartition {
         }
         let cyclic = cycle_members(edges);
         for (kernel, on_cycle) in self.kernels.iter_mut().zip(cyclic) {
-            // A memory port's requests and data are a round trip through
-            // its PL mover, the same as a cycle.
-            let memory = kernel
-                .ports
-                .iter()
-                .any(|port| matches!(port.kind, AiePortKind::Memory(_)));
-            kernel.ordered = memory || on_cycle;
+            kernel.ordered |= on_cycle;
         }
     }
 }
@@ -1827,7 +1823,7 @@ impl<'g> Builder<'g> {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
         let def = task(self.graph, child)?;
-        if self.expanded[child].skips_body(instance) {
+        if def.level == TaskLevel::Upper && self.expanded[child].skips_body(instance) {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);
@@ -1950,7 +1946,8 @@ impl<'g> Builder<'g> {
             ports,
             location: None,
             stack_bytes: def.aie_stack_bytes,
-            ordered: false,
+            // Treat each async_mmap as a round trip through the PL.
+            ordered: self.expanded[task_name].memory,
         })
     }
 }
