@@ -13,11 +13,9 @@
 
 namespace tapa::cc {
 
-// Strip references, template-parameter substitutions, and alias templates,
-// so that `tapa::mmap<T>&`, `const tapa::mmap<T>&&`, and a substituted `T` all
-// reduce to the underlying type. This is the one definition of "normalize a
-// QualType before inspecting it"; classification and template-argument lookup
-// must agree on it or they disagree about what a port is.
+// Strip references, substitutions and alias templates while retaining the
+// payload's spelling. For record identity, getAsRecordDecl() already looks
+// through substitutions and aliases.
 clang::QualType PeelType(clang::QualType type);
 
 // Source-spelled element argument of a stream or memory port. The same

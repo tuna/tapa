@@ -18,7 +18,7 @@ const clang::TemplateArgument* CanonicalArg(clang::QualType type,
                                             unsigned idx) {
   const auto* spec =
       llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
-          type->getAsRecordDecl());
+          type.getNonReferenceType()->getAsRecordDecl());
   if (spec == nullptr) return nullptr;
   const auto args = spec->getTemplateArgs().asArray();
   return idx < args.size() ? &args[idx] : nullptr;
@@ -28,10 +28,8 @@ const clang::TemplateArgument* CanonicalArg(clang::QualType type,
 
 clang::QualType PeelType(clang::QualType type) {
   for (;;) {
-    if (const auto* ref = type->getAs<clang::ReferenceType>()) {
-      type = ref->getPointeeType();
-    } else if (const auto* subst =
-                   type->getAs<clang::SubstTemplateTypeParmType>()) {
+    type = type.getNonReferenceType();
+    if (const auto* subst = type->getAs<clang::SubstTemplateTypeParmType>()) {
       type = subst->getReplacementType();
     } else if (const auto* spec =
                    type->getAs<clang::TemplateSpecializationType>();
@@ -55,7 +53,7 @@ const clang::TemplateArgument* ElementArgument(clang::QualType type) {
 
 std::optional<int64_t> IntTemplateArg(clang::QualType type, unsigned idx) {
   // Only the canonical specialization has evaluated non-type arguments.
-  const auto* arg = CanonicalArg(PeelType(type), idx);
+  const auto* arg = CanonicalArg(type, idx);
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Integral)
     return std::nullopt;
   return arg->getAsIntegral().getSExtValue();
@@ -80,7 +78,7 @@ uint64_t BitWidth(const clang::ASTContext& ctx, clang::QualType type) {
 
 std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
                                      const char* what) {
-  const auto* arg = CanonicalArg(PeelType(decl->getType()), idx);
+  const auto* arg = CanonicalArg(decl->getType(), idx);
   if (!arg || arg->getKind() != clang::TemplateArgument::Integral)
     return std::nullopt;
   const auto& n = arg->getAsIntegral();
@@ -101,7 +99,7 @@ ScalarType::ScalarType(const clang::ASTContext& ctx, clang::QualType type)
     width_ = ctx.getIntWidth(type);
     return;
   }
-  const auto* record = PeelType(type).getCanonicalType()->getAsRecordDecl();
+  const auto* record = type.getNonReferenceType()->getAsRecordDecl();
   if (!record) return;
   const auto name = record->getQualifiedNameAsString();
   if (name == "tapa::u" || name == "tapa::i" || name == "ap_uint" ||

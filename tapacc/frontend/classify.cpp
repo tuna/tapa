@@ -43,20 +43,16 @@ TapaKind ClassifyByQualifiedName(llvm::StringRef name) {
 }  // namespace
 
 TapaKind ClassifyTapaType(clang::QualType type) {
-  type = PeelType(type);
-  if (const clang::RecordDecl* record = type->getAsRecordDecl()) {
-    return ClassifyByQualifiedName(record->getQualifiedNameAsString());
+  type = type.getNonReferenceType();
+  const clang::NamedDecl* decl = type->getAsRecordDecl();
+  // A dependent specialization may have only its template declaration.
+  // A bare template parameter has neither.
+  if (!decl) {
+    if (const auto* spec = type->getAsNonAliasTemplateSpecializationType())
+      decl = spec->getTemplateName().getAsTemplateDecl();
   }
-  // A dependent specialization (e.g. `tapa::mmap<mmap_type>` inside a template)
-  // has no record decl; classify by the template name instead. A bare template
-  // parameter type (e.g. `tapa_mmap_type`) has neither and stays kNotTapa.
-  if (const auto* spec = type->getAs<clang::TemplateSpecializationType>()) {
-    if (const clang::TemplateDecl* decl =
-            spec->getTemplateName().getAsTemplateDecl()) {
-      return ClassifyByQualifiedName(decl->getQualifiedNameAsString());
-    }
-  }
-  return TapaKind::kNotTapa;
+  return decl ? ClassifyByQualifiedName(decl->getQualifiedNameAsString())
+              : TapaKind::kNotTapa;
 }
 
 std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
