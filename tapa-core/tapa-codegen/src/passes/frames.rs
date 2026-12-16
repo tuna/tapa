@@ -233,23 +233,24 @@ pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
 pub(super) fn thread_views(
     interfaces: &Interfaces<'_>,
     mm: &mut MutableModule,
-    name: &str,
+    owner: &str,
     source: &ModulePorts<'_>,
     view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), BuilderError> {
-    let task = &interfaces.graph.tasks[name];
+    let task = &interfaces.graph.tasks[owner];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
     let mut views = HashMap::<&str, Vec<_>>::new();
     let mut stale = HashSet::new();
-    for binding in interfaces.declarations.bindings(name, task) {
-        let (Some(name), Some(port)) = (binding.argument.name(), binding.parent_port) else {
-            continue;
-        };
-        if !binding.argument.cat.is_stream() || task.fifos.contains_key(name) {
+    for ((child, ..), child_port, arg) in task.arguments() {
+        let Some(name) = arg.name() else { continue };
+        if !arg.cat.is_stream() || task.fifos.contains_key(name) {
             continue;
         }
-        let Some(frame) = view_frame(binding.invocation.0, binding.port_name) else {
+        let Some(port) = interfaces.declarations.port(owner, name) else {
+            continue;
+        };
+        let Some(frame) = view_frame(child, child_port) else {
             continue;
         };
         views.entry(&port.name).or_default().push((name, frame));

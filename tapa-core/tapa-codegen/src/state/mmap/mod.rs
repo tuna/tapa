@@ -289,13 +289,12 @@ impl crate::state::Interfaces<'_> {
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
         let mut groups = BTreeMap::new();
 
-        for binding in self.declarations.bindings(task_name, task) {
-            let arg = binding.argument;
+        for raw @ (invocation, child_port_name, arg) in task.arguments() {
             let Some(parent_arg_name) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
                 continue;
             };
-            let (child_task_name, index, instance) = binding.invocation;
-            let child_port_name = binding.port_name;
+            let binding = self.declarations.binding(task_name, raw);
+            let (child_task_name, index, instance) = invocation;
             let key = (child_task_name, child_port_name);
             let (child_id_width, child_threads, child_bus_width) = match summaries.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),

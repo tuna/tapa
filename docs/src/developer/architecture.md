@@ -112,8 +112,13 @@ channel.
 
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Ring movers and their data and count
-PLIOs use that same index. Exact declarations take precedence over indexed
-stream channels. Synthesis owns its design in `TopologyWithRtl`. Floorplanning
+PLIOs use that same index. Memory passes select arguments in
+`Task::arguments` order before `PortDeclarations::binding` resolves
+their parent and child declarations. Frame forwarding uses the index
+only for the parent port of a stream passed through the task. Exact
+declarations take precedence over indexed stream channels.
+
+Synthesis owns its design in `TopologyWithRtl`. Floorplanning
 borrows the checkpoint graph or the PL part of a mixed design and shares
 one flat projection and one set of parsed HLS modules across candidates.
 A SLASH sweep stamps the cosimulation

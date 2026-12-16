@@ -74,7 +74,10 @@ impl<'g> PortDeclarations<'g> {
         parent.arguments().map(move |arg| self.binding(owner, arg))
     }
 
-    pub(crate) fn binding(
+    /// Resolve one argument from [`Task::arguments`] after selecting the
+    /// connections a pass uses.
+    #[must_use]
+    pub fn binding(
         &self,
         owner: &str,
         (invocation, port_name, argument): (Invocation<'g>, &'g str, &'g Arg),

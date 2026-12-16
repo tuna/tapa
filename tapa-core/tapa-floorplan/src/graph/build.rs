@@ -64,12 +64,11 @@ pub fn build_with_scopes(
     };
     builder.add_task_vertices()?;
     let streams = builder.cluster_internal_fifos(width)?;
-    let bindings = builder
-        .ports
-        .bindings(&flat.top, top)
-        .filter(|b| b.argument.cat.is_mmap_like())
-        .map(|binding| {
-            let (def, index, _) = binding.invocation;
+    let bindings = top
+        .arguments()
+        .filter(|(_, _, arg)| arg.cat.is_mmap_like())
+        .map(|raw @ ((def, index, _), ..)| {
+            let binding = builder.ports.binding(&flat.top, raw);
             let id = builder.task_vertices[def].start + index;
             (id, &builder.vertices[id], binding)
         });
