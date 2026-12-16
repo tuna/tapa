@@ -685,41 +685,41 @@ impl<'a> HlsPins<'a> {
             self.scalars.get(name).is_some_and(Option::is_some)
                 && (!repeated.contains_key(name) || alias_stem(name).is_none())
         };
+        // Keep the two declaration orders in one list per stem, with
+        // unresolved arguments after the input pins. A single alias needs
+        // exactly two entries.
         let mut groups = BTreeMap::new();
-        for (pin, dir) in ports {
-            if dir == Some(PortDir::Input) && !fixed(pin) {
-                if let Some(stem) = alias_stem(pin) {
-                    let (_, pins) = groups
-                        .entry(stem)
-                        .or_insert_with(|| (Vec::new(), Vec::new()));
-                    pins.push(pin);
-                }
+        for (pin, _) in ports.filter(|(_, dir)| *dir == Some(PortDir::Input)) {
+            if let Some(stem) = alias_stem(pin).filter(|_| !fixed(pin)) {
+                let (count, entries) = groups
+                    .entry(stem)
+                    .or_insert_with(|| (0, Vec::with_capacity(2)));
+                *count += 1;
+                entries.push(pin);
             }
         }
         for (name, memory) in parameters {
             let stem = alias_stem(name).unwrap_or(name);
             if memory {
                 groups.remove(stem);
-            } else if !fixed(name) {
-                if let Some((args, _)) = groups.get_mut(stem) {
-                    args.push(name);
-                }
+            } else if let Some((_, entries)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
+                entries.push(name);
             }
         }
-        // An HDL keyword can add suffixes, but HLS cannot skip a
-        // spelling already taken by an earlier argument.
-        for (names, pins) in groups.into_values() {
-            if names.len() == pins.len()
-                && names.iter().zip(&pins).all(|(&name, &pin)| {
+        // A keyword can add suffixes but cannot reclaim a spelling.
+        for (count, entries) in groups.into_values() {
+            let (pins, names) = entries.split_at(count);
+            let pairs = names.iter().zip(pins);
+            if names.len() == count
+                && pairs.clone().all(|(&name, &pin)| {
                     let minimum = repeated.get(name).copied().unwrap_or_default();
                     pin.strip_prefix(name)
                         .and_then(suffix_count)
-                        .is_some_and(|count| count >= minimum)
+                        .is_some_and(|n| n >= minimum)
                 })
             {
-                for (name, pin) in names.into_iter().zip(pins) {
-                    self.scalars.insert(name, Some(pin));
-                }
+                self.scalars
+                    .extend(pairs.map(|(&name, &pin)| (name, Some(pin))));
             }
         }
     }
