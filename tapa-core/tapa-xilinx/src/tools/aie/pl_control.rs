@@ -124,10 +124,9 @@ struct PacketSwitching {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct PacketPort {
-    #[serde(rename = "Input")]
     input: Option<PacketEnd>,
-    #[serde(rename = "Output")]
     output: Option<PacketEnd>,
     #[serde(rename = "PacketID", default)]
     packet_id: Vec<u32>,
@@ -189,44 +188,44 @@ pub fn reset_steps(graph_dir: &Utf8Path, tiles: &[ControlTile]) -> Result<Vec<Re
     let (path, dma) = read_optional_report::<DmaLocks>(graph_dir, "dma_lock_report.json")?;
     // (tile, channel control address) → the channel's first descriptor.
     let mut channels = BTreeMap::new();
-    for (base, ports) in [(DMA_S2MM_CONTROL, &dma.s2mm), (DMA_MM2S_CONTROL, &dma.mm2s)] {
+    for (base, ports) in [(DMA_S2MM_CONTROL, dma.s2mm), (DMA_MM2S_CONTROL, dma.mm2s)] {
         for port in ports {
             let name = &port.kernel_port.name;
             let parse_error = |detail: &str| XilinxError::AieReportParse {
                 path: path.clone(),
                 detail: format!("`{name}` {detail}"),
             };
-            let first = port
-                .buffers
-                .first()
+            let (first, rest) = port
+                .buffer_info
+                .split_first()
                 .ok_or_else(|| parse_error("has no buffer"))?;
             let start = *first
                 .bds
                 .first()
                 .ok_or_else(|| parse_error("has no buffer descriptor"))?;
-            if port
-                .buffers
+            let tile = first.tile();
+            if rest
                 .iter()
-                .any(|buffer| (buffer.tile(), buffer.channel) != (first.tile(), first.channel))
+                .any(|buffer| buffer.tile() != tile || buffer.channel != first.channel)
             {
                 return Err(parse_error("spans more than one DMA channel"));
             }
             if first.channel >= DMA_CHANNELS {
                 return Err(parse_error("names a DMA channel AIE1 lacks"));
             }
-            reach(first.tile(), name)?;
-            let channel = (first.tile(), base + 8 * first.channel);
+            reach(tile, name)?;
+            let channel = (tile, base + 8 * first.channel);
             if channels.insert(channel, start).is_some() {
                 return Err(parse_error("shares its DMA channel with another port"));
             }
         }
     }
 
-    let (path, allocation) =
+    let (path, report) =
         read_optional_report::<LockAllocation>(graph_dir, "lock_allocation_report.json")?;
     let mut locks = BTreeSet::new();
-    for port in allocation.kernels.iter().flat_map(|kernel| &kernel.ports) {
-        for lock in &port.locks {
+    for port in report.kernels.into_iter().flat_map(|kernel| kernel.ports) {
+        for lock in port.locks {
             if lock.name.starts_with("LOCK_RTP_") {
                 continue;
             }
@@ -249,7 +248,7 @@ pub fn reset_steps(graph_dir: &Utf8Path, tiles: &[ControlTile]) -> Result<Vec<Re
         address,
         value: Some(value),
     };
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(4 * channels.len() + locks.len());
     for &channel in channels.keys() {
         steps.push(write(channel, DMA_RESET));
         steps.push(write(channel, 0));
@@ -268,34 +267,29 @@ pub fn reset_steps(graph_dir: &Utf8Path, tiles: &[ControlTile]) -> Result<Vec<Re
 
 /// The tile of lock `id` named `LOCK_<column>_<row>_<id>_<n>`.
 fn lock_tile(name: &str, id: u32) -> Option<AieTile> {
-    let fields = name
-        .strip_prefix("LOCK_")?
-        .split('_')
-        .map(|field| field.parse::<u32>().ok())
-        .collect::<Option<Vec<_>>>()?;
-    match fields[..] {
-        [column, row, named, _] if named == id && id < LOCKS => Some(AieTile { column, row }),
-        _ => None,
-    }
+    let mut fields = name.strip_prefix("LOCK_")?.split('_');
+    let column = fields.next()?.parse().ok()?;
+    let row = fields.next()?.parse().ok()?;
+    let named = fields.next()?.parse::<u32>().ok()?;
+    fields.next()?.parse::<u32>().ok()?;
+    (id < LOCKS && named == id && fields.next().is_none()).then_some(AieTile { column, row })
 }
 
 /// The parts of aiecompiler's `dma_lock_report.json` read here: the
 /// buffers of each kernel port a memory-module DMA channel moves, ping
 /// first.
 #[derive(Default, Deserialize)]
+#[serde(rename_all = "UPPERCASE", default)]
 struct DmaLocks {
-    #[serde(rename = "S2MM", default)]
     s2mm: Vec<DmaPort>,
-    #[serde(rename = "MM2S", default)]
     mm2s: Vec<DmaPort>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct DmaPort {
-    #[serde(rename = "KernelPort")]
     kernel_port: KernelPort,
-    #[serde(rename = "BufferInfo")]
-    buffers: Vec<DmaBuffer>,
+    buffer_info: Vec<DmaBuffer>,
 }
 
 #[derive(Deserialize)]
@@ -305,12 +299,10 @@ struct KernelPort {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct DmaBuffer {
-    #[serde(rename = "Column")]
     column: u32,
-    #[serde(rename = "Row")]
     row: u32,
-    #[serde(rename = "Channel")]
     channel: u32,
     #[serde(rename = "BD")]
     bds: Vec<u32>,
