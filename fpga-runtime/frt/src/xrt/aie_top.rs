@@ -86,7 +86,7 @@ impl XrtAieTopDevice {
             )));
         }
         let platform = extract_platform_vbnv(bytes).unwrap_or_default();
-        bootstrap_emulation_env_once(xclbin_target(bytes), &platform)?;
+        bootstrap_emulation_env_once(xclbin_target(bytes), platform)?;
         let api = api()?;
         let gmio = gmio_api()?;
         let (device, uuid) = load_xclbin(api, xclbin_path)?;

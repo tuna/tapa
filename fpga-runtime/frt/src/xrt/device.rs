@@ -149,20 +149,14 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, 
 
 impl XrtDevice {
     pub fn open(xclbin_path: &Path, bytes: &[u8]) -> Result<Self> {
-        let xml = extract_embedded_xml(bytes)?;
-        let mut meta =
-            kernel_xml::parse(&xml).map_err(|e| FrtError::MetadataParse(e.to_string()))?;
-        // The XML <platform name="..."> attribute may be truncated in some
-        // xclbin versions. The binary header has a 64-byte m_platformVBNV
-        // field at offset 352 that always contains the full identifier.
-        // Only override if the header VBNV is longer (more complete) than
-        // what we got from XML.
-        if let Some(vbnv) = extract_platform_vbnv(bytes) {
-            if vbnv.len() > meta.platform.len() {
-                meta.platform = vbnv;
-            }
-        }
-        bootstrap_emulation_env_once(meta.target, &meta.platform)?;
+        let meta = kernel_xml::parse(extract_embedded_xml(bytes)?)
+            .map_err(|e| FrtError::MetadataParse(e.to_string()))?;
+        // Some xclbin versions truncate the XML name. Use the binary
+        // header only when it supplies a longer platform identifier.
+        let platform = extract_platform_vbnv(bytes)
+            .filter(|vbnv| vbnv.len() > meta.platform.len())
+            .unwrap_or(&meta.platform);
+        bootstrap_emulation_env_once(meta.target, platform)?;
         let api = api()?;
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
@@ -453,28 +447,12 @@ fn emconfig_ready(dir: &Path, platform: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
         return false;
     };
-    let Some(boards) = v
-        .get("Platform")
-        .and_then(|x| x.get("Boards"))
-        .and_then(|x| x.as_array())
-    else {
-        return false;
-    };
-    for board in boards {
-        let Some(devices) = board.get("Devices").and_then(|x| x.as_array()) else {
-            continue;
-        };
-        for dev in devices {
-            if dev
-                .get("Name")
-                .and_then(|x| x.as_str())
-                .is_some_and(|name| name == platform)
-            {
-                return true;
-            }
-        }
-    }
-    false
+    v["Platform"]["Boards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|board| board["Devices"].as_array().into_iter().flatten())
+        .any(|device| device["Name"].as_str() == Some(platform))
 }
 
 impl Device for XrtDevice {

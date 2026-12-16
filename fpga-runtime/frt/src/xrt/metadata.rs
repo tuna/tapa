@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub use tapa_ir::aie::package::AieTile;
 use tapa_ir::aie::package::TopArguments;
 
-pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
+pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<&str> {
     const MAGIC: &[u8; 8] = b"xclbin2\0";
     const EMBEDDED_METADATA: u32 = 2;
 
@@ -28,7 +28,7 @@ pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
             "EMBEDDED_METADATA contains no kernel".into(),
         ));
     }
-    Ok(text.to_owned())
+    Ok(text)
 }
 
 /// Extract the platform VBNV string from the xclbin2 binary header.
@@ -37,14 +37,14 @@ pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<String> {
 /// at offset 352 and contains the full platform identifier (for example,
 /// `xilinx_u250_gen3x16_xdma_4_1_202210_1`). The XML `<platform name="...">`
 /// attribute may carry a shorter value in some xclbin versions.
-pub fn extract_platform_vbnv(xclbin: &[u8]) -> Option<String> {
+pub fn extract_platform_vbnv(xclbin: &[u8]) -> Option<&str> {
     let name = std::str::from_utf8(before_nul(xclbin.get(352..416)?))
         .ok()?
         .trim();
     let valid = name
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    (!name.is_empty() && valid).then(|| name.to_owned())
+    (!name.is_empty() && valid).then_some(name)
 }
 
 /// What an xclbin runs on, from `m_mode` in its `axlf` header (byte 332):
@@ -177,20 +177,18 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
     let json: serde_json::Value = serde_json::from_slice(text)
         .map_err(|e| FrtError::MetadataParse(format!("AIE_METADATA is not JSON: {e}")))?;
     let meta = &json["aie_metadata"];
-    let Some(graph) = meta["graphs"]
-        .as_object()
-        .into_iter()
-        .flat_map(serde_json::Map::values)
-        .find(|graph| {
-            matches!(
-                graph["name"].as_str(),
-                Some("tapa_aie" | "tapa_aie_forever")
-            )
-        })
-    else {
+    let objects = |key: &str| {
+        meta[key]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::values)
+    };
+    let Some((name, graph)) = objects("graphs").find_map(|graph| {
+        let name = graph["name"].as_str()?;
+        matches!(name, "tapa_aie" | "tapa_aie_forever").then_some((name, graph))
+    }) else {
         return Ok(None);
     };
-    let name = graph["name"].as_str().expect("matched graph name");
     let numbers = |field: &str| {
         graph[field]
             .as_array()
@@ -199,7 +197,7 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
             .map(|value| aie_u32(value, field))
             .collect::<Result<Vec<_>>>()
     };
-    let tiles = |columns: &str, rows: &str| -> Result<Vec<AieTile>> {
+    let tiles = |columns: &str, rows: &str| {
         let (columns, rows) = (numbers(columns)?, numbers(rows)?);
         if columns.len() != rows.len() {
             return Err(FrtError::MetadataParse(format!(
@@ -211,10 +209,9 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
         Ok(columns
             .into_iter()
             .zip(rows)
-            .map(|(column, row)| AieTile { column, row })
-            .collect())
+            .map(|(column, row)| AieTile { column, row }))
     };
-    let cores = tiles("core_columns", "core_rows")?;
+    let cores = tiles("core_columns", "core_rows")?.collect();
     let iteration_tiles = tiles("iteration_memory_columns", "iteration_memory_rows")?;
     let iteration_addresses = numbers("iteration_memory_addresses")?;
     if iteration_tiles.len() != iteration_addresses.len() {
@@ -224,18 +221,11 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
             iteration_addresses.len()
         )));
     }
-    let iterations = iteration_tiles
-        .into_iter()
-        .zip(iteration_addresses)
-        .collect();
+    let iterations = iteration_tiles.zip(iteration_addresses).collect();
     let prefix = format!("{name}.rtp_");
     let drain_prefix = format!("{name}.drain_");
     let (mut rtps, mut drains) = (Vec::new(), Vec::new());
-    for rtp in meta["RTPs"]
-        .as_object()
-        .into_iter()
-        .flat_map(serde_json::Map::values)
-    {
+    for rtp in objects("RTPs") {
         let Some(alias) = rtp["alias_name"].as_str() else {
             continue;
         };
@@ -246,8 +236,8 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
         let Some(rest) = alias.strip_prefix(&prefix) else {
             continue;
         };
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        let arg = digits.parse::<u32>().ok();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let arg = rest[..digits].parse::<u32>().ok();
         // xclbinutil stores every value as a string; aiecompiler's own file
         // has numbers.
         let size = &rtp["number_of_bytes"];
@@ -384,7 +374,7 @@ mod tests {
         let vbnv = b"xilinx_u250_gen3x16_xdma_4_1_202210_1";
         buf[352..352 + vbnv.len()].copy_from_slice(vbnv);
         assert_eq!(
-            extract_platform_vbnv(&buf).as_deref(),
+            extract_platform_vbnv(&buf),
             Some("xilinx_u250_gen3x16_xdma_4_1_202210_1")
         );
     }
