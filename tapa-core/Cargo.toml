@@ -94,7 +94,6 @@ camino = { version = "1", features = ["serde1"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 directories = "6"
 env_logger = "0.11"
-fs2 = "0.4"
 flate2 = "1"
 fs-err = "3"
 log = "0.4"

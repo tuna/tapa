@@ -77,6 +77,13 @@ pub(crate) fn vendor_cache_dir(host: &str, port: u16, xilinx_settings: &str) -> 
         .join(hex::encode(&hash[..8]))
 }
 
+fn cache_error<'a>(
+    action: &'static str,
+    path: &'a Path,
+) -> impl FnOnce(std::io::Error) -> XilinxError + 'a {
+    move |e| XilinxError::RemoteTransfer(format!("cannot {action} `{}`: {e}", path.display()))
+}
+
 /// The `std::complex` forward-declaration block the vendor ships in its
 /// `ap_*_special.h` headers. The macOS patch replaces it with
 /// `#include <complex>`; the tests reproduce it verbatim.
@@ -100,15 +107,8 @@ pub(crate) fn apply_macos_vendor_patch(cache_dir: &Path) -> Result<()> {
         return Ok(());
     }
     let mut any = false;
-    for entry in std::fs::read_dir(&etc_dir).map_err(|e| {
-        XilinxError::RemoteTransfer(format!("cannot list `{}`: {e}", etc_dir.display()))
-    })? {
-        let entry = entry.map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot read an entry of `{}`: {e}",
-                etc_dir.display()
-            ))
-        })?;
+    for entry in std::fs::read_dir(&etc_dir).map_err(cache_error("list", &etc_dir))? {
+        let entry = entry.map_err(cache_error("read an entry of", &etc_dir))?;
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -116,24 +116,16 @@ pub(crate) fn apply_macos_vendor_patch(cache_dir: &Path) -> Result<()> {
         if !(name.starts_with("ap_") && name.ends_with("_special.h")) {
             continue;
         }
-        let content = std::fs::read_to_string(&path).map_err(|e| {
-            XilinxError::RemoteTransfer(format!("cannot read `{}`: {e}", path.display()))
-        })?;
+        let content = std::fs::read_to_string(&path).map_err(cache_error("read", &path))?;
         let new_content = content.replacen(AP_AUTOCC_COMPLEX_BLOCK, "#include <complex>", 1);
         if new_content != content {
-            std::fs::write(&path, new_content.as_bytes()).map_err(|e| {
-                XilinxError::RemoteTransfer(format!("cannot write `{}`: {e}", path.display()))
-            })?;
+            std::fs::write(&path, new_content.as_bytes()).map_err(cache_error("write", &path))?;
             any = true;
         }
     }
     if any {
-        std::fs::write(&marker, b"patched\n").map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot write the macOS patch marker `{}`: {e}",
-                marker.display()
-            ))
-        })?;
+        std::fs::write(&marker, b"patched\n")
+            .map_err(cache_error("write the macOS patch marker", &marker))?;
     }
     Ok(())
 }
@@ -154,15 +146,15 @@ pub(crate) fn apply_macos_vendor_patch(cache_dir: &Path) -> Result<()> {
 /// function idempotent.
 pub fn sync_remote_vendor_includes(session: &SshSession) -> Result<Utf8PathBuf> {
     let cfg = session.config();
-    let xilinx_settings = cfg.xilinx_settings.clone().ok_or_else(|| {
+    let xilinx_settings = cfg.xilinx_settings.as_deref().ok_or_else(|| {
         XilinxError::RemoteTransfer(
             "sync_remote_vendor_includes: remote xilinx_settings unset".into(),
         )
     })?;
     session.ensure_established()?;
     let fs = SshVendorFs { session };
-    let cache_dir = vendor_cache_dir(&cfg.host, cfg.port, &xilinx_settings);
-    sync_vendor_includes_impl(&fs, &xilinx_settings, cache_dir.as_std_path()).map(|()| cache_dir)
+    let cache_dir = vendor_cache_dir(&cfg.host, cfg.port, xilinx_settings);
+    sync_vendor_includes_impl(&fs, xilinx_settings, cache_dir.as_std_path()).map(|()| cache_dir)
 }
 
 /// Pure algorithm driving the vendor include sync, parameterized
@@ -174,32 +166,16 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     xilinx_settings: &str,
     cache_dir: &Path,
 ) -> Result<()> {
-    std::fs::create_dir_all(cache_dir).map_err(|e| {
-        XilinxError::RemoteTransfer(format!(
-            "cannot create the vendor include cache `{}`: {e}",
-            cache_dir.display()
-        ))
-    })?;
+    std::fs::create_dir_all(cache_dir)
+        .map_err(cache_error("create the vendor include cache", cache_dir))?;
 
     // Advisory lock to prevent concurrent sync corruption.
     let lock_path = cache_dir.join(".sync.lock");
-    let lock_file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot open the vendor cache lock `{}`: {e}",
-                lock_path.display()
-            ))
-        })?;
-    fs2::FileExt::lock_exclusive(&lock_file).map_err(|e| {
-        XilinxError::RemoteTransfer(format!(
-            "cannot lock the vendor cache `{}`: {e}",
-            cache_dir.display()
-        ))
-    })?;
+    let lock_file = std::fs::File::create(&lock_path)
+        .map_err(cache_error("open the vendor cache lock", &lock_path))?;
+    lock_file
+        .lock()
+        .map_err(cache_error("lock the vendor cache", cache_dir))?;
 
     let marker = cache_dir.join(".synced");
     if marker.is_file() {
@@ -230,12 +206,10 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     // after a fresh header download.
     let patch_marker = cache_dir.join(".patched_macos_complex");
     if patch_marker.exists() {
-        std::fs::remove_file(&patch_marker).map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot remove the stale macOS patch marker `{}`: {e}",
-                patch_marker.display()
-            ))
-        })?;
+        std::fs::remove_file(&patch_marker).map_err(cache_error(
+            "remove the stale macOS patch marker",
+            &patch_marker,
+        ))?;
     }
 
     // Download include/.
@@ -263,12 +237,8 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     }
 
     apply_macos_vendor_patch(cache_dir)?;
-    std::fs::write(&marker, format!("{xilinx_tool}\n")).map_err(|e| {
-        XilinxError::RemoteTransfer(format!(
-            "cannot write the vendor sync marker `{}`: {e}",
-            marker.display()
-        ))
-    })?;
+    std::fs::write(&marker, format!("{xilinx_tool}\n"))
+        .map_err(cache_error("write the vendor sync marker", &marker))?;
     Ok(())
 }
 
