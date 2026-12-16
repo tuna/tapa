@@ -219,10 +219,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     }
 
     // Resolve explicit overrides before composing slices across scopes.
-    let changes = graph
+    let (changes, _) = graph
         .stream_projection([top_name.as_str()], BindingPhase::Flatten)
-        .map_err(|error| TransformError::Hierarchy(error.to_string()))?
-        .changed;
+        .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
     let (total, counts) = flat_definitions(graph, Some(&changes))?;
@@ -580,17 +579,20 @@ impl TaskGraph {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         phase: BindingPhase,
-    ) -> Result<StreamProjection<'g>, ParseError> {
+    ) -> Result<(StreamEdits, StreamScopes<'g>), ParseError> {
         let mut projected = StreamProjection::new(self, phase);
+        let mut changed = StreamEdits::new();
         // Avoid even a declaration index for tapacc's expanded arguments.
         let arrays = self.tasks.values().any(|task| {
             task.level == TaskLevel::Upper
                 && task.ports.iter().any(|p| p.stream_channels().is_some())
         });
         if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
-            projected.resolve(roots)?;
+            projected.resolve(roots, |name, task| {
+                changed.insert(name.to_owned(), task);
+            })?;
         }
-        Ok(projected)
+        Ok((changed, projected.scopes))
     }
 
     // Movers have no calls until PL projection. Flattening keeps only leaves.
@@ -606,11 +608,7 @@ impl TaskGraph {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
     ) -> Result<Cow<'g, Self>, ParseError> {
-        let StreamProjection {
-            changed: mut tasks,
-            mut scopes,
-            ..
-        } = self.stream_projection(roots, BindingPhase::Wire)?;
+        let (mut tasks, mut scopes) = self.stream_projection(roots, BindingPhase::Wire)?;
         if tasks.is_empty() {
             return Ok(Cow::Borrowed(self));
         }
@@ -636,20 +634,19 @@ impl TaskGraph {
 // Edits replace arguments only. The hierarchy, ports and call counts are unchanged.
 pub(crate) type StreamEdits = BTreeMap<String, Task>;
 
-// Frame and endpoint queries reach new roots incrementally.
+// Keep child summaries as more roots are requested. The caller decides
+// which edited bodies it needs beyond the current visit.
 pub(crate) struct StreamProjection<'g> {
     source: &'g TaskGraph,
-    pub(crate) changed: StreamEdits,
     phase: BindingPhase,
     ports: PortDeclarations<'g>,
-    scopes: BTreeMap<&'g str, BundleUses<'g>>,
+    scopes: StreamScopes<'g>,
 }
 
 impl<'g> StreamProjection<'g> {
     pub fn new(source: &'g TaskGraph, phase: BindingPhase) -> Self {
         Self {
             source,
-            changed: BTreeMap::new(),
             phase,
             ports: PortDeclarations::default(),
             scopes: BTreeMap::new(),
@@ -659,11 +656,11 @@ impl<'g> StreamProjection<'g> {
     pub fn resolve(
         &mut self,
         roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<&StreamEdits, ParseError> {
+        mut on_edit: impl FnMut(&'g str, Task),
+    ) -> Result<(), ParseError> {
         let ports = &mut self.ports;
-        let changed = &mut self.changed;
         let inspect = self.phase == BindingPhase::Inspect;
-        let project = |owner, task: &'g Task, scopes: &BTreeMap<_, BundleUses>| {
+        let project = |owner, task: &'g Task, scopes: &StreamScopes| {
             // Only callers can forward lanes. Direct RTL callers without
             // graph declarations keep their original bindings.
             if task.tasks.is_empty() || (task.ports.is_empty() && task.fifos.is_empty()) {
@@ -733,18 +730,18 @@ impl<'g> StreamProjection<'g> {
                 }
                 args.extend(lanes);
             }
-            let task = match edited {
-                Some(task) => changed.entry(owner.to_owned()).or_insert(task),
-                None => task,
-            };
-            Ok::<_, ParseError>(bundle_uses(owner, task, ports))
+            let uses = bundle_uses(owner, edited.as_ref().unwrap_or(task), ports);
+            if let Some(edited) = edited {
+                on_edit(owner, edited);
+            }
+            Ok(uses)
         };
         self.source
-            .walk_hierarchy(roots, Task::children, inspect, &mut self.scopes, project)?;
-        Ok(changed)
+            .walk_hierarchy(roots, Task::children, inspect, &mut self.scopes, project)
     }
 }
 
+type StreamScopes<'g> = BTreeMap<&'g str, BundleUses<'g>>;
 type BundleUses<'g> = BTreeMap<&'g str, BTreeMap<String, u32>>;
 
 // Record only forwarded names. An exact binding overrides the slice at

@@ -138,6 +138,9 @@ row search.
 
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
+For compact stream bindings, frame lookup releases each rewritten
+caller after indexing its forwarding paths. Incremental endpoint checks
+retain only the current caller alongside the child summaries.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.

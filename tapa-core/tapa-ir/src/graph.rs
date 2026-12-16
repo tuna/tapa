@@ -285,9 +285,7 @@ impl TaskGraph {
             });
         };
         let names = self.tasks.keys().map(String::as_str);
-        let changes = self
-            .stream_projection(names.clone(), BindingPhase::Inspect)?
-            .changed;
+        let (changes, _) = self.stream_projection(names.clone(), BindingPhase::Inspect)?;
         let mut ports = PortDeclarations::default();
         self.summarize_over(
             names,
@@ -461,6 +459,7 @@ impl TaskGraph {
         let mut streams = StreamProjection::new(self, BindingPhase::Inspect);
         let mut roots = self.tasks.keys().map(String::as_str).peekable();
         let mut indexes = BTreeMap::new();
+        let mut edits = BTreeMap::new();
         // Each visited task has one contiguous range of results, indexed
         // like its forwarding edges. A cached miss is distinct from unvisited.
         let mut resolved = Vec::new();
@@ -494,13 +493,19 @@ impl TaskGraph {
                 } else if !leaf && own.cat.is_stream() {
                     let (base, edges, projected) = links.get_or_insert_with(|| {
                         let base = resolved.len();
-                        // Keep definition order even before a cycle has been diagnosed.
+                        // Visit definitions in order even before cycle checks.
+                        // Only edits still awaiting a query need to stay live.
                         let roots = std::iter::from_fn(|| roots.next_if(|&name| name <= task));
-                        let changed = self
-                            .has_bundle_call(def)
-                            .then(|| streams.resolve(roots).ok()?.get(task))
-                            .flatten();
-                        let edges = match changed {
+                        let save = |owner, body| {
+                            edits.insert(owner, body);
+                        };
+                        let changed =
+                            if self.has_bundle_call(def) && streams.resolve(roots, save).is_ok() {
+                                edits.remove(task)
+                            } else {
+                                None
+                            };
+                        let edges = match &changed {
                             Some(projection) => {
                                 projection.forwarded_ports(|s| Cow::Owned(s.to_owned()))
                             }
@@ -621,11 +626,13 @@ impl TaskGraph {
                 fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
             }) {
                 // A sibling's projection error must not outrank this callback.
-                let task = if changes.is_none() && self.has_bundle_call(task) {
-                    streams.resolve([name])?.get(name).unwrap_or(task)
-                } else {
-                    task
-                };
+                let mut edited = None;
+                if changes.is_none() && self.has_bundle_call(task) {
+                    streams.resolve([name], |owner, body| {
+                        edited = (owner == name).then_some(body);
+                    })?;
+                }
+                let task = edited.as_ref().unwrap_or(task);
                 task.validate_internal_endpoints(name)?;
             }
             Ok::<_, E>(result)
