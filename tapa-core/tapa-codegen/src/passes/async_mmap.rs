@@ -57,13 +57,25 @@ pub struct FifoChannel<'a> {
 fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
     let ports = child.task.into_iter().flat_map(|task| &task.ports);
     let streams = ports.clone().any(|p| p.cat.is_stream());
-    let declared: HashSet<_> = ports
-        .filter(|p| p.cat == ArgCategory::AsyncMmap)
-        .map(|p| sanitize_array_name(&p.name))
-        .collect();
+    let mut declared = HashSet::new();
+    let mut offsets = HashSet::new();
+    for port in ports.filter(|p| p.cat.is_mmap_like()) {
+        let name = sanitize_array_name(&port.name);
+        if port.cat == ArgCategory::AsyncMmap {
+            declared.insert(name);
+        } else if let (_, MmapPins::Direct(pin)) = MmapPins::resolve(Some(child), &name, port.cat) {
+            // A direct address can itself be named mem_read_addr_aux_offset.
+            if let Some(pin) = child.pin(&pin) {
+                offsets.insert(pin.name.as_str());
+            }
+        }
+    }
     let mut members = FifoMembers::new();
     let reported = child.module.leaf_ports.as_ref();
     for (physical, pin) in child.bus_ports() {
+        if offsets.contains(pin.name.as_str()) {
+            continue;
+        }
         let name = reported
             .and_then(|p| p.async_inputs.get(physical))
             .map_or(physical, String::as_str);

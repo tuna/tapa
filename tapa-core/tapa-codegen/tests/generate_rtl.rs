@@ -2386,6 +2386,29 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
     }
 }
 
+#[test]
+fn direct_memory_owns_its_offset_in_an_async_shell() {
+    let [mut top, mut copy] = async_copy_tasks("data", "mem", 1);
+    top.1["ports"] = json!([top.1["ports"][0], mmap_port("other")]);
+    top.1["tasks"]["copy"][0]["args"]["mem_read_addr_aux"] = mmap_arg("other");
+    copy.1["synth"] = "ignore".into();
+    let fifo = copy.1["ports"][0].take();
+    let direct = mmap_port("mem_read_addr_aux");
+    for ports in [[&direct, &fifo], [&fifo, &direct]] {
+        copy.1["ports"] = json!(ports);
+        let graph = design("top", "xilinx-hls", [top.clone(), copy.clone()]);
+        let mut state = prepare(graph, &[&stub("top")]);
+        check(
+            rtl_file(&generate_manifest(&mut state), "top.v"),
+            &[
+                ".mem_read_addr_offset(copy_0__mem_offset)",
+                ".mem_read_addr_aux_offset(copy_0__mem_read_addr_aux_offset)",
+            ],
+            &[".mem_read_addr_aux_offset(copy_0__mem_offset)"],
+        );
+    }
+}
+
 /// In Vitis HLS 2025.2 each memory claims a master and then an address.
 /// The last scalar's simple _r alias belongs to that address.
 #[test]

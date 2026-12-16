@@ -140,8 +140,12 @@ An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
 Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
-AXI channel on the first bridge lookup per module. Only unconditional constant
-zeros on every activity output prove a channel idle. A preprocessor guard,
+AXI channel on the first bridge lookup per module. Reserve the resolved
+address input of each direct memory first. For instance, in a custom
+shell with `mem_read_addr_aux` and an asynchronous `mem`, the direct input
+`mem_read_addr_aux_offset` stays separate from `mem_read_addr_offset`
+in either declaration order. Only unconditional constant zeros on every
+activity output prove a channel idle. A preprocessor guard,
 an explicit drive strength or a `supply1` net prevents a zero assignment
 from proving a tie-off. Missing activity pins keep the channel live.
 Editing a local copy of each upper task keeps wiring independent of
