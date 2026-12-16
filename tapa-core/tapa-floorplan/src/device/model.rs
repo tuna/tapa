@@ -611,7 +611,12 @@ impl Device {
     /// the hard NoC from every slot.
     #[must_use]
     pub fn reaches_through_noc(&self, bank: tapa_ir::MemoryBank) -> bool {
-        self.noc_memory.contains(&bank.to_string())
+        self.fabric_tag(bank).is_none()
+    }
+
+    pub(crate) fn fabric_tag(&self, bank: tapa_ir::MemoryBank) -> Option<String> {
+        let tag = bank.to_string();
+        (!self.noc_memory.contains(&tag)).then_some(tag)
     }
 
     /// Physical anchor location in quarter units of the centroid metric.

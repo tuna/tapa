@@ -105,6 +105,10 @@ The connectivity parser, floorplanner and RTL generator share
 plans use `hbm`, `ddr` or `lpddr` for `kind`. The unsigned 32-bit `index`
 is required for HBM and for DDR banks on Alveo. The VCK190 platform uses
 DDR and LPDDR without an index.
+The planner resolves each bank once. Each port on the hard NoC takes a
+local NoC master unit, including bridges with no enabled channels. A
+fabric bank gets one shared placement vertex at its first enabled AXI
+channel.
 
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Ring movers and their data and count

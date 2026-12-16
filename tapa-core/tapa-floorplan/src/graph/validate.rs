@@ -225,7 +225,7 @@ impl NameOwner<'_> {
     }
 }
 
-fn validate_memory_interface_shape(
+pub(super) fn validate_bus(
     interface: &MemoryInterface,
     expected: ExpectedMemoryEndpoint,
 ) -> Result<(), GraphError> {
@@ -274,8 +274,8 @@ fn validate_memory_interface_shape(
     Ok(())
 }
 
-/// Pair every physical interface with one declared endpoint. Validate the
-/// complete set before reserving names or materializing placement vertices.
+/// Pair every physical interface with one declared endpoint before
+/// checking bus shapes or materializing placement vertices.
 pub(super) fn matched_memory_interfaces<'a, 'g>(
     bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
@@ -341,9 +341,6 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
             port: endpoint.port.clone(),
             top_port: endpoint.top_port.clone(),
         });
-    }
-    for &(interface, expected) in &matched {
-        validate_memory_interface_shape(interface, expected)?;
     }
     Ok(matched)
 }
@@ -548,7 +545,7 @@ mod tests {
                 &projection.flat,
                 &projection.occurrences,
                 &[],
-                &std::collections::BTreeSet::new(),
+                BTreeMap::new(),
                 Some(ControlInterface::default()),
                 None,
                 &|_| None,

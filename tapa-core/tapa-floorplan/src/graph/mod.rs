@@ -7,7 +7,7 @@ pub mod floor_graph;
 mod query;
 mod validate;
 
-pub(crate) use build::build_with_scopes;
+pub(crate) use build::{build_with_scopes, BankPlacement};
 
 // The public graph types keep their `graph::floor_graph` home; the
 // build/validate/query split is internal.

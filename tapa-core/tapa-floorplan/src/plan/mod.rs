@@ -8,6 +8,7 @@ pub mod fingerprint;
 
 pub use options::{PlanOptions, PlanOptionsError};
 
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use tapa_ir::{FloorplanResult, WorkState};
 use crate::device::model::{Boundary, Device};
 use crate::device::select;
 use crate::error::{PlanError, RenderXdcError};
-use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
+use crate::graph::{BankPlacement, ControlInterface, FloorGraph, MemoryInterface};
 use crate::partition::ilp::{resolve_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
@@ -210,22 +211,20 @@ pub fn prepare_plan(
         .map(|platform| platform.strip_prefix("slash_v80_").unwrap_or(platform));
     let device = select::table(part, shell)?;
     validate_platform(state, device, !inputs.memory.is_empty())?;
-    // A bank the platform reaches through the NoC from every slot anchors
-    // nothing; any other bank anchors to the one slot that carries it.
-    let mut noc_banks = std::collections::BTreeSet::new();
-    let mut validated_banks = std::collections::BTreeSet::new();
+    let mut banks = BTreeMap::new();
     for bank in inputs.memory.iter().map(|interface| interface.bank) {
-        if !validated_banks.insert(bank) {
+        let Entry::Vacant(entry) = banks.entry(bank) else {
             continue;
-        }
-        if device.reaches_through_noc(bank) {
-            noc_banks.insert(bank);
+        };
+        let Some(tag) = device.fabric_tag(bank) else {
+            entry.insert(BankPlacement::Noc);
             continue;
-        }
-        let matches = device.slots_with_tag(&bank.to_string()).count();
+        };
+        let matches = device.slots_with_tag(&tag).count();
         if matches != 1 {
             return Err(PlanError::BankTag { bank, matches });
         }
+        entry.insert(BankPlacement::Fabric(None));
     }
     let derived_projection;
     let projection = if let Some(projection) = inputs.projection {
@@ -245,7 +244,7 @@ pub fn prepare_plan(
         &projection.flat,
         &projection.occurrences,
         &inputs.memory,
-        &noc_banks,
+        banks,
         active_control,
         control_anchor,
         width,

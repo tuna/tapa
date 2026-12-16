@@ -131,7 +131,10 @@ impl FloorGraph {
             flat,
             &[],
             memory,
-            &std::collections::BTreeSet::new(),
+            memory
+                .iter()
+                .map(|i| (i.bank, super::BankPlacement::Fabric(None)))
+                .collect(),
             control,
             global_anchor,
             &|_| None,

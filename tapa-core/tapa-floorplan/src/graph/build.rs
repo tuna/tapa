@@ -1,8 +1,9 @@
 //! `FloorGraph` construction: task clustering, FIFO co-location, and the
 //! optional memory/control interface expansion.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
+use tapa_ir::port::sanitize_array_name;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
@@ -17,7 +18,7 @@ use crate::graph::floor_graph::{
 };
 
 use super::control_channels;
-use super::validate::{generated_aliases, matched_memory_interfaces};
+use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus};
 
 /// Share declaration lookups across stream, memory and control connections.
 struct FloorGraphBuilder<'g> {
@@ -30,13 +31,20 @@ struct FloorGraphBuilder<'g> {
     co_located: Vec<CoLocatedInstance>,
 }
 
+/// A fabric bank needs a placement vertex on its first enabled channel.
+/// NoC ports take a local NMU even when all their channels are disabled.
+pub enum BankPlacement {
+    Noc,
+    Fabric(Option<usize>),
+}
+
 /// Retain upper controllers as aliases of the global placement vertex.
 /// Vertex and edge order determine the canonical placement-model fingerprint.
 pub fn build_with_scopes(
     flat: &TaskGraph,
     occurrences: &[TaskOccurrence],
     memory: &[MemoryInterface],
-    noc: &BTreeSet<MemoryBank>,
+    banks: BTreeMap<MemoryBank, BankPlacement>,
     control: Option<ControlInterface>,
     global_anchor: Option<&str>,
     width: &crate::StreamDataWidth<'_>,
@@ -66,7 +74,7 @@ pub fn build_with_scopes(
             (id, &builder.vertices[id], binding)
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
-    let axi_nets = builder.add_memory_interfaces(&interfaces, noc)?;
+    let axi_nets = builder.add_memory_interfaces(&interfaces, banks)?;
     let aliases = generated_aliases(
         top,
         &builder.vertices,
@@ -231,44 +239,44 @@ impl FloorGraphBuilder<'_> {
         Ok(streams)
     }
 
-    /// Expand exact memory interfaces into bank terminals and directed AXI
-    /// nets. An interface bound to a bank in `noc` enters the hard NoC beside
-    /// its task, so it gets neither: nothing to anchor, no fabric crossing.
-    /// It takes one of the NMUs of its task's slot instead.
+    /// Expand fabric interfaces into bank terminals and directed AXI nets.
     fn add_memory_interfaces(
         &mut self,
         interfaces: &[(&MemoryInterface, ExpectedMemoryEndpoint)],
-        noc: &BTreeSet<MemoryBank>,
+        mut banks: BTreeMap<MemoryBank, BankPlacement>,
     ) -> Result<Vec<AxiNet>, GraphError> {
-        let mut terminals = BTreeMap::<MemoryBank, usize>::new();
-        let mut nets = Vec::with_capacity(interfaces.len().saturating_mul(5));
+        let mut count = 0;
+        for &(interface, expected) in interfaces {
+            validate_bus(interface, expected)?;
+            if matches!(banks[&interface.bank], BankPlacement::Fabric(_)) {
+                count += interface.channel_widths.enabled_channels().count();
+            }
+        }
+        let mut nets = Vec::with_capacity(count);
         for &(interface, expected) in interfaces {
             let endpoint = &interface.endpoint;
             let task_vertex = expected.task_vertex;
-            if noc.contains(&interface.bank) {
+            let BankPlacement::Fabric(terminal) =
+                banks.get_mut(&interface.bank).expect("validated bank")
+            else {
                 self.vertices[task_vertex].nmus += 1;
                 continue;
-            }
-            let mut enabled_channels = interface.channel_widths.enabled_channels().peekable();
-            if enabled_channels.peek().is_none() {
-                continue;
-            }
-            let terminal = if let Some(&terminal) = terminals.get(&interface.bank) {
-                terminal
-            } else {
-                let terminal = self.vertices.len();
-                self.vertices.push(Vertex {
-                    name: bank_terminal_name(interface.bank),
-                    area: Area::default(),
-                    required_tag: Some(interface.bank.to_string()),
-                    materialize: false,
-                    nmus: 0,
-                });
-                terminals.insert(interface.bank, terminal);
-                terminal
             };
-
-            for (channel, width) in enabled_channels {
+            for (channel, width) in interface.channel_widths.enabled_channels() {
+                let terminal = *terminal.get_or_insert_with(|| {
+                    let id = self.vertices.len();
+                    let tag = interface.bank.to_string();
+                    let mut name = sanitize_array_name(&tag);
+                    name.make_ascii_lowercase();
+                    self.vertices.push(Vertex {
+                        name: format!("__tapa_bank_{name}"),
+                        area: Area::default(),
+                        required_tag: Some(tag),
+                        materialize: false,
+                        nmus: 0,
+                    });
+                    id
+                });
                 let Some(payload_width) = handshake_payload_width(width) else {
                     return Err(GraphError::InvalidAxiWidth {
                         instance: endpoint.instance.clone(),
@@ -434,15 +442,6 @@ impl FloorGraphBuilder<'_> {
             }
         }
         Ok(width)
-    }
-}
-
-fn bank_terminal_name(bank: MemoryBank) -> String {
-    match bank {
-        MemoryBank::Hbm { index } => format!("__tapa_bank_hbm_{index}"),
-        MemoryBank::Ddr { index: Some(index) } => format!("__tapa_bank_ddr_{index}"),
-        MemoryBank::Ddr { index: None } => "__tapa_bank_ddr".into(),
-        MemoryBank::Lpddr {} => "__tapa_bank_lpddr".into(),
     }
 }
 
