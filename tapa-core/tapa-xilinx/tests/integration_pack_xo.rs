@@ -22,38 +22,32 @@ use tapa_xilinx::{
     KernelXmlPort, PackageXoInputs, PortCategory, RemoteToolRunner, SshSession,
 };
 
-/// Per-entry metadata captured for the `.xo` redaction check:
-/// filename, size, MS-DOS timestamp tuple, and the SHA-256 hex digest
-/// of the content.
-type ZipEntryInventory = (String, u64, (u16, u8, u8, u8, u8, u8), String);
+/// Filename, size, DOS timestamp and SHA-256 digest for each archive entry.
+type ZipEntryInventory = (String, u64, zip::DateTime, String);
 
-/// Sorted `ZipEntryInventory` values for every entry in a `.xo`
-/// archive. Used to verify redaction idempotence.
-fn zip_inventory(bytes: &[u8]) -> Vec<ZipEntryInventory> {
+/// Keep the first kernel.xml while hashing the archive. Vivado can nest it
+/// inside a directory. Sorting the inventory must not affect this choice.
+fn zip_inventory(path: &camino::Utf8Path) -> (Vec<ZipEntryInventory>, Option<Vec<u8>>) {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open archive for inventory");
+    let file = std::fs::File::open(path).expect("read rust.xo");
+    let mut archive = zip::ZipArchive::new(file).expect("open archive for inventory");
     let mut out = Vec::with_capacity(archive.len());
+    let mut xml = None;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).expect("archive index");
         let name = entry.name().unwrap().into_owned();
         let size = entry.size();
         let dt = entry.last_modified().expect("mtime");
-        let tuple = (
-            dt.year(),
-            dt.month(),
-            dt.day(),
-            dt.hour(),
-            dt.minute(),
-            dt.second(),
-        );
-        let mut buf: Vec<u8> = Vec::new();
+        let mut buf = Vec::new();
         entry.read_to_end(&mut buf).expect("read entry");
-        out.push((name, size, tuple, hex::encode(Sha256::digest(&buf))));
+        let digest = hex::encode(Sha256::digest(&buf));
+        if xml.is_none() && (name.ends_with("/kernel.xml") || name == "kernel.xml") {
+            xml = Some(buf);
+        }
+        out.push((name, size, dt, digest));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    (out, xml)
 }
 
 fn kernel_xml_args() -> KernelXmlArgs {
@@ -84,10 +78,6 @@ fn kernel_xml_args() -> KernelXmlArgs {
 
 #[test]
 #[ignore = "requires real Vivado or configured remote host"]
-#[allow(
-    clippy::too_many_lines,
-    reason = "live package_xo flow is linear; splitting would obscure the inputs-to-outputs pipeline"
-)]
 fn live_pack_xo_roundtrips_vadd_rtl() {
     // This module is intentionally remote-only: the Vivado
     // invocation goes through `RemoteToolRunner`. A local-Vivado
@@ -144,70 +134,34 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
     std::fs::copy(&produced, &rust_xo).expect("copy to rust side");
 
     redact_xo(&rust_xo).expect("rust redact_xo must succeed");
-    let once_inventory =
-        zip_inventory(&std::fs::read(rust_xo.as_std_path()).expect("read rust.xo"));
+    let (once_inventory, _) = zip_inventory(&rust_xo);
     redact_xo(&rust_xo).expect("rust redact_xo must be idempotent");
-    let rust_archive = std::fs::read(rust_xo.as_std_path()).expect("read rust.xo");
+    let (twice_inventory, xml) = zip_inventory(&rust_xo);
     assert_eq!(
-        once_inventory,
-        zip_inventory(&rust_archive),
+        once_inventory, twice_inventory,
         "redact_xo changed the archive on a second pass"
     );
 
-    // Canonical inner kernel.xml equality + Rust-emitter compatibility.
-    let archive_bytes = std::fs::read(&rust_xo).expect("read produced .xo");
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive_bytes)).expect("open .xo");
-    // Vivado `package_xo` stores `kernel.xml` under a directory
-    // path inside the produced `.xo`; scan the archive for the
-    // canonical entry rather than assuming a root-level filename.
-    let kernel_xml_entry_name: String = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
-        .find(|n| n.ends_with("/kernel.xml") || n == "kernel.xml")
-        .unwrap_or_else(|| {
-            panic!(
-                "produced .xo does not contain any kernel.xml entry: {:?}",
-                (0..archive.len())
-                    .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
-                    .collect::<Vec<_>>()
-            )
-        });
-    let mut kernel_xml_body = String::new();
-    archive
-        .by_name(&kernel_xml_entry_name)
-        .expect("kernel.xml entry")
-        .read_to_string(&mut kernel_xml_body)
-        .expect("read kernel.xml");
-    let rust_emitted = emit_kernel_xml(&kernel_xml_args()).expect("emit");
-    let lhs: String = kernel_xml_body
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let rhs: String = rust_emitted
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let xml = xml.unwrap_or_else(|| {
+        panic!(
+            "produced .xo does not contain any kernel.xml entry: {:?}",
+            twice_inventory
+                .iter()
+                .map(|entry| &entry.0)
+                .collect::<Vec<_>>()
+        )
+    });
+    let kernel_xml_body = std::io::read_to_string(xml.as_slice()).expect("read kernel.xml");
+    let rust_emitted = emit_kernel_xml(&inputs.kernel_xml).expect("emit");
+    let canonical = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(
-        lhs, rhs,
+        canonical(&kernel_xml_body),
+        canonical(&rust_emitted),
         "kernel.xml inside live-packaged .xo must match Rust emit_kernel_xml"
     );
 
-    // Redaction idempotence: every entry's date_time must be the
-    // MS-DOS epoch.
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i).expect("entry");
-        let name = entry.name().unwrap().into_owned();
-        let dt = entry.last_modified().expect("zip entry mtime");
-        assert_eq!(
-            (
-                dt.year(),
-                dt.month(),
-                dt.day(),
-                dt.hour(),
-                dt.minute(),
-                dt.second()
-            ),
-            (1980, 1, 1, 0, 0, 0),
-            "entry {name} kept a non-epoch timestamp: {dt:?}"
-        );
+    let epoch = zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).expect("MS-DOS epoch");
+    for (name, _, dt, _) in twice_inventory {
+        assert_eq!(dt, epoch, "entry {name} kept a non-epoch timestamp: {dt:?}");
     }
 }
