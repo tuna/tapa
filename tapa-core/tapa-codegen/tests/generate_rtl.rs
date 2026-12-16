@@ -16,10 +16,13 @@ use common::{
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, render_rtl};
-use tapa_ir::{AxiChannel, AxiEndpoint, PipelineRoute, PipelineScheme};
+use tapa_ir::{
+    AxiChannel, AxiEndpoint, FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
+};
 
 /// Assert that `rtl` contains every `contains` needle and none of the
 /// `rejects`, printing the RTL once on failure.
+#[track_caller]
 fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
     for needle in contains {
         assert!(rtl.contains(needle), "missing '{needle}':\n{rtl}");
@@ -981,14 +984,8 @@ fn floorplanned_stream_state(
     scheme: PipelineScheme,
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> TopologyWithRtl {
-    use std::collections::BTreeMap;
-    use tapa_ir::{FloorplanResult, RoutedChannel};
-
     let mut state = stream_state(depth);
     state.floorplan = Some(FloorplanResult {
-        device: "u280".to_string(),
-        grid: (2, 3),
-        regions: BTreeMap::new(),
         routes: vec![PipelineRoute {
             channel: RoutedChannel::Stream {
                 fifo: "fifo_0".to_string(),
@@ -997,7 +994,7 @@ fn floorplanned_stream_state(
             scheme,
             reg_regions,
         }],
-        slot_usage: BTreeMap::new(),
+        ..common::empty_floorplan((2, 3))
     });
     state
 }
@@ -1131,15 +1128,19 @@ fn test_generate_rtl_distributes_floorplanned_control() {
     lint_distributed_top(&state, top);
 }
 
+fn add_top_pin(state: &mut TopologyWithRtl, pin: &str) {
+    let pins = parse_module(&format!("module top({pin}); endmodule"));
+    std::sync::Arc::make_mut(state.module_map.get_mut("top").unwrap())
+        .ports
+        .extend(pins.ports);
+}
+
 #[test]
 fn the_routed_reset_is_derived_from_the_instance_name() {
     // A retained input owns the usual worker reset spelling. Both children
     // must keep distinct, private resets and their physical instance names.
     let mut state = distributed_control_state();
-    let pins = parse_module("module top(input __tapa_control_worker_0__reset_n); endmodule");
-    std::sync::Arc::make_mut(state.module_map.get_mut("top").unwrap())
-        .ports
-        .extend(pins.ports);
+    add_top_pin(&mut state, "input __tapa_control_worker_0__reset_n");
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
     check(
@@ -1155,13 +1156,18 @@ fn the_routed_reset_is_derived_from_the_instance_name() {
     lint_distributed_top(&state, top);
 }
 
+/// Start each malformed placement from the same valid HLS interfaces.
+#[track_caller]
+fn reject_plan(valid: &TopologyWithRtl, expected: &str, change: impl FnOnce(&mut FloorplanResult)) {
+    let mut state = valid.clone();
+    change(state.floorplan.as_mut().unwrap());
+    reject_preserving_modules(state, &[expected]);
+}
+
 #[test]
 fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     // Empty original uppers have no planned control vertex. An original
     // invocation of an empty upper still owns a scope, even with no leaves.
-    let mut empty_plan = distributed_control_state().floorplan.unwrap();
-    empty_plan.regions.clear();
-    empty_plan.routes.clear();
     for has_scope in [false, true] {
         let source = design(
             "top",
@@ -1178,7 +1184,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         let mut state = prepare(source, &[&module_src("top", &[HANDSHAKE])]);
         state.flat_projection =
             Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-        state.floorplan = Some(empty_plan.clone());
+        state.floorplan = Some(common::empty_floorplan((2, 1)));
         if has_scope {
             reject_preserving_modules(state, &["missing global controller placement"]);
         } else {
@@ -1189,47 +1195,41 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     }
 
     // Matching RTL widths cannot turn a stream declaration into a scalar.
-    let mut stream = distributed_control_state();
+    let valid = distributed_control_state();
+    let mut stream = valid.clone();
     stream.design.tasks.get_mut("worker").unwrap().ports[0].cat = tapa_ir::ArgCategory::Istream;
     let mismatch = "a scalar argument cannot bind the `istream` port `worker.count`";
     reject_preserving_modules(stream.clone(), &[mismatch]);
     stream.floorplan = None;
     reject_preserving_modules(stream, &[mismatch]);
 
-    let mut missing = distributed_control_state();
+    let mut missing = valid.clone();
     // Preparing a custom RTL shell before this failure must leave no header behind.
     missing.design.tasks.get_mut("worker").unwrap().synth = tapa_ir::SynthTarget::Ignore;
     missing.module_map.remove("worker");
     missing.floorplan.as_mut().unwrap().routes.remove(1);
     reject_preserving_modules(missing, &["missing its Reset route"]);
 
-    let reject_plan = |change: fn(&mut tapa_ir::FloorplanResult), expected| {
-        let mut state = distributed_control_state();
-        change(state.floorplan.as_mut().unwrap());
-        reject_preserving_modules(state, &[expected]);
-    };
-    reject_plan(
-        |plan| plan.routes.push(plan.routes[0].clone()),
-        "more than one Launch route",
-    );
-    reject_plan(
-        |plan| plan.routes[0].route.reverse(),
-        "inconsistent direction",
-    );
+    reject_plan(&valid, "more than one Launch route", |plan| {
+        plan.routes.push(plan.routes[0].clone());
+    });
+    reject_plan(&valid, "inconsistent direction", |plan| {
+        plan.routes[0].route.reverse();
+    });
     // Equal latencies and endpoints do not imply equal register placement.
     reject_plan(
-        |plan| plan.routes[1].reg_regions[0] = (1, 0),
+        &valid,
         "Launch and Reset routes must be identical",
-    );
-    reject_plan(
         |plan| {
-            plan.regions
-                .insert("control_s_axi_U".into(), tapa_ir::Coor::slot(0, 0));
+            plan.routes[1].reg_regions[0] = (1, 0);
         },
-        "unexpected control_s_axi_U placement",
     );
+    reject_plan(&valid, "unexpected control_s_axi_U placement", |plan| {
+        plan.regions
+            .insert("control_s_axi_U".into(), tapa_ir::Coor::slot(0, 0));
+    });
 
-    let mut missing_s_axi = distributed_control_state();
+    let mut missing_s_axi = valid;
     missing_s_axi.module_map.insert(
         "top".to_string(),
         parse_module(&module_src(
@@ -1266,17 +1266,25 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
     }
 }
 
-#[test]
-fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
-    let mut state = direct_axi_state(Some(direct_axi_routes()));
-    let floorplan = state.floorplan.as_mut().unwrap();
-    let control = common::control_floorplan(
+/// The global controller and HBM occupy slot 1. The child and its local
+/// controller occupy slot 0. Data routes precede control routes.
+fn memory_floorplan(
+    instance: &str,
+    routes: impl IntoIterator<Item = PipelineRoute>,
+) -> FloorplanResult {
+    let mut plan = common::control_floorplan(
         [(1, 0), (0, 0)],
         PipelineScheme::Single,
-        &[("reader#0", true)],
+        &[(instance, true)],
     );
-    floorplan.regions.extend(control.regions);
-    floorplan.routes.extend(control.routes);
+    plan.routes.splice(0..0, routes);
+    plan
+}
+
+#[test]
+fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
+    let mut state = direct_axi_state(None);
+    state.floorplan = Some(memory_floorplan("reader#0", direct_axi_routes()));
 
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
@@ -1298,7 +1306,7 @@ fn axi_route(
     scheme: PipelineScheme,
     registers: usize,
 ) -> PipelineRoute {
-    use tapa_ir::{MemoryBank, RoutedChannel};
+    use tapa_ir::MemoryBank;
     let route = match channel {
         AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
             vec![(0, 0), (1, 0)]
@@ -1373,7 +1381,6 @@ fn direct_axi_state_with(
     reader_src: &str,
 ) -> TopologyWithRtl {
     use std::collections::BTreeMap;
-    use tapa_ir::FloorplanResult;
 
     let port = |name| typed_mmap_port(name, "int*", element_width);
     let [mut top, reader] = memory_tasks("reader", port("mem"), port("data"), 1);
@@ -1387,13 +1394,37 @@ fn direct_axi_state_with(
         ],
     );
     state.floorplan = routes.map(|routes| FloorplanResult {
-        device: "u280".to_string(),
-        grid: (2, 1),
         regions: BTreeMap::from([(direct_axi_endpoint().instance, tapa_ir::Coor::slot(0, 0))]),
         routes,
-        slot_usage: BTreeMap::new(),
+        ..common::empty_floorplan((2, 1))
     });
     state
+}
+
+/// Each enabled channel has one pipeline. Both address channels need
+/// one driver per optional output, even when only reads are routed.
+#[track_caller]
+fn check_axi_pipelines(top: &str, bus: &str, enabled: &[&str]) {
+    let pipelines = top.matches("tapa_hs_pipeline #(").count();
+    assert_eq!(pipelines, enabled.len(), "{top}");
+    assert_eq!(top.matches(".DEPTH(2)").count(), pipelines, "{top}");
+    for channel in ["ar", "r", "aw", "w", "b"] {
+        let name = format!("__tapa_axi_{bus}_{channel}");
+        let expected = usize::from(enabled.contains(&channel));
+        assert_eq!(top.matches(&name).count(), expected, "{name}\n{top}");
+    }
+    for channel in ["AW", "AR"] {
+        for (signal, value) in [
+            ("LOCK", "1'b0"),
+            ("CACHE", "4'b0011"),
+            ("PROT", "3'b000"),
+            ("QOS", "4'b0000"),
+        ] {
+            let assign = format!("assign m_axi_{bus}_{channel}{signal} =");
+            assert_eq!(top.matches(&assign).count(), 1, "{assign}\n{top}");
+            check(top, &[&format!("{assign} {value};")], &[]);
+        }
+    }
 }
 
 #[test]
@@ -1402,37 +1433,11 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
     let manifest = generate_manifest(&mut state);
     let top_v = rtl_file(&manifest, "top.v");
 
-    assert_eq!(top_v.matches("tapa_hs_pipeline #(").count(), 5, "{top_v}");
-    check(
-        top_v,
-        &[
-            "__tapa_axi_mem_ar",
-            "__tapa_axi_mem_r",
-            "__tapa_axi_mem_aw",
-            "__tapa_axi_mem_w",
-            "__tapa_axi_mem_b",
-        ],
-        &[],
-    );
+    check_axi_pipelines(top_v, "mem", &["ar", "r", "aw", "w", "b"]);
     for body_level in 0..5 {
         check(top_v, &[format!(".BODY_LEVEL({body_level})").as_str()], &[]);
     }
-    assert_eq!(top_v.matches(".DEPTH(2)").count(), 5, "{top_v}");
     check(top_v, &[".m_axi_data_ARADDR(__tapa_axi_mem_child_ARADDR)", ".if_full_n(__tapa_axi_mem_child_ARREADY)", ".if_write(__tapa_axi_mem_child_ARVALID)", ".if_empty_n(m_axi_mem_ARVALID)", ".if_read(m_axi_mem_ARREADY)", ".if_full_n(m_axi_mem_RREADY)", ".if_write(m_axi_mem_RVALID)", ".if_empty_n(__tapa_axi_mem_child_RVALID)", ".if_read(__tapa_axi_mem_child_RREADY)", ".if_din({__tapa_axi_mem_child_ARADDR, __tapa_axi_mem_child_ARBURST, __tapa_axi_mem_child_ARID, __tapa_axi_mem_child_ARLEN, __tapa_axi_mem_child_ARSIZE})", "output wire [2:0] m_axi_mem_ARID"], &[]);
-    check(
-        top_v,
-        &[
-            "assign m_axi_mem_AWLOCK = 1'b0",
-            "assign m_axi_mem_AWCACHE = 4'b0011",
-            "assign m_axi_mem_AWPROT = 3'b000",
-            "assign m_axi_mem_AWQOS = 4'b0000",
-            "assign m_axi_mem_ARLOCK = 1'b0",
-            "assign m_axi_mem_ARCACHE = 4'b0011",
-            "assign m_axi_mem_ARPROT = 3'b000",
-            "assign m_axi_mem_ARQOS = 4'b0000",
-        ],
-        &[],
-    );
 }
 
 /// HLS gives an mmap of 96-bit elements a 128-bit M-AXI bus, as AXI moves a
@@ -1486,17 +1491,10 @@ fn generated_axi_rejects_conflicting_upper_ports() {
     for declaration in ["input [127:0]", "output [63:0]", "output [4294967295:0]"] {
         let child = reader_module(128);
         let mut state = direct_axi_state_with(None, 96, &child);
-        let pin = parse_module(&format!(
-            "module top({declaration} m_axi_mem_WDATA); endmodule"
-        ));
-        std::sync::Arc::make_mut(state.module_map.get_mut("top").unwrap())
-            .ports
-            .extend(pin.ports);
-        let error = generate_rtl(&mut state).expect_err("incompatible top pin");
-        check(
-            &error.to_string(),
+        add_top_pin(&mut state, &format!("{declaration} m_axi_mem_WDATA"));
+        reject_preserving_modules(
+            state,
             &["module `top`", "output wire [127:0] m_axi_mem_WDATA"],
-            &[],
         );
     }
 }
@@ -1517,37 +1515,29 @@ fn test_generate_rtl_co_located_direct_axi_preserves_original_wiring() {
 
 #[test]
 fn test_generate_rtl_rejects_incomplete_or_inconsistent_direct_axi_routes() {
-    let mut cases = Vec::new();
-
-    let mut partial = direct_axi_routes();
-    partial.pop();
-    cases.push((partial, "partial AXI route set"));
-
-    let mut duplicate = direct_axi_routes();
-    duplicate.push(duplicate[0].clone());
-    cases.push((duplicate, "more than one ReadAddress route"));
-
-    let mut unknown = direct_axi_routes();
-    if let tapa_ir::RoutedChannel::Axi { endpoint, .. } = &mut unknown[0].channel {
-        endpoint.top_port = "other".to_string();
-    }
-    cases.push((unknown, "unknown direct M-AXI endpoint"));
-
-    let mut outside = direct_axi_routes();
-    outside[0].reg_regions.push((1, 1));
-    cases.push((outside, "Body region `SLOT_X1Y1` is not on its route"));
-
-    let mut reversed = direct_axi_routes();
-    reversed[0].route.reverse();
-    cases.push((reversed, "route must start at child slot"));
-
-    for (routes, expected) in cases {
-        let error = generate_rtl(&mut direct_axi_state(Some(routes))).unwrap_err();
-        assert!(
-            error.to_string().contains(expected),
-            "expected '{expected}', got {error}"
-        );
-    }
+    let valid = direct_axi_state(Some(direct_axi_routes()));
+    reject_plan(&valid, "partial AXI route set", |plan| {
+        plan.routes.pop();
+    });
+    reject_plan(&valid, "more than one ReadAddress route", |plan| {
+        plan.routes.push(plan.routes[0].clone());
+    });
+    reject_plan(&valid, "unknown direct M-AXI endpoint", |plan| {
+        let RoutedChannel::Axi { endpoint, .. } = &mut plan.routes[0].channel else {
+            panic!("expected an AXI channel");
+        };
+        endpoint.top_port = "other".into();
+    });
+    reject_plan(
+        &valid,
+        "Body region `SLOT_X1Y1` is not on its route",
+        |plan| {
+            plan.routes[0].reg_regions.push((1, 1));
+        },
+    );
+    reject_plan(&valid, "route must start at child slot", |plan| {
+        plan.routes[0].route.reverse();
+    });
 }
 
 #[test]
@@ -1916,6 +1906,31 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
     );
 }
 
+/// A one-bit client and a two-bit client share a crossbar. Only the
+/// narrow client's outgoing IDs need zero extension.
+#[track_caller]
+fn check_crossbar_ids(top: &str, child: &str, narrow: &str, wide: &str) {
+    for id in ["ARID", "AWID", "BID", "RID"] {
+        let signal = format!("{narrow}_{id}");
+        check(
+            top,
+            &[
+                &format!("wire [1:0] {signal};"),
+                &format!(".{child}_{id}({signal}[0:0])"),
+                &format!(".m_axi_data_{id}({wide}_{id})"),
+            ],
+            &[&format!(".{child}_{id}({signal})")],
+        );
+    }
+    for id in ["ARID", "AWID"] {
+        check(
+            top,
+            &[&format!("assign {narrow}_{id}[1:1] = 1'd0;")],
+            &[&format!("assign {wide}_{id}[1:1]")],
+        );
+    }
+}
+
 #[test]
 fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
     let leaf = mmap_leaf("leaf", "mmap");
@@ -1937,17 +1952,7 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
     );
 
     let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
-        &[
-            "wire [1:0] m_axi_elems_s0_ARID",
-            "assign m_axi_elems_s0_ARID[1:1] = 1'd0",
-            "assign m_axi_elems_s0_AWID[1:1] = 1'd0",
-            ".m_axi_mmap_ARID(m_axi_elems_s0_ARID[0:0])",
-            ".m_axi_mmap_BID(m_axi_elems_s0_BID[0:0])",
-        ],
-        &[],
-    );
+    check_crossbar_ids(top_v, "m_axi_mmap", "m_axi_elems_s0", "m_axi_elems_s1");
 }
 
 /// An `async_mmap` bridge on a crossbar slave whose ID wires are wider than
@@ -1970,18 +1975,8 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
         ],
     );
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "wire [1:0] m_axi_mem_s0_ARID;",
-            ".m_axi_ARID(m_axi_mem_s0_ARID[0:0])",
-            ".m_axi_AWID(m_axi_mem_s0_AWID[0:0])",
-            ".m_axi_BID(m_axi_mem_s0_BID[0:0])",
-            ".m_axi_RID(m_axi_mem_s0_RID[0:0])",
-            "assign m_axi_mem_s0_ARID[1:1] = 1'd0;",
-        ],
-        &[".m_axi_ARID(m_axi_mem_s0_ARID)"],
-    );
+    let top_v = rtl_file(&manifest, "top.v");
+    check_crossbar_ids(top_v, "m_axi", "m_axi_mem_s0", "m_axi_mem_s1");
 }
 
 #[test]
@@ -2007,17 +2002,7 @@ fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
     );
 
     let top_v = rtl_file(&manifest, "VecTop.v");
-    check(
-        top_v,
-        &[
-            "wire [1:0] m_axi_elems_s1_ARID",
-            ".m_axi_data_ARID(m_axi_elems_s0_ARID)",
-            "assign m_axi_elems_s1_ARID[1:1] = 1'd0",
-            ".m_axi_mmap_ARID(m_axi_elems_s1_ARID[0:0])",
-            ".m_axi_mmap_BID(m_axi_elems_s1_BID[0:0])",
-        ],
-        &["assign m_axi_elems_s0_ARID[1:1]"],
-    );
+    check_crossbar_ids(top_v, "m_axi_mmap", "m_axi_elems_s1", "m_axi_elems_s0");
 }
 
 #[test]
@@ -2158,16 +2143,11 @@ fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWith
             port: port.to_owned(),
             top_port: "chan[0]".to_string(),
         };
-        let mut plan = common::control_floorplan(
-            [(1, 0), (0, 0)],
-            PipelineScheme::Single,
-            &[(&endpoint.instance, true)],
-        );
-        plan.regions
-            .insert(async_mmap_bridge_instance_name("chan[0]"), Coor::slot(0, 0));
         let data_routes = [AxiChannel::ReadAddress, AxiChannel::ReadData]
             .map(|channel| axi_route(&endpoint, channel, PipelineScheme::Single, 0));
-        plan.routes.splice(0..0, data_routes);
+        let mut plan = memory_floorplan(&endpoint.instance, data_routes);
+        plan.regions
+            .insert(async_mmap_bridge_instance_name("chan[0]"), Coor::slot(0, 0));
         state.floorplan = Some(plan);
     }
     state
@@ -2552,16 +2532,7 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");
-    assert_eq!(top_v.matches("tapa_hs_pipeline #(").count(), 2, "{top_v}");
-    check(
-        top_v,
-        &["__tapa_axi_chan_0_ar", "__tapa_axi_chan_0_r"],
-        &[
-            "__tapa_axi_chan_0_aw",
-            "__tapa_axi_chan_0_w",
-            "__tapa_axi_chan_0_b",
-        ],
-    );
+    check_axi_pipelines(top_v, "chan_0", &["ar", "r"]);
     check(
         top_v,
         &[
@@ -2581,24 +2552,6 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             "__tapa_axi_chan_0_child_AWLOCK",
         ],
     );
-    check(
-        top_v,
-        &[
-            "assign m_axi_chan_0_ARLOCK = 1'b0",
-            "assign m_axi_chan_0_ARCACHE = 4'b0011",
-            "assign m_axi_chan_0_ARPROT = 3'b000",
-            "assign m_axi_chan_0_ARQOS = 4'b0000",
-            "assign m_axi_chan_0_AWCACHE = 4'b0011",
-        ],
-        &[],
-    );
-    // One driver for each optional address output, routed channel or not.
-    for channel in ["AR", "AW"] {
-        for signal in ["LOCK", "CACHE", "PROT", "QOS"] {
-            let assign = format!("assign m_axi_chan_0_{channel}{signal} =");
-            assert_eq!(top_v.matches(&assign).count(), 1, "{assign}\n{top_v}");
-        }
-    }
 
     // Rebinding private nets must reach both ends of the bridge and leave
     // the hierarchy names used by XDC intact.
@@ -2609,8 +2562,11 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
     state
         .module_map
         .insert("top".into(), parse_module(&source).into());
+    let rebound = generate_manifest(&mut state);
+    let top = rtl_file(&rebound, "top.v");
+    check_axi_pipelines(top, "chan_0", &["ar", "r"]);
     check(
-        rtl_file(&generate_manifest(&mut state), "top.v"),
+        top,
         &[
             "wire __tapa_axi_chan_0_child_ARADDR;",
             ".m_axi_ARADDR(__tapa_axi__chan_0_child_ARADDR)",

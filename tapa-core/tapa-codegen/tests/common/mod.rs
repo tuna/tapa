@@ -26,6 +26,17 @@ pub fn parse_module(src: &str) -> VerilogModule {
     VerilogModule::parse(src).expect("valid Verilog")
 }
 
+pub fn empty_floorplan(grid: (u32, u32)) -> tapa_ir::FloorplanResult {
+    use std::collections::BTreeMap;
+    tapa_ir::FloorplanResult {
+        device: "u280".into(),
+        grid,
+        regions: BTreeMap::new(),
+        routes: Vec::new(),
+        slot_usage: BTreeMap::new(),
+    }
+}
+
 /// Global controller in the first slot, leaves and their controllers in
 /// the second. Joined leaves return Completion, including those whose
 /// enclosing scope is detached.
@@ -34,24 +45,25 @@ pub fn control_floorplan(
     scheme: tapa_ir::PipelineScheme,
     children: &[(&str, bool)],
 ) -> tapa_ir::FloorplanResult {
-    use std::collections::BTreeMap;
     use tapa_ir::{
         global_controller_instance_name, local_controller_instance_name,
         ControlChannel::{Completion, Launch, Reset},
-        Coor, FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
+        Coor, PipelineRoute, PipelineScheme, RoutedChannel,
     };
     let central = Coor::slot(global.0, global.1);
     let remote = Coor::slot(leaf.0, leaf.1);
-    let mut regions = BTreeMap::from([(global_controller_instance_name().into(), central)]);
-    let mut routes = Vec::new();
+    let mut plan = empty_floorplan((2, 1));
+    plan.regions
+        .insert(global_controller_instance_name().into(), central);
     for &(instance, joined) in children {
-        regions.insert(instance.into(), remote);
-        regions.insert(local_controller_instance_name(instance), remote);
+        plan.regions.insert(instance.into(), remote);
+        plan.regions
+            .insert(local_controller_instance_name(instance), remote);
         for channel in [Launch, Reset]
             .into_iter()
             .chain(joined.then_some(Completion))
         {
-            routes.push(PipelineRoute {
+            plan.routes.push(PipelineRoute {
                 channel: RoutedChannel::Control {
                     instance: instance.into(),
                     channel,
@@ -70,13 +82,7 @@ pub fn control_floorplan(
             });
         }
     }
-    FloorplanResult {
-        device: "u280".into(),
-        grid: (2, 1),
-        regions,
-        routes,
-        slot_usage: BTreeMap::new(),
-    }
+    plan
 }
 
 // ── Shared module-source fixtures ───────────────────────────────────
