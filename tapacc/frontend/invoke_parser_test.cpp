@@ -124,7 +124,7 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
 }
 
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     constexpr char label[] = "other";
     void Worker(int value) {}
     void Top() {
@@ -138,8 +138,7 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
           .invoke<-1, 1>(Worker, "part\0tail", 42)
           .invoke<-1, 1>(Worker, "\0tail", 42);
     }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 9u);
   EXPECT_EQ(instances[0].name, "worker_0");
@@ -179,11 +178,10 @@ TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
 }
 
 TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1, -1>(Worker, 1).invoke<-1, 0>(Worker, 2); }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   EXPECT_TRUE(p.Upper("Top").instances.empty());
   EXPECT_NE(p.builder.FindTask("Worker"), nullptr);
   EXPECT_TRUE(p.warnings.empty());
@@ -193,12 +191,11 @@ TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
 // it sits in the chain, so positions follow the source across task names
 // and count every lane of a vectorized invoke.
 TEST(InvokeParser, PositionsFollowTheInvokeChain) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Worker(int value) {}
     void Other() {}
     void Top() { tapa::task().invoke(Other).invoke<0, 2>(Worker, 1).invoke(Other); }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& others = p.Instances("Top", "Other");
   const auto& workers = p.Instances("Top", "Worker");
   ASSERT_EQ(others.size(), 2u);
@@ -254,18 +251,17 @@ TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
   // The name-only overload specializes as [Func, name_size] with an empty
   // Args pack; reading template arguments positionally would misread the
   // name's length as a vector length and spawn one instance per character.
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Worker() {}
     void Top() { tapa::task().invoke(Worker, "worker"); }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
 }
 
 TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Source(tapa::ostream<int>& out, int n) {}
     void Sink(tapa::istream<int>& in, tapa::mmap<int> mem, int n) {}
     void Top(tapa::mmap<int> mem, int n) {
@@ -274,8 +270,7 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
           .invoke((Source), ("source"), (q[0]), (n))
           .invoke((Sink), (q[0]), (mem), (n));
     }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const Instance& source = p.Instances("Top", "Source").at(0);
   EXPECT_EQ(source.name, "source");
   EXPECT_EQ(BoundArg(source, "out"), "q[0]");
@@ -287,11 +282,10 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
 }
 
 TEST(InvokeParser, ModeWithNameKeepsBoth) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1>(Worker, "worker", 42); }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& instances = p.Instances("Top", "Worker");
   ASSERT_EQ(instances.size(), 1u);
   EXPECT_EQ(instances[0].name, "worker");
@@ -384,11 +378,10 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
 }
 
 TEST(InvokeParser, ConstantUsesChildPortWidth) {
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Worker(short value) {}
     void Top() { tapa::task().invoke(Worker, -1); }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& arg =
       BoundArg<ConstantArg>(p.Instances("Top", "Worker")[0], "value");
   EXPECT_EQ(arg.width, 16u);
@@ -426,7 +419,7 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
   // The recorded bits exercise conversions to the child port's type.
   // `invoke` binds `Args&&...`, so nothing in the AST narrows these -- the
   // frontend asks clang to.
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Narrow(unsigned char value) {}
     void Signed(signed char value) {}
     void Flag(bool value) {}
@@ -456,8 +449,7 @@ TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
           .invoke(Double, kHigh)
           .invoke(Float, kNegative);
     }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   auto value_of = [&](const char* task, unsigned index = 0) {
     return BoundArg<ConstantArg>(p.Instances("Top", task)[index], "value")
         .value;
@@ -493,7 +485,7 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
   // so the 64-bit pattern of -1 used to reach the graph whole, as a
   // constant that does not fit its own width; a port wider than the graph's
   // 64-bit constant form cannot take one at all.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("wrap", R"cpp(
     namespace tapa {
     template <int W>
     struct u {
@@ -512,8 +504,7 @@ TEST(InvokeParser, ConstantWrapsToAnArbitraryPrecisionPortWidth) {
     void Top() {
       tapa::task().invoke(Signed, -1).invoke(Unsigned, 70000).invoke(Wide, 1);
     }
-  )cpp";
-  const auto run = RunTop("wrap", kCode);
+  )cpp");
   ASSERT_THAT(run.diags,
               MessageSubstrings("128-bit task port 'value' does not fit"))
       << run.json;
@@ -586,7 +577,7 @@ TEST(InvokeParser, InstancesAndArgs) {
 }
 
 TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
-  constexpr char kForward[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     using Scalar = float;
     enum class Mode : unsigned { First };
     void Float(const Scalar value) {}
@@ -595,13 +586,12 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
     void Top(const float value, int integer, Mode mode) {
       tapa::task().invoke(Float, value).invoke(Integer, integer).invoke(Enum, mode);
     }
-  )cpp";
-  auto p = ParseCode(kForward);
+  )cpp");
   EXPECT_EQ(BoundArg(p.Instances("Top", "Float")[0], "value"), "value");
   EXPECT_EQ(BoundArg(p.Instances("Top", "Integer")[0], "value"), "integer");
   EXPECT_EQ(BoundArg(p.Instances("Top", "Enum")[0], "value"), "mode");
 
-  constexpr char kConvert[] = R"cpp(
+  auto run = RunTop("scalar_conversion", R"tapa(
     enum class Mode : unsigned { First };
     void Float(float value) {}
     void Double(double value) {}
@@ -627,8 +617,7 @@ TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
           .invoke(UnsignedWide, unsigned_value)
           .invoke(Enum, unsigned_value);
     }
-  )cpp";
-  auto run = RunTop("scalar_conversion", kConvert);
+  )tapa");
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 12u);
@@ -644,7 +633,7 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
   // only an equal width, as between builtin integers; a real design
   // (tests/regression/serpens-32ch) hands `int` to `tapa::u<32>` and
   // `short` to `tapa::u<16>`.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("arbitrary_int", R"cpp(
     namespace tapa {
     template <int W>
     struct u {
@@ -670,8 +659,7 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
           .invoke(Word, half)
           .invoke(Signed, odd);
     }
-  )cpp";
-  const auto run = RunTop("arbitrary_int", kCode);
+  )cpp");
   // Only the two width changes are rejected.
   ASSERT_THAT(run.diags, SizeIs(2));
   EXPECT_THAT(run.diags,
@@ -683,7 +671,7 @@ TEST(InvokeParser, ArbitraryPrecisionIntsForwardAtTheirDeclaredWidth) {
 }
 
 TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("floating_constant", R"cpp(
     using Scalar = float;
     constexpr Scalar kGlobal = 1.5f;
     const double kDouble = 2.5;
@@ -698,8 +686,7 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
           .invoke(Float, runtime)
           .invoke(Double, wide);
     }
-  )cpp";
-  const auto run = RunTop("floating_constant", kCode);
+  )cpp");
   EXPECT_FALSE(run.ok);
   ASSERT_THAT(run.diags, SizeIs(3));
   EXPECT_THAT(run.diags,
@@ -710,7 +697,7 @@ TEST(InvokeParser, FloatingConstantsCannotBecomeRuntimeBindings) {
 }
 
 TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("scalar_origin", R"cpp(
     namespace cfg {
     int value = 7;
     }
@@ -722,8 +709,7 @@ TEST(InvokeParser, RuntimeScalarsMustReferToParentParameters) {
           .invoke(Worker, runtime)
           .invoke(Worker, value);
     }
-  )cpp";
-  const auto run = RunTop("scalar_origin", kCode);
+  )cpp");
   EXPECT_FALSE(run.ok);
   // The local copy `runtime` is reported first: hardware would drop it.
   ASSERT_EQ(run.diags.size(), 3u);
@@ -755,7 +741,7 @@ TEST(InvokeParser, NestedScopeStreamDeclIsAnErrorNotSilence) {
 TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
   // Hardware keeps only these, so anything else would silently vanish from
   // the RTL; each computing statement is its own error.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("upper_body", R"cpp(
 #define assert(condition) ((void)(condition))
     void Producer(tapa::ostream<int>& out, int n) {}
     void Consumer(tapa::istream<int>& in, int n) {}
@@ -774,8 +760,7 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       tapa::task().invoke(Producer, q, n).invoke(Consumer, q, n);
       return;
     }
-  )cpp";
-  const auto run = RunTop("upper_body", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, SizeIs(3));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
@@ -786,7 +771,7 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
   // written directly in a body; HLS runs any other invoke as a plain call.
   // Each such invoke is its own error, and one in a leaf is one too. An
   // ignored task's body is its software model and may invoke freely.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("stray_invoke", R"cpp(
     void Leaf(tapa::mmap<int> m) {}
     [[tapa::target("ignore")]] void Model(tapa::mmap<int> m) {
       tapa::task().invoke(Leaf, m);
@@ -810,8 +795,7 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
           Named, d, e);
       tapa::task().invoke(Leaf, f);
     }
-  )cpp";
-  const auto run = RunTop("stray_invoke", kCode);
+  )cpp");
   // Each message names the task whose body holds the stray invoke.
   std::multiset<std::string> strays;
   for (const std::string& diag : run.diags) {
@@ -850,7 +834,7 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
 }
 
 TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("empty_arrays", R"cpp(
     void Read(tapa::istream<int>& in) {}
     void Store(tapa::mmap<int> out) {}
     void Top(tapa::istreams<int, 0>& q, tapa::mmaps<int, 0> mem) {
@@ -860,8 +844,7 @@ TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
           .invoke(Read, q)
           .invoke(Store, mem);
     }
-  )cpp";
-  const auto run = RunTop("empty_arrays", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, MessageSubstrings("empty channel array 'q'",
                                            "empty channel array 'mem'"));
 }
@@ -869,7 +852,7 @@ TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
 TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
   // Hardware binds one fixed channel. A runtime index used to fold to
   // channel 0 and an index past the end to name no channel at all.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("stream_index", R"cpp(
     void Src(tapa::ostream<int>& out) {}
     void Snk(tapa::istream<int>& in) {}
     void Top(int k) {
@@ -883,8 +866,7 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
           .invoke(Snk, q[0])
           .invoke(Snk, q[1]);
     }
-  )cpp";
-  const auto run = RunTop("stream_index", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, SizeIs(2));
   EXPECT_THAT(
       run.diags,
@@ -893,7 +875,7 @@ TEST(InvokeParser, AChannelArrayIndexIsAConstantInsideTheArray) {
 }
 
 TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("operators", R"tapa(
     enum class Mode : int { A = 1, B = 2 };
     constexpr int operator|(Mode a, Mode b) { return int(a) | int(b); }
     struct Table {
@@ -912,8 +894,7 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
           .invoke(Count, table[1])
           .invoke(Snk, q + 0);
     }
-  )cpp";
-  const auto run = RunTop("operators", kCode);
+  )tapa");
   ASSERT_THAT(run.diags, MessageSubstrings("cannot bind"));
   const auto& calls = run.Instances("Top", "Count");
   EXPECT_EQ(BoundArg<ConstantArg>(calls.at(0), "n").value, 3u);
@@ -923,14 +904,13 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
 TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
   // Through a function pointer the callee used to be skipped, so the task
   // silently dropped out of the graph.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("callee", R"cpp(
     void Leaf(tapa::mmap<int> m) {}
     constexpr auto kLeaf = &Leaf;
     void Top(tapa::mmap<int> a, tapa::mmap<int> b, tapa::mmap<int> c) {
       tapa::task().invoke(kLeaf, a).invoke(&Leaf, b).invoke(Leaf, c);
     }
-  )cpp";
-  const auto run = RunTop("callee", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, SizeIs(2));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("must name its task function directly")));
@@ -965,15 +945,14 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
 TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
   // The global has no hardware endpoint. A copy of the array handle shares
   // the channels but starts with its own cursor, so both reads select q[0].
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("stream_identity", R"cpp(
     extern tapa::istreams<int, 2>& q;
     void Read(tapa::istream<int>& in) {}
     void Top(tapa::istreams<int, 2>& q) {
       auto copy = q;
       tapa::task().invoke(Read, ::q[1]).invoke(Read, q).invoke(Read, copy);
     }
-  )cpp";
-  const auto run = RunTop("stream_identity", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, MessageSubstrings("a port of the parent task",
                                            "'q[0]' consumed more than once"));
 }
@@ -982,7 +961,7 @@ TEST(InvokeParser, AStreamPortGoesToOneTask) {
   // A non-top task's stream port is wired through by name, not as a FIFO,
   // so only the top's were checked: a middle task could pass one stream to
   // two readers.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("passed_port", R"cpp(
     void Src(tapa::ostream<int>& out) {}
     void Snk(tapa::istream<int>& in) {}
     void Mid(tapa::istream<int>& in, tapa::ostream<int>& out) {
@@ -994,8 +973,7 @@ TEST(InvokeParser, AStreamPortGoesToOneTask) {
       tapa::stream<int> b;
       tapa::task().invoke(Src, a).invoke(Mid, a, b).invoke(Snk, b);
     }
-  )cpp";
-  const auto run = RunTop("passed_port", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, MessageSubstrings(
                              "stream port 'in' is passed to more than one",
                              "stream port 'out' is passed to more than one"));
@@ -1006,7 +984,7 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
   // argument; `invoke` reaches the task through a function reference, which
   // applies no default. A wide string is forwarded as a port argument
   // through Args&&, not accepted by the const char (&)[N] name overload.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("arity", R"cpp(
     void Leaf(tapa::mmap<int> m, int n = 4);
     void Leaf(tapa::mmap<int> m, int n) {}
     void Top(tapa::mmap<int> a, tapa::mmap<int> b, int n) {
@@ -1015,8 +993,7 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
           .invoke(Leaf, L"wide", b, n)
           .invoke(Leaf, "named", b, n);
     }
-  )cpp";
-  const auto run = RunTop("arity", kCode);
+  )cpp");
   ASSERT_THAT(run.diags,
               MessageSubstrings(
                   "invoke binds 1 port arguments to task 'Leaf', which has 2",
@@ -1027,14 +1004,13 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
 TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
   // A local copy of the parent's mmap used to bind by its own name, which
   // names no port of the parent.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("memory_origin", R"cpp(
     void Fill(tapa::mmap<int> m) {}
     void Top(tapa::mmap<int> m, tapa::mmap<int> other, tapa::istreams<int, 1>& q) {
       tapa::mmap<int> copy = m;
       tapa::task().invoke(Fill, copy).invoke(Fill, other).invoke(Fill, q[0]);
     }
-  )cpp";
-  const auto run = RunTop("memory_origin", kCode);
+  )cpp");
   ASSERT_THAT(run.diags,
               MessageSubstrings("memory argument 'copy' for task port 'm' "
                                 "must name a parent task parameter",
@@ -1046,7 +1022,7 @@ TEST(InvokeParser, MemoryArgumentsNameParentParameters) {
 TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
   // A FIFO of depth 0 never takes a token (software simulation blocks its
   // writer forever), and used to pass on to the hardware as is.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("depth", R"cpp(
     void Src(tapa::ostream<int>& out) {}
     void Snk(tapa::istream<int>& in) {}
     void Top() {
@@ -1062,8 +1038,7 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
           .invoke(Src, ok)
           .invoke(Snk, ok);
     }
-  )cpp";
-  const auto run = RunTop("depth", kCode);
+  )cpp");
   ASSERT_THAT(
       run.diags,
       MessageSubstrings("stream 'q' has depth 0", "stream 'qs' has depth 0",
@@ -1074,13 +1049,12 @@ TEST(InvokeParser, AStreamHoldsAtLeastOneElement) {
 TEST(InvokeParser, AnMmapsRegionIsNotBoundByIndex) {
   // `mmaps::operator[]` returns a reference, so an indexed region fell to
   // the generic message, which says an mmap channel is what it wants.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("mmaps_index", R"cpp(
     void Fill(tapa::mmap<int> m) {}
     void Top(tapa::mmaps<int, 2> ms) {
       tapa::task().invoke(Fill, ms[0]).invoke(Fill, ms);
     }
-  )cpp";
-  const auto run = RunTop("mmaps_index", kCode);
+  )cpp");
   ASSERT_FALSE(run.diags.empty()) << run.json;
   EXPECT_THAT(run.diags.front(),
               HasSubstr("a region of tapa::mmaps cannot be bound by index"));
@@ -1090,7 +1064,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   // Each port of the child binds the parent's port in the same place, even
   // after the parent handed a region to a task of its own: the child hands
   // its regions out afresh from the first.
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Fill(tapa::mmap<int> m) {}
     void Mid(tapa::mmaps<int, 2> ms, tapa::hmap<int, 2, 1024> hm) {
       tapa::task().invoke<0, 2>(Fill, ms).invoke(Fill, hm);
@@ -1098,8 +1072,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
     void Top(tapa::mmaps<int, 2> a, tapa::hmap<int, 2, 1024> h) {
       tapa::task().invoke(Fill, a).invoke(Mid, a, h);
     }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const Instance& mid = p.Instances("Top", "Mid").at(0);
   ASSERT_EQ(mid.args.size(), 3u);
   const auto tasks = p.Graph().at("tasks");
@@ -1122,7 +1095,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
 }
 
 TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("whole_memory", R"cpp(
     void Fill(tapa::mmap<int> m) {}
     void Mid(tapa::mmaps<int, 2> ms) { tapa::task().invoke<0, 2>(Fill, ms); }
     void Map(tapa::hmap<int, 2, 1024> hm) { tapa::task().invoke(Fill, hm); }
@@ -1131,8 +1104,7 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
       tapa::mmaps<int, 2> copy = b;
       tapa::task().invoke(Mid, a).invoke(Map, h).invoke(Mid, copy).invoke(Mid, b);
     }
-  )cpp";
-  const auto run = RunTop("whole_memory", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, MessageSubstrings(
                              "'a' for task port 'ms' must name a parent task "
                              "parameter of type 'tapa::mmaps<int, 2>'",
@@ -1143,7 +1115,7 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
 }
 
 TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("upper_template", R"cpp(
     template <int N>
     void Fill(tapa::ostream<int>& out) {}
     void Drain(tapa::istream<int>& in) {}
@@ -1155,8 +1127,7 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
       tapa::stream<int> q;
       tapa::task().invoke(Pipe<4>, q).invoke(Drain, q);
     }
-  )cpp";
-  const auto run = RunTop("upper_template", kCode);
+  )cpp");
   ASSERT_FALSE(run.diags.empty());
   EXPECT_THAT(run.diags.front(),
               HasSubstr("upper task 'Pipe' is instantiated from a template"));
@@ -1164,7 +1135,7 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
   // An explicit specialization spells its own body, a task like any other:
   // its invokes are its own, next to a primary template that has other
   // ones.
-  constexpr char kExplicit[] = R"cpp(
+  const auto spec = RunTop("upper_spec", R"cpp(
     void Fill(tapa::ostream<int>& out) {}
     void Drain(tapa::istream<int>& in) {}
     template <int N>
@@ -1179,8 +1150,7 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
       tapa::stream<int> q;
       tapa::task().invoke(Pipe<4>, q).invoke(Drain, q);
     }
-  )cpp";
-  const auto spec = RunTop("upper_spec", kExplicit);
+  )cpp");
   ASSERT_TRUE(spec.ok);
   const nlohmann::json graph = spec.Graph();
   std::string pipe;
@@ -1196,7 +1166,7 @@ TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
   // Software simulation would share one set of channels between the two
   // ports, whether of two tasks or of one; hardware gives each its own. A
   // tapa::mmap may go to both.
-  constexpr char kCode[] = R"cpp(
+  const auto run = RunTop("handed_on", R"cpp(
     void Worker(tapa::async_mmap<float>& mem) {}
     void Pair(tapa::async_mmap<float>& x, tapa::async_mmap<float>& y) {}
     void Twice(tapa::async_mmap<float>& mem) {
@@ -1209,8 +1179,7 @@ TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
     void Top(tapa::mmap<float> a, tapa::mmap<float> b, tapa::mmap<float> c) {
       tapa::task().invoke(Twice, a).invoke(Both, b).invoke(Shared, c);
     }
-  )cpp";
-  const auto run = RunTop("handed_on", kCode);
+  )cpp");
   ASSERT_THAT(run.diags, SizeIs(2));
   EXPECT_THAT(run.diags, Each(HasSubstr("'mem' is handed on more than once")));
 }
@@ -1219,7 +1188,7 @@ TEST(InvokeParser, MultiDeclaratorStreamDeclCollectsEveryDeclarator) {
   // `tapa::stream<float> a("a"), b("b");` is user-exercised (see
   // tests/functional/multi-file); every declarator must be collected — a
   // first-declarator-only walk would silently drop the rest of the statement.
-  constexpr char kCode[] = R"cpp(
+  auto p = ParseCode(R"cpp(
     void Producer(tapa::ostream<float>& out) {}
     void Consumer(tapa::istream<float>& in) {}
     void Top() {
@@ -1230,8 +1199,7 @@ TEST(InvokeParser, MultiDeclaratorStreamDeclCollectsEveryDeclarator) {
           .invoke(Producer, q2)
           .invoke(Consumer, q2);
     }
-  )cpp";
-  auto p = ParseCode(kCode);
+  )cpp");
   const auto& top = p.Upper("Top");
   ASSERT_EQ(top.streams.size(), 2u);
   EXPECT_EQ(top.streams.at("q1").depth, 8u);
