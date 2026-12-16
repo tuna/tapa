@@ -18,54 +18,73 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use tapa_rtl::port::{Direction, Width};
 use tapa_rtl::VerilogModule;
 
 use crate::error::{CliError, Result};
 
-/// Deserialised shape of `<work_dir>/templates_info.json` — a mapping
-/// from task (module) name to its typed port list (only the keys are
-/// consulted: the port-shape check runs against the generated
-/// placeholder Verilog).
-pub(super) type TemplatesInfo = BTreeMap<String, Vec<tapa_ir::Port>>;
+/// Validate the persisted port lists, but compare RTL against the actual
+/// generated headers, including handshake and protocol ports.
+type Templates = BTreeMap<String, Vec<tapa_ir::Port>>;
 
-/// Load `<work_dir>/templates_info.json` if it exists; otherwise
-/// return an empty map. Synth may not emit any template entries when no
-/// task uses `target("ignore")`.
-pub(super) fn load_templates_info(work_dir: &Path) -> Result<TemplatesInfo> {
-    let path = work_dir.join("templates_info.json");
-    if !path.exists() {
-        return Ok(TemplatesInfo::new());
-    }
-    let raw = fs_err::read_to_string(&path)?;
-    let parsed: TemplatesInfo = serde_json::from_str(&raw)?;
-    Ok(parsed)
-}
-
-/// Warn about `target("ignore")` tasks whose generated port shell is still
-/// what will be packaged.
-///
-/// The shell has an empty module body, so an artifact containing one is a
-/// stub: it elaborates but does nothing, so warn that simulation will not
-/// compute the task. A file that matches `<work_dir>/template/<module>.v`
-/// byte for byte was not overlaid by `--custom-rtl`.
-pub(super) fn warn_unimplemented_templates(
+/// Check the entire overlay before copying the first file. Keep a later
+/// file's comparison independent of any earlier replacement.
+pub(super) fn apply_pack_overlays(
     work_dir: &Path,
     rtl_dir: &Path,
-    templates_info: &TemplatesInfo,
-) {
-    let mut unimplemented = Vec::new();
-    for module in templates_info.keys() {
-        let file = format!("{module}.v");
-        let generated = work_dir.join("template").join(&file);
-        let packaged = rtl_dir.join(&file);
-        let (Ok(generated), Ok(packaged)) = (fs_err::read(&generated), fs_err::read(&packaged))
-        else {
-            continue;
-        };
-        if generated == packaged {
-            unimplemented.push(module.as_str());
+    paths: &[PathBuf],
+) -> Result<()> {
+    let info = work_dir.join("templates_info.json");
+    let templates = if info.exists() {
+        serde_json::from_str(&fs_err::read_to_string(info)?)?
+    } else {
+        Templates::new()
+    };
+    let generated = work_dir.join("template");
+    let files = expand_custom_rtl_paths(paths)?;
+    if !files.is_empty() && !rtl_dir.is_dir() {
+        return Err(CliError::InvalidArg(format!(
+            "--custom-rtl requires the RTL directory `{}` to exist",
+            rtl_dir.display()
+        )));
+    }
+    for path in &files {
+        check_custom_rtl_format(path, &generated, &templates);
+    }
+    for src in files {
+        let file_name = src.file_name().ok_or_else(|| {
+            CliError::InvalidArg(format!(
+                "--custom-rtl path `{}` has no file name",
+                src.display()
+            ))
+        })?;
+        let dest = rtl_dir.join(file_name);
+        if copy_overlay(&src, &dest)? {
+            log::info!("custom-rtl: using {} for {}", src.display(), dest.display());
+        } else {
+            log::info!(
+                "custom-rtl: added {} from {}",
+                dest.display(),
+                src.display()
+            );
         }
     }
+    warn_unimplemented_templates(&templates, &generated, rtl_dir);
+    Ok(())
+}
+
+/// Shells elaborate but do no computation. Warn about byte-identical
+/// copies left in the final tree, even when no overlay was supplied.
+fn warn_unimplemented_templates(templates: &Templates, generated: &Path, rtl_dir: &Path) {
+    let unimplemented: Vec<_> = templates
+        .keys()
+        .filter_map(|module| {
+            let file = format!("{module}.v");
+            let template = fs_err::read(generated.join(&file));
+            let packaged = fs_err::read(rtl_dir.join(file));
+            (template.ok()? == packaged.ok()?).then_some(module.as_str())
+        })
+        .collect();
     if unimplemented.is_empty() {
         return;
     }
@@ -81,87 +100,33 @@ pub(super) fn warn_unimplemented_templates(
     );
 }
 
-/// Expand user-supplied `--custom-rtl` CLI paths. Files are accepted
-/// verbatim; directories are walked recursively for any regular-file
-/// entries.
-fn expand_custom_rtl_paths(rtl_paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut out = Vec::<PathBuf>::new();
-    for path in rtl_paths {
-        if !path.exists() {
-            return Err(CliError::InvalidArg(format!(
-                "--custom-rtl path `{}` does not exist",
-                path.display()
-            )));
-        }
-        if path.is_file() {
-            out.push(path.clone());
-            continue;
-        }
-        if path.is_dir() {
-            let start = out.len();
+/// Preserve CLI and directory walk order so later replacements win.
+fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for path in paths {
+        let name = path.display();
+        let metadata = path.metadata().map_err(|_| {
+            CliError::InvalidArg(format!("--custom-rtl path `{name}` does not exist"))
+        })?;
+        if metadata.is_file() {
+            files.push(path.clone());
+        } else if metadata.is_dir() {
+            let start = files.len();
             for file in crate::util::regular_files(path, |_| true) {
-                out.push(file?);
+                files.push(file?);
             }
-            if out.len() == start {
+            if files.len() == start {
                 return Err(CliError::InvalidArg(format!(
-                    "no RTL files found in `{}`",
-                    path.display()
+                    "no RTL files found in `{name}`"
                 )));
             }
-            continue;
-        }
-        return Err(CliError::InvalidArg(format!(
-            "--custom-rtl path `{}` is neither a regular file nor a directory",
-            path.display()
-        )));
-    }
-    Ok(out)
-}
-
-/// Apply a list of custom RTL files to `rtl_dir`, validating each
-/// `.v` file's module-name/port shape against `templates_info`.
-///
-/// Unknown module names are copied as helpers; port-shape mismatches
-/// against known templates only log a warning.
-pub(super) fn apply_custom_rtl(
-    work_dir: &Path,
-    custom_rtl_paths: &[PathBuf],
-    templates_info: &TemplatesInfo,
-) -> Result<()> {
-    let files = expand_custom_rtl_paths(custom_rtl_paths)?;
-    if files.is_empty() {
-        return Ok(());
-    }
-    let rtl_dir = work_dir.join("rtl");
-    if !rtl_dir.is_dir() {
-        return Err(CliError::InvalidArg(format!(
-            "--custom-rtl requires the RTL directory `{}` to exist",
-            rtl_dir.display()
-        )));
-    }
-
-    check_custom_rtl_format(&files, &work_dir.join("template"), templates_info);
-
-    for src in &files {
-        let file_name = src.file_name().ok_or_else(|| {
-            CliError::InvalidArg(format!(
-                "--custom-rtl path `{}` has no file name",
-                src.display()
-            ))
-        })?;
-        let dest = rtl_dir.join(file_name);
-        let replaced = copy_overlay(src, &dest)?;
-        if replaced {
-            log::info!("custom-rtl: using {} for {}", src.display(), dest.display());
         } else {
-            log::info!(
-                "custom-rtl: added {} from {}",
-                dest.display(),
-                src.display(),
-            );
+            return Err(CliError::InvalidArg(format!(
+                "--custom-rtl path `{name}` is neither a regular file nor a directory"
+            )));
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// Overlay `src` onto `dest`. Returns `true` if `dest` already existed
@@ -185,92 +150,57 @@ fn copy_overlay(src: &Path, dest: &Path) -> Result<bool> {
     Ok(replaced)
 }
 
-fn module_port_shape(
-    module: &VerilogModule,
-) -> BTreeMap<String, (tapa_rtl::port::Direction, Option<tapa_rtl::port::Width>)> {
+fn module_port_shape(module: &VerilogModule) -> BTreeMap<&str, (Direction, Option<&Width>)> {
     module
         .ports
         .iter()
-        .map(|port| (port.name.clone(), (port.direction, port.width.clone())))
+        .map(|port| (port.name.as_str(), (port.direction, port.width.as_ref())))
         .collect()
 }
 
-/// Best-effort port-signature check:
-///
-/// * Non-`.v` files log a skip message (accepts `.tcl`, `.sv`, etc.).
-/// * Unparsable Verilog logs a skip message and moves on.
-/// * `.v` files whose top module name is not a key in
-///   `templates_info` are silently accepted as helper modules.
-/// * Port-signature mismatches against a known template key log a
-///   warning and proceed.
-fn check_custom_rtl_format(
-    rtl_files: &[PathBuf],
-    template_dir: &Path,
-    templates_info: &TemplatesInfo,
-) {
-    for path in rtl_files {
-        if path.extension().and_then(|s| s.to_str()) != Some("v") {
-            log::warn!(
-                "custom-rtl: skip format check for non-verilog file {}",
-                path.display(),
-            );
-            continue;
-        }
-        let Ok(src) = fs_err::read_to_string(path) else {
-            log::warn!(
-                "custom-rtl: skipping format check for unreadable verilog {}",
-                path.display(),
-            );
-            continue;
-        };
-        let Ok(module) = VerilogModule::parse(&src) else {
-            log::warn!(
-                "custom-rtl: skipping format check for unparsable verilog {}",
-                path.display(),
-            );
-            continue;
-        };
-        // Unknown module names are helper modules,
-        // not mistyped keys — skip silently.
-        if !templates_info.contains_key(&module.name) {
-            continue;
-        }
-        let placeholder_path = template_dir.join(format!("{}.v", module.name));
-        let Ok(placeholder_source) = fs_err::read_to_string(&placeholder_path) else {
-            log::warn!(
-                "custom-rtl: cannot check {} because placeholder {} is missing",
-                path.display(),
-                placeholder_path.display(),
-            );
-            continue;
-        };
-        let Ok(placeholder) = VerilogModule::parse(&placeholder_source) else {
-            log::warn!(
-                "custom-rtl: cannot parse generated placeholder {}",
-                placeholder_path.display(),
-            );
-            continue;
-        };
-        let expected = module_port_shape(&placeholder);
-        let got = module_port_shape(&module);
-        if expected != got {
-            log::warn!(
-                "custom-rtl: {} does not match template {} ports. \
-                 Expected: {:?} Got: {:?}",
-                path.display(),
-                module.name,
-                expected,
-                got,
-            );
-        }
+/// Check named template replacements. Helpers are allowed and every
+/// diagnostic here is advisory.
+fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates) {
+    let file = path.display();
+    if path.extension().is_none_or(|ext| ext != "v") {
+        return log::warn!("custom-rtl: skip format check for non-verilog file {file}");
+    }
+    let Ok(src) = fs_err::read_to_string(path) else {
+        return log::warn!("custom-rtl: skipping format check for unreadable verilog {file}");
+    };
+    let Ok(module) = VerilogModule::parse(&src) else {
+        return log::warn!("custom-rtl: skipping format check for unparsable verilog {file}");
+    };
+    if !templates.contains_key(&module.name) {
+        return;
+    }
+    let template = generated.join(format!("{}.v", module.name));
+    let Ok(src) = fs_err::read_to_string(&template) else {
+        return log::warn!(
+            "custom-rtl: cannot check {file} because placeholder {} is missing",
+            template.display(),
+        );
+    };
+    let Ok(placeholder) = VerilogModule::parse(&src) else {
+        return log::warn!(
+            "custom-rtl: cannot parse generated placeholder {}",
+            template.display(),
+        );
+    };
+    let expected = module_port_shape(&placeholder);
+    let got = module_port_shape(&module);
+    if expected != got {
+        log::warn!(
+            "custom-rtl: {file} does not match template {} ports. \
+             Expected: {expected:?} Got: {got:?}",
+            module.name,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::collections::BTreeMap;
 
     fn write(path: &Path, body: &str) {
         if let Some(parent) = path.parent() {
@@ -339,12 +269,8 @@ mod tests {
         std::os::unix::fs::symlink(&src, &symbolic_link).expect("symbolic link");
 
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
-            apply_custom_rtl(
-                dir.path(),
-                std::slice::from_ref(path),
-                &TemplatesInfo::new(),
-            )
-            .expect("apply in-place overlay");
+            apply_pack_overlays(dir.path(), &rtl_dir, std::slice::from_ref(path))
+                .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),
                 body,
@@ -373,8 +299,6 @@ mod tests {
         assert_ne!(module_port_shape(&ansi), module_port_shape(&wrong_width));
     }
 
-    /// Unknown module names are helper modules, not mistyped keys:
-    /// `apply_custom_rtl` must silently copy the file through.
     #[test]
     fn pack_custom_rtl_unknown_module_name_is_copied_through() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -384,10 +308,8 @@ mod tests {
         let src = dir.path().join("Helper.v");
         write(&src, "module Helper(); endmodule\n");
 
-        let mut templates = TemplatesInfo::new();
-        templates.insert("Foo".to_string(), Vec::new());
-
-        apply_custom_rtl(dir.path(), &[src], &templates)
+        write(&dir.path().join("templates_info.json"), r#"{"Foo":[]}"#);
+        apply_pack_overlays(dir.path(), &rtl_dir, &[src])
             .expect("unknown helper module must be copied through, not rejected");
         assert!(
             rtl_dir.join("Helper.v").is_file(),
@@ -402,7 +324,7 @@ mod tests {
         fs_err::create_dir_all(&rtl_dir).expect("mkdir rtl");
         let src = dir.path().join("Anything.v");
         write(&src, "module Anything(); endmodule\n");
-        let templates = BTreeMap::new();
-        apply_custom_rtl(dir.path(), &[src], &templates).expect("no templates → no check");
+        write(&dir.path().join("templates_info.json"), "{}");
+        apply_pack_overlays(dir.path(), &rtl_dir, &[src]).expect("no templates → no check");
     }
 }

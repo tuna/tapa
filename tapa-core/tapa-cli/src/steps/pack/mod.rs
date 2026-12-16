@@ -30,7 +30,7 @@ mod kernel_xml_ports;
 pub(crate) mod vitis_packaging;
 
 pub(crate) use cosim_metadata::stamp_cosim_port_metadata;
-use custom_rtl::{apply_custom_rtl, load_templates_info, warn_unimplemented_templates};
+use custom_rtl::apply_pack_overlays;
 use vitis_packaging::{pack_slash, pack_vitis};
 
 #[derive(Debug, Parser)]
@@ -107,17 +107,6 @@ pub(crate) fn package(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Re
         Target::XilinxSlash => pack_slash(args, ctx, state),
         Target::XilinxHls => pack_hls_zip(args, ctx, state),
     }
-}
-
-/// Apply the `--custom-rtl` overlay before the pack flow scans `rtl_dir`,
-/// warning about templates that stay unimplemented.
-fn apply_pack_overlays(args: &PackArgs, ctx: &CliContext, rtl_dir: &Path) -> Result<()> {
-    let templates = load_templates_info(&ctx.work_dir)?;
-    if !args.custom_rtl.is_empty() {
-        apply_custom_rtl(&ctx.work_dir, &args.custom_rtl, &templates)?;
-    }
-    warn_unimplemented_templates(&ctx.work_dir, rtl_dir, &templates);
-    Ok(())
 }
 
 fn archive_name(dir: &Path, prefix: &str, path: &Path) -> Result<String> {
@@ -229,7 +218,7 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
             path: rtl_dir,
         });
     }
-    apply_pack_overlays(args, ctx, &rtl_dir)?;
+    apply_pack_overlays(work_dir, &rtl_dir, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {

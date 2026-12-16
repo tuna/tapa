@@ -52,7 +52,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
         });
     }
 
-    super::apply_pack_overlays(args, ctx, &hdl_dir)?;
+    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
 
     let package = VitisPackage {
         work_dir: work,
@@ -97,7 +97,7 @@ fn pack_aie_zip(
 pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     validate_slash_top(&state)?;
     let hdl_dir = ctx.work_dir.join("rtl");
-    super::apply_pack_overlays(args, ctx, &hdl_dir)?;
+    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
     let state = super::stamp_cosim_port_metadata(state);
     ctx.with_tool_runner(|runner| {
