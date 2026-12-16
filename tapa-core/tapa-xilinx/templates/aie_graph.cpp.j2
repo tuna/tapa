@@ -14,7 +14,7 @@ class TapaAieGraph : public adf::graph {
   adf::port<adf::inout> {{ name }};
 {%- endfor %}
 {%- endfor %}
-{%- if pl_control %}
+{%- if options.pl_control %}
   adf::input_plio p_tapa_ctrl;
   adf::output_plio p_tapa_ctrl_ret;
   adf::pktsplit<{{ kernels.len() }}> tapa_ctrl_split;
@@ -43,7 +43,7 @@ class TapaAieGraph : public adf::graph {
 {%- endif %}
 {%- for (name, input, ty) in ports.parameters %}
     adf::connect<adf::parameter>({{ name }}, adf::async(k_{{ k }}.in[{{ input }}]));
-{%- if pl_control && ty.is_some() %}
+{%- if options.pl_control && ty.is_some() %}
     adf::single_buffer(k_{{ k }}.in[{{ input }}]);
     adf::location<adf::buffer>(k_{{ k }}.in[{{ input }}]) = adf::location<adf::kernel>(k_{{ k }});
 {%- endif %}
@@ -54,7 +54,7 @@ class TapaAieGraph : public adf::graph {
 {%- endfor %}
 {#- PL control routes each packet to its tile and merges read replies.
     Stack and iteration count stay on that tile. See pl_control::control_tiles. #}
-{%- if pl_control %}
+{%- if options.pl_control %}
     p_tapa_ctrl = adf::input_plio::create("{{ self::INPUT_PLIO }}", adf::plio_32_bits, "data/{{ self::INPUT_PLIO }}.txt"{{ freq }});
     p_tapa_ctrl_ret = adf::output_plio::create("{{ self::OUTPUT_PLIO }}", adf::plio_32_bits, "data/{{ self::OUTPUT_PLIO }}.txt"{{ freq }});
     tapa_ctrl_split = adf::pktsplit<{{ kernels.len() }}>::create();
@@ -102,7 +102,7 @@ class TapaAieGraph : public adf::graph {
 TapaAieGraph {{ graph }};
 
 #if defined(__AIESIM__) || defined(__X86SIM__)
-{%- if let Some(main) = sim %}
+{%- if let Some(main) = options.sim.as_ref() %}
 #include <cstdint>
 #include <cstring>
 #include <fstream>

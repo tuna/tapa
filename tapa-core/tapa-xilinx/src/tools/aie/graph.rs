@@ -15,8 +15,7 @@ use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{
-    AieKernel, AieMemoryPort, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio,
-    ScalarBinding,
+    AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio, ScalarBinding,
 };
 
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
@@ -96,36 +95,6 @@ pub struct GraphOptions {
     pub sim: Option<SimMain>,
 }
 
-/// The graph's runtime parameter for scalar `port` of `kernel`, carrying
-/// the top scalar argument `arg` of the PL kernel. The leading index lets
-/// the runtime find which argument value to write: `rtp_<arg>_<kernel>_<port>`.
-#[must_use]
-fn rtp_name(used: &mut BTreeMap<Box<str>, usize>, arg: u32, kernel: &str, port: &str) -> String {
-    // Kernel and port names can both contain underscores. Keep the argument
-    // index intact when disambiguating, including an already taken suffix.
-    let mut name = format!("rtp_{arg}_{kernel}_{port}");
-    let base_len = name.len();
-    while let Some(ordinal) = used.get_mut(&name[..base_len]) {
-        *ordinal += 1;
-        name.truncate(base_len);
-        let _ = write!(name, "_{ordinal}");
-        if !used.contains_key(name.as_str()) {
-            break;
-        }
-    }
-    used.insert(name.as_str().into(), 1);
-    name
-}
-
-fn rtp_arg(options: &GraphOptions, kernel: &str, arg: &str) -> Result<u32> {
-    options.rtp_args.get(arg).copied().ok_or_else(|| {
-        XilinxError::AieGraph(format!(
-            "the AI Engine kernel `{kernel}` reads `{arg}`, which is not a scalar argument \
-             of the PL kernel"
-        ))
-    })
-}
-
 /// The generated files and the host arguments their entry point reads.
 #[derive(Debug)]
 pub struct GraphSources {
@@ -137,14 +106,17 @@ pub struct GraphSources {
 pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<GraphSources> {
     let mut graph = AdfGraph {
         connections: Vec::with_capacity(partition.streams.len()),
-        sim: options.sim.as_ref(),
+        options,
         run_forever: partition.run_forever,
-        pl_control: options.pl_control,
         freq: options
             .plio_mhz
             .map(|mhz| format!(", {mhz}"))
             .unwrap_or_default(),
-        ..AdfGraph::default()
+        counts: BTreeMap::new(),
+        drain: false,
+        kernels: Vec::with_capacity(partition.kernels.len()),
+        rtp_names: BTreeMap::new(),
+        runtime_parameters: Vec::new(),
     };
     for (index, stream) in partition.streams.iter().enumerate() {
         if options.pl_control && matches!(stream.name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
@@ -172,7 +144,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
          #pragma once\n\n#include <adf.h>\n#include <tapa/aie/frame.h>\n\n",
     );
     for kernel in &partition.kernels {
-        let (signature, body) = kernel_wrapper(kernel, &mut graph, options)?;
+        let (signature, body) = kernel_wrapper(kernel, &mut graph)?;
         let _ = writeln!(decls, "{signature};");
         let source = options.sources.get(&kernel.task).ok_or_else(|| {
             XilinxError::AieGraph(format!(
@@ -273,18 +245,23 @@ struct KernelPorts {
 }
 
 impl<'a> KernelParams<'a> {
-    fn parameter(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> String {
+    fn parameter(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
         self.ports.parameters.push((rtp.into(), self.inputs, ty));
         self.inputs += 1;
         self.push(ty.unwrap_or("int32"), what)
     }
 
-    fn push(&mut self, ty: impl Display, what: impl Display) -> String {
-        let name = format!("tapa_arg{}", self.arguments);
-        let separator = if self.arguments == 0 { "" } else { ", " };
+    /// Borrow the parameter name from its declaration for the call site.
+    fn push(&mut self, ty: impl Display, what: impl Display) -> &str {
+        let index = self.arguments;
+        let sep = if index == 0 { "" } else { ", " };
         self.arguments += 1;
-        let _ = write!(self.signature, "{separator}{ty} {name} /* {what} */");
-        name
+        let _ = write!(self.signature, "{sep}{ty} ");
+        let start = self.signature.len();
+        let _ = write!(self.signature, "tapa_arg{index}");
+        let end = self.signature.len();
+        let _ = write!(self.signature, " /* {what} */");
+        &self.signature[start..end]
     }
 
     /// Declare and connect one channel together so that wrapper and ADF
@@ -297,7 +274,7 @@ impl<'a> KernelParams<'a> {
         stream: usize,
         input: bool,
         words: Option<u32>,
-    ) -> Result<(String, &'s AieStream)> {
+    ) -> Result<(&str, &'s AieStream)> {
         let connection = graph.connections.get_mut(stream).ok_or_else(|| {
             XilinxError::AieGraph(format!(
                 "AI Engine kernel `{}` refers to unknown stream {stream}",
@@ -312,7 +289,7 @@ impl<'a> KernelParams<'a> {
         let port = format!("k_{}.{dir}[{index}]", self.kernel.name);
         *index += 1;
         // PL control restarts a run-forever graph's buffers at each start.
-        if graph.pl_control
+        if graph.options.pl_control
             && graph.run_forever
             && words.is_some()
             && !matches!(connection.stream.kind, AieStreamKind::Net { .. })
@@ -371,41 +348,12 @@ impl<'a> KernelParams<'a> {
         graph.kernels.push((self.kernel, self.ports));
         Ok((self.signature, body))
     }
-
-    /// A write request and its data share one port. A channel the task
-    /// never uses has no ADF parameter and is null in the memory argument.
-    fn memory(
-        &mut self,
-        graph: &mut AdfGraph<'_>,
-        name: &str,
-        memory: &AieMemoryPort,
-    ) -> Result<String> {
-        let mut channel = |suffix: &str, pin: Option<(usize, bool)>| {
-            let Some((i, input)) = pin else {
-                return Ok("nullptr".to_owned());
-            };
-            self.stream(graph, format_args!("{name}.{suffix}"), i, input, None)
-                .map(|(param, _)| param)
-        };
-        let [address, data, write, response] = memory.channels();
-        let address = channel("read_addr", address)?;
-        let data = channel("read_data", data)?;
-        let write = channel("write", write)?;
-        let response = channel("write_resp", response)?;
-        Ok(format!(
-            "tapa::aie::memory{{{address}, {data}, {write}, {write}, {response}}}"
-        ))
-    }
 }
 
 /// One ADF kernel parameter per stream channel, frame or runtime scalar,
 /// then the drain flag, then one frame count per GMIO or ring
 /// the kernel writes.
-fn kernel_wrapper<'a>(
-    kernel: &'a AieKernel,
-    graph: &mut AdfGraph<'a>,
-    options: &GraphOptions,
-) -> Result<(String, String)> {
+fn kernel_wrapper<'a>(kernel: &'a AieKernel, graph: &mut AdfGraph<'a>) -> Result<(String, String)> {
     // Counts follow the output streams in parameter order. Keep each
     // counter with its frame until the trailing report ports are declared.
     let mut reports = Vec::new();
@@ -420,45 +368,46 @@ fn kernel_wrapper<'a>(
     };
     for port in &kernel.ports {
         let name = sanitize_identifier_name(&port.name);
-        let arg = match &port.kind {
+        invoke.push_str(", ");
+        match &port.kind {
             AiePortKind::Streams {
                 input,
-                streams: channels,
+                streams,
                 plural,
                 ..
             } => {
                 let words = port
                     .frame_words()
                     .map_err(|err| XilinxError::AieGraph(err.0))?;
-                let mut argument = |what: Arguments<'_>, stream| {
-                    let (param, channel) = params.stream(graph, what, stream, *input, words)?;
+                let mut append = |out: &mut String, what: Arguments<'_>, id| {
+                    let (param, channel) = params.stream(graph, what, id, *input, words)?;
                     if *input || !channel.is_top_frame() {
-                        return Ok(param);
-                    }
-                    if *plural {
+                        out.push_str(param);
+                    } else if *plural {
                         return Err(XilinxError::AieGraph(format!(
                             "the port `{}` of the AI Engine kernel `{}` writes the top's stream \
                              argument `{}` from a channel of an `ostreams` port; bind it to a single \
                              frame port",
                             port.name, kernel.name, channel.fifo
                         )));
+                    } else {
+                        let local = format!("tapa_frames{}", reports.len());
+                        let _ = write!(out, "tapa::aie::count({param}, {local})");
+                        reports.push((channel, param.to_owned(), local));
                     }
-                    let local = format!("tapa_frames{}", reports.len());
-                    let counted = format!("tapa::aie::count({param}, {local})");
-                    reports.push((channel, param, local));
-                    Ok(counted)
+                    Ok(())
                 };
                 if *plural {
-                    let mut pack = String::from("tapa::aie::pack(");
-                    for (i, &id) in channels.iter().enumerate() {
-                        let sep = if i == 0 { "" } else { ", " };
-                        let arg = argument(format_args!("{name}[{i}]"), id)?;
-                        let _ = write!(pack, "{sep}{arg}");
+                    invoke.push_str("tapa::aie::pack(");
+                    for (i, &id) in streams.iter().enumerate() {
+                        if i > 0 {
+                            invoke.push_str(", ");
+                        }
+                        append(&mut invoke, format_args!("{name}[{i}]"), id)?;
                     }
-                    pack.push(')');
-                    pack
-                } else if let [id] = channels.as_slice() {
-                    argument(format_args!("{name}"), *id)?
+                    invoke.push(')');
+                } else if let [id] = streams.as_slice() {
+                    append(&mut invoke, format_args!("{name}"), *id)?;
                 } else {
                     return Err(XilinxError::AieGraph(format!(
                         "the port `{}` of the AI Engine kernel `{}` needs exactly one stream",
@@ -469,26 +418,43 @@ fn kernel_wrapper<'a>(
             AiePortKind::Scalar {
                 ctype,
                 width,
-                value: ScalarBinding::Runtime(arg),
-            } => {
-                let ty = rtp_type(ctype, *width)?;
-                let index = rtp_arg(options, &kernel.name, arg)?;
-                let rtp = rtp_name(&mut graph.rtp_names, index, &kernel.name, &name);
-                if graph.sim.is_some() {
-                    graph.runtime_parameters.push(ScalarArg {
-                        index,
-                        name: arg.to_owned(),
-                    });
+                value,
+            } => match value {
+                ScalarBinding::Runtime(arg) => {
+                    let ty = rtp_type(ctype, *width)?;
+                    let rtp = graph.scalar_name(&kernel.name, &name, arg)?;
+                    invoke.push_str(params.parameter(rtp, Some(ty), &name));
                 }
-                params.parameter(rtp, Some(ty), &name)
+                ScalarBinding::Constant(value) => {
+                    let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
+                }
+            },
+            AiePortKind::Memory(memory) => {
+                // A write request and its data share one channel. Missing
+                // channels have no parameter and pass nullptr to the task.
+                let [address, data, write, response] = memory.channels();
+                let mut sep = "tapa::aie::memory{";
+                for (label, channel, count) in [
+                    ("read_addr", address, 1),
+                    ("read_data", data, 1),
+                    ("write", write, 2),
+                    ("write_resp", response, 1),
+                ] {
+                    let arg = if let Some((i, input)) = channel {
+                        let what = format_args!("{name}.{label}");
+                        params.stream(graph, what, i, input, None)?.0
+                    } else {
+                        "nullptr"
+                    };
+                    for _ in 0..count {
+                        invoke.push_str(sep);
+                        invoke.push_str(arg);
+                        sep = ", ";
+                    }
+                }
+                invoke.push('}');
             }
-            AiePortKind::Scalar {
-                value: ScalarBinding::Constant(value),
-                ..
-            } => format!("tapa::aie::bits{{{:#x}ULL}}", value.value),
-            AiePortKind::Memory(memory) => params.memory(graph, &name, memory)?,
-        };
-        let _ = write!(invoke, ", {arg}");
+        }
     }
     invoke.push_str(");\n");
     params.finish(graph, &invoke, &reports)
@@ -557,12 +523,11 @@ impl Connection<'_> {
 
 /// The ADF graph, with kernels and interface bindings in declaration order.
 /// Simulation packages also replay scalar bindings and drive GMIO frames.
-#[derive(Default, askama::Template)]
+#[derive(askama::Template)]
 #[template(path = "aie_graph.cpp.j2", escape = "none")]
 struct AdfGraph<'s> {
-    sim: Option<&'s SimMain>,
+    options: &'s GraphOptions,
     run_forever: bool,
-    pl_control: bool,
     freq: String,
     connections: Vec<Connection<'s>>,
     counts: BTreeMap<&'s str, usize>,
@@ -575,6 +540,37 @@ struct AdfGraph<'s> {
 }
 
 impl AdfGraph<'_> {
+    /// Name and record a scalar in declaration order. The leading index
+    /// identifies the host argument that supplies the value at runtime.
+    fn scalar_name(&mut self, kernel: &str, port: &str, arg: &str) -> Result<String> {
+        let Some(&index) = self.options.rtp_args.get(arg) else {
+            return Err(XilinxError::AieGraph(format!(
+                "the AI Engine kernel `{kernel}` reads `{arg}`, which is not a scalar argument \
+                 of the PL kernel"
+            )));
+        };
+        if self.options.sim.is_some() {
+            self.runtime_parameters.push(ScalarArg {
+                index,
+                name: arg.to_owned(),
+            });
+        }
+        // Kernel and port names can both contain underscores. Keep the argument
+        // index intact when disambiguating, including an already taken suffix.
+        let mut name = format!("rtp_{index}_{kernel}_{port}");
+        let base_len = name.len();
+        while let Some(ordinal) = self.rtp_names.get_mut(&name[..base_len]) {
+            *ordinal += 1;
+            name.truncate(base_len);
+            let _ = write!(name, "_{ordinal}");
+            if !self.rtp_names.contains_key(name.as_str()) {
+                break;
+            }
+        }
+        self.rtp_names.insert(name.as_str().into(), 1);
+        Ok(name)
+    }
+
     fn scalar_inputs(&self) -> impl Iterator<Item = (&str, &'static str)> {
         self.kernels
             .iter()
