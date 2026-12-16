@@ -359,8 +359,11 @@ fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) ->
     let platform = vitis_platform(state)?;
     let vpp = args.programs.vitis()?;
     let output = crate::util::utf8(&args.output);
-    let work = tapa_xilinx::tools::aie::link::archive_work_dir(
+    let work = tapa_xilinx::tools::aie::link::archive_work_dir_with_inputs(
         &args.package,
+        [args.connectivity.as_deref(), args.floorplan_xdc.as_deref()]
+            .into_iter()
+            .flatten(),
         work,
         &output,
         [crate::aie::PACKAGE_LIBADF, crate::aie::PACKAGE_ARGUMENTS],
@@ -698,6 +701,42 @@ mod tests {
             }
             assert_eq!(fs_err::read(parsed.package).unwrap(), before);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graph_only_link_preserves_files_supplied_for_pl() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parsed = args("Top.zip", "Top.xclbin");
+        parsed.package = dir.path().join("Top.zip");
+        parsed.output = dir.path().join("Top.xclbin");
+        write_package(
+            &parsed.package,
+            &aie_top_state(),
+            &[
+                (crate::aie::PACKAGE_LIBADF, b"graph"),
+                (crate::aie::PACKAGE_ARGUMENTS, b"[]"),
+            ],
+        );
+        let config = dir.path().join("link/libadf.a");
+        fs_err::create_dir_all(config.parent().unwrap()).unwrap();
+        fs_err::write(&config, b"config").unwrap();
+        parsed.connectivity = Some(config.clone());
+        let xsa = parsed.output.with_extension("xsa");
+        let xdc = dir.path().join("floorplan.xdc");
+        std::os::unix::fs::symlink(&xsa, &xdc).unwrap();
+        std::os::unix::fs::symlink("missing", &xsa).unwrap();
+        parsed.floorplan_xdc = Some(xdc);
+        let error =
+            read_package_plan(&parsed, dir.path()).expect_err("XSA would remove an input link");
+        assert!(error.to_string().contains("Top.xsa"), "{error}");
+        assert_eq!(fs_err::read(&config).unwrap(), b"config");
+        parsed.floorplan_xdc = None;
+        let LinkPlan::Aie(job) = read_package_plan(&parsed, dir.path()).unwrap() else {
+            panic!("expected an AI Engine link");
+        };
+        assert_eq!(fs_err::read(job.libadf).unwrap(), b"graph");
+        assert_eq!(fs_err::read(config).unwrap(), b"config");
     }
 
     /// The result line carries the clock the bitstream records, the request,

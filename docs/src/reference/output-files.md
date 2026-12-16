@@ -30,8 +30,10 @@ writes a `.zip` instead: `tapa.json`, the graph as `libadf.a`, and
 the xclbin for the runtime. Link writes `<name>.xsa` beside the `.xclbin`.
 It checks that each stage produced its file before running the next one.
 Link extracts the two inputs and builds `packaged.xclbin` in
-`<work-dir>/link/`. If any of those names would overwrite the source ZIP,
-link uses a private subdirectory. If the requested output itself is named
+`<work-dir>/link/`. If any of those names would overwrite the source ZIP or
+an existing file passed with `--connectivity` or `--floorplan-xdc`, link
+uses a private subdirectory. A graph-only link does not apply the PL
+configuration or constraints. If the requested output itself is named
 `<work-dir>/link/packaged.xclbin`, only the intermediate moves.
 On a VCK5000 such a top gets a PL kernel TAPA builds for its rings, so pack
 writes an `.xo` and its sidecars as above.

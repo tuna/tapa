@@ -56,10 +56,31 @@ pub fn archive_work_dir(
     archive: &std::path::Path,
     work: &Utf8Path,
     output: &Utf8Path,
+    entries: [&str; 2],
+) -> Result<Utf8PathBuf> {
+    archive_work_dir_with_inputs(archive, [], work, output, entries)
+}
+
+/// Preserve existing input files even when the graph-only link has no
+/// PL kernel to which it could apply their settings.
+pub fn archive_work_dir_with_inputs<'a>(
+    archive: &std::path::Path,
+    inputs: impl IntoIterator<Item = &'a std::path::Path>,
+    work: &Utf8Path,
+    output: &Utf8Path,
     [graph, arguments]: [&str; 2],
 ) -> Result<Utf8PathBuf> {
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     files.protect(archive)?;
+    for input in inputs {
+        // Unused PL options do not require a file. Preserve the links
+        // leading to one even when the last link has no target.
+        if input.exists() && !input.is_dir() {
+            files.protect(input)?;
+        } else {
+            files.protect_links(input)?;
+        }
+    }
     fs_err::create_dir_all(work)?;
     let (dir, staging) = files.scratch(work, &[graph, arguments, PACKAGED_XCLBIN])?;
     products(&mut files, &crate::util::absolutize(output))?;

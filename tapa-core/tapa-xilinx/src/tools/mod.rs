@@ -142,6 +142,10 @@ impl LinkFiles {
 
     fn protect(&mut self, path: &Path) -> Result<()> {
         self.paths.insert(fs_err::canonicalize(path)?);
+        self.protect_links(path)
+    }
+
+    fn protect_links(&mut self, path: &Path) -> Result<()> {
         // Unlinking any symlink along the way breaks the user's input.
         // Its target can itself traverse other directory or file symlinks.
         let mut pending = vec![std::path::absolute(path)?];
