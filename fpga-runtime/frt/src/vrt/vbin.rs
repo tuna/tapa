@@ -6,6 +6,7 @@
 use flate2::read::GzDecoder;
 use quick_xml::de::from_str;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -313,65 +314,66 @@ pub(super) struct Metadata {
     pub(super) kernel: Kernel,
 }
 
+/// Borrow temporary XML values. Keep argument names and ports for binding.
 #[derive(Deserialize)]
 #[serde(rename = "SystemMap")]
-struct RawSystemMap {
+struct RawSystemMap<'a> {
     #[serde(rename = "ShellType", default)]
     shell: ShellType,
-    #[serde(rename = "Platform")]
-    platform: String,
-    #[serde(rename = "ClockFrequency")]
-    clock_frequency: String,
-    #[serde(rename = "Kernel", default)]
-    kernels: Vec<RawKernel>,
+    #[serde(rename = "Platform", borrow)]
+    platform: Cow<'a, str>,
+    #[serde(rename = "ClockFrequency", borrow)]
+    clock_frequency: Cow<'a, str>,
+    #[serde(rename = "Kernel", default, borrow)]
+    kernels: Vec<RawKernel<'a>>,
 }
 
 #[derive(Deserialize)]
-struct RawKernel {
-    #[serde(rename = "Name")]
-    name: String,
-    #[serde(rename = "BaseAddress")]
-    base_address: String,
-    #[serde(rename = "functional_args", default)]
-    args: RawArgs,
-    #[serde(rename = "connection", default)]
-    connections: Vec<RawConnection>,
+struct RawKernel<'a> {
+    #[serde(rename = "Name", borrow)]
+    name: Cow<'a, str>,
+    #[serde(rename = "BaseAddress", borrow)]
+    base_address: Cow<'a, str>,
+    #[serde(rename = "functional_args", default, borrow)]
+    args: RawArgs<'a>,
+    #[serde(rename = "connection", default, borrow)]
+    connections: Vec<RawConnection<'a>>,
 }
 
 #[derive(Default, Deserialize)]
-struct RawArgs {
-    #[serde(rename = "arg", default)]
-    entries: Vec<RawArg>,
+struct RawArgs<'a> {
+    #[serde(rename = "arg", default, borrow)]
+    entries: Vec<RawArg<'a>>,
 }
 
 #[derive(Deserialize)]
-struct RawArg {
-    #[serde(rename = "@idx")]
-    index: String,
+struct RawArg<'a> {
+    #[serde(rename = "@idx", borrow)]
+    index: Cow<'a, str>,
     #[serde(rename = "@name")]
     name: String,
-    #[serde(rename = "@type")]
-    kind: String,
-    #[serde(rename = "@offset")]
-    offset: String,
-    #[serde(rename = "@range", default)]
-    range: String,
-    #[serde(rename = "@w", default)]
-    writable: String,
+    #[serde(rename = "@type", borrow)]
+    kind: Cow<'a, str>,
+    #[serde(rename = "@offset", borrow)]
+    offset: Cow<'a, str>,
+    #[serde(rename = "@range", default, borrow)]
+    range: Cow<'a, str>,
+    #[serde(rename = "@w", default, borrow)]
+    writable: Cow<'a, str>,
     #[serde(rename = "@port", default)]
     port: String,
 }
 
 #[derive(Deserialize)]
-struct RawConnection {
-    #[serde(rename = "@port")]
-    port: String,
-    #[serde(rename = "@target")]
-    target: String,
+struct RawConnection<'a> {
+    #[serde(rename = "@port", borrow)]
+    port: Cow<'a, str>,
+    #[serde(rename = "@target", borrow)]
+    target: Cow<'a, str>,
 }
 
 fn parse_system_map(xml: &str) -> Result<Metadata> {
-    let raw: RawSystemMap = from_str(xml)
+    let raw: RawSystemMap<'_> = from_str(xml)
         .map_err(|error| FrtError::Vrt(format!("cannot parse system_map.xml: {error}")))?;
     let platform = match raw.platform.trim() {
         "Hardware" => Platform::Hardware,
@@ -387,13 +389,12 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
             "system_map.xml has a zero ClockFrequency".into(),
         ));
     }
-    if raw.kernels.len() != 1 {
-        return Err(FrtError::Vrt(format!(
+    let [raw_kernel] = raw.kernels.try_into().map_err(|kernels: Vec<_>| {
+        FrtError::Vrt(format!(
             "system_map.xml contains {} kernels; a TAPA VBIN must contain exactly one",
-            raw.kernels.len()
-        )));
-    }
-    let raw_kernel = raw.kernels.into_iter().next().expect("length checked");
+            kernels.len()
+        ))
+    })?;
     let name = raw_kernel.name.trim().to_owned();
     if name.is_empty() {
         return Err(FrtError::Vrt(
@@ -413,16 +414,16 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         .map(|arg| parse_arg(arg, base_address))
         .collect::<Result<Box<[_]>>>()?;
     args.sort_by_key(|arg| arg.index);
-    if let Some(pair) = args.windows(2).find(|pair| pair[0].index == pair[1].index) {
+    if let Some([a, _]) = args.array_windows().find(|[a, b]| a.index == b.index) {
         return Err(FrtError::Vrt(format!(
             "kernel `{name}` has duplicate argument index {}",
-            pair[0].index
+            a.index
         )));
     }
     let mut connections = BTreeMap::new();
     for RawConnection { port, target } in &raw_kernel.connections {
         let target = parse_memory_target(target)?;
-        if connections.insert(port.as_str(), target).is_some() {
+        if connections.insert(port.as_ref(), target).is_some() {
             return Err(FrtError::Vrt(format!(
                 "kernel `{name}` has duplicate connection for port `{port}`"
             )));
@@ -451,7 +452,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
     })
 }
 
-fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
+fn parse_arg(raw: RawArg<'_>, base: u64) -> Result<Arg> {
     let index = parse_u32(&raw.index, "argument idx")?;
     let kind = match raw.kind.trim() {
         "scalar" => ArgKind::Scalar(None),
@@ -468,12 +469,7 @@ fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
             "argument {index} offset {offset:#x} is not 32-bit aligned"
         )));
     }
-    let width = if raw.range.trim().is_empty() {
-        0
-    } else {
-        parse_u32(&raw.range, "argument range")?
-    };
-    let bits = match width {
+    let bits = match parse_u32_or_zero(&raw.range, "argument range")? {
         0 => 32,
         bits @ 1..=64 => bits,
         bits => {
@@ -495,7 +491,7 @@ fn parse_arg(raw: RawArg, base: u64) -> Result<Arg> {
         kind,
         address: base + u64::from(offset),
         bits,
-        writable: parse_bool(&raw.writable, "argument w")?,
+        writable: parse_u32_or_zero(&raw.writable, "argument w")? != 0,
     })
 }
 
@@ -540,11 +536,11 @@ fn parse_u32(text: &str, field: &str) -> Result<u32> {
         .map_err(|error| FrtError::Vrt(format!("invalid {field} value `{text}`: {error}")))
 }
 
-fn parse_bool(text: &str, field: &str) -> Result<bool> {
+fn parse_u32_or_zero(text: &str, field: &str) -> Result<u32> {
     if text.trim().is_empty() {
-        return Ok(false);
+        return Ok(0);
     }
-    Ok(parse_u32(text, field)? != 0)
+    parse_u32(text, field)
 }
 
 #[cfg(test)]
