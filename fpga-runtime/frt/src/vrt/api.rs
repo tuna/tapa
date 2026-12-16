@@ -69,52 +69,34 @@ dl_api! {
 const LIBRARY: &str = "libvrtd.so";
 const SONAME: &str = "libvrtd.so.1";
 
-fn candidates() -> Vec<String> {
-    candidates_with_override(std::env::var_os(frt_shm::env::FRT_VRTD_LIBRARY).as_deref())
-}
-
-/// The explicit path wins. The remaining entries cover the loader's soname
-/// search and SLASH's documented `/usr/local` and system install prefixes.
-fn candidates_with_override(override_path: Option<&OsStr>) -> Vec<String> {
-    crate::dl::candidates_with_override(
-        override_path,
-        [
-            SONAME.to_owned(),
-            LIBRARY.to_owned(),
-            format!("/usr/local/lib/{SONAME}"),
-            format!("/usr/local/lib/{LIBRARY}"),
-            format!("/usr/lib/{SONAME}"),
-            format!("/usr/lib/{LIBRARY}"),
-        ],
-    )
+fn candidates(path: Option<&OsStr>) -> Vec<String> {
+    crate::dl::candidates(path, &[SONAME, LIBRARY], &["/usr/local/lib", "/usr/lib"])
 }
 
 fn open() -> std::result::Result<Library, String> {
+    let key = frt_shm::env::FRT_VRTD_LIBRARY;
     crate::dl::open_library(
-        &candidates(),
+        &candidates(std::env::var_os(key).as_deref()),
         libc::RTLD_NOW | libc::RTLD_LOCAL,
-        &format!(
-            "cannot load libvrtd; install SLASH's libvrtd or set {} to its path",
-            frt_shm::env::FRT_VRTD_LIBRARY
-        ),
+        format_args!("cannot load libvrtd; install SLASH's libvrtd or set {key} to its path"),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{candidates_with_override, BarFile, VrtdBuffer, LIBRARY, SONAME};
+    use super::{candidates, BarFile, VrtdBuffer, LIBRARY, SONAME};
     use std::ffi::OsStr;
 
     #[test]
     fn an_explicit_library_precedes_the_soname_and_install_paths() {
-        let paths = candidates_with_override(Some(OsStr::new("/board/libvrtd-custom.so")));
+        let paths = candidates(Some(OsStr::new("/board/libvrtd-custom.so")));
         assert_eq!(paths[0], "/board/libvrtd-custom.so");
         assert_eq!(paths[1], SONAME);
         assert_eq!(paths[2], LIBRARY);
         assert!(paths.contains(&format!("/usr/local/lib/{SONAME}")));
         assert!(paths.contains(&format!("/usr/lib/{LIBRARY}")));
 
-        let defaults = candidates_with_override(None);
+        let defaults = candidates(None);
         assert_eq!(defaults[0], SONAME);
         assert!(!defaults.iter().any(|path| path.contains("custom")));
     }

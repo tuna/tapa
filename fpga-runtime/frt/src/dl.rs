@@ -4,17 +4,17 @@
 
 use std::ffi::{c_int, c_void, CStr, CString, OsStr};
 
-/// Candidate paths for one library: a non-empty explicit `override_path`
-/// wins, then the backend's fixed `fallbacks` in order.
-pub fn candidates_with_override(
-    override_path: Option<&OsStr>,
-    fallbacks: impl IntoIterator<Item = String>,
-) -> Vec<String> {
+/// Try the explicit file, the loader's search path, then each install
+/// directory. Try every supported name in order at each location.
+pub fn candidates(override_path: Option<&OsStr>, names: &[&str], dirs: &[&str]) -> Vec<String> {
     let mut paths = Vec::new();
     if let Some(path) = override_path.filter(|path| !path.is_empty()) {
         paths.push(path.to_string_lossy().into_owned());
     }
-    paths.extend(fallbacks);
+    paths.extend(names.iter().copied().map(str::to_owned));
+    for dir in dirs {
+        paths.extend(names.iter().map(|name| format!("{dir}/{name}")));
+    }
     paths
 }
 
@@ -23,7 +23,11 @@ pub struct Library(*mut c_void);
 
 /// Open the first loadable library among `candidates`, reporting every
 /// loader reason in order. `header` leads the error when none loads.
-pub fn open_library(candidates: &[String], flags: c_int, header: &str) -> Result<Library, String> {
+pub fn open_library(
+    candidates: &[String],
+    flags: c_int,
+    header: std::fmt::Arguments<'_>,
+) -> Result<Library, String> {
     let mut reasons = Vec::new();
     for candidate in candidates {
         let name = CString::new(candidate.as_str())
@@ -39,9 +43,7 @@ pub fn open_library(candidates: &[String], flags: c_int, header: &str) -> Result
         let error = unsafe { libc::dlerror() };
         if !error.is_null() {
             // SAFETY: a non-null dlerror result is a C string.
-            let reason = unsafe { CStr::from_ptr(error) }
-                .to_string_lossy()
-                .into_owned();
+            let reason = unsafe { CStr::from_ptr(error) }.to_string_lossy();
             reasons.push(format!("{candidate}: {reason}"));
         }
     }

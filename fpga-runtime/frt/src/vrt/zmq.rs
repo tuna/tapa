@@ -247,41 +247,32 @@ fn native_error(api: &Api, action: &str) -> FrtError {
     FrtError::Vrt(format!("cannot {action}: {reason} (libzmq errno {errno})"))
 }
 
-fn candidates() -> Vec<String> {
-    candidates_with_override(std::env::var_os(frt_shm::env::FRT_ZMQ_LIBRARY).as_deref())
-}
-
-fn candidates_with_override(override_path: Option<&OsStr>) -> Vec<String> {
-    crate::dl::candidates_with_override(override_path, [LIBRARY.to_owned()])
+fn candidates(path: Option<&OsStr>) -> Vec<String> {
+    crate::dl::candidates(path, &[LIBRARY], &[])
 }
 
 fn open() -> std::result::Result<Library, String> {
+    let key = frt_shm::env::FRT_ZMQ_LIBRARY;
     crate::dl::open_library(
-        &candidates(),
+        &candidates(std::env::var_os(key).as_deref()),
         libc::RTLD_NOW | libc::RTLD_LOCAL,
-        &format!(
-            "cannot load {LIBRARY}; install libzmq or set {} to its path",
-            frt_shm::env::FRT_ZMQ_LIBRARY
-        ),
+        format_args!("cannot load {LIBRARY}; install libzmq or set {key} to its path"),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{candidates_with_override, Message, LIBRARY};
+    use super::{candidates, Message, LIBRARY};
     use std::ffi::OsStr;
 
     #[test]
     fn an_explicit_library_precedes_only_the_versioned_soname() {
         assert_eq!(
-            candidates_with_override(Some(OsStr::new("/sim/libzmq-custom.so"))),
+            candidates(Some(OsStr::new("/sim/libzmq-custom.so"))),
             vec!["/sim/libzmq-custom.so", LIBRARY]
         );
-        assert_eq!(candidates_with_override(None), vec![LIBRARY]);
-        assert_eq!(
-            candidates_with_override(Some(OsStr::new(""))),
-            vec![LIBRARY]
-        );
+        assert_eq!(candidates(None), vec![LIBRARY]);
+        assert_eq!(candidates(Some(OsStr::new(""))), vec![LIBRARY]);
     }
 
     #[test]

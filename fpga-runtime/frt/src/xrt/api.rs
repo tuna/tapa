@@ -201,21 +201,19 @@ const LIBRARY: &str = "libxrt_coreutil.so.2";
 /// names, the loader's search path, then XRT's default prefix. XRT's
 /// `setup.sh` puts its `lib` on `LD_LIBRARY_PATH`, but that only reaches
 /// processes started after it is sourced.
-fn candidates() -> Vec<String> {
+fn open() -> std::result::Result<Library, String> {
     let installed = std::env::var_os("XILINX_XRT")
         .filter(|root| !root.is_empty())
         .map(|root| std::path::Path::new(&root).join("lib").join(LIBRARY));
-    crate::dl::candidates_with_override(
+    let candidates = crate::dl::candidates(
         installed.as_deref().map(std::path::Path::as_os_str),
-        [LIBRARY.to_owned(), format!("/opt/xilinx/xrt/lib/{LIBRARY}")],
-    )
-}
-
-fn open() -> std::result::Result<Library, String> {
+        &[LIBRARY],
+        &["/opt/xilinx/xrt/lib"],
+    );
     crate::dl::open_library(
-        &candidates(),
+        &candidates,
         libc::RTLD_NOW | libc::RTLD_GLOBAL,
-        &format!("cannot load {LIBRARY} (is XRT installed and `XILINX_XRT` set?)"),
+        format_args!("cannot load {LIBRARY} (is XRT installed and `XILINX_XRT` set?)"),
     )
 }
 
