@@ -551,8 +551,7 @@ impl<'a> HlsPins<'a> {
     ) -> Self {
         let mut pins = Self::default();
         for (name, pin) in scalars {
-            pins.scalars.insert(name, Some(pin));
-            pins.aliases.insert(pin);
+            pins.bind_scalar(name, pin);
         }
         for (name, (bus, offset)) in memories {
             pins.memories.insert(name, (bus, Some(offset)));
@@ -671,8 +670,7 @@ impl<'a> HlsPins<'a> {
                 None => pins.scalar_alias(name, repeated.get(name).copied(), &mut spelling),
             };
             let Some(alias) = alias else { continue };
-            pins.scalars.insert(name, Some(alias));
-            pins.aliases.insert(alias);
+            pins.bind_scalar(name, alias);
             for writes in [false, true] {
                 let group = stream_ports(writes);
                 if !is_fifo(name, writes) || complete(name, group) {
@@ -899,6 +897,11 @@ impl<'a> HlsPins<'a> {
         unique(inputs.filter(|pin| self.scalar(pin).is_none() && numbered(pin, alias)))
     }
 
+    fn bind_scalar(&mut self, name: &'a str, pin: &'a str) {
+        self.scalars.insert(name, Some(pin));
+        self.aliases.extend((pin != name).then_some(pin));
+    }
+
     /// For a shared spelling, the logical argument takes precedence.
     pub fn scalar(&self, name: &str) -> Option<&'a str> {
         self.scalars
@@ -908,11 +911,8 @@ impl<'a> HlsPins<'a> {
     }
 
     pub fn is_scalar(&self, pin: &str) -> bool {
-        self.aliases.contains(pin)
-            || self
-                .scalars
-                .get(pin)
-                .is_some_and(|arg| arg.is_none_or(|name| name == pin))
+        self.scalar(pin)
+            .is_some_and(|physical| physical == pin || self.aliases.contains(pin))
     }
 
     /// Physical AXI master corresponding to a logical direct memory.
