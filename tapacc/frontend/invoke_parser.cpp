@@ -309,26 +309,18 @@ namespace {
 // its read and write ends independently.
 struct UpperTaskContext {
   const clang::FunctionDecl* func;
-  clang::ASTContext& ctx;
-  const std::vector<Port>& parameters;
-  TaskBody& body;
-  // Stream nodes stay put until validation. Locations never leave this TU.
-  llvm::DenseMap<const StreamDecl*, clang::SourceLocation> stream_locs;
+  TaskModel& task;
   const bool is_top;
+  clang::ASTContext& ctx = func->getASTContext();
+  TaskBody& body = *task.body;
+  // Stream nodes stay put until validation. Locations never leave this TU.
+  llvm::DenseMap<const StreamDecl*, clang::SourceLocation> stream_locs{};
   uint32_t position = 0;
   struct Access {
     uint64_t input = 0, output = 0, memory = 0;
     bool handed_on = false;
   };
-  std::map<InvokeArguments::Named::Declaration, Access> accesses;
-
-  UpperTaskContext(const clang::FunctionDecl* func, TaskModel& task,
-                   bool is_top)
-      : func(func),
-        ctx(func->getASTContext()),
-        parameters(task.ports),
-        body(*task.body),
-        is_top(is_top) {}
+  std::map<InvokeArguments::Named::Declaration, Access> accesses{};
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -369,7 +361,7 @@ struct UpperTaskContext {
   // Sharing one async_mmap between child ports shares its channels only in
   // simulation. In hardware each port gets its own channels.
   void MarkHandedOn(unsigned index, clang::SourceLocation loc) {
-    const auto& port = parameters.at(index);
+    const auto& port = task.ports.at(index);
     if (!IsAsyncMmap(port.kind) ||
         !std::exchange(accesses[index].handed_on, true))
       return;
@@ -461,8 +453,8 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 Endpoint endpoint, clang::QualType type, const clang::Expr* arg,
-                const InvokeArguments::Binding& binding,
-                const std::string& name, bool parent_param, int64_t lane) {
+                const InvokeArguments::Binding& binding, std::string name,
+                bool parent_param, int64_t lane) {
   const auto& port = endpoint.Formal().name;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
@@ -512,7 +504,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         "a parent task parameter")
         << name << port;
   } else {
-    instance.args.emplace_back(endpoint, name);
+    instance.args.emplace_back(endpoint, std::move(name));
   }
 }
 
@@ -531,23 +523,27 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const auto kind = param.kind;
   const bool stream = IsStreamInterface(kind);
   const bool whole = IsMmapArray(kind);
-  std::string name;
+  llvm::StringRef base;
+  std::optional<uint32_t> source_lane;
   if (named) {
-    name = parent ? uc.parameters.at(*parent).name
+    base = parent ? uc.task.ports.at(*parent).name
                   : std::get<std::string>(named->declaration);
+    source_lane = named->lane;
     if (named->channels == 0u && param.channels != 0) {
       ReportCustomDiag(
           uc.ctx, error, loc,
           "empty channel array '%0' has no element for task port '%1'")
-          << name << port;
+          << base << port;
       return;
     }
   }
+  const auto name = [&] {
+    return source_lane ? ArrayNameAt(base, *source_lane) : base.str();
+  };
   if (!stream) {
-    const bool direct = parent && !named->lane;
-    if (named && named->lane) name = ArrayNameAt(name, *named->lane);
+    const bool direct = parent && !source_lane;
     if (!IsMmapInterface(kind))
-      return BindScalar(uc.ctx, instance, endpoint, type, arg, binding, name,
+      return BindScalar(uc.ctx, instance, endpoint, type, arg, binding, name(),
                         direct, lane);
     const auto expected = type.getNonReferenceType();
     const auto actual =
@@ -557,7 +553,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
       ReportCustomDiag(uc.ctx, error, loc,
                        "memory argument '%0' for task port '%1' must "
                        "name a parent task parameter%2")
-          << name << port
+          << name() << port
           << (whole ? " of type '" +
                           expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
                     : "");
@@ -568,21 +564,20 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
 
   // Whole memories pass through in place. Other channel arrays advance
   // one cursor per side. Only mmaps and stream arrays expand the argument.
+  uint64_t* cursor = nullptr;
+  if (!whole && named && named->channels && !source_lane) {
+    auto& access = named->cursor.empty() ? uc.accesses[named->declaration]
+                                         : uc.accesses[named->cursor];
+    cursor = !stream               ? &access.memory
+             : IsInputStream(kind) ? &access.input
+                                   : &access.output;
+  }
   const bool array = IsChannelArray(kind);
   for (uint32_t i = 0; i < (array ? param.channels : 1); ++i) {
     if (array) endpoint.port.second = i;
-    auto source_lane = named ? named->lane : std::nullopt;
-    if (whole) {
-      source_lane = endpoint.port.second;
-    } else if (named && named->channels && !source_lane) {
-      auto& access = named->cursor.empty() ? uc.accesses[named->declaration]
-                                           : uc.accesses[named->cursor];
-      auto& pos = !stream               ? access.memory
-                  : IsInputStream(kind) ? access.input
-                                        : access.output;
-      source_lane = pos++ % *named->channels;
-    }
-    auto element = source_lane ? ArrayNameAt(name, *source_lane) : name;
+    if (whole) source_lane = endpoint.port.second;
+    if (cursor) source_lane = (*cursor)++ % *named->channels;
+    auto element = name();
     if (stream) {
       uc.MarkEndpoint(element, parent, source_lane, endpoint, loc);
       if (uc.HasFatalError()) return;
@@ -723,7 +718,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   if (!source.chain) return !task.body && edges.empty();
   if (!task.body) return false;
   const auto* body = source.decl->getBody();
-  UpperTaskContext uc(source.decl, task, task.name == top_);
+  UpperTaskContext uc{source.decl, task, task.name == top_};
   VisitStatements(
       body,
       [&](const auto* stmt, const auto* parent) {
