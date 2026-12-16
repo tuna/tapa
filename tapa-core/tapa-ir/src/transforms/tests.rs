@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{flatten, flatten_with_origins, OccurrenceId};
-use crate::fixtures::{arg, hls, stream};
+use crate::fixtures::{arg, hls, stream, typed_port};
 use crate::graph::TaskGraph;
 use crate::interconnect::EndpointRef;
 use crate::synth_target::SynthTarget;
@@ -14,7 +14,7 @@ fn parse(graph: &Value) -> TaskGraph {
 }
 
 fn scalar(name: &str) -> Value {
-    json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64})
+    typed_port("scalar", name, "uint64_t", 64)
 }
 
 fn vadd_two_level_graph() -> Value {
@@ -267,10 +267,8 @@ fn nested_clusters() -> Value {
                     "Sink": [{"args": {"in": arg("q", "istream")}}]
                 },
                 "fifos": {"q": {"depth": 4, "consumed_by": ["Sink", 0], "produced_by": ["Source", 0]}}},
-            "Source": {"level": "lower", "ports": [
-                {"cat": "ostream", "name": "out", "type": "int", "width": 32}]},
-            "Sink": {"level": "lower", "ports": [
-                {"cat": "istream", "name": "in", "type": "int", "width": 32}]}
+            "Source": {"level": "lower", "ports": [typed_port("ostream", "out", "int", 32)]},
+            "Sink": {"level": "lower", "ports": [typed_port("istream", "in", "int", 32)]}
         }),
     )
 }
@@ -410,8 +408,7 @@ fn stream_bundle() -> Value {
                            "width": 64, "chan_count": 4}],
                 "tasks": {"Leaf": [{"args": {"pkt_in": arg("in_q[3]", "istream")}}]},
                 "fifos": stage_fifos},
-            "Leaf": {"level": "lower", "ports": [
-                {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}]}
+            "Leaf": {"level": "lower", "ports": [typed_port("istream", "pkt_in", "uint64_t", 64)]}
         }),
     )
 }

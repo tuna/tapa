@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixtures::{self, arg, ring_shapes, stream};
+use crate::fixtures::{self, arg, fifo, ring_shapes, stream, typed_port};
 
 use serde_json::{json, Value};
 
@@ -39,12 +39,12 @@ fn inline(name: &str, invokes: u32) -> HostTask {
     }
 }
 
-fn leaf(ports: &Value, synth: &str) -> Value {
+fn leaf(ports: &[Value], synth: &str) -> Value {
     json!({"level": "lower", "synth": synth, "ports": ports})
 }
 
 fn scalar(name: &str) -> Value {
-    json!({"cat": "scalar", "name": name, "type": "int", "width": 32})
+    typed_port("scalar", name, "int", 32)
 }
 
 fn graph(tasks: Value) -> TaskGraph {
@@ -67,15 +67,12 @@ fn wrap_top(g: &mut TaskGraph, name: &str, synth: SynthTarget, calls: Value) {
     g.tasks.insert(name.into(), body);
 }
 
-fn adder(input: &Value, width: u32, synth: &str) -> Value {
-    leaf(
-        &json!([input, stream("ostream", "c", width), scalar("n")]),
-        synth,
-    )
+fn adder(input: Value, width: u32, synth: &str) -> Value {
+    leaf(&[input, stream("ostream", "c", width), scalar("n")], synth)
 }
 
 fn vadd_graph(width: u32) -> TaskGraph {
-    vadd(&adder(&stream("istream", "a", width), width, "aie"), width)
+    vadd(&adder(stream("istream", "a", width), width, "aie"), width)
 }
 
 /// A PL loader feeds the AI Engine task `add`; a PL storer drains it.
@@ -88,17 +85,17 @@ fn vadd(add: &Value, add_width: u32) -> TaskGraph {
                                   "n": arg("n", "scalar")}}],
                 "Store": [{"position": 2, "args": {"in": arg("c_q", "istream")}}]},
             "fifos": {
-                "a_q": {"depth": 2, "produced_by": ["Load", 0], "consumed_by": ["Add", 0]},
-                "c_q": {"depth": 2, "produced_by": ["Add", 0], "consumed_by": ["Store", 0]}}},
-        "Load": leaf(&json!([stream("ostream", "out", add_width)]), "hls"),
+                "a_q": fifo(2, ("Load", 0), ("Add", 0)),
+                "c_q": fifo(2, ("Add", 0), ("Store", 0))}},
+        "Load": leaf(&[stream("ostream", "out", add_width)], "hls"),
         "Add": add,
-        "Store": leaf(&json!([stream("istream", "in", add_width)]), "hls"),
+        "Store": leaf(&[stream("istream", "in", add_width)], "hls"),
     }))
 }
 
 #[test]
 fn a_pl_only_graph_has_no_partition() {
-    let g = vadd(&leaf(&json!([]), "hls"), 32);
+    let g = vadd(&leaf(&[], "hls"), 32);
     assert_eq!(
         AiePartition::derive(&g, TopFrames::Gmio).expect("derive"),
         None
@@ -110,12 +107,12 @@ fn a_pl_only_graph_has_no_partition() {
         "Top": {"level": "upper", "ports": [stream("istream", "src", 32)],
             "tasks": {"Read": [{"args": {"input": arg("src", "istream")}}],
                       "Unused": [], "Wrap": [{"args": {}}]}},
-        "Read": leaf(&json!([stream("istream", "input", 32)]), "hls"),
+        "Read": leaf(&[stream("istream", "input", 32)], "hls"),
         // A sequential call across fabrics would be illegal if instantiated.
         "Unused": {"level": "upper", "tasks": {"Wrap": [{"args": {}, "step": 1}]}},
         "Wrap": {"level": "upper", "tasks": {"Empty": [{"args": {}}]}},
         "Empty": {"level": "upper", "synth": "aie"},
-        "Dormant": leaf(&json!([]), "aie"),
+        "Dormant": leaf(&[], "aie"),
     }));
     g.validate().expect("zero-repeat graph");
     assert!(AiePartition::derive(&g, TopFrames::Gmio).unwrap().is_none());
@@ -134,7 +131,7 @@ fn doubled_hierarchy(synth: &str, base: &Value) -> Value {
         "Top": {"level": "upper", "synth": "hls", "tasks": {"Owner": pair}},
         "Owner": {"level": "upper", "synth": "aie", "tasks": {
             "H32": [{"args": {}}], "Other": [{"args": {}, "position": 1}]}},
-        "Other": leaf(&json!([]), "aie"),
+        "Other": leaf(&[], "aie"),
         "H0": base
     });
     for level in 1..=32 {
@@ -202,7 +199,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
 
 #[test]
 fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
-    let mut g = graph(doubled_hierarchy("hls", &leaf(&json!([]), "aie")));
+    let mut g = graph(doubled_hierarchy("hls", &leaf(&[], "aie")));
     // Two retained owners each have 2^32 H0 calls and a distinct Other.
     // Check the same preflight used by the host and hardware, without allocating them.
     expansion(&g).expect("the last H0 index is u32::MAX");
@@ -219,38 +216,11 @@ fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
 #[test]
 fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     let add = adder(
-        &json!({"cat": "istream", "name": "a", "type": "vec4f", "width": 128, "frame": 64}),
+        json!({"cat": "istream", "name": "a", "type": "vec4f", "width": 128, "frame": 64}),
         32,
         "aie",
     );
     let partition = partition_of(&vadd(&add, 32));
-    assert_eq!(
-        partition.streams,
-        [
-            AieStream {
-                name: "a_q".into(),
-                fifo: "a_q".into(),
-                words: 4,
-                frame: Some(64),
-                kind: AieStreamKind::Plio {
-                    input: true,
-                    width: 128
-                },
-                ring: None,
-            },
-            AieStream {
-                name: "c_q".into(),
-                fifo: "c_q".into(),
-                words: 1,
-                frame: None,
-                kind: AieStreamKind::Plio {
-                    input: false,
-                    width: 32
-                },
-                ring: None,
-            },
-        ]
-    );
     let [kernel] = partition.kernels.as_slice() else {
         panic!("one kernel")
     };
@@ -258,37 +228,48 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
         (kernel.name.as_str(), kernel.call.as_str()),
         ("Add_0", "Add")
     );
+    assert_eq!(partition.streams.len(), 2);
+    assert_eq!(kernel.ports.len(), 3);
+    for (i, name, input, width, words, frame, frame_words) in [
+        (0, "a_q", true, 128, 4, Some(64), Some(256)),
+        (1, "c_q", false, 32, 1, None, None),
+    ] {
+        let stream = &partition.streams[i];
+        let port = &kernel.ports[i];
+        assert_eq!(
+            *stream,
+            AieStream {
+                name: name.into(),
+                fifo: name.into(),
+                words,
+                frame,
+                kind: AieStreamKind::Plio { input, width },
+                ring: None,
+            }
+        );
+        assert_eq!(
+            port.kind,
+            AiePortKind::Streams {
+                input,
+                plural: false,
+                streams: vec![i],
+                words,
+                frame
+            }
+        );
+        // Both the host transfer and ADF kernel parameter must fit in words.
+        assert_eq!(stream.frame_words(), Ok(frame_words), "{name}");
+        assert_eq!(port.frame_words(), Ok(frame_words), "{name}");
+    }
     assert_eq!(
-        kernel.ports.iter().map(|p| &p.kind).collect::<Vec<_>>(),
-        [
-            &AiePortKind::Streams {
-                input: true,
-                plural: false,
-                streams: vec![0],
-                words: 4,
-                frame: Some(64)
-            },
-            &AiePortKind::Streams {
-                input: false,
-                plural: false,
-                streams: vec![1],
-                words: 1,
-                frame: None
-            },
-            &AiePortKind::Scalar {
-                ctype: "int".into(),
-                width: 32,
-                value: ScalarBinding::Runtime("n".into())
-            },
-        ]
+        kernel.ports[2].kind,
+        AiePortKind::Scalar {
+            ctype: "int".into(),
+            width: 32,
+            value: ScalarBinding::Runtime("n".into())
+        }
     );
     assert!(!partition.run_forever);
-
-    // Both the host transfer and ADF kernel parameter must fit in words.
-    assert_eq!(partition.streams[0].frame_words(), Ok(Some(256)));
-    assert_eq!(kernel.ports[0].frame_words(), Ok(Some(256)));
-    assert_eq!(partition.streams[1].frame_words(), Ok(None));
-    assert_eq!(kernel.ports[1].frame_words(), Ok(None));
 
     let mut specialized = add.clone();
     specialized["aie_entry"] = json!("math::Add");
@@ -306,7 +287,7 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
 
 #[test]
 fn archived_plural_port_without_a_count_keeps_channel_zero() {
-    let add = adder(&stream("istreams", "a", 32), 32, "aie");
+    let add = adder(stream("istreams", "a", 32), 32, "aie");
     let mut g = vadd(&add, 32);
     let args = &mut calls_mut(&mut g, "Top", "Add")[0].args;
     let input = args.remove("a").expect("input");
@@ -338,16 +319,16 @@ fn pipe_top(step: i64) -> Value {
                                            "c": arg("c_q", "ostream")}}],
             "Store": [{"args": {"in": arg("c_q", "istream")}}]},
         "fifos": {
-            "a_q": {"depth": 2, "produced_by": ["Load", 0], "consumed_by": ["Pipe", 0]},
-            "c_q": {"depth": 2, "produced_by": ["Pipe", 0], "consumed_by": ["Store", 0]}}
+            "a_q": fifo(2, ("Load", 0), ("Pipe", 0)),
+            "c_q": fifo(2, ("Pipe", 0), ("Store", 0))}
     })
 }
 
 fn upper_task_graph() -> TaskGraph {
     graph(json!({
         "Top": pipe_top(-1),
-        "Load": leaf(&json!([stream("ostream", "out", 64)]), "hls"),
-        "Store": leaf(&json!([stream("istream", "in", 64)]), "hls"),
+        "Load": leaf(&[stream("ostream", "out", 64)], "hls"),
+        "Store": leaf(&[stream("istream", "in", 64)], "hls"),
         "Pipe": {"level": "upper", "synth": "aie",
             "ports": [stream("istream", "a", 64), stream("ostream", "c", 64)],
             "tasks": {"Inc": [
@@ -355,10 +336,9 @@ fn upper_task_graph() -> TaskGraph {
                           "k": {"arg": {"width": 32, "value": 1}, "cat": "scalar"}}},
                 {"args": {"in": arg("mid", "istream"), "out": arg("c", "ostream"),
                           "k": {"arg": {"width": 32, "value": 2}, "cat": "scalar"}}}]},
-            "fifos": {"mid": {"depth": 8, "produced_by": ["Inc", 0],
-                              "consumed_by": ["Inc", 1]}}},
-        "Inc": leaf(&json!([stream("istream", "in", 64), stream("ostream", "out", 64),
-                           scalar("k")]), "aie"),
+            "fifos": {"mid": fifo(8, ("Inc", 0), ("Inc", 1))}},
+        "Inc": leaf(&[stream("istream", "in", 64), stream("ostream", "out", 64),
+                      scalar("k")], "aie"),
     }))
 }
 
@@ -373,7 +353,7 @@ fn an_empty_instance_name_keeps_its_own_stream_bindings() {
         graph(json!({
             "Store": {"level": "upper", "ports": [stream("istream", "a_q", 64)],
                 "tasks": {"Sink": [{"args": {"in": arg("a_q", "istream")}}]}},
-            "Sink": leaf(&json!([input]), "aie")
+            "Sink": leaf(&[input], "aie")
         }))
         .tasks,
     );
@@ -478,9 +458,7 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
     let top = g.tasks.get_mut("Top").expect("top");
     top.fifos.insert(
         "mid".into(),
-        serde_json::from_value(json!({"depth": 2, "produced_by": ["Load", 1],
-                                      "consumed_by": ["Store", 1]}))
-        .expect("PL fifo"),
+        serde_json::from_value(fifo(2, ("Load", 1), ("Store", 1))).expect("PL fifo"),
     );
     let partition = partition_of(&g);
     assert!(partition.run_forever, "the detached invoke runs forever");
@@ -699,17 +677,16 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
 fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
     let mut g = graph(json!({
         "Top": pipe_top(0),
-        "Load": leaf(&json!([stream("ostream", "out", 32)]), "hls"),
-        "Store": leaf(&json!([stream("istream", "in", 32)]), "hls"),
+        "Load": leaf(&[stream("ostream", "out", 32)], "hls"),
+        "Store": leaf(&[stream("istream", "in", 32)], "hls"),
         "Pipe": {"level": "upper", "synth": "aie",
             "ports": [stream("istream", "a", 32), stream("ostream", "c", 32)],
             "tasks": {
                 "Inc": [{"args": {"in": arg("a", "istream"), "out": arg("mid", "ostream")}}],
                 "Dbl": [{"args": {"in": arg("mid", "istream"), "out": arg("c", "ostream")}}]},
-            "fifos": {"mid": {"depth": 8, "produced_by": ["Inc", 0],
-                              "consumed_by": ["Dbl", 0]}}},
-        "Inc": leaf(&json!([stream("istream", "in", 32), stream("ostream", "out", 64)]), "aie"),
-        "Dbl": leaf(&json!([stream("istream", "in", 64), stream("ostream", "out", 32)]), "hls"),
+            "fifos": {"mid": fifo(8, ("Inc", 0), ("Dbl", 0))}},
+        "Inc": leaf(&[stream("istream", "in", 32), stream("ostream", "out", 64)], "aie"),
+        "Dbl": leaf(&[stream("istream", "in", 64), stream("ostream", "out", 32)], "hls"),
     }));
     // The mixed upper is inlined, but the width on its input survives.
     g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(128);
@@ -778,7 +755,7 @@ fn the_pl_projection_turns_plios_into_top_axis_ports() {
 #[test]
 fn a_hybrid_stream_only_top_is_rejected_for_lacking_kernel_control() {
     let stream_only = |add_synth: &str| {
-        let add = adder(&stream("istream", "a", 32), 32, add_synth);
+        let add = adder(stream("istream", "a", 32), 32, add_synth);
         let mut g = vadd(&add, 32);
         let top = g.tasks.get_mut("Top").expect("top");
         top.ports.clear();
@@ -808,7 +785,7 @@ fn a_hybrid_stream_only_top_is_rejected_for_lacking_kernel_control() {
 #[test]
 fn kernels_on_a_stream_cycle_are_ordered() {
     let add = leaf(
-        &json!([stream("istream", "a", 32), stream("ostream", "c", 32)]),
+        &[stream("istream", "a", 32), stream("ostream", "c", 32)],
         "aie",
     );
     let chain = partition_of(&vadd(&add, 32));
@@ -823,13 +800,13 @@ fn kernels_on_a_stream_cycle_are_ordered() {
                                   "c": arg("c_q", "ostream")}}],
                 "Echo": [{"args": {"in": arg("c_q", "istream"), "out": arg("b_q", "ostream")}}]},
             "fifos": {
-                "a_q": {"depth": 2, "produced_by": ["Load", 0], "consumed_by": ["Add", 0]},
-                "b_q": {"depth": 2, "produced_by": ["Echo", 0], "consumed_by": ["Add", 0]},
-                "c_q": {"depth": 2, "produced_by": ["Add", 0], "consumed_by": ["Echo", 0]}}},
-        "Load": leaf(&json!([stream("ostream", "out", 32)]), "hls"),
-        "Add": leaf(&json!([stream("istream", "a", 32), stream("istream", "b", 32),
-                            stream("ostream", "c", 32)]), "aie"),
-        "Echo": leaf(&json!([stream("istream", "in", 32), stream("ostream", "out", 32)]), "hls"),
+                "a_q": fifo(2, ("Load", 0), ("Add", 0)),
+                "b_q": fifo(2, ("Echo", 0), ("Add", 0)),
+                "c_q": fifo(2, ("Add", 0), ("Echo", 0))}},
+        "Load": leaf(&[stream("ostream", "out", 32)], "hls"),
+        "Add": leaf(&[stream("istream", "a", 32), stream("istream", "b", 32),
+                      stream("ostream", "c", 32)], "aie"),
+        "Echo": leaf(&[stream("istream", "in", 32), stream("ostream", "out", 32)], "hls"),
     }));
     let partition = partition_of(&through_pl);
     assert!(partition.kernels[0].ordered);
@@ -851,9 +828,9 @@ fn pe_ring(x: &str, y: &str) -> TaskGraph {
                 {"args": {"out": arg(x, "ostream"), "in": arg(y, "istream")}},
                 {"args": {"out": arg(y, "ostream"), "in": arg(x, "istream")}}]},
             "fifos": {
-                (x): {"depth": 2, "produced_by": ["Pe", 0], "consumed_by": ["Pe", 1]},
-                (y): {"depth": 2, "produced_by": ["Pe", 1], "consumed_by": ["Pe", 0]}}},
-        "Pe": leaf(&json!([stream("ostream", "out", 32), stream("istream", "in", 32)]), "aie"),
+                (x): fifo(2, ("Pe", 0), ("Pe", 1)),
+                (y): fifo(2, ("Pe", 1), ("Pe", 0))}},
+        "Pe": leaf(&[stream("ostream", "out", 32), stream("istream", "in", 32)], "aie"),
     }))
 }
 
@@ -877,25 +854,22 @@ fn aie_identifiers_distinguish_kernel_files_and_stream_connections() {
 /// The AI Engine task `Scale` reads and writes the top's memory `buf`
 /// through an `async_mmap`, served by its two PL movers.
 fn memory_tasks() -> Value {
-    let memory = json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32});
+    let memory = typed_port("async_mmap", "mem", "float", 32);
     let mut scale = memory.clone();
     scale["aie_movers"] = json!({"reads": "Reads", "writes": "Writes"});
-    let burst = json!({"cat": "istream", "name": "requests", "type": "tapa::burst",
-        "width": 128});
+    let burst = typed_port("istream", "requests", "tapa::burst", 128);
     json!({
         "Top": {"level": "upper", "synth": "hls",
-            "ports": [{"cat": "mmap", "name": "buf", "type": "float*", "width": 32},
-                      scalar("n")],
+            "ports": [typed_port("mmap", "buf", "float*", 32), scalar("n")],
             "tasks": {"Scale": [{"args": {"mem": arg("buf", "async_mmap"),
                                           "n": arg("n", "scalar")}}]},
             "fifos": {}},
-        "Scale": leaf(&json!([scale, scalar("n")]), "aie"),
-        "Reads": leaf(&json!([memory, burst, stream("ostream", "data", 32)]), "hls"),
+        "Scale": leaf(&[scale, scalar("n")], "aie"),
+        "Reads": leaf(&[memory.clone(), burst, stream("ostream", "data", 32)], "hls"),
         // Write requests share one channel with their data, as elements.
-        "Writes": leaf(&json!([memory, stream("istream", "requests", 32),
-            {"cat": "ostream", "name": "responses", "type": "uint32_t", "width": 32}]), "hls"),
-        "Peek": leaf(&json!([{"cat": "mmap", "name": "mem", "type": "float*",
-            "width": 32}]), "hls"),
+        "Writes": leaf(&[memory, stream("istream", "requests", 32),
+                        typed_port("ostream", "responses", "uint32_t", 32)], "hls"),
+        "Peek": leaf(&[typed_port("mmap", "mem", "float*", 32)], "hls"),
     })
 }
 
@@ -1092,11 +1066,11 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
     tasks["Top"]["tasks"] = json!({"Split": [{"args": {
         "mem": arg("buf", "mmap"), "n": arg("n", "scalar")}}]});
     tasks["Split"] = aie_upper(
-        json!({"cat": "mmap", "name": "mem", "type": "float*", "width": 32}),
+        typed_port("mmap", "mem", "float*", 32),
         json!({"Scale": invoke(0), "Forward": invoke(1)}),
     );
     tasks["Forward"] = aie_upper(
-        json!({"cat": "async_mmap", "name": "mem", "type": "float", "width": 32}),
+        typed_port("async_mmap", "mem", "float", 32),
         json!({"Scale": invoke(0)}),
     );
     let mut g = graph(tasks);
@@ -1160,7 +1134,7 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
 fn host_memory_bindings_follow_the_generated_kernel_path() {
     let mut tasks = memory_tasks();
     tasks["Other"] = json!({"level": "upper", "synth": "aie", "tasks": {"Idle": [{"args": {}}]}});
-    tasks["Idle"] = leaf(&json!([]), "aie");
+    tasks["Idle"] = leaf(&[], "aie");
     let mut g = graph(tasks);
     let calls = json!({
         "Stage": [{"name": "Stage[3]", "position": 1,
@@ -1206,7 +1180,7 @@ fn gmio_graph(in_frame: Option<u32>, detached: bool) -> TaskGraph {
             "tasks": {"Pass": [{"step": -i64::from(detached),
                 "args": {"in": arg("in", "istream"), "out": arg("out", "ostream"),
                          "n": arg("n", "scalar")}}]}},
-        "Pass": leaf(&json!([input, output, scalar("n")]), "aie"),
+        "Pass": leaf(&[input, output, scalar("n")], "aie"),
     }))
 }
 
@@ -1250,7 +1224,7 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         input["frame"] = json!(frame);
         output["frame"] = json!(frame);
         output["aie_plio"] = json!(32);
-        leaf(&json!([input, output]), "aie")
+        leaf(&[input, output], "aie")
     };
     let mut g = graph(json!({
         "Top": {"level": "upper", "synth": "aie",

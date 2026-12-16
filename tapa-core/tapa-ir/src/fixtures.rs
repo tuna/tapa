@@ -28,8 +28,16 @@ pub fn arg(name: &str, cat: &str) -> Value {
     json!({"arg": name, "cat": cat})
 }
 
+pub fn typed_port(cat: &str, name: &str, ctype: &str, width: u32) -> Value {
+    json!({"cat": cat, "name": name, "type": ctype, "width": width})
+}
+
 pub fn stream(cat: &str, name: &str, width: u32) -> Value {
-    json!({"cat": cat, "name": name, "type": "float", "width": width})
+    typed_port(cat, name, "float", width)
+}
+
+pub fn fifo(depth: u32, producer: (&str, u32), consumer: (&str, u32)) -> Value {
+    json!({"depth": depth, "produced_by": producer, "consumed_by": consumer})
 }
 
 pub fn ring_shapes(rings: &[crate::Ring]) -> Vec<(&str, bool, u32, u32)> {

@@ -990,7 +990,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::fixtures::{self, arg, hls};
+    use crate::fixtures::{self, arg, fifo, hls, stream, typed_port};
 
     fn parse(graph: &Value) -> Result<TaskGraph, ParseError> {
         TaskGraph::from_json(&graph.to_string())
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     fn port(name: &str, cat: &str) -> Value {
-        json!({"cat": cat, "name": name, "type": "int", "width": 32})
+        typed_port(cat, name, "int", 32)
     }
 
     fn framed(name: &str, cat: &str, frame: u32) -> Value {
@@ -1053,8 +1053,7 @@ mod tests {
                 "T": {"level": "upper", "tasks": {"A": [{"args": {
                     "n": {"arg": {"width": width, "value": value}, "cat": "scalar"}
                 }}]}},
-                "A": {"level": "lower", "ports": [
-                    {"cat": "scalar", "name": "n", "type": ctype, "width": width}]}
+                "A": {"level": "lower", "ports": [typed_port("scalar", "n", ctype, width)]}
             }),
         )
     }
@@ -1253,8 +1252,7 @@ mod tests {
                     "T": {"level": "upper", "tasks": {
                         "Mid": [{"args": {"out": arg("q", "ostream")}}],
                         "Sink": [{"args": {"in": arg("q", "istream")}}]
-                    }, "fifos": {"q": {"depth": depth, "produced_by": ["Mid", 0],
-                                       "consumed_by": ["Sink", 0]}}},
+                    }, "fifos": {"q": fifo(depth, ("Mid", 0), ("Sink", 0))}},
                     "Mid": {"level": "upper", "ports": [port("out", "ostream")],
                         "tasks": {"Leaf": [{"args": {"out": arg("out", "ostream")}}]}},
                     "Leaf": {"level": "lower", "ports": [framed("out", "ostream", 8)]},
@@ -1377,7 +1375,7 @@ mod tests {
                         },
                         "fifos": {
                             "arrays[0]": {"consumed_by": ["FrameSink", 0]},
-                            "q": {"depth": 4, "produced_by": ["Producer", 0], "consumed_by": ["Sink", 0]}
+                            "q": fifo(4, ("Producer", 0), ("Sink", 0))
                         }},
                     "FrameSink": {"level": "lower", "ports": [framed("in", "iframes", 4)]},
                     "Producer": {"level": "lower", "ports": [port("out", "ostream")]},
@@ -1447,7 +1445,7 @@ mod tests {
         // `T` hands its mmaps `a` (2 regions) and its hmap `h` (2 channels of
         // 1024 elements) to the upper task `Mid`, whose hmap port `g` has
         // `chan_size` elements a channel.
-        let mmap = |name: &str| json!({"cat": "mmap", "name": name, "type": "int*", "width": 32});
+        let mmap = |name: &str| typed_port("mmap", name, "int*", 32);
         let hmap = |name: &str, size: u32| {
             let mut p = mmap(name);
             p["chan_count"] = json!(2);
@@ -1527,7 +1525,7 @@ mod tests {
             "T": {"level": "upper", "tasks": {
                 "Src": [{"args": bound(out)}],
                 "Dst": [{"args": bound(input)}]
-            }, "fifos": {"q": {"depth": 16, "produced_by": ["Src", 0], "consumed_by": ["Dst", 0]}}},
+            }, "fifos": {"q": fifo(16, ("Src", 0), ("Dst", 0))}},
             "Src": {"level": "lower", "ports": [out]},
             "Dst": {"level": "lower", "synth": synth, "ports": [input]}
         })
@@ -1678,8 +1676,7 @@ mod tests {
                 "Top",
                 json!({
                     "Top": {"level": "upper"},
-                    "L": {"level": "lower", "ports": [
-                        {"cat": "async_mmap", "name": "mem", "type": "Elem", "width": width}]}
+                    "L": {"level": "lower", "ports": [typed_port("async_mmap", "mem", "Elem", width)]}
                 }),
             )
         };
@@ -1715,8 +1712,7 @@ mod tests {
                 json!({
                     "Top": {"level": "upper", "tasks": {"Feedback": [{"args": {
                         "in": {"arg": "q", "cat": input}, "out": arg("q", "oframes")
-                    }}]}, "fifos": {"q": {"depth": 16, "produced_by": ["Feedback", 0],
-                                         "consumed_by": ["Feedback", 0]}}},
+                    }}]}, "fifos": {"q": fifo(16, ("Feedback", 0), ("Feedback", 0))}},
                     "Feedback": {"level": "lower", "ports": [
                         {"name": "in", "cat": input, "type": "int", "width": 32, "frame": frame},
                         framed("out", "oframes", 8)]}
@@ -1756,8 +1752,8 @@ mod tests {
                     {"cat": "istream", "name": "rows", "type": "float", "width": 32, "ring": 4},
                     {"cat": "ostream", "name": "cols", "type": "float", "width": 32, "ring": 8}]},
                 "Mid": {"level": "upper", "tasks": {"Turn": invoke("in", "out")}, "ports": [
-                    {"cat": "istream", "name": "in", "type": "float", "width": 32},
-                    {"cat": "ostream", "name": "out", "type": "float", "width": 32}]},
+                    stream("istream", "in", 32),
+                    stream("ostream", "out", 32)]},
                 "Turn": {"level": "lower", "ports": [
                     {"cat": "istream", "name": "in", "type": "float", "width": 32, "frame": 64},
                     {"cat": "ostream", "name": "out", "type": "float", "width": 32, "frame": 64}]}
