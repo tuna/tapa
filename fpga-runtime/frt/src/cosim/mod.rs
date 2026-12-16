@@ -346,98 +346,61 @@ fn self_lib_path() -> Option<PathBuf> {
 
 fn dpi_lib_path_from_exe(exe: &Path, variant: &str) -> Result<PathBuf> {
     let name = dpi_library_name(variant);
-    // Downstream cosim tools run from deep temp/obj subdirectories:
-    // Verilator's `c++` link from `obj_dir` and XSIM's `-sv_root`
-    // (derived from this path's parent) both resolve relative to
-    // their own CWD, not ours. A path resolved relative to the test
-    // CWD is unusable there, so return an absolute path.
-    if let Some(p) = dpi_search_dirs(exe)
-        .map(|dir| dir.join(&name))
-        .find(|p| p.exists())
-    {
-        return Ok(std::fs::canonicalize(&p).unwrap_or(p));
-    }
-    // Last resort: ask the dynamic loader. FRT links statically into the host
-    // binary, so `dladdr` above lands on the executable rather than on the
-    // installed `lib/` directory — but the host binary carries a DT_RUNPATH
-    // pointing there, because `tapa g++` links with `-Wl,-rpath,<libdir>`.
-    // Loading by bare name lets the loader apply that RUNPATH (and ldconfig,
-    // and LD_LIBRARY_PATH), after which the resolved path can be read back.
-    if let Some(p) = dpi_lib_path_from_loader(&name) {
-        return Ok(p);
-    }
-    Err(FrtError::DpiLibraryNotFound { name })
-}
-
-/// Where `dpi_lib_path_from_exe` looks for the DPI library, most trusted
-/// source first: around the running image, then the TAPA package root, then
-/// `LD_LIBRARY_PATH`.
-fn dpi_search_dirs(exe: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    let around_exe = exe.parent().into_iter().flat_map(|dir| {
-        // Installed layout: bin/ is sibling of lib/
-        let sibling_lib = dir.parent().map(|parent| parent.join("lib"));
-        std::iter::once(dir.to_path_buf())
-            .chain(sibling_lib)
-            // Bazel and cargo place build outputs under ancestors of the
-            // running binary.
-            .chain(dir.ancestors().flat_map(|ancestor| {
-                [
-                    ancestor.to_path_buf(),
-                    ancestor.join("fpga-runtime/cargo"),
-                    ancestor.join("cargo"),
-                ]
-            }))
-    });
-    // Installed layout with statically linked FRT: the libraries live under
-    // the TAPA package root advertised via TAPA_HOME (this is the layout the
-    // staging tests exercise after `install.sh`).
-    let tapa_home = std::env::var("TAPA_HOME").into_iter().flat_map(|home| {
-        let home = PathBuf::from(home);
-        [home.join("usr/lib"), home.join("lib")]
-    });
-    // Also search LD_LIBRARY_PATH (covers staging tests that copy binaries)
-    let loader_path: Vec<PathBuf> = std::env::var("LD_LIBRARY_PATH")
-        .map(|path| {
-            path.split(':')
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .collect()
+    // Keep one path buffer until we find the first existing candidate.
+    let mut candidate = PathBuf::new();
+    let mut search = |root: &Path, directories: &[&str]| {
+        directories.iter().find_map(|dir| {
+            root.clone_into(&mut candidate);
+            candidate.push(dir);
+            candidate.push(&name);
+            candidate.exists().then(|| std::mem::take(&mut candidate))
         })
-        .unwrap_or_default();
-    around_exe.chain(tapa_home).chain(loader_path)
+    };
+    // Check the image and its sibling lib/ before Bazel and Cargo outputs.
+    let local = exe.parent().and_then(|dir| {
+        search(dir, &[""])
+            .or_else(|| search(dir.parent()?, &["lib"]))
+            .or_else(|| {
+                dir.ancestors()
+                    .find_map(|root| search(root, &["", "fpga-runtime/cargo", "cargo"]))
+            })
+    });
+    let path = local
+        .or_else(|| {
+            let home = std::env::var("TAPA_HOME").ok()?;
+            search(Path::new(&home), &["usr/lib", "lib"])
+        })
+        .or_else(|| {
+            std::env::var("LD_LIBRARY_PATH")
+                .ok()?
+                .split(':')
+                .filter(|dir| !dir.is_empty())
+                .find_map(|dir| search(Path::new(dir), &[""]))
+        })
+        // A statically linked host can still carry tapa g++'s DT_RUNPATH.
+        .or_else(|| dpi_lib_path_from_loader(&name))
+        .ok_or(FrtError::DpiLibraryNotFound { name })?;
+    // Verilator links from obj_dir and XSim resolves -sv_root from its
+    // project. Even the loader can report a path relative to our CWD.
+    Ok(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
-/// Resolve a shared library by bare name through the dynamic loader and
-/// report the absolute path it was loaded from.
-///
-/// Returns `None` when the loader cannot find the library, or on platforms
-/// without glibc's `dlinfo` (macOS, musl), where the explicit search above
-/// plus `TAPA_HOME` remain the only mechanisms.
+/// Ask the dynamic loader for a bare library name on glibc.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
     use std::ffi::{CStr, CString, OsStr};
     use std::os::unix::ffi::OsStrExt as _;
 
-    /// The prefix of glibc's `struct link_map` that `RTLD_DI_LINKMAP`
-    /// exposes. `libc` does not declare it; only the leading fields are
-    /// read, and their layout is part of the glibc ABI.
+    // libc exposes RTLD_DI_LINKMAP but omits glibc's struct link_map.
+    // Only its first two fields are needed before closing the handle.
     #[repr(C)]
-    #[allow(
-        clippy::struct_field_names,
-        reason = "field names are glibc's, kept verbatim so the layout is checkable against its header"
-    )]
     struct LinkMap {
         l_addr: usize,
         l_name: *mut libc::c_char,
-        l_ld: *mut libc::c_void,
-        l_next: *mut Self,
-        l_prev: *mut Self,
     }
 
     let c_name = CString::new(name).ok()?;
-    // SAFETY: `c_name` is a valid NUL-terminated string. RTLD_LAZY|RTLD_LOCAL
-    // resolves nothing eagerly and does not expose the library's symbols to
-    // later lookups, so this cannot disturb the host process.
+    // SAFETY: c_name is a live NUL-terminated library name.
     let handle = unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
     if handle.is_null() {
         return None;
@@ -445,13 +408,7 @@ fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
     let mut map: *mut LinkMap = std::ptr::null_mut();
     // SAFETY: `handle` is a live handle from `dlopen`, and RTLD_DI_LINKMAP
     // writes a `*mut link_map` through the out-pointer.
-    let rc = unsafe {
-        libc::dlinfo(
-            handle,
-            libc::RTLD_DI_LINKMAP,
-            (&raw mut map).cast::<libc::c_void>(),
-        )
-    };
+    let rc = unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, (&raw mut map).cast()) };
     let resolved = if rc == 0 && !map.is_null() {
         // SAFETY: `map` points at a loader-owned link_map whose `l_name` is a
         // NUL-terminated path string valid until `dlclose`.
@@ -468,9 +425,7 @@ fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
     };
     // SAFETY: `handle` is a live handle from `dlopen` and is not used again.
     unsafe { libc::dlclose(handle) };
-    // The loader may report a relative path if that is how it found the
-    // library; make it absolute for the deep-CWD consumers described above.
-    resolved.map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+    resolved
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
