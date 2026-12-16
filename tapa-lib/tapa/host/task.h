@@ -187,14 +187,10 @@ struct memory_crossing {
             ? nullptr
             : channel<Reply>(Write ? port.write_responses : port.read_data);
     auto add = [&](bool reads_requests, std::function<void()> run) {
-      out.push_back({false,
-                     std::move(run),
-                     {stream_access::use(*requests, reads_requests)},
-                     {}});
-      if (replies) {
-        out.back().uses.push_back(
-            stream_access::use(*replies, !reads_requests));
-      }
+      std::vector<stream_use> uses(replies ? 2 : 1);
+      uses[0] = stream_access::use(*requests, reads_requests);
+      if (replies) uses[1] = stream_access::use(*replies, !reads_requests);
+      out.push_back({false, std::move(run), std::move(uses), {}});
     };
     if (returned) {
       add(false,

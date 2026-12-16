@@ -116,12 +116,12 @@ class async_mmap : public mmap<T> {
  private:
   using super = mmap<T>;
 
-  // Each channel's log takes the place of the invoke binding the argument
-  // (see `internal::binding_log_prefix`).
+  // Log each channel under its invoke binding. Using stream<U, 64>::depth
+  // also checks that the element type supports a finite queue.
   template <typename U>
-  static stream<U, 64> channel(const std::string& name) {
-    return internal::stream_factory::logged<U, 64>(
-        name, internal::join_path(internal::binding_log_prefix(), name));
+  static internal::basic_stream<U> channel(const std::string& name) {
+    return {name, stream<U, 64>::depth,
+            internal::join_path(internal::binding_log_prefix(), name)};
   }
 
   // A size of 0 is unknown (`mmap(T* ptr)`): only a known one bounds it.
