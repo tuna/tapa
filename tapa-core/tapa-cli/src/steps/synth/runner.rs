@@ -665,19 +665,7 @@ mod tests {
             fs_err::create_dir_all(syn.join("verilog")).expect("mkdir verilog");
             fs_err::write(
                 syn.join("report").join(format!("{top}_csynth.xml")),
-                br#"<?xml version="1.0"?>
-<profile>
-  <UserAssignments>
-    <TopModelName>X</TopModelName>
-    <Part>xcvu37p</Part>
-    <TargetClockPeriod>3.33</TargetClockPeriod>
-  </UserAssignments>
-  <PerformanceEstimates>
-    <SummaryOfTimingAnalysis>
-      <EstimatedClockPeriod>1.0</EstimatedClockPeriod>
-    </SummaryOfTimingAnalysis>
-  </PerformanceEstimates>
-</profile>"#,
+                fixtures::csynth_xml(top, "1.0", None),
             )
             .expect("csynth.xml");
             fs_err::write(

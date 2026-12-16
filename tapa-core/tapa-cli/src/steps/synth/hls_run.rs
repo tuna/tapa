@@ -313,7 +313,7 @@ mod tests {
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
     use crate::steps::synth::device_resolve::resolve_device_info;
-    use crate::steps::synth::fixtures::{self, parse_synth, set_mtime};
+    use crate::steps::synth::fixtures::{self, csynth_xml, parse_synth, set_mtime};
 
     const SKIP: &str = "--skip-hls-based-on-mtime";
     const REQUIRE: &str = "--require-hls-cache";
@@ -355,7 +355,7 @@ mod tests {
     /// Seed a real cache entry through the same HLS harvest as a fresh run.
     fn seed_cache(work: &Path, clock: &str) {
         let runner = MockToolRunner::new();
-        queue_hls(work, &runner, csynth_xml("Add", 1, 0));
+        queue_hls(work, &runner, csynth_xml("Add", "2.431", Some((1, 0))));
         run_leaf(
             work,
             &runner,
@@ -594,7 +594,7 @@ mod tests {
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
-        let report = |estimate: &str| csynth_xml("Add", 1, 0).replace("2.431", estimate);
+        let report = |estimate: &str| csynth_xml("Add", estimate, Some((1, 0)));
         let queue = |estimate| queue_hls(work, &runner, report(estimate));
         let options = |flags: &[&str]| {
             let (mut args, device) = leaf_options(flags);
@@ -768,22 +768,6 @@ mod tests {
         );
     }
 
-    /// A csynth.xml carrying a distinguishable `FF`/`BRAM_18K` so a test
-    /// can tell which report was reloaded.
-    fn csynth_xml(top: &str, ff: u32, bram: u32) -> String {
-        format!(
-            "<?xml version=\"1.0\"?>\n<profile>\n\
-             <UserAssignments><TopModelName>{top}</TopModelName>\
-             <Part>xcvu37p</Part><TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments>\n\
-             <PerformanceEstimates><SummaryOfTimingAnalysis>\
-             <EstimatedClockPeriod>2.431</EstimatedClockPeriod>\
-             </SummaryOfTimingAnalysis></PerformanceEstimates>\n\
-             <AreaEstimates><Resources>\
-             <BRAM_18K>{bram}</BRAM_18K><FF>{ff}</FF><LUT>0</LUT>\
-             </Resources></AreaEstimates>\n</profile>\n"
-        )
-    }
-
     /// The mtime-skip reload must read the task's own `<task>_csynth.xml`,
     /// not a sibling `<task>_Pipeline_*_csynth.xml` sub-module report that
     /// also ends in `_csynth.xml` but reports only the sub-loop's area.
@@ -797,13 +781,17 @@ mod tests {
         // Sub-module report (smaller area) shares the `_csynth.xml` suffix.
         fs::write(
             reports.join("Mmap2Stream_Pipeline_VITIS_LOOP_27_1_csynth.xml"),
-            csynth_xml("Mmap2Stream_Pipeline_VITIS_LOOP_27_1", 102, 0),
+            csynth_xml(
+                "Mmap2Stream_Pipeline_VITIS_LOOP_27_1",
+                "2.431",
+                Some((102, 0)),
+            ),
         )
         .unwrap();
         // Task top report — the one the live harvest parses.
         fs::write(
             reports.join("Mmap2Stream_csynth.xml"),
-            csynth_xml("Mmap2Stream", 843, 1),
+            csynth_xml("Mmap2Stream", "2.431", Some((843, 1))),
         )
         .unwrap();
 
