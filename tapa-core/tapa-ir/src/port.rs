@@ -135,8 +135,9 @@ impl IdentifierPrefix {
 }
 
 /// Argument / port category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, EnumString)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, EnumString, Serialize)]
 #[strum(serialize_all = "snake_case")]
+#[serde(into = "&'static str")]
 pub enum ArgCategory {
     Istream,
     Ostream,
@@ -149,12 +150,6 @@ pub enum ArgCategory {
     Scalar,
     Mmap,
     AsyncMmap,
-}
-
-impl Serialize for ArgCategory {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
 }
 
 impl<'de> Deserialize<'de> for ArgCategory {

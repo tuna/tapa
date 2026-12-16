@@ -2923,7 +2923,7 @@ impl core::str::traits::FromStr for tapa_ir::port::ArgCategory
 pub type tapa_ir::port::ArgCategory::Err = strum::ParseError
 pub fn tapa_ir::port::ArgCategory::from_str(&str) -> core::result::Result<tapa_ir::port::ArgCategory, <Self as core::str::traits::FromStr>::Err>
 impl serde_core::ser::Serialize for tapa_ir::port::ArgCategory
-pub fn tapa_ir::port::ArgCategory::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub fn tapa_ir::port::ArgCategory::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'_derivative_strum> core::convert::From<&'_derivative_strum tapa_ir::port::ArgCategory> for &'static str
 pub fn &'static str::from(&'_derivative_strum tapa_ir::port::ArgCategory) -> &'static str
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::port::ArgCategory
@@ -3280,6 +3280,8 @@ pub fn tapa_ir::target::Target::clone(&self) -> tapa_ir::target::Target
 impl core::cmp::Eq for tapa_ir::target::Target
 impl core::cmp::PartialEq for tapa_ir::target::Target
 pub fn tapa_ir::target::Target::eq(&self, &tapa_ir::target::Target) -> bool
+impl core::convert::From<tapa_ir::target::Target> for &'static str
+pub fn &'static str::from(tapa_ir::target::Target) -> &'static str
 impl core::convert::TryFrom<&str> for tapa_ir::target::Target
 pub type tapa_ir::target::Target::Error = strum::ParseError
 pub fn tapa_ir::target::Target::try_from(&str) -> core::result::Result<tapa_ir::target::Target, <Self as core::convert::TryFrom<&str>>::Error>
@@ -3293,7 +3295,11 @@ impl core::str::traits::FromStr for tapa_ir::target::Target
 pub type tapa_ir::target::Target::Err = strum::ParseError
 pub fn tapa_ir::target::Target::from_str(&str) -> core::result::Result<tapa_ir::target::Target, <Self as core::str::traits::FromStr>::Err>
 impl serde_core::ser::Serialize for tapa_ir::target::Target
-pub fn tapa_ir::target::Target::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub fn tapa_ir::target::Target::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl tapa_ir::target::Target
+pub const fn tapa_ir::target::Target::into_str(&self) -> &'static str
+impl<'_derivative_strum> core::convert::From<&'_derivative_strum tapa_ir::target::Target> for &'static str
+pub fn &'static str::from(&'_derivative_strum tapa_ir::target::Target) -> &'static str
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::target::Target
 pub fn tapa_ir::target::Target::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::target::Target
@@ -3987,7 +3993,7 @@ impl core::str::traits::FromStr for tapa_ir::port::ArgCategory
 pub type tapa_ir::port::ArgCategory::Err = strum::ParseError
 pub fn tapa_ir::port::ArgCategory::from_str(&str) -> core::result::Result<tapa_ir::port::ArgCategory, <Self as core::str::traits::FromStr>::Err>
 impl serde_core::ser::Serialize for tapa_ir::port::ArgCategory
-pub fn tapa_ir::port::ArgCategory::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub fn tapa_ir::port::ArgCategory::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'_derivative_strum> core::convert::From<&'_derivative_strum tapa_ir::port::ArgCategory> for &'static str
 pub fn &'static str::from(&'_derivative_strum tapa_ir::port::ArgCategory) -> &'static str
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::port::ArgCategory
@@ -4711,6 +4717,8 @@ pub fn tapa_ir::target::Target::clone(&self) -> tapa_ir::target::Target
 impl core::cmp::Eq for tapa_ir::target::Target
 impl core::cmp::PartialEq for tapa_ir::target::Target
 pub fn tapa_ir::target::Target::eq(&self, &tapa_ir::target::Target) -> bool
+impl core::convert::From<tapa_ir::target::Target> for &'static str
+pub fn &'static str::from(tapa_ir::target::Target) -> &'static str
 impl core::convert::TryFrom<&str> for tapa_ir::target::Target
 pub type tapa_ir::target::Target::Error = strum::ParseError
 pub fn tapa_ir::target::Target::try_from(&str) -> core::result::Result<tapa_ir::target::Target, <Self as core::convert::TryFrom<&str>>::Error>
@@ -4724,7 +4732,11 @@ impl core::str::traits::FromStr for tapa_ir::target::Target
 pub type tapa_ir::target::Target::Err = strum::ParseError
 pub fn tapa_ir::target::Target::from_str(&str) -> core::result::Result<tapa_ir::target::Target, <Self as core::str::traits::FromStr>::Err>
 impl serde_core::ser::Serialize for tapa_ir::target::Target
-pub fn tapa_ir::target::Target::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub fn tapa_ir::target::Target::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl tapa_ir::target::Target
+pub const fn tapa_ir::target::Target::into_str(&self) -> &'static str
+impl<'_derivative_strum> core::convert::From<&'_derivative_strum tapa_ir::target::Target> for &'static str
+pub fn &'static str::from(&'_derivative_strum tapa_ir::target::Target) -> &'static str
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::target::Target
 pub fn tapa_ir::target::Target::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for tapa_ir::target::Target

@@ -3,18 +3,16 @@
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use strum::EnumString;
+use strum::{EnumString, IntoStaticStr};
 
 use crate::error::WireText;
 
-/// Compilation flow target — the flows the pipeline can drive.
+/// Compilation flow stored only in [`crate::TaskGraph::target`].
 ///
-/// Serializes to the exact wire strings `"xilinx-vitis"` / `"xilinx-slash"` /
-/// `"xilinx-hls"`.
-/// [`crate::TaskGraph::target`] is its single home — it is deliberately not
-/// duplicated into the flow settings block alongside it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString)]
-#[strum(serialize_all = "kebab-case")]
+/// Parsing, serialization and [`Self::as_str`] use the same kebab-case names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, EnumString, Serialize)]
+#[strum(serialize_all = "kebab-case", const_into_str)]
+#[serde(into = "&'static str")]
 pub enum Target {
     XilinxVitis,
     XilinxSlash,
@@ -25,17 +23,7 @@ impl Target {
     /// Canonical wire string (`"xilinx-vitis"` / `"xilinx-slash"` / `"xilinx-hls"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::XilinxVitis => "xilinx-vitis",
-            Self::XilinxSlash => "xilinx-slash",
-            Self::XilinxHls => "xilinx-hls",
-        }
-    }
-}
-
-impl Serialize for Target {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+        self.into_str()
     }
 }
 

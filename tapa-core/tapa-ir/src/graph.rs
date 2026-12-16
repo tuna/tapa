@@ -201,8 +201,7 @@ pub struct TaskGraph {
     pub schema_version: u32,
     /// Name of the top-level task.
     pub top: String,
-    /// Compilation flow target, e.g. [`Target::XilinxVitis`]. Serializes as
-    /// the wire string `"xilinx-vitis"` / `"xilinx-hls"`.
+    /// Compilation flow shared by the whole graph. See [`Target::as_str`].
     pub target: Target,
     /// C++ compiler flags.
     #[serde(default)]

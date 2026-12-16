@@ -8,9 +8,8 @@ use strum::EnumString;
 /// How the pipeline builds a task: synthesize it with Vitis HLS (`Hls`),
 /// skip it (`Ignore`), or compile it for the AI Engine array (`Aie`).
 /// Serializes as the wire strings `"hls"` / `"ignore"` / `"aie"`; any other
-/// value is a hard deserialize error. Distinct from the flow-level
-/// [`crate::Target`] (`"xilinx-vitis"` / `"xilinx-hls"`), which lives once
-/// at the graph root.
+/// value is a hard deserialize error. The graph root carries the separate
+/// flow-level [`crate::Target`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString)]
 #[strum(serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
