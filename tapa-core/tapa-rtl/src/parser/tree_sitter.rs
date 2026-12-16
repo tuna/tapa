@@ -164,7 +164,7 @@ fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
         });
         match storage.map(first_token) {
             Some("reg") if direction == Direction::Output => {
-                module.port_regs.insert(identifier(name).to_owned());
+                module.port_regs.insert(identifier(name).into());
             }
             Some("supply1") => supply_high(module, name),
             _ => {}
@@ -424,7 +424,6 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
         }
         .into(),
     };
-    let mut header_names = Vec::new();
     visit_declarations(module, &mut |parent, node| {
         match node.kind() {
             "list_of_param_assignments" => {
@@ -433,8 +432,6 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
             "list_of_port_declarations" | "port_declaration" => {
                 extract_ports(node, src, &mut parsed);
             }
-            // Non-ANSI headers list names whose declarations follow in the body.
-            "list_of_ports" => header_names.extend(header_ports(node, src)),
             "net_declaration" | "data_declaration" => extract_signals(node, src, &mut parsed)?,
             "ERROR" if signal_kind_of(node).is_some() => {
                 return Err(malformed_signal(&parsed.name, node, src));
@@ -444,16 +441,18 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
 
         Ok(())
     })?;
-    if !header_names.is_empty() {
+    // Non-ANSI headers list names whose declarations follow in the body.
+    let mut names = children_of(header)
+        .filter(|n| n.kind() == "list_of_ports")
+        .flat_map(|n| header_ports(n, src))
+        .peekable();
+    if names.peek().is_some() {
         let declared: HashSet<_> = parsed
             .ports
             .iter()
             .map(|port| identifier(&port.name))
             .collect();
-        if let Some(missing) = header_names
-            .into_iter()
-            .find(|p| !declared.contains(identifier(p)))
-        {
+        if let Some(missing) = names.find(|p| !declared.contains(identifier(p))) {
             return Err(parse_failure(
                 Some(name),
                 format!("port `{missing}` listed in header but has no declaration"),

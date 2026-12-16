@@ -48,7 +48,7 @@ struct Positions {
 /// exclusively prevents renames or removals from invalidating the index.
 pub struct Declarations<'a> {
     module: &'a mut MutableModule,
-    names: HashMap<String, Positions>,
+    names: HashMap<Box<str>, Positions>,
 }
 
 impl Declarations<'_> {
@@ -60,7 +60,7 @@ impl Declarations<'_> {
     }
 
     fn entry(&mut self, name: &str) -> (&mut MutableModule, &mut Positions) {
-        let key = identifier(name).to_owned();
+        let key = identifier(name).into();
         (self.module, self.names.entry(key).or_default())
     }
 
@@ -145,17 +145,14 @@ impl MutableModule {
 
     /// Index the current declarations once for a batch of ports and wires.
     pub fn declarations(&mut self) -> Declarations<'_> {
-        let mut names = HashMap::<String, Positions>::with_capacity(
-            self.inner.ports.len() + self.inner.signals.len(),
-        );
+        let VerilogModule { ports, signals, .. } = &self.inner;
+        let mut names = HashMap::<Box<str>, Positions>::with_capacity(ports.len() + signals.len());
         // Reverse insertion retains the first declaration in each namespace.
-        for (i, port) in self.inner.ports.iter().enumerate().rev() {
-            let key = identifier(&port.name).to_owned();
-            names.entry(key).or_default().port = Some(i);
+        for (i, p) in ports.iter().enumerate().rev() {
+            names.entry(identifier(&p.name).into()).or_default().port = Some(i);
         }
-        for (i, signal) in self.inner.signals.iter().enumerate().rev() {
-            let key = identifier(&signal.name).to_owned();
-            names.entry(key).or_default().signal = Some(i);
+        for (i, s) in signals.iter().enumerate().rev() {
+            names.entry(identifier(&s.name).into()).or_default().signal = Some(i);
         }
         Declarations {
             module: self,
@@ -257,8 +254,8 @@ impl MutableModule {
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        let index = position.signal.unwrap_or(self.inner.signals.len());
-        if let Some(existing) = self.inner.signals.get(index) {
+        if let Some(index) = position.signal {
+            let existing = &self.inner.signals[index];
             if !reuse {
                 return Err(BuilderError::DuplicateSignal(signal.name));
             }
@@ -267,11 +264,10 @@ impl MutableModule {
             {
                 return Err(self.conflict(existing, &signal));
             }
-        } else {
-            position.signal = Some(index);
-            self.inner.signals.push(signal);
+            return Ok(&mut self.inner.signals[index]);
         }
-        Ok(&mut self.inner.signals[index])
+        position.signal = Some(self.inner.signals.len());
+        Ok(self.inner.signals.push_mut(signal))
     }
 
     // Opaque HLS bounds are retained. Only a proven difference is a conflict.

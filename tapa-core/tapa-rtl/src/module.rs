@@ -31,7 +31,7 @@ pub struct VerilogModule {
     pub signals: Vec<Signal>,
     /// Inline `output reg` is a port qualifier. A separate backing
     /// declaration is still allowed and determines the final storage.
-    pub(crate) port_regs: BTreeSet<String>,
+    pub(crate) port_regs: BTreeSet<Box<str>>,
     pub(crate) original: Arc<OriginalSource>,
 }
 
