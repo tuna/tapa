@@ -761,30 +761,40 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 /// A top port the AI Engine PL projection adds has no HLS-made AXIS ports
 /// (the top's C++ never named it). For a 512-bit element on a 64-bit PLIO,
 /// mark only the final beat and keep all eight bytes of every beat.
+/// The incoming PLIO and a local queue share the RTL spelling `c_0_q`.
 #[test]
 fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "ostream", "name": "a_q", "type": "vec16i", "width": 512, "aie_plio": 64},
-            {"cat": "istream", "name": "c_q", "type": "float", "width": 32, "aie_plio": 32}
+            {"cat": "istream", "name": "c[0]_q", "type": "float", "width": 32, "aie_plio": 32}
         ]);
         t["tasks"] = json!({
-            "load": [{"args": {"out": {"arg": "a_q", "cat": "ostream"}}}],
-            "store": [{"args": {"in": {"arg": "c_q", "cat": "istream"}}}]
+            "load": [{"args": {
+                "out": {"arg": "a_q", "cat": "ostream"},
+                "side": {"arg": "c_0_q", "cat": "ostream"}
+            }}],
+            "store": [{"args": {
+                "in": {"arg": "c[0]_q", "cat": "istream"},
+                "side": {"arg": "c_0_q", "cat": "istream"}
+            }}]
         });
         t["fifos"] = json!({
             "a_q": {"produced_by": ["load", 0]},
-            "c_q": {"consumed_by": ["store", 0]}
+            "c[0]_q": {"consumed_by": ["store", 0]},
+            "c_0_q": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2}
         });
     });
     let load = task("load", "lower", |t| {
         t["ports"] = json!([
-            {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512}
+            {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512},
+            {"cat": "ostream", "name": "side", "type": "float", "width": 32}
         ]);
     });
     let store = task("store", "lower", |t| {
         t["ports"] = json!([
-            {"cat": "istream", "name": "in", "type": "float", "width": 32}
+            {"cat": "istream", "name": "in", "type": "float", "width": 32},
+            {"cat": "istream", "name": "side", "type": "float", "width": 32}
         ]);
     });
     let prog = design("top", "xilinx-vitis", [top, load, store]);
@@ -792,8 +802,17 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
         prog,
         &[
             &stub("top"),
-            &module_src("load", &[&stream_output("out_s", 512, WritePin::Wire)]),
-            &module_src("store", &[&stream_input("in_s", 32)]),
+            &module_src(
+                "load",
+                &[
+                    &stream_output("out_s", 512, WritePin::Wire),
+                    &stream_output("side_s", 32, WritePin::Wire),
+                ],
+            ),
+            &module_src(
+                "store",
+                &[&stream_input("in_s", 32), &stream_input("side_s", 32)],
+            ),
         ],
     );
     let top_v = rtl_file(&manifest, "top.v");
@@ -805,13 +824,17 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             "output wire a_q_TLAST",
             "output wire [7:0] a_q_TKEEP",
             "assign a_q_TKEEP = 8'b11111111;",
-            "input wire [31:0] c_q_TDATA",
-            "output wire c_q_TREADY",
+            "input wire [31:0] c_0_q_TDATA",
+            "output wire c_0_q_TREADY",
+            ".m_stream_dout(__tapa_plio_c_0_q_dout)",
+            ".in_s_read(__tapa_plio_c_0_q_read)",
+            ".if_dout(c_0_q_dout)",
+            ".side_s_read(c_0_q_read)",
             ".s_stream_din({1'b1, a_q_din[511:0]})",
             ".m_axis_tlast(a_q_TLAST)",
             ".s_axis_tlast(1'b0)",
         ],
-        &["assign a_q_TLAST", ".s_axis_tlast(c_q_TLAST)"],
+        &["assign a_q_TLAST", ".s_axis_tlast(c_0_q_TLAST)"],
     );
 }
 

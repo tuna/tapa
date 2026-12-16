@@ -14,6 +14,7 @@ mod rings;
 mod s_axi;
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
@@ -89,6 +90,7 @@ fn checked_children(
         task,
         interfaces.get(task_name).map(|ports| ports.module),
         instances,
+        crate::uses_axis(graph, task_name),
     ))
 }
 
@@ -98,12 +100,14 @@ struct WirePrefixes {
     child: String,
     control: String,
     axi: String,
+    plios: BTreeMap<String, String>,
 }
 
 fn wire_prefixes(
     task: &Task,
     module: Option<&VerilogModule>,
     mut bases: Vec<String>,
+    axis: bool,
 ) -> WirePrefixes {
     let mut fixed: Vec<_> = task
         .ports
@@ -129,6 +133,30 @@ fn wire_prefixes(
     let control = fresh("__tapa_control_");
     let axi = fresh("__tapa_axi_");
     let child = fresh("__tapa_child_");
+    // The public AXIS and the FIFO instance keep their names. Give
+    // the adapter a private element stream if either side's array index
+    // makes their wire names coincide.
+    let mut plios = BTreeMap::new();
+    let queued = LazyCell::new(|| {
+        task.fifos
+            .values()
+            .zip(&fixed[task.ports.len()..])
+            .filter_map(|(fifo, pin)| fifo.depth.is_some().then_some(pin.as_ref()))
+            .collect::<HashSet<&str>>()
+    });
+    let prefix = LazyCell::new(|| fresh("__tapa_plio_"));
+    for (port, pin) in task.ports.iter().zip(&fixed) {
+        if axis
+            && port.aie_plio.is_some()
+            && task
+                .fifos
+                .get(&port.name)
+                .is_some_and(|fifo| fifo.depth.is_none())
+            && queued.contains(pin.as_ref())
+        {
+            plios.insert(port.name.clone(), format!("{}{pin}", *prefix));
+        }
+    }
     // Check whole wire bases. `worker`'s `_x` and `worker_`'s `x` otherwise
     // name the same net. For disjoint bases only the last one preceding
     // a fixed name in lexical order could be its prefix.
@@ -151,6 +179,7 @@ fn wire_prefixes(
         child,
         control,
         axi,
+        plios,
     }
 }
 
@@ -237,14 +266,14 @@ pub fn instrument_task(
     };
     children::connect(
         interfaces,
-        name,
+        (name, &wires),
         connections,
         pins.as_mut(),
         control,
         &pipelines,
         views,
     )?;
-    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), name, views)?;
+    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), views)?;
     rings::instantiate_rings(
         interfaces,
         &rings,

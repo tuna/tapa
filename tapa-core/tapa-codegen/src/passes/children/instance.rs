@@ -87,7 +87,7 @@ impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
         &self,
         parent: &mut Declarations<'_>,
         mut mmaps: impl FnMut(&str, &'a str) -> I,
-        source: impl Fn(&str) -> StreamSource<'a, 'rtl>,
+        source: impl Fn(&str, bool) -> StreamSource<'a, 'rtl>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
     ) -> Result<ModuleInstance, tapa_rtl::BuilderError> {
@@ -107,14 +107,15 @@ impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
                     }
                 } else {
                     // Upper streams may forward frame views.
+                    let frame = arg.cat.is_frames() || view_frame(port);
                     add_stream_portargs(
                         &mut ports,
                         port,
                         wire,
                         arg.cat,
-                        &source(wire),
+                        &source(wire, frame),
                         self.ports,
-                        arg.cat.is_frames() || view_frame(port),
+                        frame,
                     );
                 }
             }
@@ -139,8 +140,8 @@ fn add_stream_portargs(
         let child = sanitize_array_name(child);
         let base = sanitize_array_name(parent);
         for &(suffix, _, _) in frame_signals(output) {
-            let signal = if matches!(source, StreamSource::Fifo(_)) {
-                frame_wire(parent, cat, suffix)
+            let signal = if let StreamSource::Fifo(fifo) = source {
+                frame_wire(fifo, cat, suffix)
             } else {
                 format!("{base}{suffix}")
             };

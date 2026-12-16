@@ -15,7 +15,7 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
 use crate::passes::{
     add_wire, controllers, passthrough, register, AxiPipeline, ControlSource, LocalControl,
-    TaskControl,
+    TaskControl, WirePrefixes,
 };
 use crate::rtl_state::MMapConnection;
 use crate::state::Interfaces;
@@ -23,7 +23,7 @@ use crate::state::Interfaces;
 /// Wire the child instances and finish the local FSM when present.
 pub fn connect(
     interfaces: &Interfaces<'_>,
-    task_name: &str,
+    (task_name, wires): (&str, &WirePrefixes),
     connections: &BTreeMap<String, MMapConnection>,
     mut parent: Option<&mut Declarations<'_>>,
     mut control: TaskControl<'_>,
@@ -58,13 +58,17 @@ pub fn connect(
             }
         };
         if let Some((parent, ports)) = parent.as_deref_mut().zip(ports) {
-            let source = |name: &str| {
+            let source = |name: &str, frame: bool| {
                 if let Some(fifo) = task
                     .fifos
                     .get(name)
                     .filter(|f| interfaces.owns_fifo(task_name, f))
                 {
-                    StreamSource::Fifo(fifo_base(ports, name, fifo))
+                    StreamSource::Fifo(match wires.plios.get(name) {
+                        Some(private) => private.clone(),
+                        None if frame => name.to_owned(),
+                        None => fifo_base(ports, name, fifo),
+                    })
                 } else if task_name == graph.top {
                     StreamSource::Kernel(ports)
                 } else {

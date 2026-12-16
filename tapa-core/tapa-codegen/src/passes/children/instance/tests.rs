@@ -51,7 +51,7 @@ fn check_instance(
                 shared_ids: None,
             }]
         },
-        |name| {
+        |name, _| {
             parent.as_ref().map_or_else(
                 || StreamSource::Fifo(sanitize_array_name(name)),
                 StreamSource::Forwarded,
