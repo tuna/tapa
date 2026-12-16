@@ -190,7 +190,7 @@ fn verilator_models_device_memory_as_a_flat_array_per_port() {
 fn verilator_hls_escapes_banked_mmap_names() {
     let tb = verilator(&banked_hls_spec());
     // Setup uses the conventional array spelling before Verilator emits its header.
-    assert!(tb.contains("rd_q_chan_0"), "{tb}");
+    assert!(tb.contains("axi_bus_chan_0().capture();"), "{tb}");
     assert!(tb.contains("dut->m_axi_chan_0_ARREADY"), "{tb}");
     // Attaching the port's segment still uses the original name
     assert!(tb.contains("mem_chan_0.attach(\"chan[0]\")"), "{tb}");

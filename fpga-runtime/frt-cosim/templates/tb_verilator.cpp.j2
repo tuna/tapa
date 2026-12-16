@@ -8,8 +8,6 @@
 #include <cstring>
 #include <iostream>
 #include <deque>
-#include <type_traits>
-#include <vector>
 
 extern "C" {
 void tapa_axi_read(const char* port, uint64_t addr, uint32_t width, uint8_t* out);
@@ -26,10 +24,13 @@ void tapa_ctrl_reply(const uint8_t* data);
 {% endif %}
 }
 
+static V{{ top_name }}* dut;
+
+{% if !buses.is_empty() %}
 // The device memory one mmap argument sees: the host's shared segment for
 // it, mapped in, so host and kernel see each other's writes as the run goes
-// (a ring's frames move during it). Each argument is addressed through its
-// own AXI port over a known range.
+// (a ring's frames move during it). Arguments sharing one bus occupy
+// distinct address ranges.
 //
 // Addresses outside the range are ordinary traffic, not errors -- the last
 // full-width beat of a buffer can run past the end. Reads there yield zero and
@@ -71,21 +72,7 @@ class MemRegion {
   size_t size_ = 0;
 };
 
-static V{{ top_name }}* dut;
-
 static constexpr size_t kMaxOutstanding = {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
-
-static size_t axi_lane(const char* port, uint64_t addr, size_t beat_bytes,
-                       size_t bus_bytes) {
-  const size_t lane = addr % bus_bytes;
-  if (beat_bytes > bus_bytes - lane) {
-    std::cerr << "Unsupported AXI transfer on " << port << ": " << beat_bytes
-              << " bytes at address " << addr << " exceeds the " << bus_bytes
-              << "-byte data bus\n";
-    std::exit(EXIT_FAILURE);
-  }
-  return lane;
-}
 
 template <typename Id>
 struct AxiRequest {
@@ -95,13 +82,114 @@ struct AxiRequest {
   uint8_t len = 0;  // Remaining read beats minus one. Writes follow WLAST.
 };
 
+// Bind the DUT pins by reference once, keeping the native width of each.
+// Buses with the same signal types share the same protocol implementation.
+template <
+{% for pin in verilator::axi_signals() %}    class T{{ pin.suffix }}{% if !loop.last %},{% endif %}
+{% endfor %}>
+struct AxiBus {
+  const char* port;
+  size_t bus_bytes;
+  MemRegion& (*memory)(uint64_t);
+{% for pin in verilator::axi_signals() %}  T{{ pin.suffix }}& {{ pin.suffix.trim_start_matches('_') }};
+{% endfor %}
+  std::deque<AxiRequest<T_ARID>> rd_q{};
+  bool rd_have_data = false;
+  std::deque<AxiRequest<T_AWID>> wr_q{};
+  std::deque<T_AWID> b_q{};
+
+  size_t lane(uint64_t addr, size_t bytes) const {
+    const size_t offset = addr % bus_bytes;
+    if (bytes > bus_bytes - offset) {
+      std::cerr << "Unsupported AXI transfer on " << port << ": " << bytes
+                << " bytes at address " << addr << " exceeds the " << bus_bytes
+                << "-byte data bus\n";
+      std::exit(EXIT_FAILURE);
+    }
+    return offset;
+  }
+
+  void reset_pins() {
+{% for pin in verilator::axi_signals() %}{% if pin.direction == tapa_protocol::PortDir::Input %}    {{ pin.suffix.trim_start_matches('_') }} = {};
+{% endif %}{% endfor %}  }
+
+  // Commit the handshakes sampled before the rising edge.
+  void capture() {
+    if (ARVALID && ARREADY) {
+      rd_q.push_back({ARADDR, ARID, 1u << ARSIZE, static_cast<uint8_t>(ARLEN)});
+    }
+    if (RVALID && RREADY) {
+      auto& r = rd_q.front();
+      if (r.len == 0) {
+        rd_q.pop_front();
+      } else {
+        r.addr += r.bytes;
+        --r.len;
+      }
+      rd_have_data = false;
+    }
+    if (AWVALID && AWREADY) {
+      wr_q.push_back({AWADDR, AWID, 1u << AWSIZE});
+    }
+    if (WVALID && WREADY && !wr_q.empty()) {
+      auto& w = wr_q.front();
+      const size_t offset = lane(w.addr, w.bytes);
+      memory(w.addr).write(w.addr, &WDATA, &WSTRB, w.bytes, offset);
+      w.addr += w.bytes;
+      if (WLAST) {
+        b_q.push_back(w.id);
+        wr_q.pop_front();
+      }
+    }
+    if (BVALID && BREADY) {
+      b_q.pop_front();
+    }
+  }
+
+  void drive() {
+    ARREADY = rd_q.size() < kMaxOutstanding;
+    RVALID = !rd_q.empty();
+    // Capture each beat once so a concurrent write cannot change stalled data.
+    if (!rd_q.empty() && !rd_have_data) {
+      const auto& r = rd_q.front();
+      const size_t offset = lane(r.addr, r.bytes);
+      RDATA = {};
+      memory(r.addr).read(r.addr, reinterpret_cast<uint8_t*>(&RDATA) + offset, r.bytes);
+      RLAST = r.len == 0;
+      RID = r.id;
+      RRESP = 0;
+      rd_have_data = true;
+    }
+    AWREADY = wr_q.size() < kMaxOutstanding;
+    WREADY = !wr_q.empty();
+    BVALID = !b_q.empty();
+    if (!b_q.empty()) {
+      BID = b_q.front();
+      BRESP = 0;
+    }
+  }
+};
+
+// Each process creates one DUT. Bind on reset, after construction, and
+// use its pins through the last drain cycle before deleting it.
+template <class... T>
+static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
+                             MemRegion& (*memory)(uint64_t), T&... pins) {
+  return {port, bus_bytes, memory, pins...};
+}
+
 {% for bus in buses %}{% let arg = bus.port %}
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
-{% endfor %}static std::deque<AxiRequest<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_ARID") }})>>> rd_q_{{ arg.ident }};
-static bool rd_have_data_{{ arg.ident }} = false;
-static std::deque<AxiRequest<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_AWID") }})>>> wr_q_{{ arg.ident }};
-static std::deque<std::remove_reference_t<decltype(dut->{{ backend.signal(arg.axi, "_AWID") }})>> b_q_{{ arg.ident }};
 {% endfor %}
+static auto& axi_bus_{{ arg.ident }}() {
+  static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
+      [](uint64_t{% if bus.regions.len() > 1 %} addr{% endif %}) -> MemRegion& { return {{ bus.cpp_memory() }}; },
+{% for pin in verilator::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
+{% endfor %}  );
+  return bus;
+}
+{% endfor %}
+{% endif %}
 
 {% for arg in args.inputs %}
 static bool stream_in_have_{{ arg.ident }} = false;
@@ -139,42 +227,8 @@ static void tick() {
     stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.ready }};
 {% endfor %}
 {% endif %}
-{% for bus in buses %}{% let arg = bus.port %}
-    if (dut->{{ backend.signal(arg.axi, "_ARVALID") }} && dut->{{ backend.signal(arg.axi, "_ARREADY") }}) {
-      rd_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_ARADDR") }}, dut->{{ backend.signal(arg.axi, "_ARID") }},
-                                      1u << dut->{{ backend.signal(arg.axi, "_ARSIZE") }},
-                                      (uint8_t)dut->{{ backend.signal(arg.axi, "_ARLEN") }}});
-    }
-    if (dut->{{ backend.signal(arg.axi, "_RVALID") }} && dut->{{ backend.signal(arg.axi, "_RREADY") }}) {
-      auto& r = rd_q_{{ arg.ident }}.front();
-      if (r.len == 0) {
-        rd_q_{{ arg.ident }}.pop_front();
-      } else {
-        r.addr += r.bytes;
-        --r.len;
-      }
-      rd_have_data_{{ arg.ident }} = false;
-    }
-    if (dut->{{ backend.signal(arg.axi, "_AWVALID") }} && dut->{{ backend.signal(arg.axi, "_AWREADY") }}) {
-      wr_q_{{ arg.ident }}.push_back({dut->{{ backend.signal(arg.axi, "_AWADDR") }}, dut->{{ backend.signal(arg.axi, "_AWID") }},
-                                      1u << dut->{{ backend.signal(arg.axi, "_AWSIZE") }}});
-    }
-    if (dut->{{ backend.signal(arg.axi, "_WVALID") }} && dut->{{ backend.signal(arg.axi, "_WREADY") }} && !wr_q_{{ arg.ident }}.empty()) {
-      auto& w = wr_q_{{ arg.ident }}.front();
-      const uint64_t addr = w.addr;
-      const size_t lane = axi_lane({{ backend.dpi_port(arg.name) }}, addr, w.bytes,
-                                   {{ arg.data_width_bytes() }});
-      {{ bus.cpp_memory() }}.write(addr, &dut->{{ backend.signal(arg.axi, "_WDATA") }},
-                                &dut->{{ backend.signal(arg.axi, "_WSTRB") }}, w.bytes, lane);
-      w.addr += w.bytes;
-      if (dut->{{ backend.signal(arg.axi, "_WLAST") }}) {
-        b_q_{{ arg.ident }}.push_back(w.id);
-        wr_q_{{ arg.ident }}.pop_front();
-      }
-    }
-    if (dut->{{ backend.signal(arg.axi, "_BVALID") }} && dut->{{ backend.signal(arg.axi, "_BREADY") }}) {
-      b_q_{{ arg.ident }}.pop_front();
-    }
+{% for bus in buses %}
+    axi_bus_{{ bus.port.ident }}().capture();
 {% endfor %}
 {% if mode == "vitis" %}
 {% for arg in args.inputs %}
@@ -217,36 +271,8 @@ static void tick() {
 }
 
 static void service_all_axi() {
-{% for bus in buses %}{% let arg = bus.port %}
-  // ---- AR channel: advertise available queue capacity ----
-  dut->{{ backend.signal(arg.axi, "_ARREADY") }} = rd_q_{{ arg.ident }}.size() < kMaxOutstanding;
-  // ---- R channel: serve head of read queue ----
-  dut->{{ backend.signal(arg.axi, "_RVALID") }} = !rd_q_{{ arg.ident }}.empty();
-  // Capture each beat once so a concurrent write cannot change stalled data.
-  if (!rd_q_{{ arg.ident }}.empty() && !rd_have_data_{{ arg.ident }}) {
-    const auto& r = rd_q_{{ arg.ident }}.front();
-    const uint64_t addr = r.addr;
-    const size_t lane = axi_lane({{ backend.dpi_port(arg.name) }}, addr, r.bytes,
-                                 {{ arg.data_width_bytes() }});
-    std::memset(&dut->{{ backend.signal(arg.axi, "_RDATA") }}, 0, sizeof(dut->{{ backend.signal(arg.axi, "_RDATA") }}));
-    {{ bus.cpp_memory() }}.read(addr,
-                             reinterpret_cast<uint8_t*>(&dut->{{ backend.signal(arg.axi, "_RDATA") }}) + lane,
-                             r.bytes);
-    dut->{{ backend.signal(arg.axi, "_RLAST") }} = r.len == 0;
-    dut->{{ backend.signal(arg.axi, "_RID") }} = r.id;
-    dut->{{ backend.signal(arg.axi, "_RRESP") }} = 0;
-    rd_have_data_{{ arg.ident }} = true;
-  }
-  // ---- AW channel: advertise available queue capacity ----
-  dut->{{ backend.signal(arg.axi, "_AWREADY") }} = wr_q_{{ arg.ident }}.size() < kMaxOutstanding;
-  // ---- W channel: accept data only after an address is queued ----
-  dut->{{ backend.signal(arg.axi, "_WREADY") }} = !wr_q_{{ arg.ident }}.empty();
-  // ---- B channel: respond from completed-write queue ----
-  dut->{{ backend.signal(arg.axi, "_BVALID") }} = !b_q_{{ arg.ident }}.empty();
-  if (!b_q_{{ arg.ident }}.empty()) {
-    dut->{{ backend.signal(arg.axi, "_BID") }} = b_q_{{ arg.ident }}.front();
-    dut->{{ backend.signal(arg.axi, "_BRESP") }} = 0;
-  }
+{% for bus in buses %}
+  axi_bus_{{ bus.port.ident }}().drive();
 {% endfor %}
 }
 
@@ -423,17 +449,8 @@ int main(int argc, char** argv) {
   dut->s_axi_control_BREADY = 0;
   dut->s_axi_control_RREADY = 0;
 {% endif %}
-{% for bus in buses %}{% let arg = bus.port %}
-  dut->{{ backend.signal(arg.axi, "_ARREADY") }} = 0;
-  dut->{{ backend.signal(arg.axi, "_RVALID") }} = 0;
-{% if arg.data_width_bytes() > 8 %}
-  std::memset(&dut->{{ backend.signal(arg.axi, "_RDATA") }}, 0, sizeof(dut->{{ backend.signal(arg.axi, "_RDATA") }}));
-{% else %}
-  dut->{{ backend.signal(arg.axi, "_RDATA") }} = 0;
-{% endif %}
-  dut->{{ backend.signal(arg.axi, "_RLAST") }} = 0; dut->{{ backend.signal(arg.axi, "_RID") }} = {}; dut->{{ backend.signal(arg.axi, "_RRESP") }} = 0;
-  dut->{{ backend.signal(arg.axi, "_AWREADY") }} = 0; dut->{{ backend.signal(arg.axi, "_WREADY") }} = 0;
-  dut->{{ backend.signal(arg.axi, "_BVALID") }} = 0; dut->{{ backend.signal(arg.axi, "_BID") }} = {}; dut->{{ backend.signal(arg.axi, "_BRESP") }} = 0;
+{% for bus in buses %}
+  axi_bus_{{ bus.port.ident }}().reset_pins();
 {% endfor %}
 
   for (int i = 0; i < 10; ++i) tick();

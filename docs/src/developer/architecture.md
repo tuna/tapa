@@ -720,8 +720,9 @@ use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host
 assigns disjoint ranges after binding the segments.
 A resumed configuration must already have disjoint ranges on each bus.
-Each read or write address queue uses the crossbar limit from
-`tapa-protocol`. The read queue returns `ARID` on `RID` and the write queue
+Both generators use the M-AXI pin catalog and crossbar queue limit from
+`tapa-protocol`. At reset, Verilator binds one `AxiBus` to each master's
+DUT pins. The read queue returns `ARID` on `RID` and the write queue
 returns `AWID` on `BID`. The two ID widths can differ. A request advances its
 beat address on a data handshake.
 A stalled read holds its offered data even across concurrent writes.
