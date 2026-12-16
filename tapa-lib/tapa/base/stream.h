@@ -76,25 +76,32 @@ struct StreamLayout {
   static constexpr size_t kPayload =
       kBits && kCount ? kBits * kCount : sizeof(T) * 8;
 
-  template <bool Pack>
-  static TAPA_FUNC void transfer(void* dst, const void* src) {
+  // Each lane byte touches at most two wire bytes. Inline the transfer
+  // so host compilers can vectorize the copy at the storage stride.
+  template <bool Pack, bool KeepStride = false>
+  [[gnu::always_inline]] static void transfer(void* dst, const void* src) {
     static_assert(sizeof(T) == kCount * sizeof(Lane));
     auto* out = static_cast<unsigned char*>(dst);
     const auto* in = static_cast<const unsigned char*>(src);
     for (size_t i = 0; i < kCount; ++i) {
-      size_t from = i * (Pack ? kStride : kBits);
-      size_t to = i * (Pack ? kBits : kStride);
-      // Stop at either byte boundary. Each new byte starts with zero
-      // padding, even when a lane occupies less than one byte.
-      for (size_t left = kBits; left;) {
-        const size_t n = std::min(left, 8 - std::max(from % 8, to % 8));
-        const unsigned bits = (in[from / 8] >> (from % 8)) & ((1u << n) - 1);
-        if (to % 8 == 0) out[to / 8] = 0;
-        out[to / 8] |= bits << (to % 8);
-        from += n;
-        to += n;
-        left -= n;
-      }
+      const auto shift = KeepStride ? 0 : i * kBits % 8;
+      const auto copy = [&](size_t j, unsigned n) {
+        const auto lane = i * sizeof(Lane) + j;
+        const auto wire = KeepStride ? lane : i * kBits / 8 + j;
+        const auto mask = (1u << n) - 1;
+        if constexpr (Pack) {
+          const auto bits = (in[lane] & mask) << shift;
+          // A nonzero shift continues the previous partial byte.
+          out[wire] = (shift ? out[wire] : 0) | bits;
+          if (n + shift > 8) out[wire + 1] = bits >> 8;
+        } else {
+          unsigned bits = in[wire];
+          if (n + shift > 8) bits |= in[wire + 1] << 8;
+          out[lane] = (bits >> shift) & mask;
+        }
+      };
+      for (size_t j = 0; j < kBits / 8; ++j) copy(j, 8);
+      if constexpr (kBits % 8) copy(kBits / 8, kBits % 8);
     }
   }
 
@@ -106,15 +113,7 @@ struct StreamLayout {
     static_assert(sizeof(To) == sizeof(T));
     if constexpr (kLanePadding) {
       To result{};
-      auto* out = reinterpret_cast<unsigned char*>(&result);
-      const auto* in = reinterpret_cast<const unsigned char*>(&value);
-      for (size_t i = 0; i < kCount; ++i) {
-        const auto offset = i * sizeof(Lane);
-        for (size_t j = 0; j < kBits / 8; ++j) out[offset + j] = in[offset + j];
-        if constexpr (kBits % 8)
-          out[offset + kBits / 8] =
-              in[offset + kBits / 8] & ((1u << (kBits % 8)) - 1);
-      }
+      transfer</*Pack=*/true, /*KeepStride=*/true>(&result, &value);
       return result;
     } else {
       return ::tapa::bit_cast<To>(value);
