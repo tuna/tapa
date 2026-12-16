@@ -389,51 +389,6 @@ inline decltype(auto) aligned(const fixed_base<W, I, S, Q, O, N>& x) {
   }
 }
 
-}  // namespace internal
-
-#define TAPA_FIXED_BINARY_ARITH(op)                                        \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, \
-            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
-  inline auto operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,   \
-                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) { \
-    constexpr int f = std::max(W1 - I1, W2 - I2);                          \
-    return internal::with_fraction<f>(internal::aligned<f>(lhs)            \
-                                          op internal::aligned<f>(rhs));   \
-  }
-
-TAPA_FIXED_BINARY_ARITH(+)
-TAPA_FIXED_BINARY_ARITH(-)
-#undef TAPA_FIXED_BINARY_ARITH
-
-template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, int I2,
-          bool S2, q_mode Q2, o_mode O2, int N2>
-inline auto operator*(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
-                      const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
-  return internal::with_fraction<(W1 - I1) + (W2 - I2)>(lhs.V * rhs.V);
-}
-
-// The quotient retains the dividend's fractional bits. A negative
-// fractional width in the divisor moves the binary point instead of
-// shifting the dividend right and losing low bits.
-template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, int I2,
-          bool S2, q_mode Q2, o_mode O2, int N2>
-inline auto operator/(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,
-                      const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {
-  constexpr int f1 = W1 - I1;
-  constexpr int f2 = W2 - I2;
-  // HLS promotes the scaled raw dividend and the original divisor before
-  // division. Widening both to a signed type would change the quotient.
-  return internal::with_fraction<f1 - std::min(f2, 0)>(
-      internal::aligned<f1 + std::max(f2, 0)>(lhs) / rhs.V);
-}
-
-template <int W, int I, bool S, q_mode Q, o_mode O, int N>
-inline auto operator-(const fixed_base<W, I, S, Q, O, N>& x) {
-  return internal::with_fraction<W - I>(decltype(x.V)(0) - x.V);
-}
-
-namespace internal {
-
 // An operand that is not fixed-point, seen as one. The vendor widens
 // `ufixed<32,8> * 2` as if the 2 were a 32-bit SIGNED value with 32 integer
 // bits -- the width of the C type, not of the literal -- and an ap_uint<4>
@@ -451,27 +406,58 @@ inline auto as_fixed(T value) {
 
 }  // namespace internal
 
-// Arithmetic and comparisons share the integer's width and sign.
-// Only division needs a separate overload for a builtin left operand.
-#define TAPA_FIXED_MIXED_OP(op, lhs_too)                                 \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T> \
-  inline auto operator op(const fixed_base<W, I, S, Q, O, N>& lhs,       \
-                          const T& rhs)                                  \
-      ->decltype(lhs op internal::as_fixed(rhs)) {                       \
-    return lhs op internal::as_fixed(rhs);                               \
-  }                                                                      \
-  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T, \
-            std::enable_if_t<(lhs_too), int> = 0>                        \
-  inline auto operator op(const T& lhs,                                  \
-                          const fixed_base<W, I, S, Q, O, N>& rhs)       \
-      ->decltype(internal::as_fixed(lhs) op rhs) {                       \
-    return internal::as_fixed(lhs) op rhs;                               \
+// Declare the fixed-point signature together with both integer overloads.
+// Division handles a builtin dividend separately.
+#define TAPA_FIXED_BINARY(op, result, mixed_lhs)                           \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T>   \
+  inline auto operator op(const fixed_base<W, I, S, Q, O, N>& lhs,         \
+                          const T& rhs)                                    \
+      ->decltype(lhs op internal::as_fixed(rhs)) {                         \
+    return lhs op internal::as_fixed(rhs);                                 \
+  }                                                                        \
+  template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,   \
+            std::enable_if_t<(mixed_lhs), int> = 0>                        \
+  inline auto operator op(const T& lhs,                                    \
+                          const fixed_base<W, I, S, Q, O, N>& rhs)         \
+      ->decltype(internal::as_fixed(lhs) op rhs) {                         \
+    return internal::as_fixed(lhs) op rhs;                                 \
+  }                                                                        \
+  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2, \
+            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                 \
+  inline result operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs, \
+                            const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs)
+
+#define TAPA_FIXED_ADD_SUB(op)                                           \
+  TAPA_FIXED_BINARY(op, auto, true) {                                    \
+    constexpr int f = std::max(W1 - I1, W2 - I2);                        \
+    return internal::with_fraction<f>(internal::aligned<f>(lhs)          \
+                                          op internal::aligned<f>(rhs)); \
   }
 
-TAPA_FIXED_MIXED_OP(+, true)
-TAPA_FIXED_MIXED_OP(-, true)
-TAPA_FIXED_MIXED_OP(*, true)
-TAPA_FIXED_MIXED_OP(/, !internal::is_builtin_int<T>::value)
+TAPA_FIXED_ADD_SUB(+)
+TAPA_FIXED_ADD_SUB(-)
+#undef TAPA_FIXED_ADD_SUB
+
+TAPA_FIXED_BINARY(*, auto, true) {
+  return internal::with_fraction<(W1 - I1) + (W2 - I2)>(lhs.V * rhs.V);
+}
+
+// The quotient retains the dividend's fractional bits. A negative
+// fractional width in the divisor moves the binary point instead of
+// shifting the dividend right and losing low bits.
+TAPA_FIXED_BINARY(/, auto, !internal::is_builtin_int<T>::value) {
+  constexpr int f1 = W1 - I1;
+  constexpr int f2 = W2 - I2;
+  // HLS promotes the scaled raw dividend and the original divisor before
+  // division. Widening both to a signed type would change the quotient.
+  return internal::with_fraction<f1 - std::min(f2, 0)>(
+      internal::aligned<f1 + std::max(f2, 0)>(lhs) / rhs.V);
+}
+
+template <int W, int I, bool S, q_mode Q, o_mode O, int N>
+inline auto operator-(const fixed_base<W, I, S, Q, O, N>& x) {
+  return internal::with_fraction<W - I>(decltype(x.V)(0) - x.V);
+}
 
 // A plain integer dividend: the vendor types the quotient as if the integer
 // were the divisor. The raw quotient converts to that type, so
@@ -486,16 +472,12 @@ inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
 // Only floating comparisons use double. Converting integral operands
 // through double would lose bits beyond the mantissa.
 #define TAPA_FIXED_COMPARE(op)                                              \
-  template <int W1, int I1, bool S1, q_mode Q1, o_mode O1, int N1, int W2,  \
-            int I2, bool S2, q_mode Q2, o_mode O2, int N2>                  \
-  inline bool operator op(const fixed_base<W1, I1, S1, Q1, O1, N1>& lhs,    \
-                          const fixed_base<W2, I2, S2, Q2, O2, N2>& rhs) {  \
+  TAPA_FIXED_BINARY(op, bool, true) {                                       \
     constexpr int f = std::max(W1 - I1, W2 - I2);                           \
     using internal::alignment;                                              \
     return internal::aligned<f, alignment::compare_left>(lhs)               \
         op internal::aligned<f, alignment::compare_right>(rhs);             \
   }                                                                         \
-  TAPA_FIXED_MIXED_OP(op, true)                                             \
   template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,    \
             typename = internal::enable_if_floating<T>>                     \
   inline bool operator op(const fixed_base<W, I, S, Q, O, N>& lhs, T rhs) { \
@@ -514,7 +496,7 @@ TAPA_FIXED_COMPARE(<=)
 TAPA_FIXED_COMPARE(>)
 TAPA_FIXED_COMPARE(>=)
 #undef TAPA_FIXED_COMPARE
-#undef TAPA_FIXED_MIXED_OP
+#undef TAPA_FIXED_BINARY
 
 // The vendor's ap_fixed text (Vitis 2025.2), quirks included.
 //
