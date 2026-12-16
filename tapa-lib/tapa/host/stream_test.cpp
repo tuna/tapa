@@ -68,6 +68,16 @@ class StreamLogTest : public testing::Test {
                        std::istreambuf_iterator<char>());
   }
 
+  template <typename T, size_t N>
+  T CheckLog(const char (&name)[N], const T& value, std::string_view expected) {
+    tapa::stream<T> queue(name);
+    queue.write(value);
+    auto result = queue.read();
+    EXPECT_EQ(queue.get_name(), name);
+    EXPECT_EQ(GetLogContent(name), expected) << name;
+    return result;
+  }
+
   const testing::TestInfo* const test_info_ =
       testing::UnitTest::GetInstance()->current_test_info();
   const fs::path temp_dir_ =
@@ -77,11 +87,7 @@ class StreamLogTest : public testing::Test {
 
 // Primitive types are logged in text format.
 TEST_F(StreamLogTest, LoggingPrimitiveTypeSucceeds) {
-  tapa::stream<int> data_q("data");
-  data_q.write(2333);
-  data_q.read();
-
-  EXPECT_EQ(GetLogContent(data_q.get_name()), "2333\n");
+  CheckLog("data", 2333, "2333\n");
 }
 
 // If a type does not overload `operator<<`, values are logged in hex format.
@@ -100,26 +106,18 @@ struct Foo {
   }
 };
 TEST_F(StreamLogTest, LoggingCustomTypeInHexFormatSucceeds) {
-  tapa::stream<Foo> data_q("data");
-  data_q.write(Foo{0x2333});
-  EXPECT_EQ(data_q.read().foo, 0x2333);
-
-  EXPECT_EQ(GetLogContent(data_q.get_name()), "0x33230000\n");  // Little-endian
+  // The hexadecimal log is little-endian.
+  EXPECT_EQ(CheckLog("data", Foo{0x2333}, "0x33230000\n").foo, 0x2333);
 }
 
 TEST_F(StreamLogTest, VectorLoggingDependsOnLaneInsertion) {
   enum class Flag : bool { kOff, kOn };
-  tapa::stream<vec_t<Flag, 3>> flags("flags");
   vec_t<Flag, 3> value{};
   value[0] = value[2] = Flag::kOn;
-  flags.write(value);
-  EXPECT_EQ(flags.read()[1], Flag::kOff);
-  EXPECT_EQ(GetLogContent(flags.get_name()), "0x010001\n");
+  EXPECT_EQ(CheckLog("flags", value, "0x010001\n")[1], Flag::kOff);
 
-  tapa::stream<vec_t<vec_t<int, 2>, 1>> numbers("numbers");
-  numbers.write(make_vec<1>(make_vec<2>(17)));
-  numbers.read();
-  EXPECT_EQ(GetLogContent(numbers.get_name()), "{[0]: {[0]: 17, [1]: 17}}\n");
+  CheckLog("numbers", make_vec<1>(make_vec<2>(17)),
+           "{[0]: {[0]: 17, [1]: 17}}\n");
 }
 
 TEST_F(StreamLogTest, CompositeFormattingRequiresPrintableFields) {
@@ -127,15 +125,8 @@ TEST_F(StreamLogTest, CompositeFormattingRequiresPrintableFields) {
     uint8_t byte;
     operator int() && { return byte; }  // Logging cannot consume the value.
   };
-  tapa::stream<Code> codes("codes");
-  codes.write({42});
-  codes.read();
-  EXPECT_EQ(GetLogContent("codes"), "0x2a\n");
-
-  tapa::stream<packet<Code, uint8_t>> packets("packets");
-  packets.write({{42}, 1});
-  packets.read();
-  EXPECT_EQ(GetLogContent("packets"), "0x2a01\n");
+  CheckLog("codes", Code{42}, "0x2a\n");
+  CheckLog("packets", packet<Code, uint8_t>{{42}, 1}, "0x2a01\n");
 
   using Word = axis<packet<uint8_t, Code>>;
   tapa::stream<Word> words("words");
@@ -154,11 +145,7 @@ std::ostream& operator<<(std::ostream& os, const Bar& bar) {
   return os << bar.bar;
 }
 TEST_F(StreamLogTest, LoggingCustomTypeInTextFormatSucceeds) {
-  tapa::stream<Bar> data_q("data");
-  data_q.write(Bar{2333});
-  data_q.read();
-
-  EXPECT_EQ(GetLogContent(data_q.get_name()), "2333\n");
+  CheckLog("data", Bar{2333}, "2333\n");
 }
 
 TEST_F(StreamLogTest, LoggingEotSucceeds) {
@@ -239,11 +226,7 @@ TEST_F(StreamLogTest, LoggingToNonexistentDirFails) {
   ASSERT_EQ(setenv(kEnvVarName, "/nonexistent", /*replace=*/1), 0)
       << std::strerror(errno);
 
-  tapa::stream<int> data_q("data");
-  data_q.write(233);
-  data_q.read();
-
-  EXPECT_EQ(GetLogContent(data_q.get_name()), "");
+  CheckLog("data", 233, "");
 }
 
 TEST(StringifyTest, TapaInternalElemToBinaryString) {
