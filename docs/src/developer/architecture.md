@@ -737,6 +737,12 @@ use the bus width in that file. For nonempty host mmaps, `frt` rounds
 simulated storage up to 4 KiB pages to accommodate the last beat.
 Upload and readback copy only the bytes in the host buffer.
 
+For fast cosimulation and PL kernels on XRT, calling `read_from_device`
+during a run schedules a copy at `finish`. Polling leaves the request
+pending. Each new run needs its own readback request, even when the
+previous run failed. A launch rejected before startup leaves the previous
+request in place.
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host

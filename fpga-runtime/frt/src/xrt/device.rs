@@ -632,6 +632,8 @@ impl Device for XrtDevice {
             self.stop_graph(false)?;
             return Err(error);
         }
+        // The new kernel run has no readback request of its own yet.
+        self.readback_scheduled = false;
         self.execution_state = ExecutionState::Running(Instant::now());
         for ring in &mut self.rings {
             ring.start()?;
@@ -723,6 +725,7 @@ mod tests {
         use crate::xrt::fake::{Fake, API};
         use frt_cosim::metadata::{ArgKind, ArgSpec};
 
+        let mut output = 0u8;
         let fake = Fake::leak();
         let parent = fake.device();
         let (kernel, run) = API
@@ -784,6 +787,20 @@ mod tests {
         for transfer in ["bo_alloc_user_ptr", "bo_write", "bo_read", "bo_sync"] {
             assert_eq!(fake.count(transfer), 0, "{calls:?}");
         }
+
+        // A deferred read of the empty argument cannot copy its replacement
+        // when the host relaunches after polling instead of calling finish.
+        device.exec().expect("launch empty buffer");
+        device.read_from_device().expect("schedule empty read");
+        assert!(device.is_finished().expect("poll"));
+        // SAFETY: the byte outlives the device and is idle during transfers.
+        let buffer =
+            unsafe { HostBuffer::from_raw_parts(&raw mut output, 1, BufferAccess::WriteOnly) }
+                .expect("output buffer");
+        device.set_buffer_arg(0, buffer).expect("replace buffer");
+        device.exec().expect("launch replacement");
+        device.finish().expect("finish without readback");
+        assert_eq!(fake.count("bo_sync"), 0, "{:?}", fake.calls());
     }
 
     #[test]

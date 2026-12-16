@@ -137,6 +137,13 @@ impl CosimDevice {
         })
     }
 
+    /// A new launch supersedes any read scheduled on a finished run,
+    /// including a run whose error prevented the copy at finish.
+    fn record_launch(&mut self, state: SimulationState) {
+        self.readback_scheduled = false;
+        self.simulation_state = state;
+    }
+
     fn copy_back_to_host(&mut self) {
         for (name, host) in &mut self.pending_buffers {
             if let Some(segment) = self.ctx.buffers.get(name) {
@@ -600,7 +607,7 @@ impl Device for CosimDevice {
             });
         }
         if self.resume_from_post_sim {
-            self.simulation_state = SimulationState::Resuming;
+            self.record_launch(SimulationState::Resuming);
             return Ok(());
         }
         for ring in &self.rings {
@@ -612,7 +619,7 @@ impl Device for CosimDevice {
         if self.setup_only {
             let config_path = self.tb_dir.path().join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
-            self.simulation_state = SimulationState::SetupOnly;
+            self.record_launch(SimulationState::SetupOnly);
             return Ok(());
         }
         let mut rings = self
@@ -628,12 +635,12 @@ impl Device for CosimDevice {
             .spawn(&self.spec, &self.ctx, self.tb_dir.path())?;
         let started_at = Instant::now();
         let started = rings.iter_mut().try_for_each(RunningRing::start);
-        self.simulation_state = SimulationState::Running(RunningSimulation {
+        self.record_launch(SimulationState::Running(RunningSimulation {
             child,
             started_at,
             finish_sent: false,
             rings,
-        });
+        }));
         if let Err(error) = started {
             self.kill()?;
             return Err(error);
@@ -839,9 +846,15 @@ mod tests {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
         use std::process::Stdio;
 
-        let mut dev = make_test_device(30.0);
+        let mut host_word = 10;
+        let mut dev = device(kernel(vec![buf0()]), 30.0);
+        // SAFETY: the word outlives the device and is idle during transfers.
+        let buffer = unsafe { word_buffer(&raw mut host_word) };
+        dev.set_buffer_arg(0, buffer).expect("set buffer");
+        write_buf0(&mut dev, 42);
         dev.timeout_seconds = Some(1);
         dev.exec().expect("spawn simulation");
+        dev.read_from_device().expect("schedule readback");
         let SimulationState::Running(run) = &mut dev.simulation_state else {
             panic!("simulation must be running");
         };
@@ -872,6 +885,12 @@ mod tests {
         let output = worker.wait_with_output().expect("wait for worker");
         assert_eq!(output.stdout, b"w", "the worker had time to flush");
         assert_eq!(output.status.signal(), Some(libc::SIGKILL));
+
+        dev.runner = Box::new(SleepRunner { sleep_seconds: 0.0 });
+        dev.timeout_seconds = None;
+        dev.exec().expect("relaunch without requesting readback");
+        dev.finish().expect("finish retry");
+        assert_eq!(host_word, 10, "only the failed run requested a copy");
     }
 
     #[test]
