@@ -1,35 +1,53 @@
 use super::*;
 use crate::fixtures::{self, arg, fifo, ring_shapes, stream, typed_port};
+use crate::ArgCategory::{Istream, Mmap, Ostream, Scalar};
 
 use serde_json::{json, Value};
 
-fn partition_of(graph: &TaskGraph) -> AiePartition {
+fn derive_gmio(graph: &TaskGraph) -> Result<Option<AiePartition>, AieError> {
     AiePartition::derive(graph, TopFrames::Gmio)
-        .expect("derive")
-        .expect("aie")
+}
+
+fn partition_of(graph: &TaskGraph) -> AiePartition {
+    derive_gmio(graph).expect("derive").expect("aie")
 }
 
 fn kernel_names(partition: &AiePartition) -> Vec<&str> {
     partition.kernels.iter().map(|k| k.name.as_str()).collect()
 }
 
-fn plios(partition: &AiePartition) -> Vec<(&str, bool, u32)> {
-    partition
-        .streams
+/// Check a partition with only PLIO crossings against the complete PL
+/// signature. Element widths and PLIO widths can differ.
+#[track_caller]
+fn project_plios(
+    graph: &TaskGraph,
+    partition: &AiePartition,
+    ports: &[(&str, ArgCategory, u32, Option<u32>)],
+) -> TaskGraph {
+    let pl = partition.pl_projection(graph).expect("project");
+    let actual: Vec<_> = pl.tasks["Top"]
+        .ports
         .iter()
-        .map(|s| match s.kind {
-            AieStreamKind::Plio { input, width } => (s.name.as_str(), input, width),
-            AieStreamKind::Net { .. } | AieStreamKind::Gmio { .. } => {
-                panic!("not a PLIO: {}", s.name)
-            }
-        })
-        .collect()
+        .map(|p| (p.name.as_str(), p.cat, p.width, p.aie_plio))
+        .collect();
+    assert_eq!(actual, ports);
+
+    // The PL writes what the AI Engine reads. Only ports with a link
+    // width cross fabrics, including a ring's count channel.
+    let mut streams = partition.streams.iter();
+    for &(name, cat, _, link) in ports {
+        let Some(width) = link else { continue };
+        let stream = streams.next().expect(name);
+        let input = cat == Ostream;
+        assert_eq!(stream.name, name);
+        assert_eq!(stream.kind, AieStreamKind::Plio { input, width }, "{name}");
+    }
+    assert!(streams.next().is_none());
+    pl
 }
 
 fn host_tasks(graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
-    AiePartition::derive(graph, TopFrames::Gmio)?
-        .expect("aie")
-        .host_tasks(graph)
+    derive_gmio(graph)?.expect("aie").host_tasks(graph)
 }
 
 fn inline(name: &str, invokes: u32) -> HostTask {
@@ -96,10 +114,7 @@ fn vadd(add: &Value, add_width: u32) -> TaskGraph {
 #[test]
 fn a_pl_only_graph_has_no_partition() {
     let g = vadd(&leaf(&[], "hls"), 32);
-    assert_eq!(
-        AiePartition::derive(&g, TopFrames::Gmio).expect("derive"),
-        None
-    );
+    assert_eq!(derive_gmio(&g).expect("derive"), None);
 
     // A zero-repeat invoke leaves the declaration but no call. A
     // stream-only PL kernel must not be forced to add a control port.
@@ -115,7 +130,7 @@ fn a_pl_only_graph_has_no_partition() {
         "Dormant": leaf(&[], "aie"),
     }));
     g.validate().expect("zero-repeat graph");
-    assert!(AiePartition::derive(&g, TopFrames::Gmio).unwrap().is_none());
+    assert!(derive_gmio(&g).unwrap().is_none());
     let (aie, pl) = AiePartition::split(&g, TopFrames::Rings).unwrap();
     assert!(aie.is_none());
     let pl = pl.expect("physical PL");
@@ -164,7 +179,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         if step <= 0 {
             assert!(expansion(&g).unwrap().live["H32"].empty_inputs.is_some());
         }
-        AiePartition::derive(&g, TopFrames::Gmio).map(Option::unwrap)
+        derive_gmio(&g).map(Option::unwrap)
     };
     let joined = derive(0).unwrap();
     assert_eq!(joined.kernels.len(), 2);
@@ -194,14 +209,14 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     assert!(projected.tasks["H4"].tasks.is_empty());
     assert_eq!(partition_of(&mixed), detached);
     calls_mut(&mut mixed, "H4", "H3")[0].step = 1;
-    let error = AiePartition::derive(&mixed, TopFrames::Gmio).unwrap_err();
+    let error = derive_gmio(&mixed).unwrap_err();
     assert!(error.0.contains("invoked sequentially (step 1)"));
 
     // Named arguments still need resolution whether H1 is retained or lifted.
     calls_mut(&mut g, "H2", "H1")[1].args.clear();
     for synth in [SynthTarget::Aie, SynthTarget::Hls] {
         g.tasks.get_mut("H1").unwrap().synth = synth;
-        let error = AiePartition::derive(&g, TopFrames::Gmio).unwrap_err();
+        let error = derive_gmio(&g).unwrap_err();
         assert!(error.0.contains("`n` bound to `H0.n`"));
     }
 }
@@ -368,7 +383,7 @@ fn an_empty_instance_name_keeps_its_own_stream_bindings() {
     );
     let store = &mut calls_mut(&mut g, "Top", "Store")[0];
     store.name = Some(String::new());
-    store.args = BTreeMap::from([("a_q".into(), Arg::named("c_q", ArgCategory::Istream))]);
+    store.args = BTreeMap::from([("a_q".into(), Arg::named("c_q", Istream))]);
     g.validate().unwrap();
     let part = partition_of(&g);
     let pl = part.pl_projection(&g).unwrap();
@@ -431,8 +446,7 @@ fn plio_widths_follow_only_the_instances_on_each_crossing() {
     inc.ports[1].aie_plio = Some(32);
     g.tasks.get_mut("Pipe").expect("upper").ports[1].aie_plio = Some(32);
     g.validate().expect("stream graph");
-    let derive = |g: &TaskGraph| AiePartition::derive(g, TopFrames::Gmio);
-    let partition = derive(&g).expect("derive").expect("AI Engine");
+    let partition = partition_of(&g);
     let pl = partition.pl_projection(&g).expect("project");
     for (name, width) in [("a_q", 128), ("c_q", 32)] {
         let port = pl.tasks["Top"].port(name).expect("PL crossing");
@@ -446,13 +460,13 @@ fn plio_widths_follow_only_the_instances_on_each_crossing() {
         .iter()
         .any(|s| matches!(s.kind, AieStreamKind::Net { depth_words: 16 })));
     g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(64);
-    let err = derive(&g).expect_err("conflicting requests for the same crossing");
+    let err = derive_gmio(&g).expect_err("conflicting requests for the same crossing");
     assert!(
         err.0.contains("Pipe.a") && err.0.contains("Inc.in"),
         "{err}"
     );
     g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(96);
-    let err = derive(&g).expect_err("explicit PLIO widths cannot be rounded");
+    let err = derive_gmio(&g).expect_err("explicit PLIO widths cannot be rounded");
     assert!(err.0.contains("96"), "{err}");
 }
 
@@ -518,10 +532,7 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
         },
     );
     g.validate().expect("forwarded stream");
-    assert_eq!(
-        AiePartition::derive(&g, TopFrames::Gmio),
-        Ok(Some(partition))
-    );
+    assert_eq!(derive_gmio(&g), Ok(Some(partition)));
 
     // Simulator transfers on both PLIOs must span a leaf frame even
     // though Pipe forwards plain streams.
@@ -549,8 +560,7 @@ fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
         "Leaf": {"level": "lower", "synth": "aie",
             "aie_location": [{"col": 22, "row": 0, "instance": 1}]}
     }));
-    let derive = |g: &TaskGraph| AiePartition::derive(g, TopFrames::Gmio);
-    let partition = derive(&g).expect("derive").expect("AI Engine");
+    let partition = partition_of(&g);
     assert_eq!(partition.kernels[0].location, None);
     assert_eq!(partition.kernels[1].name, "Mid_1_Leaf_0");
     assert_eq!(
@@ -560,7 +570,7 @@ fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
 
     let pins = &mut g.tasks.get_mut("Leaf").expect("leaf").aie_location;
     pins.push(crate::task::AieLocation { col: 23, ..pins[0] });
-    let error = derive(&g).expect_err("one occurrence cannot be pinned to two tiles");
+    let error = derive_gmio(&g).expect_err("one occurrence cannot be pinned to two tiles");
     assert!(error.0.contains("pinned to both"), "{error}");
 }
 
@@ -568,7 +578,7 @@ fn tile_pins_select_one_occurrence_across_reused_upper_tasks() {
 fn an_upper_task_rejects_sequential_children() {
     let mut g = upper_task_graph();
     calls_mut(&mut g, "Pipe", "Inc")[0].step = 1;
-    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("sequential AIE child");
+    let err = derive_gmio(&g).expect_err("sequential AIE child");
     assert!(err.0.contains("invoked sequentially"), "{err}");
 }
 
@@ -576,7 +586,7 @@ fn an_upper_task_rejects_sequential_children() {
 fn unsupported_shapes_are_rejected_with_the_reason() {
     for bits in [16, 24, 48, u32::MAX] {
         let mut g = vadd_graph(bits);
-        let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("partial word");
+        let err = derive_gmio(&g).expect_err("partial word");
         assert!(err.0.contains("multiple of 32 bits"), "{err}");
         let error = g.validate().expect_err("partial word in serialized graph");
         assert!(
@@ -602,7 +612,7 @@ fn unsupported_shapes_are_rejected_with_the_reason() {
     pipe.fifos.get_mut("mid").expect("internal FIFO").depth = Some(1 << 31);
     g.validate()
         .expect("valid stream widths before lowering to words");
-    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("overflowing depth");
+    let err = derive_gmio(&g).expect_err("overflowing depth");
     assert!(
         err.0.contains("`mid`") && err.0.contains("32-bit words"),
         "{err}"
@@ -624,11 +634,12 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
     let g = vadd_below(0);
     let partition = partition_of(&g);
     assert_eq!(kernel_names(&partition), ["Mid_0_Add_0"]);
-    assert_eq!(
-        plios(&partition),
-        [("Mid_0_a_q", true, 32), ("Mid_0_c_q", false, 32),]
-    );
-    let pl = partition.pl_projection(&g).expect("project");
+    let ports = [
+        ("n", Scalar, 32, None),
+        ("Mid_0_a_q", Ostream, 32, Some(32)),
+        ("Mid_0_c_q", Istream, 32, Some(32)),
+    ];
+    let pl = project_plios(&g, &partition, &ports);
     assert!(!pl.tasks.contains_key("Mid"), "the inlined task is gone");
     let top = &pl.tasks["Top"];
     assert_eq!(
@@ -639,16 +650,8 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
         top.fifos["Mid_0_a_q"].produced_by,
         Some(crate::EndpointRef("Load".into(), 0))
     );
-    assert_eq!(
-        top.ports
-            .iter()
-            .filter_map(|p| p.aie_plio.map(|_| p.name.as_str()))
-            .collect::<Vec<_>>(),
-        ["Mid_0_a_q", "Mid_0_c_q"]
-    );
 
-    let err =
-        AiePartition::derive(&vadd_below(1), TopFrames::Gmio).expect_err("sequential mixed upper");
+    let err = derive_gmio(&vadd_below(1)).expect_err("sequential mixed upper");
     assert!(err.0.contains("invoked sequentially (step 1)"), "{err}");
 
     // A host program finds each inlined instance by where its parent
@@ -701,11 +704,12 @@ fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
     g.tasks.get_mut("Pipe").expect("upper").ports[0].aie_plio = Some(128);
     let partition = partition_of(&g);
     assert_eq!(kernel_names(&partition), ["Pipe_0_Inc_0"]);
-    assert_eq!(
-        plios(&partition),
-        [("a_q", true, 128), ("Pipe_0_mid", false, 64),]
-    );
-    let pl = partition.pl_projection(&g).expect("project");
+    let ports = [
+        ("n", Scalar, 32, None),
+        ("a_q", Ostream, 32, Some(128)),
+        ("Pipe_0_mid", Istream, 64, Some(64)),
+    ];
+    let pl = project_plios(&g, &partition, &ports);
     let top = &pl.tasks["Top"];
     assert_eq!(
         top.tasks["Dbl"][0].name.as_deref(),
@@ -722,7 +726,12 @@ fn a_pl_leaf_in_an_aie_upper_task_runs_on_the_pl() {
 fn the_pl_projection_turns_plios_into_top_axis_ports() {
     let mut g = vadd_graph(32);
     let partition = partition_of(&g);
-    let pl = partition.pl_projection(&g).expect("project");
+    let ports = [
+        ("n", Scalar, 32, None),
+        ("a_q", Ostream, 32, Some(32)),
+        ("c_q", Istream, 32, Some(32)),
+    ];
+    let pl = project_plios(&g, &partition, &ports);
     assert!(!pl.tasks.contains_key("Add"), "the AI Engine task is gone");
     let top = &pl.tasks["Top"];
     assert!(!top.tasks.contains_key("Add"), "and so is its instance");
@@ -733,20 +742,6 @@ fn the_pl_projection_turns_plios_into_top_axis_ports() {
         "an external FIFO"
     );
     assert_eq!(a_q.produced_by, Some(crate::EndpointRef("Load".into(), 0)));
-    let ports: Vec<_> = top
-        .ports
-        .iter()
-        .map(|p| (p.name.as_str(), p.cat, p.width, p.aie_plio))
-        .collect();
-    assert_eq!(
-        ports,
-        [
-            ("n", ArgCategory::Scalar, 32, None),
-            ("a_q", ArgCategory::Ostream, 32, Some(32)),
-            ("c_q", ArgCategory::Istream, 32, Some(32)),
-        ],
-        "the top writes what the AI Engine reads, and reads what it writes"
-    );
     pl.validate().expect("external PLIO");
 
     // Projection removes the AI Engine consumer. The original internal
@@ -783,7 +778,7 @@ fn a_hybrid_stream_only_top_is_rejected_for_lacking_kernel_control() {
     assert!(err.0.contains("ap_ctrl_hs"), "{err}");
 
     assert_eq!(
-        AiePartition::derive(&stream_only("hls"), TopFrames::Gmio).expect("derive"),
+        derive_gmio(&stream_only("hls")).expect("derive"),
         None,
         "a PL-only stream top is unaffected"
     );
@@ -851,12 +846,12 @@ fn aie_identifiers_distinguish_kernel_files_and_stream_connections() {
     kernels[1].name = Some("a_b".into());
     g.validate()
         .expect("distinct instance names before lowering");
-    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("duplicate a_b.cc");
+    let err = derive_gmio(&g).expect_err("duplicate a_b.cc");
     assert!(err.0.contains("kernels `a-b` and `a_b`"), "{err}");
 
     let g = pe_ring("x[0]", "x_0");
     g.validate().expect("distinct stream names before lowering");
-    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("duplicate n_x_0");
+    let err = derive_gmio(&g).expect_err("duplicate n_x_0");
     assert!(err.0.contains("`x_0`") && err.0.contains("`x[0]`"), "{err}");
 }
 
@@ -907,7 +902,7 @@ fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
         (plan.kernels.0, plan.host_entries.0),
         (usize::MAX, usize::MAX)
     );
-    let err = AiePartition::derive(&g, TopFrames::Gmio).expect_err("kernel vector");
+    let err = derive_gmio(&g).expect_err("kernel vector");
     assert!(err.0.contains("too many AI Engine kernels"), "{err}");
     let err = partition.host_tasks(&g).expect_err("host vector");
     assert!(err.0.contains("too many calls"), "{err}");
@@ -923,18 +918,20 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
         panic!("memory port: {:?}", kernel.ports[0]);
     };
     assert_eq!(memory.memory, "buf");
-    assert_eq!(
-        plios(&partition),
-        [
-            ("Scale_0_mem_read_addr", false, 128),
-            ("Scale_0_mem_read_data", true, 32),
-            ("Scale_0_mem_write", false, 32),
-            ("Scale_0_mem_write_resp", true, 32),
-        ]
-    );
-
-    let pl = partition.pl_projection(&g).expect("projection");
+    let ports = [
+        ("buf", Mmap, 32, None),
+        ("n", Scalar, 32, None),
+        ("Scale_0_mem_read_addr", Istream, 128, Some(128)),
+        ("Scale_0_mem_read_data", Ostream, 32, Some(32)),
+        ("Scale_0_mem_write", Istream, 32, Some(32)),
+        ("Scale_0_mem_write_resp", Ostream, 32, Some(32)),
+    ];
+    let pl = project_plios(&g, &partition, &ports);
     let top = &pl.tasks["Top"];
+    assert!(top
+        .ports
+        .iter()
+        .all(|p| p.cat.is_stream() == p.aie_plio.is_some()));
     let reads = &top.tasks["Reads"][0];
     assert_eq!(reads.name.as_deref(), Some("Scale_0__mem_reads"));
     assert_eq!(reads.args["mem"].arg, ArgSource::Name("buf".into()));
@@ -947,21 +944,6 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     let fifo = &top.fifos["Scale_0_mem_read_data"];
     assert_eq!(fifo.produced_by, Some(EndpointRef("Reads".into(), 0)));
     assert_eq!((fifo.depth, &fifo.consumed_by), (None, &None));
-    let axis: Vec<(&str, ArgCategory, Option<u32>)> = top
-        .ports
-        .iter()
-        .filter(|p| p.cat.is_stream())
-        .map(|p| (p.name.as_str(), p.cat, p.aie_plio))
-        .collect();
-    assert_eq!(
-        axis,
-        [
-            ("Scale_0_mem_read_addr", ArgCategory::Istream, Some(128)),
-            ("Scale_0_mem_read_data", ArgCategory::Ostream, Some(32)),
-            ("Scale_0_mem_write", ArgCategory::Istream, Some(32)),
-            ("Scale_0_mem_write_resp", ArgCategory::Ostream, Some(32)),
-        ]
-    );
 
     assert_eq!(
         host_tasks(&g).expect("crossings"),
@@ -1005,10 +987,10 @@ fn direct_memory_crossings_require_distinct_invoke_positions() {
 fn mover_channels_match_the_generated_pl_ports() {
     let mut graph = graph(memory_tasks());
     graph.tasks.get_mut("Writes").expect("writer").ports[2].name = "other".into();
-    let err = AiePartition::derive(&graph, TopFrames::Gmio).expect_err("misnamed response");
+    let err = derive_gmio(&graph).expect_err("misnamed response");
     assert!(err.0.contains("responses"), "{err}");
     graph.tasks.get_mut("Writes").expect("writer").ports.pop();
-    let partition = AiePartition::derive(&graph, TopFrames::Gmio)
+    let partition = derive_gmio(&graph)
         .expect("write responses are optional")
         .expect("aie");
     let pl = partition.pl_projection(&graph).expect("projection");
@@ -1017,7 +999,7 @@ fn mover_channels_match_the_generated_pl_ports() {
     // A mover has no call in the source graph to expose a bad signature.
     graph.tasks.get_mut("Reads").expect("reader").ports[2].width = 64;
     graph.validate().expect("well-formed task declarations");
-    let err = AiePartition::derive(&graph, TopFrames::Gmio).expect_err("data width");
+    let err = derive_gmio(&graph).expect_err("data width");
     assert!(
         err.0.contains("Reads.data") && err.0.contains("32-bit"),
         "{err}"
@@ -1210,11 +1192,9 @@ fn a_top_on_the_ai_engine_moves_its_stream_arguments_over_gmio() {
         ]
     );
 
-    let error =
-        AiePartition::derive(&gmio_graph(None, false), TopFrames::Gmio).expect_err("a stream port");
+    let error = derive_gmio(&gmio_graph(None, false)).expect_err("a stream port");
     assert!(error.0.contains("bind it to a frame port"), "{error}");
-    let error =
-        AiePartition::derive(&gmio_graph(Some(16), true), TopFrames::Gmio).expect_err("detached");
+    let error = derive_gmio(&gmio_graph(Some(16), true)).expect_err("detached");
     assert!(error.0.contains("invoke each task joined"), "{error}");
 }
 
@@ -1320,29 +1300,17 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     let partition = AiePartition::derive(&g, TopFrames::Rings)
         .expect("derive")
         .expect("aie");
-    let streams: Vec<_> = partition
+    let transfers: Vec<_> = partition
         .streams
         .iter()
-        .map(|s| {
-            (
-                s.name.as_str(),
-                s.fifo.as_str(),
-                s.words,
-                s.frame,
-                s.kind,
-                s.ring,
-            )
-        })
+        .map(|s| (s.fifo.as_str(), s.words, s.frame, s.ring))
         .collect();
-    let plio = |input, width| AieStreamKind::Plio { input, width };
-    let frames = Some(RingPlio::Frames);
-    let count = Some(RingPlio::Count);
     assert_eq!(
-        streams,
+        transfers,
         [
-            ("src_plio", "src", 1, Some(16), plio(true, 64), frames),
-            ("dst_plio", "dst", 2, Some(8), plio(false, 128), frames),
-            ("dst_count", "dst", 1, None, plio(false, 32), count),
+            ("src", 1, Some(16), Some(RingPlio::Frames)),
+            ("dst", 2, Some(8), Some(RingPlio::Frames)),
+            ("dst", 1, None, Some(RingPlio::Count)),
         ]
     );
 
@@ -1359,26 +1327,18 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     );
 
     // The PL kernel: the rings and the scalar, then one AXIS port per PLIO.
-    let pl = partition.pl_projection(&g).expect("project");
+    let ports = [
+        ("src", Istream, 32, None),
+        ("dst", Ostream, 64, None),
+        ("n", Scalar, 32, None),
+        ("src_plio", Ostream, 32, Some(64)),
+        ("dst_plio", Istream, 64, Some(128)),
+        ("dst_count", Istream, 32, Some(32)),
+    ];
+    let pl = project_plios(&g, &partition, &ports);
     let top = &pl.tasks["Top"];
     assert!(top.tasks.is_empty());
     assert_eq!(top.synth, SynthTarget::Hls);
-    let ports: Vec<_> = top
-        .ports
-        .iter()
-        .map(|p| (p.name.as_str(), p.cat, p.aie_plio))
-        .collect();
-    assert_eq!(
-        ports,
-        [
-            ("src", ArgCategory::Istream, None),
-            ("dst", ArgCategory::Ostream, None),
-            ("n", ArgCategory::Scalar, None),
-            ("src_plio", ArgCategory::Ostream, Some(64)),
-            ("dst_plio", ArgCategory::Istream, Some(128)),
-            ("dst_count", ArgCategory::Istream, Some(32)),
-        ]
-    );
     assert_eq!(
         ring_shapes(&pl.rings()),
         [("src", true, 16, 4), ("dst", false, 8, 4)]
