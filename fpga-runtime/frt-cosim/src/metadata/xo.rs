@@ -1,6 +1,6 @@
 use super::kernel_xml;
 use super::{KernelSpec, Mode};
-use crate::error::{CosimError, Result};
+use crate::error::Result;
 
 /// Read an `.xo`/`.zip` `kernel.xml` into a [`KernelSpec`]. The XML itself is
 /// parsed by [`kernel_xml`], which the xclbin path shares; everything else on
@@ -8,30 +8,4 @@ use crate::error::{CosimError, Result};
 pub fn parse_kernel_xml(xml: &str) -> Result<KernelSpec> {
     let parsed = kernel_xml::parse(xml)?;
     Ok(KernelSpec::new(parsed.top_name, Mode::Vitis, parsed.args))
-}
-
-/// On a card XRT writes each argument at the offset `kernel.xml` gives it,
-/// while the testbench writes it where the control slave decodes it, so a
-/// package whose two disagree would pass cosimulation and fail on hardware.
-/// Only what both state is compared: a stream has no register, a foreign
-/// `kernel.xml` may give no offsets, and a hand-written slave may not name
-/// every argument.
-pub(super) fn check_register_offsets(spec: &KernelSpec) -> Result<()> {
-    for (arg, control) in spec.control_args() {
-        let (Some(declared), Some(decoded)) = (
-            arg.offset,
-            arg.register_offset(&spec.scalar_register_map, &control),
-        ) else {
-            continue;
-        };
-        if declared != decoded {
-            return Err(CosimError::Metadata(format!(
-                "kernel.xml places arg {:?} at register offset {declared:#x}, but the control \
-                 slave decodes it at {decoded:#x}: on hardware XRT would write it to the wrong \
-                 register",
-                arg.name
-            )));
-        }
-    }
-    Ok(())
 }

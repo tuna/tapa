@@ -362,11 +362,11 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         names
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
-    let logical: Vec<_> = spec
+    let (args, logical): (Vec<_>, Vec<_>) = spec
         .control_args()
         .filter(|(arg, _)| !matches!(arg.kind, ArgKind::Stream { .. }))
-        .map(|(_, pin)| pin.into_owned())
-        .collect();
+        .map(|(arg, pin)| (arg, pin.into_owned()))
+        .unzip();
     let mut maps = Vec::new();
     for &(path, file) in &candidates {
         let text = std::fs::read_to_string(path)?;
@@ -401,7 +401,29 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
             spec.top_name
         )));
     }
-    Ok(registers.into_iter().collect())
+
+    // On a card XRT writes each argument at the offset `kernel.xml` gives it,
+    // while the testbench writes it where the control slave decodes it, so a
+    // package whose two disagree would pass cosimulation and fail on hardware.
+    // Only what both state is compared: a stream has no register, a foreign
+    // `kernel.xml` may give no offsets, and a hand-written slave may not name
+    // every argument.
+    let registers = registers.into_iter().collect();
+    for (arg, control) in args.into_iter().zip(logical) {
+        let Some(declared) = arg.offset else { continue };
+        let Some(decoded) = arg.register_offset(&registers, &control) else {
+            continue;
+        };
+        if declared != decoded {
+            return Err(CosimError::Metadata(format!(
+                "kernel.xml places arg {:?} at register offset {declared:#x}, but the control \
+                 slave decodes it at {decoded:#x}: on hardware XRT would write it to the wrong \
+                 register",
+                arg.name
+            )));
+        }
+    }
+    Ok(registers)
 }
 
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
@@ -426,9 +448,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
             ArgKind::Stream { .. } => ("", "TDATA"),
             ArgKind::Scalar { .. } => continue,
         };
-        if dut.ports.contains_key(&format!("{port}_{suffix}")) {
-            continue;
-        }
+        // Ambiguous aliases leave the XML spelling alone, including exact pins.
         match aliases.get(&(suffix, port.to_ascii_lowercase())) {
             Some(Some(base)) => (*base).clone_into(port),
             // Some foreign XML labels have no matching interface. Retain

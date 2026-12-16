@@ -405,7 +405,6 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     spec.xci_files = xci;
     if vitis {
         crate::tb::resolve_interfaces(&mut spec)?;
-        xo::check_register_offsets(&spec)?;
     }
     if let Some(state) = state {
         spec.apply_state(state)?;
