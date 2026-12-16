@@ -192,13 +192,16 @@ fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String
     fs::create_dir_all(reports)?;
     let abs_hdl =
         crate::util::utf8(fs::canonicalize(rtl_dir).unwrap_or_else(|_| rtl_dir.to_path_buf()));
+    let report = crate::util::utf8(rpt_path);
     let mut job = VivadoJob::new(tcl);
     job.tclargs = vec![
         tapa_xilinx::ToolValue::path(&abs_hdl),
-        tapa_xilinx::ToolValue::path(crate::util::utf8(rpt_path)),
+        tapa_xilinx::ToolValue::path(&report),
     ];
     job.uploads.push(abs_hdl);
-    job.downloads.push(crate::util::utf8(reports));
+    // The remote runner creates the parent of the requested file before
+    // Vivado runs. Each worker owns only its own report.
+    job.downloads.push(report);
     run_vivado(runner, &job)?;
     Ok(())
 }
@@ -341,7 +344,7 @@ mod tests {
             runner.push_ok("vivado", ToolOutput::default());
             // Vivado can spell the top like its RTL declaration, even when
             // the selected top is a case alias. The Add job owns its report.
-            runner.attach_download(rpt_path.clone(), sample_rpt("ADD").into_bytes());
+            runner.attach_output(sample_rpt("ADD"));
             fixtures::age_cache(work, &rpt_path);
             let measured = emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("post-synth utilization");
@@ -387,13 +390,13 @@ mod tests {
         let run = || emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources);
 
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_download(path.clone(), b"truncated".to_vec());
+        runner.attach_output("truncated");
         run().expect_err("no utilization rows");
         assert!(path.is_file() && !settings.exists());
 
         fixtures::age_cache(work, &path);
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_download(path.clone(), sample_rpt("Add").into_bytes());
+        runner.attach_output(sample_rpt("Add"));
         let design = run().expect("retry with a complete report");
         assert!(settings.is_file());
         assert_eq!(runner.calls().len(), 2);
@@ -476,7 +479,7 @@ mod tests {
             }
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
-            runner.attach_download(rpt_path.clone(), sample_rpt("Add").into_bytes());
+            runner.attach_output(sample_rpt("Add"));
             emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("changed header must rerun post-synth utilization");
             assert_eq!(runner.calls().len(), 1, "header change: {update:?}");

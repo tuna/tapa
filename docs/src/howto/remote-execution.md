@@ -23,7 +23,7 @@ TAPA splits work between local and remote:
 | Step | Runs where |
 |------|------------|
 | `tapa analyze` (runs `tapacc`) | Always local |
-| `tapa synth` (Vitis HLS synthesis, AI Engine graph compile) | Remote when `--remote-host` is set |
+| `tapa synth` (Vitis HLS synthesis, AI Engine graph compile, Vivado utilization with `--enable-synth-util`) | Remote when `--remote-host` is set |
 | `tapa compile --aie-sim` (AI Engine simulation package) | Remote when `--remote-host` is set |
 | `tapa floorplan` with `--run-impl` or `--dse` (`v++ --link` or SLASH) | Remote when `--remote-host` is set |
 | `tapa pack` for `xilinx-vitis` or `xilinx-slash` (XO / SLASH packaging) | Remote when `--remote-host` is set |
