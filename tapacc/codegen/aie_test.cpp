@@ -375,6 +375,13 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
   EXPECT_THAT(automatic_tu, HasSubstr("chess_prepare_for_pipelining"));
   EXPECT_EQ(llvm::StringRef(automatic_tu).count("chess_flatten_loop"), 1);
 
+  const auto disabled = Rewrite("pipeline_off", WithAieAdd(R"tapa(
+          [[tapa::pipeline(false)]] for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < 4; ++j) c.write(a.read());
+          })tapa"));
+  EXPECT_THAT(disabled, HasSubstr("chess_no_prepare_for_pipelining"));
+  EXPECT_THAT(disabled, Not(HasSubstr("chess_flatten_loop")));
+
   const auto explicit_unroll =
       Rewrite("nested_explicit_unroll", WithAieAdd(R"tapa(
           [[tapa::pipeline]] for (int i = 0; i < n; ++i) {
@@ -389,13 +396,15 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
           [[tapa::pipeline]] for (int i = 0; i < n; ++i)
             for (int j = 0; j < 4; ++j) {
               [[tapa::pipeline]] for (int k = 0; k < 4; ++k) {
-                [[tapa::unroll(2)]] for (int l = 0; l < 4; ++l) {
+                [[tapa::pipeline(false), tapa::unroll(2)]]
+                for (int l = 0; l < 4; ++l) {
                   for (int m = 0; m < 4; ++m) c.write(a.read());
                 }
               }
             })tapa"));
   EXPECT_THAT(loops, HasSubstr("++j) chess_flatten_loop {"));
   EXPECT_EQ(llvm::StringRef(loops).count("chess_prepare_for_pipelining"), 2);
+  EXPECT_EQ(llvm::StringRef(loops).count("chess_no_prepare_for_pipelining"), 1);
   EXPECT_EQ(llvm::StringRef(loops).count("chess_unroll_loop(2)"), 1);
   EXPECT_EQ(llvm::StringRef(loops).count("chess_flatten_loop"), 3) << loops;
 

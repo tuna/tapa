@@ -8,6 +8,8 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 
 #include "emit.h"
 #include "frontend/diag.h"
@@ -44,9 +46,15 @@ void DefineFrameEntry(const TaskDecl& task, EditSink& edits) {
 }
 
 template <typename Attr>
-bool HasAttr(const clang::Stmt* stmt) {
-  const auto* attributed = llvm::dyn_cast_or_null<clang::AttributedStmt>(stmt);
-  return attributed && clang::hasSpecificAttr<Attr>(attributed->getAttrs());
+auto LoopAttrs(const clang::Stmt* stmt) {
+  llvm::ArrayRef<const clang::Attr*> attrs;
+  if (const auto* owner = llvm::dyn_cast_or_null<clang::AttributedStmt>(stmt))
+    attrs = owner->getAttrs();
+  return clang::getSpecificAttrs<Attr>(attrs);
+}
+
+bool PipelineEnabled(const clang::TapaPipelineAttr* pipeline) {
+  return pipeline->getII() != 0;
 }
 
 void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
@@ -77,27 +85,31 @@ void Backend::RewriteAieTask(const TaskDecl& task, EditSink& edits) {
 
 void Backend::LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
                              PragmaRegion region, EditSink& edits) {
-  if (llvm::isa<clang::TapaPipelineAttr>(attr)) {
+  if (const auto* pipeline = llvm::dyn_cast<clang::TapaPipelineAttr>(&attr)) {
     if (region == PragmaRegion::kFunction) {
       ReportCustomDiag(
           edits.getASTContext(), clang::DiagnosticsEngine::Remark,
           body.getBeginLoc(),
           "function-level [[tapa::pipeline]] is ignored for the AI "
           "Engine; put it on the loop to pipeline the loop there");
+    } else if (!PipelineEnabled(pipeline)) {
+      edits.InsertTextBefore(body.getBeginLoc(),
+                             "chess_no_prepare_for_pipelining ");
     } else {
-      // The body itself can be an unbraced inner loop. Each nested
-      // pipeline handles its own descendants, leaving only that loop
-      // to its parent pipeline. An explicit unroll always wins.
+      // The body can be an unbraced inner loop. Each enabled pipeline
+      // handles its descendants, leaving the loop itself to its parent.
+      // An explicit unroll always wins.
       VisitStatements(
           &body,
           [&](const auto* stmt, const auto* parent) {
             if (const auto* inner = LoopBody(stmt);
-                inner && !HasAttr<clang::TapaUnrollAttr>(parent))
+                inner && LoopAttrs<clang::TapaUnrollAttr>(parent).empty())
               edits.InsertTextBefore(inner->getBeginLoc(),
                                      "chess_flatten_loop ");
           },
           [](const auto*, const auto* parent) {
-            return HasAttr<clang::TapaPipelineAttr>(parent);
+            return llvm::any_of(LoopAttrs<clang::TapaPipelineAttr>(parent),
+                                PipelineEnabled);
           });
       edits.InsertTextBefore(body.getBeginLoc(),
                              "chess_prepare_for_pipelining ");

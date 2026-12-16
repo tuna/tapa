@@ -825,7 +825,7 @@ Use narrow string literals for a pipeline style such as
 
 | Attribute | Lowers to | Description |
 |-----------|-----------|-------------|
-| `[[tapa::pipeline(II, style)]]` | `pipeline` | Pipeline the loop (or function) at initiation interval `II`. Both arguments optional; `style` is `"stp"` (stall), `"flp"` (flushable) or `"frp"` (free-running), the vendor default when omitted. `[[tapa::pipeline(false)]]` *disables* pipelining (`pipeline off`), the same way `flatten(false)` disables flattening. |
+| `[[tapa::pipeline(II, style)]]` | `pipeline` | Pipeline the loop (or function) at initiation interval `II`. Both arguments are optional. The `style` is `"stp"` (stall), `"flp"` (flushable) or `"frp"` (free-running), the vendor default when omitted. `[[tapa::pipeline(false)]]` disables pipelining, just as `flatten(false)` disables flattening. TAPA emits `#pragma HLS pipeline off` for HLS and `chess_no_prepare_for_pipelining` for an [AI Engine loop](../howto/aie.md). |
 | `[[tapa::unroll(factor)]]` | `unroll` | Unroll by `factor`; fully unroll when omitted. |
 | `[[tapa::tripcount(min, max)]]` | `loop_tripcount` | Declare the loop's trip-count range. Estimation only — it does not change generated hardware. On the AI Engine it is a promise instead: see [AI Engine Tasks](../howto/aie.md). |
 | `[[tapa::flatten(enable)]]` | `loop_flatten` | `false` (or `0`) disables flattening of the loop nest; omitted leaves the vendor's automatic flattening on. |
