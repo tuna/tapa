@@ -660,7 +660,10 @@ and mmap interfaces for software simulation.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the
   artifact path and tracks buffer transfer, execution, completion, and
-  timing.
+  timing. Fast cosimulation releases temporary work and extraction
+  directories on kill or drop. Cleanup can retry a failed removal.
+  It leaves user-specified work directories and any replacements of
+  released directories untouched.
 
 The VRT board and SLASH simulator share argument checks, register writes,
 completion polling and the 60-second wait in `frt/src/vrt/ctrl.rs`. Each

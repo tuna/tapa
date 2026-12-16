@@ -18,20 +18,6 @@ mod rings;
 
 use rings::{CosimRing, RunningRing};
 
-enum TbDir {
-    Temp(tempfile::TempDir),
-    Fixed(PathBuf),
-}
-
-impl TbDir {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Temp(d) => d.path(),
-            Self::Fixed(p) => p.as_path(),
-        }
-    }
-}
-
 struct RunningSimulation {
     child: Child,
     started_at: Instant,
@@ -63,8 +49,8 @@ pub struct CosimDevice {
     spec: KernelSpec,
     ctx: CosimContext,
     runner: Box<dyn SimRunner + Send>,
-    tb_dir: TbDir,
-    extract_dir: tempfile::TempDir,
+    tb_dir: PathBuf,
+    temporary_dirs: [Option<tempfile::TempDir>; 2],
     setup_only: bool,
     resume_from_post_sim: bool,
     timeout_seconds: Option<u64>,
@@ -84,9 +70,9 @@ impl CosimDevice {
         let resume_from_post_sim = env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM);
         let work_dir = env_non_empty(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
         let parallel = env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL);
-        let tb_dir = make_tb_dir(work_dir.as_deref(), parallel)?;
+        let (tb_dir, temp_tb) = make_tb_dir(work_dir.as_deref(), parallel)?;
         let (ctx, rings) = if resume_from_post_sim {
-            let config_path = tb_dir.path().join("dpi_config.json");
+            let config_path = tb_dir.join("dpi_config.json");
             let json = std::fs::read_to_string(&config_path).map_err(|e| {
                 FrtError::MetadataParse(format!(
                     "cannot read the resumed cosim config `{}`: {e}",
@@ -126,7 +112,7 @@ impl CosimDevice {
             ctx,
             runner,
             tb_dir,
-            extract_dir,
+            temporary_dirs: [temp_tb, Some(extract_dir)],
             setup_only,
             resume_from_post_sim,
             timeout_seconds,
@@ -285,7 +271,10 @@ fn parse_timeout_seconds(value: Option<&str>) -> Result<Option<u64>> {
     Ok((seconds != 0).then_some(seconds))
 }
 
-fn make_tb_dir(work_dir: Option<&Path>, parallel: bool) -> Result<TbDir> {
+fn make_tb_dir(
+    work_dir: Option<&Path>,
+    parallel: bool,
+) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
     if let Some(base) = work_dir {
         std::fs::create_dir_all(base)?;
         // Absolute from here on. The simulators run with this directory as
@@ -306,11 +295,12 @@ fn make_tb_dir(work_dir: Option<&Path>, parallel: bool) -> Result<TbDir> {
             );
             let dir = base.join(suffix);
             std::fs::create_dir_all(&dir)?;
-            return Ok(TbDir::Fixed(dir));
+            return Ok((dir, None));
         }
-        return Ok(TbDir::Fixed(base));
+        return Ok((base, None));
     }
-    Ok(TbDir::Temp(tempfile::tempdir()?))
+    let dir = tempfile::tempdir()?;
+    Ok((dir.path().to_owned(), Some(dir)))
 }
 
 fn dpi_lib_path(variant: &str) -> Result<PathBuf> {
@@ -569,10 +559,9 @@ impl Device for CosimDevice {
             ring.size(&mut self.ctx)?;
         }
         self.ctx.prepare_buffers(&self.spec)?;
-        self.runner
-            .prepare(&self.spec, &self.ctx, self.tb_dir.path())?;
+        self.runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
         if self.setup_only {
-            let config_path = self.tb_dir.path().join("dpi_config.json");
+            let config_path = self.tb_dir.join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
             self.record_launch(SimulationState::SetupOnly);
             return Ok(());
@@ -585,9 +574,7 @@ impl Device for CosimDevice {
         if let Some(control) = &self.ctx.control {
             control.reopen();
         }
-        let child = self
-            .runner
-            .spawn(&self.spec, &self.ctx, self.tb_dir.path())?;
+        let child = self.runner.spawn(&self.spec, &self.ctx, &self.tb_dir)?;
         let started_at = Instant::now();
         let started = rings.iter_mut().try_for_each(RunningRing::start);
         self.record_launch(SimulationState::Running(RunningSimulation {
@@ -637,10 +624,17 @@ impl Device for CosimDevice {
         // /dev/shm and the temporary directories. A work directory the user
         // chose stays.
         self.ctx.unlink();
-        if let TbDir::Temp(dir) = &self.tb_dir {
-            let _ = std::fs::remove_dir_all(dir.path());
+        for slot in &mut self.temporary_dirs {
+            let Some(dir) = slot else { continue };
+            if std::fs::remove_dir_all(dir.path())
+                .is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            // Once removed, the directory name can belong to another run.
+            dir.disable_cleanup(true);
+            *slot = None;
         }
-        let _ = std::fs::remove_dir_all(self.extract_dir.path());
         Ok(())
     }
 
@@ -713,13 +707,17 @@ mod tests {
     }
 
     fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
+        let (tb_dir, temp_tb) = make_tb_dir(None, false).expect("create temp dir");
         CosimDevice {
             ctx: CosimContext::new(&spec).expect("create cosim context"),
             rings: CosimRing::of(&spec).expect("ring"),
             spec,
             runner: Box::new(SleepRunner { sleep_seconds }),
-            tb_dir: TbDir::Temp(tempfile::tempdir().expect("create temp dir")),
-            extract_dir: tempfile::tempdir().expect("create extract dir"),
+            tb_dir,
+            temporary_dirs: [
+                temp_tb,
+                Some(tempfile::tempdir().expect("create extract dir")),
+            ],
             setup_only: false,
             resume_from_post_sim: false,
             timeout_seconds: None,
@@ -922,18 +920,29 @@ mod tests {
         let files = [
             dev.ctx.buffers["buf0"].path().to_owned(),
             dev.ctx.streams["s"].path().to_owned(),
-            dev.tb_dir.path().to_owned(),
-            dev.extract_dir.path().to_owned(),
         ];
-        assert!(files.iter().all(|file| file.exists()), "{files:?}");
+        let dirs = dev
+            .temporary_dirs
+            .each_ref()
+            .map(|d| d.as_ref().expect("temporary directory").path().to_owned());
+        assert!(files.iter().chain(&dirs).all(|p| p.exists()));
 
         dev.kill().expect("kill simulation");
-        for file in &files {
+        for file in files.iter().chain(&dirs) {
             assert!(!file.exists(), "{} outlived the kill", file.display());
         }
         write_buf0(&mut dev, 42);
         dev.read_from_device().expect("read back");
         assert_eq!(host_word, 42);
+        // The old directory names are free for another run.
+        for path in &dirs {
+            std::fs::create_dir_all(path).expect("reuse the directory name");
+        }
+        dev.kill().expect("kill again");
+        drop(dev);
+        for path in &dirs {
+            std::fs::remove_dir(path).expect("the replacement directory survives");
+        }
     }
 
     /// Setup-only mode leaves its segments for the resumed run: it never
@@ -951,7 +960,7 @@ mod tests {
         assert!(dev.is_finished().expect("set up is complete"));
         dev.finish().expect("finish");
         assert!(dev.ctx.buffers["buf0"].path().exists());
-        assert!(dev.tb_dir.path().join("dpi_config.json").exists());
+        assert!(dev.tb_dir.join("dpi_config.json").exists());
     }
 
     #[test]
@@ -1231,23 +1240,16 @@ mod tests {
 
         // Absolute paths keep the generated Tcl and the simulator's CWD
         // from each prepending the relative work directory.
-        let plain = plain.expect("plain work dir");
+        let (plain, _) = plain.expect("plain work dir");
+        assert!(plain.is_absolute(), "work dir must be absolute: {plain:?}");
+        let (parallel, _) = parallel.expect("parallel work dir");
         assert!(
-            plain.path().is_absolute(),
-            "work dir must be absolute: {:?}",
-            plain.path()
-        );
-        let parallel = parallel.expect("parallel work dir");
-        assert!(
-            parallel.path().is_absolute(),
-            "parallel work dir must be absolute: {:?}",
-            parallel.path()
+            parallel.is_absolute(),
+            "parallel work dir must be absolute: {parallel:?}"
         );
         assert!(
-            parallel.path().starts_with(plain.path()),
-            "parallel work dir {:?} must live under {:?}",
-            parallel.path(),
-            plain.path()
+            parallel.starts_with(&plain),
+            "parallel work dir {parallel:?} must live under {plain:?}"
         );
     }
 
