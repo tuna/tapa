@@ -65,7 +65,7 @@ pub fn connect(
                     .filter(|f| interfaces.owns_fifo(task_name, f))
                 {
                     StreamSource::Fifo(match wires.plios.get(name) {
-                        Some(private) => private.clone(),
+                        Some(private) => private.stream.clone(),
                         None if frame => name.to_owned(),
                         None => fifo_base(ports, name, fifo),
                     })

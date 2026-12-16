@@ -762,6 +762,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 /// (the top's C++ never named it). For a 512-bit element on a 64-bit PLIO,
 /// mark only the final beat and keep all eight bytes of every beat.
 /// The incoming PLIO and a local queue share the RTL spelling `c_0_q`.
+/// The children claim one adapter name and the outgoing data wire.
 #[test]
 fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     let top = task("top", "upper", |t| {
@@ -770,11 +771,11 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             {"cat": "istream", "name": "c[0]_q", "type": "float", "width": 32, "aie_plio": 32}
         ]);
         t["tasks"] = json!({
-            "load": [{"args": {
+            "load": [{"name": "tapa_axis_c_0_q", "args": {
                 "out": {"arg": "a_q", "cat": "ostream"},
                 "side": {"arg": "c_0_q", "cat": "ostream"}
             }}],
-            "store": [{"args": {
+            "store": [{"name": "a_q_din", "args": {
                 "in": {"arg": "c[0]_q", "cat": "istream"},
                 "side": {"arg": "c_0_q", "cat": "istream"}
             }}]
@@ -826,11 +827,13 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             "assign a_q_TKEEP = 8'b11111111;",
             "input wire [31:0] c_0_q_TDATA",
             "output wire c_0_q_TREADY",
+            "load tapa_axis_c_0_q (",
+            "store a_q_din (",
             ".m_stream_dout(__tapa_plio_c_0_q_dout)",
             ".in_s_read(__tapa_plio_c_0_q_read)",
             ".if_dout(c_0_q_dout)",
             ".side_s_read(c_0_q_read)",
-            ".s_stream_din({1'b1, a_q_din[511:0]})",
+            ".s_stream_din({1'b1, __tapa_plio_a_q_din[511:0]})",
             ".m_axis_tlast(a_q_TLAST)",
             ".s_axis_tlast(1'b0)",
         ],

@@ -826,7 +826,10 @@ A lifted PLIO and a local queue can have distinct graph names but the
 same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become
 `x_0_mid`. Keep the AXIS interface and local queue names. In that case
 the adapter uses a private set of data and handshake wires shared with
-its child port or frame channel.
+its child port or frame channel. A child instance can also claim a data
+wire, a frame signal or the adapter instance name. The compiler resolves
+the FIFO bindings once to identify those signals, then chooses private
+names for the adapter as needed. Child instances keep their graph names.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

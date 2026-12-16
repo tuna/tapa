@@ -135,7 +135,7 @@ pub(super) fn add_plio_adapter(
         mm.require_wire(wire, bits)?;
     }
     let beat = port.plio_axis_width();
-    let adapter = axis_adapter(mm, (&name, &name), port.width, from_aie, beat)?;
+    let adapter = axis_adapter(mm, (&name, None), port.width, from_aie, beat)?;
     mm.add_instance(adapter);
     Ok(())
 }
@@ -144,7 +144,7 @@ pub(super) fn add_plio_adapter(
 /// order. The adapter's FIFO carries payload bits plus end-of-transmission.
 fn axis_adapter(
     mm: &mut Declarations<'_>,
-    (name, stream): (&str, &str),
+    (name, private): (&str, Option<&super::PrivatePlio>),
     width: u32,
     input: bool,
     plio_beat: Option<u32>,
@@ -191,6 +191,7 @@ fn axis_adapter(
             Expr::lit(format!("{bytes}'b{}", "1".repeat(bytes as usize))),
         );
     }
+    let stream = private.map_or(name, |p| p.stream.as_str());
     let stream = stream_ports(!input).iter().map(|pin| {
         let suffix = pin.suffix;
         let signal = Expr::ident(format!("{stream}{suffix}"));
@@ -219,7 +220,8 @@ fn axis_adapter(
     if axis_width < width {
         params.push(ParamArg::int("AXIS_WIDTH", axis_width));
     }
-    Ok(ModuleInstance::new(module, format!("tapa_axis_{name}"))
+    let adapter = private.map_or_else(|| format!("tapa_axis_{name}"), |p| p.adapter.clone());
+    Ok(ModuleInstance::new(module, adapter)
         .with_params(params)
         .with_ports(ports))
 }
@@ -231,21 +233,16 @@ pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     (task_name, aliases): (&str, &super::WirePrefixes),
+    streams: BTreeMap<&'a str, FifoBindings<'a>>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let graph = modules.graph;
     let floorplanned = modules.floorplan.is_some();
-    let task = &graph.tasks[task_name];
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let axis = crate::uses_axis(graph, task_name);
-    let streams = modules
-        .declarations
-        .fifo_bindings_with_views(graph, task_name, task, |b| {
-            views(b.invocation.0, b.port_name)
-        });
     let crossings = match modules.floorplan {
         Some(floorplan) if task_name == graph.top => stream_crossings(&streams, floorplan)?,
         _ => BTreeMap::new(),
@@ -282,9 +279,9 @@ pub(super) fn instantiate_fifos<'a>(
         } else {
             None
         };
-        let private = aliases.plios.get(name).map(String::as_str);
+        let private = aliases.plios.get(name);
         if let Some(mm) = parent.as_deref_mut() {
-            let name = private.unwrap_or(name);
+            let name = private.map_or(name, |p| p.stream.as_str());
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, &mut wires, name, channel, level.is_some());
             }
@@ -436,7 +433,7 @@ fn connect_external(
     module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     wires: &mut Vec<(String, u32)>,
     ports: &mut Vec<Port>,
-    (name, private): (&str, Option<&str>),
+    (name, private): (&str, Option<&super::PrivatePlio>),
     fifo: &FifoBindings<'_>,
     local: bool,
     axis: bool,
@@ -448,7 +445,7 @@ fn connect_external(
         return Ok(None);
     };
     let physical = fifo_base(source, name, fifo.definition);
-    let base = private.unwrap_or(&physical);
+    let base = private.map_or(physical.as_str(), |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
     let pins = stream_ports(!input);
@@ -477,10 +474,10 @@ fn connect_external(
     }
     let beat = port.plio_axis_width();
     let adapter = axis
-        .then(|| axis_adapter(mm, (&physical, base), port.width, input, beat))
+        .then(|| axis_adapter(mm, (&physical, private), port.width, input, beat))
         .transpose()?;
     if fifo.frame.is_some() {
-        let frame = sanitize_array_name(private.unwrap_or(name));
+        let frame = sanitize_array_name(private.map_or(name, |p| p.stream.as_str()));
         if input {
             join_streams(mm, base, &frame);
         } else {
@@ -581,7 +578,7 @@ mod tests {
         let mut mm = MutableModule::from_parsed(
             tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
         );
-        axis_adapter(&mut mm.declarations(), (name, name), width, input, None)
+        axis_adapter(&mut mm.declarations(), (name, None), width, input, None)
             .unwrap()
             .to_string()
     }
@@ -591,10 +588,10 @@ mod tests {
         let header = r"module m #(parameter W=40)(input [W-1:0] \data_TDATA ); endmodule";
         let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
         let mut pins = mm.declarations();
-        axis_adapter(&mut pins, ("data", "data"), 33, true, None).unwrap();
+        axis_adapter(&mut pins, ("data", None), 33, true, None).unwrap();
         for (width, input) in [(41, true), (33, false)] {
             assert!(matches!(
-                axis_adapter(&mut pins, ("data", "data"), width, input, None),
+                axis_adapter(&mut pins, ("data", None), width, input, None),
                 Err(CodegenError::RtlBuilder(
                     BuilderError::ConflictingDeclaration { .. }
                 ))
