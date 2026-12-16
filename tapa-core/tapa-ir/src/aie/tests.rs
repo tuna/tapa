@@ -181,7 +181,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         mixed.tasks.get_mut(name).unwrap().synth = SynthTarget::Hls;
     }
     mixed.validate().unwrap();
-    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap()).unwrap();
+    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap(), mixed.tasks.len()).unwrap();
     assert!(projected.tasks["H4"].tasks.is_empty());
     assert_eq!(partition_of(&mixed), detached);
     calls_mut(&mut mixed, "H4", "H3")[0].step = 1;

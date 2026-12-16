@@ -459,22 +459,22 @@ impl AiePartition {
     }
 
     fn build(
-        graph: &TaskGraph,
+        source: &TaskGraph,
         top_frames: TopFrames,
         project_pl: bool,
     ) -> Result<(Option<Self>, Option<TaskGraph>), AieError> {
-        if !graph
+        if !source
             .tasks
             .values()
             .any(|task| task.synth == SynthTarget::Aie)
         {
             return Ok((None, None));
         }
-        let graph = &*stream_bindings(graph)?;
+        let graph = &*stream_bindings(source)?;
         let expanded = expansion(graph)?;
         let kernels = instance_list(expanded.live[graph.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
-        let projected = by_fabric(graph, &expanded)?;
+        let projected = by_fabric(graph, &expanded, source.tasks.len())?;
         let top = task(&projected, &graph.top)?;
         let mut builder = Builder {
             graph: &projected,
@@ -487,11 +487,11 @@ impl AiePartition {
             kernels,
             streams: Vec::new(),
         };
-        // Any PLIO annotation enables width checking. The live names form
-        // a sorted subset of the source tasks, including inlined definitions.
+        // Even an inactive annotation enables width checking. Only live
+        // definitions, including inlined callers, need a lookup entry.
         let mut check_widths = false;
         let mut live = expanded.live.keys().copied().peekable();
-        for (name, def) in &graph.tasks {
+        for (name, def) in &source.tasks {
             check_widths = check_widths || def.ports.iter().any(|p| p.aie_plio.is_some());
             if live.next_if_eq(name).is_some() {
                 builder.declarations.add(name, def);
@@ -504,7 +504,7 @@ impl AiePartition {
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
-        partition.assign_locations(graph)?;
+        partition.assign_locations(source)?;
         if check_widths {
             partition.assign_plio_widths(graph, &expanded, &builder.declarations)?;
         }
@@ -652,8 +652,8 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let graph = &*stream_bindings(graph)?;
-        self.project(by_fabric(graph, &expansion(graph)?)?)
+        let wired = &*stream_bindings(graph)?;
+        self.project(by_fabric(wired, &expansion(wired)?, graph.tasks.len())?)
     }
 
     fn project(&self, mut pl: Cow<'_, TaskGraph>) -> Result<TaskGraph, AieError> {
@@ -1451,8 +1451,11 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
 fn by_fabric<'g>(
     graph: &'g TaskGraph,
     expanded: &Expansion<'_>,
+    declarations: usize,
 ) -> Result<Cow<'g, TaskGraph>, AieError> {
-    if !expanded.rewrite && expanded.live.len() == graph.tasks.len() {
+    // A compact wiring view can already omit inactive definitions.
+    // Pruning the source also clears empty call groups on PL movers.
+    if !expanded.rewrite && expanded.live.len() == declarations {
         return Ok(Cow::Borrowed(graph));
     }
     inline_uppers(

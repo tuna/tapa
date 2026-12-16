@@ -770,9 +770,12 @@ The runtime writes `rtp.txt` in the order the simulator entry point reads
 host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
-partition and the physical PL kernel. PLIO width requests follow the
-original stream bindings. When no crossing enters a subtree, the compiler
-visits it only if inlining lifts an internal FIFO from it.
+partition and the physical PL kernel. For this split and the host schedule,
+expanding compact stream bindings copies only reachable tasks and their
+PL movers. The compiler checks tile pins and looks for PLIO annotations
+across the complete source graph. PLIO width requests follow the original
+stream bindings. When no crossing enters a subtree, the compiler visits it
+only if inlining lifts an internal FIFO from it.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

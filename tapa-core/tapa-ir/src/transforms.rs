@@ -220,8 +220,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
 
     // Resolve explicit overrides before composing slices across scopes.
     let changes = graph
-        .stream_edits([top_name.as_str()], BindingPhase::Flatten)
-        .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
+        .stream_projection([top_name.as_str()], BindingPhase::Flatten)
+        .map_err(|error| TransformError::Hierarchy(error.to_string()))?
+        .changed;
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
     let (total, counts) = flat_definitions(graph, Some(&changes))?;
@@ -234,14 +235,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         }
         let count = usize::try_from(copies).expect("fits the checked occurrence total");
         top.tasks.insert(name.to_owned(), instance_list(count)?);
-        new_tasks.insert(name.to_owned(), task.clone());
-        for (mover, def) in graph.movers(task) {
-            if def.level == TaskLevel::Lower {
-                new_tasks
-                    .entry(mover.to_owned())
-                    .or_insert_with(|| def.clone());
-            }
-        }
+        graph.copy_task(&mut new_tasks, name, task, true);
     }
     occurrences.push(TaskOccurrence {
         parent: None,
@@ -582,11 +576,11 @@ impl TaskGraph {
         })
     }
 
-    pub(crate) fn stream_edits<'g>(
+    pub(crate) fn stream_projection<'g>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         phase: BindingPhase,
-    ) -> Result<StreamEdits, ParseError> {
+    ) -> Result<StreamProjection<'g>, ParseError> {
         let mut projected = StreamProjection::new(self, phase);
         // Avoid even a declaration index for tapacc's expanded arguments.
         let arrays = self.tasks.values().any(|task| {
@@ -596,19 +590,44 @@ impl TaskGraph {
         if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
             projected.resolve(roots)?;
         }
-        Ok(projected.changed)
+        Ok(projected)
+    }
+
+    // Movers have no calls until PL projection. Flattening keeps only leaves.
+    fn copy_task(&self, tasks: &mut BTreeMap<String, Task>, name: &str, task: &Task, flat: bool) {
+        for (name, def) in std::iter::once((name, task)).chain(self.movers(task)) {
+            if !flat || def.level == TaskLevel::Lower {
+                tasks.entry(name.to_owned()).or_insert_with(|| def.clone());
+            }
+        }
     }
 
     pub(crate) fn wire_stream_bindings<'g>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
     ) -> Result<Cow<'g, Self>, ParseError> {
-        let mut tasks = self.stream_edits(roots, BindingPhase::Wire)?;
+        let StreamProjection {
+            changed: mut tasks,
+            mut scopes,
+            ..
+        } = self.stream_projection(roots, BindingPhase::Wire)?;
         if tasks.is_empty() {
             return Ok(Cow::Borrowed(self));
         }
-        for (name, task) in &self.tasks {
-            tasks.entry(name.clone()).or_insert_with(|| task.clone());
+        if scopes.len() == self.tasks.len() {
+            drop(scopes);
+            for (name, task) in &self.tasks {
+                tasks.entry(name.clone()).or_insert_with(|| task.clone());
+            }
+        } else {
+            // Only the visited names are needed. Release wide lane sets
+            // before copying any definitions.
+            for lanes in scopes.values_mut() {
+                lanes.clear();
+            }
+            for name in scopes.into_keys() {
+                self.copy_task(&mut tasks, name, &self.tasks[name], false);
+            }
         }
         Ok(Cow::Owned(with_tasks(self, tasks)))
     }
@@ -620,7 +639,7 @@ pub(crate) type StreamEdits = BTreeMap<String, Task>;
 // Frame and endpoint queries reach new roots incrementally.
 pub(crate) struct StreamProjection<'g> {
     source: &'g TaskGraph,
-    changed: StreamEdits,
+    pub(crate) changed: StreamEdits,
     phase: BindingPhase,
     ports: PortDeclarations<'g>,
     scopes: BTreeMap<&'g str, BundleUses<'g>>,

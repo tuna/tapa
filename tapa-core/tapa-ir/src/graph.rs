@@ -285,7 +285,9 @@ impl TaskGraph {
             });
         };
         let names = self.tasks.keys().map(String::as_str);
-        let changes = self.stream_edits(names.clone(), BindingPhase::Inspect)?;
+        let changes = self
+            .stream_projection(names.clone(), BindingPhase::Inspect)?
+            .changed;
         let mut ports = PortDeclarations::default();
         self.summarize_over(
             names,
