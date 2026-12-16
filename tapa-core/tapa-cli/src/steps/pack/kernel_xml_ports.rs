@@ -5,6 +5,7 @@
 //! emits bus parameters for every `m_axi` port.
 
 use std::collections::{BTreeMap, BTreeSet};
+use tapa_ir::graph::RING_SHAPE_SUFFIX;
 use tapa_ir::{ArgCategory, Port, Target};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_xilinx::{KernelXmlPort, PortCategory};
@@ -24,7 +25,7 @@ pub(super) fn build_kernel_xml_ports(
     // XRT sees the linked XML without the source graph. All three names
     // of a ring can be ordinary arguments, even in the expected order.
     let users = (target == Target::XilinxVitis
-        && ports.iter().any(|p| p.name.ends_with("_ring_shape")))
+        && ports.iter().any(|p| p.name.ends_with(RING_SHAPE_SUFFIX)))
     .then(|| {
         ports
             .iter()

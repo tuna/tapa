@@ -1075,6 +1075,9 @@ mod tests {
         spec.args[0].host_type = "tapa::mmap<unsigned>".into();
         assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());
         spec.args[0].host_type = "unsigned*".into();
+        // A stream can also claim the natural shape name.
+        spec.args[3] = fifo(3, "buf0_ring_shape", 2, StreamDir::In);
+        CosimRing::of(spec).expect("stream forces the shape suffix");
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
         assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());

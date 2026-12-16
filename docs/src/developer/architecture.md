@@ -504,7 +504,10 @@ absence of the task graph. If the signature occupies all three natural
 register names for an ordinary lane, `kernel.xml` retains its logical
 `tapa::mmap<T>` type. The address qualifier, bus and offsets are unchanged.
 Rings keep pointer types. XRT excludes explicitly typed user memories
-when resolving both appended and legacy register triples.
+when resolving both appended and legacy register triples. The packer and
+runtime first check for an argument ending in `_ring_shape`. Even if the
+generated shape register needs a suffix, the argument that claimed its
+original name still has that ending.
 
 `//tapa-core:tapacc_conformance_test` runs the real frontend on reference
 kernels and parses its output with the production Rust types. This catches

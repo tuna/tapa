@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use tapa_ir::graph::RING_SHAPE_SUFFIX;
 use tapa_ir::port::ControlNames;
 use tapa_ir::work_state::{WorkState, FILE_NAME};
 
@@ -169,6 +170,9 @@ fn unchanged_args(args: &[ArgSpec]) -> impl Iterator<Item = &ArgSpec> {
 /// against the earlier names before accepting an escaped spelling. A user may
 /// have taken even all three natural names.
 pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
+    if !args.iter().any(|arg| arg.name.ends_with(RING_SHAPE_SUFFIX)) {
+        return HashMap::new();
+    }
     // A typed user mmap keeps its arguments even when they have the
     // names and widths of ring controls. Older kernels use pointer types.
     let memories = args.iter().filter(|arg| {
@@ -198,15 +202,18 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
     }
 
     // Older or hand-written kernels can put canonical registers out of order.
-    let by_name = args_by_name(
-        args.iter()
-            .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. })),
-    );
+    let scalars = args
+        .iter()
+        .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }));
+    let by_name = std::cell::LazyCell::new(|| args_by_name(scalars));
     for arg in memories {
+        let std::collections::hash_map::Entry::Vacant(slot) = rings.entry(arg.id) else {
+            continue;
+        };
         let registers = tapa_ir::ring_registers(&arg.name)
             .map(|register| by_name.get(register.name.as_str()).copied());
         if let [Some(host), Some(kernel), Some(shape)] = registers {
-            rings.entry(arg.id).or_insert([host, kernel, shape]);
+            slot.insert([host, kernel, shape]);
         }
     }
     rings

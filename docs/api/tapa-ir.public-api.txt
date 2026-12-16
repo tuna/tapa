@@ -2437,6 +2437,7 @@ pub unsafe fn tapa_ir::graph::TaskGraph::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::graph::TaskGraph where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::graph::RING_SHAPE_SUFFIX: &str
 pub const tapa_ir::graph::SCHEMA_VERSION: u32
 pub const tapa_ir::graph::SUPPORT_MODULES: &[&str]
 pub fn tapa_ir::graph::ring_count_plio(&str) -> alloc::string::String

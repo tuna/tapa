@@ -105,6 +105,10 @@ pub struct RingRegister {
     pub host_writes: bool,
 }
 
+/// Every ring needs a name with this suffix, either for its shape register
+/// or for the user argument that forced the register to be renamed.
+pub const RING_SHAPE_SUFFIX: &str = "_ring_shape";
+
 /// The registers of the ring of the top's port `port`.
 ///
 /// In order: frames the host has moved, frames the kernel has moved, and
@@ -114,14 +118,14 @@ pub struct RingRegister {
 pub fn ring_registers(port: &str) -> [RingRegister; 3] {
     let port = crate::port::sanitize_array_name(port);
     let register = |suffix: &str, bits, host_writes| RingRegister {
-        name: format!("{port}_{suffix}"),
+        name: format!("{port}{suffix}"),
         bits,
         host_writes,
     };
     [
-        register("host_frames", 32, true),
-        register("kernel_frames", 32, false),
-        register("ring_shape", 64, false),
+        register("_host_frames", 32, true),
+        register("_kernel_frames", 32, false),
+        register(RING_SHAPE_SUFFIX, 64, false),
     ]
 }
 
