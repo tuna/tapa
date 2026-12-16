@@ -5,7 +5,6 @@ pub mod zip_pkg;
 use crate::error::{CosimError, Result};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use tapa_ir::graph::RING_SHAPE_SUFFIX;
@@ -348,22 +347,31 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     let dir = tempfile::Builder::new()
         .prefix(&format!("frt-cosim-{tag}-"))
         .tempdir()?;
-    let mut files = ExtractedFiles::default();
+    let mut verilog = Vec::new();
+    let mut tcl = Vec::new();
+    let mut xci = Vec::new();
     let mut xml = None;
     let mut state = None;
 
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(CosimError::metadata)?;
-        let name = entry.name().map_err(CosimError::metadata)?.into_owned();
+        let name = entry.name().map_err(CosimError::metadata)?;
         if name.ends_with('/') {
             continue;
         }
-        let extracted = extract_file(&mut entry, &name, dir.path())?;
+        let extracted = safe_extract_path(&name, dir.path())?;
+        // Ignore XCI files more than two directories deep, e.g. in ip_repo.
+        let deep = name.matches('/').count() > 2;
+        if let Some(parent) = extracted.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::io::copy(&mut entry, &mut std::fs::File::create(&extracted)?)?;
+
         // The root entry wins regardless of archive order. Only fall back
         // to a nested basename when the package has no root entry.
         let metadata = |root: Option<usize>, expected: &str| match root {
             Some(i) => i == index,
-            None => Path::new(&name).file_name().is_some_and(|n| n == expected),
+            None => extracted.file_name().is_some_and(|n| n == expected),
         };
         if vitis && metadata(root_xml, "kernel.xml") {
             xml = Some(std::fs::read_to_string(extracted)?);
@@ -372,8 +380,12 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
                 WorkState::from_json(&std::fs::read_to_string(extracted)?)
                     .map_err(CosimError::metadata)?,
             );
-        } else {
-            files.classify(&name, extracted);
+        } else if crate::has_ext(&extracted, &["v", "sv", "vh", "dat"], true) {
+            verilog.push(extracted);
+        } else if crate::has_ext(&extracted, &["tcl"], true) {
+            tcl.push(extracted);
+        } else if crate::has_ext(&extracted, &["xci"], true) && !deep {
+            xci.push(extracted);
         }
     }
 
@@ -388,9 +400,9 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
             .ok_or_else(|| CosimError::Metadata(format!("no {FILE_NAME} in {}", path.display())))?;
         zip_pkg::spec_from_task_graph(&state.graph)?
     };
-    spec.verilog_files = files.verilog;
-    spec.tcl_files = files.tcl;
-    spec.xci_files = files.xci;
+    spec.verilog_files = verilog;
+    spec.tcl_files = tcl;
+    spec.xci_files = xci;
     if vitis {
         crate::tb::resolve_interfaces(&mut spec)?;
         xo::check_register_offsets(&spec)?;
@@ -399,32 +411,6 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
         spec.apply_state(state)?;
     }
     Ok((spec, dir))
-}
-
-/// Files more than two directories deep (e.g. inside `ip_repo`
-/// subdirectories) are not collected.
-fn is_deeply_nested(zip_name: &str) -> bool {
-    zip_name.matches('/').count() > 2
-}
-
-#[derive(Default)]
-struct ExtractedFiles {
-    verilog: Vec<PathBuf>,
-    tcl: Vec<PathBuf>,
-    xci: Vec<PathBuf>,
-}
-
-impl ExtractedFiles {
-    fn classify(&mut self, name: &str, path: PathBuf) {
-        let name_path = Path::new(name);
-        if crate::has_ext(name_path, &["v", "sv", "vh", "dat"], true) {
-            self.verilog.push(path);
-        } else if crate::has_ext(name_path, &["tcl"], true) {
-            self.tcl.push(path);
-        } else if crate::has_ext(name_path, &["xci"], true) && !is_deeply_nested(name) {
-            self.xci.push(path);
-        }
-    }
 }
 
 /// Join a zip entry name under `out_dir`, refusing entries that would
@@ -442,16 +428,6 @@ fn safe_extract_path(name: &str, out_dir: &Path) -> Result<PathBuf> {
         )));
     }
     Ok(out_dir.join(rel))
-}
-
-fn extract_file(file: &mut impl Read, name: &str, out_dir: &Path) -> Result<PathBuf> {
-    let out = safe_extract_path(name, out_dir)?;
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut fp = std::fs::File::create(&out)?;
-    std::io::copy(file, &mut fp)?;
-    Ok(out)
 }
 
 #[cfg(test)]
