@@ -569,10 +569,10 @@ mod tests {
     use super::{
         parse_memory_target, parse_system_map, ArgKind, MemoryTarget, Platform, ShellType, Vbin,
     };
+    use crate::vrt::tests::vbin_bytes;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
     use std::path::Path;
-    use tar::{Builder, Header};
 
     const VADD_MAP: &str = r#"<?xml version="1.0"?>
 <SystemMap>
@@ -594,30 +594,15 @@ mod tests {
   </Kernel>
 </SystemMap>"#;
 
-    fn append(archive: &mut Builder<&mut Vec<u8>>, path: &str, bytes: &[u8], mode: u32) {
-        let mut header = Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(mode);
-        // Write the name directly so the traversal fixture can represent a
-        // malicious archive that tar::Builder would itself refuse to create.
-        header.as_mut_bytes()[..path.len()].copy_from_slice(path.as_bytes());
-        header.set_cksum();
-        archive
-            .append(&header, bytes)
-            .expect("append fixture member");
-    }
-
     fn archive(path: &Path, xml: &str, gzip: bool, extra: Option<(&str, &[u8])>) {
-        let mut tar = Vec::new();
-        let mut builder = Builder::new(&mut tar);
-        append(&mut builder, "system_map.xml", xml.as_bytes(), 0o644);
-        append(&mut builder, "images/partial.pdi", b"PDI", 0o644);
-        append(&mut builder, "vpp_sim", b"SIM", 0o755);
+        let mut members = vec![
+            ("images/partial.pdi", b"PDI".as_slice(), 0o644),
+            ("vpp_sim", b"SIM", 0o755),
+        ];
         if let Some((path, bytes)) = extra {
-            append(&mut builder, path, bytes, 0o644);
+            members.push((path, bytes, 0o644));
         }
-        builder.finish().expect("finish fixture tar");
-        drop(builder);
+        let tar = vbin_bytes(xml, &members);
         let bytes = if gzip {
             let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(&tar).expect("gzip fixture");

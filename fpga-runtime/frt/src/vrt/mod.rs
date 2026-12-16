@@ -32,6 +32,24 @@ mod tests {
     use std::path::Path;
     use tar::{Builder, Header};
 
+    pub(super) fn vbin_bytes(xml: &str, members: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut archive = Builder::new(Vec::new());
+        let map = ("system_map.xml", xml.as_bytes(), 0o644);
+        for (path, bytes, mode) in std::iter::once(map).chain(members.iter().copied()) {
+            let mut header = Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(mode);
+            // Write the name directly so the traversal fixture can represent a
+            // malicious archive that tar::Builder would itself refuse to create.
+            header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_cksum();
+            archive
+                .append(&header, bytes)
+                .expect("append fixture member");
+        }
+        archive.into_inner().expect("finish fixture tar")
+    }
+
     fn vbin(path: &Path, platform: Platform) {
         let platform = match platform {
             Platform::Hardware => "Hardware",
@@ -41,18 +59,7 @@ mod tests {
         let xml = format!(
             "<SystemMap><Platform>{platform}</Platform><ClockFrequency>300000000</ClockFrequency><Kernel><Name>k</Name><BaseAddress>0x20200000000</BaseAddress><Range>0x1000</Range></Kernel></SystemMap>"
         );
-        let mut bytes = Vec::new();
-        let mut builder = Builder::new(&mut bytes);
-        let mut header = Header::new_gnu();
-        header.set_size(xml.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, "system_map.xml", xml.as_bytes())
-            .expect("append system map");
-        builder.finish().expect("finish VBIN");
-        drop(builder);
-        std::fs::write(path, bytes).expect("write VBIN");
+        std::fs::write(path, vbin_bytes(&xml, &[])).expect("write VBIN");
     }
 
     #[test]

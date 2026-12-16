@@ -383,6 +383,7 @@ mod tests {
     };
     use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::error::{FrtError, Result};
+    use crate::vrt::tests::vbin_bytes;
     use crate::vrt::vbin::{MemoryTarget, Vbin};
     use serde_json::Value;
     use std::collections::BTreeMap;
@@ -391,7 +392,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
-    use tar::{Builder, Header};
 
     const BASE: u64 = 0x202_0000_0000;
     const MAP: &str = r#"<SystemMap>
@@ -532,31 +532,16 @@ mod tests {
         }
     }
 
-    fn append(archive: &mut Builder<&mut Vec<u8>>, path: &str, bytes: &[u8], mode: u32) {
-        let mut header = Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(mode);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, path, bytes)
-            .expect("append simulation fixture");
-    }
-
     fn simulation_vbin(script: &[u8]) -> Vbin {
         let temp = tempfile::tempdir().expect("archive temp dir");
         let path = temp.path().join("design.vbin");
-        let mut bytes = Vec::new();
-        let mut archive = Builder::new(&mut bytes);
-        append(&mut archive, "system_map.xml", MAP.as_bytes(), 0o644);
-        append(&mut archive, "vpp_sim", script, 0o644);
-        append(
-            &mut archive,
-            "xsim.dir/top_wrapper_behav/xsimk.so",
-            b"model",
-            0o644,
+        let bytes = vbin_bytes(
+            MAP,
+            &[
+                ("vpp_sim", script, 0o644),
+                ("xsim.dir/top_wrapper_behav/xsimk.so", b"model", 0o644),
+            ],
         );
-        archive.finish().expect("finish simulation VBIN");
-        drop(archive);
         fs::write(&path, bytes).expect("write simulation VBIN");
         Vbin::open(&path).expect("open simulation VBIN")
     }
