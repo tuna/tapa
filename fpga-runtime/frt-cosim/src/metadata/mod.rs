@@ -18,7 +18,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode string the testbench templates speak.
+    /// Lowercase mode name in the simulator's completion message.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Hls => "hls",

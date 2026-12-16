@@ -1,4 +1,4 @@
-#include "V{{ top_name }}.h"
+#include "V{{ spec.top_name }}.h"
 #include "verilated.h"
 #include <algorithm>
 #include <array>
@@ -24,7 +24,7 @@ void tapa_ctrl_reply(const uint8_t* data);
 {% endif %}
 }
 
-static V{{ top_name }}* dut;
+static V{{ spec.top_name }}* dut;
 
 {% if !buses.is_empty() %}
 // The device memory one mmap argument sees: the host's shared segment for
@@ -193,7 +193,7 @@ static auto& axi_bus_{{ arg.ident }}() {
 
 {% for arg in args.inputs %}
 static bool stream_in_have_{{ arg.ident }} = false;
-{% if mode == "hls" %}
+{% if hls %}
 static bool stream_in_consumed_{{ arg.ident }} = false;
 {% endif %}
 static std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_in_data_{{ arg.ident }} = {};
@@ -208,7 +208,7 @@ static void tick() {
   // Settle every driven input before sampling the edge handshakes.
   dut->ap_clk = 0;
   dut->eval();
-{% if mode == "hls" %}
+{% if hls %}
   const bool ready = dut->ap_ready;
   kernel_done = dut->ap_done;
 {% else %}
@@ -220,7 +220,7 @@ static void tick() {
 {% endif %}
 {% endif %}
   if (dut->ap_rst_n) {
-{% if mode == "hls" %}
+{% if hls %}
     // Capture the handshake at this edge. The state after the edge may
     // request another read before its payload has actually been consumed.
 {% for arg in args.inputs %}
@@ -230,7 +230,7 @@ static void tick() {
 {% for bus in buses %}
     axi_bus_{{ bus.port.ident }}().capture();
 {% endfor %}
-{% if mode == "vitis" %}
+{% if !hls %}
 {% for arg in args.inputs %}
     if (stream_in_have_{{ arg.ident }} && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       stream_in_have_{{ arg.ident }} = false;
@@ -241,7 +241,7 @@ static void tick() {
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
       std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
-{% if mode == "hls" %}
+{% if hls %}
 {% if arg.payload_width_bits % 8 != 0 %}
       stream_out_bytes_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
 {% endif %}
@@ -260,7 +260,7 @@ static void tick() {
   dut->eval();
   dut->ap_clk = 0;
   dut->eval();
-{% if mode == "hls" %}
+{% if hls %}
   if (ready || kernel_done) dut->ap_start = 0;
 {% else %}
   kernel_done = dut->__SYM__interrupt;
@@ -277,13 +277,13 @@ static void service_all_axi() {
 }
 
 static void service_streams();
-{% if mode == "vitis" %}
+{% if !hls %}
 static bool running = false;
 {% endif %}
 
 static void step() {
   service_all_axi();
-{% if mode == "vitis" %}
+{% if !hls %}
   if (running) service_streams();
   tick();
 {% else %}
@@ -293,7 +293,7 @@ static void step() {
 {% endif %}
 }
 
-{% if mode == "vitis" %}
+{% if !hls %}
 static void ctrl_write(uint32_t addr, uint32_t data) {
   dut->s_axi_control_AWADDR = addr;
   dut->s_axi_control_WDATA = data;
@@ -342,7 +342,7 @@ static bool serve_control() {
 {% endif %}
 
 static void service_streams() {
-{% if mode == "hls" %}
+{% if hls %}
 {% for arg in args.inputs %}
   stream_in_have_{{ arg.ident }} = tapa_stream_istream_step(
       {{ backend.dpi_port(arg.name) }},
@@ -432,17 +432,17 @@ static void drain_output_streams() {
 
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
-  dut = new V{{ top_name }};
+  dut = new V{{ spec.top_name }};
 
   dut->ap_clk = 0;
   dut->ap_rst_n = 0;
 {% for arg in args.outputs %}
   dut->{{ arg.ready }} = 0;
 {% endfor %}
-{% if mode == "hls" %}
+{% if hls %}
   dut->ap_start = 0;
 {% endif %}
-{% if mode == "vitis" %}
+{% if !hls %}
   dut->s_axi_control_AWVALID = 0;
   dut->s_axi_control_WVALID = 0;
   dut->s_axi_control_ARVALID = 0;
@@ -461,7 +461,7 @@ int main(int argc, char** argv) {
   mem_{{ arg.ident }}.attach({{ backend.dpi_port(arg.name) }});
 {% endfor %}
 
-{% if mode == "hls" %}
+{% if hls %}
 {% for arg in args.mmaps %}
   dut->{{ arg.offset_port }} = 0x{{ "{:016x}"|format(arg.base_addr) }}ULL;
 {% endfor %}
@@ -513,7 +513,7 @@ int main(int argc, char** argv) {
   drain_output_streams();
 {% endif %}
 
-  std::fprintf(stderr, "simulation complete (mode={{ mode }})\n");
+  std::fprintf(stderr, "simulation complete (mode={{ spec.mode.as_str() }})\n");
   delete dut;
   return 0;
 }

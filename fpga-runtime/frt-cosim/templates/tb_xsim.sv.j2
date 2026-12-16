@@ -3,7 +3,7 @@
 {{ kind }} {% if let Some(bits) = width %}[{{ bits - 1 }}:0] {% endif %}{{ name }}{{ port.suffix }}{{ init }};
 {%- endmacro -%}
 `timescale 1ns/1ps
-module tb_{{ top_name }};
+module tb_{{ spec.top_name }};
 
 import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
 import "DPI-C" function void tapa_axi_write(input string port, input longint unsigned addr, input int unsigned width, input byte unsigned data[]);
@@ -20,14 +20,14 @@ import "DPI-C" function void tapa_ctrl_reply(input byte unsigned data[]);
 reg ap_clk = 0;
 always #5 ap_clk = ~ap_clk;
 reg ap_rst_n = 0;
-{% if mode == "hls" %}
+{% if hls %}
 reg ap_start = 0;
 wire ap_done;
 wire ap_ready;
 wire ap_idle;
 {% endif %}
 
-{% if mode == "vitis" %}
+{% if !hls %}
 {% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS -%}
 {% let (port, width) = xsim::control_port(signal, control_addr_width|deref) -%}
 {{ declare(port, width, tapa_protocol::S_AXI_NAME, tapa_protocol::PortDir::Output) }}
@@ -35,7 +35,7 @@ wire ap_idle;
 wire interrupt;
 {% endif %}
 
-{% if mode == "vitis" %}
+{% if !hls %}
 task automatic ctrl_write(input [{{ control_addr_width - 1 }}:0] addr, input [31:0] data);
 begin
   // Drive on falling edges so that both endpoints sample the same
@@ -120,7 +120,7 @@ byte unsigned stream_in_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
 {% if arg.axis %}
 reg stream_in_tlast_{{ arg.ident }} = 0;
 {% endif %}
-{% if mode == "hls" %}
+{% if hls %}
 reg stream_in_eos_{{ arg.ident }} = 0;
 wire stream_read_{{ arg.ident }};
 {% else %}
@@ -132,7 +132,7 @@ byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
 
 wire [{{ arg.payload_width_bits - 1 }}:0] stream_out_data_{{ arg.ident }};
 
-{% if mode == "hls" %}
+{% if hls %}
 wire stream_out_eos_{{ arg.ident }};
 wire stream_out_write_{{ arg.ident }};
 reg stream_out_full_n_{{ arg.ident }} = 1'b1;
@@ -145,11 +145,11 @@ wire stream_out_tlast_{{ arg.ident }};
 {% endif %}
 {% endfor %}
 
-{{ top_name }} dut (
+{{ spec.top_name }} dut (
 {% for bus in buses %}{% let arg = bus.port %}
 {% for port in tapa_protocol::m_axi_ports() %}  .{{ backend.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
 {% endfor %}{% endfor %}
-{% if mode == "hls" %}
+{% if hls %}
 {% for arg in args.mmaps %}
   .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
 {% endfor %}
@@ -198,13 +198,13 @@ wire stream_out_tlast_{{ arg.ident }};
 );
 
 initial begin
-{% if mode == "vitis" %}
+{% if !hls %}
   if ($bits(dut.s_axi_control_AWADDR) < {{ required_control_width }})
     $warning("register offsets require {{ required_control_width }} bits on s_axi_control_AWADDR. Control writes will truncate.");
 {% endif %}
   repeat (10) @(posedge ap_clk);
   ap_rst_n = 1'b1;
-{% if mode == "hls" %}
+{% if hls %}
   repeat (10) @(negedge ap_clk);
   ap_start = 1'b1;
   do @(posedge ap_clk); while (ap_ready !== 1'b1 && ap_done !== 1'b1);
@@ -342,7 +342,7 @@ end
 
 always @(posedge ap_clk) begin
 {% for arg in args.inputs %}
-{% if mode == "hls" %}
+{% if hls %}
   begin
     bit got;
     got = tapa_stream_istream_step(
@@ -359,7 +359,7 @@ always @(posedge ap_clk) begin
       for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
         stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
       end
-{% if mode == "hls" %}
+{% if hls %}
       stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
 {% endif %}
 {% if arg.axis %}
@@ -367,7 +367,7 @@ always @(posedge ap_clk) begin
 {% endif %}
     end
   end
-{% if mode == "vitis" %}
+{% if !hls %}
   if (stream_in_have_{{ arg.ident }} && stream_ready_{{ arg.ident }}) begin
     stream_in_have_{{ arg.ident }} <= 1'b0;
   end
@@ -375,7 +375,7 @@ always @(posedge ap_clk) begin
 {% endfor %}
 
 {% for arg in args.outputs %}
-{% if mode == "hls" %}
+{% if hls %}
   for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
     stream_out_bytes_{{ arg.ident }}[i] = byte'(stream_out_data_{{ arg.ident }} >> (i * 8));
   end
@@ -405,7 +405,7 @@ always @(posedge ap_clk) begin
 end
 
 initial begin
-{% if mode == "hls" %}
+{% if hls %}
   wait (ap_start);
   do @(posedge ap_clk); while (ap_done !== 1'b1);
   // Drain all pending output stream writes before finishing.

@@ -624,7 +624,9 @@ fn classify_args<'a>(
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if let Some((dut, control_addr_width)) = xsim -%}
+    source = r#"{% let hls = spec.mode == Mode::Hls -%}
+                {% if let Backend::Xsim = backend -%}
+                    {% let (dut, control_addr_width) = xsim -%}
                     {% include "tb_xsim.sv.j2" %}
                 {%- else -%}
                     {% include "tb_verilator.cpp.j2" %}
@@ -633,13 +635,12 @@ fn classify_args<'a>(
     escape = "none"
 )]
 struct Testbench<'a> {
-    top_name: &'a str,
-    mode: &'a str,
+    spec: &'a KernelSpec,
     /// The host reads and writes registers during the run (rings).
     control: bool,
     required_control_width: u32,
     /// `XSim` declares the control and memory wires with the DUT widths.
-    xsim: Option<(&'a Dut, u32)>,
+    xsim: (&'a Dut, u32),
     backend: Backend<'a>,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
@@ -697,10 +698,9 @@ impl Backend<'_> {
             }
         }
         Testbench {
-            top_name: &spec.top_name,
-            mode: spec.mode.as_str(),
+            spec,
             control: !spec.rings.is_empty(),
-            xsim: matches!(self, Self::Xsim).then_some((&dut, width)),
+            xsim: (&dut, width),
             required_control_width,
             backend: self,
             args: &args,
