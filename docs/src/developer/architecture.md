@@ -138,8 +138,17 @@ count, so graph validation caps an element at 128 bytes (1024 bits).
 The minimum is one byte on PL and one 32-bit word on the AI Engine.
 Loading a saved graph checks these limits even for definitions with
 no live calls.
-The bridge instantiates the same address pipeline independently for reads
-and writes. Each side splits requests at 4 KB boundaries and
+
+The two address FIFOs keep their declared widths up to the bridge.
+A 64-bit byte address requests one element. Wider requests carry an
+unsigned element count above the address. Both bridge pipelines use the
+wider request format, so codegen supplies a count of one for a bare
+address and zero-extends an explicit count. Zero still requests no
+elements. If a width is unresolved, the bridge uses the other FIFO’s
+format or 64 bits if both are unknown.
+
+The bridge instantiates the same pipeline independently for reads and
+writes. Each side splits requests at 4 KB boundaries and
 merges adjacent pieces subject to its burst limit. Each write burst sends
 the same length to two independent queues. One drives `WLAST` and the other
 returns the completed length when the write response arrives.
