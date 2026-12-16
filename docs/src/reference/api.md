@@ -175,7 +175,9 @@ equal-width integer arguments between tasks.
 A `bool` or an enum with underlying type `bool` occupies a byte in an
 mmap, stream or frame, including each lane of a nested `tapa::vec_t`.
 For example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and
-a 25-bit FIFO wire including EoT.
+a 25-bit FIFO wire including EoT. The frontend can size a stream or
+frame from the lane type even when the task only refers to the vector
+through its port and never instantiates the vector itself.
 
 Host queues keep values aligned for their C++ type. The stream transport
 writes the payload and the EoT byte consecutively, without any trailing

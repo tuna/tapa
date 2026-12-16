@@ -218,6 +218,7 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
     using Fraction = ap_ufixed<13, 5>;
     using Vector = tapa::vec_t<Fraction, 3>;
     using Nested = tapa::vec_t<tapa::vec_t<unsigned _BitInt(7), 3>, 2>;
+    using Switches = tapa::vec_t<tapa::vec_t<Enable, 2>, 3>;
     void probe(tapa::u<80> a, int b, ap_uint<12> c, long long d, tapa::i<12> e,
                ap_int<80> f, bool g, Fraction h, tapa::istream<Fraction>& in,
                tapa::mmap<Fraction> mem, _BitInt(17) x,
@@ -226,12 +227,13 @@ TEST(Ports, ArbitraryPrecisionScalarsCarryTheirDeclaredWidth) {
                tapa::ostreams<Nested, 2>& nested, tapa::mmap<Vector> memory,
                Vector scalar, tapa::istream<Enable>& enabled,
                tapa::mmap<bool> flags, Flag control, tapa::istream<Flag>& flag,
-               tapa::ostream<tapa::vec_t<Flag, 3>>& codes) {}
+               tapa::ostream<tapa::vec_t<Flag, 3>>& codes,
+               tapa::istream<Switches>& switches) {}
   )cpp");
   const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 22u);
-  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 1, 13, 13, 16, 17,
-                             17, 32, 39, 42, 48, 48, 8, 8,  1,  8,  24};
+  ASSERT_EQ(ports.size(), 23u);
+  const uint32_t widths[] = {80, 32, 12, 64, 12, 80, 1, 13, 13, 16, 17, 17,
+                             32, 39, 42, 48, 48, 8,  8, 1,  8,  24, 48};
   for (size_t index = 0; index < ports.size(); ++index) {
     EXPECT_EQ(ports[index].width, widths[index]) << ports[index].name;
   }
