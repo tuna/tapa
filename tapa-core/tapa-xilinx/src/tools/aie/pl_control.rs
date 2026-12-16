@@ -491,9 +491,43 @@ mod tests {
     use super::*;
     use crate::{MockToolRunner, ToolOutput};
 
+    const VCK5000: &str = "xilinx_vck5000_gen4x8_qdma_2_202220_1";
+
+    fn control((column, row): (u32, u32), packet: u32, reply: u32) -> ControlTile {
+        ControlTile {
+            tile: AieTile { column, row },
+            packet,
+            reply,
+        }
+    }
+
+    fn step(control: ControlTile, address: u32, value: Option<u32>) -> ResetStep {
+        ResetStep {
+            tile: control.tile,
+            address,
+            value,
+        }
+    }
+
+    fn job(
+        work_dir: Utf8PathBuf,
+        output: Utf8PathBuf,
+        tile: ControlTile,
+        reset: Vec<ResetStep>,
+    ) -> AiePlControlJob {
+        AiePlControlJob::builder()
+            .platform(VCK5000.into())
+            .target_mhz(300)
+            .work_dir(work_dir)
+            .output(output)
+            .tiles(vec![tile])
+            .reset(reset)
+            .build()
+    }
+
     #[test]
     fn only_vck5000_requires_pl_control() {
-        assert!(required("xilinx_vck5000_gen4x8_qdma_2_202220_1"));
+        assert!(required(VCK5000));
         assert!(!required("xilinx_vck190_base_202520_1"));
         assert!(!required("xcvc1902-vsva2197-2MP-e-S"));
     }
@@ -502,29 +536,13 @@ mod tests {
     fn compile_builds_the_control_xo_at_the_design_clock() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(dir.path());
-        let job = AiePlControlJob::builder()
-            .platform("xilinx_vck5000_gen4x8_qdma_2_202220_1".into())
-            .target_mhz(300)
-            .work_dir(root.join("work"))
-            .output(root.join("vadd.aie_control.xo"))
-            .tiles(vec![ControlTile {
-                tile: AieTile { column: 25, row: 0 },
-                packet: 3,
-                reply: 1,
-            }])
-            .reset(vec![
-                ResetStep {
-                    tile: AieTile { column: 25, row: 0 },
-                    address: 0x1_DE00,
-                    value: Some(2),
-                },
-                ResetStep {
-                    tile: AieTile { column: 25, row: 0 },
-                    address: 0x1_E0A0,
-                    value: None,
-                },
-            ])
-            .build();
+        let tile = control((25, 0), 3, 1);
+        let job = job(
+            root.join("work"),
+            root.join("vadd.aie_control.xo"),
+            tile,
+            vec![step(tile, 0x1_DE00, Some(2)), step(tile, 0x1_E0A0, None)],
+        );
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(job.output.clone(), b"controller".to_vec());
@@ -561,22 +579,8 @@ mod tests {
     #[test]
     fn reset_commands_keep_the_tile_key_separate_from_the_read_bit() {
         let header = |column, address| {
-            let tile = AieTile {
-                column,
-                row: 0xffff,
-            };
-            tiles_header(
-                &[ControlTile {
-                    tile,
-                    packet: 31,
-                    reply: 31,
-                }],
-                &[ResetStep {
-                    tile,
-                    address,
-                    value: None,
-                }],
-            )
+            let tile = control((column, 0xffff), 31, 31);
+            tiles_header(&[tile], &[step(tile, address, None)])
         };
         let valid = header(0x7fff, 0x3_ffff).expect("last read");
         assert!(valid.contains("{0xffffffff, 0x3ffff, 0x0}"), "{valid}");
@@ -611,19 +615,13 @@ mod tests {
         write(&format!("{split}, {z}, {}", controller(add, 1, 0)));
         assert_eq!(
             control_tiles(graph_dir(&temp)).expect("control tiles"),
-            [
-                ControlTile {
-                    tile: AieTile { column: 23, row: 0 },
-                    packet: 1,
-                    reply: 0,
-                },
-                ControlTile {
-                    tile: AieTile { column: 25, row: 1 },
-                    packet: 0,
-                    reply: 1,
-                },
-            ]
+            [control((23, 0), 1, 0), control((25, 1), 0, 1)]
         );
+        let check_error = |entries: &str, reason: &str| {
+            write(entries);
+            let error = control_tiles(graph_dir(&temp)).expect_err(reason);
+            assert!(error.to_string().contains(reason), "{error}");
+        };
         for (other, reason) in [
             (controller(add, 0, 0), "input packet id 0"),
             (controller(add, 1, 1), "return packet id 1"),
@@ -637,22 +635,13 @@ mod tests {
                 "conflicting packet ids",
             ),
         ] {
-            write(&format!("{z}, {other}"));
-            let error = control_tiles(graph_dir(&temp)).expect_err(reason);
-            assert!(error.to_string().contains(reason), "{error}");
+            check_error(&format!("{z}, {other}"), reason);
         }
-
-        write(r#"{"Input": {"Control": "tapa_aie.control_Z_0"}, "PacketID": [0]}"#);
-        let error = control_tiles(graph_dir(&temp)).expect_err("a controller without return");
-        assert!(error.to_string().contains("return packet id"), "{error}");
-        write(&z);
-        let error = control_tiles(graph_dir(&temp)).expect_err("a kernel without control");
-        assert!(
-            error
-                .to_string()
-                .contains("packet controllers reach 1 of 2 kernels"),
-            "{error}"
+        check_error(
+            r#"{"Input": {"Control": "tapa_aie.control_Z_0"}, "PacketID": [0]}"#,
+            "return packet id",
         );
+        check_error(&z, "packet controllers reach 1 of 2 kernels");
     }
 
     /// Two kernels of a run-forever graph: `Add_0` in tile (23, 0) reads
@@ -702,25 +691,10 @@ mod tests {
                   {"BufferName": "buf1d", "LockID": 3, "LockName": "LOCK_25_1_3_0"}]}]}]}"#,
         )
         .expect("lock report");
-        let (add, z) = (
-            AieTile { column: 23, row: 0 },
-            AieTile { column: 25, row: 1 },
-        );
-        let control = |tile| ControlTile {
-            tile,
-            packet: 0,
-            reply: 0,
-        };
-        let steps = reset_steps(
-            crate::util::utf8(temp.path()).as_path(),
-            &[control(add), control(z)],
-        )
-        .expect("reset steps");
-        let step = |tile, address, value| ResetStep {
-            tile,
-            address,
-            value,
-        };
+        let add = control((23, 0), 0, 0);
+        let z = control((25, 1), 0, 0);
+        let dir = crate::util::utf8(temp.path());
+        let steps = reset_steps(&dir, &[add, z]).expect("reset steps");
         assert_eq!(
             steps,
             [
@@ -738,8 +712,7 @@ mod tests {
                 step(z, 0x1_DE18, Some(1)),
             ]
         );
-        let error = reset_steps(crate::util::utf8(temp.path()).as_path(), &[control(z)])
-            .expect_err("a buffer outside the controlled tiles");
+        let error = reset_steps(&dir, &[z]).expect_err("a buffer outside the controlled tiles");
         assert!(
             error
                 .to_string()
@@ -749,26 +722,19 @@ mod tests {
 
         // A graph without buffers: aiecompiler writes neither report.
         let streams = tempfile::tempdir().expect("graph directory without reports");
-        let steps = reset_steps(crate::util::utf8(streams.path()).as_path(), &[control(add)])
-            .expect("no buffers");
+        let steps = reset_steps(&crate::util::utf8(streams.path()), &[add]).expect("no buffers");
         assert!(steps.is_empty(), "{steps:?}");
     }
 
     #[test]
     fn compile_hands_v_plus_plus_an_absolute_output() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let job = AiePlControlJob::builder()
-            .platform("xilinx_vck5000_gen4x8_qdma_2_202220_1".into())
-            .target_mhz(300)
-            .work_dir(crate::util::utf8(dir.path()))
-            .output("vadd.aie_control.xo".into())
-            .tiles(vec![ControlTile {
-                tile: AieTile { column: 25, row: 0 },
-                packet: 0,
-                reply: 0,
-            }])
-            .reset(Vec::new())
-            .build();
+        let job = job(
+            crate::util::utf8(dir.path()),
+            "vadd.aie_control.xo".into(),
+            control((25, 0), 0, 0),
+            Vec::new(),
+        );
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         compile(&runner, &job).expect("compile");
