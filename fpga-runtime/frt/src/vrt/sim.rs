@@ -86,9 +86,7 @@ impl MemoryWindows {
     }
 }
 
-struct SimProcess {
-    child: Option<Child>,
-}
+struct SimProcess(Child);
 
 impl SimProcess {
     fn spawn(executable: &Path, directory: &Path, endpoint: &str) -> Result<Self> {
@@ -103,13 +101,13 @@ impl SimProcess {
                     executable.display()
                 ))
             })?;
-        Ok(Self { child: Some(child) })
+        Ok(Self(child))
     }
+}
 
-    fn shutdown(&mut self) {
-        let Some(child) = &mut self.child else {
-            return;
-        };
+impl Drop for SimProcess {
+    fn drop(&mut self) {
+        let child = &mut self.0;
         let started = Instant::now();
         loop {
             match child.try_wait() {
@@ -117,7 +115,6 @@ impl SimProcess {
                     if !status.success() {
                         tracing::warn!(%status, "SLASH simulator exited unsuccessfully");
                     }
-                    self.child = None;
                     return;
                 }
                 Ok(None) => {}
@@ -133,9 +130,6 @@ impl SimProcess {
             std::thread::sleep(PROCESS_EXIT_POLL);
         }
 
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
         if let Err(error) = child.kill() {
             if error.kind() != std::io::ErrorKind::InvalidInput {
                 tracing::warn!(%error, "cannot kill the SLASH simulator");
@@ -153,20 +147,13 @@ impl SimProcess {
     }
 }
 
-impl Drop for SimProcess {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 pub struct SimDevice {
+    // Drop in order even if startup fails. Close the socket, reap the
+    // simulator, then release its xsim.dir and IPC endpoint.
     transport: Box<dyn FrameTransport>,
-    process: Option<SimProcess>,
-    // Own the extraction directory until after the process and transport
-    // have stopped; xsim.dir and the IPC endpoint live under this directory.
+    _process: Option<SimProcess>,
     _extraction: tempfile::TempDir,
     windows: MemoryWindows,
-    session_active: bool,
 }
 
 fn reply_error(reply: &[u8], command: &str) -> Result<()> {
@@ -259,6 +246,11 @@ impl dyn FrameTransport + '_ {
         }
     }
 
+    fn session(&mut self, command: &str) -> Result<()> {
+        let reply = self.command(&json!({"command": command}), None)?;
+        expect_ok(&reply, command)
+    }
+
     fn populate(&mut self, address: u64, data: &[u8]) -> Result<()> {
         let reply = self.command(
             &json!({"command": "populate", "addr": address, "size": data.len()}),
@@ -291,54 +283,23 @@ impl SimDevice {
         // transport Drop closes the socket and context without libvrtd involvement.
         let transport = ZmqTransport::connect(&endpoint)?;
         let process = SimProcess::spawn(&executable, vbin.extraction_dir(), &endpoint)?;
-        let mut this = Self::controller(vbin, Box::new(transport), Some(process));
-        this.backend.start_session()?;
-        Ok(this)
+        Self::controller(vbin, Box::new(transport), Some(process))
     }
 
     fn controller(
         vbin: Vbin,
         transport: Box<dyn FrameTransport>,
         process: Option<SimProcess>,
-    ) -> Control<Self> {
-        Control::new(
-            vbin.kernel,
-            Self {
-                transport,
-                process,
-                _extraction: vbin.temp_dir,
-                windows: MemoryWindows::new(),
-                session_active: false,
-            },
-        )
-    }
-
-    fn start_session(&mut self) -> Result<()> {
-        let reply = self.transport.command(&json!({"command": "start"}), None)?;
-        expect_ok(&reply, "start")?;
-        self.session_active = true;
-        Ok(())
-    }
-
-    fn exit_session(&mut self) -> Result<()> {
-        let result = self
-            .transport
-            .command(&json!({"command": "exit"}), None)
-            .and_then(|reply| expect_ok(&reply, "exit"));
-        self.session_active = false;
-        result
-    }
-
-    fn shutdown(&mut self) {
-        if self.session_active {
-            if let Err(error) = self.exit_session() {
-                tracing::warn!(%error, "cannot stop the SLASH simulation session cleanly");
-            }
-        }
-        self.transport.close();
-        if let Some(process) = &mut self.process {
-            process.shutdown();
-        }
+    ) -> Result<Control<Self>> {
+        let mut backend = Self {
+            transport,
+            _process: process,
+            _extraction: vbin.temp_dir,
+            windows: MemoryWindows::new(),
+        };
+        // Only an acknowledged session needs an exit command on close.
+        backend.transport.session("start")?;
+        Ok(Control::new(vbin.kernel, backend))
     }
 }
 
@@ -406,11 +367,11 @@ impl Backend for SimDevice {
         bytes.write_copy_of_slice(&data);
         Ok(())
     }
-}
 
-impl Drop for SimDevice {
-    fn drop(&mut self) {
-        self.shutdown();
+    fn before_close(device: &mut Control<Self>) {
+        if let Err(error) = device.backend.transport.session("exit") {
+            tracing::warn!(%error, "cannot stop the SLASH simulation session cleanly");
+        }
     }
 }
 
@@ -563,8 +524,10 @@ mod tests {
                 _ => Err(FrtError::Vrt(format!("unknown fake command `{name}`"))),
             }
         }
+    }
 
-        fn close(&mut self) {
+    impl Drop for FakeTransport {
+        fn drop(&mut self) {
             self.state.lock().expect("fake state").closed = true;
         }
     }
@@ -604,15 +567,15 @@ mod tests {
             simulation_vbin(b"not launched"),
             Box::new(FakeTransport::new(Arc::clone(&state))),
             None,
-        );
+        )
+        .expect("start");
         (device, state)
     }
 
     #[test]
     fn protocol_uses_json_frame_zero_and_binary_populate_frame_one() {
-        let (mut device, state) = fake_device();
-        let device = &mut device.backend;
-        device.start_session().expect("start");
+        let (mut controller, state) = fake_device();
+        let device = &mut controller.backend;
         device.ctrl_write(BASE + 0x34, 0x89ab_cdef).expect("reg");
         assert_eq!(
             device.ctrl_read(BASE + 0x34).expect("fetch scalar"),
@@ -629,7 +592,7 @@ mod tests {
                 .expect("fetch buffer"),
             vec![0, 1, 255]
         );
-        device.exit_session().expect("exit");
+        drop(controller);
 
         let state = state.lock().expect("fake state");
         let requests = &state.requests;
@@ -869,12 +832,12 @@ exit 0
 
         let endpoint = endpoint(&vbin).expect("endpoint");
         let process = SimProcess::spawn(&executable, &root, &endpoint).expect("spawn fake vpp_sim");
-        let pid = process.child.as_ref().expect("child").id();
+        let pid = process.0.id();
         let state = Arc::new(Mutex::new(FakeState::default()));
         let transport =
             FakeTransport::with_exit_marker(Arc::clone(&state), root.join("exit.requested"));
-        let mut device = SimDevice::controller(vbin, Box::new(transport), Some(process));
-        device.backend.session_active = true;
+        let device =
+            SimDevice::controller(vbin, Box::new(transport), Some(process)).expect("start");
 
         for _ in 0..200 {
             if root.join("ready").exists() {

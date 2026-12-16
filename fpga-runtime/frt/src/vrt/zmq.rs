@@ -23,7 +23,6 @@ const IO_TIMEOUT_MS: c_int = 60_000;
 /// Keeping this interface below JSON lets tests inspect the exact wire frames.
 pub(super) trait FrameTransport: Send {
     fn request(&mut self, frames: &[&[u8]]) -> Result<Vec<u8>>;
-    fn close(&mut self);
 }
 
 dl_api! {
@@ -171,26 +170,25 @@ impl ZmqTransport {
         // message; to_vec copies them before that happens.
         Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
     }
+}
 
-    fn shutdown(&mut self) {
+impl Drop for ZmqTransport {
+    fn drop(&mut self) {
         if !self.socket.is_null() {
             // SAFETY: this is the owned socket, closed once before its context.
             let rc = unsafe { (self.api.close)(self.socket) };
             if rc != 0 {
                 tracing::warn!(code = rc, "failed to close the SLASH simulation socket");
             }
-            self.socket = ptr::null_mut();
         }
-        if !self.context.is_null() {
-            // SAFETY: all sockets are closed and this context is terminated once.
-            let rc = unsafe { (self.api.ctx_term)(self.context) };
-            if rc != 0 {
-                tracing::warn!(
-                    code = rc,
-                    "failed to terminate the SLASH simulation context"
-                );
-            }
-            self.context = ptr::null_mut();
+        // SAFETY: the transport owns a live context even if opening its
+        // socket failed. No socket remains open here.
+        let rc = unsafe { (self.api.ctx_term)(self.context) };
+        if rc != 0 {
+            tracing::warn!(
+                code = rc,
+                "failed to terminate the SLASH simulation context"
+            );
         }
     }
 }
@@ -227,16 +225,6 @@ impl FrameTransport for ZmqTransport {
             }
         }
         self.receive()
-    }
-
-    fn close(&mut self) {
-        self.shutdown();
-    }
-}
-
-impl Drop for ZmqTransport {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 

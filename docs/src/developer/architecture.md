@@ -536,6 +536,9 @@ and mmap interfaces for software simulation.
 The VRT board and SLASH simulator share argument checks, register writes,
 completion polling and the 60-second wait in `frt/src/vrt/ctrl.rs`. Each
 backend supplies its memory transfers and register access.
+For simulation, the controller sends `exit` only after `vpp_sim` has
+acknowledged `start`. The backend closes the socket and reaps the child
+before releasing the extracted files, even if startup failed.
 
 `frt-cosim` depends on `tapa-ir` and `tapa-protocol` as its contract crates,
 so archive schema changes are checked by Rust types across the two Cargo
