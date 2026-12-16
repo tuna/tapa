@@ -335,8 +335,9 @@ impl AieSimDevice {
         }
         if let Some(error) = failure {
             if let Ok(text) = std::fs::read_to_string(run.dir.path().join("simulator.log")) {
-                let lines: Vec<&str> = text.lines().collect();
-                eprintln!("{}", lines[lines.len().saturating_sub(30)..].join("\n"));
+                let mut tail: Vec<_> = text.lines().rev().take(30).collect();
+                tail.reverse();
+                eprintln!("{}", tail.join("\n"));
             }
             return Err(error);
         }
