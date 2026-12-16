@@ -172,7 +172,7 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
     files.insert("graph.cpp".to_string(), source);
     Ok(GraphSources {
         files,
-        runtime_parameters: graph.rtps.into_iter().map(|(_, _, arg)| arg).collect(),
+        runtime_parameters: graph.runtime_parameters,
     })
 }
 
@@ -244,7 +244,8 @@ struct KernelParams<'a> {
 #[derive(Default)]
 struct KernelPorts {
     /// Graph inputs in declaration order, with ADF port index and PL placement.
-    parameters: Vec<(String, usize, bool)>,
+    /// Only the unpinned int32 drain flag has no runtime scalar type.
+    parameters: Vec<(Box<str>, usize, Option<&'static str>)>,
     /// Each output frame count gets the next ADF inout port.
     counts: Vec<String>,
     /// Only external frame buffers can be pinned to their kernel.
@@ -252,10 +253,10 @@ struct KernelPorts {
 }
 
 impl<'a> KernelParams<'a> {
-    fn parameter(&mut self, rtp: String, pin: bool, ty: &str, what: &str) -> String {
-        self.ports.parameters.push((rtp, self.inputs, pin));
+    fn parameter(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> String {
+        self.ports.parameters.push((rtp.into(), self.inputs, ty));
         self.inputs += 1;
-        self.push(ty, what)
+        self.push(ty.unwrap_or("int32"), what)
     }
 
     fn push(&mut self, ty: impl std::fmt::Display, what: &str) -> String {
@@ -318,12 +319,7 @@ impl<'a> KernelParams<'a> {
         // Every output GMIO leaves a transfer posted. On the host's drain
         // run, skip the task and release one frame to retire each transfer.
         if graph.drain {
-            let drain = self.parameter(
-                format!("drain_{}", self.kernel.name),
-                false,
-                "int32",
-                "drain",
-            );
+            let drain = self.parameter(format!("drain_{}", self.kernel.name), None, "drain");
             let _ = writeln!(body, "  if ({drain} != 0) {{");
             for (_, frame, _) in reports {
                 let _ = writeln!(body, "    {frame}.acquire();\n    {frame}.release();");
@@ -457,16 +453,12 @@ fn kernel_wrapper<'a>(
                 let index = rtp_arg(options, &kernel.name, arg)?;
                 let rtp = rtp_name(&mut graph.rtp_names, index, &kernel.name, &name);
                 if graph.sim.is_some() {
-                    graph.rtps.push((
-                        rtp.clone(),
-                        ty,
-                        ScalarArg {
-                            index,
-                            name: arg.to_owned(),
-                        },
-                    ));
+                    graph.runtime_parameters.push(ScalarArg {
+                        index,
+                        name: arg.to_owned(),
+                    });
                 }
-                params.parameter(rtp, graph.pl_control, ty, &name)
+                params.parameter(rtp, Some(ty), &name)
             }
             AiePortKind::Scalar {
                 value: ScalarBinding::Constant(value),
@@ -558,10 +550,17 @@ struct AdfGraph<'s> {
     /// Ordinals 1 through this value are taken for each base (1 is the bare name).
     rtp_names: BTreeMap<Box<str>, usize>,
     /// The simulation entry point writes each runtime parameter in graph order.
-    rtps: Vec<(String, &'static str, ScalarArg)>,
+    runtime_parameters: Vec<ScalarArg>,
 }
 
 impl AdfGraph<'_> {
+    fn scalar_inputs(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.kernels
+            .iter()
+            .flat_map(|(_, ports)| &ports.parameters)
+            .filter_map(|(name, _, ty)| ty.map(|ty| (name.as_ref(), ty)))
+    }
+
     /// GMIO name, direction and transfer size in declaration order.
     fn gmios(&self) -> impl Iterator<Item = (&str, bool, u64)> {
         self.connections.iter().filter_map(|channel| {

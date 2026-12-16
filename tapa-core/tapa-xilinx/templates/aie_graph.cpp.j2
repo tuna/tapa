@@ -41,9 +41,9 @@ class TapaAieGraph : public adf::graph {
 {%- if let Some(stack) = kernel.stack_bytes.map(self::stack_size) %}
     adf::stack_size(k_{{ k }}) = {{ stack }};
 {%- endif %}
-{%- for (name, input, pin) in ports.parameters %}
+{%- for (name, input, ty) in ports.parameters %}
     adf::connect<adf::parameter>({{ name }}, adf::async(k_{{ k }}.in[{{ input }}]));
-{%- if pin %}
+{%- if pl_control && ty.is_some() %}
     adf::single_buffer(k_{{ k }}.in[{{ input }}]);
     adf::location<adf::buffer>(k_{{ k }}.in[{{ input }}]) = adf::location<adf::kernel>(k_{{ k }});
 {%- endif %}
@@ -183,7 +183,7 @@ int main() {
   {{ graph }}.update({{ graph }}.drain_{{ kernel.name }}, 0);
 {%- endfor %}
 {%- endif %}
-{%- for (rtp, ty, _) in rtps %}
+{%- for (rtp, ty) in self.scalar_inputs() %}
   {
     uint64_t bits = 0;
     rtp >> bits;
