@@ -278,7 +278,7 @@ End
         );
 
         let solver = crate::solver::CbcSolver::new();
-        let recorder = crate::solver::fingerprint::RecordingSolver::recording(&solver);
+        let recorder = crate::solver::fingerprint::RecordingSolver::new(&solver, Some("partition"));
         assert!(matches!(
             crate::solver::Solver::solve(&recorder, &model, &crate::solver::SolveOpts::default()),
             Err(SolverError::InvalidModel(_))

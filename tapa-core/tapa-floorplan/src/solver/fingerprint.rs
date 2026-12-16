@@ -2,7 +2,7 @@
 //! hand to a solver, so refactor commits can prove solver-input identity
 //! without re-recording anything.
 //!
-//! Every solve call is fingerprinted twice:
+//! Every recorded solve has two fingerprints:
 //!
 //! * the **structure** fingerprint — per-variable domains in model order,
 //!   the canonical objective, and the canonical row multiset. Canonical
@@ -22,7 +22,9 @@
 //! below the structural differences this gate hunts for.
 
 use std::cell::{Cell, RefCell};
-use std::fmt::Write as _;
+use std::fmt::{LowerHex, Write as _};
+
+use serde::{Serialize, Serializer};
 
 use super::model::{LinExpr, LpModel, VarKind};
 use super::solve::{LpSolution, LpStatus, SolveOpts, Solver, SolverError};
@@ -39,41 +41,48 @@ fn fnv1a64(state: u64, bytes: &[u8]) -> u64 {
 }
 
 /// Render a hash state in its stable `.json` form.
-fn hex64(hash: u64) -> String {
-    format!("0x{hash:016x}")
+fn hex64<S: Serializer>(hash: impl LowerHex, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&format_args!("0x{hash:016x}"))
 }
 
-/// The fingerprints from one `solve` call: the model as handed over, plus
-/// how that solve answered.
-#[derive(Debug, Clone)]
+/// A completed solve, numbered among recorded models of its phase.
+#[derive(Serialize)]
 pub struct SolveFingerprint {
-    /// 0-based sequence number within the phase's recording.
-    pub index: usize,
+    index: usize,
+    phase: &'static str,
+    #[serde(flatten)]
+    model: ModelFingerprint,
+    solve_status: &'static str,
+    solve_objective: f64,
+}
+
+/// Compute the whole model fingerprint before calling the underlying solver.
+#[derive(Serialize)]
+struct ModelFingerprint {
     /// Number of variables.
-    pub vars: usize,
+    vars: usize,
     /// Number of constraint rows (as built, before the writer drops any
     /// vacuous constant rows).
-    pub constraints: usize,
+    constraints: usize,
     /// Nonzero coefficients across the canonical objective plus rows.
-    pub nonzeros: usize,
+    nonzeros: usize,
     /// FNV hash of every variable's `(kind, lower, upper)` in model order.
-    pub var_domains: String,
+    #[serde(serialize_with = "hex64")]
+    var_domains: u64,
     /// FNV hash of the canonical objective (order-independent).
-    pub objective: String,
+    #[serde(serialize_with = "hex64")]
+    objective: u64,
     /// FNV hash of the canonical, sorted row strings (order-independent).
-    pub rows: String,
+    #[serde(serialize_with = "hex64")]
+    rows: u64,
     /// FNV hash of the exact rendered CPLEX-LP text (order-sensitive).
-    pub exact_lp_text: String,
-    /// The solve outcome on this model.
-    pub solve_status: &'static str,
-    /// The achieved objective the solver reported.
-    pub solve_objective: f64,
+    #[serde(serialize_with = "hex64")]
+    exact_lp_text: u64,
 }
 
-impl SolveFingerprint {
-    /// Fingerprint the model; the outcome fields are filled post-solve.
-    fn of_model(model: &LpModel, index: usize) -> Result<Self, SolverError> {
-        let exact_lp_text = hex64(fnv1a64(FNV_OFFSET, model.solver_input()?.as_bytes()));
+impl ModelFingerprint {
+    fn of_model(model: &LpModel) -> Result<Self, SolverError> {
+        let exact_lp_text = fnv1a64(FNV_OFFSET, model.solver_input()?.as_bytes());
         let mut nonzeros = 0;
         let mut terms = Vec::new();
         let mut append_terms = |text: &mut String, expr: &LinExpr| {
@@ -88,7 +97,7 @@ impl SolveFingerprint {
         let mut text = String::new();
         append_terms(&mut text, &model.objective);
         let _ = write!(text, "C{:016x}", model.objective.constant.to_bits());
-        let objective = hex64(fnv1a64(FNV_OFFSET, text.as_bytes()));
+        let objective = fnv1a64(FNV_OFFSET, text.as_bytes());
 
         // Canonical rows fold the constant into the RHS. Sort their
         // ranges in one buffer and hash each row including its delimiter.
@@ -107,16 +116,13 @@ impl SolveFingerprint {
             fnv1a64(state, &text.as_bytes()[row])
         });
         Ok(Self {
-            index,
             vars: model.vars.len(),
             constraints: model.constraints.len(),
             nonzeros,
             var_domains: var_domains_hash(model),
             objective,
-            rows: hex64(hash),
+            rows: hash,
             exact_lp_text,
-            solve_status: "unrecorded",
-            solve_objective: f64::NAN,
         })
     }
 }
@@ -133,7 +139,7 @@ fn status_str(status: LpStatus) -> &'static str {
 
 /// The variable-domain hash: `(kind, lower, upper)` per variable, in model
 /// order (order-sensitive on purpose: variable order is solution identity).
-fn var_domains_hash(model: &LpModel) -> String {
+fn var_domains_hash(model: &LpModel) -> u64 {
     let mut state = FNV_OFFSET;
     for var in &model.vars {
         let kind = match var.kind {
@@ -144,29 +150,25 @@ fn var_domains_hash(model: &LpModel) -> String {
         state = fnv1a64(state, &var.lower.to_bits().to_be_bytes());
         state = fnv1a64(state, &var.upper.to_bits().to_be_bytes());
     }
-    hex64(state)
+    state
 }
 
 /// Count every solve in a phase, with full model fingerprints on request.
 pub struct RecordingSolver<'a> {
     inner: &'a dyn Solver,
     calls: Cell<usize>,
-    solved: Option<RefCell<Vec<SolveFingerprint>>>,
+    phase: Option<&'static str>,
+    solved: RefCell<Vec<SolveFingerprint>>,
 }
 
 impl<'a> RecordingSolver<'a> {
-    pub fn counting(inner: &'a dyn Solver) -> Self {
+    /// A named phase records complete solves. An unnamed phase only counts calls.
+    pub fn new(inner: &'a dyn Solver, phase: Option<&'static str>) -> Self {
         Self {
             inner,
             calls: Cell::new(0),
-            solved: None,
-        }
-    }
-
-    pub fn recording(inner: &'a dyn Solver) -> Self {
-        Self {
-            solved: Some(RefCell::default()),
-            ..Self::counting(inner)
+            phase,
+            solved: RefCell::default(),
         }
     }
 
@@ -176,21 +178,26 @@ impl<'a> RecordingSolver<'a> {
     }
 
     pub fn into_records(self) -> Vec<SolveFingerprint> {
-        self.solved.unwrap_or_default().into_inner()
+        self.solved.into_inner()
     }
 }
 
 impl Solver for RecordingSolver<'_> {
     fn solve(&self, model: &LpModel, opts: &SolveOpts) -> Result<LpSolution, SolverError> {
         self.calls.set(self.calls.get() + 1);
-        let Some(solved) = &self.solved else {
+        let Some(phase) = self.phase else {
             return self.inner.solve(model, opts);
         };
-        let mut fingerprint = SolveFingerprint::of_model(model, solved.borrow().len())?;
+        let index = self.solved.borrow().len();
+        let fingerprint = ModelFingerprint::of_model(model)?;
         let solution = self.inner.solve(model, opts)?;
-        fingerprint.solve_status = status_str(solution.status);
-        fingerprint.solve_objective = solution.objective;
-        solved.borrow_mut().push(fingerprint);
+        self.solved.borrow_mut().push(SolveFingerprint {
+            index,
+            phase,
+            model: fingerprint,
+            solve_status: status_str(solution.status),
+            solve_objective: solution.objective,
+        });
         Ok(solution)
     }
 }
@@ -200,8 +207,8 @@ mod tests {
     use super::*;
     use crate::solver::model::{Comparison, LpVar};
 
-    fn fingerprint(model: &LpModel) -> SolveFingerprint {
-        SolveFingerprint::of_model(model, 0).expect("valid LP")
+    fn fingerprint(model: &LpModel) -> ModelFingerprint {
+        ModelFingerprint::of_model(model).expect("valid LP")
     }
 
     fn two_row_model() -> LpModel {

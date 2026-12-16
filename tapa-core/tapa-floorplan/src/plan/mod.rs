@@ -89,7 +89,7 @@ pub fn plan_with_stream_widths(
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<FloorplanResult, PlanError> {
     let solver = CbcSolver::new();
-    let phase = || RecordingSolver::counting(&solver);
+    let phase = || RecordingSolver::new(&solver, None);
     prepare_plan(state, *options, inputs, width)?.solve(&phase(), &phase())
 }
 
