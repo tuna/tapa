@@ -395,6 +395,15 @@ fn parse_size_bytes(value: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    fn parse_arg(name: &str, qualifier: u32, attrs: &str) -> Result<KernelXml> {
+        parse(&format!(
+            r#"<?xml version="1.0"?>
+<root><kernel name="k"><args>
+  <arg name="{name}" addressQualifier="{qualifier}" {attrs}/>
+</args></kernel></root>"#
+        ))
+    }
+
     fn arg<'a>(parsed: &'a KernelXml, name: &str) -> &'a ArgSpec {
         parsed
             .args
@@ -605,26 +614,15 @@ mod tests {
     #[test]
     fn scalar_width_falls_back_to_vitis_size_bytes() {
         // Real Vitis xclbin XML carries the C byte size, not a bit width.
-        let parsed = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="n" addressQualifier="0" id="0" size="0x8" offset="0x10"/>
-</args></kernel></root>"#,
-        )
-        .expect("parse");
+        let parsed = parse_arg("n", 0, r#"id="0" size="0x8" offset="0x10""#).expect("parse");
         assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width: 64 });
     }
 
     #[test]
     fn typedef_id_width_comes_from_host_size() {
         // A `Pid` typedef: register-padded `size`, true width in `hostSize`.
-        let parsed = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="pid" addressQualifier="0" id="0" type="Pid" hostSize="0x2" size="0x4"/>
-</args></kernel></root>"#,
-        )
-        .expect("parse");
+        let parsed =
+            parse_arg("pid", 0, r#"id="0" type="Pid" hostSize="0x2" size="0x4""#).expect("parse");
         assert_eq!(arg(&parsed, "pid").kind, ArgKind::Scalar { width: 16 });
     }
 
@@ -648,25 +646,14 @@ mod tests {
 
     #[test]
     fn explicit_bit_width_wins_over_size() {
-        let parsed = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="n" addressQualifier="0" id="0" dataWidth="16" size="0x4"/>
-</args></kernel></root>"#,
-        )
-        .expect("parse");
+        let parsed = parse_arg("n", 0, r#"id="0" dataWidth="16" size="0x4""#).expect("parse");
         assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width: 16 });
     }
 
     #[test]
     fn a_scalar_with_no_width_source_is_an_error_naming_the_arg() {
-        let err = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="mystery" addressQualifier="0" id="0" type="WeirdStruct"/>
-</args></kernel></root>"#,
-        )
-        .expect_err("no width source");
+        let err =
+            parse_arg("mystery", 0, r#"id="0" type="WeirdStruct""#).expect_err("no width source");
         let msg = err.to_string();
         assert!(msg.contains("mystery"), "{msg}");
         assert!(msg.contains("WeirdStruct"), "{msg}");
@@ -704,25 +691,13 @@ mod tests {
 
     #[test]
     fn a_malformed_arg_id_is_an_error_not_arg_zero() {
-        let err = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="n" addressQualifier="0" id="0x1" dataWidth="32"/>
-</args></kernel></root>"#,
-        )
-        .expect_err("malformed id");
+        let err = parse_arg("n", 0, r#"id="0x1" dataWidth="32""#).expect_err("malformed id");
         assert!(err.to_string().contains("malformed id"), "{err}");
     }
 
     #[test]
     fn a_zero_stream_depth_is_an_error() {
-        let err = parse(
-            r#"<?xml version="1.0"?>
-<root><kernel name="k"><args>
-  <arg name="s" addressQualifier="4" id="0" port="s" depth="0"/>
-</args></kernel></root>"#,
-        )
-        .expect_err("zero depth");
+        let err = parse_arg("s", 4, r#"id="0" port="s" depth="0""#).expect_err("zero depth");
         assert!(err.to_string().contains("invalid stream depth"), "{err}");
     }
 
