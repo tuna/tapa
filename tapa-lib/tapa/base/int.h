@@ -982,57 +982,6 @@ inline void operator,(const T&, const concat_ref<W1, S1, W2, S2>&) = delete;
 
 // ── Arithmetic between tapa types ────────────────────────────────────────
 
-#define TAPA_INT_BIN_OP(op, rt, combine)                      \
-  template <int W1, bool S1, int W2, bool S2>                 \
-  inline typename rtype<W1, S1, W2, S2>::rt operator op(      \
-      const int_base<W1, S1>& a, const int_base<W2, S2>& b) { \
-    using R = typename rtype<W1, S1, W2, S2>::rt;             \
-    R r;                                                      \
-    internal::combine(a, b, r.raw());                         \
-    r.raw().trim();                                           \
-    return r;                                                 \
-  }
-
-TAPA_INT_BIN_OP(+, plus, sum_limbs<false>)
-TAPA_INT_BIN_OP(-, minus, sum_limbs<true>)
-TAPA_INT_BIN_OP(*, mult, mul_limbs)
-TAPA_INT_BIN_OP(&, logic, bitwise_limbs<std::bit_and<>>)
-TAPA_INT_BIN_OP(|, logic, bitwise_limbs<std::bit_or<>>)
-TAPA_INT_BIN_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
-
-#undef TAPA_INT_BIN_OP
-
-// HLS converts to the declared result type after the operation.
-template <int W1, bool S1, int W2, bool S2>
-inline typename rtype<W1, S1, W2, S2>::div operator/(
-    const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
-  using C = typename rtype<W1, S1, W2, S2>::common;
-  return internal::divmod(C(a), C(b)).first;
-}
-
-template <int W1, bool S1, int W2, bool S2>
-inline typename rtype<W1, S1, W2, S2>::mod operator%(
-    const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
-  using C = typename rtype<W1, S1, W2, S2>::common;
-  return internal::divmod(C(a), C(b)).second;
-}
-
-// Shifts keep the left operand's width; a negative count shifts the other way.
-template <int W1, bool S1, int W2, bool S2>
-inline typename rtype<W1, S1, W2, S2>::arg1 operator<<(
-    const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
-  typename rtype<W1, S1, W2, S2>::arg1 r(a);
-  r <<= b;
-  return r;
-}
-template <int W1, bool S1, int W2, bool S2>
-inline typename rtype<W1, S1, W2, S2>::arg1 operator>>(
-    const int_base<W1, S1>& a, const int_base<W2, S2>& b) {
-  typename rtype<W1, S1, W2, S2>::arg1 r(a);
-  r >>= b;
-  return r;
-}
-
 namespace internal {
 
 template <int W, bool S, typename T,
@@ -1080,16 +1029,56 @@ struct mixed_result {
     return internal::integer_operand<T>(a) op slice;                     \
   }
 
-TAPA_INT_MIXED_OP(+, plus, lhs, b.value())
-TAPA_INT_MIXED_OP(-, minus, lhs, b.value())
-TAPA_INT_MIXED_OP(*, mult, lhs, b.value())
-TAPA_INT_MIXED_OP(/, div, dividend, b.value())
-TAPA_INT_MIXED_OP(%, mod, dividend, b.value())
-TAPA_INT_MIXED_OP(&, logic, lhs, b.value())
-TAPA_INT_MIXED_OP(|, logic, lhs, b.value())
-TAPA_INT_MIXED_OP(^, logic, lhs, b.value())
-TAPA_INT_MIXED_OP(<<, arg1, lhs, b.value())
-TAPA_INT_MIXED_OP(>>, arg1, lhs, b.value())
+// Select the same result rule for each integer operator and its mixed forms.
+#define TAPA_INT_BIN_OP(op, rt, left)                    \
+  TAPA_INT_MIXED_OP(op, rt, left, b.value())             \
+  template <int W1, bool S1, int W2, bool S2>            \
+  inline typename rtype<W1, S1, W2, S2>::rt operator op( \
+      const int_base<W1, S1>& a, const int_base<W2, S2>& b)
+
+#define TAPA_INT_LIMB_OP(op, rt, combine)         \
+  TAPA_INT_BIN_OP(op, rt, lhs) {                  \
+    using R = typename rtype<W1, S1, W2, S2>::rt; \
+    R r;                                          \
+    internal::combine(a, b, r.raw());             \
+    r.raw().trim();                               \
+    return r;                                     \
+  }
+
+TAPA_INT_LIMB_OP(+, plus, sum_limbs<false>)
+TAPA_INT_LIMB_OP(-, minus, sum_limbs<true>)
+TAPA_INT_LIMB_OP(*, mult, mul_limbs)
+TAPA_INT_LIMB_OP(&, logic, bitwise_limbs<std::bit_and<>>)
+TAPA_INT_LIMB_OP(|, logic, bitwise_limbs<std::bit_or<>>)
+TAPA_INT_LIMB_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
+
+#undef TAPA_INT_LIMB_OP
+
+// HLS converts to the declared result type after the operation.
+TAPA_INT_BIN_OP(/, div, dividend) {
+  using C = typename rtype<W1, S1, W2, S2>::common;
+  return internal::divmod(C(a), C(b)).first;
+}
+
+TAPA_INT_BIN_OP(%, mod, dividend) {
+  using C = typename rtype<W1, S1, W2, S2>::common;
+  return internal::divmod(C(a), C(b)).second;
+}
+
+// Shifts keep the left operand's width; a negative count shifts the other way.
+TAPA_INT_BIN_OP(<<, arg1, lhs) {
+  typename rtype<W1, S1, W2, S2>::arg1 r(a);
+  r <<= b;
+  return r;
+}
+TAPA_INT_BIN_OP(>>, arg1, lhs) {
+  typename rtype<W1, S1, W2, S2>::arg1 r(a);
+  r >>= b;
+  return r;
+}
+
+#undef TAPA_INT_BIN_OP
+
 TAPA_INT_MIXED_OP(==, predicate, lhs, static_cast<uint64_t>(b))
 TAPA_INT_MIXED_OP(!=, predicate, lhs, static_cast<uint64_t>(b))
 TAPA_INT_MIXED_OP(<, predicate, lhs, static_cast<uint64_t>(b))
