@@ -1,12 +1,14 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
 use crate::graph::fixtures::{design, stream_graph, vadd_graph};
+use crate::solver::model::ConstraintDef;
 use crate::solver::{LpSolution, VarKind};
 use crate::ExactInt;
+use Comparison::{Eq, Le};
 use PartitionStrategy::{Auto, Flat, MultiLevel};
 use Utilization::{Exact, Retry};
 
@@ -46,42 +48,40 @@ fn place(
     .map(|(assignment, _)| assignment)
 }
 
-fn named_terms(model: &LpModel, expr: &LinExpr) -> BTreeMap<String, f64> {
-    let mut terms = BTreeMap::new();
-    for &(coefficient, var) in &expr.terms {
-        let index = usize::try_from(var.0).expect("variable index fits usize");
-        let label = model.vars[index].label.clone();
-        *terms.entry(label).or_insert(0.0) += coefficient;
-    }
-    terms
+fn labels(model: &LpModel) -> Vec<&str> {
+    model.vars.iter().map(|var| var.label.as_str()).collect()
 }
 
-fn assert_row<'a>(
-    model: &LpModel,
-    name: &str,
-    op: Comparison,
-    rhs: f64,
-    expected_terms: impl IntoIterator<Item = (f64, &'a str)>,
-) {
-    let row = model
+fn count_vars(model: &LpModel, prefix: &str) -> usize {
+    model
+        .vars
+        .iter()
+        .filter(|var| var.label.starts_with(prefix))
+        .count()
+}
+
+fn row<'a>(model: &'a LpModel, name: &str) -> &'a ConstraintDef {
+    model
         .constraints
         .iter()
         .find(|row| row.name == name)
-        .unwrap_or_else(|| panic!("missing model row `{name}`"));
-    assert_eq!(row.op, op, "comparison drifted for `{name}`");
-    assert_eq!(
-        row.rhs.to_bits(),
-        rhs.to_bits(),
-        "right-hand side drifted for `{name}`"
-    );
-    assert_eq!(
-        named_terms(model, &row.expr),
-        expected_terms
-            .into_iter()
-            .map(|(coefficient, label)| (label.to_string(), coefficient))
-            .collect(),
-        "coefficients drifted for `{name}`"
-    );
+        .unwrap_or_else(|| panic!("missing model row `{name}`"))
+}
+
+// Check terms in solver order. Aggregating by label could hide a repeated
+// variable, a label collision or a change in candidate order.
+fn named_terms<'a>(model: &'a LpModel, expr: &LinExpr) -> Vec<(f64, &'a str)> {
+    expr.terms
+        .iter()
+        .map(|&(coefficient, var)| (coefficient, model.vars[var.0 as usize].label.as_str()))
+        .collect()
+}
+
+fn assert_row(model: &LpModel, name: &str, op: Comparison, rhs: f64, terms: &[(f64, &str)]) {
+    let row = row(model, name);
+    assert_eq!(row.op, op, "{name}");
+    assert_eq!(row.rhs.to_bits(), rhs.to_bits(), "{name}");
+    assert_eq!(named_terms(model, &row.expr), terms, "{name}");
 }
 
 /// Record each placement model and choose a status from its index and rows.
@@ -221,39 +221,53 @@ fn two_slot_golden_device() -> Device {
     device
 }
 
-/// The capacities of every region a domain list mentions.
-fn domain_budgets(device: &Device, domains: &[Vec<Coor>]) -> RegionBudgets {
-    let regions: Vec<Coor> = domains
-        .iter()
-        .flatten()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    derate(
-        &region_capacities(device, &regions).expect("capacities"),
-        |_, _| DEFAULT_USAGE_LIMIT,
-    )
+/// Budget the candidate regions at the ordinary utilization limit.
+fn model_for_domains(
+    graph: &FloorGraph,
+    device: &Device,
+    domains: Vec<Vec<Coor>>,
+    cuts: &[Cut],
+) -> FloorplanModel {
+    let regions: Vec<_> = domains.iter().flatten().copied().collect();
+    let capacities = region_capacities(device, &regions).expect("capacities");
+    let budgets = derate(&capacities, |_, _| DEFAULT_USAGE_LIMIT);
+    FloorplanModel::build(graph, device, &budgets, domains, cuts).expect("placement model")
 }
 
-fn two_slot_golden_model(graph: &FloorGraph) -> FloorplanModel {
+/// One source-major 2×2 route plane. Only the off-diagonal terms
+/// cross the cut or pay the vertically penalized 150-unit distance.
+const EDGE_CHOICES: [&str; 4] = ["y_0_0_0", "y_0_0_1", "y_0_1_0", "y_0_1_1"];
+const VADD_CHOICES: [&str; 4] = [
+    "x_A_0_SLOT_X0Y0_TO_SLOT_X0Y0",
+    "x_A_0_SLOT_X0Y1_TO_SLOT_X0Y1",
+    "x_B_0_SLOT_X0Y0_TO_SLOT_X0Y0",
+    "x_B_0_SLOT_X0Y1_TO_SLOT_X0Y1",
+];
+
+fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
     let bottom = Coor::slot(0, 0);
     let top = Coor::slot(0, 1);
-    let device = two_slot_golden_device();
     let domains = vec![vec![bottom, top]; graph.vertices().len()];
-    FloorplanModel::build(
-        graph,
-        &device,
-        &domain_budgets(&device, &domains),
-        domains,
-        &[Cut {
-            name: "y=0".to_string(),
-            lhs: vec![bottom],
-            rhs: vec![top],
-            capacity: 34,
-        }],
-    )
-    .expect("golden model")
+    let cut = Cut {
+        name: "y=0".to_string(),
+        lhs: vec![bottom],
+        rhs: vec![top],
+        capacity: 34,
+    };
+    let lp = model_for_domains(graph, &two_slot_golden_device(), domains, &[cut]).lp;
+    let crossing = |amount| [(amount, EDGE_CHOICES[1]), (amount, EDGE_CHOICES[2])];
+    assert_row(&lp, "cut_y=0_capacity", Le, 34.0, &crossing(width));
+    assert_eq!(lp.objective.constant.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(named_terms(&lp, &lp.objective), crossing(cost));
+    assert_eq!(
+        lp.constraints
+            .iter()
+            .filter(|row| row.name.starts_with("node_"))
+            .count(),
+        10,
+        "five resource rows per active slot"
+    );
+    lp
 }
 
 fn mmap_floor_graph() -> FloorGraph {
@@ -298,98 +312,39 @@ fn mmap_floor_graph() -> FloorGraph {
 
 #[test]
 fn canonical_placement_model_matches_expected_formulation() {
-    let graph = vadd_floor_graph();
-    let bottom = Coor::slot(0, 0);
-    let top = Coor::slot(0, 1);
-    let model = two_slot_golden_model(&graph);
-    let lp = &model.lp;
-
-    let bottom_name = bottom.region_name();
-    let top_name = top.region_name();
-    let producer_x = [format!("x_A_0_{bottom_name}"), format!("x_A_0_{top_name}")];
-    let consumer_x = [format!("x_B_0_{bottom_name}"), format!("x_B_0_{top_name}")];
-    let route_y = ["y_0_0_0", "y_0_0_1", "y_0_1_0", "y_0_1_1"];
-
+    let lp = &two_slot_model(&vadd_floor_graph(), 35.0, 10_500.0);
+    let [a0, a1, b0, b1] = VADD_CHOICES;
+    let [y00, y01, y10, y11] = EDGE_CHOICES;
     assert_eq!(lp.num_vars(), 8, "four sparse x plus four sparse y");
     assert!(lp.vars.iter().all(|var| var.kind == VarKind::Binary
         && var.lower.to_bits() == 0.0_f64.to_bits()
         && var.upper.to_bits() == 1.0_f64.to_bits()));
-    assert_eq!(
-        lp.vars
-            .iter()
-            .map(|var| var.label.as_str())
-            .collect::<BTreeSet<_>>(),
-        producer_x
-            .iter()
-            .chain(&consumer_x)
-            .map(String::as_str)
-            .chain(route_y.iter().copied())
-            .collect()
-    );
+    assert_eq!(labels(lp), [a0, a1, b0, b1, y00, y01, y10, y11]);
 
     assert_eq!(lp.num_constraints(), 18);
-    for (name, vars) in [("vertex_A_0", &producer_x), ("vertex_B_0", &consumer_x)] {
-        assert_row(
-            lp,
-            name,
-            Comparison::Eq,
-            1.0,
-            vars.iter().map(|label| (1.0, label.as_str())),
-        );
-    }
+    assert_row(lp, "vertex_A_0", Eq, 1.0, &[(1.0, a0), (1.0, a1)]);
+    assert_row(lp, "vertex_B_0", Eq, 1.0, &[(1.0, b0), (1.0, b1)]);
     assert_row(
         lp,
         "route_0",
-        Comparison::Eq,
+        Eq,
         1.0,
-        route_y.iter().map(|label| (1.0, *label)),
+        &EDGE_CHOICES.map(|pair| (1.0, pair)),
     );
-    for (name, terms) in [
-        (
-            "edge_0_src_0",
-            [(1.0, route_y[0]), (1.0, route_y[1]), (-1.0, &producer_x[0])],
-        ),
-        (
-            "edge_0_src_1",
-            [(1.0, route_y[2]), (1.0, route_y[3]), (-1.0, &producer_x[1])],
-        ),
-        (
-            "edge_0_dst_0",
-            [(1.0, route_y[0]), (1.0, route_y[2]), (-1.0, &consumer_x[0])],
-        ),
-        (
-            "edge_0_dst_1",
-            [(1.0, route_y[1]), (1.0, route_y[3]), (-1.0, &consumer_x[1])],
-        ),
+    for (name, first, second, assignment) in [
+        ("edge_0_src_0", y00, y01, a0),
+        ("edge_0_src_1", y10, y11, a1),
+        ("edge_0_dst_0", y00, y10, b0),
+        ("edge_0_dst_1", y01, y11, b1),
     ] {
-        assert_row(lp, name, Comparison::Eq, 0.0, terms);
+        assert_row(
+            lp,
+            name,
+            Eq,
+            0.0,
+            &[(1.0, first), (1.0, second), (-1.0, assignment)],
+        );
     }
-
-    assert_eq!(
-        lp.constraints
-            .iter()
-            .filter(|row| row.name.starts_with("node_"))
-            .count(),
-        10,
-        "five resource rows per active slot"
-    );
-    assert_row(
-        lp,
-        "cut_y=0_capacity",
-        Comparison::Le,
-        34.0,
-        [(35.0, route_y[1]), (35.0, route_y[2])],
-    );
-
-    assert_eq!(lp.objective.constant.to_bits(), 1.0_f64.to_bits());
-    assert_eq!(
-        named_terms(lp, &lp.objective),
-        BTreeMap::from([
-            (route_y[1].to_string(), 10_500.0),
-            (route_y[2].to_string(), 10_500.0),
-        ]),
-        "35-bit width times the vertically penalized 150-unit distance"
-    );
 }
 
 /// A tagged terminal's physical anchor moves its objective endpoint off the
@@ -424,22 +379,12 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     let mut domains = vec![vec![bottom, top]; graph.vertices().len()];
     domains[terminal] = vec![top];
 
-    let model = FloorplanModel::build(
-        &graph,
-        &device,
-        &domain_budgets(&device, &domains),
-        domains,
-        &[],
-    )
-    .expect("model");
+    let model = model_for_domains(&graph, &device, domains, &[]);
 
     assert_eq!(model.lp.objective.constant.to_bits(), 1.0_f64.to_bits());
     assert_eq!(
         named_terms(&model.lp, &model.lp.objective),
-        BTreeMap::from([
-            ("y_0_0_0".to_string(), 378_600.0),
-            ("y_0_1_0".to_string(), 63_100.0),
-        ]),
+        [(378_600.0, "y_0_0_0"), (63_100.0, "y_0_1_0")],
         "1262-bit width times the anchored quarter-unit distances to the \
          bottom and top reader candidates"
     );
@@ -450,50 +395,26 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
 /// visible to placement rather than discovered after routing.
 #[test]
 fn resource_rows_reserve_task_area_and_crossing_head_registers() {
-    let graph = vadd_floor_graph();
-    let model = two_slot_golden_model(&graph);
-    let lp = &model.lp;
-    let bottom_name = Coor::slot(0, 0).region_name();
-    let top_name = Coor::slot(0, 1).region_name();
-    let producer_x = [format!("x_A_0_{bottom_name}"), format!("x_A_0_{top_name}")];
-    let consumer_x = [format!("x_B_0_{bottom_name}"), format!("x_B_0_{top_name}")];
-
-    assert_eq!(
-        lp.constraints
-            .iter()
-            .filter(|row| row.name.starts_with("node_"))
-            .count(),
-        10,
-        "five resource rows per active slot"
-    );
-    for (region, producer, consumer) in [
-        (&bottom_name, &producer_x[0], &consumer_x[0]),
-        (&top_name, &producer_x[1], &consumer_x[1]),
+    let lp = &two_slot_model(&vadd_floor_graph(), 35.0, 10_500.0);
+    let [a0, a1, b0, b1] = VADD_CHOICES;
+    for (region, producer, consumer, crossing) in [
+        (Coor::slot(0, 0), a0, b0, EDGE_CHOICES[1]),
+        (Coor::slot(0, 1), a1, b1, EDGE_CHOICES[2]),
     ] {
         assert_row(
             lp,
             &format!("node_{region}_LUT_usage"),
-            Comparison::Le,
+            Le,
             700.0,
-            [(100.0, producer.as_str()), (116.0, consumer.as_str())],
+            &[(100.0, producer), (116.0, consumer)],
         );
-    }
-    // A -> B is 35 wires and its Head lands wherever A does, so the crossing
-    // term appears in A's region row, not B's.
-    for (region, producer, consumer, crossing) in [
-        (&bottom_name, &producer_x[0], &consumer_x[0], "y_0_0_1"),
-        (&top_name, &producer_x[1], &consumer_x[1], "y_0_1_0"),
-    ] {
+        // A -> B has 35 wires and its Head lands wherever A does.
         assert_row(
             lp,
             &format!("node_{region}_FF_usage"),
-            Comparison::Le,
+            Le,
             700.0,
-            [
-                (200.0, producer.as_str()),
-                (73.0, consumer.as_str()),
-                (35.0, crossing),
-            ],
+            &[(200.0, producer), (73.0, consumer), (35.0, crossing)],
         );
     }
 }
@@ -501,35 +422,15 @@ fn resource_rows_reserve_task_area_and_crossing_head_registers() {
 #[test]
 fn parallel_streams_share_one_placement_edge_plane() {
     let graph = parallel_floor_graph(2);
-    let model = two_slot_golden_model(&graph);
-    let route_y = ["y_0_0_0", "y_0_0_1", "y_0_1_0", "y_0_1_1"];
+    let lp = two_slot_model(&graph, 70.0, 21_000.0);
 
     assert_eq!(graph.streams().len(), 2);
     assert_eq!(graph.placement_edges().len(), 1);
     assert_eq!(graph.placement_edges()[0].width, 70);
     assert_eq!(
-        model
-            .lp
-            .vars
-            .iter()
-            .filter(|var| var.label.starts_with("y_"))
-            .count(),
+        count_vars(&lp, "y_"),
         4,
         "one endpoint pair allocates one sparse y plane"
-    );
-    assert_row(
-        &model.lp,
-        "cut_y=0_capacity",
-        Comparison::Le,
-        34.0,
-        [(70.0, route_y[1]), (70.0, route_y[2])],
-    );
-    assert_eq!(
-        named_terms(&model.lp, &model.lp.objective),
-        BTreeMap::from([
-            (route_y[1].to_string(), 21_000.0),
-            (route_y[2].to_string(), 21_000.0),
-        ])
     );
 }
 
@@ -566,14 +467,9 @@ fn sparse_domains_encode_exact_terminals() {
         &find_cuts_for_regions(&device, &regions),
     )
     .expect("model");
-    let x_count = model
-        .lp
-        .vars
-        .iter()
-        .filter(|var| var.label.starts_with("x_"))
-        .count();
     assert_eq!(
-        x_count, 13,
+        count_vars(&model.lp, "x_"),
+        13,
         "six candidates per movable task and one exact bank terminal"
     );
 
@@ -583,22 +479,10 @@ fn sparse_domains_encode_exact_terminals() {
     let mut sparse_domains = vec![Vec::new(); stream_graph.vertices().len()];
     sparse_domains[a] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
     sparse_domains[b] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
-    let sparse_model = FloorplanModel::build(
-        &stream_graph,
-        &device,
-        &domain_budgets(&device, &sparse_domains),
-        sparse_domains,
-        &[],
-    )
-    .expect("sparse model");
-    let y_count = sparse_model
-        .lp
-        .vars
-        .iter()
-        .filter(|var| var.label.starts_with("y_"))
-        .count();
+    let sparse_model = model_for_domains(&stream_graph, &device, sparse_domains, &[]);
     assert_eq!(
-        y_count, 4,
+        count_vars(&sparse_model.lp, "y_"),
+        4,
         "each edge allocates only src-domain × dst-domain route variables"
     );
 }
@@ -695,14 +579,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let device = select_device("u280").expect("u280");
     let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
     let domains = vec![regions.to_vec(); graph.vertices().len()];
-    let model = FloorplanModel::build(
-        &graph,
-        &device,
-        &domain_budgets(&device, &domains),
-        domains,
-        &[],
-    )
-    .expect("model");
+    let model = model_for_domains(&graph, &device, domains, &[]);
 
     let missing = LpSolution {
         status: LpStatus::Optimal,
@@ -746,105 +623,63 @@ fn resource_overrides_use_total_region_capacity() {
     });
     let model = FloorplanModel::build(&graph, &device, &budgets, domains, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
-    let max = model
-        .lp
-        .constraints
-        .iter()
-        .find(|constraint| constraint.name == format!("node_{}_LUT_usage", region.region_name()))
-        .expect("max");
+    let max = row(&model.lp, &format!("node_{region}_LUT_usage"));
     assert!(
         total_lut.mul_add(-0.5, max.rhs).abs() < f64::EPSILON,
         "slot-specific maximum is based on total, not globally derated, capacity"
     );
 }
 
+fn assert_caps(model: &LpModel, device: &Device, region: Coor, logic: f64, block: f64) {
+    let area = device.island_area(&region).expect("region area");
+    for resource in Resource::ALL {
+        let name = format!("node_{region}_{}_usage", resource.name());
+        let limit = match resource {
+            Resource::Ff | Resource::Lut => logic,
+            Resource::Bram18k | Resource::Dsp | Resource::Uram => block,
+        };
+        let expected = scaled_amount(resource.amount(&area), limit).as_f64();
+        assert_eq!(
+            row(model, &name).rhs.to_bits(),
+            expected.to_bits(),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
-    let solver = first();
-    let logic_limit = 0.7;
-    let block_limit = 0.8;
-
-    place(&graph, &device, MultiLevel, WITH_MARGIN, &solver).expect("exact multilevel floorplan");
-
-    let baseline_solver = first();
-    place(
-        &graph,
-        &device,
-        MultiLevel,
-        fixed(logic_limit),
-        &baseline_solver,
-    )
-    .expect("single-cap multilevel floorplan");
-
-    let models = solver.models.borrow();
-    let baseline_models = baseline_solver.models.borrow();
+    let solve = |usage| {
+        let solver = first();
+        place(&graph, &device, MultiLevel, usage, &solver).expect("multilevel floorplan");
+        solver.models.into_inner()
+    };
+    let models = solve(WITH_MARGIN);
+    let baseline = solve(fixed(0.7));
     assert_eq!(
         models.len(),
         4,
         "row and atomic iterations, each a primary solve and its refinement"
     );
-    assert_eq!(baseline_models.len(), models.len());
-    for ((model, baseline), region) in models
-        .iter()
-        .step_by(2)
-        .zip(baseline_models.iter().step_by(2))
-        .zip([Coor::span(0, 0, device.cols - 1, 0), Coor::slot(0, 0)])
-    {
-        assert_eq!(model.num_vars(), baseline.num_vars());
-        assert_eq!(model.num_constraints(), baseline.num_constraints());
-        assert_eq!(
-            model
-                .vars
-                .iter()
-                .map(|variable| variable.label.as_str())
-                .collect::<Vec<_>>(),
-            baseline
-                .vars
-                .iter()
-                .map(|variable| variable.label.as_str())
-                .collect::<Vec<_>>(),
-            "the cap policy must not add or remove variables",
-        );
-        assert_eq!(model.objective, baseline.objective);
-        for row in &model.constraints {
-            let baseline_row = baseline
-                .constraints
-                .iter()
-                .find(|candidate| candidate.name == row.name)
-                .expect("baseline row");
-            assert_eq!(row.op, baseline_row.op);
-            assert_eq!(row.expr, baseline_row.expr);
+    assert_eq!(baseline.len(), models.len());
+    for (primary, region) in [
+        (0, Coor::span(0, 0, device.cols - 1, 0)),
+        (2, Coor::slot(0, 0)),
+    ] {
+        let model = &models[primary];
+        let uniform = &baseline[primary];
+        // The cap policy may only change the right-hand sides.
+        assert_eq!(labels(model), labels(uniform));
+        assert_eq!(model.objective, uniform.objective);
+        assert_eq!(model.num_constraints(), uniform.num_constraints());
+        for (row, original) in model.constraints.iter().zip(&uniform.constraints) {
+            assert_eq!(row.name, original.name);
+            assert_eq!(row.op, original.op);
+            assert_eq!(row.expr, original.expr);
         }
-
-        let area = device.island_area(&region).expect("region area");
-        for resource in Resource::ALL {
-            let row = model
-                .constraints
-                .iter()
-                .find(|row| {
-                    row.name == format!("node_{}_{}_usage", region.region_name(), resource.name())
-                })
-                .expect("resource row");
-            // Both groups floor onto whole resources, exactly as the candidate
-            // filter does; only the fraction they floor differs.
-            let expected = match resource {
-                Resource::Ff | Resource::Lut => {
-                    scaled_amount(resource.amount(&area), logic_limit).as_f64()
-                }
-                Resource::Bram18k | Resource::Dsp | Resource::Uram => {
-                    scaled_amount(resource.amount(&area), block_limit).as_f64()
-                }
-            };
-            assert_eq!(
-                row.rhs.to_bits(),
-                expected.to_bits(),
-                "{} cap drifted for {}",
-                resource.name(),
-                region.region_name(),
-            );
-        }
+        assert_caps(model, &device, region, 0.7, 0.8);
     }
 }
 
@@ -853,8 +688,6 @@ fn exact_flat_candidates_keep_one_resource_cap() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     let solver = first();
-    let logic_limit = 0.7;
-
     place(&graph, &device, Flat, WITH_MARGIN, &solver).expect("exact flat floorplan");
 
     let models = solver.models.borrow();
@@ -863,24 +696,7 @@ fn exact_flat_candidates_keep_one_resource_cap() {
         2,
         "primary solve plus lexicographic refinement"
     );
-    let region = Coor::slot(0, 0);
-    let area = device.island_area(&region).expect("slot area");
-    for resource in Resource::ALL {
-        let row = models[0]
-            .constraints
-            .iter()
-            .find(|row| {
-                row.name == format!("node_{}_{}_usage", region.region_name(), resource.name())
-            })
-            .expect("resource row");
-        let expected = scaled_amount(resource.amount(&area), logic_limit).as_f64();
-        assert_eq!(
-            row.rhs.to_bits(),
-            expected.to_bits(),
-            "flat {} unexpectedly received a block margin",
-            resource.name(),
-        );
-    }
+    assert_caps(&models[0], &device, Coor::slot(0, 0), 0.7, 0.7);
 }
 
 #[test]
@@ -911,14 +727,7 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
     }
     let graph = vadd_floor_graph();
     let domains = vec![vec![Coor::span(0, 0, 1, 0)], vec![Coor::slot(2, 0)]];
-    let model = FloorplanModel::build(
-        &graph,
-        &device,
-        &domain_budgets(&device, &domains),
-        domains,
-        &[],
-    )
-    .expect("model");
+    let model = model_for_domains(&graph, &device, domains, &[]);
     assert!(
         model
             .lp
@@ -1236,11 +1045,7 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
         "primary solve plus lexicographic refinement"
     );
     let refined = &models[1];
-    let pin = refined
-        .constraints
-        .iter()
-        .find(|constraint| constraint.name == "lexicographic_pin")
-        .expect("the primary objective must be pinned");
+    let pin = row(refined, "lexicographic_pin");
     assert_eq!(pin.op, Comparison::Le);
     assert!(
         (pin.rhs - 1.0).abs() < 1e-5,
