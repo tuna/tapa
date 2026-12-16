@@ -13,6 +13,7 @@ load("@vars//:vars.bzl", "HAS_XRT", "XILINX_HW_EMU_PLATFORM")
 load("//bazel:tapa_rules.bzl", "DEFAULT_CLOCK_PERIOD", "tapa_slash_link", "tapa_xo")
 load("//bazel:v++_rules.bzl", "vpp_xclbin")
 
+_PACKAGE_TARGETS = {"xo": "xilinx-vitis", "zip": "xilinx-hls"}
 _CARGO_RELEASE_ARTIFACTS = "//fpga-runtime:cargo_release_artifacts"
 
 # No vendor include path: host CPU simulation must be self-contained, which
@@ -21,6 +22,50 @@ _HOST_DEPS = [
     "//tapa-lib:tapa-host",
     "@gflags",
 ]
+
+def _software_test(name, sim_args, macos_sim_args, size = "medium", data = []):
+    sim_test_args = ["$(rootpath %s-host)" % name] + sim_args
+    if macos_sim_args:
+        sim_test_args = sim_test_args + select({
+            "//bazel:is_macos": macos_sim_args,
+            "//conditions:default": [],
+        })
+
+    sh_test(
+        name = name,
+        size = size,
+        srcs = select({
+            "//bazel:is_macos": ["//bazel:sim_env.sh"],
+            "//conditions:default": ["//bazel:v++_env.sh"],
+        }),
+        args = sim_test_args,
+        data = data + [":%s-host" % name],
+        env = {"TAPA_CONCURRENCY": "2"},
+        tags = ["cpu:2"],
+    )
+
+def _xsim_test(
+        host,
+        package,
+        args,
+        timeout,
+        size = "enormous",
+        tags = ["cpu:2"],
+        data = [],
+        launcher = "//bazel:v++_env.sh"):
+    # The same host can run a Vitis XO or an HLS ZIP directly with frt-cosim.
+    sh_test(
+        name = package + "sim",
+        size = size,
+        timeout = timeout,
+        srcs = [launcher],
+        args = [
+            "$(rootpath %s)" % host,
+            "--bitstream=$(rootpath %s)" % package,
+        ] + args,
+        data = data + [":" + host, ":" + package, _CARGO_RELEASE_ARTIFACTS],
+        tags = tags,
+    )
 
 def _verilator_test(name, host, package, args = [], data = [], timeout = "moderate"):
     sh_test(
@@ -79,51 +124,14 @@ def tapa_app_test(
         hw_test_timeout: Timeout of the hardware simulation sh_tests.
         xo_visibility: Optional visibility applied to both tapa_xo targets.
     """
-    host_label = ":%s-host" % name
-    xo_label = ":%s-xo" % name
-    xclbin_label = ":%s-hw-emu-xclbin" % name
+    host = name + "-host"
+    xo = name + "-xo"
+    xclbin = name + "-hw-emu-xclbin"
     if kernel_hdrs == None:
         kernel_hdrs = ["%s.h" % name]
 
-    sim_test_args = ["$(rootpath %s-host)" % name] + sim_args
-    if macos_sim_args:
-        sim_test_args = sim_test_args + select({
-            "//bazel:is_macos": macos_sim_args,
-            "//conditions:default": [],
-        })
-
-    sh_test(
-        name = name,
-        size = "medium",
-        srcs = select({
-            "//bazel:is_macos": ["//bazel:sim_env.sh"],
-            "//conditions:default": ["//bazel:v++_env.sh"],
-        }),
-        args = sim_test_args,
-        data = extra_test_data + [host_label],
-        env = {"TAPA_CONCURRENCY": "2"},
-        tags = ["cpu:2"],
-    )
-
-    # Simulates the `.xo` with TAPA's own testbench through frt-cosim, the
-    # same thing `tapa_functional_test` calls `-xosim`. No XRT, no platform
-    # shell: the kernel RTL only.
-    sh_test(
-        name = "%s-xosim" % name,
-        size = "enormous",
-        timeout = hw_test_timeout,
-        srcs = ["//bazel:v++_env.sh"],
-        args = [
-            "$(rootpath %s-host)" % name,
-            "--bitstream=$(rootpath %s-xo)" % name,
-        ] + hw_test_args,
-        data = extra_test_data + [
-            host_label,
-            xo_label,
-            _CARGO_RELEASE_ARTIFACTS,
-        ],
-        tags = ["cpu:2"],
-    )
+    _software_test(name, sim_args, macos_sim_args, data = extra_test_data)
+    _xsim_test(host, xo, hw_test_args, hw_test_timeout, data = extra_test_data)
 
     # Vitis hardware emulation: the linked `.xclbin` under XRT, kernel plus
     # platform shell. Needs XRT and a platform v++ will still accept, so it
@@ -134,20 +142,17 @@ def tapa_app_test(
         timeout = hw_test_timeout,
         srcs = ["//bazel:xrt_env.sh"],
         args = [
-            "$(rootpath %s-host)" % name,
-            "--bitstream=$(rootpath %s-hw-emu-xclbin)" % name,
+            "$(rootpath %s)" % host,
+            "--bitstream=$(rootpath %s)" % xclbin,
         ] + hw_test_args,
-        data = extra_test_data + [
-            host_label,
-            xclbin_label,
-        ],
+        data = extra_test_data + [":" + host, ":" + xclbin],
         tags = ["cpu:2"],
         target_compatible_with = [] if HAS_XRT else ["@platforms//:incompatible"],
     )
 
     _verilator_test(
         name = name + "-verilator-zipsim",
-        host = name + "-host",
+        host = host,
         package = name + "-zip",
         args = hw_test_args,
         data = extra_test_data,
@@ -155,33 +160,25 @@ def tapa_app_test(
     )
 
     cc_binary(
-        name = "%s-host" % name,
+        name = host,
         srcs = host_srcs,
         visibility = ["//tests/functional:__subpackages__"],
         deps = _HOST_DEPS,
     )
 
-    tapa_xo(
-        name = "%s-xo" % name,
-        srcs = ["%s.cpp" % name],
-        hdrs = kernel_hdrs,
-        include = ["."],
-        top_name = top_name,
-        visibility = xo_visibility,
-    )
-
-    tapa_xo(
-        name = "%s-zip" % name,
-        srcs = ["%s.cpp" % name],
-        hdrs = kernel_hdrs,
-        include = ["."],
-        target = "xilinx-hls",
-        top_name = top_name,
-        visibility = xo_visibility,
-    )
+    for package, target in _PACKAGE_TARGETS.items():
+        tapa_xo(
+            name = name + "-" + package,
+            srcs = [name + ".cpp"],
+            hdrs = kernel_hdrs,
+            include = ["."],
+            target = target,
+            top_name = top_name,
+            visibility = xo_visibility,
+        )
 
     vpp_xclbin(
-        name = "%s-hw-emu-xclbin" % name,
+        name = xclbin,
         # Must name the same device as XILINX_PART_NUM, which is what the
         # `.xo` these targets link was synthesized for. See the note in
         # VARS.bzl.
@@ -189,7 +186,7 @@ def tapa_app_test(
         target = "hw_emu",
         target_compatible_with = [] if HAS_XRT else ["@platforms//:incompatible"],
         top_name = top_name,
-        xo = xo_label,
+        xo = ":" + xo,
     )
 
 def tapa_functional_test(
@@ -206,12 +203,14 @@ def tapa_functional_test(
         xosim_size = "enormous",
         xosim_timeout = "moderate",
         xosim_tags = ["cpu:2"],
-        xosim_args = ["1000"]):
+        xosim_args = ["1000"],
+        package = "xo",
+        host_includes = None,
+        launcher = "//bazel:v++_env.sh"):
     """Declares the standard tests/functional target set for a single test.
 
-    Generates `<name>` and `<name>-xosim` sh_tests, a `<name>-host` cc_binary,
-    and a `<name>-xo` tapa_xo target, matching the historical per-test BUILD
-    stanzas. The kernel under test is the package's own `vadd.cpp` sample.
+    The host runs in software and with XSim. The `xosim_*` options configure
+    either `<name>-xosim` for Vitis or `<name>-zipsim` for HLS.
 
     Args:
         name: Test name.
@@ -229,52 +228,31 @@ def tapa_functional_test(
         sim_args: Extra args of the `<name>` sh_test on all platforms.
         macos_sim_args: Extra args of the `<name>` sh_test on macOS only.
         sim_size: Size of the `<name>` sh_test.
-        xosim_size: Size of the `<name>-xosim` sh_test.
-        xosim_timeout: Timeout of the `<name>-xosim` sh_test; omitted when
-            None.
-        xosim_tags: Tags of the `<name>-xosim` sh_test; omitted when None.
-        xosim_args: Host arguments following the XO bitstream flag.
+        xosim_size: Size of the XSim test.
+        xosim_timeout: Timeout of the XSim test. Omit with None.
+        xosim_tags: Tags of the XSim test. Omit with None.
+        xosim_args: Host arguments following the bitstream flag.
+        package: "xo" for Vitis or "zip" for HLS.
+        host_includes: Additional include directories for the host build.
+        launcher: Shell script that sets up the XSim test environment.
     """
-    sim_test_args = ["$(rootpath %s-host)" % name] + sim_args
-    if macos_sim_args:
-        sim_test_args = sim_test_args + select({
-            "//bazel:is_macos": macos_sim_args,
-            "//conditions:default": [],
-        })
-
-    sh_test(
-        name = name,
-        size = sim_size,
-        srcs = select({
-            "//bazel:is_macos": ["//bazel:sim_env.sh"],
-            "//conditions:default": ["//bazel:v++_env.sh"],
-        }),
-        args = sim_test_args,
-        data = [":%s-host" % name],
-        env = {"TAPA_CONCURRENCY": "2"},
-        tags = ["cpu:2"],
-    )
-
-    sh_test(
-        name = "%s-xosim" % name,
-        srcs = ["//bazel:v++_env.sh"],
-        args = [
-            "$(rootpath %s-host)" % name,
-            "--bitstream=$(rootpath %s-xo)" % name,
-        ] + xosim_args,
-        data = [
-            ":%s-host" % name,
-            ":%s-xo" % name,
-            _CARGO_RELEASE_ARTIFACTS,
-        ],
+    host = name + "-host"
+    kernel = name + "-" + package
+    _software_test(name, sim_args, macos_sim_args, size = sim_size)
+    _xsim_test(
+        host,
+        kernel,
+        xosim_args,
+        xosim_timeout,
         size = xosim_size,
         tags = xosim_tags,
-        timeout = xosim_timeout,
+        launcher = launcher,
     )
 
     cc_binary(
-        name = "%s-host" % name,
+        name = host,
         srcs = host_srcs,
+        includes = host_includes,
         deps = _HOST_DEPS + host_deps,
     )
 
@@ -282,10 +260,11 @@ def tapa_functional_test(
         kernel_srcs = ["vadd.cpp"]
 
     tapa_xo(
-        name = "%s-xo" % name,
+        name = kernel,
         srcs = kernel_srcs,
         hdrs = kernel_hdrs,
         include = kernel_includes,
+        target = _PACKAGE_TARGETS[package],
         top_name = top_name,
     )
 
@@ -310,8 +289,8 @@ def tapa_width_test(name, kernel, top_name):
         data = [":" + host],
         env = {"TAPA_CONCURRENCY": "2"},
     )
-    for suffix, target in [("-xo", "xilinx-vitis"), ("-zip", "xilinx-hls")]:
-        package = name + suffix
+    for suffix, target in _PACKAGE_TARGETS.items():
+        package = name + "-" + suffix
         tapa_xo(
             name = package,
             srcs = [kernel + ".cpp"],
