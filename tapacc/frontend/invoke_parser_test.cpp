@@ -214,11 +214,14 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
     }
     void Worker(unsigned char left, unsigned char right) {}
     void Top() {
-      tapa::seq next{START};
+      tapa::seq next{START}, spare{17};
       auto& alias = next;
+      constexpr bool positive = START > 0;
+      auto& selected = positive ? alias : spare;
       tapa::task()
           .invoke<0, 0>(Worker, std::move(next), tapa::seq{})
-          .invoke<0, 2>(Worker, std::move(next), std::move(alias))
+          .invoke<0, 2>(Worker, std::move(selected),
+                        std::move(!positive ? spare : next))
           .invoke(Worker, static_cast<tapa::seq&&>(next), tapa::seq{-2});
     }
   )cpp";
@@ -241,10 +244,13 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
     EXPECT_EQ(BoundArg<ConstantArg>(workers[i], "right").value,
               i == 2 ? 254 : 4 + 2 * i);
   }
-  const auto mismatch = inspect(4);
-  ASSERT_FALSE(mismatch.ok);
-  ASSERT_FALSE(mismatch.diags.empty());
-  EXPECT_THAT(mismatch.diags.front(), HasSubstr("different sequence values"));
+  // -253 has the same low byte as 3, but selects the other sequence.
+  for (int other : {4, -253}) {
+    const auto mismatch = inspect(other);
+    ASSERT_FALSE(mismatch.ok);
+    ASSERT_FALSE(mismatch.diags.empty());
+    EXPECT_THAT(mismatch.diags.front(), HasSubstr("different sequence values"));
+  }
 }
 
 TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {

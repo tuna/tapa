@@ -101,9 +101,11 @@ tapa::task().invoke<tapa::join, 4>(Worker, channels, tapa::seq{});
 
 To continue a sequence across arguments or calls, declare an automatic
 local `tapa::seq next;` and pass `std::move(next)` at each use. References
-to `next` share its position. Each replica takes its arguments from left
-to right, so passing the same sequence twice yields pairs (0, 1), (2, 3),
-and so on. A nonpositive repeat count consumes no positions.
+to `next` share its position. When choosing a reference with `?:`, use a
+compile-time condition so synthesis can identify the selected sequence.
+Each replica takes its arguments from left to right, so passing the same
+sequence twice yields pairs (0, 1), (2, 3), and so on. A nonpositive
+repeat count consumes no positions.
 
 In C++17, `tapa::seq{5}` starts at 5. Use a compile-time integer start
 for synthesis. The position must fit in an `int` after each increment.

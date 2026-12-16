@@ -110,6 +110,14 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
       arg = moved;
       continue;
     }
+    // A constant condition selects an existing sequence by reference.
+    if (const auto* cond = llvm::dyn_cast<clang::ConditionalOperator>(arg);
+        cond && cond->isGLValue()) {
+      const auto test = cond->getCond()->getIntegerConstantExpr(ctx);
+      if (!test) break;
+      arg = test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr();
+      continue;
+    }
     if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg)) {
       object = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
       if (!object || object->getDeclContext() != caller ||
