@@ -147,10 +147,10 @@ impl Drop for SimProcess {
     }
 }
 
-pub struct SimDevice {
+pub struct SimDevice<T> {
     // Drop in order even if startup fails. Close the socket, reap the
     // simulator, then release its xsim.dir and IPC endpoint.
-    transport: Box<dyn FrameTransport>,
+    transport: T,
     _process: Option<SimProcess>,
     _extraction: tempfile::TempDir,
     windows: MemoryWindows,
@@ -258,23 +258,36 @@ fn encode(request: &Request) -> Result<Vec<u8>> {
 }
 
 // Device buffers remain borrowed while the transport sends or receives.
-impl dyn FrameTransport + '_ {
+impl<T: FrameTransport> SimDevice<T> {
+    fn controller(vbin: Vbin, transport: T, process: Option<SimProcess>) -> Result<Control<Self>> {
+        let mut backend = Self {
+            transport,
+            _process: process,
+            _extraction: vbin.temp_dir,
+            windows: MemoryWindows::new(),
+        };
+        // Only an acknowledged session needs an exit command on close.
+        backend.acknowledge(&Request::Start, "start")?;
+        Ok(Control::new(vbin.kernel, backend))
+    }
+
     fn acknowledge(&mut self, request: &Request, command: &str) -> Result<()> {
-        let reply = self.request(&[&encode(request)?])?;
-        expect_ok(&reply, command)
+        self.transport
+            .request(&[&encode(request)?], |reply| expect_ok(reply, command))
     }
 
     fn populate(&mut self, addr: u64, data: &[u8]) -> Result<()> {
         let size = data.len();
         let command = encode(&Request::Populate { addr, size })?;
-        let reply = self.request(&[&command, data])?;
-        expect_ok(&reply, "populate")
+        self.transport
+            .request(&[&command, data], |reply| expect_ok(reply, "populate"))
     }
 
     fn fetch_buffer(&mut self, addr: u64, size: usize) -> Result<Vec<u8>> {
         let command = encode(&Request::Fetch(FetchTarget::Buffer { addr, size }))?;
-        let reply = self.request(&[&command])?;
-        let data: Vec<u8> = json_reply(&reply, "buffer fetch")?;
+        let data: Vec<u8> = self
+            .transport
+            .request(&[&command], |reply| json_reply(reply, "buffer fetch"))?;
         if data.len() != size {
             return Err(FrtError::Vrt(format!(
                 "SLASH simulation buffer fetch at {addr:#x} returned {} bytes, expected {size}",
@@ -285,7 +298,7 @@ impl dyn FrameTransport + '_ {
     }
 }
 
-impl SimDevice {
+impl SimDevice<ZmqTransport> {
     pub fn open(vbin: Vbin) -> Result<Control<Self>> {
         let executable = validated_vpp_sim(&vbin)?;
         let endpoint = endpoint(&vbin)?;
@@ -293,39 +306,22 @@ impl SimDevice {
         // transport Drop closes the socket and context without libvrtd involvement.
         let transport = ZmqTransport::connect(&endpoint)?;
         let process = SimProcess::spawn(&executable, vbin.extraction_dir(), &endpoint)?;
-        Self::controller(vbin, Box::new(transport), Some(process))
-    }
-
-    fn controller(
-        vbin: Vbin,
-        transport: Box<dyn FrameTransport>,
-        process: Option<SimProcess>,
-    ) -> Result<Control<Self>> {
-        let mut backend = Self {
-            transport,
-            _process: process,
-            _extraction: vbin.temp_dir,
-            windows: MemoryWindows::new(),
-        };
-        // Only an acknowledged session needs an exit command on close.
-        backend.transport.acknowledge(&Request::Start, "start")?;
-        Ok(Control::new(vbin.kernel, backend))
+        Self::controller(vbin, transport, Some(process))
     }
 }
 
-impl Backend for SimDevice {
+impl<T: FrameTransport> Backend for SimDevice<T> {
     const LABEL: &'static str = "SLASH simulation";
     const CLOSE: &'static str = "closing the device exits vpp_sim";
 
     fn ctrl_write(&mut self, addr: u64, val: u32) -> Result<()> {
-        self.transport
-            .acknowledge(&Request::Reg { addr, val }, "reg")
+        self.acknowledge(&Request::Reg { addr, val }, "reg")
     }
 
     fn ctrl_read(&mut self, addr: u64) -> Result<u32> {
         let command = encode(&Request::Fetch(FetchTarget::Scalar { addr }))?;
-        let reply = self.transport.request(&[&command])?;
-        json_reply(&reply, "scalar fetch")
+        self.transport
+            .request(&[&command], |reply| json_reply(reply, "scalar fetch"))
     }
 
     type Buffer = Range<u64>;
@@ -346,13 +342,11 @@ impl Backend for SimDevice {
     }
 
     fn upload(&mut self, index: u32, buffer: &Self::Buffer, bytes: &[u8]) -> Result<()> {
-        self.transport
-            .populate(buffer.start, bytes)
-            .map_err(|error| {
-                FrtError::Vrt(format!(
-                    "cannot upload simulation buffer argument {index}: {error}"
-                ))
-            })
+        self.populate(buffer.start, bytes).map_err(|error| {
+            FrtError::Vrt(format!(
+                "cannot upload simulation buffer argument {index}: {error}"
+            ))
+        })
     }
 
     fn download(
@@ -362,7 +356,6 @@ impl Backend for SimDevice {
         bytes: &mut [MaybeUninit<u8>],
     ) -> Result<()> {
         let data = self
-            .transport
             .fetch_buffer(buffer.start, bytes.len())
             .map_err(|error| {
                 FrtError::Vrt(format!(
@@ -374,7 +367,7 @@ impl Backend for SimDevice {
     }
 
     fn before_close(device: &mut Control<Self>) {
-        if let Err(error) = device.backend.transport.acknowledge(&Request::Exit, "exit") {
+        if let Err(error) = device.backend.acknowledge(&Request::Exit, "exit") {
             tracing::warn!(%error, "cannot stop the SLASH simulation session cleanly");
         }
     }
@@ -451,7 +444,11 @@ mod tests {
     }
 
     impl FrameTransport for FakeTransport {
-        fn request(&mut self, frames: &[&[u8]]) -> Result<Vec<u8>> {
+        fn request<T>(
+            &mut self,
+            frames: &[&[u8]],
+            decode: impl FnOnce(&[u8]) -> Result<T>,
+        ) -> Result<T> {
             let command: Value = serde_json::from_slice(frames[0])
                 .map_err(|error| FrtError::Vrt(format!("bad fake request: {error}")))?;
             let name = command["command"].as_str().unwrap_or_default().to_owned();
@@ -464,12 +461,12 @@ mod tests {
                     frames: frames.iter().map(|frame| frame.to_vec()).collect(),
                 });
             match name.as_str() {
-                "start" => Ok(b"OK".to_vec()),
+                "start" => decode(b"OK"),
                 "exit" => {
                     if let Some(marker) = &self.exit_marker {
                         fs::write(marker, []).map_err(FrtError::from)?;
                     }
-                    Ok(b"OK".to_vec())
+                    decode(b"OK")
                 }
                 "reg" => {
                     let address = command["addr"].as_u64().expect("register address");
@@ -482,7 +479,7 @@ mod tests {
                     if address == BASE && state.lose_start_reply {
                         return Err(FrtError::Vrt("lost START reply".into()));
                     }
-                    Ok(b"OK".to_vec())
+                    decode(b"OK")
                 }
                 "populate" => {
                     if frames.len() != 2 {
@@ -499,7 +496,7 @@ mod tests {
                         .expect("fake state")
                         .memory
                         .insert(address, frames[1].to_vec());
-                    Ok(b"OK".to_vec())
+                    decode(b"OK")
                 }
                 "fetch" if command["type"] == "scalar" => {
                     let address = command["addr"].as_u64().expect("scalar address");
@@ -511,7 +508,7 @@ mod tests {
                         .get(&address)
                         .copied()
                         .unwrap_or(0);
-                    Ok(serde_json::to_vec(&value).expect("scalar reply"))
+                    decode(&serde_json::to_vec(&value).expect("scalar reply"))
                 }
                 "fetch" if command["type"] == "buffer" => {
                     let address = command["addr"].as_u64().expect("buffer address");
@@ -524,7 +521,7 @@ mod tests {
                     if data.len() != size {
                         return Err(FrtError::Vrt("fake buffer has the wrong size".into()));
                     }
-                    Ok(serde_json::to_vec(data).expect("buffer reply"))
+                    decode(&serde_json::to_vec(data).expect("buffer reply"))
                 }
                 _ => Err(FrtError::Vrt(format!("unknown fake command `{name}`"))),
             }
@@ -551,11 +548,14 @@ mod tests {
         Vbin::open(&path).expect("open simulation VBIN")
     }
 
-    fn fake_device() -> (super::Control<SimDevice>, Arc<Mutex<FakeState>>) {
+    fn fake_device() -> (
+        super::Control<SimDevice<FakeTransport>>,
+        Arc<Mutex<FakeState>>,
+    ) {
         let state = Arc::new(Mutex::new(FakeState::default()));
         let device = SimDevice::controller(
             simulation_vbin(b"not launched"),
-            Box::new(FakeTransport::new(Arc::clone(&state))),
+            FakeTransport::new(Arc::clone(&state)),
             None,
         )
         .expect("start");
@@ -571,15 +571,9 @@ mod tests {
             device.ctrl_read(BASE + 0x34).expect("fetch scalar"),
             0x89ab_cdef
         );
-        device
-            .transport
-            .populate(HBM_BASE, &[0, 1, 255])
-            .expect("populate");
+        device.populate(HBM_BASE, &[0, 1, 255]).expect("populate");
         assert_eq!(
-            device
-                .transport
-                .fetch_buffer(HBM_BASE, 3)
-                .expect("fetch buffer"),
+            device.fetch_buffer(HBM_BASE, 3).expect("fetch buffer"),
             vec![0, 1, 255]
         );
         drop(controller);
@@ -826,8 +820,7 @@ exit 0
         let state = Arc::new(Mutex::new(FakeState::default()));
         let transport =
             FakeTransport::with_exit_marker(Arc::clone(&state), root.join("exit.requested"));
-        let device =
-            SimDevice::controller(vbin, Box::new(transport), Some(process)).expect("start");
+        let device = SimDevice::controller(vbin, transport, Some(process)).expect("start");
 
         for _ in 0..200 {
             if root.join("ready").exists() {

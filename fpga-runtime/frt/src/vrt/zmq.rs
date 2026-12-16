@@ -21,8 +21,13 @@ const IO_TIMEOUT_MS: c_int = 60_000;
 
 /// A request is one JSON frame, optionally followed by one binary frame.
 /// Keeping this interface below JSON lets tests inspect the exact wire frames.
+/// Decode each reply while its transport still owns the frame.
 pub(super) trait FrameTransport: Send {
-    fn request(&mut self, frames: &[&[u8]]) -> Result<Vec<u8>>;
+    fn request<T>(
+        &mut self,
+        frames: &[&[u8]],
+        decode: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T>;
 }
 
 dl_api! {
@@ -46,16 +51,9 @@ dl_api! {
 
 /// `zmq_msg_t` is 64 bytes with pointer alignment in the pinned C header.
 /// Eight u64 words provide at least that alignment on supported hosts.
+#[derive(Default)]
 #[repr(C)]
-struct Message {
-    storage: [u64; 8],
-}
-
-impl Message {
-    fn new() -> Self {
-        Self { storage: [0; 8] }
-    }
-}
+struct Message([u64; 8]);
 
 struct MessageGuard {
     api: &'static Api,
@@ -138,63 +136,7 @@ impl ZmqTransport {
         native_error(self.api, action)
     }
 
-    fn receive(&mut self) -> Result<Vec<u8>> {
-        let mut message = Message::new();
-        // SAFETY: message points to 64 suitably aligned writable bytes.
-        let rc = unsafe { (self.api.msg_init)(&raw mut message) };
-        if rc != 0 {
-            return Err(self.error("initialize a libzmq reply message"));
-        }
-        let mut guard = MessageGuard {
-            api: self.api,
-            message,
-        };
-        // SAFETY: socket and initialized message are live and exclusively used.
-        let rc = unsafe { (self.api.msg_recv)(&raw mut guard.message, self.socket, 0) };
-        if rc < 0 {
-            return Err(self.error("receive a SLASH simulation reply"));
-        }
-        // SAFETY: the message remains initialized in guard.
-        let size = unsafe { (self.api.msg_size)(&raw const guard.message) };
-        if size == 0 {
-            return Ok(Vec::new());
-        }
-        // SAFETY: the message remains initialized in guard.
-        let data = unsafe { (self.api.msg_data)(&raw mut guard.message) };
-        if data.is_null() {
-            return Err(FrtError::Vrt(
-                "libzmq returned a nonempty reply with no data".into(),
-            ));
-        }
-        // SAFETY: libzmq owns `size` readable bytes until guard closes the
-        // message; to_vec copies them before that happens.
-        Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
-    }
-}
-
-impl Drop for ZmqTransport {
-    fn drop(&mut self) {
-        if !self.socket.is_null() {
-            // SAFETY: this is the owned socket, closed once before its context.
-            let rc = unsafe { (self.api.close)(self.socket) };
-            if rc != 0 {
-                tracing::warn!(code = rc, "failed to close the SLASH simulation socket");
-            }
-        }
-        // SAFETY: the transport owns a live context even if opening its
-        // socket failed. No socket remains open here.
-        let rc = unsafe { (self.api.ctx_term)(self.context) };
-        if rc != 0 {
-            tracing::warn!(
-                code = rc,
-                "failed to terminate the SLASH simulation context"
-            );
-        }
-    }
-}
-
-impl FrameTransport for ZmqTransport {
-    fn request(&mut self, frames: &[&[u8]]) -> Result<Vec<u8>> {
+    fn send(&mut self, frames: &[&[u8]]) -> Result<()> {
         if self.socket.is_null() {
             return Err(FrtError::Vrt("SLASH simulation transport is closed".into()));
         }
@@ -224,7 +166,68 @@ impl FrameTransport for ZmqTransport {
                 )));
             }
         }
-        self.receive()
+        Ok(())
+    }
+}
+
+impl FrameTransport for ZmqTransport {
+    fn request<T>(
+        &mut self,
+        frames: &[&[u8]],
+        decode: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        self.send(frames)?;
+        let mut message = Message::default();
+        // SAFETY: message points to 64 suitably aligned writable bytes.
+        let rc = unsafe { (self.api.msg_init)(&raw mut message) };
+        if rc != 0 {
+            return Err(self.error("initialize a libzmq reply message"));
+        }
+        let mut guard = MessageGuard {
+            api: self.api,
+            message,
+        };
+        // SAFETY: socket and initialized message are live and exclusively used.
+        let rc = unsafe { (self.api.msg_recv)(&raw mut guard.message, self.socket, 0) };
+        if rc < 0 {
+            return Err(self.error("receive a SLASH simulation reply"));
+        }
+        // SAFETY: the message remains initialized in guard.
+        let size = unsafe { (self.api.msg_size)(&raw const guard.message) };
+        if size == 0 {
+            return decode(&[]);
+        }
+        // SAFETY: the message remains initialized in guard.
+        let data = unsafe { (self.api.msg_data)(&raw mut guard.message) };
+        if data.is_null() {
+            return Err(FrtError::Vrt(
+                "libzmq returned a nonempty reply with no data".into(),
+            ));
+        }
+        // SAFETY: libzmq owns `size` readable bytes until guard closes the
+        // message. The decoder cannot retain this borrowed slice.
+        decode(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) })
+    }
+}
+
+impl Drop for ZmqTransport {
+    fn drop(&mut self) {
+        if !self.socket.is_null() {
+            // SAFETY: this is the owned socket, closed once before its context.
+            let rc = unsafe { (self.api.close)(self.socket) };
+            if rc != 0 {
+                tracing::warn!(code = rc, "failed to close the SLASH simulation socket");
+            }
+        }
+        // SAFETY: the transport owns a live context even if opening its
+        // socket failed. No socket remains open here.
+        let rc = unsafe { (self.api.ctx_term)(self.context) };
+        if rc != 0 {
+            tracing::warn!(
+                code = rc,
+                "failed to terminate the SLASH simulation context"
+            );
+        }
     }
 }
 
