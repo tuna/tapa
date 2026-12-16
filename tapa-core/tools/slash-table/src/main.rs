@@ -8,26 +8,21 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, ValueEnum};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::Parser;
 use serde::Serialize;
 use tapa_xilinx::runtime::process::{LocalToolRunner, ToolInvocation, ToolRunner};
+use tapa_xilinx::{SlashPlatform, SLASH_PLATFORMS};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-enum Shell {
-    Service,
-    Compute,
-}
-
-impl Shell {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Service => "service",
-            Self::Compute => "compute",
-        }
-    }
+fn shells() -> impl TypedValueParser<Value = &'static SlashPlatform> {
+    PossibleValuesParser::new(SLASH_PLATFORMS.iter().map(|p| p.shell)).map(|shell| {
+        SLASH_PLATFORMS
+            .iter()
+            .find(|p| p.shell == shell)
+            .expect("validated shell")
+    })
 }
 
 #[derive(Parser)]
@@ -39,8 +34,8 @@ struct Args {
     /// Matching top.bd from the static-shell build, not `slash_base.bd`.
     #[arg(long)]
     block_design: PathBuf,
-    #[arg(long, value_enum)]
-    shell: Shell,
+    #[arg(long = "shell", value_name = "SHELL", value_parser = shells())]
+    platform: &'static SlashPlatform,
     /// New output directory; existing results are never overwritten.
     #[arg(long)]
     output: PathBuf,
@@ -52,7 +47,7 @@ struct Args {
 
 #[derive(Serialize)]
 struct Manifest {
-    shell: Shell,
+    shell: &'static str,
     checkpoint: PathBuf,
     block_design: PathBuf,
     part_num: String,
@@ -113,10 +108,10 @@ fn run(args: Args) -> Result<()> {
     }
     let census = census::read(&output, &bd)?;
     let (interfaces, clocks) = bd.describe(&census)?;
-    let device = census.device(args.shell, &interfaces, &args.pblock)?;
+    let device = census.device(args.platform, &interfaces, &args.pblock)?;
     device.validate()?;
     let manifest = Manifest {
-        shell: args.shell,
+        shell: args.platform.shell,
         checkpoint,
         block_design,
         part_num: census.part,

@@ -9,9 +9,10 @@ use tapa_floorplan::device::model::{
     Device, DeviceAnchor, DirCaps, PlacementStyle, PlannedResources, Slot, UNIT_DIST_X, UNIT_DIST_Y,
 };
 use tapa_ir::Area;
+use tapa_xilinx::SlashPlatform;
 
 use crate::bd::{Bd, Interface};
-use crate::{Result, Shell};
+use crate::Result;
 
 #[derive(Clone, Serialize)]
 pub struct Location {
@@ -191,7 +192,12 @@ impl Census {
             .transpose()
     }
 
-    pub fn device(&self, shell: Shell, interfaces: &[Interface], pblock: &str) -> Result<Device> {
+    pub fn device(
+        &self,
+        platform: &SlashPlatform,
+        interfaces: &[Interface],
+        pblock: &str,
+    ) -> Result<Device> {
         let mut slots = Vec::new();
         let mut anchors = Vec::new();
         for (&y, slr) in &self.slrs {
@@ -242,9 +248,9 @@ impl Census {
             });
         }
         Ok(Device {
-            key: format!("v80_{}", shell.name()),
+            key: format!("v80_{}", platform.shell),
             part_num: self.part.clone(),
-            platform_name: Some(format!("slash_v80_{}", shell.name())),
+            platform_name: Some(platform.name.to_owned()),
             rows: u32::try_from(slots.len())?,
             cols: 1,
             placement: PlacementStyle::SlrAssignment,

@@ -244,14 +244,12 @@ impl Bd {
     }
 }
 
+const AXIMM: &str = "xilinx.com:interface:aximm_rtl:1.0";
+const INIMM: &str = "xilinx.com:interface:inimm_rtl:1.0";
+
 impl Bus {
     fn check_apertures(&self, name: &str, apertures: &[AddressRange]) -> Result<()> {
-        if apertures.is_empty()
-            && matches!(
-                self.vlnv.as_str(),
-                "xilinx.com:interface:aximm_rtl:1.0" | "xilinx.com:interface:inimm_rtl:1.0"
-            )
-        {
+        if apertures.is_empty() && matches!(self.vlnv.as_str(), AXIMM | INIMM) {
             return Err(format!("{name} has no parent BD aperture").into());
         }
         Ok(())
@@ -319,31 +317,21 @@ fn quantity(value: &str) -> Result<u64> {
 
 fn tag(name: &str, bus: &Bus) -> Result<Option<String>> {
     // SLASH's bd_ports.py names HBM_AXI_nn and Mnn_INI as HBM[n] and DDR[n].
-    let result = if let Some(index) = name.strip_prefix("HBM_AXI_") {
-        Some((
-            format!("HBM[{}]", index.parse::<u32>()?),
-            "Master",
-            "aximm_rtl",
-        ))
+    let (tag, mode, protocol) = if let Some(index) = name.strip_prefix("HBM_AXI_") {
+        let index: u32 = index.parse()?;
+        (format!("HBM[{index}]"), "Master", AXIMM)
     } else if let Some(index) = name.strip_prefix('M').and_then(|n| n.strip_suffix("_INI")) {
-        Some((
-            format!("DDR[{}]", index.parse::<u32>()?),
-            "Master",
-            "inimm_rtl",
-        ))
+        let index: u32 = index.parse()?;
+        (format!("DDR[{index}]"), "Master", INIMM)
     } else if name == "S_AXILITE_INI" {
-        Some(("S_AXI_CONTROL".to_owned(), "Slave", "inimm_rtl"))
+        ("S_AXI_CONTROL".to_owned(), "Slave", INIMM)
     } else {
-        None
+        return Ok(None);
     };
-    result
-        .map(|(tag, mode, protocol)| {
-            if bus.mode != mode || bus.vlnv != format!("xilinx.com:interface:{protocol}:1.0") {
-                return Err(format!("unexpected interface contract at {name}").into());
-            }
-            Ok(tag)
-        })
-        .transpose()
+    if bus.mode != mode || bus.vlnv != protocol {
+        return Err(format!("unexpected interface contract at {name}").into());
+    }
+    Ok(Some(tag))
 }
 
 #[cfg(test)]
