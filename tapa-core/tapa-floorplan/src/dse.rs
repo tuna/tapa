@@ -107,15 +107,27 @@ pub fn explore(
     inputs: &PlanInputs,
     options: &DseOptions,
 ) -> Result<Vec<DseCandidate>, DseError> {
+    explore_with_stream_widths(state, plan_options, inputs, options, &|_| None)
+}
+
+/// Like [`explore`] with physical stream widths shared across the sweep.
+pub fn explore_with_stream_widths(
+    state: &WorkState,
+    plan_options: &PlanOptions,
+    inputs: &PlanInputs,
+    options: &DseOptions,
+    width: &crate::StreamDataWidth<'_>,
+) -> Result<Vec<DseCandidate>, DseError> {
     let options = ValidatedOptions::try_from(*options)?;
     let initial = PlanOptions {
         usage_limit: cap_value(options.max),
         ..*plan_options
     };
-    let plan = PreparedPlan::new(state, initial, inputs).map_err(|source| DseError::Plan {
-        logic_utilization_cap: initial.usage_limit,
-        source,
-    })?;
+    let plan =
+        PreparedPlan::new(state, initial, inputs, width).map_err(|source| DseError::Plan {
+            logic_utilization_cap: initial.usage_limit,
+            source,
+        })?;
     let solver = CbcSolver::new();
     sweep_with(options, plan.device, plan.strategy(), |caps| {
         plan.exact(caps, &solver)

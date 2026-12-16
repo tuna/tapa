@@ -1,17 +1,16 @@
 //! Placement graph accessors, region materialization and constructors.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::transforms::FlatProjection;
+use tapa_ir::Coor;
 #[cfg(test)]
 use tapa_ir::TaskGraph;
-use tapa_ir::{Coor, MemoryBank};
 
-use super::build::build_with_scopes;
+#[cfg(test)]
+use super::{ControlInterface, MemoryInterface};
 use crate::graph::floor_graph::{
-    AxiNet, ControlInterface, ControlNet, FloorGraph, GraphError, MemoryInterface, PlacementEdge,
-    Stream, Vertex,
+    AxiNet, ControlNet, FloorGraph, GraphError, PlacementEdge, Stream, Vertex,
 };
 
 impl FloorGraph {
@@ -128,27 +127,14 @@ impl FloorGraph {
                 .get(&flat.top)
                 .is_some_and(|top| !top.tasks.is_empty())
         });
-        build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, &[])
-    }
-
-    /// Build from the shared physical projection, retaining original upper
-    /// controllers as aliases of the existing global placement vertex.
-    /// Interfaces bound to a bank in `noc` reach it through the hard NoC
-    /// and get no terminal.
-    pub(crate) fn build_with_projection(
-        projection: &FlatProjection,
-        memory: &[MemoryInterface],
-        noc: &BTreeSet<MemoryBank>,
-        control: Option<ControlInterface>,
-        global_anchor: Option<&str>,
-    ) -> Result<Self, GraphError> {
-        build_with_scopes(
-            &projection.flat,
+        super::build_with_scopes(
+            flat,
+            &[],
             memory,
-            noc,
+            &std::collections::BTreeSet::new(),
             control,
             global_anchor,
-            &projection.occurrences,
+            &|_| None,
         )
     }
 }

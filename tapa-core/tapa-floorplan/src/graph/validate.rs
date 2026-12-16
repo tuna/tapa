@@ -544,12 +544,14 @@ mod tests {
             let design = name_graph(tasks);
             let projection =
                 tapa_ir::transforms::flatten_with_origins(&design).expect("projection");
-            let error = FloorGraph::build_with_projection(
-                &projection,
+            let error = crate::graph::build_with_scopes(
+                &projection.flat,
+                &projection.occurrences,
                 &[],
                 &std::collections::BTreeSet::new(),
                 Some(ControlInterface::default()),
                 None,
+                &|_| None,
             )
             .expect_err("invalid control graph");
             assert!(error.to_string().contains(expected), "{error}");

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, ValueEnum};
 use tapa_codegen::rtl_state::DirectMmapInterface;
 use tapa_floorplan::{
-    dse::{explore, DseCandidate, DseOptions},
-    plan_with_inputs, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
+    dse::{explore_with_stream_widths, DseCandidate, DseOptions},
+    plan_with_stream_widths, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
     PlanOptions,
 };
 use tapa_ir::transforms::flatten_with_origins;
@@ -363,10 +363,11 @@ fn plan_implementation_candidates(
     options: &PlanOptions,
     inputs: &PlanInputs,
     dse: Option<DseOptions>,
+    width: &tapa_floorplan::StreamDataWidth<'_>,
 ) -> Result<Vec<implementation::Attempt<implementation::PlannedCandidate>>> {
     use implementation::{CandidateCaps, CandidateDiagnostic, PlannedCandidate};
     let Some(dse) = dse else {
-        let floorplan = plan_with_inputs(state, options, inputs)
+        let floorplan = plan_with_stream_widths(state, options, inputs, width)
             .map_err(|error| CliError::Floorplan(error.to_string()))?;
         return Ok(vec![Ok(PlannedCandidate {
             index: 0,
@@ -376,7 +377,7 @@ fn plan_implementation_candidates(
         })]);
     };
 
-    let explored = explore(state, options, inputs, &dse)
+    let explored = explore_with_stream_widths(state, options, inputs, &dse, width)
         .map_err(|error| CliError::Floorplan(error.to_string()))?;
     Ok(explored
         .into_iter()
@@ -453,18 +454,17 @@ pub(crate) fn run_from(
             let rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
             let top = &rtl_state.data_design().top;
 
+            let interfaces = rtl_state.interfaces();
+            let widths = |fifo: &tapa_ir::FifoBindings<'_>| interfaces.stream_data_width(fifo);
+            let platform = state.flow.platform.as_deref();
+            let slash = platform.and_then(tapa_xilinx::find_slash_platform);
             let (memory, connectivity) = read_connectivity(
                 args.connectivity.as_deref(),
                 top,
-                rtl_state
+                interfaces
                     .direct_mmap_interfaces(top)
                     .map_err(|error| CliError::Floorplan(error.to_string()))?,
-                state
-                    .flow
-                    .platform
-                    .as_deref()
-                    .and_then(tapa_xilinx::find_slash_platform)
-                    .map(|platform| (platform, ctx.work_dir.as_path(), design)),
+                slash.map(|platform| (platform, ctx.work_dir.as_path(), design)),
             )?;
             let inputs = PlanInputs {
                 memory,
@@ -477,7 +477,8 @@ pub(crate) fn run_from(
             };
 
             let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
-                let candidates = plan_implementation_candidates(state, &options, &inputs, dse)?;
+                let candidates =
+                    plan_implementation_candidates(state, &options, &inputs, dse, &widths)?;
                 let (plan, winner) = ctx.with_tool_runner(|runner| {
                     implementation::Implementation {
                         runner,
@@ -493,7 +494,7 @@ pub(crate) fn run_from(
                 })?;
                 (plan, Some(winner))
             } else {
-                let plan = plan_with_inputs(state, &options, &inputs)
+                let plan = plan_with_stream_widths(state, &options, &inputs, &widths)
                     .map_err(|e| CliError::Floorplan(e.to_string()))?;
                 (plan, None)
             };
@@ -1114,6 +1115,25 @@ mod tests {
                 .any(|route| matches!(route.channel, tapa_ir::RoutedChannel::Control { .. })),
             "the forced crossing must publish typed control routes",
         );
+    }
+
+    #[test]
+    fn floorplan_charges_storage_at_the_generated_fifo_width() {
+        // HLS packed the 64-bit object into the fixture's 32-bit FIFO
+        // data port (including EoT). At depth 4096 the declared width
+        // would select URAM while the generated FIFO uses block RAM.
+        let mut state = synthed_vadd_state();
+        for task in ["A", "B"] {
+            state.graph.tasks.get_mut(task).unwrap().ports[0].width = 64;
+        }
+        let top = state.graph.tasks.get_mut("VecAdd").unwrap();
+        top.fifos.get_mut("fifo").unwrap().depth = Some(4096);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let Some(plan) = floorplan_vadd(dir.path(), &state) else {
+            return;
+        };
+        assert!(plan.slot_usage.values().any(|area| area.bram_18k > 0));
+        assert!(plan.slot_usage.values().all(|area| area.uram == 0));
     }
 
     #[test]

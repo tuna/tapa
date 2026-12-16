@@ -30,14 +30,16 @@ struct FloorGraphBuilder<'g> {
     co_located: Vec<CoLocatedInstance>,
 }
 
+/// Retain upper controllers as aliases of the global placement vertex.
 /// Vertex and edge order determine the canonical placement-model fingerprint.
-pub(super) fn build_with_scopes(
+pub fn build_with_scopes(
     flat: &TaskGraph,
+    occurrences: &[TaskOccurrence],
     memory: &[MemoryInterface],
     noc: &BTreeSet<MemoryBank>,
     control: Option<ControlInterface>,
     global_anchor: Option<&str>,
-    occurrences: &[TaskOccurrence],
+    width: &crate::StreamDataWidth<'_>,
 ) -> Result<FloorGraph, GraphError> {
     let top = flat
         .tasks
@@ -53,7 +55,7 @@ pub(super) fn build_with_scopes(
         co_located: Vec::new(),
     };
     builder.add_task_vertices()?;
-    let streams = builder.cluster_internal_fifos()?;
+    let streams = builder.cluster_internal_fifos(width)?;
     let bindings = builder
         .ports
         .bindings(&flat.top, top)
@@ -140,7 +142,10 @@ impl FloorGraphBuilder<'_> {
     /// materializes only then); the stream between the halves is a short
     /// element FIFO. Returns the directed logical streams in
     /// `top.fifos` order.
-    fn cluster_internal_fifos(&mut self) -> Result<Vec<Stream>, GraphError> {
+    fn cluster_internal_fifos(
+        &mut self,
+        width: &crate::StreamDataWidth<'_>,
+    ) -> Result<Vec<Stream>, GraphError> {
         let mut streams = Vec::new();
         for (fifo_name, fifo) in self
             .ports
@@ -150,10 +155,7 @@ impl FloorGraphBuilder<'_> {
             if depth.is_none() && fifo.frame.is_none() {
                 continue; // external passthrough FIFO — not a placed instance
             }
-            let data_width = resolve_fifo_data_width(&fifo, fifo_name)?;
-            let physical_width = data_width
-                .checked_add(2) // valid/write and ready/full_n
-                .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.to_owned()))?;
+            let (data_width, physical_width) = fifo_widths(&fifo, fifo_name, width)?;
 
             // A missing endpoint is external. A declared one must resolve.
             let vertex = |role, end: Option<FifoEndpoint<'_>>| {
@@ -444,10 +446,13 @@ fn bank_terminal_name(bank: MemoryBank) -> String {
     }
 }
 
-/// The FIFO storage width (payload + 1 eot bit, matching
-/// `tapa_protocol::stream_data_wire_width`), resolved from the producer's
-/// port and cross-checked against the consumer's when both are bound.
-fn resolve_fifo_data_width(fifo: &FifoBindings<'_>, fifo_name: &str) -> Result<u32, GraphError> {
+/// FIFO storage and crossing widths. Validate the declared endpoints and
+/// wire count even when the attached RTL packs the payload differently.
+fn fifo_widths(
+    fifo: &FifoBindings<'_>,
+    fifo_name: &str,
+    rtl: &crate::StreamDataWidth<'_>,
+) -> Result<(u32, u32), GraphError> {
     if let (Some(producer), Some(consumer)) = (fifo.producer_width, fifo.consumer_width) {
         if producer != consumer {
             return Err(GraphError::FifoWidthMismatch {
@@ -457,10 +462,20 @@ fn resolve_fifo_data_width(fifo: &FifoBindings<'_>, fifo_name: &str) -> Result<u
             });
         }
     }
-    fifo.producer_width
+    let unresolved = || GraphError::UnresolvedFifoWidth(fifo_name.to_owned());
+    let declared = fifo
+        .producer_width
         .or(fifo.consumer_width)
-        .and_then(|width| width.checked_add(1))
-        .ok_or_else(|| GraphError::UnresolvedFifoWidth(fifo_name.to_owned()))
+        .and_then(|width| width.checked_add(3)) // EoT, write and full_n
+        .ok_or_else(unresolved)?;
+    let wires = match rtl(fifo) {
+        Some(data) => data.checked_add(2).ok_or_else(unresolved)?,
+        None => declared,
+    };
+    Ok((
+        handshake_payload_width(wires).ok_or_else(unresolved)?,
+        wires,
+    ))
 }
 
 #[cfg(test)]

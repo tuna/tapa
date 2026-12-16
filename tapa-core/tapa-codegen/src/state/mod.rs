@@ -43,18 +43,20 @@ pub fn control_inputs(
 /// Borrow each task's original interface once for a generation or a
 /// floorplan query. Retained scopes still have their source definitions.
 pub struct Interfaces<'a> {
-    pub design: &'a Design,
-    pub graph: &'a Design,
-    pub projection: Option<&'a FlatProjection>,
-    pub distributed_control: bool,
-    pub control_s_axi: bool,
-    pub floorplan: Option<&'a tapa_ir::FloorplanResult>,
-    pub declarations: Arc<PortDeclarations<'a>>,
+    pub(crate) design: &'a Design,
+    pub(crate) graph: &'a Design,
+    pub(crate) projection: Option<&'a FlatProjection>,
+    pub(crate) distributed_control: bool,
+    pub(crate) control_s_axi: bool,
+    pub(crate) floorplan: Option<&'a tapa_ir::FloorplanResult>,
+    pub(crate) declarations: Arc<PortDeclarations<'a>>,
     modules: BTreeMap<&'a str, ModulePorts<'a>>,
 }
 
 impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
-    pub(crate) fn interfaces(&self) -> Interfaces<'_> {
+    /// Index the physical task pins for memory and stream queries.
+    #[must_use]
+    pub fn interfaces(&self) -> Interfaces<'_> {
         self.with_inputs(self.data_design(), None, |_| None)
     }
 
@@ -93,7 +95,7 @@ impl<'a> Interfaces<'a> {
         self.modules.insert(name, header);
     }
 
-    pub fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
+    pub(crate) fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
         self.modules.get(name)
     }
 }

@@ -32,7 +32,7 @@ pub fn fingerprint_plan_models_json(
 ) -> Result<String, PlanError> {
     let placement = RecordingSolver::new(CbcSolver::new());
     let finish = RecordingSolver::new(CbcSolver::new());
-    PreparedPlan::new(state, *options, inputs)?.solve(&placement, &finish)?;
+    PreparedPlan::new(state, *options, inputs, &|_| None)?.solve(&placement, &finish)?;
     let mut models = Vec::new();
     for (phase, records) in [
         ("partition", placement.into_records()),

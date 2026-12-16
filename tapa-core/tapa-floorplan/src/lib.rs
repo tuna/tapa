@@ -39,9 +39,13 @@ pub use crate::error::{PlanError, RenderXdcError};
 pub use crate::graph::{ControlInterface, MemoryInterface};
 pub use crate::partition::PartitionStrategy;
 pub use crate::plan::{
-    plan_with_inputs, render_xdc, render_xdc_with_top, ExactDseResourceCaps, PlanInputs,
-    PlanOptions, PlanOptionsError,
+    plan_with_inputs, plan_with_stream_widths, render_xdc, render_xdc_with_top,
+    ExactDseResourceCaps, PlanInputs, PlanOptions, PlanOptionsError,
 };
+
+/// An attached RTL interface can supply a nonzero FIFO data width including `EoT`.
+/// A missing width falls back to the graph's declared payload and `EoT`.
+pub type StreamDataWidth<'a> = dyn Fn(&tapa_ir::FifoBindings<'_>) -> Option<u32> + 'a;
 
 /// Model-fingerprint instrumentation consumed by
 /// `tests/golden_model_fingerprints.rs`; not a public contract.

@@ -110,6 +110,11 @@ SLR2, checks optimized URAM demand against the RM inventory, sources the
 high-fanout fabric controls. Registering the script in `utils_1` ensures that
 the separate `impl_1` process executes it.
 
+HLS can pack a [record](../reference/api.md#streams) more tightly than
+its C++ layout. For internal streams, `floorplan` uses the generated FIFO
+data width for storage and routing estimates. If the pin width is
+unavailable it uses the graph's payload width plus one EoT bit.
+
 A frame channel (a stream with a `tapa::iframes` or `tapa::oframes` end) is
 placed with its ends. When they land in different slots, each frame-port end
 gets its own copy of the channel's banks and only the element stream crosses

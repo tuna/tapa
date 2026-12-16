@@ -9,7 +9,7 @@ use crate::rtl_state::TopologyWithRtl;
 use crate::state::{Interfaces, ModulePorts};
 use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, RoutedChannel};
 
-use super::frames::{frame_channel, instantiate_frame_channel, join_streams};
+use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join_streams};
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
 use tapa_protocol::{
     stream_ports, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
@@ -315,43 +315,67 @@ pub(super) fn instantiate_fifos<'a>(
     Ok(rings)
 }
 
-/// Resolve FIFO width from the producer child's attached RTL module.
-///
-/// Looks for the producer's bound stream port on the parsed child RTL and uses
-/// its width, falling back to the producer task's topology port width. Errors
-/// when neither yields a width, which for a well-formed program only happens
-/// if the producer task, its instance, or its bound stream port is missing.
+impl Interfaces<'_> {
+    /// The emitted FIFO data width including the end-of-transmission bit.
+    /// Fall back to the graph when no measured width is available.
+    #[must_use]
+    pub fn stream_data_width(&self, fifo: &FifoBindings<'_>) -> Option<u32> {
+        // Generation replaces custom headers with shells built from the
+        // graph. A custom frame writer takes precedence over a packed reader.
+        let custom = |task: Option<&tapa_ir::Task>| {
+            task.is_some_and(|task| task.synth == tapa_ir::SynthTarget::Ignore)
+        };
+        if fifo.frame.is_none_or(|frame| frame.producer_view)
+            && custom(fifo.producer.and_then(|end| end.task))
+        {
+            return None;
+        }
+        if let Some(shape) = fifo.frame {
+            let (width, _) = frame_widths(fifo, shape, |name| {
+                self.get(name).filter(|module| !custom(module.task))
+            });
+            return tapa_protocol::stream_data_wire_width(width);
+        }
+        rtl_fifo_width(self, &fifo.producer?)
+    }
+}
+
+/// Look up the producer's bound data pin on the parsed child RTL.
+fn rtl_fifo_width(modules: &Interfaces<'_>, producer: &tapa_ir::FifoEndpoint<'_>) -> Option<u32> {
+    let header = modules.get(&producer.reference.0)?;
+    let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
+    if let Some(binding) = producer.binding {
+        data.into_iter().find_map(|suffix| {
+            let pin = header.stream(binding.port_name, suffix, false)?;
+            header.pin_width(&pin.name)
+        })
+    } else {
+        // Incomplete external topology may lack a logical port. Use
+        // the first stream data signal with a known width.
+        header
+            .bus_ports()
+            .filter(|(name, _)| data.iter().any(|suffix| name.ends_with(suffix)))
+            .find_map(|(_, pin)| pin.bit_width_with_parameters(&header.module.parameters))
+    }
+}
+
+/// Fall back to the producer task's declared stream width.
 fn resolve_fifo_width(
     modules: &Interfaces<'_>,
     producer: &tapa_ir::FifoEndpoint<'_>,
     fifo_name: &str,
 ) -> Result<u32, CodegenError> {
-    let rtl = modules.get(&producer.reference.0).and_then(|header| {
-        let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
-        if let Some(binding) = producer.binding {
-            data.into_iter().find_map(|suffix| {
-                let pin = header.stream(binding.port_name, suffix, false)?;
-                header.pin_width(&pin.name)
-            })
-        } else {
-            // Incomplete external topology may lack a logical port. Use
-            // the first stream data signal with a known width.
-            header
-                .bus_ports()
-                .filter(|(name, _)| data.iter().any(|suffix| name.ends_with(suffix)))
-                .find_map(|(_, pin)| pin.bit_width_with_parameters(&header.module.parameters))
-        }
-    });
-    rtl.or_else(|| {
-        let task = producer.task?;
-        let port = producer
-            .binding
-            .and_then(|binding| binding.port)
-            .filter(|port| port.cat.is_output_stream())
-            .or_else(|| task.ports.iter().find(|port| port.cat.is_output_stream()))?;
-        tapa_protocol::stream_data_wire_width(port.width)
-    })
-    .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
+    rtl_fifo_width(modules, producer)
+        .or_else(|| {
+            let task = producer.task?;
+            let port = producer
+                .binding
+                .and_then(|binding| binding.port)
+                .filter(|port| port.cat.is_output_stream())
+                .or_else(|| task.ports.iter().find(|port| port.cat.is_output_stream()))?;
+            tapa_protocol::stream_data_wire_width(port.width)
+        })
+        .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
 
 /// Only the data contains the payload and end-of-transmission bit.

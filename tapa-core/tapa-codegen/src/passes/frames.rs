@@ -40,16 +40,12 @@ pub(super) struct FrameChannel {
     pub(super) copy_width: u32,
 }
 
-/// Resolve the frame channel's RTL widths. The banks must fit the
-/// `FRAME_BANK_BITS` token.
-pub(super) fn frame_channel(
-    modules: &Interfaces<'_>,
-    fifo_name: &str,
+/// The frame data and address buses used by the channel.
+pub(super) fn frame_widths<'a, 'm: 'a>(
     fifo: &FifoBindings<'_>,
-) -> Result<Option<FrameChannel>, CodegenError> {
-    let Some(shape) = fifo.frame else {
-        return Ok(None);
-    };
+    shape: tapa_ir::FrameChannel,
+    module: impl Fn(&str) -> Option<&'a ModulePorts<'m>>,
+) -> (u32, u32) {
     let views = [
         fifo.producer.filter(|_| shape.producer_view),
         fifo.consumer.filter(|_| shape.consumer_view),
@@ -63,7 +59,7 @@ pub(super) fn frame_channel(
         .map_or(0, |port| port.width);
     let pins = views.map(|binding| {
         let binding = binding?;
-        let module = modules.get(binding.invocation.0)?;
+        let module = module(binding.invocation.0)?;
         Some((module, sanitize_array_name(binding.port_name)))
     });
     let rtl = |suffix: &str| {
@@ -75,6 +71,20 @@ pub(super) fn frame_channel(
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
     let addr_width = rtl("_buf_address0")
         .unwrap_or_else(|| frame_signal_width(FrameSignal::Address, width, shape.frame));
+    (data_width, addr_width)
+}
+
+/// Resolve the frame channel's RTL widths. The banks must fit the
+/// `FRAME_BANK_BITS` token.
+pub(super) fn frame_channel(
+    modules: &Interfaces<'_>,
+    fifo_name: &str,
+    fifo: &FifoBindings<'_>,
+) -> Result<Option<FrameChannel>, CodegenError> {
+    let Some(shape) = fifo.frame else {
+        return Ok(None);
+    };
+    let (data_width, addr_width) = frame_widths(fifo, shape, |name| modules.get(name));
     if shape.banks > 1 << FRAME_BANK_BITS {
         return Err(CodegenError::FrameChannel {
             fifo: fifo_name.to_owned(),

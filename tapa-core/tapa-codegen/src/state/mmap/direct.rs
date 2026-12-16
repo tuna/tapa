@@ -50,12 +50,20 @@ impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
         &self,
         task_name: &str,
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
-        let interfaces = self.interfaces();
-        interfaces.catalog_direct_interfaces(task_name, &interfaces.connections(task_name)?)
+        self.interfaces().direct_mmap_interfaces(task_name)
     }
 }
 
 impl crate::state::Interfaces<'_> {
+    /// As [`TopologyWithRtl::direct_mmap_interfaces`], sharing the pin index
+    /// with stream width queries.
+    pub fn direct_mmap_interfaces(
+        &self,
+        task_name: &str,
+    ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
+        self.catalog_direct_interfaces(task_name, &self.connections(task_name)?)
+    }
+
     /// Codegen already has the validated connection set for this task.
     pub(crate) fn catalog_direct_interfaces(
         &self,

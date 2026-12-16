@@ -78,8 +78,18 @@ pub fn plan_with_inputs(
     options: &PlanOptions,
     inputs: &PlanInputs,
 ) -> Result<FloorplanResult, PlanError> {
+    plan_with_stream_widths(state, options, inputs, &|_| None)
+}
+
+/// Like [`plan_with_inputs`] with physical stream widths from RTL.
+pub fn plan_with_stream_widths(
+    state: &WorkState,
+    options: &PlanOptions,
+    inputs: &PlanInputs,
+    width: &crate::StreamDataWidth<'_>,
+) -> Result<FloorplanResult, PlanError> {
     let solver = CbcSolver::new();
-    PreparedPlan::new(state, *options, inputs)?.solve(&solver, &solver)
+    PreparedPlan::new(state, *options, inputs, width)?.solve(&solver, &solver)
 }
 
 /// A pass-through [`Solver`](Solver) that counts invocations, so
@@ -126,9 +136,10 @@ impl PreparedPlan {
         state: &WorkState,
         mut options: PlanOptions,
         inputs: &PlanInputs,
+        width: &crate::StreamDataWidth<'_>,
     ) -> Result<Self, PlanError> {
         options.validate()?;
-        let (device, graph) = prepare_plan(state, inputs)?;
+        let (device, graph) = prepare_plan(state, inputs, width)?;
         options.partition_strategy = resolve_strategy(&graph, device, options.partition_strategy);
         let solve_opts = SolveOpts {
             time_limit: Some(Duration::from_secs(options.max_seconds)),
@@ -229,6 +240,7 @@ impl PreparedPlan {
 fn prepare_plan(
     state: &WorkState,
     inputs: &PlanInputs,
+    width: &crate::StreamDataWidth<'_>,
 ) -> Result<(&'static Device, FloorGraph), PlanError> {
     // Resolve a named SLASH shell. Other platforms keep the part-only
     // default (service on V80).
@@ -272,12 +284,14 @@ fn prepare_plan(
         .map(|control| select_control_anchor(device, control))
         .transpose()?
         .flatten();
-    let graph = FloorGraph::build_with_projection(
-        projection,
+    let graph = crate::graph::build_with_scopes(
+        &projection.flat,
+        &projection.occurrences,
         &inputs.memory,
         &noc_banks,
         active_control,
         control_anchor,
+        width,
     )?;
     Ok((device, graph))
 }
@@ -602,6 +616,7 @@ mod tests {
                 projection: Some(&flatten_with_origins(&state.graph).expect("shared projection")),
                 ..PlanInputs::default()
             },
+            &|_| None,
         )
         .expect("empty scoped control graph");
         assert_eq!(

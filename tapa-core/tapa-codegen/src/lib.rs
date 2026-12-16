@@ -12,7 +12,7 @@ mod template;
 
 pub use artifact::ArtifactManifest;
 pub use passes::m_axi;
-pub use state::rtl_state;
+pub use state::{rtl_state, Interfaces};
 
 use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget, Target};
 

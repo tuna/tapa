@@ -119,6 +119,16 @@ pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
 scalar and frame memory pins the index resolves parameter bounds once
 for all invocations that need the width.
+
+Placement and utilization sweeps query one `tapa_codegen::Interfaces`
+index for memory and stream pins. The planner checks the declared
+endpoint widths before consulting RTL. It uses the producer's FIFO data
+pin including EoT, or the frame channel's data bus plus EoT. A frame
+writer's data pin takes precedence over a reader's. Custom task shells
+and unresolved pins use the declared widths. The planner uses this data
+width for storage estimates and adds two handshake wires for crossings.
+The graph and its saved port widths stay unchanged.
+
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
 An upper task drops the replaced FIFO pins together before adding
