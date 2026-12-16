@@ -162,9 +162,9 @@ terminate on program completion.
   definition guard, the compiler prefixes it with `tapa_` until it is unique.
 - A task's RTL module takes the task's name, so a task cannot share a name
   with a Verilog module TAPA ships with the generated RTL (for example
-  `fifo`, `arbiter`, `async_mmap`, `relay_station`, `tapa_axi_register_channel` or an
-  `axi_crossbar_2x1` crossbar). `tapa analyze` rejects such a task and
-  names the module.
+  `fifo`, `arbiter`, `async_mmap`, `relay_station`, `tapa_axi_crossbar_path`,
+  `tapa_axi_register_channel` or an `axi_crossbar_2x1` crossbar).
+  `tapa analyze` rejects such a task and names the module.
 
 ---
 

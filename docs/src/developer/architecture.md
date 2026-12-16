@@ -273,8 +273,23 @@ Each parent memory lists its child ports in graph argument order.
 Wiring follows that order and checks each instance and port against
 the plan. An `hmap` port consumes consecutive crossbar lanes.
 
-The crossbar selects a complete AXI channel payload, including its USER
-sideband, and uses `tapa_axi_register_channel` directly on both sides.
+The read and write crossbar modules each instantiate
+`tapa_axi_crossbar_path` for address arbitration, admission and response
+routing. Each path selects a complete AXI payload, including its USER
+sideband, and uses `tapa_axi_register_channel` on both sides. The read
+instance ties off the write data inputs. Vivado can report these inputs
+as unused when it removes the write logic.
+
+TAPA includes the support files in generated packages. A standalone
+Icarus elaboration from the RTL directory uses the following sources.
+
+```bash
+iverilog -g2005 -tnull -s axi_crossbar \
+  axi_crossbar.v axi_crossbar_rd.v axi_crossbar_wr.v \
+  tapa_axi_crossbar_path.v tapa_axi_register_channel.v \
+  axi_crossbar_addr.v arbiter.v priority_encoder.v
+```
+
 Address decoding supplies the region. The arbiter tags the selected ID
 with its source, and the return path drops that tag after routing.
 The standalone `axi_register_rd` and `axi_register_wr` modules expose the
