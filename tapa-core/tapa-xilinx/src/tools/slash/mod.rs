@@ -371,26 +371,22 @@ fn routed_timing_report(output: &Utf8Path) -> Result<Utf8PathBuf> {
 }
 
 fn recorded_clock_hz(requested_hz: u64, timing: &KernelTiming) -> Result<u64> {
+    // TimingSummary checked the period. Conversion floors positive Hz,
+    // saturating above u64::MAX where the smaller request always wins.
     #[allow(
-        clippy::cast_precision_loss,
-        reason = "SLASH requests are u32 MHz, so their Hz values remain below 2^53"
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "SLASH records whole Hz up to the requested clock"
     )]
-    let requested = requested_hz as f64;
-    let recorded = (1_000_000_000.0 / timing.achieved_period_ns)
-        .floor()
-        .min(requested);
-    if !recorded.is_finite() || recorded < 1.0 {
+    let hz = (1_000_000_000.0 / timing.achieved_period_ns) as u64;
+    let recorded = hz.min(requested_hz);
+    if recorded == 0 {
         return Err(slash_error(format!(
             "SLASH achieved clock is invalid for period {} ns and WNS {} ns",
             timing.achieved_period_ns, timing.wns_ns,
         )));
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "recorded was floored and checked to be in 1..=requested_hz"
-    )]
-    Ok(recorded as u64)
+    Ok(recorded)
 }
 
 fn hz_to_mhz(hz: u64) -> f64 {

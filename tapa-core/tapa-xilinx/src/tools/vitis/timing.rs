@@ -68,8 +68,10 @@ impl<'a> TimingSummary<'a> {
             clocks.field(row, "Frequency(MHz)")?,
         )?;
         let wns_ns = finite("kernel WNS(ns)", intra.field(slack, "WNS(ns)")?)?;
-        let achieved_period_ns =
-            positive_finite("kernel achieved period", reported_target_period_ns - wns_ns)?;
+        let achieved_period_ns = positive_finite(
+            "kernel achieved period",
+            achieved_period(reported_target_period_ns, wns_ns),
+        )?;
         let fmax_mhz = positive_finite("kernel Fmax", 1000.0 / achieved_period_ns)?;
 
         Ok(Self {
@@ -177,6 +179,20 @@ fn columns(line: &str) -> impl Iterator<Item = &str> {
         .filter(|column| !column.is_empty())
 }
 
+// Subtract whole picoseconds exactly. A rounding error in 2.123 - (-8.117)
+// otherwise lowers a 97,656,250 Hz clock by one Hz. Keep finer measurements.
+fn achieved_period(period: f64, slack: f64) -> f64 {
+    let picoseconds = |ns: f64| {
+        let ps = (ns * 1000.0).round();
+        // Two integers of magnitude at most 2^52 have an exact f64 sum.
+        (ps.abs() <= f64::EPSILON.recip() && (ps / 1000.0).to_bits() == ns.to_bits()).then_some(ps)
+    };
+    match (picoseconds(period), picoseconds(slack)) {
+        (Some(target), Some(wns)) => (target - wns) / 1000.0,
+        _ => period - slack,
+    }
+}
+
 fn finite(label: &str, value: f64) -> Result<f64> {
     if value.is_finite() {
         Ok(value)
@@ -252,6 +268,15 @@ other               0.500         0.000
             .expect("valid timing summary");
         assert!((timing.achieved_period_ns - 2.3).abs() < 1e-12);
         assert!((timing.fmax_mhz - (1000.0 / 2.3)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn slack_preserves_integer_frequency_boundaries() {
+        for (wns, expected_hz) in [("-8.117", 97_656_250.0), ("-8.1170000001", 97_656_249.0)] {
+            let timing =
+                parse_kernel_timing_summary(&report("2.123", "471.032", wns), 471).unwrap();
+            assert_eq!((1e9 / timing.achieved_period_ns).floor(), expected_hz);
+        }
     }
 
     #[test]
