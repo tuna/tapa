@@ -509,10 +509,11 @@ The merged graph selects helper guards once. Each template's guards
 belong to the function that spells its body. Each variant uses the
 task's synthesis target and the enclosing flow to select its signature,
 interface shell and pragma rules. The rewriter binds the indexed
-signature to local Clang declarations. Only a primary template needs
-a local signature to keep its unexpanded parameters. Unselected upper
-tasks keep their middle HLS interface. Only the translation unit defining
-the selected invoker emits the wrapper. The rewriter checks selected calls
+signature to local Clang declarations. Only a primary template needs a
+local signature. It combines the selected specialization's name and target
+with the template's own unexpanded parameters. Unselected upper tasks
+keep their middle HLS interface. Only the translation unit defining the
+selected invoker emits the wrapper. The rewriter checks selected calls
 in every visible definition. The owner rechecks each direct call against
 its indexed callee, C++ argument count and hardware bindings before
 expanding replicas. Empty names and host-only executables can shift

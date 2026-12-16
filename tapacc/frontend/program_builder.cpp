@@ -801,10 +801,11 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     auto& task = *source.task;
     const auto* def = source.decl;
     if (task.variants && def->getDescribedFunctionTemplate()) {
-      source.primary =
-          std::make_unique<TaskSignature>(*task.variants->signature);
+      const auto& spec = *task.variants->signature;
+      source.primary = std::make_unique<TaskSignature>(TaskSignature{
+          spec.is_template_spec, spec.name, spec.readable_name, spec.aie_entry,
+          spec.level, spec.target, IndexPorts(def)});
       auto& ports = source.primary->ports;
-      ports = IndexPorts(def);
       for (unsigned i = 0; i < ports.size(); ++i) {
         const auto frame = frame_sizes_.find({task, i});
         if (frame != frame_sizes_.end()) ports[i].frame = frame->second.value;
