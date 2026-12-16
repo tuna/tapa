@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 
+#include <array>
 #include <sstream>
 
 #include <gtest/gtest.h>
@@ -16,10 +17,8 @@ using Vec4 = vec_t<int, 4>;
 
 template <typename T = int, typename... Values>
 auto MakeVec(Values... values) {
-  vec_t<T, sizeof...(Values)> v;
-  int lane = 0;
-  (v.set(lane++, T(values)), ...);
-  return v;
+  // Build from storage order independently of the subscript under test.
+  return vec_t<T, sizeof...(Values)>(std::array{T(values)...});
 }
 
 template <typename T, int N, typename... Values>
@@ -33,6 +32,13 @@ template <typename T, int N, typename... Values>
     result << ", expected [" << i << "] " << expected[i];
   }
   return result;
+}
+
+template <typename V, typename... Values>
+::testing::AssertionResult Updated(V& target, V& result, Values... values) {
+  if (&target == &result) return Equals(target, values...);
+  return ::testing::AssertionFailure()
+         << "returned a different vector " << result << ", target " << target;
 }
 
 TEST(VecTest, LengthAndWidthDescribeTheLayout) {
@@ -61,8 +67,7 @@ TEST(VecTest, GetIsAvailableOnAConstVector) {
 
 TEST(VecTest, AScalarBroadcastsToEveryElement) {
   Vec4 assigned;
-  assigned = 7;
-  EXPECT_TRUE(Equals(assigned, 7, 7, 7, 7));
+  EXPECT_TRUE(Updated(assigned, assigned = 7, 7, 7, 7, 7));
 
   Vec4 via_set;
   via_set.set(7);
@@ -80,30 +85,20 @@ TEST(VecTest, ConversionCastsEveryElement) {
 
 TEST(VecTest, CompoundAssignmentAgainstAnotherVector) {
   Vec4 v = MakeVec(10, 20, 30, 40);
-  v += MakeVec(1, 2, 3, 4);
-  EXPECT_TRUE(Equals(v, 11, 22, 33, 44));
-  v -= MakeVec(1, 2, 3, 4);
-  EXPECT_TRUE(Equals(v, 10, 20, 30, 40));
-  v *= MakeVec(2, 2, 2, 2);
-  EXPECT_TRUE(Equals(v, 20, 40, 60, 80));
-  v /= MakeVec(2, 4, 5, 8);
-  EXPECT_TRUE(Equals(v, 10, 10, 12, 10));
-  v %= MakeVec(3, 4, 5, 6);
-  EXPECT_TRUE(Equals(v, 1, 2, 2, 4));
+  EXPECT_TRUE(Updated(v, v += MakeVec(1, 2, 3, 4), 11, 22, 33, 44));
+  EXPECT_TRUE(Updated(v, v -= MakeVec(1, 2, 3, 4), 10, 20, 30, 40));
+  EXPECT_TRUE(Updated(v, v *= MakeVec(2, 2, 2, 2), 20, 40, 60, 80));
+  EXPECT_TRUE(Updated(v, v /= MakeVec(2, 4, 5, 8), 10, 10, 12, 10));
+  EXPECT_TRUE(Updated(v, v %= MakeVec(3, 4, 5, 6), 1, 2, 2, 4));
 }
 
 TEST(VecTest, CompoundAssignmentAgainstAScalar) {
   Vec4 v = MakeVec(0b1100, 0b1010, 0b0110, 0b0011);
-  v &= 0b1001;
-  EXPECT_TRUE(Equals(v, 0b1000, 0b1000, 0b0000, 0b0001));
-  v |= 0b0110;
-  EXPECT_TRUE(Equals(v, 0b1110, 0b1110, 0b0110, 0b0111));
-  v ^= 0b1111;
-  EXPECT_TRUE(Equals(v, 0b0001, 0b0001, 0b1001, 0b1000));
-  v <<= 2;
-  EXPECT_TRUE(Equals(v, 0b100, 0b100, 0b100100, 0b100000));
-  v >>= 2;
-  EXPECT_TRUE(Equals(v, 0b1, 0b1, 0b1001, 0b1000));
+  EXPECT_TRUE(Updated(v, v &= 0b1001, 0b1000, 0b1000, 0b0000, 0b0001));
+  EXPECT_TRUE(Updated(v, v |= 0b0110, 0b1110, 0b1110, 0b0110, 0b0111));
+  EXPECT_TRUE(Updated(v, v ^= 0b1111, 0b0001, 0b0001, 0b1001, 0b1000));
+  EXPECT_TRUE(Updated(v, v <<= 2, 0b100, 0b100, 0b100100, 0b100000));
+  EXPECT_TRUE(Updated(v, v >>= 2, 0b1, 0b1, 0b1001, 0b1000));
 }
 
 TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedElement) {
@@ -111,25 +106,19 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedElement) {
     SCOPED_TRACE(pos);
     Vec4 v = MakeVec(1, 2, 3, 4);
     const int scalar = v[pos];
-    v += v[pos];
-    EXPECT_TRUE(Equals(v, 1 + scalar, 2 + scalar, 3 + scalar, 4 + scalar));
+    EXPECT_TRUE(Updated(v, v += v[pos], 1 + scalar, 2 + scalar, 3 + scalar,
+                        4 + scalar));
   }
 }
 
 TEST(VecTest, SameLengthVectorOperandCanBeAnInnerRow) {
-  vec_t<vec_t<int, 2>, 2> rows;
-  rows[0][0] = 1;
-  rows[0][1] = 2;
-  rows[1][0] = 3;
-  rows[1][1] = 4;
+  auto rows = MakeVec<vec_t<int, 2>>(MakeVec(1, 2), MakeVec(3, 4));
 
   // Each row takes one lane from the operand. Updating the first row
   // changes its second lane from 2 to 3 before the second row needs it.
-  rows += rows[0];
-  EXPECT_EQ(rows[0][0], 2);
-  EXPECT_EQ(rows[0][1], 3);
-  EXPECT_EQ(rows[1][0], 5);
-  EXPECT_EQ(rows[1][1], 6);
+  EXPECT_EQ(&(rows += rows[0]), &rows);
+  EXPECT_TRUE(Equals(rows[0], 2, 3));
+  EXPECT_TRUE(Equals(rows[1], 5, 6));
 }
 
 // A scalar operand that proxies the vector's own storage must be evaluated
@@ -142,8 +131,7 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedRangeProxy) {
 
   // The (7, 0) slice is all of element 0; iteration 0 doubles it, so a
   // proxy that re-reads would keep adding the doubled value.
-  v += v[0](7, 0);
-  EXPECT_TRUE(Equals(v, 2, 3, 4, 5));
+  EXPECT_TRUE(Updated(v, v += v[0](7, 0), 2, 3, 4, 5));
 }
 
 TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedPartialSlice) {
@@ -152,8 +140,7 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedPartialSlice) {
   // The (7, 4) slice of 0xff is 0xf; adding it to element 0 carries out of
   // the slice (0xff + 0xf truncates to 0x0e, whose slice is 0x0), so a
   // re-reading proxy would add 0 to the remaining elements.
-  v += v[0](7, 4);
-  EXPECT_TRUE(Equals(v, 0x0e, 7 + 0xf, 7 + 0xf));
+  EXPECT_TRUE(Updated(v, v += v[0](7, 4), 0x0e, 7 + 0xf, 7 + 0xf));
 }
 
 TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedWideRangeProxy) {
@@ -163,7 +150,7 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedWideRangeProxy) {
   auto v = MakeVec<u<100>>(seed, 1, 1);
 
   // The (99, 0) slice is the whole of element 0: 2^70 + 4.
-  v += v[0](99, 0);
+  EXPECT_EQ(&(v += v[0](99, 0)), &v);
   u<100> elem0(0);
   elem0.set_bit(71, true);
   elem0.set_bit(3, true);  // 2 * (2^70 + 4) = 2^71 + 8
@@ -177,8 +164,7 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesARangeProxyOfALaterElement) {
 
   // Element 2 is overwritten by iteration 2 itself; iterations 3 and up
   // still need its original value.
-  v *= v[2](7, 0);
-  EXPECT_TRUE(Equals(v, 3, 6, 9, 12));
+  EXPECT_TRUE(Updated(v, v *= v[2](7, 0), 3, 6, 9, 12));
 }
 
 TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedBitProxy) {
@@ -186,17 +172,14 @@ TEST(VecTest, ScalarCompoundAssignmentCapturesAnAliasedBitProxy) {
 
   // Bit 3 of 0b1111 is 1, but of 0b10000 (element 0 after the first add)
   // is 0.
-  v += v[0][3];
-  EXPECT_TRUE(Equals(v, 0b10000, 2, 2, 2));
+  EXPECT_TRUE(Updated(v, v += v[0][3], 0b10000, 2, 2, 2));
 }
 
 // The scalar keeps its own width: truncating it to the element type first
 // would divide by u<8>(300) = 44 and yield 5, not 0.
 TEST(VecTest, ScalarCompoundAssignmentKeepsTheScalarsOwnWidth) {
   auto v = MakeVec<u<8>>(250, 100);
-
-  v /= 300;
-  EXPECT_TRUE(Equals(v, 0, 0));
+  EXPECT_TRUE(Updated(v, v /= 300, 0, 0));
 }
 
 TEST(VecTest, UnaryOperatorsApplyElementwise) {
@@ -283,29 +266,19 @@ TEST(VecTest, HasFindsAnElementAndWorksOnAConstVector) {
 
 TEST(VecTest, TruncatedSelectsACompileTimeRange) {
   const Vec4 v = MakeVec(1, 2, 3, 4);
-
-  const vec_t<int, 2> middle = truncated<1, 3>(v);
-  EXPECT_TRUE(Equals(middle, 2, 3));
-
-  const vec_t<int, 2> prefix = truncated<2>(v);
-  EXPECT_TRUE(Equals(prefix, 1, 2));
+  EXPECT_TRUE(Equals<int>(truncated<1, 3>(v), 2, 3));
+  EXPECT_TRUE(Equals<int>(truncated<2>(v), 1, 2));
 }
 
 TEST(VecTest, TruncatedSelectsARuntimeOffset) {
   const Vec4 v = MakeVec(1, 2, 3, 4);
-  const vec_t<int, 2> tail = truncated<2>(v, 2);
-  EXPECT_TRUE(Equals(tail, 3, 4));
+  EXPECT_TRUE(Equals<int>(truncated<2>(v, 2), 3, 4));
 }
 
 TEST(VecTest, CatJoinsVectorsAndScalars) {
   const vec_t<int, 2> pair = truncated<2>(MakeVec(1, 2, 3, 4));
-
-  const vec_t<int, 3> appended = cat(pair, 3);
-  EXPECT_TRUE(Equals(appended, 1, 2, 3));
-
-  const vec_t<int, 3> prepended = cat(0, pair);
-  EXPECT_TRUE(Equals(prepended, 0, 1, 2));
-
+  EXPECT_TRUE(Equals<int>(cat(pair, 3), 1, 2, 3));
+  EXPECT_TRUE(Equals<int>(cat(0, pair), 0, 1, 2));
   EXPECT_TRUE(Equals(cat(pair, pair), 1, 2, 1, 2));
 }
 
