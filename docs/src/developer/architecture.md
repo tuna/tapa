@@ -444,7 +444,10 @@ a declared stream. Flattening preserves an indexed kernel port such as
 `q[0]` when a local FIFO is named `q`, even if the saved graph omits
 the port's depthless FIFO entry.
 `TaskGraph::explicit_stream_bindings` resolves just the lanes the children
-use. Validation, frame and ring inference, flattening, AI Engine partitioning,
+use. It parses each slice origin once and borrows the lane names until all
+its offsets pass the range check. Endpoint checks, FIFO lookup and flattening
+visit stream arguments in the same invocation and port order.
+Validation, frame and ring inference, flattening, AI Engine partitioning,
 host scheduling and RTL generation share this interpretation. The checkpoint
 retains its original bindings. Graphs emitted by `tapacc` already name each
 lane, so the compiler borrows them directly.

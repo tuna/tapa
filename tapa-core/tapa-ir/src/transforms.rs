@@ -17,7 +17,7 @@ use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
 use crate::task::{PortDeclarations, Task, TaskLevel};
-use crate::{ArgCategory, ParseError};
+use crate::{ArgCategory, ParseError, Port};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -538,7 +538,8 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
             None if can_index(base, name) => Cow::Owned(global(base)?),
             None => return None,
         };
-        Some(offset_array_binding(&source, offset))
+        let target = slice_lane(&source, true);
+        Some(target(offset))
     };
     let mut args = BTreeMap::new();
     for (port, binding) in &instance.args {
@@ -667,7 +668,7 @@ impl<'g> StreamProjection<'g> {
                 return Ok(BundleUses::new());
             }
             ports.add(owner, task);
-            let mut edited = None;
+            let mut body = Cow::Borrowed(task);
             'binding: for arg @ (invocation, port, argument) in task.arguments() {
                 let (child, index, call) = invocation;
                 let Some(uses) = scopes.get(child).and_then(|scope| scope.get(port)) else {
@@ -683,23 +684,16 @@ impl<'g> StreamProjection<'g> {
                 }
                 let (bound, role) = argument.stream_endpoint().expect("validated stream");
                 let channel = role.select(ArgCategory::Ostream, ArgCategory::Istream);
-                let array = binding
-                    .parent_port
-                    .is_some_and(|p| p.stream_channels().is_some());
+                let array = binding.parent_port.and_then(Port::stream_channels);
+                let target = slice_lane(bound, array.is_some());
                 let direct = uses.contains_key(port);
                 let mut lanes = Vec::new();
                 for (lane, &offset) in uses {
+                    let lane = lane.as_ref();
                     if call.args.contains_key(lane) {
                         continue;
                     }
-                    // Lane zero of a single stream or FIFO is the named wire.
-                    // Only a bare array declaration needs an added subscript.
-                    let target = if offset == 0 && !array {
-                        Ok(bound.to_owned())
-                    } else {
-                        offset_array_binding(bound, offset)
-                    };
-                    let name = match target {
+                    let name = match target(offset) {
                         Ok(name) => name,
                         // Preserve the transform-time diagnostic for offset overflow.
                         Err(_) if self.phase != BindingPhase::Wire => continue 'binding,
@@ -718,20 +712,20 @@ impl<'g> StreamProjection<'g> {
                             .binding(owner, (invocation, lane, &arg))
                             .validate(owner, fifo)?;
                     }
-                    lanes.push((lane.clone(), arg));
+                    lanes.push((lane, arg));
                 }
                 if direct && lanes.is_empty() {
                     continue;
                 }
-                let parent = edited.get_or_insert_with(|| task.clone());
+                let parent = body.to_mut();
                 let args = &mut parent.tasks.get_mut(child).expect("bound child")[index].args;
                 if !direct {
                     args.remove(port);
                 }
-                args.extend(lanes);
+                args.extend(lanes.into_iter().map(|(lane, arg)| (lane.to_owned(), arg)));
             }
-            let uses = bundle_uses(owner, edited.as_ref().unwrap_or(task), ports);
-            if let Some(edited) = edited {
+            let uses = bundle_uses(owner, &body, ports);
+            if let Cow::Owned(edited) = body {
                 on_edit(owner, edited);
             }
             Ok(uses)
@@ -742,34 +736,25 @@ impl<'g> StreamProjection<'g> {
 }
 
 type StreamScopes<'g> = BTreeMap<&'g str, BundleUses<'g>>;
-type BundleUses<'g> = BTreeMap<&'g str, BTreeMap<String, u32>>;
+type BundleUses<'g> = BTreeMap<&'g str, BTreeMap<Box<str>, u32>>;
 
 // Record only forwarded names. An exact binding overrides the slice at
 // the call site. A bare use keeps the original argument alongside its lanes.
 fn bundle_uses<'g>(owner: &str, task: &Task, ports: &PortDeclarations<'g>) -> BundleUses<'g> {
     let mut used = BundleUses::new();
-    for lane in task
-        .arguments()
-        .filter_map(|(_, _, arg)| arg.stream_endpoint().map(|(name, _)| name))
-    {
-        if task
-            .fifos
-            .get(lane)
-            .is_some_and(|fifo| fifo.depth.is_some())
-        {
+    for (_, (lane, _)) in task.stream_arguments() {
+        if task.fifos.get(lane).and_then(|f| f.depth).is_some() {
             continue;
         }
         let (base, index) = match split_array_index(lane) {
             Some((base, offset, "")) => (base, offset),
             _ => (lane, 0),
         };
-        if let Some(port) = ports
-            .exact(owner, base)
-            .filter(|p| p.stream_channels().is_some())
-        {
+        let port = ports.exact(owner, base);
+        if let Some(port) = port.filter(|p| p.stream_channels().is_some()) {
             used.entry(&port.name)
                 .or_default()
-                .insert(lane.to_owned(), index);
+                .insert(lane.into(), index);
         }
     }
     used
@@ -780,17 +765,22 @@ fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
     Some((base, index.parse().ok()?, suffix))
 }
 
-fn offset_array_binding(bound: &str, offset: u32) -> Result<String, TransformError> {
-    let Some((base, index, suffix)) = split_array_index(bound) else {
-        return Ok(format!("{bound}[{offset}]"));
-    };
-    let channel = index
-        .checked_add(offset)
-        .ok_or_else(|| TransformError::ArrayOffset {
-            binding: bound.to_owned(),
-            offset,
-        })?;
-    Ok(format!("{base}[{channel}]{suffix}"))
+// The first lane of a single stream or FIFO is the wire itself.
+// A bare array starts at lane zero. A named lane keeps its suffix.
+fn slice_lane(bound: &str, indexed: bool) -> impl Fn(u32) -> Result<String, TransformError> + '_ {
+    let (base, index, suffix) = split_array_index(bound).unwrap_or((bound, 0, ""));
+    move |offset| {
+        if !indexed && offset == 0 {
+            return Ok(bound.to_owned());
+        }
+        let Some(channel) = index.checked_add(offset) else {
+            return Err(TransformError::ArrayOffset {
+                binding: bound.to_owned(),
+                offset,
+            });
+        };
+        Ok(format!("{base}[{channel}]{suffix}"))
+    }
 }
 
 /// Rebind only declared internal ends, once, in argument order.
@@ -803,10 +793,7 @@ fn backfill_endpoints(owner: &mut Task) {
         let consumer = fifo.consumed_by.take().map(|_| &mut fifo.consumed_by);
         slots.insert(name.as_str(), (producer, consumer));
     }
-    for ((task, index, _), _, arg) in owner.arguments() {
-        let Some((name, role)) = arg.stream_endpoint() else {
-            continue;
-        };
+    for (((task, index, _), ..), (name, role)) in owner.stream_arguments() {
         if let Some(slot) = slots
             .get_mut(name)
             .and_then(|(p, c)| role.select(p, c).take())

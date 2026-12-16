@@ -854,10 +854,7 @@ impl Task {
     /// Check that each child binding to an internal FIFO has a reference.
     /// Depthless ports and unbound directions need none.
     fn validate_internal_endpoints(&self, owner: &str) -> Result<(), ParseError> {
-        for ((child, index, _), port, arg) in self.arguments() {
-            let Some((stream, role)) = arg.stream_endpoint() else {
-                continue;
-            };
+        for (((child, index, _), port, _), (stream, role)) in self.stream_arguments() {
             if self
                 .fifos
                 .get(stream)

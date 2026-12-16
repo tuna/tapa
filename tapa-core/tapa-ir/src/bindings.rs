@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::interconnect::EndpointRole;
 use crate::task::{Invocation, PortDeclarations};
 use crate::{Arg, EndpointRef, FrameChannel, InterconnectDefinition, Port, Task, TaskGraph};
 
@@ -58,6 +59,15 @@ impl FifoBindings<'_> {
     pub fn stream_depth(&self) -> Option<u32> {
         let depth = self.definition.depth?;
         Some(self.frame.map_or(depth, |_| FrameChannel::COPY_DEPTH))
+    }
+}
+
+impl Task {
+    pub(crate) fn stream_arguments(
+        &self,
+    ) -> impl Iterator<Item = ((Invocation<'_>, &str, &Arg), (&str, EndpointRole))> {
+        self.arguments()
+            .filter_map(|arg| Some((arg, arg.2.stream_endpoint()?)))
     }
 }
 
@@ -175,10 +185,7 @@ impl<'g> PortDeclarations<'g> {
         if fifos.is_empty() {
             return fifos;
         }
-        for arg @ (_, _, argument) in parent.arguments() {
-            let Some((name, role)) = argument.stream_endpoint() else {
-                continue;
-            };
+        for (arg, (name, role)) in parent.stream_arguments() {
             let Some(fifo) = fifos.get_mut(name) else {
                 continue;
             };
