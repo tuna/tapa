@@ -112,14 +112,23 @@ pub fn fifo_pins<'a>(
     peek: &'a str,
     writes: bool,
 ) -> impl Iterator<Item = (String, PortDir, bool)> + 'a {
-    let pins = stream_ports(writes);
-    let group = |base: &'a str, peek| {
+    fifo_signals(primary, peek, writes).map(|(name, pin, peek)| (name, pin.direction, peek))
+}
+
+/// The FIFO interface in declaration order, including the input peek
+/// group or the single extra input on an output. Only the group is a peek.
+pub fn fifo_signals<'a>(
+    primary: &'a str,
+    peek: &'a str,
+    writes: bool,
+) -> impl Iterator<Item = (String, StreamPort, bool)> + 'a {
+    const EXTRA: &[StreamPort] = &[StreamPort::new("", PortDir::Input, true)];
+    let group = |base: &'a str, pins: &'static [StreamPort], peek| {
         pins.iter()
-            .map(move |pin| (format!("{base}{}", pin.suffix), pin.direction, peek))
+            .map(move |&pin| (format!("{base}{}", pin.suffix), pin, peek))
     };
-    group(primary, false)
-        .chain(group(peek, true).take(if writes { 0 } else { pins.len() }))
-        .chain(writes.then(|| (peek.to_owned(), PortDir::Input, false)))
+    let extra = if writes { EXTRA } else { ISTREAM_PORTS };
+    group(primary, stream_ports(writes), false).chain(group(peek, extra, !writes))
 }
 
 /// An element and the end-of-transmission bit, when the wire width fits.

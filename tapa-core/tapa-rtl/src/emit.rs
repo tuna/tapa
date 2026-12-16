@@ -45,6 +45,11 @@ fn write_arg_lines(
     Ok(())
 }
 
+/// Comma-separated module ports, with one indented declaration per line.
+pub fn port_declarations(ports: &[Port]) -> impl fmt::Display + '_ {
+    fmt::from_fn(|f| write_arg_lines(f, ports.iter()))
+}
+
 fn write_statements(f: &mut fmt::Formatter<'_>, stmts: &[Statement], indent: usize) -> fmt::Result {
     let pad = fmt::from_fn(|f| write!(f, "{:indent$}", ""));
     for stmt in stmts {

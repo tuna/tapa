@@ -18,5 +18,6 @@ pub mod signal;
 mod error;
 mod parser;
 
+pub use emit::port_declarations;
 pub use error::{BuilderError, ParseError};
 pub use module::VerilogModule;

@@ -1085,3 +1085,4 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::module::VerilogModule where T: 
 pub unsafe fn tapa_rtl::module::VerilogModule::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::from(T) -> T
+pub fn tapa_rtl::port_declarations(&[tapa_rtl::port::Port]) -> impl core::fmt::Display + '_

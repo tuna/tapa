@@ -1,13 +1,13 @@
 //! Checked RTL interfaces for custom tasks and local controllers.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
-    frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, stream_ports, task_handshake, template_stream_names, AXI_ADDR_WIDTH,
-    AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
+    fifo_signals, frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
+    stream_port_name, task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
+    HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::{identifier, sanitize_array_name};
 use tapa_rtl::mutation::MutableModule;
@@ -21,21 +21,9 @@ use crate::passes::async_mmap;
 /// Input streams carry a second FIFO interface for peek. An output's
 /// extra input is either its peek value or an async address offset.
 fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool, width: u32) {
-    let mut add_fifo = |base: &str| {
-        ports.extend(stream_ports(writes).iter().map(|pin| {
-            Port::new(
-                format!("{base}{}", pin.suffix),
-                pin.direction.into(),
-                Width::bits(pin.width(width)),
-            )
-        }));
-    };
-    add_fifo(name);
-    if writes {
-        ports.push(Port::new(extra, Direction::Input, Width::bits(width)));
-    } else {
-        add_fifo(extra);
-    }
+    ports.extend(fifo_signals(name, extra, writes).map(|(name, pin, _)| {
+        Port::new(name, pin.direction.into(), Width::bits(pin.width(width)))
+    }));
 }
 
 fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
@@ -153,18 +141,14 @@ fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
         module: name.to_owned(),
         message,
     };
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::with_capacity(ports.len());
     for pin in ports {
         if !seen.insert(identifier(&pin.name)) {
             return Err(invalid(format!("duplicate generated port `{}`", pin.name)).into());
         }
     }
-    let body = ports
-        .iter()
-        .map(|p| format!("  {p}"))
-        .collect::<Vec<_>>()
-        .join(",\n");
-    let module = VerilogModule::parse(&format!("module {name} (\n{body}\n);\nendmodule"))?;
+    let pins = tapa_rtl::port_declarations(ports);
+    let module = VerilogModule::parse(&format!("module {name} (\n{pins});\nendmodule"))?;
     if module.name != name || module.ports != ports {
         return Err(invalid(
             "generated interface changed during parsing, check Verilog identifiers".into(),

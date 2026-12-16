@@ -312,6 +312,7 @@ pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str
 pub fn tapa_protocol::fifo_is_peek(&str, bool, impl core::ops::function::Fn(&str, core::option::Option<&str>) -> bool) -> core::option::Option<bool>
 pub fn tapa_protocol::fifo_names<'a>(&'a str, core::option::Option<(&'a str, &'a str, &'a str)>, bool) -> impl core::iter::traits::iterator::Iterator<Item = alloc::string::String> + 'a
 pub fn tapa_protocol::fifo_pins<'a>(&'a str, &'a str, bool) -> impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)> + 'a
+pub fn tapa_protocol::fifo_signals<'a>(&'a str, &'a str, bool) -> impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::StreamPort, bool)> + 'a
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
 pub fn tapa_protocol::hls_input_matches(&str, &str) -> bool
