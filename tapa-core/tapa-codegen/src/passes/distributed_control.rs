@@ -21,7 +21,6 @@ use tapa_rtl::signal::{Signal, SignalKind};
 use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
-use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
 #[derive(Debug)]
@@ -68,12 +67,11 @@ pub struct DistributedControlPlan<'a> {
 impl<'a> DistributedControlPlan<'a> {
     pub(super) fn from_floorplan(
         interfaces: &Interfaces<'a>,
-        mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = interfaces.floorplan else {
             return if interfaces.projection.is_some() {
-                Self::from_topology(interfaces, mmap_connections, wires).map(Some)
+                Self::from_topology(interfaces, wires).map(Some)
             } else {
                 Ok(None)
             };
@@ -109,7 +107,7 @@ impl<'a> DistributedControlPlan<'a> {
             ))
         })?;
 
-        let mut plan = Self::from_topology(interfaces, mmap_connections, wires)?;
+        let mut plan = Self::from_topology(interfaces, wires)?;
         plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
         Ok(Some(plan))
     }
@@ -118,7 +116,6 @@ impl<'a> DistributedControlPlan<'a> {
     /// Physical routes supply only the pipeline depths.
     fn from_topology(
         interfaces: &Interfaces<'a>,
-        mmap_connections: &BTreeMap<String, MMapConnection>,
         wires: &WirePrefixes,
     ) -> Result<Self, CodegenError> {
         let mut plan = Self {
@@ -129,7 +126,7 @@ impl<'a> DistributedControlPlan<'a> {
             flush_cycles: 0,
         };
         let graph = interfaces.graph;
-        let source = ControlSource::Parent(mmap_connections, interfaces.get(&graph.top));
+        let source = ControlSource::Parent(interfaces.get(&graph.top));
         if let Some(projection) = interfaces.projection {
             plan.retain_scopes(interfaces, projection, source, &wires.child)?;
         } else {

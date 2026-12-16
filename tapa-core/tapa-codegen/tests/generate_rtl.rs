@@ -1762,11 +1762,17 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([hmap_port("h", 2), hmap_port("spare", 2)]);
         t["tasks"] = json!({
-            "outer": [{"args": {"s": mmap_arg("h"), "unused": mmap_arg("spare")}}]
+            "outer": [{"args": {
+                "s": mmap_arg("h"), "unused": mmap_arg("spare"), "plain": mmap_arg("spare")
+            }}]
         });
     });
     let outer = task("outer", "upper", |t| {
-        t["ports"] = json!([hmap_port("s", 2), hmap_port("unused", 2)]);
+        t["ports"] = json!([
+            hmap_port("s", 2),
+            hmap_port("unused", 2),
+            mmap_port("plain")
+        ]);
         t["tasks"] = json!({"mid": [{"args": {"g": mmap_arg("s")}}]});
     });
     let mid = memory_parent("mid", hmap_port("g", 2), &[("leaf", "d")]);
@@ -1787,6 +1793,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
             "outer_0_top__s_0_offset <= 64'd0;",
             "outer_0_top__s_1_offset <= 64'd4096;",
             "outer_0_top__unused_1_offset <= 64'd4096;",
+            "outer_0_top__plain_offset <= 64'd0;",
             "mid_0_outer_0_top__g_0_offset <= outer_0_top__s_0_offset;",
             "mid_0_outer_0_top__g_1_offset <= outer_0_top__s_1_offset;",
             "assign __tapa_control_leaf_0__field0 = 64'd0;",

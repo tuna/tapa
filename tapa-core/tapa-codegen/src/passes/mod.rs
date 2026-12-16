@@ -195,7 +195,7 @@ pub fn instrument_task(
     };
     let (distributed, rings) = if top {
         (
-            DistributedControlPlan::from_floorplan(interfaces, connections, &wires)?,
+            DistributedControlPlan::from_floorplan(interfaces, &wires)?,
             graph.rings(),
         )
     } else {
@@ -382,10 +382,7 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]
 enum ControlSource<'a, 'rtl> {
-    Parent(
-        &'a BTreeMap<String, MMapConnection>,
-        Option<&'a ModulePorts<'rtl>>,
-    ),
+    Parent(Option<&'a ModulePorts<'rtl>>),
     Scope(&'a InstanceSignals<'a>, &'a str, &'a PortDeclarations<'a>),
 }
 
@@ -406,7 +403,7 @@ impl ControlSource<'_, '_> {
                 ArgSource::Name(name) => {
                     let name = sanitize_array_name(name);
                     Expr::ident(match self {
-                        Self::Parent(_, ports) => ports
+                        Self::Parent(ports) => ports
                             .and_then(|p| p.scalar_name(&name))
                             .map_or(name, str::to_owned),
                         Self::Scope(owner, ..) => owner.scalar_name(&name),
@@ -420,42 +417,37 @@ impl ControlSource<'_, '_> {
         };
         let count = declaration.and_then(|port| port.chan_count);
         let mut send = |ch, value| emit(instance.offset(&child_memory_interface(port, ch)), value);
-        let channels = crate::rtl_state::child_memory_channels(count);
-        match self {
-            Self::Scope(owner, task, ports) => {
-                // A plain mmap addresses the whole hmap from zero.
-                let hmap = ports.port(task, parent).and_then(|p| p.chan_count);
-                if count.is_none() && hmap.is_some() {
-                    return send(None, Expr::lit("64'd0"));
+        // Flattening retains control registers even when no leaf uses the
+        // memory. Project addresses from the original declarations.
+        let source = match self {
+            Self::Parent(ports) => ports.and_then(|p| p.declaration(parent)),
+            Self::Scope(_, task, ports) => ports.port(task, parent),
+        };
+        if count.is_none() && source.is_some_and(|p| p.chan_count.is_some()) {
+            // A plain mmap indexes the entire hmap from zero.
+            return send(None, Expr::lit("64'd0"));
+        }
+        let width = match (self, declaration) {
+            (Self::Parent(_), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
+                format_args!("hmap `{parent}`"),
+                port.width,
+                count,
+                port.chan_size,
+            )?
+            .channel_addr_width(),
+            _ => None,
+        };
+        for channel in crate::rtl_state::child_memory_channels(count) {
+            let base = match self {
+                Self::Scope(owner, ..) => {
+                    Expr::ident(owner.offset(&child_memory_interface(parent, channel)))
                 }
-                for channel in channels {
-                    let base = owner.offset(&child_memory_interface(parent, channel));
-                    send(channel, Expr::ident(base))?;
-                }
-            }
-            Self::Parent(connections, ports) => {
-                let width = match (connections.get(parent), declaration) {
-                    (Some(conn), _) => conn.geometry.channel_addr_width(),
-                    // An unused upper hmap retains control registers after flattening.
-                    (None, Some(port)) if count.is_some() => MMapConnection::axi_geometry(
-                        format_args!("hmap `{parent}`"),
-                        port.width,
-                        count,
-                        port.chan_size,
-                    )?
-                    .channel_addr_width(),
-                    _ => None,
-                };
-                for channel in channels {
-                    let base = match width {
-                        Some(bits) => m_axi::channel_base(channel.unwrap_or(0), bits),
-                        None => {
-                            Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent)))
-                        }
-                    };
-                    send(channel, base)?;
-                }
-            }
+                Self::Parent(ports) => match width {
+                    Some(bits) => m_axi::channel_base(channel.unwrap_or(0), bits),
+                    None => Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent))),
+                },
+            };
+            send(channel, base)?;
         }
         Ok(())
     }

@@ -33,7 +33,7 @@ pub fn connect(
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let ports = interfaces.get(task_name);
-    let source = ControlSource::Parent(connections, ports);
+    let source = ControlSource::Parent(ports);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
     let mut positions = HashMap::new();
     for (child_name, idx, instance) in task.invocations() {
