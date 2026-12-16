@@ -13,6 +13,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
+use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Port;
 
 use super::m_axi::channel_info;
@@ -277,7 +278,6 @@ pub struct Bridge {
     pub(crate) enabled: EnabledAxiDirections,
     data_width: u32,
     request_width: u32,
-    connect_optional_axi_ports: bool,
 }
 
 impl Bridge {
@@ -327,8 +327,6 @@ impl Bridge {
             enabled,
             data_width,
             request_width,
-            // The M-AXI pass drives optional address outputs on child buses.
-            connect_optional_axi_ports: false,
         })
     }
 
@@ -347,7 +345,6 @@ impl Bridge {
             enabled: EnabledAxiDirections { read, write: !read },
             data_width,
             request_width,
-            connect_optional_axi_ports: true,
         }
     }
 
@@ -385,7 +382,7 @@ impl Bridge {
         }
     }
 
-    pub(super) fn signals<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (String, u32)> + 'a {
+    fn signals<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (String, u32)> + 'a {
         self.channels.iter().flat_map(move |(&channel, &width)| {
             super::fifos::stream_wires(
                 signal_name(base, channel, ""),
@@ -395,15 +392,27 @@ impl Bridge {
         })
     }
 
-    pub(super) fn instance(
+    /// A child supplies the active wire prefix and its ID width. Idle
+    /// directions bypass any pipeline. Rings drive their own address
+    /// attributes and use the top port directly in both directions.
+    pub(super) fn instantiate(
         &self,
+        module: &mut Declarations<'_>,
         bridge_base: &str,
-        instance_name: &str,
-        active_m_axi_prefix: &str,
-        inactive_m_axi_prefix: &str,
-        wire_id_width: u32,
+        bus: &str,
+        child: Option<(&str, u32)>,
         reset: Expr,
-    ) -> ModuleInstance {
+    ) -> Result<(), tapa_rtl::BuilderError> {
+        for (wire, bits) in self.signals(bridge_base) {
+            module.require_wire(wire, bits)?;
+        }
+        let direct = super::m_axi::wire_prefix(bus);
+        let (active, wire_id_width) = child.unwrap_or((&direct, AXI_ID_WIDTH));
+        let instance_name = if child.is_some() {
+            tapa_ir::async_mmap_bridge_instance_name(bus)
+        } else {
+            format!("{bridge_base}_mmap")
+        };
         let data_width = self.data_width;
         let request_width = self.request_width;
         let max_burst_len = 8192_u32
@@ -433,12 +442,12 @@ impl Bridge {
         // The bridge's AXI side lists writes first.
         for channel in WRITE.into_iter().chain(READ) {
             let channel_prefix = if self.enabled.contains(channel) {
-                active_m_axi_prefix
+                active
             } else {
-                inactive_m_axi_prefix
+                &direct
             };
             for port in channel_info(channel).ports {
-                let connection = if port.is_compact || self.connect_optional_axi_ports {
+                let connection = if port.is_compact || child.is_none() {
                     super::m_axi::slave_signal(
                         channel_prefix,
                         port,
@@ -454,9 +463,12 @@ impl Bridge {
         ports.extend(fifo_portargs(|channel, pin| {
             self.connection(bridge_base, channel, pin)
         }));
-        ModuleInstance::new("async_mmap", instance_name)
-            .with_params(params)
-            .with_ports(ports)
+        module.add_instance(
+            ModuleInstance::new("async_mmap", instance_name)
+                .with_params(params)
+                .with_ports(ports),
+        );
+        Ok(())
     }
 }
 
@@ -676,6 +688,21 @@ mod tests {
         assert_eq!(peek.connection.to_string(), "160'd0");
     }
 
+    fn instantiate(bridge: &Bridge, prefix: &str) -> String {
+        let module = VerilogModule::parse("module top(); endmodule").unwrap();
+        let mut mm = tapa_rtl::mutation::MutableModule::from_parsed(module);
+        bridge
+            .instantiate(
+                &mut mm.declarations(),
+                "chan",
+                "chan",
+                Some((prefix, AXI_ID_WIDTH)),
+                Expr::ident("bridge_reset"),
+            )
+            .unwrap();
+        mm.emit().unwrap()
+    }
+
     #[test]
     fn the_bridge_preserves_element_and_burst_request_counts() {
         for (msb, write_msb, high) in [("95", 63, "32'd1"), ("REQUEST - 1", 71, "24'd0")] {
@@ -692,15 +719,7 @@ mod tests {
             let wires: BTreeMap<_, _> = bridge.signals("chan").collect();
             assert_eq!(wires["chan_read_addr__din"], 96);
             assert_eq!(wires["chan_write_addr__din"], write_msb + 1);
-            let inst = bridge.instance(
-                "chan",
-                "chan__m_axi",
-                "m_axi_chan",
-                "m_axi_chan",
-                AXI_ID_WIDTH,
-                Expr::ident("bridge_reset"),
-            );
-            let rtl = inst.to_string();
+            let rtl = instantiate(&bridge, "m_axi_chan");
             assert!(rtl.contains("ReqLenWidth(32)"), "got:\n{rtl}");
             let write = format!(".write_addr_din({{{high}, chan_write_addr__din}})");
             assert!(rtl.contains(&write), "got:\n{rtl}");
@@ -732,15 +751,7 @@ mod tests {
         )
         .unwrap();
         let bridge = bridge(&module).unwrap();
-        let inst = bridge.instance(
-            "chan",
-            "chan__m_axi",
-            "__tapa_axi_chan_child",
-            "m_axi_chan",
-            AXI_ID_WIDTH,
-            Expr::ident("bridge_reset"),
-        );
-        let text = inst.to_string();
+        let text = instantiate(&bridge, "__tapa_axi_chan_child");
         assert!(text.contains("async_mmap"), "got:\n{text}");
         assert!(!text.contains("ReqLenWidth"), "got:\n{text}");
         assert!(text.contains("DataWidth(512)"), "got:\n{text}");

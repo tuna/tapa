@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use tapa_ir::{ArgCategory, Ring};
 use tapa_protocol::{
     stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
-    HANDSHAKE_RST, HANDSHAKE_START, M_AXI_PREFIX,
+    HANDSHAKE_RST, HANDSHAKE_START,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -98,18 +98,7 @@ pub(super) fn instantiate_rings(
         }
         let bridge = format!("{name}_ring");
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
-        for (wire, bits) in interface.signals(&bridge) {
-            mm.require_wire(wire, bits)?;
-        }
-        let m_axi = format!("{M_AXI_PREFIX}{name}");
-        mm.add_instance(interface.instance(
-            &bridge,
-            &format!("{bridge}_mmap"),
-            &m_axi,
-            &m_axi,
-            AXI_ID_WIDTH,
-            Expr::ident(HANDSHAKE_RST),
-        ));
+        interface.instantiate(mm, &bridge, &ring.port, None, Expr::ident(HANDSHAKE_RST))?;
         let drained = drained_name(&ring.port);
         if !ring.input {
             mm.require_wire(&drained, 1)?;

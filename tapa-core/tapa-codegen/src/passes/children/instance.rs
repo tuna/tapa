@@ -14,7 +14,7 @@ use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::Declarations;
 
 use crate::instance_signals::InstanceSignals;
-use crate::passes::async_mmap::{Bridge, MmapPins};
+use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
 use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, unused_peek};
 use crate::rtl_state::MMapConnection;
@@ -64,39 +64,6 @@ pub(super) fn child_memory_lanes<'a>(
             data_width: conn.bus_width,
             shared_ids,
         })
-}
-
-impl ChildMmap<'_> {
-    fn add_bridge(
-        &self,
-        module: &mut Declarations<'_>,
-        bridge: &Bridge,
-        reset: &Expr,
-    ) -> Result<(), tapa_rtl::BuilderError> {
-        let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
-        // Shared memories have one bridge per slave. Direct memories keep
-        // the floorplanned name and bypass the pipeline for pruned channels.
-        let bus = if self.shared_ids.is_some() {
-            base
-        } else {
-            self.parent
-        };
-        for (wire, bits) in bridge.signals(base) {
-            module.require_wire(wire, bits)?;
-        }
-        module.add_instance(
-            bridge.instance(
-                base,
-                &tapa_ir::async_mmap_bridge_instance_name(bus),
-                &self.prefix,
-                &m_axi::wire_prefix(bus),
-                self.shared_ids
-                    .map_or(tapa_protocol::AXI_ID_WIDTH, |(wire, _)| wire),
-                reset.clone(),
-            ),
-        );
-        Ok(())
-    }
 }
 
 /// One invocation with its borrowed bindings and RTL signals.
@@ -261,7 +228,20 @@ impl ChildMmap<'_> {
                     self.data_width,
                     port_args,
                 ) {
-                    self.add_bridge(parent, &bridge, reset)?;
+                    // Shared slaves own a bridge each. Direct bridges keep the
+                    // top port's identity even when their wires are routed.
+                    let (bus, width) = self
+                        .shared_ids
+                        .map_or((self.parent, tapa_protocol::AXI_ID_WIDTH), |(wire, _)| {
+                            (base, wire)
+                        });
+                    bridge.instantiate(
+                        parent,
+                        base,
+                        bus,
+                        Some((&self.prefix, width)),
+                        reset.clone(),
+                    )?;
                 }
             }
         }
