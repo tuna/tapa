@@ -1,11 +1,11 @@
 use memmap2::MmapRaw;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub struct MmapSegment {
     path: PathBuf,
     mmap: MmapRaw,
-    owner: bool,
+    owner: AtomicBool,
 }
 
 impl MmapSegment {
@@ -33,7 +33,7 @@ impl MmapSegment {
         Ok(Self {
             mmap,
             path,
-            owner: true,
+            owner: AtomicBool::new(true),
         })
     }
 
@@ -46,7 +46,7 @@ impl MmapSegment {
         Ok(Self {
             mmap: MmapRaw::map_raw(&file)?,
             path,
-            owner: false,
+            owner: AtomicBool::new(false),
         })
     }
 
@@ -54,12 +54,17 @@ impl MmapSegment {
         &self.path
     }
 
-    /// Removes the file behind a segment this process created now rather
-    /// than on drop, for a process that may exit without dropping it; the
-    /// mapping stays usable.
+    /// Releases an owned name while keeping the mapping usable. Call this
+    /// before exiting if drop may never run. A missing name counts as
+    /// success. Other errors allow a later retry, including on drop.
     pub fn unlink(&self) {
-        if self.owner {
-            let _ = std::fs::remove_file(&self.path);
+        // Claim the name before removing it. Another segment can reuse
+        // the path as soon as removal succeeds.
+        if self.owner.swap(false, Ordering::Relaxed)
+            && std::fs::remove_file(&self.path)
+                .is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
+        {
+            self.owner.store(true, Ordering::Relaxed);
         }
     }
 
@@ -140,6 +145,19 @@ mod tests {
         assert_eq!(seg.path(), path);
         drop(seg);
         assert!(!path.exists(), "shm file should be unlinked on drop");
+    }
+
+    #[test]
+    fn explicit_unlink_relinquishes_the_name() {
+        let first = MmapSegment::create("test_release", 16).expect("create");
+        let path = first.path().to_owned();
+        first.unlink();
+        let replacement = MmapSegment::create_at(path.clone(), 32).expect("reuse");
+        first.unlink();
+        drop(first);
+        assert_eq!(std::fs::metadata(&path).expect("replacement").len(), 32);
+        drop(replacement);
+        assert!(!path.exists(), "the new owner removes its own file");
     }
 
     #[test]

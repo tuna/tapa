@@ -639,6 +639,9 @@ and mmap interfaces for software simulation.
 
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
   exchanged with simulator processes. Only the creator unlinks a segment.
+  Once cleanup removes a name or finds it missing, the mapping stays
+  live and subsequent cleanup leaves any replacement file intact.
+  Other errors keep the name owned so a later cleanup can retry.
   If a reused process ID encounters an occupied name, the creator tries
   the next counter value without touching the existing file.
   Ownership starts when the file is created, so a failure while sizing,
