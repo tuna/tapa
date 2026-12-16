@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::graph::RING_SHAPE_SUFFIX;
+use tapa_ir::port::channel_index;
 use tapa_ir::{ArgCategory, Port, Target};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_xilinx::{KernelXmlPort, PortCategory};
@@ -33,8 +34,8 @@ pub(super) fn build_kernel_xml_ports(
             .flat_map(|p| p.kernel_arg_names(target))
             .collect::<BTreeSet<_>>()
     });
-    let mut overrides = hmap_buses(ports, m_axi_bases);
-    let mut out = Vec::<KernelXmlPort>::new();
+    let (buses, overrides) = hmap_buses(ports, m_axi_bases);
+    let mut out = Vec::with_capacity(ports.len());
     for (index, port) in ports.iter().enumerate() {
         let category = match port.cat {
             // A ring in device memory, at the argument's own M-AXI port.
@@ -49,7 +50,7 @@ pub(super) fn build_kernel_xml_ports(
                 PortCategory::OStream
             }
         };
-        let emit = |name: String| {
+        let mut emit = |name: String| {
             let width = if category == PortCategory::MAxi {
                 m_axi_bases.get(name.as_str()).copied().flatten()
             } else {
@@ -79,8 +80,10 @@ pub(super) fn build_kernel_xml_ports(
                 ctype,
             });
         };
-        if let Some(buses) = overrides.remove(&index) {
-            buses.into_iter().map(str::to_owned).for_each(emit);
+        if let Some(range) = overrides.get(index).filter(|r| !r.is_empty()) {
+            for &name in &buses[range.clone()] {
+                emit(name.to_owned());
+            }
         } else {
             port.kernel_arg_names(target).for_each(emit);
         }
@@ -95,50 +98,53 @@ pub(super) fn build_kernel_xml_ports(
 fn hmap_buses<'a>(
     ports: &[Port],
     m_axi_bases: &BTreeMap<&'a str, Option<u32>>,
-) -> BTreeMap<usize, Vec<&'a str>> {
-    let mut overrides = BTreeMap::new();
-    let mut claimed = BTreeSet::new();
+) -> (Vec<&'a str>, Vec<std::ops::Range<usize>>) {
+    // Only canonical decimal suffixes are channel indices. Sorting by
+    // this key keeps the live lanes of a sparse hmap in one numeric range
+    // and still gives every exact bus name a unique position.
+    fn lane(name: &str) -> (&str, Option<u32>) {
+        name.rsplit_once('_')
+            .and_then(|(base, digits)| channel_index(digits).map(|i| (base, Some(i))))
+            .unwrap_or((name, None))
+    }
+    let channels = |p: &Port| p.chan_count.filter(|&n| n > 0 && p.cat.is_mmap_like());
+    if m_axi_bases.is_empty() || !ports.iter().any(|p| channels(p).is_some()) {
+        return Default::default();
+    }
+    let mut buses: Vec<_> = m_axi_bases.keys().map(|&name| (lane(name), name)).collect();
+    buses.sort_unstable();
+    let mut claimed = vec![false; buses.len()];
+    let mut overrides = vec![0..0; ports.len()];
     let mut hmaps = Vec::new();
     for (index, port) in ports.iter().enumerate() {
         if port.cat.is_mmap_like() || port.ring.is_some() {
             let base = sanitize_array_name(&port.name);
-            let count = port.chan_count.unwrap_or(0);
-            if count > 0 && port.cat.is_mmap_like() {
-                hmaps.push((base, count, index));
-            } else if let Some((&bus, _)) = m_axi_bases.get_key_value(base.as_str()) {
-                claimed.insert(bus);
+            let direct = buses.binary_search_by_key(&lane(&base), |p| p.0);
+            if let Some(count) = channels(port) {
+                hmaps.push((base, count, index, direct));
+            } else if let Ok(i) = direct {
+                claimed[i] = true;
             }
         }
     }
     hmaps.sort_unstable();
-    // A sparse hmap can have far more declared channels than live buses.
-    // Only exact spellings emitted by kernel_arg_names are channel names.
-    let channels: BTreeMap<_, _> = m_axi_bases
-        .keys()
-        .filter_map(|&name| {
-            let (base, digits) = name.rsplit_once('_')?;
-            Some(((base, tapa_ir::port::channel_index(digits)?), name))
-        })
-        .collect();
-    for (base, count, index) in hmaps {
-        let mut live = channels
-            .range((base.as_str(), 0)..(base.as_str(), count))
-            .map(|(_, &name)| name)
-            .peekable();
-        // Preserve explicitly shared masters when no numbered bus exists.
-        if let Some((&bus, _)) = m_axi_bases.get_key_value(base.as_str()) {
-            if !claimed.contains(bus) || live.peek().is_none() {
-                overrides.insert(index, vec![bus]);
+    for (base, count, index, direct) in hmaps {
+        // A free direct bus wins. A shared one is the fallback when
+        // no numbered lane is live.
+        if let Ok(i) = direct {
+            overrides[index] = i..i + 1;
+            if !claimed[i] {
                 continue;
             }
         }
-        if live.peek().is_some() {
-            let buses = live.collect::<Vec<_>>();
-            claimed.extend(buses.iter().copied());
-            overrides.insert(index, buses);
+        let [start, end] =
+            [0, count].map(|limit| buses.partition_point(|p| p.0 < (base.as_str(), Some(limit))));
+        if start != end {
+            claimed[start..end].fill(true);
+            overrides[index] = start..end;
         }
     }
-    overrides
+    (buses.into_iter().map(|(_, name)| name).collect(), overrides)
 }
 
 /// Add `HAS_BURST=0` and `SUPPORTS_NARROW_BURST=0` to each `m_axi` port.
