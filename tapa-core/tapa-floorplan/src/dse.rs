@@ -117,7 +117,7 @@ pub fn explore(
         source,
     })?;
     let solver = CbcSolver::new();
-    sweep_with(options, &plan.device, plan.strategy(), |caps| {
+    sweep_with(options, plan.device, plan.strategy(), |caps| {
         plan.exact(caps, &solver)
     })
 }

@@ -100,6 +100,7 @@ fn all_devices() -> Result<&'static [Device], SelectError> {
 
 fn matches_part(device: &Device, query: &str) -> bool {
     query.eq_ignore_ascii_case(&device.key)
+        || (query.eq_ignore_ascii_case("v80") && device.key == "v80_service")
         || part_family(query).eq_ignore_ascii_case(part_family(&device.part_num))
 }
 
@@ -125,14 +126,14 @@ pub fn select_device_with_shell(
     part_num: &str,
     shell: Option<&str>,
 ) -> Result<Device, SelectError> {
+    table(part_num, shell).cloned()
+}
+
+/// Planner and XDC queries can use the validated catalog entry directly.
+pub(crate) fn table(part_num: &str, shell: Option<&str>) -> Result<&'static Device, SelectError> {
     let devices = all_devices()?;
     let find = |name: &str| {
         let query = name.trim();
-        let query = if query.eq_ignore_ascii_case("v80") {
-            "v80_service"
-        } else {
-            query
-        };
         devices
             .iter()
             .find(|d| matches_part(d, query))
@@ -147,9 +148,9 @@ pub fn select_device_with_shell(
     };
     let device = find(part_num)?;
     match (device.key.as_str(), shell) {
-        (_, None) => Ok(device.clone()),
-        ("v80_service" | "v80_compute", Some("service")) => find("v80_service").cloned(),
-        ("v80_service" | "v80_compute", Some("compute")) => find("v80_compute").cloned(),
+        (_, None) => Ok(device),
+        ("v80_service" | "v80_compute", Some("service")) => find("v80_service"),
+        ("v80_service" | "v80_compute", Some("compute")) => find("v80_compute"),
         (_, Some(shell)) => Err(SelectError::ShellMismatch {
             shell: shell.to_owned(),
             part_num: part_num.to_owned(),

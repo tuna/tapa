@@ -15,7 +15,7 @@ use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
 use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::Device;
-use crate::device::select::select_device;
+use crate::device::select;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
 use crate::partition::ilp::{floorplan, resolve_strategy, Utilization, MAX_USAGE_LIMIT};
@@ -115,7 +115,7 @@ impl Solver for CountingSolver<'_> {
 
 /// Immutable inputs shared by placement and routing across all caps.
 pub struct PreparedPlan {
-    pub device: Device,
+    pub device: &'static Device,
     graph: FloorGraph,
     options: PlanOptions,
     solve_opts: SolveOpts,
@@ -129,7 +129,7 @@ impl PreparedPlan {
     ) -> Result<Self, PlanError> {
         options.validate()?;
         let (device, graph) = prepare_plan(state, inputs)?;
-        options.partition_strategy = resolve_strategy(&graph, &device, options.partition_strategy);
+        options.partition_strategy = resolve_strategy(&graph, device, options.partition_strategy);
         let solve_opts = SolveOpts {
             time_limit: Some(Duration::from_secs(options.max_seconds)),
             threads: Some(options.threads),
@@ -196,7 +196,7 @@ impl PreparedPlan {
         routing: &dyn Solver,
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
-        let device = &self.device;
+        let device = self.device;
         let (mut assignment, caps) = floorplan(
             graph,
             device,
@@ -226,10 +226,12 @@ impl PreparedPlan {
     }
 }
 
-/// The table for the synthesized part, refined to a SLASH shell when the
-/// platform names one (`slash_v80_service` → `service`). Other platforms
-/// leave the part-only default: the service shell on V80.
-fn device_for_state(state: &WorkState) -> Result<Device, PlanError> {
+fn prepare_plan(
+    state: &WorkState,
+    inputs: &PlanInputs,
+) -> Result<(&'static Device, FloorGraph), PlanError> {
+    // Resolve a named SLASH shell. Other platforms keep the part-only
+    // default (service on V80).
     let part = state.flow.part_num.as_deref().ok_or(PlanError::NoPartNum)?;
     let shell = state
         .flow
@@ -237,12 +239,8 @@ fn device_for_state(state: &WorkState) -> Result<Device, PlanError> {
         .as_deref()
         .filter(|platform| platform.starts_with("slash_"))
         .map(|platform| platform.strip_prefix("slash_v80_").unwrap_or(platform));
-    Ok(crate::device::select_device_with_shell(part, shell)?)
-}
-
-fn prepare_plan(state: &WorkState, inputs: &PlanInputs) -> Result<(Device, FloorGraph), PlanError> {
-    let device = device_for_state(state)?;
-    validate_platform(state, &device, !inputs.memory.is_empty())?;
+    let device = select::table(part, shell)?;
+    validate_platform(state, device, !inputs.memory.is_empty())?;
     // A bank the platform reaches through the NoC from every slot anchors
     // nothing; any other bank anchors to the one slot that carries it.
     let mut noc_banks = std::collections::BTreeSet::new();
@@ -271,7 +269,7 @@ fn prepare_plan(state: &WorkState, inputs: &PlanInputs) -> Result<(Device, Floor
     // empty upper tasks need controllers, although they have no flat leaves.
     let active_control = inputs.control.filter(|_| projection.occurrences.len() > 1);
     let control_anchor = active_control
-        .map(|control| select_control_anchor(&device, control))
+        .map(|control| select_control_anchor(device, control))
         .transpose()?
         .flatten();
     let graph = FloorGraph::build_with_projection(
@@ -339,8 +337,8 @@ fn validate_platform(
 /// For a task and a local FIFO that share a sanitized RTL name, use
 /// [`render_xdc_with_top`] to identify the owner of the FIFO hierarchy.
 pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
-    let device = select_device(&result.device)?;
-    Ok(xdc::emit_xdc(result, &device)?)
+    let device = select::table(&result.device, None)?;
+    Ok(xdc::emit_xdc(result, device)?)
 }
 
 /// Render XDC using the flattened top task from the same physical design.
@@ -349,13 +347,14 @@ pub fn render_xdc_with_top(
     result: &FloorplanResult,
     flat_top: &tapa_ir::Task,
 ) -> Result<String, RenderXdcError> {
-    let device = select_device(&result.device)?;
-    Ok(xdc::emit_xdc_with_top(result, &device, Some(flat_top))?)
+    let device = select::table(&result.device, None)?;
+    Ok(xdc::emit_xdc_with_top(result, device, Some(flat_top))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::select_device;
     use crate::graph::fixtures;
     use crate::partition::ilp::IlpError;
     use crate::pipeline::plan::PipelineError;
