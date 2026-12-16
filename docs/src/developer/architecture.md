@@ -643,7 +643,10 @@ Both backends warn about writes that would truncate on the elaborated
 AXI-Lite port. XSim checks the port in SystemVerilog and Verilator
 supplies the bounds in its generated header.
 
-Verilator setup writes the testbench with conventional C++ identifiers.
+Verilator stages a private copy of each input before changing assignments
+or replacing protected IP. Reusing a simulation directory replaces any
+existing links at those input paths and leaves their targets untouched.
+The testbench starts with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.
 Escaped pin spellings never rename the host buffer or stream. Both

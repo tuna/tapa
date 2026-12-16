@@ -95,7 +95,22 @@ impl SimRunner for VerilatorRunner {
         std::fs::create_dir_all(&rtl_dir)?;
         for f in spec.verilog_files.iter().chain(spec.tcl_files.iter()) {
             if let Some(fname) = f.file_name() {
-                std::fs::copy(f, rtl_dir.join(fname))?;
+                // IP replacement and assignment rewrites need a private inode
+                // even when an old work directory links back to the input.
+                // Avoid copy_file_range, which can expose zeroed RTL on ZFS.
+                let source = std::fs::metadata(f)?;
+                if !source.is_file() {
+                    return Err(CosimError::Metadata(format!(
+                        "expected a regular file at {}",
+                        f.display()
+                    )));
+                }
+                let mut input = std::fs::File::open(f)?;
+                let mut copy = tempfile::NamedTempFile::new_in(&rtl_dir)?;
+                std::io::copy(&mut input as &mut dyn std::io::Read, &mut copy)?;
+                copy.as_file().set_permissions(source.permissions())?;
+                copy.persist(rtl_dir.join(fname))
+                    .map_err(std::io::Error::from)?;
             }
         }
         prepare_rtl(&rtl_dir)
@@ -803,32 +818,37 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
     #[test]
     fn generates_behavioral_replacement_files_in_rtl_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let wrapper = include_str!("../../testdata/Add_fadd_32ns_32ns_32_7_full_dsp_1.v");
-        let tcl = include_str!("../../testdata/Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.tcl");
-        std::fs::write(
-            tmp.path().join("Add_fadd_32ns_32ns_32_7_full_dsp_1.v"),
-            wrapper,
-        )
-        .expect("write wrapper");
-        std::fs::write(
-            tmp.path().join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.tcl"),
-            tcl,
-        )
-        .expect("write tcl");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let mut spec = KernelSpec::new("Add".into(), crate::metadata::Mode::Hls, Vec::new());
+        spec.verilog_files
+            .push(data.join("Add_fadd_32ns_32ns_32_7_full_dsp_1.v"));
+        spec.tcl_files
+            .push(data.join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.tcl"));
+        let run = |spec: &KernelSpec| {
+            VerilatorRunner {
+                dpi_lib: PathBuf::new(),
+            }
+            .prepare(spec, &CosimContext::default(), tmp.path())
+            .unwrap();
+        };
 
-        let path = tmp.path().join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv");
-        prepare_rtl(tmp.path()).expect("generate absent model");
+        let name = "Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv";
+        let path = tmp.path().join("rtl").join(name);
+        run(&spec);
         let model = std::fs::read_to_string(&path).unwrap();
         assert!(model.contains("module Add_fadd_32ns_32ns_32_7_full_dsp_1_ip"));
         assert!(model.contains("import \"DPI-C\" function int unsigned fp32_add"));
 
-        // The original stub's NBA rewrite must never undo model generation.
-        std::fs::write(
-            &path,
-            "`pragma protect\nalways @(*) begin\n    x <= a;\nend\n",
-        )
-        .unwrap();
-        prepare_rtl(tmp.path()).expect("replace protected stub");
+        // An earlier simulation can leave an alias of a protected input.
+        // Rewriting its NBA and replacing the stub must leave the source intact.
+        let original = "`pragma protect\nalways @(*) begin\n    x <= a;\nend\n";
+        let stub = tmp.path().join(name);
+        std::fs::write(&stub, original).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::hard_link(&stub, &path).unwrap();
+        spec.verilog_files.push(stub.clone());
+        run(&spec);
+        assert_eq!(std::fs::read_to_string(stub).unwrap(), original);
         assert_eq!(std::fs::read_to_string(path).unwrap(), model);
     }
 }
