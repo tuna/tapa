@@ -277,12 +277,13 @@ End
             "got {err}"
         );
 
-        let recorder =
-            crate::solver::fingerprint::RecordingSolver::new(crate::solver::CbcSolver::new());
+        let solver = crate::solver::CbcSolver::new();
+        let recorder = crate::solver::fingerprint::RecordingSolver::recording(&solver);
         assert!(matches!(
             crate::solver::Solver::solve(&recorder, &model, &crate::solver::SolveOpts::default()),
             Err(SolverError::InvalidModel(_))
         ));
+        assert_eq!(recorder.calls(), 1);
         assert!(recorder.into_records().is_empty());
 
         let mut model = LpModel::new();

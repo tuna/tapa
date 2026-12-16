@@ -21,7 +21,7 @@ use crate::graph::{ControlInterface, FloorGraph, MemoryInterface};
 use crate::partition::ilp::{resolve_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
-use crate::solver::{CbcSolver, SolveOpts, Solver};
+use crate::solver::{fingerprint::RecordingSolver, CbcSolver, SolveOpts, Solver};
 use crate::xdc;
 
 pub const EXACT_DSE_CAP_SCALE: u32 = 1_000_000_000;
@@ -89,38 +89,8 @@ pub fn plan_with_stream_widths(
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<FloorplanResult, PlanError> {
     let solver = CbcSolver::new();
-    prepare_plan(state, *options, inputs, width)?.solve(&solver, &solver)
-}
-
-/// A pass-through [`Solver`](Solver) that counts invocations, so
-/// a plan can report how many times it paid `max_seconds`.
-struct CountingSolver<'a> {
-    inner: &'a dyn Solver,
-    calls: std::cell::Cell<usize>,
-}
-
-impl<'a> CountingSolver<'a> {
-    fn new(inner: &'a dyn Solver) -> Self {
-        Self {
-            inner,
-            calls: std::cell::Cell::new(0),
-        }
-    }
-
-    fn count(&self) -> usize {
-        self.calls.get()
-    }
-}
-
-impl Solver for CountingSolver<'_> {
-    fn solve(
-        &self,
-        model: &crate::solver::LpModel,
-        opts: &SolveOpts,
-    ) -> Result<crate::solver::LpSolution, crate::solver::SolverError> {
-        self.calls.set(self.calls.get() + 1);
-        self.inner.solve(model, opts)
-    }
+    let phase = || RecordingSolver::counting(&solver);
+    prepare_plan(state, *options, inputs, width)?.solve(&phase(), &phase())
 }
 
 /// Immutable inputs shared by placement and routing across all caps.
@@ -156,8 +126,8 @@ impl<'d> PreparedPlan<'d> {
     // Fingerprint instrumentation records the two phases separately.
     fn solve(
         &self,
-        placement: &dyn Solver,
-        routing: &dyn Solver,
+        placement: &RecordingSolver<'_>,
+        routing: &RecordingSolver<'_>,
     ) -> Result<FloorplanResult, PlanError> {
         let base = self.options.usage_limit;
         let ceiling = self
@@ -169,14 +139,11 @@ impl<'d> PreparedPlan<'d> {
             self.graph.vertices().len(), self.device.key, self.strategy(),
         );
         // The time limit applies to each invocation, including retries.
-        let placement = CountingSolver::new(placement);
-        let routing = CountingSolver::new(routing);
-        let result =
-            self.place_and_route(Utilization::Retry { base, ceiling }, &placement, &routing);
+        let result = self.place_and_route(Utilization::Retry { base, ceiling }, placement, routing);
         log::info!(
             "floorplan issued {} placement and {} routing solves, each capped at {}s",
-            placement.count(),
-            routing.count(),
+            placement.calls(),
+            routing.calls(),
             self.options.max_seconds,
         );
         result

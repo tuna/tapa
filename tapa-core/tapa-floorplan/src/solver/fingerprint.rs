@@ -21,7 +21,7 @@
 //! handful of models per design, pairwise collision odds are astronomically
 //! below the structural differences this gate hunts for.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
 use super::model::{LinExpr, LpModel, VarKind};
@@ -147,37 +147,50 @@ fn var_domains_hash(model: &LpModel) -> String {
     hex64(state)
 }
 
-/// A [`Solver`] decorator that fingerprints every model it is asked to
-/// solve, then delegates to a real solver. The plan's solve outcomes are
-/// untouched: the recording rides along.
-pub struct RecordingSolver<S: Solver> {
-    inner: S,
-    solved: RefCell<Vec<SolveFingerprint>>,
+/// Count every solve in a phase, with full model fingerprints on request.
+pub struct RecordingSolver<'a> {
+    inner: &'a dyn Solver,
+    calls: Cell<usize>,
+    solved: Option<RefCell<Vec<SolveFingerprint>>>,
 }
 
-impl<S: Solver> RecordingSolver<S> {
-    /// Wrap `inner`, recording each model before delegating the solve.
-    pub fn new(inner: S) -> Self {
+impl<'a> RecordingSolver<'a> {
+    pub fn counting(inner: &'a dyn Solver) -> Self {
         Self {
             inner,
-            solved: RefCell::new(Vec::new()),
+            calls: Cell::new(0),
+            solved: None,
         }
     }
 
-    /// The recorded fingerprints in solve order.
+    pub fn recording(inner: &'a dyn Solver) -> Self {
+        Self {
+            solved: Some(RefCell::default()),
+            ..Self::counting(inner)
+        }
+    }
+
+    /// An invocation counts even if the model or the solver fails.
+    pub fn calls(&self) -> usize {
+        self.calls.get()
+    }
+
     pub fn into_records(self) -> Vec<SolveFingerprint> {
-        self.solved.into_inner()
+        self.solved.unwrap_or_default().into_inner()
     }
 }
 
-impl<S: Solver> Solver for RecordingSolver<S> {
+impl Solver for RecordingSolver<'_> {
     fn solve(&self, model: &LpModel, opts: &SolveOpts) -> Result<LpSolution, SolverError> {
-        let index = self.solved.borrow().len();
-        let mut fingerprint = SolveFingerprint::of_model(model, index)?;
+        self.calls.set(self.calls.get() + 1);
+        let Some(solved) = &self.solved else {
+            return self.inner.solve(model, opts);
+        };
+        let mut fingerprint = SolveFingerprint::of_model(model, solved.borrow().len())?;
         let solution = self.inner.solve(model, opts)?;
         fingerprint.solve_status = status_str(solution.status);
         fingerprint.solve_objective = solution.objective;
-        self.solved.borrow_mut().push(fingerprint);
+        solved.borrow_mut().push(fingerprint);
         Ok(solution)
     }
 }
