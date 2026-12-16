@@ -68,6 +68,8 @@ class TreeFileBuffer {
   std::optional<std::string> Render(std::string* error) const;
 
  private:
+  std::string LineMarker(clang::SourceLocation at, bool new_line,
+                         llvm::StringRef generated = {}) const;
   clang::SourceManager& sm_;
   clang::Rewriter& rewriter_;
   std::set<clang::FileID> files_;

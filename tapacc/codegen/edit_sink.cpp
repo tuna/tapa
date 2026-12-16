@@ -41,58 +41,48 @@ static std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
 
 // ── Per-file buffer with #line re-snap ────────────────────────────────────
 
-namespace {
-
-// Writes the identity of original text at `loc`. In an ordinary file the
-// mirror keeps using its canonical physical path. If a user #line directive
-// remaps either component, the presumed identity is authoritative so the
-// generated marker preserves both __FILE__ and __LINE__.
-void WriteOriginalLineIdentity(llvm::raw_ostream& os,
-                               const clang::SourceManager& sm,
-                               clang::SourceLocation loc,
-                               const std::string& physical_path) {
-  const clang::PresumedLoc presumed = sm.getPresumedLoc(loc);
-  const clang::PresumedLoc physical =
-      sm.getPresumedLoc(loc, /*UseLineDirectives=*/false);
-  const bool remapped =
-      presumed.isValid() &&
-      (!physical.isValid() || presumed.getLine() != physical.getLine() ||
-       llvm::StringRef(presumed.getFilename()) != physical.getFilename());
-  if (remapped) {
-    os << presumed.getLine() << " \"" << presumed.getFilename() << "\"";
-    return;
+// Synthetic text always uses the canonical path. For user text, honor
+// #line when it changes either component of the physical identity.
+std::string TreeFileBuffer::LineMarker(clang::SourceLocation at, bool new_line,
+                                       llvm::StringRef generated) const {
+  const auto presumed = sm_.getPresumedLoc(at);
+  const auto line =
+      presumed.isValid() ? presumed.getLine() : sm_.getSpellingLineNumber(at);
+  llvm::StringRef path = abs_path_;
+  if (generated.empty() && presumed.isValid()) {
+    const auto physical = sm_.getPresumedLoc(at, /*UseLineDirectives=*/false);
+    if (!physical.isValid() || line != physical.getLine() ||
+        llvm::StringRef(presumed.getFilename()) != physical.getFilename())
+      path = presumed.getFilename();
   }
-  os << (presumed.isValid() ? presumed.getLine()
-                            : sm.getSpellingLineNumber(loc))
-     << " \"" << physical_path << "\"";
+  std::string marker;
+  // 26 bytes cover the directive, ten digits and the synthetic prefix.
+  marker.reserve(path.size() + generated.size() + 26);
+  llvm::raw_string_ostream out(marker);
+  if (new_line) out << '\n';
+  out << "#line " << line << " \"";
+  if (!generated.empty()) out << "tapa:";
+  out << path << "\"\n" << generated;
+  return marker;
 }
-
-}  // namespace
 
 bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
                                            llvm::StringRef text) {
   const auto begin = range.getBegin();
   if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  const auto composed = range.isCharRange() && begin == range.getEnd()
-                            ? SyntheticLead(begin, text)
-                            : text.str();
-  const auto length = ReplaceFileRange(rewriter_, range, composed);
-  return length && ResnapAfterEdit(begin, *length, composed);
+  std::string generated;
+  if (range.isCharRange() && begin == range.getEnd()) {
+    generated = SyntheticLead(begin, text);
+    text = generated;
+  }
+  const auto length = ReplaceFileRange(rewriter_, range, text);
+  return length && ResnapAfterEdit(begin, *length, text);
 }
 
 std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
                                           llvm::StringRef text) const {
-  if (!begin.isFileID() || text.empty() || !text.contains('\n')) {
-    return text.str();
-  }
-  // The leading newline keeps the marker on its own line whatever precedes
-  // the anchor; the trailing one ends it. The anchor's presumed line names
-  // the same user construct even when a #line directive remapped it.
-  const clang::PresumedLoc presumed = sm_.getPresumedLoc(begin);
-  const unsigned line = presumed.isValid() ? presumed.getLine()
-                                           : sm_.getSpellingLineNumber(begin);
-  return "\n#line " + std::to_string(line) + " \"tapa:" + abs_path_ + "\"\n" +
-         text.str();
+  if (!begin.isFileID() || !text.contains('\n')) return text.str();
+  return LineMarker(begin, /*new_line=*/true, text);
 }
 
 bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
@@ -108,38 +98,16 @@ bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
   if (files_.size() > 1) edits_.push_back({begin_offset, end_offset, file});
   if (old_lines == llvm::count(text, '\n')) return true;  // count preserved
 
-  // The marker must start its own line and pin the line number of the
-  // original character that follows the edit, in original coordinates
-  // (every line-count change re-snaps immediately, so original numbering
-  // stays the truth no matter what earlier edits did physically).
-  const llvm::StringRef rest = original.substr(
-      std::min(end_offset, static_cast<unsigned>(original.size())));
-  if (rest.empty()) return true;  // nothing follows the edit
-  unsigned marker_offset = end_offset;
-  if (rest.front() == '\n') {
-    // The edit ends exactly at a line boundary: pin the NEXT line from its
-    // own start (the unchanged newline already terminates the last written
-    // line).
-    if (rest.size() == 1) return true;  // only the final newline follows
-    marker_offset = end_offset + 1;
-  }
-  const clang::SourceLocation at =
-      sm_.getLocForStartOfFile(file).getLocWithOffset(marker_offset);
-  if (files_.size() > 1) edits_.push_back({marker_offset, marker_offset, file});
-  std::string marker;
-  llvm::raw_string_ostream os(marker);
-  // The marker always starts its own line, unconditionally: another edit
-  // recorded at the same offset (a helper's inline attribute, a guard edge)
-  // can be emitted ahead of it, and a `#line` directive glued to prior
-  // text is a syntax error. A leading blank line is legal and harmless;
-  // pins are absolute.
-  os << (begin_offset > 0 ? "\n" : "") << "#line ";
-  WriteOriginalLineIdentity(os, sm_, at, abs_path_);
-  os << "\n";
-  // InsertTextAfter, not Before: an edit at the same offset (a pure
-  // insertion's own marker) must land after the inserted text, and
-  // RewriteBuffer maps equal offsets through that flag.
-  rewriter_.InsertTextAfter(at, marker);
+  // If the original newline remains, pin the next line from its start.
+  // No marker is needed when nothing else follows the edit.
+  const unsigned marker =
+      end_offset + original.substr(end_offset).starts_with('\n');
+  if (marker >= original.size()) return true;
+  const auto at = sm_.getLocForStartOfFile(file).getLocWithOffset(marker);
+  if (files_.size() > 1) edits_.push_back({marker, marker, file});
+  // Earlier edits at this offset must precede the marker. They can end
+  // mid-line, so keep the directive on its own line.
+  rewriter_.InsertTextAfter(at, LineMarker(at, begin_offset != 0));
   return true;
 }
 
