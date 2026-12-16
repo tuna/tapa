@@ -21,6 +21,8 @@ pub struct ArtifactManifest {
     /// The subset of `files` keys holding the embedded support assets
     /// (case-invariant; everything else is design-specific).
     support_asset_paths: BTreeSet<String>,
+    /// Generated crossbar wrappers, keyed by (slaves, channels).
+    pub(crate) crossbars: BTreeSet<(u32, u32)>,
 }
 
 impl ArtifactManifest {
@@ -33,6 +35,7 @@ impl ArtifactManifest {
             files.insert(format!("rtl/{name}"), text);
         }
         Self {
+            crossbars: BTreeSet::new(),
             support_asset_paths: files.keys().cloned().collect(),
             files,
         }

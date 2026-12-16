@@ -81,12 +81,9 @@ pub(crate) fn build_m_axi_ports(
 }
 
 /// Build crossbar module name: `axi_crossbar_{slaves}x{channels}`.
-pub(crate) fn crossbar_module_name(conn: &MMapConnection) -> String {
-    format!(
-        "axi_crossbar_{}x{}",
-        conn.slave_count(),
-        conn.channel_count()
-    )
+fn crossbar_module_name(conn: &MMapConnection) -> String {
+    let (slaves, channels) = (conn.slave_count(), conn.channel_count());
+    format!("axi_crossbar_{slaves}x{channels}")
 }
 
 /// Translate the IR's channel name to the RTL protocol vocabulary.
@@ -121,13 +118,13 @@ pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
 
 /// The reusable wrapper declares each parameter with a shape-only default.
 /// Each parent supplies its own bus geometry and nested thread counts.
-fn crossbar_parameters(conn: &MMapConnection, rtl: &mut String) -> Vec<ParamArg> {
+fn crossbar_parameters(conn: &MMapConnection) -> (String, Vec<ParamArg>) {
+    let mut defaults = String::new();
     let mut params = Vec::new();
     let mut declare = |param: ParamArg, default: &dyn fmt::Display| {
-        if !params.is_empty() {
-            rtl.push(',');
-        }
-        let _ = write!(rtl, "\n  parameter {} = {default}", param.param_name);
+        let comma = if params.is_empty() { "" } else { "," };
+        let name = &param.param_name;
+        let _ = write!(defaults, "{comma}\n  parameter {name} = {default}");
         params.push(param);
     };
     declare(ParamArg::int("DATA_WIDTH", conn.bus_width), &32);
@@ -163,7 +160,7 @@ fn crossbar_parameters(conn: &MMapConnection, rtl: &mut String) -> Vec<ParamArg>
             &"32'd1",
         );
     }
-    params
+    (defaults, params)
 }
 
 /// Downstream crossbar wires use the compact interface with the slave ID width.
@@ -262,15 +259,12 @@ pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), Code
 
 /// Wrapper pins are grouped by interface, core pins by AXI signal.
 /// Declare masters first, then connect the core in slave-first order.
-fn generate_crossbar_rtl(conn: &MMapConnection) -> (String, Vec<ParamArg>) {
-    let name = crossbar_module_name(conn);
-    let slaves = conn.slave_count();
-    let channels = conn.channel_count();
+fn generate_crossbar_rtl(conn: &MMapConnection, name: &str, defaults: &str) -> String {
+    let (slaves, channels) = (conn.slave_count(), conn.channel_count());
     let mut rtl = format!(
-        "// Auto-generated AXI crossbar: {slaves} slaves x {channels} channels\nmodule {name} #("
+        "// Auto-generated AXI crossbar: {slaves} slaves x {channels} channels\n\
+         module {name} #({defaults}\n) (\n  input wire clk,\n  input wire rst"
     );
-    let params = crossbar_parameters(conn, &mut rtl);
-    rtl.push_str("\n) (\n  input wire clk,\n  input wire rst");
     let master = crossbar_side(&mut rtl, channels, true);
     let slave = crossbar_side(&mut rtl, slaves, false);
 
@@ -305,7 +299,7 @@ fn generate_crossbar_rtl(conn: &MMapConnection) -> (String, Vec<ParamArg>) {
     core.ports.extend(slave);
     core.ports.extend(master);
     let _ = write!(rtl, "\n);\n\n{core}\nendmodule //{name}");
-    (rtl, params)
+    rtl
 }
 
 fn replicate(count: impl Into<u64>, value: impl fmt::Display) -> Expr {
@@ -452,11 +446,15 @@ pub(crate) fn add_m_axi_and_crossbars(
             }
         }
         if conn.needs_crossbar() {
-            let (rtl, params) = generate_crossbar_rtl(conn);
+            let (defaults, params) = crossbar_parameters(conn);
             if let Some(mm) = module.as_mut() {
                 add_crossbar(mm, conn, params, controls)?;
             }
-            artifacts.add_rtl(&crossbar_module_name(conn), rtl)?;
+            let shape = (conn.slave_count(), conn.channel_count());
+            if artifacts.crossbars.insert(shape) {
+                let name = crossbar_module_name(conn);
+                artifacts.add_rtl(&name, generate_crossbar_rtl(conn, &name, &defaults))?;
+            }
         }
     }
     Ok(())
@@ -493,7 +491,7 @@ mod tests {
 
     fn crossbar_text(conn: &MMapConnection) -> String {
         let mut module = empty_module();
-        let (_, params) = generate_crossbar_rtl(conn);
+        let (_, params) = crossbar_parameters(conn);
         add_crossbar(&mut module.declarations(), conn, params, None).unwrap();
         module.emit().unwrap()
     }
@@ -527,7 +525,7 @@ mod tests {
     #[test]
     fn crossbar_params_use_nested_slave_threads() {
         let conn = connection("mem", 32, None, &[(1, 2), (2, 1)]).unwrap();
-        let (_, params) = generate_crossbar_rtl(&conn);
+        let (_, params) = crossbar_parameters(&conn);
         let rendered: Vec<String> = params.iter().map(|p| format!("{p}")).collect();
         assert!(
             rendered.iter().any(|p| p.contains("S00_THREADS(32'd1)")),
@@ -548,7 +546,7 @@ mod tests {
     #[test]
     fn crossbar_params_structure() {
         let conn = connection("mem", 64, None, &[(1, 1), (1, 1)]).unwrap();
-        let (_, params) = generate_crossbar_rtl(&conn);
+        let (_, params) = crossbar_parameters(&conn);
         assert!(
             params.len() >= 4,
             "should have at least DATA/ADDR/S_ID/M_ID"
@@ -675,9 +673,11 @@ mod tests {
     #[test]
     fn crossbar_rtl_generation() {
         let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
-        let (rtl, params) = generate_crossbar_rtl(&conn);
+        let (defaults, params) = crossbar_parameters(&conn);
+        let rtl = generate_crossbar_rtl(&conn, &crossbar_module_name(&conn), &defaults);
         let other = connection("other", 128, None, &[(2, 3), (1, 2)]).unwrap();
-        let (shared, overrides) = generate_crossbar_rtl(&other);
+        let (defaults, overrides) = crossbar_parameters(&other);
+        let shared = generate_crossbar_rtl(&other, &crossbar_module_name(&other), &defaults);
         assert_eq!(rtl, shared, "one wrapper per crossbar shape");
         assert_ne!(params, overrides, "each instance supplies its own geometry");
         assert!(rtl.contains("module axi_crossbar_2x1"), "got:\n{rtl}");
@@ -700,7 +700,8 @@ mod tests {
     #[test]
     fn crossbar_rtl_exposes_multi_channel_base_addresses() {
         let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        let (rtl, _) = generate_crossbar_rtl(&conn);
+        let (defaults, _) = crossbar_parameters(&conn);
+        let rtl = generate_crossbar_rtl(&conn, &crossbar_module_name(&conn), &defaults);
         assert!(rtl.contains("parameter M01_BASE_ADDR = 0,"), "got:\n{rtl}");
         assert!(
             rtl.contains(".M_BASE_ADDR({M01_BASE_ADDR, M00_BASE_ADDR})"),
