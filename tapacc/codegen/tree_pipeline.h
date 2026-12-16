@@ -31,8 +31,8 @@ struct VirtualTu {
 // Inspect typed bindings even when a diagnostic prevented JSON emission.
 template <typename T = std::string>
 const T& BoundArg(const Instance& instance, const std::string& name) {
-  for (const auto& [endpoint, source] : instance.args)
-    if (endpoint.PortName() == name) return std::get<T>(source);
+  for (const auto& [formal, lane, source] : instance.args)
+    if (formal.NameAt(lane) == name) return std::get<T>(source);
   throw std::out_of_range("missing argument for '" + name + "'");
 }
 

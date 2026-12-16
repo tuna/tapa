@@ -29,9 +29,8 @@ namespace tapa::cc {
 
 const Port& Endpoint::Formal() const { return task->ports.at(port.first); }
 
-std::string Endpoint::PortName() const {
-  const auto& name = Formal().name;
-  return port.second ? ArrayNameAt(name, *port.second) : name;
+std::string Port::NameAt(std::optional<uint32_t> lane) const {
+  return lane ? ArrayNameAt(name, *lane) : name;
 }
 
 struct InvokeArguments::Error {
@@ -459,10 +458,10 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
-                Endpoint endpoint, clang::QualType type, const clang::Expr* arg,
+                const Port& param, clang::QualType type, const clang::Expr* arg,
                 const InvokeArguments::Binding& binding, std::string name,
                 bool parent_param, int64_t lane) {
-  const auto& port = endpoint.Formal().name;
+  const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   constexpr auto error = clang::DiagnosticsEngine::Error;
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
@@ -488,8 +487,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
       }
       bits = next;
     }
-    instance.args.emplace_back(
-        endpoint, ConstantArg{*bits, static_cast<uint32_t>(width)});
+    instance.args.push_back({param, std::nullopt,
+                             ConstantArg{*bits, static_cast<uint32_t>(width)}});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ReportCustomDiag(
         ctx, error, loc,
@@ -511,7 +510,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         "a parent task parameter")
         << name << port;
   } else {
-    instance.args.emplace_back(endpoint, std::move(name));
+    instance.args.push_back({param, std::nullopt, std::move(name)});
   }
 }
 
@@ -550,7 +549,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (!stream) {
     const bool direct = parent && !source_lane;
     if (!IsMmapInterface(kind))
-      return BindScalar(uc.ctx, instance, endpoint, type, arg, binding, name(),
+      return BindScalar(uc.ctx, instance, param, type, arg, binding, name(),
                         direct, lane);
     const auto expected = type.getNonReferenceType();
     const auto actual =
@@ -589,7 +588,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
       uc.MarkEndpoint(element, parent, source_lane, endpoint, loc);
       if (uc.HasFatalError()) return;
     }
-    instance.args.emplace_back(endpoint, std::move(element));
+    instance.args.push_back({param, endpoint.port.second, std::move(element)});
   }
 }
 

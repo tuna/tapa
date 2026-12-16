@@ -56,6 +56,7 @@ struct Port {
   const TaskModel* UsedMover(bool writes) const;
   std::vector<Port> MoverPorts(bool writes) const;
 
+  std::string NameAt(std::optional<uint32_t> lane) const;
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
   bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
 
@@ -77,14 +78,13 @@ struct Port {
 // Formal parameter position and lane (absent for a single port).
 using PortIndex = std::pair<unsigned, std::optional<uint32_t>>;
 
-// A FIFO emits only the child name and instance index. A binding also
-// uses the formal position and lane to name its argument.
+// A FIFO emits only the child name and instance index. Follow its port
+// through nested calls when checking for an AI Engine consumer.
 struct Endpoint {
   const TaskModel* task;
   uint32_t index;
   PortIndex port;
   const Port& Formal() const;
-  std::string PortName() const;
 };
 
 // A child port binds to a named source in the parent or to the bits
@@ -93,15 +93,18 @@ struct ConstantArg {
   uint64_t value;
   uint32_t width;
 };
-using Arg = std::variant<std::string, ConstantArg>;
+struct Arg {
+  const Port& formal;
+  std::optional<uint32_t> lane;
+  std::variant<std::string, ConstantArg> source;
+};
 
 // One instantiation of a child task within an upper task (post vec-expansion).
 struct Instance {
   int64_t step = 0;                 // join=0, detach=-1, sequential>=1
   std::optional<std::string> name;  // explicit invoke("name", ...)
-  // Formal order, one source per bound lane. The endpoint supplies both
-  // the name and the category when the graph is serialized.
-  std::vector<std::pair<Endpoint, Arg>> args;
+  // One source per bound lane in formal order.
+  std::vector<Arg> args;
   // Where the invoke sits in the parent's chain of invokes, counting each
   // lane of a vectorized invoke: the order the host program makes them in.
   uint32_t position = 0;

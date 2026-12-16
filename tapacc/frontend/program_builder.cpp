@@ -938,9 +938,10 @@ bool ProgramBuilder::CheckAieEot() {
       const auto* reader = follow(*stream.consumed_by).task;
       if (!reader->IsAieKernel() || !stream_closes_->Closed(follow(producer)))
         continue;
+      const auto port = producer.Formal().NameAt(producer.port.second);
       return Fail("task '" + producer.task->name + "' closes its stream '" +
-                  producer.PortName() + "', which feeds the AI Engine task '" +
-                  reader->name + "' through '" + fifo + "' in '" + task.name +
+                  port + "', which feeds the AI Engine task '" + reader->name +
+                  "' through '" + fifo + "' in '" + task.name +
                   "'; AI Engine streams carry no end-of-transmission token, so "
                   "send an element count instead of closing the stream");
     }
@@ -1005,9 +1006,9 @@ static void to_json(json& j, const Instance& inst) {
   j["position"] = inst.position;
   if (inst.name) j["name"] = *inst.name;
   auto& args = j["args"] = json::object();
-  for (const auto& [endpoint, source] : inst.args) {
-    auto& arg = args[endpoint.PortName()];
-    auto kind = endpoint.Formal().kind;
+  for (const auto& [formal, lane, source] : inst.args) {
+    auto& arg = args[formal.NameAt(lane)];
+    auto kind = formal.kind;
     if (IsStreamArrayPort(kind))
       kind = IsInputStream(kind) ? TapaKind::kIStream : TapaKind::kOStream;
     arg["cat"] = TapaKindCat(kind);

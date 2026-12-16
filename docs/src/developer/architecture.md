@@ -549,13 +549,14 @@ once. The retained graph holds no AST pointers. JSON emission uses the
 task index and groups instances by child task identity in hardware name
 order.
 
-Each binding pairs a name or converted constant with a child endpoint
-in parameter and lane order. The endpoint records the child task,
-instance, parameter position and lane. JSON emission derives the child
-port name and category from that endpoint. The AI Engine
-end-of-transmission check follows stream endpoints through forwarding
-tasks. The JSON FIFO records only the immediate producer and consumer
-as task and instance pairs.
+An instance stores each source name or converted constant with its
+child's formal port and optional lane, in parameter order. The task
+index owns the ports and the rewrite fills them in place. JSON emission
+derives each argument's name and category from its formal port. The
+AI Engine end-of-transmission check follows FIFO endpoints through
+forwarding tasks by parameter position and lane. The JSON FIFO records
+only the immediate producer and consumer as task and instance pairs.
+
 A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for
 AI Engine movers.
