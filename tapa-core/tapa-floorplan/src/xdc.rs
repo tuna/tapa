@@ -598,7 +598,6 @@ if {{${variable} ne ""}} {{
 mod tests {
     use super::*;
     use crate::device::select::select_device;
-    use std::collections::BTreeMap as Map;
     use tapa_ir::{
         async_mmap_bridge_instance_name, control_pipeline_instance_name,
         local_controller_instance_name, Area, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank,
@@ -629,31 +628,26 @@ mod tests {
         reason = "the golden XDC contains literal Tcl braces, not format args"
     )]
     fn golden_xdc_for_a_colocated_design() {
-        let result = FloorplanResult {
-            device: "u250".to_string(),
-            grid: (2, 4),
-            regions: Map::from([
-                ("A_0".to_string(), Coor::slot(0, 0)),
-                ("B_0".to_string(), Coor::slot(0, 0)),
-                ("fifo_VecAdd".to_string(), Coor::slot(0, 0)),
-            ]),
-            routes: Vec::new(),
-            slot_usage: Map::from([(
-                (0, 0),
-                Area {
-                    lut: 150,
-                    ff: 260,
-                    bram_18k: 0,
-                    dsp: 0,
-                    uram: 0,
-                },
-            )]),
-        };
         // Every shipped table now names a platform pblock to nest under, so
         // clear it here to keep the plain, unparented emission covered.
         // `golden_xdc_for_a_platform_child_pblock` covers the nested form.
         let mut device = select_device("u250").expect("u250");
         device.user_pblock_name = None;
+
+        let slot = Coor::slot(0, 0);
+        let mut result = placement(
+            &device,
+            &[("A_0", slot), ("B_0", slot), ("fifo_VecAdd", slot)],
+            Vec::new(),
+        );
+        result.slot_usage.insert(
+            (0, 0),
+            Area {
+                lut: 150,
+                ff: 260,
+                ..Area::default()
+            },
+        );
 
         let expected = "\
 create_pblock SLOT_X0Y0_TO_SLOT_X0Y0
@@ -685,7 +679,7 @@ if {[llength $tapa_reset_nets]} {
         reason = "the golden XDC contains literal Tcl braces, not format args"
     )]
     fn golden_xdc_for_a_platform_child_pblock() {
-        let xdc = render_u280(&[("Worker_0", Coor::slot(1, 1))], Vec::new());
+        let xdc = render("u280", &[("Worker_0", Coor::slot(1, 1))], Vec::new());
         let expected = "\
 set tapa_platform_pblocks [dict create]
 foreach pblock [get_pblocks -quiet] {
@@ -737,16 +731,7 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn v80_assigns_hierarchies_to_slrs_without_slot_pblocks() {
-        let result = FloorplanResult {
-            device: "v80_service".to_string(),
-            grid: (1, 3),
-            regions: Map::from([("Worker_0".to_string(), Coor::slot(0, 2))]),
-            routes: Vec::new(),
-            slot_usage: Map::new(),
-        };
-        let device = select_device("v80").expect("v80");
-
-        let xdc = emit_xdc(&result, &device).expect("render V80 constraints");
+        let xdc = render("v80", &[("Worker_0", Coor::slot(0, 2))], Vec::new());
 
         assert!(xdc.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \""));
         assert!(xdc.contains("set_property USER_SLR_ASSIGNMENT SLR2 $cells"));
@@ -764,21 +749,16 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn v80_crossing_pipeline_stages_keep_slr_and_sll_constraints() {
-        let result = FloorplanResult {
-            device: "v80_service".to_string(),
-            grid: (1, 3),
-            regions: Map::new(),
-            routes: vec![PipelineRoute {
+        let xdc = render(
+            "v80",
+            &[],
+            vec![PipelineRoute {
                 channel: stream("crossing_fifo"),
                 route: vec![(0, 0), (0, 1), (0, 2)],
                 scheme: PipelineScheme::Double,
                 reg_regions: vec![(0, 0), (0, 1), (0, 2)],
             }],
-            slot_usage: Map::new(),
-        };
-        let device = select_device("v80").expect("v80");
-
-        let xdc = emit_xdc(&result, &device).expect("render V80 crossing constraints");
+        );
 
         for slr in 0..3 {
             assert!(
@@ -812,15 +792,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn v80_rejects_a_task_region_that_spans_slrs() {
-        let result = FloorplanResult {
-            device: "v80_service".to_string(),
-            grid: (1, 3),
-            regions: Map::from([("Worker_0".to_string(), Coor::span(0, 1, 0, 2))]),
-            routes: Vec::new(),
-            slot_usage: Map::new(),
-        };
         let device = select_device("v80").expect("v80");
-
+        let result = placement(&device, &[("Worker_0", Coor::span(0, 1, 0, 2))], Vec::new());
         let error = emit_xdc(&result, &device).expect_err("one task cannot span multiple SLRs");
 
         assert!(error.to_string().contains("one atomic SLR per instance"));
@@ -828,17 +801,11 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn large_pblocks_batch_hierarchy_queries_and_keep_missing_cell_checks() {
-        let result = FloorplanResult {
-            device: "u250".to_string(),
-            grid: (2, 4),
-            regions: (0..40)
-                .map(|index| (format!("Worker_{index}"), Coor::slot(0, 0)))
-                .collect::<Map<_, _>>(),
-            routes: Vec::new(),
-            slot_usage: Map::new(),
-        };
         let device = select_device("u250").expect("u250");
-
+        let mut result = placement(&device, &[], Vec::new());
+        result.regions = (0..40)
+            .map(|index| (format!("Worker_{index}"), Coor::slot(0, 0)))
+            .collect();
         let xdc = emit_xdc(&result, &device).expect("render");
         let section = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
 
@@ -936,7 +903,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn every_final_pblock_is_soft_with_ordered_properties() {
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[("A_0", Coor::slot(0, 0)), ("B_0", Coor::slot(1, 1))],
             Vec::new(),
         );
@@ -1109,7 +1077,7 @@ if {[llength $tapa_reset_nets]} {
         reason = "the expected XDC contains literal Tcl braces, not format args"
     )]
     fn multi_slot_region_unions_ranges() {
-        let xdc = render_u280(&[("T", Coor::span(0, 1, 1, 1))], Vec::new());
+        let xdc = render("u280", &[("T", Coor::span(0, 1, 1, 1))], Vec::new());
         assert!(
             xdc.contains(
                 "resize_pblock TAPA_SLOT_UNION_SLOT_X0Y1_TO_SLOT_X1Y1_0 -remove \
@@ -1139,7 +1107,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn crossing_pipeline_children_are_constrained_stage_by_stage() {
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[
                 ("producer_0", Coor::slot(0, 0)),
                 ("consumer_0", Coor::slot(1, 1)),
@@ -1192,7 +1161,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn zero_body_crossing_still_constrains_head_and_tail() {
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[("fifo_adjacent", Coor::slot(0, 1))],
             vec![PipelineRoute {
                 channel: stream("fifo_adjacent"),
@@ -1215,7 +1185,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn sll_guidance_marks_both_vertical_body_groups_only() {
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[],
             vec![
                 PipelineRoute {
@@ -1284,7 +1255,8 @@ if {[llength $tapa_reset_nets]} {
             endpoint.port,
             AxiChannel::ReadData.rtl_name(),
         );
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[(instance, Coor::slot(1, 0)), (&bridge, Coor::slot(1, 0))],
             vec![PipelineRoute {
                 channel: RoutedChannel::Axi {
@@ -1322,7 +1294,8 @@ if {[llength $tapa_reset_nets]} {
         let global = global_controller_instance_name();
         let local = local_controller_instance_name(instance);
         let pipeline = control_pipeline_instance_name(instance, ControlChannel::Launch);
-        let xdc = render_u280(
+        let xdc = render(
+            "u280",
             &[
                 (global, Coor::slot(0, 0)),
                 ("control_s_axi_U", Coor::slot(0, 0)),
@@ -1375,21 +1348,25 @@ if {[llength $tapa_reset_nets]} {
         RoutedChannel::Stream { fifo: fifo.into() }
     }
 
-    fn render_u280(regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> String {
-        let result = minimal_result(regions, routes);
-        emit_xdc(&result, &select_device("u280").expect("u280")).expect("render")
+    fn render(part: &str, regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> String {
+        let device = select_device(part).expect("test device");
+        emit_xdc(&placement(&device, regions, routes), &device).expect("render")
     }
 
-    fn minimal_result(regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> FloorplanResult {
+    fn placement(
+        device: &Device,
+        regions: &[(&str, Coor)],
+        routes: Vec<PipelineRoute>,
+    ) -> FloorplanResult {
         FloorplanResult {
-            device: "u280".to_string(),
-            grid: (2, 3),
+            device: device.key.clone(),
+            grid: (device.cols, device.rows),
             regions: regions
                 .iter()
-                .map(|(k, v)| ((*k).to_string(), *v))
+                .map(|&(name, slot)| (name.into(), slot))
                 .collect(),
             routes,
-            slot_usage: Map::new(),
+            slot_usage: BTreeMap::new(),
         }
     }
 
@@ -1398,13 +1375,7 @@ if {[llength $tapa_reset_nets]} {
         let device = select_device("u280").expect("u280");
         let slot = Coor::slot(0, 0);
 
-        let wrong_device = FloorplanResult {
-            device: "u250".to_string(),
-            grid: (2, 4),
-            regions: Map::new(),
-            routes: Vec::new(),
-            slot_usage: Map::new(),
-        };
+        let wrong_device = placement(&select_device("u250").expect("u250"), &[], Vec::new());
         assert!(matches!(
             emit_xdc(&wrong_device, &device),
             Err(XdcError::DeviceMismatch { .. })
@@ -1412,7 +1383,7 @@ if {[llength $tapa_reset_nets]} {
 
         let wrong_grid = FloorplanResult {
             grid: (1, 3),
-            ..minimal_result(&[], Vec::new())
+            ..placement(&device, &[], Vec::new())
         };
         assert!(matches!(
             emit_xdc(&wrong_grid, &device),
@@ -1425,7 +1396,7 @@ if {[llength $tapa_reset_nets]} {
             Coor::span(0, 0, u32::MAX, 0),
             Coor::span(0, 0, 0, u32::MAX),
         ] {
-            let result = minimal_result(&[("T", bad)], Vec::new());
+            let result = placement(&device, &[("T", bad)], Vec::new());
             assert!(
                 matches!(
                     emit_xdc(&result, &device),
@@ -1435,7 +1406,8 @@ if {[llength $tapa_reset_nets]} {
             );
         }
 
-        let mut routed = minimal_result(
+        let mut routed = placement(
+            &device,
             &[("fifo_0", slot)],
             vec![PipelineRoute {
                 channel: stream("fifo_0"),
@@ -1461,7 +1433,7 @@ if {[llength $tapa_reset_nets]} {
             Err(XdcError::InvalidRegion { .. })
         ));
 
-        let ambiguous = minimal_result(&[("foo", slot), ("foo_fifo", slot)], Vec::new());
+        let ambiguous = placement(&device, &[("foo", slot), ("foo_fifo", slot)], Vec::new());
         assert!(matches!(
             emit_xdc(&ambiguous, &device),
             Err(XdcError::AmbiguousFifoSuffix { .. })
@@ -1480,7 +1452,7 @@ if {[llength $tapa_reset_nets]} {
             (r"worker\}", r"worker\\\}"),
             (r"worker\\{", r"worker\\\\\{"),
         ] {
-            let xdc = render_u280(&[(name, Coor::slot(0, 0))], Vec::new());
+            let xdc = render("u280", &[(name, Coor::slot(0, 0))], Vec::new());
 
             assert_missing_cell_is_fatal(&xdc, name);
             assert!(xdc.contains(&format!("expected cell `{escaped}`")), "{xdc}");
