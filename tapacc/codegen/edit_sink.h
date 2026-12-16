@@ -59,6 +59,10 @@ class TreeFileBuffer {
   std::string SyntheticLead(clang::SourceLocation begin,
                             llvm::StringRef text) const;
 
+  bool UneditedCopyOf(llvm::StringRef content) const {
+    return !had_edits_ && sm_.getBufferData(*files_.begin()) == content;
+  }
+
   // The whole file: original bytes when unedited, else the rewritten text.
   std::string Render() const { return Render(nullptr).value(); }
   std::optional<std::string> Render(std::string* error) const;

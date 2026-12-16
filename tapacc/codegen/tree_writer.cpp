@@ -307,15 +307,14 @@ bool TreeWriter::AddTu(EditSink& edits,
   const std::string tu = CanonicalPath(
       sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())));
   for (const auto& [path, buffer] : edits.buffers()) {
+    const auto it = rendered_.lower_bound(path);
+    const bool first = it == rendered_.end() || it->first != path;
+    if (!first && buffer.UneditedCopyOf(it->second.content)) continue;
     auto bytes = buffer.Render(error);
     if (!bytes) return false;
-    const auto [it, inserted] = rendered_.try_emplace(path);
-    auto& file = it->second;
-    if (inserted) {
-      file = {std::move(*bytes), tu, {}};
-      continue;
-    }
-    if (file.content != *bytes)
+    if (first)
+      rendered_.emplace_hint(it, path, File{std::move(*bytes), tu, {}});
+    else if (const auto& file = it->second; file.content != *bytes)
       return Fail(error,
                   "mirrored file '" + path +
                       "' is rewritten differently by translation units '" +
