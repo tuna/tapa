@@ -14,7 +14,7 @@
 //! so no transfer outlives the invoke, or the process. An input frame no run
 //! consumed carries to the next run, as on a stream.
 
-use std::ffi::{c_char, CString};
+use std::ffi::{c_char, CString, NulError};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -22,11 +22,13 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::api::{
-    api, check, gmio_api, Api, GmioApi, Handle, Owned, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
+    api, check, gmio_api, Api, GmioApi, Owned, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
     SYNC_GMIO_TO_AIE, SYNC_TO_DEVICE,
 };
 use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
-use super::metadata::{extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph, Scalars};
+use super::metadata::{
+    extract_platform_vbnv, parse_aie_graph, xclbin_target, AieGraph, AieRtp, Scalars,
+};
 use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
@@ -38,6 +40,10 @@ use tapa_ir::aie::package::{HostStream, TopArguments};
 struct Graph {
     handle: Owned<()>,
     device: Arc<Owned>,
+    /// Each output pump with its frame-count parameter, in GMIO order.
+    outputs: Vec<(Arc<Pump>, CString)>,
+    /// Report a malformed drain name at launch, after pump startup.
+    drains: std::result::Result<Vec<CString>, NulError>,
 }
 
 /// One GMIO and the host queue bound to it for the current run.
@@ -57,7 +63,7 @@ pub struct XrtAieTopDevice {
     api: &'static Api,
     gmio: &'static GmioApi,
     graph: Arc<Graph>,
-    meta: AieGraph,
+    rtps: Vec<AieRtp>,
     scalars: Scalars,
     pumps: Vec<Arc<Pump>>,
     threads: Vec<JoinHandle<Result<()>>>,
@@ -85,38 +91,50 @@ impl XrtAieTopDevice {
         let gmio = gmio_api()?;
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
         let handle = api.open_graph(&device, &uuid, &meta.name)?;
-        Self::from_graph(api, gmio, Graph { handle, device }, meta, arguments.gmios)
+        Self::from_graph(api, gmio, device, handle, meta, arguments.gmios)
     }
 
     fn from_graph(
         api: &'static Api,
         gmio: &'static GmioApi,
-        graph: Graph,
+        device: Arc<Owned>,
+        handle: Owned<()>,
         meta: AieGraph,
         gmios: Vec<HostStream>,
     ) -> Result<Self> {
-        let pumps = gmios
-            .into_iter()
-            .map(|gmio| {
-                let name = CString::new(gmio.name.clone())
-                    .map_err(|e| FrtError::Xrt(format!("GMIO name: {e}")))?;
-                let frames =
-                    FrameQueue::new(gmio.name.clone(), gmio.element_words.get() as usize * 4);
-                Ok(Arc::new(Pump {
-                    gmio,
-                    name,
-                    frames,
-                    delivered: AtomicU64::new(0),
-                    drain: AtomicBool::new(false),
-                    idle: AtomicBool::new(true),
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut graph = Graph {
+            handle,
+            device,
+            outputs: Vec::new(),
+            drains: meta.drains.into_iter().map(CString::new).collect(),
+        };
+        let mut pumps = Vec::with_capacity(gmios.len());
+        for gmio in gmios {
+            let name = CString::new(gmio.name.as_str())
+                .map_err(|e| FrtError::Xrt(format!("GMIO name: {e}")))?;
+            let frames = FrameQueue::new(gmio.name.clone(), gmio.element_words.get() as usize * 4);
+            let pump = Arc::new(Pump {
+                gmio,
+                name,
+                frames,
+                delivered: AtomicU64::new(0),
+                drain: AtomicBool::new(false),
+                idle: AtomicBool::new(true),
+            });
+            if !pump.gmio.input {
+                // Both names have already passed the C-string check.
+                let alias = format!("{}.frames_{}", meta.name, pump.gmio.name);
+                let alias = CString::new(alias)
+                    .map_err(|e| FrtError::Xrt(format!("frame count name: {e}")))?;
+                graph.outputs.push((Arc::clone(&pump), alias));
+            }
+            pumps.push(pump);
+        }
         Ok(Self {
             api,
             gmio,
             graph: Arc::new(graph),
-            meta,
+            rtps: meta.rtps,
             scalars: Scalars::new(),
             pumps,
             threads: Vec::new(),
@@ -215,50 +233,30 @@ impl Device for XrtAieTopDevice {
             .ensure_not_running("start the graph again", "AI Engine")?;
         self.state = ExecutionState::Idle;
         self.start_pumps()?;
-        let drains = self
-            .meta
-            .drains
+        let graph = Arc::clone(&self.graph);
+        graph.set_drains(self.api, false)?;
+        update_rtps(self.api, graph.handle.raw(), &self.rtps, &self.scalars)?;
+        // Snapshot every output before waking any of them.
+        let before: Vec<_> = graph
+            .outputs
             .iter()
-            .map(|alias| {
-                CString::new(alias.clone())
-                    .map_err(|e| FrtError::Xrt(format!("drain flag name: {e}")))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        set_drains(self.api, self.graph.handle.raw(), &drains, false)?;
-        update_rtps(
-            self.api,
-            self.graph.handle.raw(),
-            &self.meta.rtps,
-            &self.scalars,
-        )?;
-        // What each output had delivered before this run.
-        let outputs: Vec<(Arc<Pump>, u64, CString)> = self
-            .pumps
-            .iter()
-            .filter(|pump| !pump.gmio.input)
-            .map(|pump| {
-                let alias = format!("{}.frames_{}", self.meta.name, pump.gmio.name);
-                let alias = CString::new(alias)
-                    .map_err(|e| FrtError::Xrt(format!("frame count name: {e}")))?;
-                let before = pump.delivered.load(Ordering::Acquire);
-                Ok((Arc::clone(pump), before, alias))
-            })
-            .collect::<Result<_>>()?;
-        for (pump, _, _) in &outputs {
+            .map(|(pump, _)| pump.delivered.load(Ordering::Acquire))
+            .collect();
+        for (pump, _) in &graph.outputs {
             pump.idle.store(false, Ordering::Release);
         }
         let started = Instant::now();
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_run)(self.graph.handle.raw(), 1) };
+        let rc = unsafe { (self.api.graph_run)(graph.handle.raw(), 1) };
         check(rc, "run the AI Engine graph")?;
-        let (api, gmio, graph) = (self.api, self.gmio, Arc::clone(&self.graph));
+        let (api, gmio) = (self.api, self.gmio);
         let wait = move || {
             let handle = graph.handle.raw();
             // SAFETY: live graph handle; 0 waits for the graph to finish.
             let rc = unsafe { (api.graph_wait)(handle, 0) };
             check(rc, "wait for the AI Engine graph")?;
-            for (pump, before, alias) in &outputs {
-                let before = *before;
+            let outputs = &graph.outputs;
+            for ((pump, alias), before) in outputs.iter().zip(before) {
                 let mut frames = [0u8; 4];
                 // SAFETY: live graph handle; the buffer holds 4 bytes.
                 let rc = unsafe {
@@ -283,16 +281,16 @@ impl Device for XrtAieTopDevice {
             if outputs.is_empty() {
                 return Ok(elapsed);
             }
-            for (pump, _, _) in &outputs {
+            for (pump, _) in outputs {
                 pump.drain.store(true, Ordering::Release);
             }
-            set_drains(api, handle, &drains, true)?;
+            graph.set_drains(api, true)?;
             // SAFETY: live graph handle.
             check(unsafe { (api.graph_run)(handle, 1) }, "run the drain run")?;
             // SAFETY: live graph handle; 0 waits for the graph to finish.
             let rc = unsafe { (api.graph_wait)(handle, 0) };
             check(rc, "wait for the drain run")?;
-            for (pump, _, _) in &outputs {
+            for (pump, _) in outputs {
                 pump.frames
                     .wait_for(|| Ok(pump.idle.load(Ordering::Acquire)))?;
             }
@@ -360,17 +358,24 @@ impl Drop for XrtAieTopDevice {
     }
 }
 
-/// Sets every kernel's drain flag.
-fn set_drains(api: &Api, handle: Handle, drains: &[CString], on: bool) -> Result<()> {
-    let value = i32::from(on).to_le_bytes();
-    for alias in drains {
-        // SAFETY: live graph handle; `value` holds 4 bytes.
-        let rc = unsafe {
-            (api.graph_update_rtp)(handle, alias.as_ptr(), value.as_ptr().cast(), value.len())
-        };
-        check(rc, "set a kernel's drain flag")?;
+impl Graph {
+    /// Sets every kernel's drain flag.
+    fn set_drains(&self, api: &Api, on: bool) -> Result<()> {
+        let drains = self
+            .drains
+            .as_ref()
+            .map_err(|e| FrtError::Xrt(format!("drain flag name: {e}")))?;
+        let handle = self.handle.raw();
+        let value = i32::from(on).to_le_bytes();
+        for alias in drains {
+            // SAFETY: live graph handle; `value` holds 4 bytes.
+            let rc = unsafe {
+                (api.graph_update_rtp)(handle, alias.as_ptr(), value.as_ptr().cast(), value.len())
+            };
+            check(rc, "set a kernel's drain flag")?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Moves one GMIO's frames until the device stops it.
@@ -446,6 +451,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xrt::api::Handle;
     use crate::xrt::fake::{Fake, API, GMIO};
     use frt_shm::SharedMemoryQueue;
 
@@ -467,8 +473,7 @@ mod tests {
             drains,
         };
         let handle = API.open_graph(&device, &[0; 16], &meta.name).expect("open");
-        XrtAieTopDevice::from_graph(&API, &GMIO, Graph { handle, device }, meta, gmios)
-            .expect("device")
+        XrtAieTopDevice::from_graph(&API, &GMIO, device, handle, meta, gmios).expect("device")
     }
 
     #[test]

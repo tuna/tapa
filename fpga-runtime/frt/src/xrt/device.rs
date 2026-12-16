@@ -75,7 +75,7 @@ pub(super) fn update_rtps(
 ) -> Result<()> {
     for rtp in rtps {
         let value = rtp.scalar_value(values)?;
-        let alias = CString::new(rtp.alias.clone())
+        let alias = CString::new(rtp.alias.as_str())
             .map_err(|e| FrtError::Xrt(format!("runtime parameter name: {e}")))?;
         // SAFETY: live graph handle; `value` holds `value.len()` bytes.
         let rc = unsafe {
