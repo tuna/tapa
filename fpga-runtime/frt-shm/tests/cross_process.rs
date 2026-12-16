@@ -47,6 +47,17 @@ fn child_shm_reader() {
     };
 
     let seg = MmapSegment::open(&path.to_string_lossy()).expect("open segment");
+    // This child has its own counter, so the first candidate is
+    // deterministic even when the parent runs other tests concurrently.
+    let occupied = seg
+        .path()
+        .with_file_name(format!("tapa_xproc_collision_{}_0", std::process::id()));
+    std::fs::hard_link(seg.path(), &occupied).expect("reserve the old segment name");
+    let fresh = MmapSegment::create("xproc_collision", 16);
+    std::fs::remove_file(&occupied).expect("the old name was left intact");
+    let fresh = fresh.expect("skip the occupied name");
+    assert_ne!(fresh.path(), occupied);
+
     let bytes = &seg.as_slice()[..5];
     std::fs::write(out_path, bytes).expect("write child output");
 }

@@ -10,7 +10,14 @@ pub struct MmapSegment {
 
 impl MmapSegment {
     pub fn create(name: &str, size_bytes: usize) -> std::io::Result<Self> {
-        Self::create_at(shm_path(name), size_bytes)
+        // A reused PID can encounter segments left by a previous process.
+        // Only exclusive creation gives us ownership of a name.
+        loop {
+            match Self::create_at(shm_path(name), size_bytes) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                result => return result,
+            }
+        }
     }
 
     fn create_at(path: PathBuf, size_bytes: usize) -> std::io::Result<Self> {

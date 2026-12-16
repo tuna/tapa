@@ -518,6 +518,8 @@ and mmap interfaces for software simulation.
 
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
   exchanged with simulator processes. Only the creator unlinks a segment.
+  If a reused process ID encounters an occupied name, the creator tries
+  the next counter value without touching the existing file.
   Ownership starts when the file is created, so a failure while sizing,
   mapping or handing the path to C++ also releases the name.
 - `frt-cosim` reads the packed `WorkState`, derives kernel argument and stream
