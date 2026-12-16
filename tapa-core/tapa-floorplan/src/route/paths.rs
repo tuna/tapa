@@ -8,8 +8,6 @@
 //! lexicographic tie-break, which the routing refinement's stable rank
 //! objective relies on.
 
-use std::collections::BTreeSet;
-
 pub use tapa_ir::floorplan::Slot as Cell;
 
 /// Enumerate every simple grid path from `src` to `dst`.
@@ -36,33 +34,33 @@ pub fn enumerate_paths(
     // A step away from the destination adds exactly two hops: that step
     // and one to undo it. Count these steps directly so even an unlimited
     // detour allowance cannot overflow when added to the shortest path.
-    let mut pending = vec![(src, 0, max_detour / 2)];
+    let mut pending = vec![(src, 0, 0)];
     let mut paths = Vec::new();
     let mut path = Vec::new();
-    let mut visited = BTreeSet::new();
     while let Some((cell, depth, detours)) = pending.pop() {
         // Depth-first order keeps the pending cell's ancestors on the path.
-        for old in path.drain(depth..) {
-            visited.remove(&old);
-        }
+        path.truncate(depth);
         path.push(cell);
-        visited.insert(cell);
         if cell == dst {
             paths.push(path.clone());
             continue;
         }
         let (x, y) = cell;
-        for (next, away) in [
+        for (next, moves_away) in [
             ((x + 1, y), x >= dst.0),
             ((x, y + 1), y >= dst.1),
             ((x.wrapping_sub(1), y), x <= dst.0),
             ((x, y.wrapping_sub(1)), y <= dst.1),
         ] {
-            let Some(left) = detours.checked_sub(usize::from(away)) else {
+            let away = detours + usize::from(moves_away);
+            if away > max_detour / 2 || !in_bounds(&next) {
                 continue;
-            };
-            if in_bounds(&next) && !visited.contains(&next) {
-                pending.push((next, path.len(), left));
+            }
+            // A visit to next needs at least its Manhattan distance from src.
+            // At most max_detour cells remain to check in this suffix.
+            let first = src.0.abs_diff(next.0) as usize + src.1.abs_diff(next.1) as usize;
+            if !path[first..].contains(&next) {
+                pending.push((next, path.len(), away));
             }
         }
     }
@@ -75,6 +73,7 @@ pub fn enumerate_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn straight_path_is_unique_without_detours() {
