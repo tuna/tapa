@@ -725,46 +725,31 @@ mod tests {
 
     #[test]
     fn parses_region_slot_and_atomic_names() {
-        assert_eq!(
-            Coor::from_region_or_slot_name("SLOT_X1Y2"),
-            Some(Coor::span(1, 2, 1, 2))
-        );
-        assert_eq!(
-            Coor::from_region_or_slot_name("SLOT_X1Y2_TO_SLOT_X2Y3"),
-            Some(Coor::span(1, 2, 2, 3))
-        );
-        assert_eq!(
-            Coor::from_atomic_region_name("SLOT_X1Y2"),
-            Some(Coor::span(1, 2, 1, 2))
-        );
-        assert_eq!(
-            Coor::from_atomic_region_name("SLOT_X1Y2_TO_SLOT_X1Y2"),
-            Some(Coor::span(1, 2, 1, 2))
-        );
-        assert_eq!(
-            Coor::from_atomic_region_name("SLOT_X1Y2_TO_SLOT_X2Y2"),
-            None
-        );
+        let slot = Coor::span(1, 2, 1, 2);
+        for (tag, expected, atomic) in [
+            ("SLOT_X1Y2", slot, Some(slot)),
+            ("SLOT_X1Y2_TO_SLOT_X1Y2", slot, Some(slot)),
+            ("SLOT_X1Y2_TO_SLOT_X2Y2", Coor::span(1, 2, 2, 2), None),
+            ("SLOT_X1Y2_TO_SLOT_X2Y3", Coor::span(1, 2, 2, 3), None),
+        ] {
+            assert_eq!(Coor::from_region_or_slot_name(tag), Some(expected), "{tag}");
+            assert_eq!(Coor::from_atomic_region_name(tag), atomic, "{tag}");
+        }
     }
 
     #[test]
     fn reversed_region_tags_are_rejected() {
-        assert_eq!(
-            Coor::from_region_name("SLOT_X2Y0_TO_SLOT_X1Y0"),
-            None,
-            "dl_x > ur_x is malformed, not a one-slot region",
-        );
-        assert_eq!(
-            Coor::from_region_name("SLOT_X0Y2_TO_SLOT_X0Y1"),
-            None,
-            "dl_y > ur_y is malformed, not a one-slot region",
-        );
-        assert_eq!(
-            Coor::from_region_or_slot_name("SLOT_X2Y2_TO_SLOT_X1Y1"),
-            None
-        );
-        // Forward ranges with one reversed axis are rejected as a whole.
-        assert_eq!(Coor::from_region_name("SLOT_X0Y1_TO_SLOT_X1Y0"), None);
+        // One reversed axis invalidates the entire rectangle.
+        for tag in [
+            "SLOT_X2Y0_TO_SLOT_X1Y0",
+            "SLOT_X0Y2_TO_SLOT_X0Y1",
+            "SLOT_X2Y2_TO_SLOT_X1Y1",
+            "SLOT_X0Y1_TO_SLOT_X1Y0",
+        ] {
+            assert_eq!(Coor::from_region_name(tag), None, "{tag}");
+            assert_eq!(Coor::from_region_or_slot_name(tag), None, "{tag}");
+            assert_eq!(Coor::from_atomic_region_name(tag), None, "{tag}");
+        }
     }
 
     #[test]
@@ -818,10 +803,8 @@ mod tests {
 
     #[test]
     fn area_round_trips_its_five_counts() {
-        let area: Area = serde_json::from_value(
-            json!({"lut": 10, "ff": 20, "bram_18k": 3, "dsp": 4, "uram": 5}),
-        )
-        .expect("parse area");
+        let counts = json!({"lut": 10, "ff": 20, "bram_18k": 3, "dsp": 4, "uram": 5});
+        let area: Area = serde_json::from_value(counts.clone()).expect("parse area");
         assert_eq!(
             area,
             Area {
@@ -834,7 +817,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(area).expect("serialize area"),
-            json!({"lut": 10, "ff": 20, "bram_18k": 3, "dsp": 4, "uram": 5}),
+            counts,
             "one spelling for every document that carries counts",
         );
     }
@@ -846,50 +829,33 @@ mod tests {
         serde_json::from_value::<Area>(json!({"lut": "lots"})).expect_err("non-count lut");
     }
 
+    fn area(lut: u64, bram_18k: u64) -> Area {
+        Area {
+            lut,
+            bram_18k,
+            ..Area::default()
+        }
+    }
+
     #[test]
     fn scaled_accumulation_refuses_to_wrap() {
-        let one = Area {
-            lut: 1,
-            ..Area::default()
-        };
-        assert_eq!(
-            Area::default().checked_add_scaled(one, 3),
-            Some(Area {
-                lut: 3,
-                ..Area::default()
-            })
-        );
-        let huge = Area {
-            lut: u64::MAX,
-            ..Area::default()
-        };
-        assert_eq!(huge.checked_add_scaled(one, 1), None);
+        let one = area(1, 0);
+        assert_eq!(Area::default().checked_add_scaled(one, 3), Some(area(3, 0)));
+        assert_eq!(area(u64::MAX, 0).checked_add_scaled(one, 1), None);
     }
 
     #[test]
     fn component_wise_arithmetic_refuses_to_wrap_in_either_direction() {
-        let two = Area {
-            lut: 2,
-            bram_18k: 2,
-            ..Area::default()
-        };
-        let one = Area {
-            lut: 1,
-            bram_18k: 1,
-            ..Area::default()
-        };
+        let one = area(1, 1);
+        let two = area(2, 2);
         assert_eq!(one.checked_add(one), Some(two));
         assert_eq!(two.checked_sub(one), Some(one));
         assert_eq!(
             one.checked_sub(two),
             None,
-            "a difference that would wrap is an accounting error, not zero",
+            "underflow is an accounting error"
         );
-        let huge = Area {
-            lut: u64::MAX,
-            ..Area::default()
-        };
-        assert_eq!(huge.checked_add(one), None);
+        assert_eq!(area(u64::MAX, 0).checked_add(one), None);
     }
 
     #[test]
@@ -903,14 +869,11 @@ mod tests {
 
     #[test]
     fn area_missing_entries_are_zero() {
-        let area: Area = serde_json::from_value(json!({"lut": 7})).expect("parse area");
+        let partial: Area = serde_json::from_value(json!({"lut": 7})).expect("parse area");
         assert_eq!(
-            area,
-            Area {
-                lut: 7,
-                ..Area::default()
-            },
-            "an unannotated resource occupies nothing",
+            partial,
+            area(7, 0),
+            "an unannotated resource occupies nothing"
         );
     }
 

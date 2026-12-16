@@ -620,17 +620,19 @@ mod tests {
         }
     }
 
-    fn connectivity_input(text: &str) -> MemoryBindings {
-        parse_vitis_config(text).expect("parse connectivity")
+    fn plan_memory(
+        interfaces: Vec<DirectMmapInterface>,
+        assignment: &str,
+    ) -> Result<Vec<MemoryInterface>> {
+        let text = format!("[connectivity]\nsp={assignment}\n");
+        let bindings = parse_vitis_config(&text).expect("parse connectivity");
+        memory_plan_inputs("Top", interfaces, &bindings)
     }
 
     #[test]
     fn exact_connectivity_becomes_transient_memory_input() {
         let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
-        let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[7]\n");
-
-        let inputs = memory_plan_inputs("Top", interfaces.to_vec(), &connectivity).expect("inputs");
-
+        let inputs = plan_memory(interfaces.to_vec(), "Top.input:HBM[7]").expect("inputs");
         assert_eq!(
             inputs,
             vec![MemoryInterface {
@@ -702,10 +704,8 @@ mod tests {
             direct_mmap_interface("Reader_0", "data", "input"),
             direct_mmap_interface("Writer_0", "data", "output"),
         ];
-        let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
-
-        let error = memory_plan_inputs("Top", interfaces, &connectivity)
-            .expect_err("missing output binding");
+        let error =
+            plan_memory(interfaces, "Top.input:HBM[0]").expect_err("missing output binding");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("sp=Top.output:<bank>") && message.contains("Writer_0.data")));
@@ -715,10 +715,7 @@ mod tests {
     fn connectivity_rejects_unknown_kernel_or_port() {
         let interfaces = [direct_mmap_interface("Reader_0", "data", "input")];
         for endpoint in ["Other.input", "Top.unknown"] {
-            let connectivity =
-                connectivity_input(&format!("[connectivity]\nsp={endpoint}:HBM[0]\n"));
-
-            let error = memory_plan_inputs("Top", interfaces.to_vec(), &connectivity)
+            let error = plan_memory(interfaces.to_vec(), &format!("{endpoint}:HBM[0]"))
                 .expect_err("unknown binding");
 
             assert!(matches!(error, CliError::InvalidArg(ref message)
@@ -728,11 +725,7 @@ mod tests {
 
     #[test]
     fn no_memory_design_rejects_stray_sp_binding() {
-        let connectivity = connectivity_input("[connectivity]\nsp=Top.input:HBM[0]\n");
-
-        let error =
-            memory_plan_inputs("Top", Vec::new(), &connectivity).expect_err("stray binding");
-
+        let error = plan_memory(Vec::new(), "Top.input:HBM[0]").expect_err("stray binding");
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("Top.input") && message.contains("direct M-AXI")));
     }
@@ -1091,12 +1084,15 @@ mod tests {
         };
         let top_v = fs_err::read_to_string(work_dir.join("rtl").join("VecAdd.v")).expect("top rtl");
         assert!(top_v.contains("tapa_hs_pipeline"), "got:\n{top_v}");
-        assert!(
-            top_v.contains("__tapa_global_controller")
-                && top_v.contains("__tapa_local_controller_A_0")
-                && top_v.contains("__tapa_local_controller_B_0"),
-            "distributed controller hierarchy missing:\n{top_v}",
-        );
+        let xdc = fs_err::read_to_string(work_dir.join(FLOORPLAN_XDC)).expect("xdc");
+        for controller in [
+            "__tapa_global_controller",
+            "__tapa_local_controller_A_0",
+            "__tapa_local_controller_B_0",
+        ] {
+            assert!(top_v.contains(controller), "missing {controller}:\n{top_v}");
+            assert!(xdc.contains(controller), "missing {controller}:\n{xdc}");
+        }
         assert!(
             top_v.contains("__tapa_control_A_0_launch")
                 || top_v.contains("__tapa_control_B_0_launch"),
@@ -1104,15 +1100,7 @@ mod tests {
         );
         assert!(work_dir.join("rtl").join("tapa_control.v").is_file());
 
-        let xdc = fs_err::read_to_string(work_dir.join(FLOORPLAN_XDC)).expect("xdc");
-        for hierarchy in [
-            "TAPA_HS_HEAD",
-            "TAPA_HS_BODY",
-            "TAPA_HS_TAIL",
-            "__tapa_global_controller",
-            "__tapa_local_controller_A_0",
-            "__tapa_local_controller_B_0",
-        ] {
+        for hierarchy in ["TAPA_HS_HEAD", "TAPA_HS_BODY", "TAPA_HS_TAIL"] {
             assert!(xdc.contains(hierarchy), "missing {hierarchy}:\n{xdc}");
         }
 

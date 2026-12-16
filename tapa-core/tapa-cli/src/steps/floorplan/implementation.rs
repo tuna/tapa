@@ -702,20 +702,21 @@ ap_clk              0.400        0.000
         }
     }
 
-    fn read_diagnostics(dir: &Path) -> serde_json::Value {
-        serde_json::from_slice(
-            &fs_err::read(dir.join(CANDIDATE_ROOT).join(CANDIDATE_DIAGNOSTICS))
-                .expect("read diagnostics"),
-        )
-        .expect("parse diagnostics")
+    fn read_json(path: PathBuf) -> serde_json::Value {
+        let bytes = fs_err::read(path).expect("read floorplan report");
+        serde_json::from_slice(&bytes).expect("parse floorplan report")
     }
 
-    fn exact_caps(logic: f64, block: f64) -> CandidateCaps {
-        CandidateCaps::Exact(ExactDseResourceCaps {
+    fn read_diagnostics(dir: &Path) -> serde_json::Value {
+        read_json(dir.join(CANDIDATE_ROOT).join(CANDIDATE_DIAGNOSTICS))
+    }
+
+    fn exact_caps(logic: f64, block: f64) -> ExactDseResourceCaps {
+        ExactDseResourceCaps {
             logic_utilization_cap: logic,
             effective_block_utilization_cap: block,
             multilevel_block_margin_applied: true,
-        })
+        }
     }
 
     fn floorplan() -> FloorplanResult {
@@ -733,7 +734,7 @@ ap_clk              0.400        0.000
         (
             PlannedCandidate {
                 index,
-                caps: exact_caps(0.9, 1.0),
+                caps: CandidateCaps::Exact(exact_caps(0.9, 1.0)),
                 realized_max_utilization: 0.8,
                 floorplan: floorplan(),
             },
@@ -777,6 +778,11 @@ ap_clk              0.400        0.000
         state
     }
 
+    fn queue_link(runner: &MockToolRunner, job: &VitisLinkJob) {
+        runner.push_ok("v++", ToolOutput::default());
+        runner.attach_download(job.artifacts_dir.join("timing_summary.rpt"), TIMING_REPORT);
+    }
+
     fn vitis_job(work_dir: &Path, index: usize) -> VitisLinkJob {
         let state = single_kernel(Target::XilinxVitis, "xcu280-fsvh2892-2L-e");
         vitis_job_for(work_dir, index, &state, &MockToolRunner::new(), false)
@@ -812,11 +818,7 @@ ap_clk              0.400        0.000
         let state = single_kernel(Target::XilinxVitis, "xcvc1902-vsva2197-2MP-e-S");
         let job = vitis_job_for(dir.path(), 0, &state, &MockToolRunner::new(), true);
         let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(
-            job.artifacts_dir.join("timing_summary.rpt"),
-            TIMING_REPORT.to_vec(),
-        );
+        queue_link(&runner, &job);
         run_vitis_link(&runner, &job).expect("exploration link");
 
         let args = runner.calls()[0].local_args();
@@ -840,12 +842,8 @@ ap_clk              0.400        0.000
         let final_xclbin = job.output_xclbin.clone();
         let final_fmax = 1000.0 / (3.333 - 0.4);
         let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        queue_link(&runner, &job);
         runner.attach_download(final_xclbin.clone(), b"final full xclbin".to_vec());
-        runner.attach_download(
-            job.artifacts_dir.join("timing_summary.rpt"),
-            TIMING_REPORT.to_vec(),
-        );
         winner.pending_link = Some(Box::new(job));
         let outcomes = vec![Ok(loser), Ok(winner)];
         let (_, winner) =
@@ -864,10 +862,7 @@ ap_clk              0.400        0.000
             fs_err::read(dir.path().join("floorplan.xclbin")).expect("published xclbin"),
             b"final full xclbin"
         );
-        let metrics: serde_json::Value = serde_json::from_slice(
-            &fs_err::read(dir.path().join(IMPLEMENTATION_METRICS)).expect("read metrics"),
-        )
-        .expect("parse metrics");
+        let metrics = read_json(dir.path().join(IMPLEMENTATION_METRICS));
         assert_eq!(metrics["candidate_index"], 1);
         assert_eq!(metrics["fmax_mhz"], final_fmax);
         assert_ne!(metrics["fmax_mhz"], 360.0);
@@ -901,13 +896,19 @@ ap_clk              0.400        0.000
     #[test]
     fn all_fail_never_invokes_publication() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join(FLOORPLAN_XDC);
-        let state_path = dir.path().join("tapa.json");
-        let rtl_path = dir.path().join("rtl").join("Top.v");
-        fs_err::create_dir_all(rtl_path.parent().expect("RTL parent")).expect("RTL directory");
-        fs_err::write(&active, "previous floorplan").expect("write active marker");
-        fs_err::write(&state_path, "previous state").expect("write state");
-        fs_err::write(&rtl_path, "previous RTL").expect("write RTL");
+        let active = [
+            (dir.path().join(FLOORPLAN_XDC), "floorplan"),
+            (dir.path().join("tapa.json"), "state"),
+            (dir.path().join("rtl/Top.v"), "RTL"),
+        ];
+        let publish = |version: &str| -> Result<()> {
+            for (path, name) in &active {
+                fs_err::write(path, format!("{version} {name}"))?;
+            }
+            Ok(())
+        };
+        fs_err::create_dir_all(dir.path().join("rtl")).unwrap();
+        publish("previous").unwrap();
         let (candidate, mut output) = completed_link(0, 320.0);
         output.timing.as_mut().expect("timing").kernel.wns_ns = -0.125;
         let outcomes = vec![ImplementedCandidate::from_link(
@@ -920,32 +921,26 @@ ap_clk              0.400        0.000
         let error = run_sweep(dir.path(), outcomes, 3, &SlashZipPackRunner, 300, Ok)
             .and_then(|_| {
                 published.set(true);
-                fs_err::write(&active, "new floorplan")?;
-                fs_err::write(&state_path, "new state")?;
-                fs_err::write(&rtl_path, "new RTL")?;
-                Ok(())
+                publish("new")
             })
             .expect_err("all failures must reject publication");
 
         assert!(!published.get());
-        assert!(error.to_string().contains("candidate_000"));
-        assert!(error.to_string().contains("WNS -0.125 ns, Fmax 320 MHz"));
-        assert!(error.to_string().contains("exact logic cap 0.900000000"));
-        assert!(error
-            .to_string()
-            .contains("effective block cap 1.000000000"));
-        assert_eq!(
-            fs_err::read_to_string(active).expect("read active marker"),
-            "previous floorplan"
-        );
-        assert_eq!(
-            fs_err::read_to_string(state_path).expect("read state"),
-            "previous state"
-        );
-        assert_eq!(
-            fs_err::read_to_string(rtl_path).expect("read RTL"),
-            "previous RTL"
-        );
+        let message = error.to_string();
+        for detail in [
+            "candidate_000",
+            "WNS -0.125 ns, Fmax 320 MHz",
+            "exact logic cap 0.900000000",
+            "effective block cap 1.000000000",
+        ] {
+            assert!(message.contains(detail), "missing {detail} in {message}");
+        }
+        for (path, name) in active {
+            assert_eq!(
+                fs_err::read_to_string(path).unwrap(),
+                format!("previous {name}")
+            );
+        }
     }
 
     #[test]
@@ -1023,12 +1018,8 @@ ap_clk              0.400        0.000
         assert!(fs_err::read_to_string(&config)
             .unwrap()
             .contains("stream_connect=VecAdd.fifo:ai_engine_0.fifo"));
-        runner.push_ok("v++", ToolOutput::default());
+        queue_link(&runner, &job);
         runner.attach_download(job.artifacts_dir.join("VecAdd.xsa"), b"xsa".to_vec());
-        runner.attach_download(
-            job.artifacts_dir.join("timing_summary.rpt"),
-            TIMING_REPORT.to_vec(),
-        );
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
         let output = run_vitis_link(&runner, &job).unwrap();
@@ -1120,14 +1111,7 @@ ap_clk              0.400        0.000
     #[test]
     fn exact_candidate_diagnostics_record_effective_block_cap() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let infeasible = CandidateDiagnostic::infeasible(
-            1,
-            ExactDseResourceCaps {
-                logic_utilization_cap: 0.8,
-                effective_block_utilization_cap: 0.9,
-                multilevel_block_margin_applied: true,
-            },
-        );
+        let infeasible = CandidateDiagnostic::infeasible(1, exact_caps(0.8, 0.9));
         let outcomes = vec![
             Ok(success(0, 350.0)),
             Err(infeasible),
@@ -1139,18 +1123,17 @@ ap_clk              0.400        0.000
         assert!(!candidate_root(dir.path(), 1).exists());
         let diagnostics = read_diagnostics(dir.path());
         assert_eq!(diagnostics[2]["index"], 2);
-        let feasible = &diagnostics[0];
-        assert_eq!(feasible["requested_utilization_cap"], 0.9);
-        assert_eq!(feasible["effective_block_utilization_cap"], 1.0);
-        assert_eq!(feasible["multilevel_block_margin_applied"], true);
-        assert!(feasible.get("xclbin").is_none());
-
-        let infeasible = &diagnostics[1];
-        assert_eq!(infeasible["status"], "infeasible");
-        assert_eq!(infeasible["requested_utilization_cap"], 0.8);
-        assert_eq!(infeasible["effective_block_utilization_cap"], 0.9);
-        assert_eq!(infeasible["multilevel_block_margin_applied"], true);
-        assert!(infeasible.get("xclbin").is_none());
+        for (entry, status, logic, block) in [
+            (&diagnostics[0], "succeeded", 0.9, 1.0),
+            (&diagnostics[1], "infeasible", 0.8, 0.9),
+        ] {
+            assert_eq!(entry["status"], status);
+            assert_eq!(entry["requested_utilization_cap"], logic);
+            assert_eq!(entry["effective_block_utilization_cap"], block);
+            assert_eq!(entry["multilevel_block_margin_applied"], true);
+            assert_eq!(entry["utilization_cap_policy"], "exact");
+            assert!(entry.get("xclbin").is_none());
+        }
     }
 
     #[test]
@@ -1170,10 +1153,7 @@ ap_clk              0.400        0.000
         winner
             .publish_artifacts(dir.path())
             .expect("publish metrics");
-        let metrics: serde_json::Value = serde_json::from_slice(
-            &fs_err::read(dir.path().join(IMPLEMENTATION_METRICS)).expect("read metrics"),
-        )
-        .expect("parse metrics");
+        let metrics = read_json(dir.path().join(IMPLEMENTATION_METRICS));
 
         assert_eq!(metrics["requested_utilization_cap"], 0.7);
         assert!(metrics["effective_block_utilization_cap"].is_null());
@@ -1191,15 +1171,12 @@ ap_clk              0.400        0.000
         let mut floorplan = floorplan();
         floorplan.slot_usage.insert(
             (0, 0),
-            tapa_ir::Area {
+            Area {
                 lut: 110_400,
                 ff: 110_400,
-                bram_18k: 0,
-                dsp: 0,
-                uram: 0,
+                ..Area::default()
             },
         );
-
         let realized = realized_max_utilization(&floorplan).expect("valid utilization");
 
         assert!((realized - 0.5).abs() < f64::EPSILON);
