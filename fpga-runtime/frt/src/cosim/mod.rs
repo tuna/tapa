@@ -12,7 +12,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use crate::env_bool;
-use frt_shm::env_non_empty;
+use frt_shm::{env, env_non_empty};
 
 mod rings;
 
@@ -30,17 +30,6 @@ impl TbDir {
             Self::Fixed(p) => p.as_path(),
         }
     }
-}
-
-struct RuntimeOptions {
-    start_gui: bool,
-    timeout_seconds: Option<u64>,
-    save_waveform: bool,
-    setup_only: bool,
-    resume_from_post_sim: bool,
-    work_dir: Option<PathBuf>,
-    work_dir_parallel: bool,
-    part_num_override: Option<String>,
 }
 
 struct RunningSimulation {
@@ -89,9 +78,14 @@ pub struct CosimDevice {
 impl CosimDevice {
     pub fn open(path: &Path, sim: &Simulator) -> Result<Self> {
         let (spec, extract_dir) = frt_cosim::metadata::load_spec(path)?;
-        let opts = runtime_options()?;
-        let tb_dir = make_tb_dir(opts.work_dir.as_deref(), opts.work_dir_parallel)?;
-        let (ctx, rings) = if opts.resume_from_post_sim {
+        let timeout_seconds =
+            parse_timeout_seconds(env_non_empty(env::FRT_COSIM_TIMEOUT_SECONDS).as_deref())?;
+        let setup_only = env_bool(env::FRT_COSIM_SETUP_ONLY);
+        let resume_from_post_sim = env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM);
+        let work_dir = env_non_empty(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
+        let parallel = env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL);
+        let tb_dir = make_tb_dir(work_dir.as_deref(), parallel)?;
+        let (ctx, rings) = if resume_from_post_sim {
             let config_path = tb_dir.path().join("dpi_config.json");
             let json = std::fs::read_to_string(&config_path).map_err(|e| {
                 FrtError::MetadataParse(format!(
@@ -113,23 +107,18 @@ impl CosimDevice {
         };
 
         let runner: Box<dyn SimRunner + Send> = match sim {
-            Simulator::Verilator => {
-                let dpi = dpi_lib_path("verilator")?;
-                Box::new(VerilatorRunner { dpi_lib: dpi })
-            }
-            Simulator::Xsim { legacy } => {
-                let dpi = dpi_lib_path("xsim")?;
-                Box::new(XsimRunner {
-                    dpi_lib: dpi,
-                    options: frt_cosim::tb::xsim::XsimOptions {
-                        save_waveform: opts.save_waveform,
-                        legacy: *legacy,
-                        start_gui: opts.start_gui,
-                    },
-                    // The remaining `opts` reads are Copy, so move this one.
-                    part_num_override: opts.part_num_override,
-                })
-            }
+            Simulator::Verilator => Box::new(VerilatorRunner {
+                dpi_lib: dpi_lib_path("verilator")?,
+            }),
+            Simulator::Xsim { legacy } => Box::new(XsimRunner {
+                dpi_lib: dpi_lib_path("xsim")?,
+                options: frt_cosim::tb::xsim::XsimOptions {
+                    save_waveform: env_bool(env::FRT_XSIM_SAVE_WAVEFORM),
+                    legacy: *legacy,
+                    start_gui: env_bool(env::FRT_XSIM_START_GUI),
+                },
+                part_num_override: env_non_empty(env::FRT_XSIM_PART_NUM),
+            }),
         };
 
         Ok(Self {
@@ -138,9 +127,9 @@ impl CosimDevice {
             runner,
             tb_dir,
             extract_dir,
-            setup_only: opts.setup_only,
-            resume_from_post_sim: opts.resume_from_post_sim,
-            timeout_seconds: opts.timeout_seconds,
+            setup_only,
+            resume_from_post_sim,
+            timeout_seconds,
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             readback_scheduled: false,
@@ -287,21 +276,6 @@ fn parse_timeout_seconds(value: Option<&str>) -> Result<Option<u64>> {
         ))
     })?;
     Ok((seconds != 0).then_some(seconds))
-}
-
-fn runtime_options() -> Result<RuntimeOptions> {
-    use frt_shm::env;
-    let timeout = env_non_empty(env::FRT_COSIM_TIMEOUT_SECONDS);
-    Ok(RuntimeOptions {
-        start_gui: env_bool(env::FRT_XSIM_START_GUI),
-        timeout_seconds: parse_timeout_seconds(timeout.as_deref())?,
-        save_waveform: env_bool(env::FRT_XSIM_SAVE_WAVEFORM),
-        setup_only: env_bool(env::FRT_COSIM_SETUP_ONLY),
-        resume_from_post_sim: env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM),
-        work_dir: env_non_empty(env::FRT_COSIM_WORK_DIR).map(PathBuf::from),
-        work_dir_parallel: env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL),
-        part_num_override: env_non_empty(env::FRT_XSIM_PART_NUM),
-    })
 }
 
 fn make_tb_dir(work_dir: Option<&Path>, parallel: bool) -> Result<TbDir> {
