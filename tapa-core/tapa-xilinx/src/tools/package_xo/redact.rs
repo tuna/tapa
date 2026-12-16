@@ -369,24 +369,13 @@ Date:           Fri Mar 14 10:20:30 2025\n\
 
     #[test]
     fn redact_xo_applies_payload_redaction() {
+        use crate::tools::package_xo::tests::{assert_redacted, DATED_XO};
+
         let tmp = tempfile::tempdir().unwrap();
-        let path = Utf8PathBuf::from_path_buf(tmp.path().join("k.xo")).unwrap();
-        crate::util::write_xo(
-            &path,
-            &[(
-                "ip/meta.xml",
-                "<xilinx:coreCreationDateTime>2024-05-17T09:15:30Z</xilinx:coreCreationDateTime>",
-            )],
-        );
+        let path = crate::util::utf8(tmp.path()).join("k.xo");
+        crate::util::write_xo(&path, DATED_XO);
         redact_xo(&path).unwrap();
-        let mut z =
-            zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&path).unwrap())).unwrap();
-        let mut body = String::new();
-        z.by_name("ip/meta.xml")
-            .unwrap()
-            .read_to_string(&mut body)
-            .unwrap();
-        assert!(body.contains("1980-01-01T00:00:00Z"));
+        assert_redacted(&path);
     }
 
     #[test]

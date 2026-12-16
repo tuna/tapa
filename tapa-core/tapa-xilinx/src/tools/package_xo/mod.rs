@@ -205,7 +205,24 @@ mod tests {
     use super::*;
     use crate::platform::kernel_xml::{emit_kernel_xml, KernelXmlPort, PortCategory};
     use crate::runtime::process::{MockToolRunner, ToolInvocation, ToolOutput};
-    use std::io::Read;
+
+    pub(super) const DATED_XO: &[(&str, &str)] = &[
+        (
+            "ip/meta.xml",
+            "<xilinx:coreCreationDateTime>2024-05-17T09:15:30Z</xilinx:coreCreationDateTime>",
+        ),
+        ("stub.txt", "ok"),
+    ];
+
+    pub(super) fn assert_redacted(path: &Utf8Path) {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let xml = std::io::read_to_string(zip.by_name("ip/meta.xml").unwrap()).unwrap();
+        assert!(xml.contains("1980-01-01T00:00:00Z"));
+        assert_eq!(
+            std::io::read_to_string(zip.by_name("stub.txt").unwrap()).unwrap(),
+            "ok"
+        );
+    }
 
     fn minimal_inputs(hdl_dir: Utf8PathBuf, kernel_out_path: Utf8PathBuf) -> PackageXoInputs {
         PackageXoInputs::builder()
@@ -228,79 +245,35 @@ mod tests {
             .build()
     }
 
-    /// A relative `--output` path is absolutized before reaching
-    /// Vivado; otherwise the TCL writes the `.xo`
-    /// into the per-invocation temp `cwd` while the post-run
-    /// existence check looks in the caller's cwd.
+    /// Vivado runs in a different directory. Resolve relative outputs
+    /// against the caller's cwd before passing them to Tcl.
     #[test]
     fn relative_xo_output_is_absolutized_for_tclargs() {
-        use crate::runtime::process::ToolOutput;
-
         const CHILD_ENV: &str = "TAPA_TEST_RELATIVE_XO_OUTPUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            // Changing cwd affects every test thread and any child it spawns.
-            // Keep the temporary cwd in a process that runs only this test.
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tools::package_xo::tests::relative_xo_output_is_absolutized_for_tclargs",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .output()
-                .expect("run isolated cwd test");
-            let stdout = String::from_utf8_lossy(&child.stdout);
-            let stderr = String::from_utf8_lossy(&child.stderr);
-            assert!(
-                child.status.success() && stdout.contains("running 1 test"),
-                "isolated cwd test failed ({}):\nstdout: {}\nstderr: {}",
-                child.status,
-                stdout.chars().take(4096).collect::<String>(),
-                stderr.chars().take(4096).collect::<String>(),
+        if let Some(dir) = std::env::var_os(CHILD_ENV) {
+            assert_eq!(
+                std::env::current_dir().unwrap(),
+                std::fs::canonicalize(dir).unwrap()
             );
+            check_xo("out.xo".into());
             return;
         }
 
-        let tmp = tempfile::tempdir().unwrap();
-        let hdl_dir = Utf8PathBuf::from_path_buf(tmp.path().join("hdl")).unwrap();
-        std::fs::create_dir_all(&hdl_dir).unwrap();
-        std::fs::write(hdl_dir.join("top.v"), b"// stub\n").unwrap();
-        // Scope current-dir into the tmp so a relative output still
-        // lands in a writable place.
-        let orig_cwd = std::env::current_dir().unwrap();
-        std::env::set_current_dir(tmp.path()).unwrap();
-        // Stage a minimal .xo the mock runner will "produce".
-        let staged = Utf8PathBuf::from_path_buf(tmp.path().join("__staged.xo")).unwrap();
-        crate::util::write_xo(&staged, &[("stub.txt", "ok")]);
-        let staged_bytes = std::fs::read(&staged).unwrap();
-
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
-        let expected_abs =
-            Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap().join("out.xo")).unwrap();
-        runner.attach_output(staged_bytes);
-
-        let inputs = minimal_inputs(hdl_dir, Utf8PathBuf::from("out.xo"));
-        let out = pack_xo(&runner, &inputs).unwrap();
-
-        std::env::set_current_dir(orig_cwd).unwrap();
+        // Give only this test a writable cwd. Check the artifact so a stale
+        // --exact filter cannot silently run zero tests.
+        let dir = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tools::package_xo::tests::relative_xo_output_is_absolutized_for_tclargs",
+            ])
+            .current_dir(dir.path())
+            .env(CHILD_ENV, dir.path())
+            .output()
+            .expect("run isolated cwd test");
         assert!(
-            out.is_absolute(),
-            "pack_xo must return an absolute path; got `{}`",
-            out.as_str(),
-        );
-        assert_eq!(out, expected_abs);
-        assert!(out.is_file());
-        // The Vivado invocation must have received the absolute form.
-        let call = &runner.calls()[0];
-        let args = call.local_args();
-        let arg = args
-            .iter()
-            .find(|a| a.ends_with("out.xo"))
-            .expect("tclargs must mention out.xo");
-        assert!(
-            camino::Utf8Path::new(arg).is_absolute(),
-            "tclargs .xo path must be absolute; got `{arg}`",
+            child.status.success() && dir.path().join("out.xo").is_file(),
+            "{child:?}"
         );
     }
 
@@ -318,49 +291,37 @@ mod tests {
     #[test]
     fn pack_xo_drives_vivado_and_redacts() {
         let tmp = tempfile::tempdir().unwrap();
-        let hdl_dir = Utf8PathBuf::from_path_buf(tmp.path().join("hdl")).unwrap();
-        std::fs::create_dir_all(&hdl_dir).unwrap();
+        check_xo(crate::util::utf8(tmp.path()).join("k.xo"));
+    }
+
+    fn check_xo(requested: Utf8PathBuf) {
+        let expected = crate::util::utf8(std::env::current_dir().unwrap()).join(&requested);
+        let dir = expected.parent().unwrap();
+        let hdl_dir = dir.join("hdl");
+        std::fs::create_dir(&hdl_dir).unwrap();
         std::fs::write(hdl_dir.join("top.v"), b"// stub RTL\n").unwrap();
-        let xo_path = Utf8PathBuf::from_path_buf(tmp.path().join("k.xo")).unwrap();
-
-        // Stage the synthetic .xo we expect Vivado to produce (pre-redaction).
-        let staged = Utf8PathBuf::from_path_buf(tmp.path().join("staged.xo")).unwrap();
-        crate::util::write_xo(
-            &staged,
-            &[(
-                "ip/meta.xml",
-                "<xilinx:coreCreationDateTime>2024-05-17T09:15:30Z</xilinx:coreCreationDateTime>",
-            )],
-        );
-        let staged_bytes = std::fs::read(&staged).unwrap();
-
+        let staged = dir.join("staged.xo");
+        crate::util::write_xo(&staged, DATED_XO);
         let runner = MockToolRunner::new();
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_output(staged_bytes);
+        runner.attach_output(std::fs::read(staged).unwrap());
+        let out = pack_xo(&runner, &minimal_inputs(hdl_dir, requested)).unwrap();
+        assert_eq!(out, expected);
+        assert!(out.is_absolute() && out.is_file());
 
-        let inputs = minimal_inputs(hdl_dir, xo_path.clone());
-        let out = pack_xo(&runner, &inputs).unwrap();
-        assert_eq!(out, xo_path);
-
-        // Vivado invocation recorded with -tclargs and the xo path.
         let call = &runner.calls()[0];
         assert_eq!(call.program, "vivado");
-        assert!(call.local_args().iter().any(|a| a == "-tclargs"));
         let [stage] = call.downloads.as_slice() else {
             panic!("expected only the staged XO to be downloaded");
         };
-        assert_eq!(stage.file_name(), xo_path.file_name());
-        assert_ne!(stage, &xo_path);
-        assert!(call.local_args().iter().any(|a| a == stage.as_str()));
-        assert!(!stage.exists());
-        let mut z =
-            zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&xo_path).unwrap())).unwrap();
-        let mut body = String::new();
-        z.by_name("ip/meta.xml")
-            .unwrap()
-            .read_to_string(&mut body)
-            .unwrap();
-        assert!(body.contains("1980-01-01T00:00:00Z"));
+        assert_eq!(stage.file_name(), out.file_name());
+        assert_ne!(stage, &out);
+        assert!(stage.is_absolute() && !stage.exists());
+        let args = call.local_args();
+        let target = args.iter().position(|a| a == "-tclargs").unwrap() + 3;
+        assert_eq!(args[target], stage.as_str());
+        assert_eq!(call.args[target], ToolValue::path(stage));
+        assert_redacted(&out);
     }
 
     #[test]
