@@ -75,19 +75,10 @@ impl MmapBus<'_> {
 
 #[derive(Template)]
 #[template(path = "run_cosim.tcl.j2", escape = "none")]
-struct TclTemplate {
-    tb_dir: String,
-    part_num: String,
-    verilog_files: Vec<String>,
-    tcl_files: Vec<String>,
-    xci_files: Vec<String>,
-    tb_sv_file: String,
-    tb_top: String,
-    dpi_sv_root: String,
-    dpi_sv_lib: String,
-    save_waveform: bool,
-    legacy: bool,
-    start_gui: bool,
+struct TclTemplate<'a> {
+    tb: &'a XsimTbGenerator<'a>,
+    tb_dir: &'a Path,
+    tb_sv_file: PathBuf,
 }
 
 /// How the simulation is run, as opposed to what is simulated.
@@ -134,55 +125,33 @@ impl<'a> XsimTbGenerator<'a> {
     }
 
     pub fn render_tcl(&self, tb_dir: &Path) -> Result<String> {
-        let template = TclTemplate {
-            tb_dir: tcl_word(tb_dir),
-            part_num: self.part_num.to_owned(),
-            verilog_files: tcl_words(&self.spec.verilog_files),
-            tcl_files: tcl_words(&self.spec.tcl_files),
-            xci_files: tcl_words(&self.spec.xci_files),
-            tb_sv_file: tcl_word(&tb_dir.join(format!("tb_{}.sv", self.spec.top_name))),
-            tb_top: format!("tb_{}", self.spec.top_name),
-            dpi_sv_root: self
-                .dpi_lib
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_string_lossy()
-                .to_string(),
-            dpi_sv_lib: self
-                .dpi_lib
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string(),
-            save_waveform: self.options.save_waveform,
-            legacy: self.options.legacy,
-            start_gui: self.options.start_gui,
-        };
-        template
-            .render()
-            .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
+        TclTemplate {
+            tb: self,
+            tb_dir,
+            tb_sv_file: tb_dir.join(format!("tb_{}.sv", self.spec.top_name)),
+        }
+        .render()
+        .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
     }
 }
 
 /// `path` as one Tcl word, whatever it holds: a work directory may have
 /// spaces or other characters Tcl would split or substitute on. The
 /// escapes also hold inside the template's double quotes.
-fn tcl_word(path: &Path) -> String {
-    let mut word = String::new();
-    for c in path.to_string_lossy().chars() {
-        if matches!(
-            c,
-            ' ' | '\t' | '"' | '$' | '[' | ']' | '{' | '}' | '\\' | ';'
-        ) {
-            word.push('\\');
+fn tcl_word(path: &Path) -> impl std::fmt::Display + '_ {
+    use std::fmt::Write;
+    std::fmt::from_fn(move |f| {
+        for c in path.to_string_lossy().chars() {
+            if matches!(
+                c,
+                ' ' | '\t' | '"' | '$' | '[' | ']' | '{' | '}' | '\\' | ';'
+            ) {
+                f.write_char('\\')?;
+            }
+            f.write_char(c)?;
         }
-        word.push(c);
-    }
-    word
-}
-
-fn tcl_words(paths: &[PathBuf]) -> Vec<String> {
-    paths.iter().map(|path| tcl_word(path)).collect()
+        Ok(())
+    })
 }
 
 #[cfg(test)]

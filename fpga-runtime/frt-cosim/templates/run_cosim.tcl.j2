@@ -1,36 +1,39 @@
-create_project -force cosim {{ tb_dir }}/run -part {{ part_num }}
+{%- let tb_dir = self::tcl_word(tb_dir) -%}
+{%- let dpi_sv_root = tb.dpi_lib.parent().unwrap_or(std::path::Path::new(".")).to_string_lossy() -%}
+{%- let dpi_sv_lib = tb.dpi_lib.file_stem().unwrap_or_default().to_string_lossy() -%}
+create_project -force cosim {{ tb_dir }}/run -part {{ tb.part_num }}
 set ORIG_RTL_PATH "{{ tb_dir }}"
-{% for f in verilog_files %}
-add_files -norecurse -scan_for_includes [list {{ f }}]
+{% for f in tb.spec.verilog_files %}
+add_files -norecurse -scan_for_includes [list {{ self::tcl_word(f) }}]
 {% endfor %}
-{% for f in tcl_files %}
-source {{ f }}
+{% for f in tb.spec.tcl_files %}
+source {{ self::tcl_word(f) }}
 {% endfor %}
-{% for f in xci_files %}
-add_files -norecurse -scan_for_includes [list {{ f }}]
+{% for f in tb.spec.xci_files %}
+add_files -norecurse -scan_for_includes [list {{ self::tcl_word(f) }}]
 {% endfor %}
 upgrade_ip -quiet [get_ips *]
 set_property SOURCE_SET sources_1 [get_filesets sim_1]
-add_files [list {{ tb_sv_file }}]
-set_property top {{ tb_top }} [get_filesets sim_1]
+add_files [list {{ self::tcl_word(tb_sv_file) }}]
+set_property top tb_{{ tb.spec.top_name }} [get_filesets sim_1]
 set_property XELAB.MT_LEVEL off [get_filesets sim_1]
-{% if legacy %}
+{% if tb.options.legacy %}
 set_property -name {xelab.more_options} -value {-sv_root {{ dpi_sv_root }} -sv_lib {{ dpi_sv_lib }}} -objects [get_filesets sim_1]
 {% else %}
 set_property -name {xsim.elaborate.xelab.more_options} -value {-sv_root {{ dpi_sv_root }} -sv_lib {{ dpi_sv_lib }}} -objects [get_filesets sim_1]
 {% endif %}
-{% if save_waveform %}
+{% if tb.options.save_waveform %}
 set_property -name {xsim.simulate.log_all_signals} -value {true} -objects [get_filesets sim_1]
 set_property -name {xsim.simulate.wdb} -value {wave.wdb} -objects [get_filesets sim_1]
 {% endif %}
 set custom_tcl "{{ tb_dir }}/xsim_init.tcl"
 set custom_tcl_fd [open $custom_tcl "w"]
 puts $custom_tcl_fd "run all"
-{% if !start_gui %}
+{% if !tb.options.start_gui %}
 puts $custom_tcl_fd "quit"
 {% endif %}
 close $custom_tcl_fd
-{% if start_gui %}
+{% if tb.options.start_gui %}
 set_property -name {xsim.simulate.custom_tcl} -value $custom_tcl -objects [get_filesets sim_1]
 {% else %}
 # The generated simulate.sh does not quote this path, so a batch run names
@@ -38,7 +41,7 @@ set_property -name {xsim.simulate.custom_tcl} -value $custom_tcl -objects [get_f
 set_property -name {xsim.simulate.custom_tcl} -value xsim_init.tcl -objects [get_filesets sim_1]
 {% endif %}
 set_property -name {xsim.simulate.runtime} -value {0ns} -objects [get_filesets sim_1]
-{% if start_gui %}
+{% if tb.options.start_gui %}
 launch_simulation
 {% else %}
 # Batch runs drive the generated scripts instead of launch_simulation: the
