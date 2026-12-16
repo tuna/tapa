@@ -176,7 +176,7 @@ impl<'src> Dut<'src> {
     /// on a 128-bit master. Trust only unambiguous whole-byte pins.
     fn axi_data_width(&self, bus: &str) -> Option<u32> {
         let mut widths = ["_RDATA", "_WDATA"].into_iter().filter_map(|suffix| {
-            let bits = u32::try_from(self.width(&format!("{bus}{suffix}"))?).ok()?;
+            let bits = u32::try_from(self.width(&[bus, suffix].concat())?).ok()?;
             bits.is_multiple_of(8).then_some(bits)
         });
         let width = widths.next()?;
@@ -192,9 +192,8 @@ impl<'src> Dut<'src> {
             pins.fifo(stem)
         };
         let find = |pin: &tapa_protocol::StreamPort| {
-            let (name, &(_, direction)) = self
-                .ports
-                .get_key_value(format!("{base}{}", pin.suffix).as_str())?;
+            let key = [base, pin.suffix].concat();
+            let (name, &(_, direction)) = self.ports.get_key_value(key.as_str())?;
             (!pins.is_scalar(name)
                 && pins.reported_peek(name).is_none()
                 && (peek || direction == Some(pin.direction)))
@@ -493,6 +492,7 @@ fn classify_args<'a>(
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
     let mut args = Arguments::default();
+    let hls = spec.mode == Mode::Hls;
     // Distinct host names can escape to the same local variable. State
     // always has a fixed prefix. A numeric suffix cannot be a bare name.
     let mut used = HashSet::new();
@@ -513,32 +513,31 @@ fn classify_args<'a>(
             } => {
                 let registers = required_registers(spec, arg, control)?;
                 let memory = pins.memory(&arg.name);
-                let pin = match spec.mode {
-                    Mode::Vitis => String::new(),
-                    Mode::Hls if arg.port.is_some() => pins
-                        .scalar(control)
-                        .filter(|pin| dut.ports.contains_key(*pin))
-                        .or_else(|| pins.renamed_input(memory))
-                        .unwrap_or(control)
-                        .to_owned(),
-                    Mode::Hls
-                        if memory == arg.name
-                            && !pins.is_scalar(control)
-                            && dut.ports.contains_key(control.as_ref()) =>
-                    {
-                        control.to_string()
-                    }
-                    Mode::Hls => dut.direct_offset(&arg.name, &pins)?,
-                };
                 let axi = arg.memory_port(memory);
-                let data_width = match spec.mode {
-                    Mode::Hls => dut.axi_data_width(&axi).unwrap_or(*data_width),
-                    Mode::Vitis => *data_width,
+                let (offset_port, data_width) = if hls {
+                    let control = control.as_ref();
+                    let offset = if arg.port.is_some() {
+                        let pin = pins
+                            .scalar(control)
+                            .filter(|pin| dut.ports.contains_key(*pin))
+                            .or_else(|| pins.renamed_input(memory));
+                        backend.port(pin.unwrap_or(control))
+                    } else if memory == arg.name
+                        && !pins.is_scalar(control)
+                        && dut.ports.contains_key(control)
+                    {
+                        backend.port(control)
+                    } else {
+                        backend.port(dut.direct_offset(&arg.name, &pins)?)
+                    };
+                    (offset, dut.axi_data_width(&axi).unwrap_or(*data_width))
+                } else {
+                    (String::new(), *data_width)
                 };
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: ident(arg),
-                    offset_port: backend.port(pin),
+                    offset_port,
                     axi,
                     data_width,
                     addr_width: *addr_width,
@@ -566,6 +565,7 @@ fn classify_args<'a>(
             } => {
                 let writes = *dir == StreamDir::Out;
                 let axis = *protocol == StreamProtocol::Axis;
+                let fifo = hls && !axis;
                 let [data, valid, ready] = stream_signals(&spec.mode, writes);
                 let alias = |name: &str, peek| {
                     let mut matches = names::fifo_names(name, peek)
@@ -579,35 +579,35 @@ fn classify_args<'a>(
                     .map(|names| names.primary.as_str())
                     .or(arg.port.as_deref())
                     .unwrap_or_else(|| pins.fifo(&arg.name));
-                if binding.is_none()
-                    && spec.mode == Mode::Hls
-                    && !axis
-                    && !dut.ports.contains_key(format!("{base}{data}").as_str())
-                {
-                    base = alias(&arg.name, false).unwrap_or(base);
+                let mut primary = [base, data].concat();
+                if fifo && binding.is_none() && !dut.ports.contains_key(primary.as_str()) {
+                    if let Some(other) = alias(&arg.name, false) {
+                        base = other;
+                        primary = [base, data].concat();
+                    }
                 }
-                let peek = if let Some(names) = binding {
-                    let pin = format!("{}{data}", names.peek);
-                    (!writes && dut.ports.contains_key(pin.as_str()))
-                        .then(|| (pin, format!("{}{valid}", names.peek)))
-                } else if spec.mode == Mode::Hls && !writes {
+                let peek = if writes || !hls {
+                    None
+                } else if let Some(names) = binding {
+                    let base = names.peek.as_str();
+                    let pin = [base, data].concat();
+                    dut.ports
+                        .contains_key(pin.as_str())
+                        .then(|| (pin, [base, valid].concat()))
+                } else {
                     // For a collapsed q[0], q_0_peek may belong to q_0.
                     // Try the physical q_s group's own peek first.
                     let collapsed = arg.name.strip_suffix("_0")
                         == Some(base.strip_suffix("_s").unwrap_or(base));
                     collapsed
                         .then_some(base)
-                        .into_iter()
-                        .chain([arg.name.as_str()])
-                        .find_map(|name| alias(name, true))
-                        .map(|base| (format!("{base}{data}"), format!("{base}{valid}")))
-                } else {
-                    None
+                        .and_then(|name| alias(name, true))
+                        .or_else(|| alias(&arg.name, true))
+                        .map(|peek| ([peek, data].concat(), [peek, valid].concat()))
                 };
-                let data = format!("{base}{data}");
                 let width_bytes = (*width as usize).div_ceil(8);
-                let payload_width_bits = if spec.mode == Mode::Hls && !axis {
-                    dut.fifo_payload_bits(&spec.top_name, &data, peek.as_ref(), width_bytes * 8)?
+                let payload_width_bits = if fifo {
+                    dut.fifo_payload_bits(&spec.top_name, &primary, peek.as_ref(), width_bytes * 8)?
                 } else {
                     width_bytes * 8
                 };
@@ -615,7 +615,7 @@ fn classify_args<'a>(
                 let s = StreamArg {
                     name: &arg.name,
                     ident: ident(arg),
-                    data: backend.port(data),
+                    data: backend.port(primary),
                     valid: pin(valid),
                     ready: pin(ready),
                     last: pin("_TLAST"),
