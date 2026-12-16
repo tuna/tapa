@@ -44,16 +44,12 @@ TAPA uses GitHub Actions for continuous integration:
   bazel test //...
   ```
 
-- If you change the task-graph schema, note that it has **two** implementations
-  that must agree: `tapacc` emits the JSON
-  (`tapacc/frontend/program_builder.cpp`), and the `tapa-ir` Rust crate
-  parses it with `deny_unknown_fields`. The fixtures under
-  `tapa-core/testdata/` are hand-written and cannot catch the two drifting
-  apart. `//tapa-core:tapacc_conformance_test` is what does: it runs the real
-  `tapacc` on `tests/apps/vadd/vadd.cpp` and three functional-test kernels
-  and strict-parses its verbatim stdout. `tapacc` is a Clang tool that only
-  builds on Linux, so the test is gated on `@platforms//os:linux` and is
-  skipped everywhere else:
+- When changing the task-graph schema, check both the JSON producer in
+  `tapacc/frontend/program_builder.cpp` and the strict `tapa-ir` parser.
+  The Linux-only conformance test runs `tapa analyze` on the vector-add
+  example and three functional kernels. It parses the unmodified `tapacc`
+  output, checks template names and ignored task boundaries, and verifies
+  that the rewritten sources retain the production TAPA include.
 
   ```bash
   bazel test //tapa-core:tapacc_conformance_test  # Linux only
