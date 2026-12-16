@@ -1,6 +1,6 @@
 //! Read the RM boundary in the static top-level BD, not the RM's placeholder BD.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -131,10 +131,10 @@ impl Bd {
                     .port_maps
                     .get("ARADDR")
                     .ok_or("HBM interface has no ARADDR")?;
-                let first = pin
+                let (first, _) = pin
                     .pins(&pin.physical_name)?
-                    .into_keys()
-                    .next()
+                    .into_iter()
+                    .min()
                     .ok_or("empty ARADDR")?;
                 writeln!(requests, "hbm\t{name}\t{first}")?;
             }
@@ -148,8 +148,8 @@ impl Bd {
         Ok(())
     }
 
-    pub fn describe(&self, census: &Census) -> Result<(Vec<Interface>, Vec<Clock>)> {
-        let mut expected = BTreeMap::new();
+    pub fn check_pins(&self, pins: &HashMap<&str, &str>) -> Result<()> {
+        let mut expected = HashMap::with_capacity(pins.len());
         for bus in self.rm.interface_ports.values() {
             for port in bus.port_maps.values() {
                 expected.extend(port.pins(&port.physical_name)?);
@@ -158,17 +158,22 @@ impl Bd {
         for (name, port) in &self.rm.ports {
             expected.extend(port.pins(name)?);
         }
-        if expected != census.pins {
-            let different = expected
-                .iter()
-                .find(|(pin, dir)| census.pins.get(*pin) != Some(*dir));
+        let different = expected
+            .iter()
+            .filter(|(pin, dir)| pins.get(pin.as_str()) != Some(*dir))
+            .min();
+        if different.is_some() || expected.len() != pins.len() {
             return Err(format!(
                 "BD/DCP pin mismatch: expected {}, found {}; first mismatch {different:?}",
                 expected.len(),
-                census.pins.len()
+                pins.len()
             )
             .into());
         }
+        Ok(())
+    }
+
+    pub fn describe(&self, census: &Census) -> Result<(Vec<Interface>, Vec<Clock>)> {
         let interfaces = self
             .rm
             .interface_ports
@@ -254,7 +259,7 @@ impl Bus {
 }
 
 impl Port {
-    fn pins(&self, name: &str) -> Result<BTreeMap<String, String>> {
+    fn pins(&self, name: &str) -> Result<Vec<(String, &'static str)>> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("unsupported boundary pin name {name:?}").into());
         }
@@ -264,24 +269,20 @@ impl Port {
             "IO" => "INOUT",
             other => return Err(format!("unknown pin direction {other}").into()),
         };
-        let names = match (&self.left, &self.right) {
+        match (&self.left, &self.right) {
             (Some(left), Some(right)) => {
                 let left: u32 = left.parse()?;
                 let right: u32 = right.parse()?;
                 if left.abs_diff(right) > 4096 {
                     return Err("unsupported boundary bus width".into());
                 }
-                (left.min(right)..=left.max(right))
-                    .map(|i| format!("{name}[{i}]"))
-                    .collect()
+                Ok((left.min(right)..=left.max(right))
+                    .map(|i| (format!("{name}[{i}]"), direction))
+                    .collect())
             }
-            (None, None) => vec![name.to_owned()],
-            _ => return Err("boundary bus has only one bound".into()),
-        };
-        Ok(names
-            .into_iter()
-            .map(|name| (name, direction.to_owned()))
-            .collect())
+            (None, None) => Ok(vec![(name.to_owned(), direction)]),
+            _ => Err("boundary bus has only one bound".into()),
+        }
     }
 }
 

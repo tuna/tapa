@@ -1,6 +1,6 @@
 //! Convert Vivado's physical census into the existing floorplan device model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use tapa_floorplan::device::model::{
 };
 use tapa_ir::Area;
 
-use crate::bd::Interface;
+use crate::bd::{Bd, Interface};
 use crate::{Result, Shell};
 
 #[derive(Clone, Serialize)]
@@ -48,7 +48,6 @@ pub struct Census {
     pub part: String,
     pub vivado: String,
     pub rm_cell: String,
-    pub pins: BTreeMap<String, String>,
     pub clocks: BTreeMap<String, f64>,
     pub pblock_ranges: Vec<String>,
     slrs: BTreeMap<u32, Slr>,
@@ -56,7 +55,7 @@ pub struct Census {
     endpoints: BTreeMap<String, String>,
 }
 
-pub fn read(output: &Path) -> Result<Census> {
+pub fn read(output: &Path, bd: &Bd) -> Result<Census> {
     let mut census = Census::default();
     for line in fs::read_to_string(output.join("census.tsv"))?.lines() {
         census.record(line)?;
@@ -64,32 +63,29 @@ pub fn read(output: &Path) -> Result<Census> {
     if census.part.is_empty() || census.slrs.is_empty() {
         return Err("incomplete Vivado census".into());
     }
-    for line in fs::read_to_string(output.join("pins.tsv"))?.lines() {
+    let text = fs::read_to_string(output.join("pins.tsv"))?;
+    let mut pins = HashMap::with_capacity(text.lines().count());
+    for line in text.lines() {
         let (name, direction) = line.split_once('\t').ok_or("invalid pin record")?;
-        if census
-            .pins
-            .insert(name.to_owned(), direction.to_owned())
-            .is_some()
-        {
+        if pins.insert(name, direction).is_some() {
             return Err(format!("duplicate DCP pin {name}").into());
         }
     }
     let noc: Noc = serde_json::from_slice(&fs::read(output.join("noc.ncr"))?)?;
-    for component in noc.components {
-        if let Some(name) = component.instance.and_then(|i| {
-            i.strip_prefix(&format!("{}/", census.rm_cell))
-                .map(str::to_owned)
-        }) {
-            if census
-                .endpoints
-                .insert(name.clone(), component.site)
-                .is_some()
-            {
-                return Err(format!("ambiguous NoC endpoint {name}").into());
-            }
+    let prefix = format!("{}/", census.rm_cell);
+    for NocComponent { site, instance } in noc.components {
+        let Some(name) = instance.as_deref().and_then(|i| i.strip_prefix(&prefix)) else {
+            continue;
+        };
+        if census.endpoints.insert(name.to_owned(), site).is_some() {
+            return Err(format!("ambiguous NoC endpoint {name}").into());
         }
     }
     census.subtract_static_slls(&fs::read_to_string(output.join("utilization.rpt"))?)?;
+    if census.part != bd.part {
+        return Err(format!("DCP part {} differs from BD part {}", census.part, bd.part).into());
+    }
+    bd.check_pins(&pins)?;
     Ok(census)
 }
 
@@ -160,16 +156,15 @@ impl Census {
         for lower in 0..u32::try_from(self.slrs.len())? - 1 {
             let upper = lower + 1;
             let name = format!("SLR{upper} <-> SLR{lower}");
-            let rows = report
-                .lines()
-                .map(|line| line.split('|').map(str::trim).collect::<Vec<_>>())
-                .filter(|fields| fields.get(1) == Some(&name.as_str()))
-                .collect::<Vec<_>>();
-            let [fields] = rows.as_slice() else {
+            let mut rows = report.lines().filter_map(|line| {
+                let mut fields = line.split('|').map(str::trim);
+                (fields.nth(1)? == name).then_some(fields)
+            });
+            let (Some(mut fields), None) = (rows.next(), rows.next()) else {
                 return Err(format!("missing/ambiguous SLL utilization for {name}").into());
             };
-            let used: u64 = fields.get(2).ok_or("missing SLL used count")?.parse()?;
-            let available: u64 = fields.get(4).ok_or("missing SLL capacity")?.parse()?;
+            let used: u64 = fields.next().ok_or("missing SLL used count")?.parse()?;
+            let available: u64 = fields.nth(1).ok_or("missing SLL capacity")?.parse()?;
             let north = self.slrs.get(&lower).ok_or("missing lower SLR")?.north;
             let south = self.slrs.get(&upper).ok_or("missing upper SLR")?.south;
             if north != south || north != available {

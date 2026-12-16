@@ -111,10 +111,7 @@ fn run(args: Args) -> Result<()> {
         )
         .into());
     }
-    let census = census::read(&output)?;
-    if census.part != bd.part {
-        return Err(format!("DCP part {} differs from BD part {}", census.part, bd.part).into());
-    }
+    let census = census::read(&output, &bd)?;
     let (interfaces, clocks) = bd.describe(&census)?;
     let device = census.device(args.shell, &interfaces, &args.pblock)?;
     device.validate()?;
@@ -122,10 +119,10 @@ fn run(args: Args) -> Result<()> {
         shell: args.shell,
         checkpoint,
         block_design,
-        part_num: census.part.clone(),
-        vivado_version: census.vivado.clone(),
+        part_num: census.part,
+        vivado_version: census.vivado,
         bd_version: bd.version,
-        rm_cell: census.rm_cell.clone(),
+        rm_cell: census.rm_cell,
         pblock: args.pblock,
         pblock_ranges: census.pblock_ranges,
         interfaces,
