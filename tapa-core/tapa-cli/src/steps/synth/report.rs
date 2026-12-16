@@ -156,15 +156,13 @@ pub(super) fn write_top_report(
         aie,
     };
 
-    let json_path = work_dir.join("report.json");
     let json_str = serde_json::to_string_pretty(&report)
         .map_err(|e| CliError::Report(format!("cannot serialize report.json: {e}")))?;
-    fs::write(&json_path, json_str)?;
+    fs::write(work_dir.join("report.json"), json_str)?;
 
-    let yaml_path = work_dir.join("report.yaml");
     let yaml_str = serde_yaml::to_string(&report)
         .map_err(|e| CliError::Report(format!("cannot serialize report.yaml: {e}")))?;
-    fs::write(&yaml_path, yaml_str)?;
+    fs::write(work_dir.join("report.yaml"), yaml_str)?;
     Ok(())
 }
 
@@ -182,23 +180,21 @@ fn task_report<'a>(
     let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
     let mut critical_path = BTreeMap::new();
     let mut breakdown = BTreeMap::new();
-    if upper {
-        for (name, calls) in &task.tasks {
-            // Empty groups and externally provided children contribute no report.
-            let Some(child) = children.get(name.as_str()).filter(|_| !calls.is_empty()) else {
-                continue;
-            };
-            let (performance, area) = child.as_ref().map_err(Clone::clone)?;
-            if performance.clock > clock {
-                critical_path.clear();
-                clock = performance.clock;
-            }
-            if performance.clock == clock {
-                critical_path.insert(name.as_str(), performance);
-            }
-            let count = calls.len();
-            breakdown.insert(name.as_str(), BreakdownEntry { count, area });
+    for (name, calls) in task.tasks.iter().filter(|(_, calls)| !calls.is_empty()) {
+        // Externally provided children contribute no report.
+        let Some(child) = children.get(name.as_str()) else {
+            continue;
+        };
+        let (performance, area) = child.as_ref().map_err(Clone::clone)?;
+        if performance.clock > clock {
+            critical_path.clear();
+            clock = performance.clock;
         }
+        if performance.clock == clock {
+            critical_path.insert(name.as_str(), performance);
+        }
+        let count = calls.len();
+        breakdown.insert(name.as_str(), BreakdownEntry { count, area });
     }
 
     // A post-synthesis measurement wins. Without a local estimate the
@@ -350,10 +346,11 @@ fn serialize_area<'a, S: serde::Serializer>(
     area: impl IntoIterator<Item = &'a Area>,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    area.into_iter()
-        .flat_map(|a| Resource::ALL.map(|r| (r.name(), r.amount(a))))
-        .collect::<BTreeMap<_, _>>()
-        .serialize(serializer)
+    serializer.collect_map(area.into_iter().flat_map(|total| {
+        let mut amounts = Resource::ALL.map(|r| (r.name(), r.amount(total)));
+        amounts.sort_unstable();
+        amounts
+    }))
 }
 
 #[cfg(test)]
