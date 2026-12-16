@@ -64,7 +64,9 @@ persists typed state from `tapa-ir`. The engines produce floorplans and RTL;
    or `--dse`) additionally invokes Vitis/Vivado.
 4. **Pack.** `tapa pack` creates an XO for `xilinx-vitis` or a ZIP for
    `xilinx-slash` and `xilinx-hls`. Packaging includes generated RTL,
-   metadata, and any accepted custom-RTL overlays. XO and SLASH packaging can
+   metadata, and any accepted custom-RTL overlays. TAPA stages regular files
+   with buffered writes, preserves their permissions and leaves files already
+   in place untouched, including hard links on Unix. XO and SLASH packaging can
    use the remote runner; `xilinx-hls` ZIP assembly is local. A
    `xilinx-vitis` top on the AI Engine has no PL kernel, so it packs a ZIP of
    the work state, the compiled graph, and its argument list; on a VCK5000,

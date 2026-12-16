@@ -669,7 +669,7 @@ impl VitisPackage<'_> {
         }
         let platform = self.state.flow.platform.as_deref().unwrap_or_default();
         let control = tapa_xilinx::tools::aie::pl_control::required(platform);
-        fs_err::copy(&libadf, &libadf_out)?;
+        tapa_xilinx::copy_file(&libadf, &libadf_out)?;
         fs_err::write(
             &cfg_out,
             crate::aie::link_config(&self.state.graph.top, partition, control),

@@ -193,7 +193,7 @@ pub fn stage_rtl_tree<'a>(
             };
             let dest = rtl_dir.join(name);
             if !dest.try_exists()? {
-                fs::copy(src, dest)?;
+                tapa_xilinx::copy_file(src, dest)?;
                 continue;
             }
             let bytes = fs::read(src)?;

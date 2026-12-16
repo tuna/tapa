@@ -104,6 +104,47 @@ pub fn absolutize(p: impl AsRef<camino::Utf8Path>) -> Utf8PathBuf {
     std::fs::canonicalize(&joined).map_or_else(|_| joined.clone(), utf8)
 }
 
+/// Overlay `src` onto `dest`. Returns `true` if `dest` already existed
+/// and `false` if it was newly added. Identical source and destination
+/// files are left untouched, including symbolic and hard-link aliases.
+pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> std::io::Result<bool> {
+    let (src, dest) = (src.as_ref(), dest.as_ref());
+    let source = fs_err::metadata(src)?;
+    if !source.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("expected a regular file at {}", src.display()),
+        ));
+    }
+    let replaced = dest.try_exists()?;
+    #[cfg(unix)]
+    if replaced {
+        use std::os::unix::fs::MetadataExt as _;
+
+        // Canonical paths miss hard links. Metadata follows symbolic links
+        // without requiring read permission on a write-only destination.
+        let destination = fs_err::metadata(dest)?;
+        if (source.dev(), source.ino()) == (destination.dev(), destination.ino()) {
+            return Ok(true);
+        }
+    }
+    let mut input = fs_err::File::open(src)?;
+    let mut options = fs_err::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use fs_err::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        options.mode(source.permissions().mode());
+    }
+    let mut output = options.open(dest)?;
+    // Keep this a buffered read/write. On ZFS, copy_file_range can return
+    // success while freshly staged RTL reads as zeros during packaging.
+    std::io::copy(&mut input as &mut dyn Read, &mut output)?;
+    output.set_permissions(source.permissions())?;
+    Ok(replaced)
+}
+
 /// Copy every regular file under `src` into `dest`, recreating the
 /// directory layout as it goes. Return the sorted destination paths.
 pub fn copy_tree(
@@ -126,7 +167,7 @@ pub fn copy_tree(
         if let Some(parent) = dest_path.parent() {
             fs_err::create_dir_all(parent)?;
         }
-        fs_err::copy(src_path, &dest_path)?;
+        copy_file(src_path, &dest_path)?;
         files.push(dest_path);
     }
     files.sort();

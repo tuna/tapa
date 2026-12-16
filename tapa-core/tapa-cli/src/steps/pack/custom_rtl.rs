@@ -59,7 +59,7 @@ pub(super) fn apply_pack_overlays(
             ))
         })?;
         let dest = rtl_dir.join(file_name);
-        if copy_overlay(&src, &dest)? {
+        if tapa_xilinx::copy_file(&src, &dest)? {
             log::info!("custom-rtl: using {} for {}", src.display(), dest.display());
         } else {
             log::info!(
@@ -127,27 +127,6 @@ fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(files)
-}
-
-/// Overlay `src` onto `dest`. Returns `true` if `dest` already existed
-/// and `false` if it was newly added. Identical source and destination
-/// files are left untouched, including symbolic and hard-link aliases.
-fn copy_overlay(src: &Path, dest: &Path) -> Result<bool> {
-    let replaced = dest.try_exists()?;
-    #[cfg(unix)]
-    if replaced {
-        use std::os::unix::fs::MetadataExt as _;
-
-        // Canonical paths miss hard links. Metadata follows symbolic links
-        // without requiring read permission on a write-only destination.
-        let source = fs_err::metadata(src)?;
-        let destination = fs_err::metadata(dest)?;
-        if (source.dev(), source.ino()) == (destination.dev(), destination.ino()) {
-            return Ok(true);
-        }
-    }
-    fs_err::copy(src, dest)?;
-    Ok(replaced)
 }
 
 fn module_port_shape(module: &VerilogModule) -> BTreeMap<&str, (Direction, Option<&Width>)> {
@@ -237,22 +216,16 @@ mod tests {
 
     #[test]
     fn copy_overlay_reports_pre_copy_destination_state() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.v");
         let dest = dir.path().join("dest.v");
-        write(&src, "first");
-
-        assert!(
-            !copy_overlay(&src, &dest).unwrap(),
-            "first copy must be an add"
-        );
-        assert_eq!(fs_err::read_to_string(&dest).unwrap(), "first");
+        let body = b"assign result = input_data;\n".repeat(4096);
+        fs_err::write(&src, &body).unwrap();
+        assert!(!tapa_xilinx::copy_file(&src, &dest).unwrap());
+        assert_eq!(fs_err::read(&dest).unwrap(), body);
 
         write(&src, "second");
-        assert!(
-            copy_overlay(&src, &dest).unwrap(),
-            "second copy must be a replace"
-        );
+        assert!(tapa_xilinx::copy_file(&src, &dest).unwrap());
         assert_eq!(fs_err::read_to_string(&dest).unwrap(), "second");
     }
 
@@ -272,6 +245,13 @@ mod tests {
         fs_err::hard_link(&src, &hard_link).expect("hard link");
         std::os::unix::fs::symlink(&src, &symbolic_link).expect("symbolic link");
 
+        // Staging the whole tree must protect aliases just like a single overlay.
+        tapa_xilinx::copy_tree(
+            &crate::util::utf8(dir.path().join("hard")),
+            &crate::util::utf8(&rtl_dir),
+        )
+        .unwrap();
+        assert_eq!(fs_err::read_to_string(&src).unwrap(), body);
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
             apply_pack_overlays(dir.path(), &rtl_dir, std::slice::from_ref(path))
                 .expect("apply in-place overlay");
