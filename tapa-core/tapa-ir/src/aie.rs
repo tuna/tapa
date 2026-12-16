@@ -28,8 +28,7 @@ use crate::port::{
 use crate::synth_target::SynthTarget;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
-    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, BindingPhase,
-    LiftedPath,
+    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, LiftedPath,
 };
 use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
@@ -40,7 +39,7 @@ pub struct AieError(pub String);
 
 fn stream_bindings(graph: &TaskGraph) -> Result<Cow<'_, TaskGraph>, AieError> {
     graph
-        .project_stream_bindings([graph.top.as_str()], BindingPhase::Wire)
+        .wire_stream_bindings([graph.top.as_str()])
         .map_err(|e| AieError(e.to_string()))
 }
 
@@ -1359,6 +1358,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
+            None,
             |name, task, descendants: &BTreeMap<_, Leaves<'_>>| {
                 movers.extend(graph.movers(task).map(|(name, _)| name));
                 let aie = task.synth == SynthTarget::Aie;
@@ -1434,8 +1434,10 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         expanded.live.entry(name).or_default();
     }
     for owner in wide {
-        expansion_counts(graph, owner, |child, _| expanded.live[child].inlined())
-            .map_err(|error| AieError(error.to_string()))?;
+        expansion_counts(graph, owner, None, |child, _| {
+            expanded.live[child].inlined()
+        })
+        .map_err(|error| AieError(error.to_string()))?;
     }
     Ok(expanded)
 }

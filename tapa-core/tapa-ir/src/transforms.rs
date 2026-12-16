@@ -127,11 +127,12 @@ type ExpansionCounts<'g> = BTreeMap<&'g str, (&'g Task, u64)>;
 pub(crate) fn expansion_counts<'g>(
     graph: &'g TaskGraph,
     owner: &'g str,
+    changes: Option<&'g StreamEdits>,
     expand: impl Fn(&str, &Task) -> bool,
 ) -> Result<ExpansionCounts<'g>, TransformError> {
     let mut order = Vec::new();
     let mut counts = graph
-        .summarize_over([owner], Task::children, |name, task, _| {
+        .summarize_over([owner], Task::children, changes, |name, task, _| {
             order.push(name);
             Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })
@@ -161,8 +162,13 @@ pub(crate) fn expansion_counts<'g>(
     Ok(counts)
 }
 
-fn flat_definitions(graph: &TaskGraph) -> Result<(usize, ExpansionCounts<'_>), TransformError> {
-    let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
+fn flat_definitions<'g>(
+    graph: &'g TaskGraph,
+    changes: Option<&'g StreamEdits>,
+) -> Result<(usize, ExpansionCounts<'g>), TransformError> {
+    let counts = expansion_counts(graph, &graph.top, changes, |_, task| {
+        task.level == TaskLevel::Upper
+    })?;
     let total = counts.values().fold(0_usize, |total, &(_, copies)| {
         total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX))
     });
@@ -213,17 +219,16 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     }
 
     // Resolve explicit overrides before composing slices across scopes.
-    let wiring = graph
-        .project_stream_bindings([top_name.as_str()], BindingPhase::Flatten)
+    let changes = graph
+        .stream_edits([top_name.as_str()], BindingPhase::Flatten)
         .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
-    let graph = wiring.as_ref();
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
-    let (total, counts) = flat_definitions(graph)?;
+    let (total, counts) = flat_definitions(graph, Some(&changes))?;
     let mut occurrences = instance_list(total)?;
     let mut new_tasks = BTreeMap::new();
     let mut top = top_def.clone_interface();
-    for (name, (task, copies)) in counts {
+    for (&name, &(task, copies)) in &counts {
         if copies == 0 || task.level != TaskLevel::Lower {
             continue;
         }
@@ -244,7 +249,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         global_name: top_name.clone(),
         flat_endpoint: None,
     });
-    let top_def = &graph.tasks[top_name];
+    let top_def = counts[top_name.as_str()].0;
     let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
         format!("{name}_{top_name}")
     })?;
@@ -276,7 +281,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 leaves.push(leaf);
                 (name, Some(endpoint(index)), None)
             } else {
-                let def = &graph.tasks[child];
+                let def = counts[child].0;
                 let args = scoped_args(instance, names, bindings)?;
                 let path = qualify(&instance.canonical_name(child, index));
                 let names =
@@ -569,11 +574,11 @@ impl TaskGraph {
         })
     }
 
-    pub(crate) fn project_stream_bindings<'g>(
+    pub(crate) fn stream_edits<'g>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         phase: BindingPhase,
-    ) -> Result<Cow<'g, Self>, ParseError> {
+    ) -> Result<StreamEdits, ParseError> {
         let mut projected = StreamProjection::new(self, phase);
         // Avoid even a declaration index for tapacc's expanded arguments.
         let arrays = self.tasks.values().any(|task| {
@@ -583,26 +588,31 @@ impl TaskGraph {
         if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
             projected.resolve(roots)?;
         }
-        if projected.changed.is_empty() {
+        Ok(projected.changed)
+    }
+
+    pub(crate) fn wire_stream_bindings<'g>(
+        &'g self,
+        roots: impl IntoIterator<Item = &'g str>,
+    ) -> Result<Cow<'g, Self>, ParseError> {
+        let mut tasks = self.stream_edits(roots, BindingPhase::Wire)?;
+        if tasks.is_empty() {
             return Ok(Cow::Borrowed(self));
         }
-        let mut tasks = BTreeMap::new();
         for (name, task) in &self.tasks {
-            let task = projected
-                .changed
-                .remove(name.as_str())
-                .unwrap_or_else(|| task.clone());
-            tasks.insert(name.clone(), task);
+            tasks.entry(name.clone()).or_insert_with(|| task.clone());
         }
         Ok(Cow::Owned(with_tasks(self, tasks)))
     }
 }
 
-// Frame and endpoint queries reach new roots incrementally. Keep only the
-// edited callers alongside their child-first summaries until a graph is needed.
+// Edits replace arguments only. The hierarchy, ports and call counts are unchanged.
+pub(crate) type StreamEdits = BTreeMap<String, Task>;
+
+// Frame and endpoint queries reach new roots incrementally.
 pub(crate) struct StreamProjection<'g> {
     source: &'g TaskGraph,
-    changed: BTreeMap<&'g str, Task>,
+    changed: StreamEdits,
     phase: BindingPhase,
     ports: PortDeclarations<'g>,
     scopes: BTreeMap<&'g str, BundleUses<'g>>,
@@ -622,7 +632,7 @@ impl<'g> StreamProjection<'g> {
     pub fn resolve(
         &mut self,
         roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<&BTreeMap<&'g str, Task>, ParseError> {
+    ) -> Result<&StreamEdits, ParseError> {
         let ports = &mut self.ports;
         let changed = &mut self.changed;
         let inspect = self.phase == BindingPhase::Inspect;
@@ -633,6 +643,7 @@ impl<'g> StreamProjection<'g> {
                 return Ok(BundleUses::new());
             }
             ports.add(owner, task);
+            let mut edited = None;
             'binding: for arg @ (invocation, port, argument) in task.arguments() {
                 let (child, index, call) = invocation;
                 let Some(uses) = scopes.get(child).and_then(|scope| scope.get(port)) else {
@@ -688,14 +699,17 @@ impl<'g> StreamProjection<'g> {
                 if direct && lanes.is_empty() {
                     continue;
                 }
-                let parent = changed.entry(owner).or_insert_with(|| task.clone());
+                let parent = edited.get_or_insert_with(|| task.clone());
                 let args = &mut parent.tasks.get_mut(child).expect("bound child")[index].args;
                 if !direct {
                     args.remove(port);
                 }
                 args.extend(lanes);
             }
-            let task = changed.get(owner).unwrap_or(task);
+            let task = match edited {
+                Some(task) => changed.entry(owner.to_owned()).or_insert(task),
+                None => task,
+            };
             Ok::<_, ParseError>(bundle_uses(owner, task, ports))
         };
         self.source

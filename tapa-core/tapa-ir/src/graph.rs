@@ -18,7 +18,7 @@ use crate::instance::ArgSource;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{PortDeclarations, Task, TaskLevel};
-use crate::transforms::{BindingPhase, StreamProjection};
+use crate::transforms::{BindingPhase, StreamEdits, StreamProjection};
 use crate::{InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
@@ -250,7 +250,7 @@ impl TaskGraph {
     /// A compact hierarchy must be acyclic, name valid stream declarations
     /// and have channel indices that fit in 32 bits.
     pub fn explicit_stream_bindings(&self) -> Result<Cow<'_, Self>, ParseError> {
-        self.project_stream_bindings(self.tasks.keys().map(String::as_str), BindingPhase::Wire)
+        self.wire_stream_bindings(self.tasks.keys().map(String::as_str))
     }
 
     /// Validate graph invariants at both frontend and persisted-state boundaries.
@@ -291,14 +291,14 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         };
-        let wiring = self.project_stream_bindings(
-            self.tasks.keys().map(String::as_str),
-            BindingPhase::Inspect,
-        )?;
+        let names = self.tasks.keys().map(String::as_str);
+        let changes = self.stream_edits(names.clone(), BindingPhase::Inspect)?;
         let mut ports = PortDeclarations::default();
-        wiring.try_summarize_hierarchy(
-            wiring.tasks.keys().map(String::as_str),
-            |name, task, frames| wiring.validate_task(name, task, &mut ports, frames),
+        self.summarize_over(
+            names,
+            |task| task.tasks.keys(),
+            Some(&changes),
+            |name, task, frames| self.validate_task(name, task, &mut ports, frames),
         )?;
         crate::port::checked_kernel_arg_count(&top.ports, self.target).map_err(|message| {
             ParseError::Schema {
@@ -603,7 +603,7 @@ impl TaskGraph {
         roots: impl IntoIterator<Item = &'g str>,
         summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        self.summarize_over(roots, |task| task.tasks.keys(), summarize)
+        self.summarize_over(roots, |task| task.tasks.keys(), None, summarize)
     }
 
     /// Validation follows every declared group. Physical passes only
@@ -612,19 +612,21 @@ impl TaskGraph {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
+        changes: Option<&'g StreamEdits>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
         let mut streams = StreamProjection::new(self, BindingPhase::Flatten);
         let check = |name, task, children: &BTreeMap<_, _>| {
-            // Check before a projection can hide a bound endpoint, but
-            // let the callback diagnose incompatible bindings first.
+            // Use the same lanes for the summary and its endpoint checks.
+            // A raw callback borrows source arguments and can fail first.
+            let task = changes.and_then(|tasks| tasks.get(name)).unwrap_or(task);
             let result = summarize(name, task, children)?;
             if task.fifos.values().any(|fifo| {
                 fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
             }) {
                 // A sibling's projection error must not outrank this callback.
-                let task = if self.has_bundle_call(task) {
+                let task = if changes.is_none() && self.has_bundle_call(task) {
                     streams.resolve([name])?.get(name).unwrap_or(task)
                 } else {
                     task
