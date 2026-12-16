@@ -13,6 +13,7 @@
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace clang {
@@ -102,15 +103,12 @@ class ExpansionSplice {
 
  private:
   size_t SlotAt(clang::SourceLocation loc) const;
-  struct Slot {
-    std::string pragmas;
-    std::string text;
-    bool replaced = false;
-  };
   const clang::SourceManager& sm_;
   clang::CharSourceRange invocation_;
   llvm::ArrayRef<clang::syntax::Token> tokens_;
-  std::vector<Slot> slots_;
+  std::vector<std::string> slots_;
+  std::map<size_t, std::string> pragmas_;
+  llvm::SmallVector<bool, 8> replaced_;
   bool edited_ = false;
 };
 

@@ -99,7 +99,8 @@ ExpansionSplice::ExpansionSplice(const clang::SourceManager& sm,
     : sm_(sm),
       invocation_(invocation),
       tokens_(tokens),
-      slots_(tokens.size() + 1) {}
+      slots_(tokens.size() + 1),
+      replaced_(tokens.size(), false) {}
 
 // The gap before the first token at or after loc, or the trailing gap.
 size_t ExpansionSplice::SlotAt(clang::SourceLocation loc) const {
@@ -134,14 +135,13 @@ bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
     return false;
   }
   // A failed replacement must leave every previously free slot intact.
-  for (size_t i = *first; i < *end; ++i) {
-    if (slots_[i].replaced) {
-      *why = "it overlaps another replacement of the same invocation";
-      return false;
-    }
+  auto covered = llvm::MutableArrayRef(replaced_).slice(*first, *end - *first);
+  if (llvm::is_contained(covered, true)) {
+    *why = "it overlaps another replacement of the same invocation";
+    return false;
   }
-  for (size_t i = *first; i < *end; ++i) slots_[i].replaced = true;
-  auto& piece = slots_[*first].text;
+  llvm::fill(covered, true);
+  auto& piece = slots_[*first];
   if (!piece.empty() && piece.back() != '\n') piece += ' ';
   piece += text;
   edited_ = true;
@@ -155,19 +155,19 @@ void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
     if (c == '"' || c == '\\') literal += '\\';
     literal += c;
   }
-  slots_[SlotAt(loc)].pragmas += "_Pragma(\"" + literal + "\") ";
+  pragmas_[SlotAt(loc)] += "_Pragma(\"" + literal + "\") ";
 }
 
 std::string ExpansionSplice::Render() const {
   std::string out;
-  for (size_t i = 0; i < slots_.size(); ++i) {
-    const auto& slot = slots_[i];
-    out += slot.pragmas;
-    out += slot.text;
-    if (!slot.text.empty() && slot.text.back() != ' ' &&
-        slot.text.back() != '\n')
+  auto pragma = pragmas_.begin();
+  for (const auto& [i, piece] : llvm::enumerate(slots_)) {
+    if (pragma != pragmas_.end() && pragma->first == i)
+      out += (pragma++)->second;
+    out += piece;
+    if (!piece.empty() && piece.back() != ' ' && piece.back() != '\n')
       out += ' ';
-    if (i == tokens_.size() || slot.replaced) continue;
+    if (i == tokens_.size() || replaced_[i]) continue;
     out += tokens_[i].text(sm_);
     out += ' ';
   }
