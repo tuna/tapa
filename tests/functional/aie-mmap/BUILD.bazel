@@ -2,96 +2,15 @@
 the top and through AI Engine upper tasks that hand on an mmap or an
 async_mmap."""
 
-load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:aie_test.bzl", "aie_vck190_test")
-load("//bazel:test_rules.bzl", "aie_sim_test")
+load("//bazel:aie_test.bzl", "aie_system_test")
 
-cc_binary(
-    name = "aie-mmap-host",
-    srcs = glob(
-        [
-            "*.cpp",
-            "*.h",
-        ],
-    ),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
-)
-
-# Software simulation: the AI Engine task runs as an ordinary task, its
-# async_mmap served from host memory. The scalar quarters exceed the response
-# FIFO's capacity even if every response acknowledges 256 elements.
-sh_test(
+# In software the scalar quarters exceed the response FIFO capacity even
+# at 256 elements per response. In hybrid cosim the first 65 vectors cross
+# a 4 KB page. The last starts a new write after four batches of 16.
+aie_system_test(
     name = "aie-mmap",
-    size = "small",
-    srcs = ["//bazel:sim_env.sh"],
-    args = [
-        "$(rootpath :aie-mmap-host)",
-        "131136",
-    ],
-    data = [":aie-mmap-host"],
-)
-
-# The AI Engine graph on x86sim; the host serves its memory through the PL
-# movers, run in software.
-aie_sim_test(
-    name = "aie-mmap-x86sim",
-    host = ":aie-mmap-host",
+    host_args = ["131136"],
+    hybrid_host_arg = "4160",
     kernel = "scale",
     top_name = "Top",
-)
-
-# Cycle-approximate: aiesimulator replays the memory channels of a software
-# run and checks the kernel's requests and writes against them.
-aie_sim_test(
-    name = "aie-mmap-aiesim",
-    size = "enormous",
-    host = ":aie-mmap-host",
-    kernel = "scale",
-    simulator = "aiesim",
-    top_name = "Top",
-)
-
-# The first quarter's 65 vectors cross a 4 KB page in one read request.
-# The final vector starts a new write request after four batches of 16.
-sh_test(
-    name = "aie-mmap-hybrid",
-    size = "enormous",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath //tests/functional/aie-vadd:run_hybrid.sh)",
-        "$(rootpath //tapa-core:tapa)",
-        "$(rootpath :aie-mmap-host)",
-        "$(rootpath scale.cpp)",
-        "xilinx_vck190_base_202520_1",
-        "Top",
-    ],
-    data = [
-        "scale.cpp",
-        "scale.h",
-        ":aie-mmap-host",
-        "//fpga-runtime:cargo_release_artifacts",
-        "//tapa-core:tapa",
-        "//tests/functional/aie-vadd:run_hybrid.sh",
-    ],
-    env = {"HYBRID_HOST_ARG": "4160"},
-    tags = ["manual"],
-)
-
-# Exercise the compiled AI Engine kernels and the PL movers together.
-aie_vck190_test(
-    name = "aie-mmap-hw-emu",
-    size = "enormous",
-    args = ["--aie-place"],
-    exec_compatible_with = ["@platforms//cpu:x86_64"],
-    headers = ["scale.h"],
-    host = ":aie-mmap-host",
-    kernel = "scale.cpp",
-    package_format = "xo",
-    platform = "xilinx_vck190_base_202520_1",
-    tags = ["manual"],
-    top = "Top",
 )

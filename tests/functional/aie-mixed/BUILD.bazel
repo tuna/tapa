@@ -1,32 +1,9 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:test_rules.bzl", "aie_sim_test")
+load("//bazel:test_rules.bzl", "aie_functional_test")
 
-cc_binary(
-    name = "aie-mixed-host",
-    srcs = glob([
-        "*.cpp",
-        "*.h",
-    ]),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
-)
-
-sh_test(
+# An inlined PL to AI Engine stream binds the unnamed local and renamed
+# inputs by compiler slot.
+aie_functional_test(
     name = "aie-mixed",
-    size = "small",
-    srcs = ["//bazel:sim_env.sh"],
-    args = ["$(rootpath :aie-mixed-host)"],
-    data = [":aie-mixed-host"],
-)
-
-# A PL <-> AI Engine stream inside an upper task the partition inlines: the
-# host binds the unnamed local and the relabeled inputs by compiler slot.
-aie_sim_test(
-    name = "aie-mixed-x86sim",
-    host = ":aie-mixed-host",
     kernel = "mixed",
     top_name = "Mixed",
 )

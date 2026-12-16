@@ -1,31 +1,8 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:test_rules.bzl", "aie_sim_test")
-
-cc_binary(
-    name = "aie-elements-host",
-    srcs = glob([
-        "*.cpp",
-        "*.h",
-    ]),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
-)
-
-sh_test(
-    name = "aie-elements",
-    size = "small",
-    srcs = ["//bazel:sim_env.sh"],
-    args = ["$(rootpath :aie-elements-host)"],
-    data = [":aie-elements-host"],
-)
+load("//bazel:test_rules.bzl", "aie_functional_test")
 
 # Whole-word aggregates, scalar vector fallback and unsigned native lanes.
-aie_sim_test(
-    name = "aie-elements-x86sim",
-    host = ":aie-elements-host",
+aie_functional_test(
+    name = "aie-elements",
     kernel = "element",
     top_name = "Elements",
 )

@@ -2,7 +2,7 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:test_rules.bzl", "aie_sim_test")
+load("//bazel:test_rules.bzl", "aie_functional_test", "aie_sim_test")
 
 exports_files(
     [
@@ -10,20 +10,6 @@ exports_files(
         "run_vck5000.sh",
     ],
     visibility = ["//visibility:public"],
-)
-
-cc_binary(
-    name = "aie-vadd-host",
-    srcs = glob(
-        [
-            "*.cpp",
-            "*.h",
-        ],
-    ),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
 )
 
 cc_binary(
@@ -41,19 +27,8 @@ cc_binary(
     ],
 )
 
-# Software simulation: the AI Engine task runs as an ordinary task.
-sh_test(
+aie_functional_test(
     name = "aie-vadd",
-    size = "small",
-    srcs = ["//bazel:sim_env.sh"],
-    args = ["$(rootpath :aie-vadd-host)"],
-    data = [":aie-vadd-host"],
-)
-
-# The AI Engine graph on x86sim, the PL tasks in software.
-aie_sim_test(
-    name = "aie-vadd-x86sim",
-    host = ":aie-vadd-host",
     kernel = "vadd",
     top_name = "VecAdd",
 )

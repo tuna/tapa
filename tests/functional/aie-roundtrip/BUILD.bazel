@@ -1,91 +1,18 @@
 """PL to AIE to PL to AIE to PL round trip."""
 
-load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:aie_test.bzl", "aie_vck190_test")
-load("//bazel:test_rules.bzl", "aie_sim_test")
-
-cc_binary(
-    name = "aie-roundtrip-host",
-    srcs = glob([
-        "*.cpp",
-        "*.h",
-    ]),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
-)
-
-sh_test(
-    name = "aie-roundtrip",
-    size = "small",
-    srcs = ["//bazel:sim_env.sh"],
-    args = ["$(rootpath :aie-roundtrip-host)"],
-    data = [":aie-roundtrip-host"],
-)
-
-# The AI Engine graph on x86sim, the PL tasks in software.
-aie_sim_test(
-    name = "aie-roundtrip-x86sim",
-    host = ":aie-roundtrip-host",
-    kernel = "roundtrip",
-    top_name = "RoundTrip",
-)
+load("//bazel:aie_test.bzl", "aie_system_test")
 
 # Exercise different beat counts in both directions on each invocation.
-sh_test(
-    name = "aie-roundtrip-hybrid",
-    size = "enormous",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath //tests/functional/aie-vadd:run_hybrid.sh)",
-        "$(rootpath //tapa-core:tapa)",
-        "$(rootpath :aie-roundtrip-host)",
-        "$(rootpath roundtrip.cpp)",
-        "xilinx_vck190_base_202520_1",
-        "RoundTrip",
-        "--aie-plio=AddOne.src:64",
-        "--aie-plio=AddThree.dst:32",
-    ],
-    data = [
-        "roundtrip.cpp",
-        "roundtrip.h",
-        ":aie-roundtrip-host",
-        "//fpga-runtime:cargo_release_artifacts",
-        "//tapa-core:tapa",
-        "//tests/functional/aie-vadd:run_hybrid.sh",
-    ],
-    tags = ["manual"],
-)
-
-# Cycle-accurate AI Engine simulation of the same two-kernel graph.
-aie_sim_test(
-    name = "aie-roundtrip-aiesim",
-    size = "enormous",
-    host = ":aie-roundtrip-host",
+# The Arm host starts both halves through XRT with a runtime element count.
+aie_system_test(
+    name = "aie-roundtrip",
     kernel = "roundtrip",
-    simulator = "aiesim",
-    top_name = "RoundTrip",
-)
-
-# The Arm host uses XRT to start both halves with a runtime element count.
-aie_vck190_test(
-    name = "aie-roundtrip-hw-emu",
-    size = "enormous",
-    args = [
-        "--aie-place",
+    plio_flags = [
         "--aie-plio=AddOne.src:64",
         "--aie-plio=AddThree.dst:32",
     ],
-    exec_compatible_with = ["@platforms//cpu:x86_64"],
-    headers = ["roundtrip.h"],
-    host = ":aie-roundtrip-host",
-    kernel = "roundtrip.cpp",
-    package_format = "xo",
-    platform = "xilinx_vck190_base_202520_1",
-    tags = ["manual"],
-    top = "RoundTrip",
+    top_name = "RoundTrip",
 )
 
 # Physical VCK5000 with PL graph control and two complete invocations.

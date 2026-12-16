@@ -326,6 +326,35 @@ def aie_sim_test(
         tags = ["manual"],
     )
 
+def aie_functional_test(name, kernel, top_name, host_args = []):
+    """Run one AI Engine design in software and on x86sim.
+
+    Args:
+        name: Software test name and prefix of the host and simulator targets.
+        kernel: Basename of the kernel .cpp and .h files.
+        top_name: Top function shared by the simulator runs.
+        host_args: Arguments for software simulation only.
+    """
+    host = ":" + name + "-host"
+    cc_binary(
+        name = name + "-host",
+        srcs = native.glob(["*.cpp", "*.h"]),
+        deps = _HOST_DEPS,
+    )
+    sh_test(
+        name = name,
+        size = "small",
+        srcs = ["//bazel:sim_env.sh"],
+        args = ["$(rootpath %s)" % host] + host_args,
+        data = [host],
+    )
+    aie_sim_test(
+        name = name + "-x86sim",
+        host = host,
+        kernel = kernel,
+        top_name = top_name,
+    )
+
 def regression_xosim(name, xo, host_srcs, host_defines = [], hw_test_args = [], extra_test_data = []):
     """Declares a host binary plus a manual fast-cosim test for a regression design.
 

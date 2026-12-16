@@ -1,4 +1,7 @@
-"""VCK190 system emulation of an AI Engine graph with or without PL tasks."""
+"""AI Engine system tests and the VCK190 hardware emulation rule."""
+
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:test_rules.bzl", "aie_functional_test", "aie_sim_test")
 
 def _host_platform_transition_impl(settings, _attr):
     return {
@@ -87,3 +90,92 @@ aie_vck190_test = rule(
         ),
     },
 )
+
+def aie_system_test(
+        name,
+        kernel,
+        top_name,
+        host_args = [],
+        hybrid_host_arg = None,
+        plio_flags = [],
+        aie_top = False):
+    """Exercise a graph on both simulators, in hybrid cosim and in Arm emulation.
+
+    Args:
+        name: Prefix for all targets and name of the software test.
+        kernel: Basename of the kernel .cpp and .h files.
+        top_name: Top function shared by every run.
+        host_args: Arguments for software simulation only.
+        hybrid_host_arg: Optional transfer length for the hybrid test.
+        plio_flags: PLIO widths shared by the builds that synthesize a PL kernel.
+        aie_top: Exercise GMIO on VCK190 and the PL ring adapter on VCK5000.
+    """
+    host = ":" + name + "-host"
+    aie_functional_test(
+        name = name,
+        host_args = host_args,
+        kernel = kernel,
+        top_name = top_name,
+    )
+    aie_sim_test(
+        name = name + "-aiesim",
+        size = "enormous",
+        host = host,
+        kernel = kernel,
+        simulator = "aiesim",
+        top_name = top_name,
+    )
+
+    # A VCK190 AI Engine top has no PL kernel. Exercise its rings in
+    # ordinary CI on VCK5000. The VCK190 platform tests are manual.
+    vck190 = "xilinx_vck190_base_202520_1"
+    if aie_top:
+        hybrid_name = name + "-vck5000-hybrid"
+        hybrid_platform = "xilinx_vck5000_gen4x8_qdma_2_202220_1"
+        hybrid_tags = None
+        package_format = None  # The VCK190 rule defaults to a graph ZIP.
+        emulation_args = None
+    else:
+        hybrid_name = name + "-hybrid"
+        hybrid_platform = vck190
+        hybrid_tags = ["manual"]
+        package_format = "xo"
+        emulation_args = ["--aie-place"] + plio_flags
+
+    hybrid = "//tests/functional/aie-vadd:run_hybrid.sh"
+    sh_test(
+        name = hybrid_name,
+        size = "enormous",
+        srcs = ["//bazel:v++_env.sh"],
+        args = [
+            "$(rootpath %s)" % hybrid,
+            "$(rootpath //tapa-core:tapa)",
+            "$(rootpath %s)" % host,
+            "$(rootpath %s.cpp)" % kernel,
+            hybrid_platform,
+            top_name,
+        ] + plio_flags,
+        data = [
+            kernel + ".cpp",
+            kernel + ".h",
+            host,
+            "//fpga-runtime:cargo_release_artifacts",
+            "//tapa-core:tapa",
+            hybrid,
+        ],
+        env = {"HYBRID_HOST_ARG": hybrid_host_arg} if hybrid_host_arg != None else None,
+        tags = hybrid_tags,
+    )
+    aie_vck190_test(
+        name = name + "-hw-emu",
+        size = "enormous",
+        args = emulation_args,
+        exec_compatible_with = ["@platforms//cpu:x86_64"],
+        headers = [kernel + ".h"],
+        host = host,
+        kernel = kernel + ".cpp",
+        package_format = package_format,
+        platform = vck190,
+        tags = ["manual"],
+        top = top_name,
+    )
