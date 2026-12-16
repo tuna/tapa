@@ -64,6 +64,106 @@ fn chained_help_and_parse_errors_precede_compiler_setup() {
     assert!(!dir.path().join("work.out").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn analyze_writes_state_and_tapacc_artifact() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tapa_cli::{error::CliError, state::work};
+
+    // The CLI caches its search anchor. Keep the fake compiler and its
+    // anchor local to each invocation, including the --version probe.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let compiler = root.join("tapacc/tapacc");
+    fs::create_dir(root.join("tapacc")).unwrap();
+    let graph = r#"{
+        "schema_version": 4, "target": "xilinx-hls", "top": "VecAdd",
+        "tasks": {
+            "VecAdd": {
+                "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [],
+                "level": "upper", "synth": "hls", "readable_name": "VecAdd", "ports": [],
+                "tasks": {"Middle": [{"step": -1, "args": {}}]}, "fifos": {}
+            },
+            "Middle": {
+                "srcs": ["Middle.cpp"], "include_dirs": [], "defines": [],
+                "level": "upper", "synth": "hls", "readable_name": "Middle", "ports": [],
+                "tasks": {"Add": [{"step": 0, "args": {}}]}, "fifos": {}
+            },
+            "Add": {
+                "srcs": ["Add.cpp"], "include_dirs": [], "defines": [],
+                "level": "lower", "synth": "hls", "readable_name": "Add", "ports": []
+            }
+        }
+    }"#;
+    fs::write(
+        &compiler,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'fake tapacc version 18.0.0'; exit 0; fi\n\
+             cat <<'__JSON__'\n{graph}\n__JSON__\n",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("vadd.cpp"), "void VecAdd() {}\n").unwrap();
+
+    let work_dir = root.join("work.out");
+    let analyze = |extra: &[&str]| {
+        let args = [
+            "analyze",
+            "-f",
+            "vadd.cpp",
+            "-t",
+            "VecAdd",
+            "--target",
+            "xilinx-hls",
+        ];
+        tapa_in(root, &[&args[..], extra].concat())
+    };
+    let result = analyze(&[]);
+    assert!(result.status.success(), "{result:?}");
+    let state = work::load(&work_dir).unwrap();
+    assert_eq!(state.version, work::VERSION);
+    assert_eq!(state.graph.top, "VecAdd");
+    assert_eq!(state.graph.target.as_str(), "xilinx-hls");
+    assert_eq!(state.graph.cflags, ["-std=c++14"]);
+    assert_eq!(state.graph.tasks["VecAdd"].level, tapa_ir::TaskLevel::Upper);
+    assert_eq!(state.graph.tasks["Add"].level, tapa_ir::TaskLevel::Lower);
+    assert_eq!(state.graph.tasks["Add"].synth, tapa_ir::SynthTarget::Hls);
+    assert_eq!(state.flow, work::FlowSettings::default());
+    assert_eq!(
+        fs::read_to_string(work_dir.join("tapacc.json")).unwrap(),
+        format!("{graph}\n"),
+        "tapacc.json must hold tapacc's stdout verbatim",
+    );
+
+    // A rejected reanalysis can already have replaced the mirrored
+    // sources. A later synth or pack must not use the previous graph.
+    let mut synthesized = state.clone();
+    synthesized.flow.synthed = true;
+    work::store(&work_dir, &synthesized).unwrap();
+    let error = analyze(&["--aie-location", "Missing:1,1"]);
+    assert!(!error.status.success(), "{error:?}");
+    assert!(
+        String::from_utf8_lossy(&error.stderr).contains("names no task"),
+        "{error:?}"
+    );
+    assert!(matches!(
+        work::load(&work_dir),
+        Err(CliError::MissingState { .. })
+    ));
+
+    let result = analyze(&["--flatten-hierarchy"]);
+    assert!(result.status.success(), "{result:?}");
+    let flat = work::load(&work_dir).unwrap();
+    assert_eq!(
+        flat.graph, state.graph,
+        "physical flattening must retain detached upper ownership and joined children",
+    );
+    assert!(flat.flow.flatten_hierarchy);
+}
+
 #[test]
 fn repacking_custom_rtl_checks_the_original_shell_each_time() {
     let dir = tempfile::tempdir().expect("tempdir");
