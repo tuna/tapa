@@ -90,7 +90,7 @@ class IncludeRecorder : public clang::PPCallbacks {
   };
   std::set<size_t, ByResolution> sites_;
   size_t pending_;
-  std::map<std::string, std::string> paths_;
+  std::map<llvm::StringRef, std::string> paths_;  // FileManager owns the keys.
   clang::SourceManager& sm_;
   std::vector<IncludeDirective>* log_;
 };

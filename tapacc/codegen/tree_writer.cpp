@@ -56,7 +56,7 @@ void IncludeRecorder::InclusionDirective(
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
   const auto path = [&](llvm::StringRef name) -> const std::string& {
-    auto [it, fresh] = paths_.try_emplace(name.str());
+    auto [it, fresh] = paths_.try_emplace(name);
     if (fresh) it->second = CanonicalPath(name);
     return it->second;
   };
