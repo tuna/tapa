@@ -1,6 +1,7 @@
 //! The PLIO text files the AI Engine simulators read and write.
 //!
-//! One line carries a PLIO beat or GMIO frame in decimal 32-bit words.
+//! Each PLIO beat or GMIO frame occupies one line of 32-bit decimal words.
+//! Output words can use signed or unsigned notation.
 //! A `TLAST` line applies to the following beat. Output files also carry
 //! `T <time> <unit>` timestamps. Each live input beat must be visible
 //! before the simulator can respond.
@@ -80,31 +81,28 @@ pub fn read_output(
             break;
         }
         let text = String::from_utf8_lossy(&line);
-        let mut fields = text.split_whitespace();
-        match fields.next() {
-            Some("T") => {
-                let value: f64 = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-                let scale = match fields.next() {
-                    Some("ps") => 1e-3,
-                    Some("us") => 1e3,
-                    _ => 1.0,
-                };
-                last = value * scale;
-                if count == 0 {
-                    first = last;
-                }
-                count = count.saturating_add(1);
+        let mut fields = text.split_whitespace().peekable();
+        if fields.next_if_eq(&"T").is_some() {
+            let value: f64 = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let scale = match fields.next() {
+                Some("ps") => 1e-3,
+                Some("us") => 1e3,
+                _ => 1.0,
+            };
+            last = value * scale;
+            if count == 0 {
+                first = last;
             }
-            Some("TLAST") | None => {}
-            Some(word) => {
-                for word in std::iter::once(word).chain(fields) {
-                    let value = word
-                        .parse::<i32>()
-                        .map(i32::cast_unsigned)
-                        .or_else(|_| word.parse::<u32>());
-                    if value.is_ok_and(|word| !emit(word)) {
-                        return Ok(String::new());
-                    }
+            count = count.saturating_add(1);
+        } else if fields.peek() != Some(&"TLAST") {
+            for word in fields {
+                let value = if word.starts_with('-') {
+                    word.parse::<i32>().map(i32::cast_unsigned)
+                } else {
+                    word.parse::<u32>()
+                };
+                if value.is_ok_and(|word| !emit(word)) {
+                    return Ok(String::new());
                 }
             }
         }
@@ -206,10 +204,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("out");
-        std::fs::write(&file, b"T 6956800 ps\n0 1 2 3\nT 6960 ns\nTLAST\n-1 5 6 7").unwrap();
-        let want = [0, 1, 2, 3, 0xffff_ffff, 5, 6, 7];
+        let output = b"T 6956800 ps\n0 1 2 2147483648\nT 6960 ns\nTLAST\n-1 5 4294967294 7";
+        std::fs::write(&file, output).unwrap();
+        let want = [0, 1, 2, 1 << 31, u32::MAX, 5, u32::MAX - 1, 7];
         let (line, mismatch) = compare_output(&file, &want, NonZeroU32::new(4).unwrap()).unwrap();
-        assert_eq!(mismatch, None);
+        assert_eq!(mismatch, None, "{line}");
         assert_eq!(
             line,
             "8 of 8 words, beats at 6956.8..6960.0 ns (3.20 ns apart)"
