@@ -58,11 +58,18 @@ fn base_cflags(native: Option<&Path>) -> Vec<String> {
 /// HLS use the vendor's GCC headers in place of the host's on Linux.
 fn local_cflags(vendor_gcc: bool) -> Vec<String> {
     let mut flags = get_tapa_cflags();
-    if let Some(root) = crate::util::vendor_hls_root() {
-        flags.push(format!("-isystem{}", root.join("include").display()));
-        if vendor_gcc {
-            flags.insert(0, "-nostdinc++".into());
-            for dir in vendor_gcc_paths(&root) {
+    let Some(root) = crate::util::vendor_hls_root() else {
+        return flags;
+    };
+    flags.push(format!("-isystem{}", root.join("include").display()));
+    if vendor_gcc {
+        flags.insert(0, "-nostdinc++".into());
+        if let Some(cpp) = vendor_cpp_include(&root) {
+            let arch = ["x86_64-pc-linux-gnu", "x86_64-linux-gnu"]
+                .into_iter()
+                .map(|triple| cpp.join(triple))
+                .find(|p| p.exists());
+            for dir in std::iter::once(cpp).chain(arch) {
                 flags.push(format!("-isystem{}", dir.display()));
             }
         }
@@ -164,32 +171,16 @@ fn find_external_lib_in_runfiles() -> Vec<PathBuf> {
     .collect()
 }
 
-fn vendor_gcc_paths(hls_root: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(hls_root.join("tps/lnx64")) else {
-        return Vec::new();
-    };
+fn vendor_cpp_include(hls_root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(hls_root.join("tps/lnx64")).ok()?;
     let versions = entries.flatten().filter_map(|entry| {
         let name = entry.file_name();
         let version = semver::Version::parse(name.to_str()?.strip_prefix("gcc-")?).ok()?;
         Some((version, entry.path()))
     });
-    let Some((latest, dir)) = versions.max_by(|a, b| a.0.cmp(&b.0)) else {
-        return Vec::new();
-    };
-
-    let cpp_include = dir.join("include").join("c++").join(latest.to_string());
-    if !cpp_include.exists() {
-        return Vec::new();
-    }
-    let mut out = vec![cpp_include.clone()];
-    for arch in ["x86_64-pc-linux-gnu", "x86_64-linux-gnu"] {
-        let p = cpp_include.join(arch);
-        if p.exists() {
-            out.push(p);
-            break;
-        }
-    }
-    out
+    let (latest, dir) = versions.max_by(|a, b| a.0.cmp(&b.0))?;
+    let cpp = dir.join("include/c++").join(latest.to_string());
+    cpp.exists().then_some(cpp)
 }
 
 fn macos_sysroot_flags() -> Vec<String> {

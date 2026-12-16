@@ -13,6 +13,7 @@ use std::path::Path;
 use camino::Utf8PathBuf;
 
 use crate::error::{Result, XilinxError};
+use crate::runtime::process::HLS_ROOT_VARS;
 use crate::runtime::remote::shell_quote;
 use crate::runtime::ssh::SshSession;
 
@@ -48,20 +49,16 @@ impl VendorRemoteFs for SshVendorFs<'_> {
     }
 }
 
-/// Parse the `KEY=VAL` lines produced by the remote
-/// `echo XILINX_HLS=$XILINX_HLS && echo XILINX_VITIS=$XILINX_VITIS`
-/// probe. Empty values are dropped.
-pub(crate) fn parse_remote_xilinx_paths(stdout: &str) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
-    for line in stdout.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            let v = v.trim();
-            if !v.is_empty() {
-                out.insert(k.trim().to_string(), v.to_string());
-            }
-        }
-    }
-    out
+/// Prefer the last nonempty setting for each root, even if the sourced
+/// script also printed assignments before our probe.
+fn remote_hls_root(stdout: &str) -> Option<&str> {
+    HLS_ROOT_VARS.into_iter().find_map(|name| {
+        stdout.lines().rev().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            (key.trim() == name && !value.is_empty()).then_some(value)
+        })
+    })
 }
 
 /// Compute the deterministic cache directory under the user cache root, where
@@ -177,8 +174,7 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     xilinx_settings: &str,
     cache_dir: &Path,
 ) -> Result<()> {
-    let cache_dir = cache_dir.to_path_buf();
-    std::fs::create_dir_all(&cache_dir).map_err(|e| {
+    std::fs::create_dir_all(cache_dir).map_err(|e| {
         XilinxError::RemoteTransfer(format!(
             "cannot create the vendor include cache `{}`: {e}",
             cache_dir.display()
@@ -207,14 +203,14 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
 
     let marker = cache_dir.join(".synced");
     if marker.is_file() {
-        apply_macos_vendor_patch(&cache_dir)?;
+        apply_macos_vendor_patch(cache_dir)?;
         return Ok(());
     }
 
-    // Probe remote XILINX_HLS / XILINX_VITIS.
+    let [hls, vitis] = HLS_ROOT_VARS;
     let probe = format!(
-        "source {s} && echo XILINX_HLS=$XILINX_HLS && echo XILINX_VITIS=$XILINX_VITIS",
-        s = shell_quote(xilinx_settings),
+        "source {} && echo {hls}=${hls} && echo {vitis}=${vitis}",
+        shell_quote(xilinx_settings),
     );
     let (rc, stdout, stderr) = fs.ssh_exec(&probe)?;
     if rc != 0 {
@@ -223,16 +219,12 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
             String::from_utf8_lossy(&stderr).trim()
         )));
     }
-    let paths = parse_remote_xilinx_paths(&String::from_utf8_lossy(&stdout));
-    let xilinx_tool = paths
-        .get("XILINX_HLS")
-        .or_else(|| paths.get("XILINX_VITIS"))
-        .cloned()
-        .ok_or_else(|| {
-            XilinxError::RemoteTransfer(
-                "remote XILINX_HLS / XILINX_VITIS not set after sourcing xilinx_settings".into(),
-            )
-        })?;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let xilinx_tool = remote_hls_root(&stdout).ok_or_else(|| {
+        XilinxError::RemoteTransfer(format!(
+            "remote {hls} / {vitis} not set after sourcing xilinx_settings"
+        ))
+    })?;
 
     // Remove any stale macOS patch marker so the patch re-applies
     // after a fresh header download.
@@ -255,23 +247,22 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     // one under the same relative path locally.
     let ls_cmd = format!(
         "ls -d {xt}/tps/lnx64/gcc-*/include 2>/dev/null || true",
-        xt = shell_quote(&xilinx_tool),
+        xt = shell_quote(xilinx_tool),
     );
     let (_, ls_out, _) = fs.ssh_exec(&ls_cmd)?;
+    let prefix = format!("{xilinx_tool}/");
     for remote_gcc_inc in String::from_utf8_lossy(&ls_out)
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         let rel = remote_gcc_inc
-            .strip_prefix(&format!("{xilinx_tool}/"))
-            .unwrap_or(remote_gcc_inc)
-            .to_string();
-        let local_gcc = cache_dir.join(&rel);
-        fs.download_dir(remote_gcc_inc, &local_gcc)?;
+            .strip_prefix(&prefix)
+            .unwrap_or(remote_gcc_inc);
+        fs.download_dir(remote_gcc_inc, &cache_dir.join(rel))?;
     }
 
-    apply_macos_vendor_patch(&cache_dir)?;
+    apply_macos_vendor_patch(cache_dir)?;
     std::fs::write(&marker, format!("{xilinx_tool}\n")).map_err(|e| {
         XilinxError::RemoteTransfer(format!(
             "cannot write the vendor sync marker `{}`: {e}",
@@ -358,9 +349,14 @@ mod tests {
     #[test]
     fn parse_remote_xilinx_paths_handles_mixed_lines() {
         let text = "XILINX_HLS=/opt/xilinx/hls\nXILINX_VITIS=\nnoise";
-        let m = parse_remote_xilinx_paths(text);
-        assert_eq!(m.get("XILINX_HLS").unwrap(), "/opt/xilinx/hls");
-        assert!(!m.contains_key("XILINX_VITIS"));
+        assert_eq!(remote_hls_root(text), Some("/opt/xilinx/hls"));
+        assert_eq!(remote_hls_root("noise\nXILINX_VITIS="), None);
+        let both = "XILINX_HLS=/old\n XILINX_HLS = /hls \nXILINX_HLS=\nXILINX_VITIS=/vitis";
+        assert_eq!(remote_hls_root(both), Some("/hls"));
+        assert_eq!(
+            remote_hls_root("XILINX_HLS=\nXILINX_VITIS=/vitis"),
+            Some("/vitis")
+        );
     }
 
     #[test]

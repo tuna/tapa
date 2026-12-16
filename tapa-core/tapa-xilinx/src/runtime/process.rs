@@ -105,10 +105,13 @@ impl LocalToolRunner {
     }
 }
 
+/// Installation roots in precedence order for Vitis HLS tools and headers.
+pub const HLS_ROOT_VARS: [&str; 2] = ["XILINX_HLS", "XILINX_VITIS"];
+
 /// Tool name → env vars that may hold its installation root, in
 /// precedence order. Adding a Xilinx tool is a one-line table edit.
 const XILINX_TOOL_ENVS: &[(&str, &[&str])] = &[
-    ("vitis_hls", &["XILINX_HLS", "XILINX_VITIS"]),
+    ("vitis_hls", &HLS_ROOT_VARS),
     ("vivado", &["XILINX_VIVADO", "XILINX_VITIS"]),
     ("v++", &["XILINX_VITIS"]),
     ("aiecompiler", &["XILINX_VITIS"]),

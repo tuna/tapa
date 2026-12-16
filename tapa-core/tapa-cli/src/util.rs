@@ -75,15 +75,11 @@ pub fn run_ordered<T: Send, U: Send>(
 /// `-isystem` flags (`tapa g++`) and to seed vendor include probing
 /// (`tapacc` cflags).
 pub fn vendor_hls_root() -> Option<PathBuf> {
-    for env_name in ["XILINX_HLS", "XILINX_VITIS"] {
-        if let Some(root) = std::env::var_os(env_name) {
-            let root = PathBuf::from(root);
-            if root.join("include").exists() {
-                return Some(root);
-            }
-        }
-    }
-    None
+    tapa_xilinx::runtime::process::HLS_ROOT_VARS
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|root| root.join("include").exists())
 }
 
 #[cfg(test)]

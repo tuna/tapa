@@ -152,7 +152,7 @@ fn sync_and_export_env(cfg: &RemoteConfig) {
         Ok(cache_dir) => {
             // `setdefault` semantics: never clobber an explicit
             // `XILINX_HLS=...` already exported by the user.
-            for name in ["XILINX_HLS", "XILINX_VITIS"] {
+            for name in tapa_xilinx::runtime::process::HLS_ROOT_VARS {
                 if std::env::var_os(name).is_none() {
                     std::env::set_var(name, cache_dir.as_str());
                 }
