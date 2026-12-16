@@ -250,6 +250,11 @@ pub(super) fn instantiate_fifos<'a>(
         _ => BTreeMap::new(),
     };
     for (name, fifo) in streams {
+        let local = modules.owns_fifo(task_name, fifo.definition);
+        if !local && views(task_name, name).is_some() {
+            // The original element pins have been replaced by the view.
+            continue;
+        }
         let level = crossings.get(name).copied();
         let ring = fifo
             .port
@@ -296,6 +301,7 @@ pub(super) fn instantiate_fifos<'a>(
                 &mut ports,
                 name,
                 &fifo,
+                local,
                 axis,
             )?);
         }
@@ -316,6 +322,12 @@ pub(super) fn instantiate_fifos<'a>(
 }
 
 impl Interfaces<'_> {
+    /// Only the kernel owns a depthless FIFO. In a nested task the
+    /// record identifies a forwarded port, as in hierarchy flattening.
+    pub(super) fn owns_fifo(&self, owner: &str, fifo: &tapa_ir::InterconnectDefinition) -> bool {
+        fifo.depth.is_some() || owner == self.graph.top
+    }
+
     /// The emitted FIFO data width including the end-of-transmission bit.
     /// Fall back to the graph when no measured width is available.
     #[must_use]
@@ -423,6 +435,7 @@ fn connect_external(
     ports: &mut Vec<Port>,
     name: &str,
     fifo: &FifoBindings<'_>,
+    local: bool,
     axis: bool,
 ) -> Result<Option<ModuleInstance>, CodegenError> {
     let port = fifo
@@ -435,7 +448,9 @@ fn connect_external(
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
     let pins = stream_ports(!input);
-    wires.extend(stream_wires(&base, width, pins));
+    // A forwarded port still checks the original HLS pins, but its child
+    // binds them directly and needs no extra wires or assignments.
+    wires.extend(stream_wires(&base, width, pins).filter(|(wire, _)| local || mm.has_port(wire)));
     for pin in pins {
         let Some(port) = source.stream(name, pin.suffix, false) else {
             continue;
@@ -447,7 +462,7 @@ fn connect_external(
             Width::bits(pin.width(width)),
         ));
         let wire = format!("{base}{}", pin.suffix);
-        if identifier(&external) == wire {
+        if !local || identifier(&external) == wire {
             continue;
         }
         if pin.direction == PortDir::Input {

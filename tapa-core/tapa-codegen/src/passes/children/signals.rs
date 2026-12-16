@@ -59,7 +59,11 @@ pub fn connect(
         };
         if let Some((parent, ports)) = parent.as_deref_mut().zip(ports) {
             let source = |name: &str| {
-                if let Some(fifo) = task.fifos.get(name) {
+                if let Some(fifo) = task
+                    .fifos
+                    .get(name)
+                    .filter(|f| interfaces.owns_fifo(task_name, f))
+                {
                     StreamSource::Fifo(fifo_base(ports, name, fifo))
                 } else if task_name == graph.top {
                     StreamSource::Kernel(ports)

@@ -408,6 +408,9 @@ reference. The hierarchy walk checks for missing references when reading
 the graph, before flattening or AI Engine partitioning, and on the physical
 graph used for RTL generation. An unbound direction or a depthless external
 port such as a projected PLIO needs no such reference.
+A depthless entry on a nested stream port forwards its pins, including
+frame views, just as when the entry is omitted. Only the kernel connects
+external streams to adapters.
 
 An AI Engine kernel includes the translation unit that defines its entry
 point. For an explicit specialization this is the definition's own file.

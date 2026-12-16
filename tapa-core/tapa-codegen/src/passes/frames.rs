@@ -244,7 +244,12 @@ pub(super) fn thread_views(
     let mut stale = HashSet::new();
     for ((child, ..), child_port, arg) in task.arguments() {
         let Some(name) = arg.name() else { continue };
-        if !arg.cat.is_stream() || task.fifos.contains_key(name) {
+        if !arg.cat.is_stream()
+            || task
+                .fifos
+                .get(name)
+                .is_some_and(|f| interfaces.owns_fifo(owner, f))
+        {
             continue;
         }
         let Some(port) = interfaces.declarations.port(owner, name) else {

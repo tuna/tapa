@@ -461,11 +461,7 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
     );
 }
 
-/// A frame view crosses a mixed stream array independently of the
-/// neighboring element stream. The singleton output FIFO uses the same
-/// names as the new release pins of the input view.
-#[test]
-fn frame_views_forward_only_their_own_array_channels() {
+fn mixed_frame_array() -> tapa_ir::Design {
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({
             "source": [{"args": {"out_data": {"arg": "q[0]", "cat": "ostream"}}}],
@@ -505,6 +501,15 @@ fn frame_views_forward_only_their_own_array_channels() {
     });
     let mut prog = design("top", "xilinx-hls", [source, top, relay, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
+    prog
+}
+
+/// A frame view crosses a mixed stream array independently of the
+/// neighboring element stream. The singleton output FIFO uses the same
+/// names as the new release pins of the input view.
+#[test]
+fn frame_views_forward_only_their_own_array_channels() {
+    let mut prog = mixed_frame_array();
     prog.validate().unwrap();
     let rtl = "module relay(
         input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, i_1_release_peek,
@@ -521,11 +526,19 @@ fn frame_views_forward_only_their_own_array_channels() {
         "i_1_release[0]": {"arg": "q[1]", "cat": "ostream"}
     }))
     .unwrap();
-    prog.validate().unwrap();
-    assert_eq!(
-        manifest.files(),
-        run_manifest(prog.clone(), &sources).files()
-    );
+    // A saved graph can record a forwarded port as a depthless FIFO.
+    // Frames still live at the caller, and the plain lane keeps its peek.
+    let mut saved = prog.clone();
+    saved.tasks.get_mut("relay").unwrap().fifos = serde_json::from_value(json!({
+        "i[0]": {},
+        "i[1]": {},
+        "i_1_release[0]": {"produced_by": ["leaf", 0]}
+    }))
+    .unwrap();
+    for variant in [prog.clone(), saved] {
+        variant.validate().unwrap();
+        assert_eq!(manifest.files(), run_manifest(variant, &sources).files());
+    }
 
     // Direct codegen must not invent a one-bit wire past the last channel.
     let top = prog.tasks.get_mut("top").unwrap();
