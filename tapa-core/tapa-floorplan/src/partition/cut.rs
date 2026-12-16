@@ -5,7 +5,8 @@
 //! placement ILP be reused for the row-level and column-level passes of
 //! multilevel placement.
 
-use crate::device::model::{Coor, Device};
+use crate::device::model::{Boundary, Coor, Device};
+use crate::graph::FloorGraph;
 
 /// A clean bipartition of the current candidate regions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +31,77 @@ pub struct Cut {
 /// unconstrained. Any other unconstrained pair makes the cut nonbinding.
 #[must_use]
 pub fn find_cuts_for_regions(device: &Device, regions: &[Coor]) -> Vec<Cut> {
-    let borders = device.boundaries();
+    find_cuts(&device.boundaries(), regions)
+}
+
+/// Every routed channel crossing a cut must fit in full on at least one
+/// of its borders. Even if every channel were available to every border,
+/// the load there could not exceed the largest subset sum that fits.
+/// Splitting the control groups into their constituent signals here is a
+/// relaxation. Routing still moves Launch and Reset together.
+pub(super) fn placement_boundaries(device: &Device, graph: &FloorGraph) -> Vec<Boundary> {
+    let mut borders = device.boundaries();
+    let widths = graph
+        .streams()
+        .iter()
+        .map(|s| s.width)
+        .chain(graph.axi_nets().iter().map(|n| n.width))
+        .chain(graph.control_nets().iter().map(|n| n.width));
+    let total: u64 = widths.clone().map(u64::from).sum();
+    // This optional tightening uses 16-bit counts. Larger borders keep
+    // their original budgets. A smaller border cannot fit 65,536 channels.
+    let index = |cap: u64| {
+        u16::try_from(cap)
+            .ok()
+            .filter(|_| cap < total)
+            .map(usize::from)
+    };
+    let Some(limit) = borders.iter().filter_map(|b| index(b.capacity?)).max() else {
+        return borders;
+    };
+    let possible = reachable_loads(limit, widths);
+    for cap in borders.iter_mut().filter_map(|b| b.capacity.as_mut()) {
+        if let Some(mut load) = index(*cap) {
+            while !possible(load) {
+                load -= 1;
+            }
+            *cap = load as u64;
+        }
+    }
+    borders
+}
+
+fn reachable_loads(limit: usize, widths: impl Iterator<Item = u32>) -> impl Fn(usize) -> bool {
+    let mut counts = vec![0_u16; limit + 1];
+    for width in widths {
+        if let Some(count) = counts.get_mut(width as usize) {
+            *count = count.saturating_add(1);
+        }
+    }
+    // Bit n means some subset carries n wires. Initially only zero fits.
+    let mut loads = vec![0_u64; limit / 64 + 1];
+    loads[0] = 1;
+    for (width, mut count) in counts.into_iter().enumerate() {
+        // For n identical channels, take or leave ceil(n/2) as a unit.
+        // With 0..=floor(n/2) remaining this still covers every count.
+        while count != 0 {
+            let step = width * usize::from(count.div_ceil(2));
+            count /= 2;
+            // loads |= loads << step, high words first to avoid reuse.
+            let (skip, shift) = (step / 64, step % 64);
+            for i in (skip..loads.len()).rev() {
+                let from = i - skip;
+                loads[i] |= loads[from] << shift;
+                if shift != 0 && from != 0 {
+                    loads[i] |= loads[from - 1] >> (64 - shift);
+                }
+            }
+        }
+    }
+    move |load| loads[load / 64] & (1 << (load % 64)) != 0
+}
+
+pub(super) fn find_cuts(borders: &[Boundary], regions: &[Coor]) -> Vec<Cut> {
     let contains = |side: &[Coor], (x, y)| {
         let cell = Coor::slot(x, y);
         side.iter().any(|region| cell.is_inside(region))

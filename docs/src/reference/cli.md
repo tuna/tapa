@@ -252,10 +252,17 @@ SLASH.
 | Flag | Description |
 |------|-------------|
 | `--connectivity FILE` | Vitis link `sp=` config mapping each direct M-AXI port to a memory bank. Required when the kernel has direct M-AXI ports (HBM/DDR pinning) — without it the planner cannot tell which bank a port reaches, and it stops with `floorplanning direct M-AXI ports requires --connectivity with sp=...`, naming every port it wants a line for. See [Connectivity file](#connectivity-file) for the exact syntax. |
-| `--usage-limit FRAC` | Per-slot resource utilization target for a non-DSE plan; raised on infeasibility (default `0.7`; conflicts with `--dse`). |
+| `--usage-limit FRAC` | Per-slot resource utilization target for a non-DSE plan. Raised if placement is infeasible (default `0.7`, conflicts with `--dse`). |
 | `--partition-strategy {auto,flat,multi-level}` | Placement strategy (default `auto`, recommended for most designs). |
 | `--pp-scheme {single,double,single_h_double_v}` | Pipeline-register distribution across SLR crossings (default `double`). |
 | `--max-seconds N` | Time limit for one planning solve in seconds (default `600`). |
+
+Placement sums slot boundary budgets to limit traffic across each row or
+column cut. If a boundary cannot carry all channels, placement rounds its
+budget down to the largest total width of whole channels that fits.
+Routing keeps the chosen endpoints fixed and checks paths, individual wire
+budgets and pipeline registers. If routing fails, another placement may
+still work. Try a different `--partition-strategy` or `--usage-limit`.
 
 ### Connectivity file
 

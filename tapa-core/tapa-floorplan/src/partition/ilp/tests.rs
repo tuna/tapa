@@ -5,6 +5,7 @@ use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
 use crate::graph::fixtures::{design, stream_graph, vadd_graph};
+use crate::partition::cut::find_cuts_for_regions;
 use crate::solver::fixtures::{solution, uniform};
 use crate::solver::model::ConstraintDef;
 use crate::solver::{LpSolution, VarKind};
@@ -426,6 +427,26 @@ fn parallel_streams_share_one_placement_edge_plane() {
         4,
         "one endpoint pair allocates one sparse y plane"
     );
+}
+
+#[test]
+fn placement_budgets_whole_channels_across_parallel_borders() {
+    let device = select_device("u280").unwrap();
+    let graph = stream_graph(
+        (0..25).map(|i| (format!("q{i}"), if i < 19 { 544 } else { 208 })),
+        2,
+        Area::default(),
+        Area::default(),
+    );
+    let solver = first();
+    place(&graph, &device, Flat, ORDINARY, &solver).unwrap();
+    let lp = &solver.models.borrow()[0];
+    // 19 × 547 + 6 × 211 fits the aggregate 11,758-wire cut. But its
+    // 8,064 and 3,694 borders can carry at most 7,955 and 3,579 wires.
+    let demand = 11_659.0;
+    assert!(row(lp, "cut_y=0_capacity").rhs < demand);
+    // One row up, (13, 4) and (6, 2) are a legal split.
+    assert!(row(lp, "cut_y=1_capacity").rhs >= demand);
 }
 
 #[test]

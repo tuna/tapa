@@ -22,9 +22,9 @@ use std::collections::BTreeMap;
 
 use tapa_ir::Area;
 
-use crate::device::model::{Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
+use crate::device::model::{Boundary, Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
 use crate::graph::{FloorGraph, PlacementEdge, Vertex};
-use crate::partition::cut::{find_cuts_for_regions, Cut};
+use crate::partition::cut::{self, Cut};
 use crate::route::paths::Cell;
 use crate::solver::assign::{ChoiceRow, OneOfKError};
 use crate::solver::{
@@ -181,6 +181,7 @@ pub(crate) fn floorplan(
     let assignment = Placer {
         graph,
         device,
+        borders: cut::placement_boundaries(device, graph),
         retry_ceiling: caps.logic_utilization_cap,
         block_limit,
         solver,
@@ -193,6 +194,7 @@ pub(crate) fn floorplan(
 struct Placer<'a> {
     graph: &'a FloorGraph,
     device: &'a Device,
+    borders: Vec<Boundary>,
     retry_ceiling: f64,
     block_limit: Option<f64>,
     solver: &'a dyn Solver,
@@ -380,7 +382,7 @@ impl Placer<'_> {
         parents: Option<&[Coor]>,
         base: f64,
     ) -> Result<SolvedIteration, IlpError> {
-        let cuts = find_cuts_for_regions(self.device, regions);
+        let cuts = cut::find_cuts(&self.borders, regions);
         let capacities = region_capacities(self.device, regions)?;
         let ladder = usage_ladder(base, self.retry_ceiling);
         let probe = |index: usize| self.place(&capacities, parents, &cuts, ladder[index]);
