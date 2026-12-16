@@ -5,18 +5,17 @@
 //! focus on the invocation lifecycle (rootfs layout, path
 //! rewriting, retry) without the batched-tar mechanics mixed in.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::process::Stdio;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::ssh::SshSession;
 
-pub fn shell_quote(s: &str) -> String {
-    shlex::try_quote(s)
-        .unwrap_or_else(|_| std::borrow::Cow::Owned(format!("{s:?}")))
-        .into_owned()
+pub fn shell_quote(s: &str) -> Cow<'_, str> {
+    shlex::try_quote(s).unwrap_or_else(|_| Cow::Owned(format!("{s:?}")))
 }
 
 /// Map a local absolute path to the corresponding remote path under
@@ -127,22 +126,12 @@ pub(super) fn upload_batch(
 /// The tar contains just the source basename and is unpacked into the local
 /// parent, so both forms use one transport without downloading sibling files.
 pub fn download_path(session: &SshSession, remote_path: &str, dest: &Path) -> Result<()> {
-    let remote = Path::new(remote_path);
+    let remote = Utf8Path::new(remote_path);
     let remote_parent = remote.parent().ok_or_else(|| {
         XilinxError::RemoteTransfer(format!("remote download `{remote_path}` has no parent"))
     })?;
     let remote_name = remote.file_name().ok_or_else(|| {
         XilinxError::RemoteTransfer(format!("remote download `{remote_path}` has no basename"))
-    })?;
-    let remote_parent = remote_parent.to_str().ok_or_else(|| {
-        XilinxError::RemoteTransfer(format!(
-            "remote download parent is not UTF-8: `{remote_path}`"
-        ))
-    })?;
-    let remote_name = remote_name.to_str().ok_or_else(|| {
-        XilinxError::RemoteTransfer(format!(
-            "remote download name is not UTF-8: `{remote_path}`"
-        ))
     })?;
     let dest_parent = dest
         .parent()
@@ -153,7 +142,7 @@ pub fn download_path(session: &SshSession, remote_path: &str, dest: &Path) -> Re
     })?;
     let remote_cmd = format!(
         "tar -czf - -C {} -- {}",
-        shell_quote(remote_parent),
+        shell_quote(remote_parent.as_str()),
         shell_quote(remote_name),
     );
     let mut ssh_child = session

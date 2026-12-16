@@ -136,7 +136,8 @@ fn xilinx_settings_envs(program: &str) -> &'static [&'static str] {
 
 fn invocation_env_path(inv: &ToolInvocation, name: &str) -> Option<PathBuf> {
     if let Some(value) = inv.env.get(name) {
-        return (!value.to_string().trim().is_empty()).then(|| PathBuf::from(value.to_string()));
+        let value = value.to_string();
+        return (!value.trim().is_empty()).then(|| PathBuf::from(value));
     }
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -167,25 +168,17 @@ fn hls_needs_unified_rewrite(tool_root: &Path) -> bool {
 /// Translate classic `vitis_hls` argv to `vitis-run` argv: `-f <tcl>`
 /// becomes `--tcl <tcl>` (in `vitis-run`, `-f` means `--platform`), and
 /// `--mode hls` is always prepended. Other args pass through untouched.
-pub(crate) fn unified_hls_args(args: &[String]) -> Vec<String> {
-    let mut out = vec!["--mode".to_owned(), "hls".to_owned()];
-    let mut iter = args.iter();
+pub(crate) fn unified_hls_args(mut args: Vec<String>) -> Vec<String> {
+    let mut iter = args.iter_mut();
     while let Some(arg) = iter.next() {
-        if arg == "-f" {
-            if let Some(tcl) = iter.next() {
-                out.push("--tcl".to_owned());
-                out.push(tcl.clone());
-            } else {
-                // A dangling `-f` would vanish here and launch with no
-                // script at all; pass it through so the tool complains
-                // about the missing argument like classic vitis_hls does.
-                out.push(arg.clone());
-            }
-        } else {
-            out.push(arg.clone());
+        // Consume the filename even when it is `-f`. Leave a dangling
+        // option in place for the tool to diagnose.
+        if arg == "-f" && iter.next().is_some() {
+            *arg = "--tcl".into();
         }
     }
-    out
+    let mode = ["--mode".into(), "hls".into()];
+    mode.into_iter().chain(args).collect()
 }
 
 fn local_command(inv: &ToolInvocation) -> duct::Expression {
@@ -216,9 +209,9 @@ fn local_command(inv: &ToolInvocation) -> duct::Expression {
     let unified = xilinx_tool_name(&inv.program) == "vitis_hls"
         && settings.parent().is_some_and(hls_needs_unified_rewrite);
     let (program, args) = if unified {
-        ("vitis-run".to_owned(), unified_hls_args(&inv.local_args()))
+        ("vitis-run", unified_hls_args(inv.local_args()))
     } else {
-        (inv.program.clone(), inv.local_args())
+        (inv.program.as_str(), inv.local_args())
     };
 
     // Keep the settings path and tool argv out of the shell program
@@ -434,14 +427,14 @@ mod tests {
     #[test]
     fn unified_hls_args_translates_dash_f_and_keeps_extras() {
         assert_eq!(
-            unified_hls_args(&["-f".into(), "run_hls.tcl".into()]),
+            unified_hls_args(["-f", "run_hls.tcl"].map(str::to_owned).into()),
             ["--mode", "hls", "--tcl", "run_hls.tcl"]
         );
         assert_eq!(
-            unified_hls_args(&["-l".into(), "log".into(), "-f".into(), "a.tcl".into()]),
-            ["--mode", "hls", "-l", "log", "--tcl", "a.tcl"]
+            unified_hls_args(["-l", "log", "-f", "-f", "-f"].map(str::to_owned).into()),
+            ["--mode", "hls", "-l", "log", "--tcl", "-f", "-f"]
         );
-        assert_eq!(unified_hls_args(&[]), ["--mode", "hls"]);
+        assert_eq!(unified_hls_args(vec![]), ["--mode", "hls"]);
     }
 
     #[test]

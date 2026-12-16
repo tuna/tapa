@@ -16,7 +16,6 @@
 
 mod transport;
 
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -89,10 +88,9 @@ fn prepare_remote<'a>(
     let mut downloads = Vec::with_capacity(inv.downloads.len());
     for dl in &inv.downloads {
         let remote_dl = relocate(dl);
-        let remote_parent = Path::new(&remote_dl)
+        let remote_parent = Utf8Path::new(&remote_dl)
             .parent()
-            .and_then(Path::to_str)
-            .unwrap_or("/");
+            .map_or("/", Utf8Path::as_str);
         parts.push(format!("mkdir -p {}", shell_quote(remote_parent)));
         downloads.push((dl.as_path(), remote_dl));
     }
@@ -119,7 +117,7 @@ fn prepare_remote<'a>(
         // favor of the unified `vitis-run` CLI. Which form applies is a
         // property of the remote installation, so decide in the remote
         // shell (after its settings script populated PATH).
-        let unified_exec = command("vitis-run", &unified_hls_args(&rewritten_args));
+        let unified_exec = command("vitis-run", &unified_hls_args(rewritten_args));
         parts.push(format!(
             "cd {} && if ! command -v vitis_hls >/dev/null 2>&1 \
                 && command -v vitis-run >/dev/null 2>&1; \
