@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -467,52 +466,36 @@ TEST(IntTest, SignedNativeProxyAssignmentsExtendPast64Bits) {
   EXPECT_EQ(lo, ~uint64_t(0));
 }
 
-// Mirrors the slice of ap_int_base's interface the vendor bridge uses, so
-// the >64-bit path is covered without depending on the vendor headers.
-template <int W, bool S>
-class FakeVendorInt {
- public:
-  explicit FakeVendorInt(std::vector<bool> bits) : bits_(std::move(bits)) {}
-  int length() const { return W; }
-  bool test(int i) const { return i < int(bits_.size()) && bits_[i]; }
-  bool sign() const { return S && test(W - 1); }
-  uint64_t to_uint64() const {
-    uint64_t v = 0;
-    for (int b = 0; b < 64 && b < W; ++b)
-      if (test(b)) v |= uint64_t(1) << b;
-    // The vendor's 64-bit accessor sign-extends a narrow signed value.
-    if (S && W < 64 && sign()) {
-      for (int b = W; b < 64; ++b) v |= uint64_t(1) << b;
-    }
-    return v;
-  }
+// Supply the vendor accessor results directly. The low word already
+// includes any sign extension up to bit 63. Wider targets must still
+// read the high bits and extend the sign beyond the declared width.
+struct VendorWord {
+  int width;
+  bool negative;
+  uint64_t words[2];
 
- private:
-  std::vector<bool> bits_;
+  int length() const { return width; }
+  bool sign() const { return negative; }
+  uint64_t to_uint64() const { return words[0]; }
+  bool test(int bit) const { return (words[bit / 64] >> (bit % 64)) & 1; }
 };
 
 TEST(IntTest, WideVendorValuesCrossTheBridgeWhole) {
-  // to_uint64() is a 64-bit accessor; a 128-bit vendor source must not be
-  // truncated to its low limb on the way in.
-  FakeVendorInt<128, false> src(std::vector<bool>(128, true));
-  tapa::u<128> got = src;
-  EXPECT_TRUE(got.and_reduce());
+  constexpr uint64_t ones = ~uint64_t{0};
+  const tapa::u<128> full = VendorWord{128, false, {ones, ones}};
+  EXPECT_TRUE(full.and_reduce());
+  const tapa::i<128> negative = VendorWord{96, true, {ones, 0xffffffffu}};
+  EXPECT_EQ(negative.to_int64(), -1);
+  EXPECT_EQ(negative, -1);
 
-  // A narrow signed vendor source still sign-extends.
-  std::vector<bool> neg(96, true);
-  FakeVendorInt<96, true> negative(neg);
-  tapa::i<128> widened = negative;
-  EXPECT_EQ(widened.to_int64(), -1);
+  // The same top bit on an unsigned source must leave the upper bits clear.
+  const tapa::u<128> sparse = VendorWord{96, false, {0, 0x80010001u}};
+  EXPECT_EQ(tapa::u<64>(sparse(127, 64)), 0x80010001u);
 
-  // <= 64 bits keeps the existing to_uint64() path.
-  FakeVendorInt<32, false> narrow(std::vector<bool>(32, true));
+  const VendorWord narrow{32, false, {0xffffffffu}};
   EXPECT_EQ(tapa::u<32>(narrow), 0xffffffffu);
-
-  // A signed source that fits 64 bits must still sign-extend into a wider
-  // tapa target: the limbs above bit 63 cannot come from to_uint64().
-  FakeVendorInt<32, true> neg32(std::vector<bool>(32, true));
-  tapa::i<100> widened32 = neg32;
-  EXPECT_EQ(widened32, tapa::i<100>(-1));
+  const tapa::i<100> widened = VendorWord{32, true, {ones}};
+  EXPECT_EQ(widened, tapa::i<100>(-1));
 }
 
 TEST(IntTest, BitAssignmentUsesTheWholeSourceValue) {
@@ -613,7 +596,11 @@ TEST(IntTest, BooleanContextUsesFullWidth) {
 }
 
 TEST(IntTest, XorReduceAcrossPartialLimb) {
-  tapa::u<65> x = 2;  // bit 64 set: outside the masked low-64 window
+  tapa::u<65> x = 2;
+  EXPECT_EQ(x.xor_reduce(), 1);
+  x[64] = true;
+  EXPECT_EQ(x.xor_reduce(), 0);
+  x[1] = false;
   EXPECT_EQ(x.xor_reduce(), 1);
   EXPECT_EQ(tapa::u<100>(3).xor_reduce(), 0);
 }
