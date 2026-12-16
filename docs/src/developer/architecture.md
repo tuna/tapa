@@ -700,6 +700,12 @@ checks the conventional pins derived from the argument name. Arguments
 on one M-AXI bus share its handshake and retain distinct base addresses,
 whether programmed through control registers or wired to direct HLS pins.
 
+When a separate user kernel exists, the XML reader treats
+`tapa_aie_pl_control` as the AI Engine controller. A PL top can use
+that name if it is the only kernel with that name, no other user kernel
+exists and its vendor, library, name and version (VLNV) match
+`tapa:xrtl:tapa_aie_pl_control:1.0`.
+
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
 extend to the next whitespace, even across `//` or `/*`. The

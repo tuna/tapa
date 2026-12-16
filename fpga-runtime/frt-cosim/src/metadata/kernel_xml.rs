@@ -149,7 +149,10 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     reader.config_mut().expand_empty_elements = true;
-    let mut kernel: Option<RawKernel<'_>> = None;
+    let decode =
+        |body| quick_xml::de::from_str::<RawKernel<'_>>(body).map_err(CosimError::metadata);
+    let mut kernel = None;
+    let mut lone_controller = None;
     let mut platform = String::new();
     let mut target = XclbinTarget::Flat;
     let mut aie_pl_control = false;
@@ -164,7 +167,8 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
             Err(e) => return Err(CosimError::metadata(e)),
         };
         let name = element.name();
-        let mut auxiliary = false;
+        let mut ai_engine = false;
+        let mut controller = false;
         for attr in element.attributes().flatten() {
             match (name.0, attr.key.0, attr.value.as_ref()) {
                 ("platform", "name" | "vbnv" | "platformVBNV", value) => {
@@ -175,11 +179,10 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
                 }
                 ("core", "target", value) => target = parse_target(value),
                 ("kernel", "name", "tapa_aie_pl_control") => {
-                    aie_pl_control = true;
-                    auxiliary = true;
+                    controller = true;
                     break;
                 }
-                ("kernel", "vlnv", "xilinx.com:ip:ai_engine:1.0") => auxiliary = true,
+                ("kernel", "vlnv", "xilinx.com:ip:ai_engine:1.0") => ai_engine = true,
                 _ => {}
             }
         }
@@ -188,7 +191,13 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         }
         // Also check the XML structure of auxiliary and duplicate kernels.
         reader.read_to_end(name).map_err(CosimError::metadata)?;
-        if auxiliary {
+        let body = &xml[start..reader.buffer_position() as usize];
+        if controller {
+            lone_controller = (!aie_pl_control).then_some((element, body));
+            aie_pl_control = true;
+            continue;
+        }
+        if ai_engine {
             continue;
         }
         if kernel.is_some() {
@@ -196,12 +205,18 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
                 "multiple <kernel> elements in kernel metadata XML; cosim packages must contain exactly one kernel".into(),
             ));
         }
-        kernel = Some(
-            quick_xml::de::from_str(&xml[start..reader.buffer_position() as usize])
-                .map_err(CosimError::metadata)?,
-        );
+        kernel = Some(decode(body)?);
     }
 
+    // A standalone RTL top may have the controller's name. Its VLNV
+    // identifies the user kernel only when no other candidate exists.
+    if let (None, Some((tag, body))) = (&kernel, lone_controller) {
+        const RTL_VLNV: &str = "tapa:xrtl:tapa_aie_pl_control:1.0";
+        if matches!(tag.try_get_attribute("vlnv"), Ok(Some(v)) if v.value == RTL_VLNV) {
+            aie_pl_control = false;
+            kernel = Some(decode(body)?);
+        }
+    }
     let kernel = kernel
         .filter(|kernel| !kernel.name.is_empty())
         .ok_or_else(|| {
@@ -447,6 +462,24 @@ mod tests {
         assert!(parsed.aie_pl_control);
         assert_eq!(parsed.args.len(), 1);
         assert_eq!(parsed.args[0].name, "n");
+    }
+
+    #[test]
+    fn a_lone_rtl_top_can_use_the_pl_controller_name() {
+        let rtl = r#"<kernel name="tapa_aie_pl_control" vlnv="tapa:xrtl:tapa_aie_pl_control:1.0">
+          <args><arg name="seed" hostSize="0x4"/></args>
+        </kernel>"#;
+        let top = parse(rtl).expect("TAPA RTL top");
+        assert_eq!(top.top_name, "tapa_aie_pl_control");
+        assert_eq!(top.args[0].name, "seed");
+        assert!(!top.aie_pl_control);
+        parse(&rtl.replace("tapa:xrtl:", "xilinx.com:hls:"))
+            .expect_err("an HLS controller alone has no user kernel");
+
+        let xml = format!(r#"<project>{rtl}<kernel name="user"/></project>"#);
+        let pair = parse(&xml).expect("a separate user kernel keeps priority");
+        assert_eq!(pair.top_name, "user");
+        assert!(pair.aie_pl_control);
     }
 
     #[test]
