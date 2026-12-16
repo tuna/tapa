@@ -181,21 +181,9 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
             llvm::dyn_cast<clang::NamespaceDecl>(scope->getRedeclContext()))
       owner.entry_scope = ns->getQualifiedNameAsString() + "::";
   }
-  if (owner.is_template_spec) {
-    if (const clang::FunctionDecl* pattern =
-            def->getTemplateInstantiationPattern()) {
+  if (specialization)
+    if (const auto* pattern = def->getTemplateInstantiationPattern())
       owner.primary = &tu.Bind(pattern);
-      // Substitution retains the source location of each parameter, even
-      // when the selected declaration renames it or expands a pack.
-      std::map<clang::SourceLocation, unsigned> positions;
-      for (const auto* decl : pattern->redecls())
-        for (const auto* param : decl->parameters())
-          positions.emplace(param->getLocation(),
-                            param->getFunctionScopeIndex());
-      for (const auto* param : def->parameters())
-        owner.primary_params.push_back(positions.at(param->getLocation()));
-    }
-  }
 }
 
 void ProgramBuilder::IndexAnnotations(TuIndex& tu,
@@ -328,9 +316,10 @@ void ProgramBuilder::ApplyTaskAnnotations() {
   for (auto& [key, spec] : functions_) {
     // A specialization may inherit attributes from just one redeclaration.
     // Bind the primary's merged annotations, including in a different TU.
-    for (unsigned i = 0; i < spec.primary_params.size(); ++i) {
+    for (unsigned i = 0; spec.primary && i < spec.ports.size(); ++i) {
       for (auto* attrs : {&frame_sizes_, &ring_slots_}) {
-        const auto attr = attrs->find({*spec.primary, spec.primary_params[i]});
+        const auto attr =
+            attrs->find({*spec.primary, spec.ports[i].primary_index});
         if (attr != attrs->end())
           attrs->try_emplace(ParameterKey{spec, i}, attr->second);
       }

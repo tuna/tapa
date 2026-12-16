@@ -5,6 +5,7 @@
 #include <string>
 
 #include "clang/Basic/Diagnostic.h"
+#include "llvm/ADT/STLExtras.h"
 
 #include "classify.h"
 #include "diag.h"
@@ -51,7 +52,9 @@ void CheckParamShape(const clang::ParmVarDecl* param, TapaKind kind) {
 std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
   std::vector<Port> parameters;
   parameters.reserve(def->getNumParams());
-  std::map<std::string, unsigned> spellings;
+  const auto* pattern = def->isFunctionTemplateSpecialization()
+                            ? def->getTemplateInstantiationPattern()
+                            : nullptr;
   for (const auto* param : def->parameters()) {
     auto& formal = parameters.emplace_back();
     formal.name = param->getNameAsString();
@@ -59,17 +62,30 @@ std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
     if (formal.IsArray()) formal.channels = ArraySize(param);
     if (IsStreamInterface(formal.kind) && !param->getType()->isDependentType())
       formal.width = StreamElementWidth(param);
-    if (def->isFunctionTemplateSpecialization()) ++spellings[formal.name];
+    if (pattern) formal.primary_index = param->getFunctionScopeIndex();
   }
-  // Clang repeats the pack's spelling for each element. Distinguish
-  // expansions by position and reserve every original name first.
-  if (!spellings.empty()) {
-    for (unsigned i = 0; i < parameters.size(); ++i) {
-      auto& name = parameters[i].name;
-      if (name.empty() || spellings.at(name) == 1) continue;
-      name += "_" + std::to_string(i);
-      while (spellings.count(name)) name = "tapa_" + name;
-    }
+  if (!pattern || llvm::none_of(pattern->parameters(), [](const auto* p) {
+        return p->isParameterPack();
+      }))
+    return parameters;
+
+  // Substitution preserves the source location even when a redeclaration
+  // renames a pack. Every expanded element inherits the same annotations.
+  std::map<clang::SourceLocation, unsigned> positions;
+  for (const auto* decl : pattern->redecls())
+    for (const auto* param : decl->parameters())
+      positions.emplace(param->getLocation(), param->getFunctionScopeIndex());
+  std::map<std::string, unsigned> spellings;
+  for (auto [port, param] : llvm::zip(parameters, def->parameters())) {
+    port.primary_index = positions.at(param->getLocation());
+    ++spellings[port.name];
+  }
+  // Reserve every original name before distinguishing repeated spellings.
+  for (unsigned i = 0; i < parameters.size(); ++i) {
+    auto& name = parameters[i].name;
+    if (name.empty() || spellings.at(name) == 1) continue;
+    name += "_" + std::to_string(i);
+    while (spellings.count(name)) name = "tapa_" + name;
   }
   return parameters;
 }

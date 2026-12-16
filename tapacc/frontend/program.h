@@ -44,6 +44,8 @@ struct Port {
   std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.
   std::optional<uint32_t> ring =
       std::nullopt;  // Vitis top, including defaults.
+  // The primary template parameter whose annotations this port inherits.
+  unsigned primary_index = 0;
   struct Prototype {
     std::string parameter;
     std::string value;

@@ -168,9 +168,7 @@ class ProgramBuilder {
     const std::string fqn;
     std::string invalid_chain;  // first offending call context in any TU
     std::string entry_scope;    // namespace of wrapper or concrete body
-    // A concrete parameter expands one parameter of the primary template.
     Function* primary = nullptr;
-    std::vector<unsigned> primary_params;
     // Only the declaration spelling a selected template body owns guards.
     std::unique_ptr<Template> variants;
     bool shared = false;
