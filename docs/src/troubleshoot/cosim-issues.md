@@ -14,7 +14,11 @@ If fast cosim fails (`FAIL!` or hangs) but software simulation passes, the most 
   hold in one software run may not hold in RTL. Fix: enforce ordering with
   stream or memory handshakes rather than relying on scheduling.
 
-- **Blocking `async_mmap` operations inside pipelined loops.** A blocking call inside a pipelined loop can stall the pipeline in RTL in ways that software simulation does not model. Fix: use non-blocking reads/writes and manually handle the response FIFOs, or switch to `tapa::mmap` to simplify the memory access model while debugging.
+- **Blocking `async_mmap` calls.** A PL task can wait for a response
+  before sending the request, even without a loop. For a blocking access
+  to one element, [use `tapa::fence()`](../concepts/async-mmap.md#rules).
+  In pipelined loops, issue requests and drain responses with non-blocking
+  calls. Switching to `tapa::mmap` can simplify debugging.
 
 ```admonish note
 Fast cosim models DRAM with a simplified functional model. Throughput and latency numbers from fast cosim are not representative of on-board performance. Use fast cosim only to verify functional correctness.

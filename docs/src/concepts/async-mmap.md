@@ -183,10 +183,24 @@ acknowledged elements, not responses.
   [Shared mmap](mmap.md#shared-mmap)).
 
 ```admonish warning
-A blocking operation on an `async_mmap` channel inside a pipelined loop can
-prevent the other channels from making progress and can deadlock the task.
-Use the non-blocking pattern unless you have analyzed the channel dependencies.
+A PL task can deadlock even without a loop. HLS may schedule a blocking
+read from `read_data` before the first write to `read_addr` or in the
+same cycle. The task then waits for data from a request it never sends.
 ```
+
+For one blocking read, use a [fence](../reference/api.md#tapafence) to
+send the request before waiting for data.
+
+```cpp
+mem.read_addr.write(0);
+tapa::fence();
+auto value = mem.read_data.read();
+```
+
+For a blocking write of one element, send the address and data, call
+`tapa::fence()`, then read `write_resp`. A fence cannot drain a full FIFO.
+In pipelined loops, use the non-blocking patterns above unless you have
+checked the channel dependencies.
 
 ---
 
