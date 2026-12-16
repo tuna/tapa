@@ -29,7 +29,7 @@ pub fn get_or_init() -> &'static DpiContext {
 /// Decode a DPI port-name pointer; an undecodable name decodes to "".
 ///
 /// # Safety
-/// `port` must point to a valid C string that outlives the call.
+/// `port` must point to a valid, immutable C string for `'a`.
 pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
     // SAFETY: the caller guarantees a valid C string.
     unsafe { std::ffi::CStr::from_ptr(port) }
@@ -80,15 +80,18 @@ macro_rules! dpi_export {
 
         #[no_mangle]
         pub unsafe extern "C" fn tapa_ctrl_request(out: $mut_arr) -> $ret {
-            $ret_of($crate::ctrl::ctrl_request_impl(
-                $crate::get_or_init(),
-                $mut_ptr(out),
-            ))
+            let ctx = $crate::get_or_init();
+            let out = $mut_ptr(out);
+            // SAFETY: the simulator supplies a writable control request array.
+            $ret_of(unsafe { $crate::ctrl::ctrl_request_impl(ctx, out) })
         }
 
         #[no_mangle]
         pub unsafe extern "C" fn tapa_ctrl_reply(data: $const_arr) {
-            $crate::ctrl::ctrl_reply_impl($crate::get_or_init(), $const_ptr(data));
+            let ctx = $crate::get_or_init();
+            let data = $const_ptr(data);
+            // SAFETY: the simulator supplies a readable control reply array.
+            unsafe { $crate::ctrl::ctrl_reply_impl(ctx, data) };
         }
     };
     (@ports $(
@@ -104,7 +107,15 @@ macro_rules! dpi_export {
             let port = unsafe { $crate::c_port_str(port) };
             let ctx = $crate::get_or_init();
             $($(let $arg = $decode($arg);)?)*
-            $($encode)?($handler(ctx, port, $($arg),*))
+            $($encode)?($crate::dpi_export!(@call $handler, ctx, port $(, $arg)*))
         }
     )+};
+    (@call $handler:path, $ctx:ident, $port:ident) => {
+        $handler($ctx, $port)
+    };
+    (@call $handler:path, $ctx:ident, $port:ident, $($arg:ident),+) => {{
+        // SAFETY: the simulator provides a separate array of the declared
+        // width and serializes accesses to the port for this transfer.
+        unsafe { $handler($ctx, $port, $($arg),+) }
+    }};
 }

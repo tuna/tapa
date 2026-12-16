@@ -7,7 +7,11 @@ use crate::context::DpiContext;
 
 /// Pops the next request into `out` (`REQUEST_BYTES`); false when none is
 /// waiting, or the kernel takes no requests.
-pub fn ctrl_request_impl(ctx: &DpiContext, out: *mut u8) -> bool {
+///
+/// # Safety
+/// Provide exclusive access to `REQUEST_BYTES` writable bytes at `out`
+/// for the call, separate from the queue.
+pub unsafe fn ctrl_request_impl(ctx: &DpiContext, out: *mut u8) -> bool {
     let Some(queues) = &ctx.control else {
         return false;
     };
@@ -21,7 +25,11 @@ pub fn ctrl_request_impl(ctx: &DpiContext, out: *mut u8) -> bool {
 }
 
 /// Pushes the reply at `data` (`REPLY_BYTES`), waiting for room.
-pub fn ctrl_reply_impl(ctx: &DpiContext, data: *const u8) {
+///
+/// # Safety
+/// Provide `REPLY_BYTES` initialized, readable bytes at `data` for the
+/// call, separate from the queue.
+pub unsafe fn ctrl_reply_impl(ctx: &DpiContext, data: *const u8) {
     let Some(queues) = &ctx.control else {
         return;
     };
