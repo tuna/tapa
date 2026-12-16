@@ -542,17 +542,16 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
   text += internal::vendor_text(whole, format, false);
   constexpr int F = std::max(W - I, 1);
   // Sign-extended: an unsigned fraction of a negative value wraps.
-  const u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
+  u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
   if (fraction.is_zero()) return text;
   text += '.';
   if (!format.bits) {
-    // Every binary fraction has a finite decimal expansion.
-    u<F + 4> rest(fraction);
-    while (!rest.is_zero()) {
-      const u<F + 4> times10(rest * 10u);
-      text += char('0' + (times10 >> F).to_uint64());
-      rest = u<F + 4>(u<F>(times10));
-    }
+    // The product holds one decimal digit above the binary point.
+    do {
+      const auto times10 = fraction * u<4>(10);
+      text += char('0' + times10(F + 3, F).to_uint64());
+      fraction = times10;
+    } while (!fraction.is_zero());
     return text;
   }
   internal::append_digits(text, fraction, F - 1, format.bits,

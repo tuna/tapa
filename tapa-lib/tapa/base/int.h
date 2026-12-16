@@ -807,7 +807,7 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
   for (; pos < str.size(); ++pos) {
     const auto digit = std::find(digits, digits + base, str[pos]) - digits;
     if (digit == base) break;
-    v = v * u<W>(base) + u<W>(digit);
+    v = v * u<5>(base) + u<4>(digit);  // Base up to 16, digit up to 15.
   }
   if (pos == first) in.setstate(std::ios_base::failbit);
   x = int_base<W, S>(v);
