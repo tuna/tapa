@@ -128,9 +128,9 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   auto raw = quantize<Wq>(src, shift, rounding);
   if (overflow == o_mode::wrap && saturation_bits == 0) return raw;
 
-  const i<Wq> one(1);
-  const i<Wq> hi((one << (width - sign)) - one);
-  i<Wq> lo = sign ? i<Wq>(-(one << (width - 1))) : i<Wq>(0);
+  i<Wq> lo(i<Wq>(-1) << (width - sign));
+  const i<Wq> hi(~lo);
+  if (!sign) lo = 0;
   // Vitis sets the low bit of the minimum. At width one it is already set.
   if (sign && overflow == o_mode::sat_sym) lo.set_bit(0, true);
   if (raw >= lo && raw <= hi) return raw;
@@ -139,7 +139,8 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
     return raw > hi ? hi : lo;
 
   const bool negative = Sm && src.get_bit(Wm - 1);
-  const int kept = width - clamp(saturation_bits, 0, width);
+  // Signed wraps pin at least the sign bit. Unsigned wraps pin ones.
+  const int kept = width - clamp(saturation_bits, sign, width);
   if (overflow == o_mode::wrap_sm) {
     const bool msb = raw.get_bit(width - 1);
     if (saturation_bits == 0) {
@@ -150,9 +151,8 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
         (saturation_bits > 1 && raw.get_bit(kept) == negative))
       raw = ~raw;
   }
-  // Both wrapping modes pin the high saturation bits on overflow.
-  if (sign) raw.set_bit(width - 1, negative);
-  for (int b = kept; b < width - sign; ++b) raw.set_bit(b, !sign || !negative);
+  if (kept < width)
+    copy_bits(raw.raw(), kept, width - 1, sign && negative ? lo : hi, kept);
   return raw;
 }
 
