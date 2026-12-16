@@ -4,7 +4,7 @@
 //! Cells are matched with hierarchical wildcards so they still resolve once
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
 use std::rc::Rc;
 
@@ -144,54 +144,55 @@ fn region_matches<'a>(
     let is_fifo = |key: &str| {
         routed_streams.contains(key) || flat_top.is_some_and(|top| top.fifos.contains_key(key))
     };
-    let mut sanitized = BTreeMap::new();
-    let mut exact = BTreeMap::new();
-    for key in result.regions.keys() {
-        if let Some(previous) = sanitized.insert(sanitize_identifier_name(key), key) {
-            let (task, fifo) = match (is_fifo(previous), is_fifo(key)) {
-                (true, false) => (key, previous),
-                (false, true) => (previous, key),
-                _ => continue,
-            };
-            let stem = regex_escape(&sanitize_identifier_name(task));
-            exact.insert(fifo, format!("{stem}_fifo"));
-            exact.insert(task, stem);
+    // Keep stems in placement order. The collision index borrows those same names.
+    let names = result.regions.keys().map(String::as_str);
+    let stems: Vec<_> = names.map(sanitize_identifier_name).collect();
+    let mut owners = HashMap::with_capacity(stems.len());
+    let mut exact_fifo = HashMap::new();
+    for (key, stem) in result.regions.keys().zip(&stems) {
+        if let Some(previous) = owners.insert(stem, key) {
+            let (prior, current) = (is_fifo(previous), is_fifo(key));
+            if prior != current {
+                exact_fifo.extend([(previous, prior), (key, current)]);
+            }
         }
     }
-    for (name, first) in &sanitized {
-        if let Some(second) = sanitized.get(&format!("{name}_fifo")) {
-            return Err(XdcError::AmbiguousFifoSuffix {
-                first: (*first).clone(),
-                second: (*second).clone(),
-            });
-        }
+    // Conflicts are ordered by stem. The suffixed names can sort differently.
+    let conflicts = owners.iter().filter_map(|(&name, &second)| {
+        let stem = name.strip_suffix("_fifo")?;
+        Some((stem, *owners.get(&stem.to_owned())?, second))
+    });
+    if let Some((_, first, second)) = conflicts.min() {
+        return Err(XdcError::AmbiguousFifoSuffix {
+            first: first.clone(),
+            second: second.clone(),
+        });
     }
+    drop(owners);
 
     // Group cell matches by physical region so each placement constraint is emitted once.
     let mut by_region: BTreeMap<Coor, Vec<_>> = BTreeMap::new();
     let mut add = |region, cell| by_region.entry(region).or_default().push(cell);
-    for (instance, region) in &result.regions {
+    for ((instance, region), stem) in result.regions.iter().zip(stems) {
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        let path = exact
-            .remove(instance)
-            .unwrap_or_else(|| cell_path(instance));
+        let path = cell_path(&stem, exact_fifo.remove(instance));
         add(*region, CellMatch::Instance(instance, path));
     }
 
     let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
     for route in &result.routes {
-        let pipeline_instance = match &route.channel {
-            RoutedChannel::Stream { fifo } => format!("{}_fifo", sanitize_array_name(fifo)),
+        let (instance, stream) = match &route.channel {
+            RoutedChannel::Stream { fifo } => (sanitize_array_name(fifo), true),
             RoutedChannel::Axi {
                 endpoint, channel, ..
-            } => axi_pipeline_instance_name(endpoint, *channel),
+            } => (axi_pipeline_instance_name(endpoint, *channel), false),
             RoutedChannel::Control { instance, channel } => {
-                control_pipeline_instance_name(instance, *channel)
+                (control_pipeline_instance_name(instance, *channel), false)
             }
         };
-        let path: Rc<str> = regex_escape(&pipeline_instance).into();
+        let path: Rc<str> = cell_path(&instance, Some(stream)).into();
         let (head, tail) = route
             .route
             .first()
@@ -519,21 +520,16 @@ fn tcl_double_quote_escape(text: &str) -> String {
     escaped
 }
 
-/// `CellQuery` anchors each component so `PEG_Xvec_1` cannot capture
-/// `PEG_Xvec_10`. Codegen adds `_fifo` only to FIFOs and relay instances.
-/// The optional suffix covers ordinary names whose stem has one owner.
-fn cell_path(instance: &str) -> String {
-    format!(
-        "{}(_fifo)?",
-        regex_escape(&sanitize_identifier_name(instance))
-    )
-}
-
-/// Backslash-escape every regex metacharacter so an instance name is matched
-/// literally. `[` and `]` matter most — they appear in flattened FIFO indices.
-fn regex_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+/// Escape the literal RTL stem before appending its suffix pattern.
+/// Pipelines and known task/FIFO collisions require an exact suffix.
+fn cell_path(stem: &str, is_fifo: Option<bool>) -> String {
+    let suffix = match is_fifo {
+        Some(true) => "_fifo",
+        Some(false) => "",
+        None => "(_fifo)?",
+    };
+    let mut out = String::with_capacity(stem.len() + suffix.len() + 1);
+    for c in stem.chars() {
         if matches!(
             c,
             '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
@@ -542,6 +538,7 @@ fn regex_escape(s: &str) -> String {
         }
         out.push(c);
     }
+    out.push_str(suffix);
     out
 }
 
@@ -606,7 +603,7 @@ mod tests {
 
     fn cell_name_regex(instance: &str) -> String {
         CellQuery::Pblock("PB")
-            .pattern(cell_path(instance))
+            .pattern(cell_path(&sanitize_identifier_name(instance), None))
             .to_string()
     }
 
