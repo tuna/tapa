@@ -234,7 +234,7 @@ Emit Emit_0 (
   .twice_s_din(twice_din),
   .twice_s_full_n(twice_full_n),
   .twice_s_write(twice_write),
-  .twice_peek('d0)
+  .twice_peek(33'd0)
 );
 
 Load Load_0 (
@@ -248,7 +248,7 @@ Load Load_0 (
   .out_s_din(rows_din),
   .out_s_full_n(rows_full_n),
   .out_s_write(rows_write),
-  .out_peek('d0),
+  .out_peek(33'd0),
   .src_r(Load_0__src_offset),
   .m_axi_src_ARADDR(m_axi_src_ARADDR),
   .m_axi_src_ARBURST(m_axi_src_ARBURST),

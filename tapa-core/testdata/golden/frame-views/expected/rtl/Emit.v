@@ -49,7 +49,7 @@ TurnOut TurnOut_0 (
   .out_s_din(twice_s_din),
   .out_s_full_n(twice_s_full_n),
   .out_s_write(twice_s_write),
-  .out_peek('d0)
+  .out_peek(33'd0)
 );
 
 Emit_fsm __tapa_fsm_unit (

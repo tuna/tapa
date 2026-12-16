@@ -200,7 +200,9 @@ and use the first nonempty name in `TopModelName` or `TopModuleName`.
 The FIFO reader also accepts an exact literal name from a Rust caller.
 A scalar can have the same name as a data pin after HLS normalizes two
 different identifiers. A connected upper task uses the physical group
-directly and its child uses its own bindings.
+directly and its child uses its own bindings. Unused output-stream and
+write-data peek inputs receive zero at the declared pin width, including
+padding. Unresolved ranges use an unsized zero.
 
 For a PL leaf with `async_mmap`, use that same report to bind the two
 address bases and the unused write-data peek together with the leaf's

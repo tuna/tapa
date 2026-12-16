@@ -31,9 +31,8 @@ shell supplies both `template/CustomShell.v` and the package
 placeholder `rtl/CustomShell.v`. The case checks scalar propagation from
 `s_axi_control`, external-stream passthrough and the top's local FSM.
 
-## Regeneration review (2026-08-21)
+## Peek input
 
-One line: `ShellTop.v` gains `.out_peek('d0)` on the shell instance,
-from `5220c70f` tying off unused HLS peek inputs — previously the port
-was left unconnected. `design.json` carries the shared representation
-changes only.
+The shell declares a 33-bit input for the unused output-stream peek.
+`ShellTop.v` drives it with `.out_peek(33'd0)`, matching all payload
+and EoT bits without relying on Verilog's unsized constant extension.

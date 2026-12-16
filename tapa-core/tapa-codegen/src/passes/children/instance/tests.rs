@@ -119,7 +119,7 @@ fn build_child_instance_ties_off_ostream_peek_artifact() {
             "input wire [32:0] data_out_peek",
         ]),
         None,
-        &[".data_out_peek('d0)"],
+        &[".data_out_peek(33'd0)"],
         &[],
     );
 }

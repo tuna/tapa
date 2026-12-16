@@ -455,7 +455,7 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
             ".i_peek_0_empty_n(q_0_empty_n)",
             ".i_peek_1_dout(q_1_dout)",
             ".i_peek_1_empty_n(q_1_empty_n)",
-            ".o_peek_1('d0)",
+            ".o_peek_1(33'd0)",
         ],
         &[],
     );

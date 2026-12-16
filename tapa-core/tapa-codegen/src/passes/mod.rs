@@ -22,7 +22,7 @@ use tapa_ir::{Arg, ArgSource, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
-use tapa_rtl::port::Width;
+use tapa_rtl::port::{Port, Width};
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
 use tapa_rtl::{BuilderError, VerilogModule};
 
@@ -465,6 +465,16 @@ impl ControlSource<'_, '_> {
 fn passthrough(name: impl Into<String>) -> PortArg {
     let name = name.into();
     PortArg::signal(name.clone(), name)
+}
+
+// HLS can retain the input-only peek on an output stream. Its width
+// includes any token padding and can differ from the payload width.
+fn unused_peek(module: &ModulePorts<'_>, pin: &Port) -> PortArg {
+    let zero = match module.pin_width(&pin.name) {
+        Some(width) => format!("{width}'d0"),
+        None => "'d0".into(),
+    };
+    PortArg::new(&pin.name, Expr::lit(zero))
 }
 
 /// A missing endpoint drives zero and leaves its peer's outputs open.

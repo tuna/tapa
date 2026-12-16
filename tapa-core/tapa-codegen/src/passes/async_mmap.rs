@@ -258,7 +258,7 @@ pub(super) fn connect_child(
             }
         }
         if let Some(pin) = group.unused_peek {
-            args.push(PortArg::new(&pin.name, Expr::lit("'d0")));
+            args.push(super::unused_peek(module, pin));
         }
         if let Some(pin) = group.offset {
             args.push(PortArg::signal(&pin.name, offset));
@@ -670,7 +670,7 @@ mod tests {
             .iter()
             .find(|port| port.port_name == "mem_write_data_peek")
             .expect("output peek binding");
-        assert_eq!(peek.connection.to_string(), "'d0");
+        assert_eq!(peek.connection.to_string(), "160'd0");
     }
 
     #[test]

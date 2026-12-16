@@ -16,7 +16,7 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough};
+use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, unused_peek};
 use crate::rtl_state::MMapConnection;
 use crate::state::ModulePorts;
 
@@ -182,11 +182,6 @@ fn add_stream_portargs(
         return;
     }
 
-    let peek_port = |suffix: &str| {
-        child_rtl?
-            .stream(child, suffix, true)
-            .map(|p| p.name.clone())
-    };
     for pin in stream_ports(output) {
         let suffix = pin.suffix;
         let signal = match source {
@@ -200,7 +195,7 @@ fn add_stream_portargs(
             &signal,
         ));
         if !output && pin.direction == PortDir::Input {
-            if let Some(port) = peek_port(suffix) {
+            if let Some(port) = child_rtl.and_then(|rtl| rtl.stream(child, suffix, true)) {
                 let peek = match source {
                     StreamSource::Forwarded(module) => {
                         module.stream(parent, suffix, true).map(|p| p.name.clone())
@@ -208,15 +203,13 @@ fn add_stream_portargs(
                     StreamSource::Fifo(_) | StreamSource::Kernel(_) => None,
                 }
                 .unwrap_or(signal);
-                port_args.push(PortArg::signal(port, peek));
+                port_args.push(PortArg::signal(&port.name, peek));
             }
         }
     }
-    // HLS can emit the unified stream's input-only peek member for an
-    // ostream, which cannot use it.
-    if output {
-        if let Some(port) = peek_port("") {
-            port_args.push(PortArg::new(port, Expr::lit("'d0")));
+    if let (true, Some(module)) = (output, child_rtl) {
+        if let Some(pin) = module.stream(child, "", true) {
+            port_args.push(unused_peek(module, pin));
         }
     }
 }
