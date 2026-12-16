@@ -3,6 +3,7 @@
 //! Provides CST-based extraction for module headers, port declarations,
 //! and parameter declarations.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 use std::sync::{Arc, LazyLock};
@@ -442,22 +443,17 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
         Ok(())
     })?;
     // Non-ANSI headers list names whose declarations follow in the body.
-    let mut names = children_of(header)
+    let ports = parsed.ports.iter().map(|p| identifier(&p.name));
+    let declared = LazyCell::new(|| ports.collect::<HashSet<_>>());
+    let missing = children_of(header)
         .filter(|n| n.kind() == "list_of_ports")
         .flat_map(|n| header_ports(n, src))
-        .peekable();
-    if names.peek().is_some() {
-        let declared: HashSet<_> = parsed
-            .ports
-            .iter()
-            .map(|port| identifier(&port.name))
-            .collect();
-        if let Some(missing) = names.find(|p| !declared.contains(identifier(p))) {
-            return Err(parse_failure(
-                Some(name),
-                format!("port `{missing}` listed in header but has no declaration"),
-            ));
-        }
+        .find(|p| !declared.contains(identifier(p)));
+    if let Some(missing) = missing {
+        return Err(parse_failure(
+            Some(name),
+            format!("port `{missing}` listed in header but has no declaration"),
+        ));
     }
 
     Ok(parsed)

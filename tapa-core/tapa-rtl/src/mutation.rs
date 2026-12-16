@@ -5,6 +5,7 @@
 //! adding/removing ports, signals, instances, and logic by manipulating
 //! both the structured interface and the raw body text.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -425,7 +426,7 @@ impl MutableModule {
         }
         let body = format!("module Body();\n{}\nendmodule\n", self.body_text);
         let body = VerilogModule::parse(&body).ok()?;
-        let declared: BTreeSet<_> = self.inner.declared_names().collect();
+        let declared = LazyCell::new(|| self.inner.declared_names().collect::<BTreeSet<_>>());
         let found = body.declared_names().find(|name| declared.contains(name));
         found.map(str::to_owned)
     }
