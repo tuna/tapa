@@ -141,6 +141,10 @@ frame path, including when several parents invoke the same task.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
+Each AXI channel in `tapa-protocol` records its `async_mmap` FIFO name
+and its offset or peek input. Custom shells, bridge wiring and HLS report
+lookup use those names. For an array lane the primary signal starts
+with `q_2_s` and its peek starts with `q_peek_2`.
 Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
 AXI channel on the first bridge lookup per module. Reserve the resolved
 address input of each direct memory first. For instance, in a custom

@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
-    fifo_signals, frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
-    HANDSHAKE_CLK, HANDSHAKE_RST_N, HANDSHAKE_START,
+    fifo_signals, frame_signal_width, frame_signals, stream_data_wire_width, stream_port_name,
+    task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
+    HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::{identifier, sanitize_array_name};
 use tapa_rtl::mutation::MutableModule;
@@ -51,25 +51,17 @@ pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterato
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     let name = sanitize_array_name(name);
     for channel in async_mmap::fifo_channels() {
-        let stream = format!("{name}_{}", async_mmap::fifo_tag(channel));
-        let (extra, width) = match channel {
-            AxiChannel::ReadAddress | AxiChannel::WriteAddress => {
-                (format!("{stream}_offset"), AXI_ADDR_WIDTH)
-            }
-            AxiChannel::ReadData | AxiChannel::WriteData | AxiChannel::WriteResponse => {
-                let bits = if channel == AxiChannel::WriteResponse {
-                    8
-                } else {
-                    data_width
-                };
-                let width = stream_data_wire_width(bits).expect("checked async mmap port");
-                (stream_peek_port_name(&stream, ""), width)
-            }
+        let info = crate::m_axi::channel_info(channel);
+        let token = |bits| stream_data_wire_width(bits).expect("checked async mmap port");
+        let width = match channel {
+            AxiChannel::ReadAddress | AxiChannel::WriteAddress => AXI_ADDR_WIDTH,
+            AxiChannel::ReadData | AxiChannel::WriteData => token(data_width),
+            AxiChannel::WriteResponse => token(u8::BITS),
         };
         add_stream_ports(
             ports,
-            &stream_port_name(&stream, ""),
-            &extra,
+            &stream_port_name(&format!("{name}_{}", info.fifo), ""),
+            &format!("{name}_{}", info.fifo_extra),
             channel.flows_to_memory(),
             width,
         );

@@ -15,6 +15,7 @@ use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::Port;
 
+use super::m_axi::channel_info;
 use crate::rtl_state::routing_id_bits;
 use crate::state::ModulePorts;
 
@@ -24,16 +25,6 @@ const WRITE: [AxiChannel; 3] = [WriteAddress, WriteData, WriteResponse];
 /// FIFO-side order shared with port-only custom RTL shells.
 pub fn fifo_channels() -> impl Iterator<Item = AxiChannel> {
     READ.into_iter().chain(WRITE)
-}
-
-pub fn fifo_tag(channel: AxiChannel) -> &'static str {
-    match channel {
-        ReadAddress => "read_addr",
-        ReadData => "read_data",
-        WriteAddress => "write_addr",
-        WriteData => "write_data",
-        WriteResponse => "write_resp",
-    }
 }
 
 pub type FifoMembers<'a> = HashMap<(&'a str, AxiChannel), FifoChannel<'a>>;
@@ -82,8 +73,8 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         for (i, _) in name.rmatch_indices('_') {
             let base = &name[..i];
             let member = &name[i + 1..];
-            let Some((channel, tail)) =
-                fifo_channels().find_map(|c| member.strip_prefix(fifo_tag(c)).map(|t| (c, t)))
+            let Some((channel, tail)) = fifo_channels()
+                .find_map(|c| member.strip_prefix(channel_info(c).fifo).map(|t| (c, t)))
             else {
                 continue;
             };
@@ -147,7 +138,7 @@ impl EnabledAxiDirections {
 
 // The ring and AXI passes already supply a physical wire prefix.
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
-    format!("{base}_{}_{suffix}", fifo_tag(channel))
+    format!("{base}_{}_{suffix}", channel_info(channel).fifo)
 }
 
 /// The bridge and its user have opposite FIFO port directions.
@@ -157,7 +148,7 @@ fn fifo_portargs(
     fifo_channels().flat_map(move |channel| {
         stream_ports(channel.flows_to_memory()).map(|pin| {
             PortArg::new(
-                format!("{}{}", fifo_tag(channel), pin.suffix),
+                format!("{}{}", channel_info(channel).fifo, pin.suffix),
                 connect(channel, pin),
             )
         })
@@ -446,7 +437,7 @@ impl Bridge {
             } else {
                 inactive_m_axi_prefix
             };
-            for port in super::m_axi::channel_info(channel).ports {
+            for port in channel_info(channel).ports {
                 let connection = if port.is_compact || self.connect_optional_axi_ports {
                     super::m_axi::slave_signal(
                         channel_prefix,

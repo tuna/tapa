@@ -159,7 +159,8 @@ fn leaf_inputs(
             }
             AsyncMmap => {
                 // Both addresses and the unused write peek are single input pins.
-                for suffix in ["read_addr_offset", "write_addr_offset", "write_data_peek"] {
+                use tapa_protocol::{AXI_AR, AXI_AW, AXI_W};
+                for suffix in [AXI_AR.fifo_extra, AXI_AW.fifo_extra, AXI_W.fifo_extra] {
                     let logical = format!("{name}_{suffix}");
                     leaf.async_inputs.insert(input(&logical, "data")?, logical);
                 }
