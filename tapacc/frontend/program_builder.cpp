@@ -979,10 +979,10 @@ static constexpr int kSchemaVersion = 4;
 
 // Let the serializer handle nested maps and arrays, including empty
 // groups. Only the element types know the task graph's wire fields.
-static void AppendPort(json& ports, const Port& port, const std::string& name) {
+static void AppendPort(json& ports, const Port& port, std::string name) {
   auto& j = ports.emplace_back();
   j["cat"] = TapaKindCat(port.kind);
-  j["name"] = name;
+  j["name"] = std::move(name);
   j["type"] = port.GraphType();
   j["width"] = port.width;
   if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
@@ -996,7 +996,8 @@ static void AppendPort(json& ports, const Port& port, const std::string& name) {
 }
 
 static void to_json(json& j, const ConstantArg& arg) {
-  j = {{"width", arg.width}, {"value", arg.value}};
+  j["width"] = arg.width;
+  j["value"] = arg.value;
 }
 
 static void to_json(json& j, const Instance& inst) {

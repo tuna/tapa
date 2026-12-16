@@ -35,12 +35,16 @@ inline std::string RingShapeName(std::string_view base) {
 
 // The i-th channel of an array interface at the kernel boundary.
 inline std::string ArrayElemName(std::string_view base, uint32_t i) {
-  return std::string(base) + "_" + std::to_string(i);
+  auto name = "_" + std::to_string(i);
+  name.insert(0, base);
+  return name;
 }
 
 // The i-th element of an array interface as a C++ subscript: "<base>[<i>]".
 inline std::string ArrayNameAt(std::string_view base, uint32_t i) {
-  return std::string(base) + "[" + std::to_string(i) + "]";
+  auto name = "[" + std::to_string(i) + "]";
+  name.insert(0, base);
+  return name;
 }
 
 // The internal FIFO member of a stream: "<name>._".
