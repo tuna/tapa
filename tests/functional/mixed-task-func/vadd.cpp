@@ -59,9 +59,11 @@ void Mmap2Stream_internal(tapa::async_mmap<float>& mmap_int, uint64_t n_int,
   stream_int.close();
 }
 
-void Mmap2Stream(tapa::async_mmap<float>& mmap_ext, uint64_t n_ext,
+// The count also has the natural HLS spelling of the read address input.
+void Mmap2Stream(tapa::async_mmap<float>& mmap_ext,
+                 uint64_t mmap_ext_read_addr_offset,
                  tapa::ostream<float>& stream_ext) {
-  Mmap2Stream_internal(mmap_ext, n_ext, stream_ext);
+  Mmap2Stream_internal(mmap_ext, mmap_ext_read_addr_offset, stream_ext);
 }
 
 void Load(tapa::mmap<float> a_array, tapa::mmap<float> b_array,

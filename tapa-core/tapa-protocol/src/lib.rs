@@ -431,6 +431,14 @@ fn suffix_count(tail: &str) -> Option<usize> {
     (tail.is_empty() || (count > 0 && number.bytes().all(|b| b.is_ascii_digit()))).then_some(count)
 }
 
+/// HLS can number a colliding input directly or after an `_r` alias.
+pub fn hls_input_matches(expected: &str, physical: &str) -> bool {
+    physical
+        .strip_prefix(expected)
+        .is_some_and(|tail| suffix_count(tail).is_some())
+        || numbered(physical, expected)
+}
+
 /// Register constants fold case.
 fn hls_alias(expected: &str, physical: &str) -> bool {
     physical
@@ -528,6 +536,24 @@ impl<'a> HlsPins<'a> {
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
     ) -> Self {
         Self::with_memories(names.map(|name| (name, false)), ports, fifo_order)
+    }
+
+    /// Resolve a complete scalar and direct memory signature from synthesis.
+    pub fn from_report(
+        scalars: &'a BTreeMap<String, String>,
+        memories: &'a BTreeMap<String, (String, String)>,
+        reported: impl Iterator<Item = (String, PortDir, bool)>,
+    ) -> Self {
+        let mut pins = Self::default();
+        for (name, pin) in scalars {
+            pins.scalars.insert(name, Some(pin));
+            pins.aliases.insert(pin);
+        }
+        for (name, (bus, offset)) in memories {
+            pins.memories.insert(name, (bus, Some(offset)));
+        }
+        pins.reported_fifos = reported.map(|(name, _, peek)| (name, peek)).collect();
+        pins
     }
 
     /// Reserve synthesized FIFO pins before assigning scalar or address

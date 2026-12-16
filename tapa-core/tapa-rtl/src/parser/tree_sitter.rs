@@ -410,6 +410,7 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
     let mut parsed = VerilogModule {
         name: name.into(),
         fifos: Arc::default(),
+        leaf_ports: None,
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),

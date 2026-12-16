@@ -18,6 +18,17 @@ pub struct HlsFifo {
 /// the compiler and kernel argument names at the simulation boundary.
 pub type HlsFifos = std::collections::BTreeMap<String, HlsFifo>;
 
+/// Input pins reported by HLS for the arguments of one synthesized leaf.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HlsLeafPorts {
+    /// Logical scalar to its physical input.
+    pub scalars: std::collections::BTreeMap<String, String>,
+    /// Logical direct memory to its physical AXI master and address input.
+    pub memories: std::collections::BTreeMap<String, (String, String)>,
+    /// Physical async input to its unaliased member name.
+    pub async_inputs: std::collections::BTreeMap<String, String>,
+}
+
 /// Companion to the top-level Verilog module in an HLS package.
 pub const FIFO_BINDINGS_EXTENSION: &str = "tapa-fifos.json";
 

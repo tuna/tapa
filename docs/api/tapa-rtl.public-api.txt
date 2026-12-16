@@ -489,6 +489,7 @@ pub use tapa_rtl::module::sanitize_array_name
 pub use tapa_rtl::module::sanitize_identifier_name
 pub struct tapa_rtl::module::VerilogModule
 pub tapa_rtl::module::VerilogModule::fifos: alloc::sync::Arc<tapa_ir::port::HlsFifos>
+pub tapa_rtl::module::VerilogModule::leaf_ports: core::option::Option<alloc::sync::Arc<tapa_ir::port::HlsLeafPorts>>
 pub tapa_rtl::module::VerilogModule::name: alloc::string::String
 pub tapa_rtl::module::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parameter>
 pub tapa_rtl::module::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
@@ -1026,6 +1027,7 @@ impl<T> core::convert::From<T> for tapa_rtl::ParseError
 pub fn tapa_rtl::ParseError::from(T) -> T
 pub struct tapa_rtl::VerilogModule
 pub tapa_rtl::VerilogModule::fifos: alloc::sync::Arc<tapa_ir::port::HlsFifos>
+pub tapa_rtl::VerilogModule::leaf_ports: core::option::Option<alloc::sync::Arc<tapa_ir::port::HlsLeafPorts>>
 pub tapa_rtl::VerilogModule::name: alloc::string::String
 pub tapa_rtl::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parameter>
 pub tapa_rtl::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>

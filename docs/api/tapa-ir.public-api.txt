@@ -3095,6 +3095,45 @@ pub unsafe fn tapa_ir::port::HlsFifo::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::port::HlsFifo
 pub fn tapa_ir::port::HlsFifo::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::HlsFifo where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::port::HlsLeafPorts
+pub tapa_ir::port::HlsLeafPorts::async_inputs: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub tapa_ir::port::HlsLeafPorts::memories: alloc::collections::btree::map::BTreeMap<alloc::string::String, (alloc::string::String, alloc::string::String)>
+pub tapa_ir::port::HlsLeafPorts::scalars: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+impl core::cmp::Eq for tapa_ir::port::HlsLeafPorts
+impl core::cmp::PartialEq for tapa_ir::port::HlsLeafPorts
+pub fn tapa_ir::port::HlsLeafPorts::eq(&self, &tapa_ir::port::HlsLeafPorts) -> bool
+impl core::default::Default for tapa_ir::port::HlsLeafPorts
+pub fn tapa_ir::port::HlsLeafPorts::default() -> tapa_ir::port::HlsLeafPorts
+impl core::fmt::Debug for tapa_ir::port::HlsLeafPorts
+pub fn tapa_ir::port::HlsLeafPorts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::port::HlsLeafPorts
+impl core::marker::Freeze for tapa_ir::port::HlsLeafPorts
+impl core::marker::Send for tapa_ir::port::HlsLeafPorts
+impl core::marker::Sync for tapa_ir::port::HlsLeafPorts
+impl core::marker::Unpin for tapa_ir::port::HlsLeafPorts
+impl core::marker::UnsafeUnpin for tapa_ir::port::HlsLeafPorts
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::HlsLeafPorts
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::HlsLeafPorts
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::HlsLeafPorts where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::port::HlsLeafPorts::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::HlsLeafPorts where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::port::HlsLeafPorts::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::port::HlsLeafPorts where U: core::convert::From<T>
+pub fn tapa_ir::port::HlsLeafPorts::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::HlsLeafPorts where U: core::convert::Into<T>
+pub type tapa_ir::port::HlsLeafPorts::Error = core::convert::Infallible
+pub fn tapa_ir::port::HlsLeafPorts::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::port::HlsLeafPorts where U: core::convert::TryFrom<T>
+pub type tapa_ir::port::HlsLeafPorts::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::port::HlsLeafPorts::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::port::HlsLeafPorts where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::port::HlsLeafPorts::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::port::HlsLeafPorts where T: ?core::marker::Sized
+pub fn tapa_ir::port::HlsLeafPorts::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::port::HlsLeafPorts where T: ?core::marker::Sized
+pub fn tapa_ir::port::HlsLeafPorts::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::port::HlsLeafPorts
+pub fn tapa_ir::port::HlsLeafPorts::from(T) -> T
 pub struct tapa_ir::port::Port
 pub tapa_ir::port::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
 pub tapa_ir::port::Port::aie_plio: core::option::Option<u32>

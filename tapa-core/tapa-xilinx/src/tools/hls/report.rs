@@ -23,7 +23,19 @@ pub fn fifo_bindings(
     task: &tapa_ir::Task,
     has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
 ) -> Result<tapa_ir::port::HlsFifos> {
+    Ok(port_bindings(bytes, name, task, has_pin)?.0)
+}
+
+/// Resolve logical arguments using the hardware references of the matching
+/// module. Ignore incomplete interfaces so old reports can use declarations.
+pub fn port_bindings(
+    bytes: &[u8],
+    name: &str,
+    task: &tapa_ir::Task,
+    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
+) -> Result<(tapa_ir::port::HlsFifos, Option<tapa_ir::port::HlsLeafPorts>)> {
     use tapa_ir::port::{HlsFifo, HlsFifos};
+
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Report {
@@ -47,12 +59,6 @@ pub fn fifo_bindings(
         #[serde(rename = "hwRef", default)]
         list: Vec<Interface>,
     }
-    #[derive(Deserialize)]
-    struct Interface {
-        #[serde(rename = "@interface", default)]
-        name: String,
-    }
-
     let report: Report = quick_xml::de::from_reader(bytes)
         .map_err(|error| XilinxError::HlsReportParse(format!("invalid csynth.xml: {error}")))?;
     let mut fifos = HlsFifos::new();
@@ -61,23 +67,27 @@ pub fn fifo_bindings(
     let matches = user.top() == Some(name)
         || user.top_model_name.or(user.top_module_name).as_deref() == Some(name);
     if !matches {
-        return Ok(fifos);
+        return Ok((fifos, None));
     }
-    let find = task.indexed_ports();
-    for arg in report.args.into_iter().flat_map(|args| args.list) {
-        let Some(port) = find(&arg.name) else {
+    let mut args: HashMap<_, _> = report
+        .args
+        .into_iter()
+        .flat_map(|a| a.list)
+        .filter_map(|arg| Some((arg.name, arg.ports?.list)))
+        .collect();
+    for port in &task.ports {
+        if !port.cat.is_stream() || port.cat.is_frames() {
+            continue;
+        }
+        let Some(mut refs) = args.remove(&port.name) else {
             continue;
         };
-        if !port.cat.is_stream() || port.cat.is_frames() || port.name != arg.name {
-            continue;
-        }
-        let Some(mut refs) = arg.ports else { continue };
         let count = port.kernel_arg_count(tapa_ir::Target::XilinxHls) as usize;
-        if refs.list.len() != 2 * count {
+        if refs.len() != 2 * count {
             continue;
         }
-        let peeks = refs.list.split_off(count);
-        for ((lane, primary), peek) in port.stream_names().zip(refs.list).zip(peeks) {
+        let peeks = refs.split_off(count);
+        for ((lane, primary), peek) in port.stream_names().zip(refs).zip(peeks) {
             let group = HlsFifo {
                 primary: primary.name,
                 peek: peek.name,
@@ -90,7 +100,74 @@ pub fn fifo_bindings(
             }
         }
     }
-    Ok(fifos)
+    Ok((fifos, leaf_inputs(task, &args, has_pin)))
+}
+
+#[derive(Deserialize)]
+struct Interface {
+    #[serde(rename = "@interface", default)]
+    name: String,
+    #[serde(rename = "@type", default)]
+    kind: String,
+    #[serde(rename = "@usage", default)]
+    usage: String,
+}
+
+// Bind the whole leaf signature together. Vitis can exchange the natural
+// and numbered spelling of an async input and a scalar or direct address.
+fn leaf_inputs(
+    task: &tapa_ir::Task,
+    args: &HashMap<String, Vec<Interface>>,
+    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
+) -> Option<tapa_ir::port::HlsLeafPorts> {
+    use tapa_ir::ArgCategory::{AsyncMmap, Mmap, Scalar};
+    use tapa_protocol::PortDir::{Input, Output};
+    if task.level != tapa_ir::TaskLevel::Lower || !task.ports.iter().any(|p| p.cat == AsyncMmap) {
+        return None;
+    }
+    let mut leaf = tapa_ir::port::HlsLeafPorts::default();
+    let mut used = std::collections::HashSet::new();
+    for port in &task.ports {
+        let name = &port.name;
+        let refs = args.get(name).map(Vec::as_slice).unwrap_or_default();
+        let mut input = |base: &str, usage: &str| {
+            let mut pins = refs
+                .iter()
+                .filter(|p| tapa_protocol::hls_input_matches(base, &p.name));
+            let pin = pins.next()?;
+            (pins.next().is_none()
+                && pin.kind == "port"
+                && pin.usage == usage
+                && has_pin(&pin.name, Input)
+                && used.insert(pin.name.as_str()))
+            .then(|| pin.name.clone())
+        };
+        match port.cat {
+            Scalar => {
+                leaf.scalars.insert(name.clone(), input(name, "data")?);
+            }
+            Mmap => {
+                let [bus, _] = refs else { return None };
+                let master = bus.name.strip_prefix(tapa_protocol::M_AXI_PREFIX)?;
+                if !tapa_protocol::hls_input_matches(name, master)
+                    || !has_pin(&format!("{}_ARADDR", bus.name), Output)
+                {
+                    return None;
+                }
+                leaf.memories
+                    .insert(name.clone(), (master.into(), input(name, "address")?));
+            }
+            AsyncMmap => {
+                // Both addresses and the unused write peek are single input pins.
+                for suffix in ["read_addr_offset", "write_addr_offset", "write_data_peek"] {
+                    let logical = format!("{name}_{suffix}");
+                    leaf.async_inputs.insert(input(&logical, "data")?, logical);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(leaf)
 }
 
 /// Path of a task's top-level csynth report under `reports_dir`:

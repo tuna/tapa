@@ -62,7 +62,11 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         .map(|p| sanitize_array_name(&p.name))
         .collect();
     let mut members = FifoMembers::new();
-    for (name, pin) in child.bus_ports() {
+    let reported = child.module.leaf_ports.as_ref();
+    for (physical, pin) in child.bus_ports() {
+        let name = reported
+            .and_then(|p| p.async_inputs.get(physical))
+            .map_or(physical, String::as_str);
         for (i, _) in name.rmatch_indices('_') {
             let base = &name[..i];
             let member = &name[i + 1..];
@@ -172,6 +176,12 @@ impl MmapPins {
     ) -> (&'a str, Self) {
         let port = child.map_or(logical, |child| child.pins.memory(logical));
         let direct = |pin| (port, Self::Direct(pin));
+        if let Some(pin) = child.and_then(|c| {
+            let (_, name) = c.module.leaf_ports.as_ref()?.memories.get(logical)?;
+            c.pin(name)
+        }) {
+            return direct(pin.name.clone());
+        }
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
             child.is_some_and(|child| child.bus_pin(pin).is_some())
         }) {

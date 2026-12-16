@@ -21,6 +21,8 @@ pub struct VerilogModule {
     pub name: String,
     /// Logical stream lanes and their synthesized FIFO groups, when reported.
     pub fifos: Arc<tapa_ir::port::HlsFifos>,
+    /// Scalar and async memory pins from the same optional report.
+    pub leaf_ports: Option<Arc<tapa_ir::port::HlsLeafPorts>>,
     /// Ports with direction and width.
     pub ports: Vec<Port>,
     /// Module parameters with defaults.
@@ -118,6 +120,13 @@ impl VerilogModule {
 
     /// Claim scalar and FIFO aliases in source declaration order.
     pub fn hls_pins<'a>(&'a self, task: Option<&'a tapa_ir::Task>) -> tapa_protocol::HlsPins<'a> {
+        if let Some(inputs) = &self.leaf_ports {
+            return tapa_protocol::HlsPins::from_report(
+                &inputs.scalars,
+                &inputs.memories,
+                self.reported_pins(),
+            );
+        }
         let leaf = task.is_some_and(|t| t.level == tapa_ir::TaskLevel::Lower);
         let parameters = task
             .into_iter()
@@ -127,6 +136,12 @@ impl VerilogModule {
                 (memory || port.cat.is_scalar()).then_some((port.name.as_str(), memory))
             });
         self.hls_pins_for(task, parameters)
+    }
+
+    fn reported_pins(&self) -> impl Iterator<Item = (String, PortDir, bool)> + '_ {
+        self.fifos
+            .values()
+            .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes))
     }
 
     /// Bind a projected HLS signature to the declared physical pins.
@@ -165,9 +180,7 @@ impl VerilogModule {
                 let (order, port) = stream_declaration(find, name, index)?;
                 (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(order)
             },
-            self.fifos
-                .values()
-                .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes)),
+            self.reported_pins(),
         )
     }
 

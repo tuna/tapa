@@ -202,6 +202,16 @@ A scalar can have the same name as a data pin after HLS normalizes two
 different identifiers. A connected upper task uses the physical group
 directly and its child uses its own bindings.
 
+For a PL leaf with `async_mmap`, use that same report to bind the two
+address bases and the unused write-data peek together with the leaf's
+scalars and direct memory ports. For example, a scalar named
+`mem_read_addr_offset` can take that pin or `mem_read_addr_offset1`,
+depending on whether the scalar or `mem` comes first. Check the reported
+role, spelling and direction of each input against the declared pins.
+The AXI master and its address can have different suffixes. If the
+report does not establish a complete set of distinct inputs, use the
+declarations for the whole set.
+
 For a custom RTL top, cosimulation uses the same pin names as the generated
 template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
 while a one-channel array binds it to `q_s_dout`. When bindings are

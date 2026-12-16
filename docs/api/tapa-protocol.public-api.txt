@@ -203,6 +203,7 @@ pub fn tapa_protocol::AxiPort::from(T) -> T
 pub struct tapa_protocol::HlsPins<'a>
 impl<'a> tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&self, &'b str) -> &'b str where 'a: 'b
+pub fn tapa_protocol::HlsPins<'a>::from_report(&'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, (alloc::string::String, alloc::string::String)>, impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)>) -> Self
 pub fn tapa_protocol::HlsPins<'a>::is_scalar(&self, &str) -> bool
 pub fn tapa_protocol::HlsPins<'a>::logical_fifo<'b>(&'b self, &'b str) -> &'b str
 pub fn tapa_protocol::HlsPins<'a>::memory<'b>(&self, &'b str) -> &'b str where 'a: 'b
@@ -313,6 +314,7 @@ pub fn tapa_protocol::fifo_names<'a>(&'a str, core::option::Option<(&'a str, &'a
 pub fn tapa_protocol::fifo_pins<'a>(&'a str, &'a str, bool) -> impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)> + 'a
 pub const fn tapa_protocol::frame_signal_width(tapa_protocol::FrameSignal, u32, u32) -> u32
 pub const fn tapa_protocol::frame_signals(bool) -> &'static [(&'static str, tapa_protocol::PortDir, tapa_protocol::FrameSignal)]
+pub fn tapa_protocol::hls_input_matches(&str, &str) -> bool
 pub fn tapa_protocol::is_control_pin(&str) -> bool
 pub fn tapa_protocol::kernel_port_index<'a, P: core::marker::Copy + core::cmp::Eq>(impl core::iter::traits::collect::IntoIterator<Item = (&'a str, P)>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'a str, P>, alloc::string::String>
 pub fn tapa_protocol::m_axi_channel(&str) -> core::option::Option<&'static tapa_protocol::AxiChannelInfo>

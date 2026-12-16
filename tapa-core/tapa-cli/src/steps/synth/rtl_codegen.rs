@@ -63,8 +63,8 @@ pub fn prepare_rtl_state<D: Borrow<Design>>(
             )));
         }
         if task_name != &design.top || design.target == tapa_ir::Target::XilinxHls {
-            if let Err(error) = attach_fifos(module_path, task, &mut parsed) {
-                log::warn!("cannot use optional FIFO report for `{task_name}`, resolving by declaration: {error}");
+            if let Err(error) = attach_bindings(module_path, task, &mut parsed) {
+                log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}");
             }
         }
         // Each key comes directly from the design's unique task definitions.
@@ -76,7 +76,7 @@ pub fn prepare_rtl_state<D: Borrow<Design>>(
 
 // Older HLS versions and saved fixtures can lack the aggregate report.
 // Use a binding only when the matching module declares the full interface.
-fn attach_fifos(
+fn attach_bindings(
     path: &camino::Utf8Path,
     task: &tapa_ir::Task,
     module: &mut VerilogModule,
@@ -85,7 +85,12 @@ fn attach_fifos(
         return Ok(());
     };
     let xml = root.join(hls_run::REPORT_DIR).join("csynth.xml");
-    if !task.ports.iter().any(|port| port.cat.is_stream()) || !xml.try_exists()? {
+    if !task
+        .ports
+        .iter()
+        .any(|port| port.cat.is_stream() || port.cat == tapa_ir::ArgCategory::AsyncMmap)
+        || !xml.try_exists()?
+    {
         return Ok(());
     }
     let pins: std::collections::HashMap<_, _> = module
@@ -93,13 +98,14 @@ fn attach_fifos(
         .iter()
         .map(|pin| (tapa_rtl::module::identifier(&pin.name), pin.direction))
         .collect();
-    module.fifos = tapa_xilinx::tools::hls::report::fifo_bindings(
+    let (fifos, leaf) = tapa_xilinx::tools::hls::report::port_bindings(
         &fs::read(xml)?,
         &module.name,
         task,
         |pin, dir| pins.get(pin) == Some(&dir.into()),
-    )?
-    .into();
+    )?;
+    module.fifos = fifos.into();
+    module.leaf_ports = leaf.map(Into::into);
     Ok(())
 }
 
