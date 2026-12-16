@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use quick_xml::escape::escape as xml_escape;
+use serde_json::Value;
 use tapa_protocol::{axis_data_width, M_AXI_PREFIX, S_AXI_NAME};
 
 use crate::error::{Result, XilinxError};
@@ -337,37 +338,34 @@ impl KernelAbi<'_> {
 
     pub(crate) fn slash_registers_and_hls_data(&self) -> Result<(String, String)> {
         let mut entries = String::from("{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}");
-        let mut metadata = serde_json::Map::new();
-        for (arg, label) in self.slash_args()? {
+        let args = Value::from_iter(self.slash_args()?.map(|(arg, label)| {
             let mut refs = Vec::new();
             for word in 0..arg.size_bytes / 4 {
                 let name = format!("{label}_{word}");
                 let offset = arg.offset_bytes + word * 4;
                 write!(entries, " {{{name} {offset}}}").expect("write String");
-                refs.push(serde_json::json!({
-                    "type": "register",
-                    "interface": S_AXI_NAME,
-                    "name": name,
-                    "usage": if arg.is_mmap() { "address" } else { "data" },
-                }));
+                refs.push(Value::from_iter([
+                    ("type", "register"),
+                    ("interface", S_AXI_NAME),
+                    ("name", &name),
+                    ("usage", if arg.is_mmap() { "address" } else { "data" }),
+                ]));
             }
             if arg.is_mmap() {
-                refs.push(serde_json::json!({
-                    "type": "interface",
-                    "interface": arg.port,
-                }));
+                refs.push(Value::from_iter([
+                    ("type", "interface"),
+                    ("interface", arg.port.as_ref()),
+                ]));
             }
-            metadata.insert(
-                label,
-                serde_json::json!({
-                    "index": arg.id,
-                    "srcType": arg.source.ctype,
-                    "srcSize": arg.host_size_bytes * 8,
-                    "hwRefs": refs,
-                }),
-            );
-        }
-        let mut json = serde_json::to_string_pretty(&serde_json::json!({ "Args": metadata }))?;
+            let entry = Value::from_iter([
+                ("index", Value::from(arg.id)),
+                ("srcType", arg.source.ctype.as_str().into()),
+                ("srcSize", (arg.host_size_bytes * 8).into()),
+                ("hwRefs", Value::Array(refs)),
+            ]);
+            (label, entry)
+        }));
+        let mut json = serde_json::to_string_pretty(&Value::from_iter([("Args", args)]))?;
         json.push('\n');
         let registers = format!(
             "set tapa_control_block [ipx::get_address_blocks reg0 -of_objects \
