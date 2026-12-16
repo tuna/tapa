@@ -205,7 +205,8 @@ def tapa_functional_test(
         sim_size = "medium",
         xosim_size = "enormous",
         xosim_timeout = "moderate",
-        xosim_tags = ["cpu:2"]):
+        xosim_tags = ["cpu:2"],
+        xosim_args = ["1000"]):
     """Declares the standard tests/functional target set for a single test.
 
     Generates `<name>` and `<name>-xosim` sh_tests, a `<name>-host` cc_binary,
@@ -232,6 +233,7 @@ def tapa_functional_test(
         xosim_timeout: Timeout of the `<name>-xosim` sh_test; omitted when
             None.
         xosim_tags: Tags of the `<name>-xosim` sh_test; omitted when None.
+        xosim_args: Host arguments following the XO bitstream flag.
     """
     sim_test_args = ["$(rootpath %s-host)" % name] + sim_args
     if macos_sim_args:
@@ -259,8 +261,7 @@ def tapa_functional_test(
         args = [
             "$(rootpath %s-host)" % name,
             "--bitstream=$(rootpath %s-xo)" % name,
-            "1000",
-        ],
+        ] + xosim_args,
         data = [
             ":%s-host" % name,
             ":%s-xo" % name,

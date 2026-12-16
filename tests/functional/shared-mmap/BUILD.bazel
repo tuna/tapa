@@ -4,62 +4,14 @@
 # All rights reserved. The contributor(s) of this file has/have agreed to the
 # RapidStream Contributor License Agreement.
 
-load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:tapa_rules.bzl", "tapa_xo")
+load("//bazel:test_rules.bzl", "tapa_functional_test")
 load("//bazel:test_tool_rules.bzl", "test_tool_test")
 
-sh_test(
+tapa_functional_test(
     name = "shared-mmap",
-    size = "medium",
-    srcs = select({
-        "//bazel:is_macos": ["//bazel:sim_env.sh"],
-        "//conditions:default": ["//bazel:v++_env.sh"],
-    }),
-    args = ["$(rootpath shared-mmap-host)"] + select({
-        "//bazel:is_macos": ["1000"],
-        "//conditions:default": [],
-    }),
-    data = [":shared-mmap-host"],
-    env = {"TAPA_CONCURRENCY": "2"},
-    tags = ["cpu:2"],
-)
-
-sh_test(
-    name = "shared-mmap-xosim",
-    size = "enormous",
-    timeout = "long",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath shared-mmap-host)",
-        "--bitstream=$(rootpath shared-mmap-xo)",
-        "1000",
-    ],
-    data = [
-        ":shared-mmap-host",
-        ":shared-mmap-xo",
-        "//fpga-runtime:cargo_release_artifacts",
-    ],
-    tags = [
-        "cpu:2",
-    ],
-)
-
-cc_binary(
-    name = "shared-mmap-host",
-    srcs = glob([
-        "*.cpp",
-    ]),
-    deps = [
-        "//tapa-lib:tapa-host",
-        "@gflags",
-    ],
-)
-
-tapa_xo(
-    name = "shared-mmap-xo",
-    srcs = ["vadd.cpp"],
+    host_srcs = glob(["*.cpp"]),
     top_name = "VecAddShared",
+    xosim_timeout = "long",
 )
 
 test_tool_test(
