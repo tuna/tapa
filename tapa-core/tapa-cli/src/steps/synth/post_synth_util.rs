@@ -231,84 +231,56 @@ fn total_area(util: &UtilizationReport) -> Area {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput, XilinxError};
+    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
     use crate::steps::synth::fixtures::{self, design, timed_task};
     use crate::testutil::task;
 
-    fn sample_rpt(instance: &str) -> String {
+    fn sample_rpt(instance: &str, lut: u64) -> String {
         format!(
             "Hierarchical Utilization Report\n\
              | Device : xcu250\n\
              +------+-------+-------+-------------+-----+------+------+\n\
              | Instance | Total LUTs | FFs | DSP Blocks | URAM | RAMB36 | RAMB18 |\n\
              +------+-------+-------+-------------+-----+------+------+\n\
-             | {instance} | 100 | 200 | 3 | 1 | 4 | 5 |\n\
+             | {instance} | {lut} | 200 | 3 | 1 | 4 | 5 |\n\
              +------+-------+-------+-------------+-----+------+------+\n"
         )
     }
 
+    #[derive(Default)]
     struct ConcurrentVivadoRunner {
-        expected: usize,
-        active: AtomicUsize,
-        max_active: AtomicUsize,
         entered: Mutex<usize>,
-        entered_cv: Condvar,
-    }
-
-    impl ConcurrentVivadoRunner {
-        fn new(expected: usize) -> Self {
-            Self {
-                expected,
-                active: AtomicUsize::new(0),
-                max_active: AtomicUsize::new(0),
-                entered: Mutex::new(0),
-                entered_cv: Condvar::new(),
-            }
-        }
+        ready: Condvar,
     }
 
     impl ToolRunner for ConcurrentVivadoRunner {
         fn run(&self, inv: &ToolInvocation) -> tapa_xilinx::Result<ToolOutput> {
-            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-            self.max_active.fetch_max(active, Ordering::SeqCst);
-            {
-                let mut entered = self.entered.lock().unwrap();
-                *entered += 1;
-                self.entered_cv.notify_all();
-                while *entered < self.expected {
-                    let (next, timeout) = self
-                        .entered_cv
-                        .wait_timeout(entered, Duration::from_secs(1))
-                        .unwrap();
-                    entered = next;
-                    if timeout.timed_out() {
-                        break;
-                    }
-                }
-            }
+            // Neither job may finish until both enter. Bound the wait so a
+            // regression to serial execution fails without hanging the test.
+            let mut entered = self.entered.lock().unwrap();
+            *entered += 1;
+            self.ready.notify_all();
+            let (entered, _) = self
+                .ready
+                .wait_timeout_while(entered, Duration::from_secs(1), |n| *n < 2)
+                .unwrap();
+            assert_eq!(*entered, 2, "both Vivado jobs must overlap");
+            drop(entered);
 
-            let args = inv.local_args();
-            let rpt_path = args.last().ok_or_else(|| XilinxError::ToolFailure {
-                program: inv.program.clone(),
-                code: -1,
-                stderr: "missing report path argument".to_string(),
-            })?;
-            let instance = Path::new(rpt_path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.split('.').next())
-                .ok_or_else(|| XilinxError::ToolFailure {
-                    program: inv.program.clone(),
-                    code: -1,
-                    stderr: format!("invalid report path: {rpt_path}"),
-                })?;
-            fs::write(rpt_path, sample_rpt(instance))?;
-            self.active.fetch_sub(1, Ordering::SeqCst);
+            let [report] = inv.downloads.as_slice() else {
+                panic!("each job must download its own report");
+            };
+            assert_eq!(inv.local_args().last().unwrap(), report.as_str());
+            let (name, lut) = match report.file_name() {
+                Some("Add.hier.util.rpt") => ("Add", 100),
+                Some("Mul.hier.util.rpt") => ("Mul", 300),
+                _ => panic!("unexpected report path {report}"),
+            };
+            fs::write(report, sample_rpt(name, lut))?;
             Ok(ToolOutput::default())
         }
     }
@@ -317,7 +289,7 @@ mod tests {
     fn seed_report(work: &Path, module: &str, part: &str) {
         let rpt_path = post_syn_rpt_path(work, module);
         fs::create_dir_all(rpt_path.parent().expect("report dir")).expect("mkdir report");
-        fs::write(&rpt_path, sample_rpt(module)).expect("seed rpt");
+        fs::write(&rpt_path, sample_rpt(module, 100)).expect("seed rpt");
         let digest = rtl_tree_digest(&work.join("rtl")).expect("digest");
         fs::write(
             rpt_path.with_extension("settings"),
@@ -344,7 +316,7 @@ mod tests {
             runner.push_ok("vivado", ToolOutput::default());
             // Vivado can spell the top like its RTL declaration, even when
             // the selected top is a case alias. The Add job owns its report.
-            runner.attach_output(sample_rpt("ADD"));
+            runner.attach_output(sample_rpt("ADD", 100));
             fixtures::age_cache(work, &rpt_path);
             let measured = emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("post-synth utilization");
@@ -358,14 +330,14 @@ mod tests {
         assert_eq!(run("xcvu9p-flgb2104-2-i"), 1, "changed RTL must rerun");
 
         let part = "xcvu9p-flgb2104-2-i";
-        fs::write(&rpt_path, sample_rpt("ADD").replace("100", "900")).unwrap();
+        fs::write(&rpt_path, sample_rpt("ADD", 900)).unwrap();
         assert_eq!(
             run(part),
             1,
             "a different report for the same top must rerun"
         );
         seed_report(work, "Add", part);
-        fs::write(&rpt_path, sample_rpt("Mul")).unwrap();
+        fs::write(&rpt_path, sample_rpt("Mul", 100)).unwrap();
         assert_eq!(run(part), 1, "a legacy report from another task must rerun");
     }
 
@@ -396,7 +368,7 @@ mod tests {
 
         fixtures::age_cache(work, &path);
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_output(sample_rpt("Add"));
+        runner.attach_output(sample_rpt("Add", 100));
         let design = run().expect("retry with a complete report");
         assert!(settings.is_file());
         assert_eq!(runner.calls().len(), 2);
@@ -479,7 +451,7 @@ mod tests {
             }
             let runner = MockToolRunner::new();
             runner.push_ok("vivado", ToolOutput::default());
-            runner.attach_output(sample_rpt("Add"));
+            runner.attach_output(sample_rpt("Add", 100));
             emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("changed header must rerun post-synth utilization");
             assert_eq!(runner.calls().len(), 1, "header change: {update:?}");
@@ -499,22 +471,17 @@ mod tests {
             ("Add", task("Add")),
             ("Mul", task("Mul")),
         ]));
-        let runner = ConcurrentVivadoRunner::new(2);
+        let runner = ConcurrentVivadoRunner::default();
         let sources = fixtures::staged(work, &rtl.design);
 
         let part = "xcu250-figd2104-2L-e";
         let design = emit_post_synth_util(work, rtl, part, Some(2), &runner, &sources)
             .expect("parallel post-synth utilization");
 
-        assert_eq!(
-            runner.max_active.load(Ordering::SeqCst),
-            2,
-            "--jobs=2 must allow two concurrent Vivado runs"
-        );
-        for task in ["Add", "Mul"] {
+        for (task, lut) in [("Add", 100), ("Mul", 300)] {
             assert_eq!(
                 design.tasks[task].total_area.expect("total area").lut,
-                100,
+                lut,
                 "result for {task} must be folded into the matching task"
             );
         }
