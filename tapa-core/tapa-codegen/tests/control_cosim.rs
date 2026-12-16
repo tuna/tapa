@@ -201,6 +201,43 @@ static int wait_for(const char* name, CData* signal, int limit) {
     return -1;
 }
 
+static int fail(int code, const char* message) {
+    std::printf("FAIL: %s\n", message);
+    return code;
+}
+
+// Ready and done coincide on these completions. The ready-before-done
+// case drives the two edges separately.
+static void complete_child() {
+    dut->child_ready = 1;
+    dut->child_done = 1;
+    posedge();
+    dut->child_ready = 0;
+    dut->child_done = 0;
+}
+
+// AXI-Lite drops start on the ready edge. Done and ready must both fall.
+static bool clear_start() {
+    posedge();
+    dut->ap_start = 0;
+    dut->eval();
+    return !dut->ap_ready && !dut->ap_done;
+}
+
+// The caller evaluated the first edge. Include the last allowed edge.
+static bool clears_within(const CData* signal, int limit) {
+    for (int i = 0; *signal && i < limit; ++i) posedge();
+    return !*signal;
+}
+
+static bool stays_busy(int cycles) {
+    for (int i = 0; i < cycles; ++i) {
+        if (dut->ap_ready || dut->ap_done) return false;
+        posedge();
+    }
+    return true;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     dut = new Vcontrol_harness;
@@ -215,29 +252,18 @@ int main(int argc, char** argv) {
     dut->eval();
 
     if (dut->probe_out != 0 || dut->local_reset_n != 0 ||
-        dut->global_completion != 0) {
-        std::printf("FAIL: feed-forward registers were not initialized to zero\n");
-        return 1;
-    }
+        dut->global_completion != 0)
+        return fail(1, "feed-forward registers were not initialized to zero");
 
     // BODY_LEVEL=1 means Head, one Body, and Tail: exactly three edges.
     dut->probe_in = 0xa5;
     posedge();
     dut->probe_in = 0;
-    if (dut->probe_out != 0) {
-        std::printf("FAIL: probe bypassed Head\n");
-        return 2;
-    }
+    if (dut->probe_out != 0) return fail(2, "probe bypassed Head");
     posedge();
-    if (dut->probe_out != 0) {
-        std::printf("FAIL: probe bypassed Body\n");
-        return 3;
-    }
+    if (dut->probe_out != 0) return fail(3, "probe bypassed Body");
     posedge();
-    if (dut->probe_out != 0xa5) {
-        std::printf("FAIL: probe did not emerge from Tail after three edges\n");
-        return 4;
-    }
+    if (dut->probe_out != 0xa5) return fail(4, "probe did not emerge from Tail after three edges");
 
     dut->ap_rst_n = 0;
     posedge();
@@ -248,63 +274,34 @@ int main(int argc, char** argv) {
     // stale high value is still present on the return path.
     dut->ap_start = 1;
     if (wait_for("poison child_start", &dut->child_start, 32) < 0) return 5;
-    if (!dut->autorun_start) {
-        std::printf("FAIL: autorun start did not latch with Launch\n");
-        return 6;
-    }
+    if (!dut->autorun_start) return fail(6, "autorun start did not latch with Launch");
     dut->ap_start = 0;
-    dut->child_ready = 1;
-    dut->child_done = 1;
-    posedge();
-    dut->child_ready = 0;
-    dut->child_done = 0;
+    complete_child();
     if (wait_for("stale completion", &dut->global_completion, 32) < 0) return 7;
 
     // The child keeps writing until its routed reset arrives. The parent-side
     // fabric reset must remain asserted long enough to drain that traffic from
     // the resetless Head and Body into the resettable Tail.
-    if (!dut->poison_ready || dut->poison_valid) {
-        std::printf("FAIL: poison data path was not empty and writable before reset\n");
-        return 29;
-    }
+    if (!dut->poison_ready || dut->poison_valid)
+        return fail(29, "poison data path was not empty and writable before reset");
     dut->poison_write = 1;
     dut->ap_rst_n = 0;
     posedge();
     dut->ap_rst_n = 1;
     dut->ap_start = 1;
     dut->eval();
-    if (dut->fabric_reset_n) {
-        std::printf("FAIL: parent fabric left reset before the flush guard\n");
-        return 8;
-    }
+    if (dut->fabric_reset_n) return fail(8, "parent fabric left reset before the flush guard");
 
-    int local_reset_cycles = 0;
-    while (dut->local_reset_n && local_reset_cycles < 16) {
-        ++local_reset_cycles;
-        posedge();
-    }
-    if (dut->local_reset_n) {
-        std::printf("FAIL: routed reset did not reach the writing child\n");
-        return 30;
-    }
+    if (!clears_within(&dut->local_reset_n, 16))
+        return fail(30, "routed reset did not reach the writing child");
     dut->poison_write = 0;
 
-    int autorun_clear_cycles = 0;
-    while (dut->autorun_start && autorun_clear_cycles < 16) {
-        ++autorun_clear_cycles;
-        posedge();
-    }
-    if (dut->autorun_start) {
-        std::printf("FAIL: routed reset did not clear autorun start\n");
-        return 9;
-    }
+    if (!clears_within(&dut->autorun_start, 16))
+        return fail(9, "routed reset did not clear autorun start");
 
     int guarded_cycles = 0;
     while (!dut->child_start && guarded_cycles < 64) {
-        if (dut->ap_ready || dut->ap_done) {
-            std::printf("FAIL: stale completion escaped the reset guard\n");
-            return 10;
-        }
+        if (dut->ap_ready || dut->ap_done) return fail(10, "stale completion escaped the reset guard");
         ++guarded_cycles;
         posedge();
     }
@@ -313,10 +310,8 @@ int main(int argc, char** argv) {
                     guarded_cycles);
         return 11;
     }
-    if (!dut->fabric_reset_n || !dut->autorun_start) {
-        std::printf("FAIL: autorun did not relatch after routed reset\n");
-        return 12;
-    }
+    if (!dut->fabric_reset_n || !dut->autorun_start)
+        return fail(12, "autorun did not relatch after routed reset");
     for (int i = 0; i < 8; ++i) {
         if (dut->poison_valid) {
             std::printf("FAIL: reset guard released with poison 0x%02x in the data path\n",
@@ -332,17 +327,9 @@ int main(int argc, char** argv) {
     dut->child_done = 0;
     posedge();
     dut->child_ready = 0;
-    if (dut->child_start || dut->local_completion) {
-        std::printf("FAIL: ready-before-done did not enter WAITING\n");
-        return 13;
-    }
-    for (int i = 0; i < 3; ++i) {
-        if (dut->ap_ready || dut->ap_done) {
-            std::printf("FAIL: ready was mistaken for completion\n");
-            return 14;
-        }
-        posedge();
-    }
+    if (dut->child_start || dut->local_completion)
+        return fail(13, "ready-before-done did not enter WAITING");
+    if (!stays_busy(3)) return fail(14, "ready was mistaken for completion");
     dut->child_done = 1;
     posedge();
     dut->child_done = 0;
@@ -350,10 +337,7 @@ int main(int argc, char** argv) {
     if (wait_for("release", &dut->global_release, 64) < 0) return 15;
     int release_cycles = 0;
     while (!dut->ap_ready && release_cycles < 64) {
-        if (!dut->global_release) {
-            std::printf("FAIL: release dropped before all completions cleared\n");
-            return 16;
-        }
+        if (!dut->global_release) return fail(16, "release dropped before all completions cleared");
         ++release_cycles;
         posedge();
     }
@@ -365,18 +349,10 @@ int main(int argc, char** argv) {
 
     // Model the AXI-Lite controller clearing the original held start on the
     // ap_ready edge. DONE must not sample that old high as a second launch.
-    posedge();
-    dut->ap_start = 0;
-    dut->eval();
-    if (dut->ap_ready || dut->ap_done) {
-        std::printf("FAIL: DONE/ready lasted more than one cycle\n");
-        return 18;
-    }
+    if (!clear_start()) return fail(18, "DONE/ready lasted more than one cycle");
     for (int i = 0; i < 8; ++i) {
-        if (dut->child_start || dut->ap_ready || dut->ap_done) {
-            std::printf("FAIL: held original start was duplicated after ap_ready\n");
-            return 19;
-        }
+        if (dut->child_start || dut->ap_ready || dut->ap_done)
+            return fail(19, "held original start was duplicated after ap_ready");
         posedge();
     }
 
@@ -394,52 +370,20 @@ int main(int argc, char** argv) {
 
     // Neither the queued request nor a stale returned completion may finish
     // the current invocation.
-    for (int i = 0; i < 6; ++i) {
-        if (dut->ap_ready || dut->ap_done) {
-            std::printf("FAIL: queued request or stale completion finished the current run\n");
-            return 21;
-        }
-        posedge();
-    }
-    dut->child_ready = 1;
-    dut->child_done = 1;
-    posedge();
-    dut->child_ready = 0;
-    dut->child_done = 0;
+    if (!stays_busy(6)) return fail(21, "queued request or stale completion finished the current run");
+    complete_child();
     if (wait_for("second ap_ready", &dut->ap_ready, 64) < 0) return 22;
-    if (!dut->ap_done) {
-        std::printf("FAIL: ap_ready and ap_done diverged\n");
-        return 23;
-    }
+    if (!dut->ap_done) return fail(23, "ap_ready and ap_done diverged");
 
     // The ready edge clears the held S-AXI start level. The remembered token,
     // rather than that old level, must launch the queued invocation.
-    posedge();
-    dut->ap_start = 0;
-    dut->eval();
-    if (dut->ap_ready || dut->ap_done) {
-        std::printf("FAIL: second DONE/ready lasted more than one cycle\n");
-        return 24;
-    }
+    if (!clear_start()) return fail(24, "second DONE/ready lasted more than one cycle");
     if (wait_for("queued child_start", &dut->child_start, 32) < 0) return 25;
 
-    for (int i = 0; i < 8; ++i) {
-        if (dut->ap_ready || dut->ap_done) {
-            std::printf("FAIL: stale completion prematurely finished the queued run\n");
-            return 26;
-        }
-        posedge();
-    }
-    dut->child_ready = 1;
-    dut->child_done = 1;
-    posedge();
-    dut->child_ready = 0;
-    dut->child_done = 0;
+    if (!stays_busy(8)) return fail(26, "stale completion prematurely finished the queued run");
+    complete_child();
     if (wait_for("queued ap_ready", &dut->ap_ready, 64) < 0) return 27;
-    if (!dut->ap_done) {
-        std::printf("FAIL: queued ap_ready and ap_done diverged\n");
-        return 28;
-    }
+    if (!dut->ap_done) return fail(28, "queued ap_ready and ap_done diverged");
 
     std::printf("PASS: distributed control reset, release, held-start, and queued launches\n");
     return 0;
@@ -863,23 +807,6 @@ int main() {
 }
 "#;
 
-/// An output ring holds the top's done until the frames its task released
-/// are in memory, under every control: the per-task FSM, a floorplan's
-/// distributed controllers, and a flattened top's scoped ones. Its drained
-/// state is also the idle one, so it must not keep a distributed top from
-/// starting.
-#[test]
-fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
-    for (floorplanned, flattened) in [(false, false), (true, false), (false, true)] {
-        run_control(
-            ring_state(floorplanned, flattened),
-            "top",
-            &[("worker.v", RING_WORKER)],
-            RING_TESTBENCH,
-        );
-    }
-}
-
 fn worker_floorplan() -> tapa_ir::FloorplanResult {
     control_floorplan(
         [(0, 0), (1, 0)],
@@ -888,9 +815,43 @@ fn worker_floorplan() -> tapa_ir::FloorplanResult {
     )
 }
 
-/// A top whose task writes `n` elements, a frame of 4, to the top's output
-/// ring `out`.
-fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
+/// Exercise the same worker with the per-task FSM, a distributed
+/// controller and a flattened top. A harness can expose internal pins.
+fn run_worker(
+    graph: &tapa_ir::Design,
+    inputs: &str,
+    worker: &str,
+    plan: tapa_ir::FloorplanResult,
+    harness: Option<(&str, &str)>,
+    testbench: &str,
+) {
+    let header = format!(
+        "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
+         output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
+         {inputs});\nendmodule"
+    );
+    let mut extra = vec![("worker.v", worker)];
+    let target = if let Some((name, rtl)) = harness {
+        extra.push(("harness.v", rtl));
+        name
+    } else {
+        "top"
+    };
+    for (flattened, floorplan) in [(false, None), (false, Some(plan)), (true, None)] {
+        let mut state = control_state(graph.clone(), flattened, &[&header, worker]);
+        state.floorplan = floorplan;
+        run_control(state, target, &extra, testbench);
+    }
+}
+
+/// The worker writes one frame of four elements per run.
+/// An output ring holds the top's done until the frames its task released
+/// are in memory, under every control: the per-task FSM, a floorplan's
+/// distributed controllers, and a flattened top's scoped ones. Its drained
+/// state is also the idle one, so it must not keep a distributed top from
+/// starting.
+#[test]
+fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 32},
@@ -908,23 +869,16 @@ fn ring_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
             {"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}
         ]);
     });
-    let graph = design("top", "xilinx-vitis", [top, worker]);
-    let mut state = control_state(
-        graph,
-        flattened,
-        &[
-            "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
-                 output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-                 input wire [31:0] n);\nendmodule",
-            RING_WORKER,
-        ],
+    let mut plan = worker_floorplan();
+    plan.regions.insert("out".into(), Coor::slot(1, 0));
+    run_worker(
+        &design("top", "xilinx-vitis", [top, worker]),
+        "input wire [31:0] n",
+        RING_WORKER,
+        plan,
+        None,
+        RING_TESTBENCH,
     );
-    if floorplanned {
-        let mut plan = worker_floorplan();
-        plan.regions.insert("out".into(), Coor::slot(1, 0));
-        state.floorplan = Some(plan);
-    }
-    state
 }
 
 const RING_WORKER: &str = "
@@ -1008,17 +962,6 @@ int main() {
 /// exposes the ordinary names of the child's state and launch wires.
 #[test]
 fn every_control_delivers_scalars_at_the_ports_width() {
-    for (floorplanned, flattened) in [(false, false), (true, false), (false, true)] {
-        run_control(
-            scalar_state(floorplanned, flattened),
-            "scalar_harness",
-            &[("worker.v", SCALAR_WORKER), ("harness.v", SCALAR_HARNESS)],
-            SCALAR_TESTBENCH,
-        );
-    }
-}
-
-fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "scalar", "name": "worker_0__state", "type": "uint64_t", "width": 64},
@@ -1039,21 +982,14 @@ fn scalar_state(floorplanned: bool, flattened: bool) -> TopologyWithRtl {
             {"cat": "scalar", "name": "is_done", "type": "bool", "width": 1}
         ]);
     });
-    let graph = design("top", "xilinx-hls", [top, worker]);
-    let mut state = control_state(
-        graph,
-        flattened,
-        &[
-            "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
-                 output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-                 input wire [63:0] worker_0__state, input wire worker_0__ap_start);\nendmodule",
-            SCALAR_WORKER,
-        ],
+    run_worker(
+        &design("top", "xilinx-hls", [top, worker]),
+        "input wire [63:0] worker_0__state, input wire worker_0__ap_start",
+        SCALAR_WORKER,
+        worker_floorplan(),
+        Some(("scalar_harness", SCALAR_HARNESS)),
+        SCALAR_TESTBENCH,
     );
-    if floorplanned {
-        state.floorplan = Some(worker_floorplan());
-    }
-    state
 }
 
 /// A task that records the scalars it starts with.
