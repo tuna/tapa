@@ -217,7 +217,7 @@ pub fn prepare(
             break;
         }
     }
-    if let Ok(lib) = find_resource(Resource::TapaLibInclude) {
+    if let Some(lib) = find_resource(Resource::TAPA_INCLUDE) {
         job.include_dirs.push(crate::util::utf8(lib));
     }
     Ok(sources.runtime_parameters)

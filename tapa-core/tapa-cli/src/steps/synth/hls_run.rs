@@ -41,7 +41,7 @@ pub(super) fn hls_cflags(remote: bool) -> Vec<String> {
     cflags.push("-DTAPA_TARGET_DEVICE_".to_string());
     cflags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
     // Vitis HLS requires -I for gflags. Keep this last (see task_cflags).
-    if let Ok(path) = find_resource(Resource::TapaExtraRuntimeInclude) {
+    if let Some(path) = find_resource(Resource::TAPA_EXTRA_RUNTIME_INCLUDE) {
         cflags.push(format!("-I{}", path.display()));
     }
     cflags

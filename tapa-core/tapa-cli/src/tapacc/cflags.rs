@@ -20,13 +20,13 @@ pub fn get_tapa_cflags() -> Vec<String> {
 
 fn base_cflags(native: Option<&Path>) -> Vec<String> {
     let mut flags = Vec::new();
-    let lib = find_resource(Resource::TapaLibInclude).ok();
+    let lib = find_resource(Resource::TAPA_INCLUDE);
     if let Some(lib) = lib.filter(|dir| dir.join("tapa.h").exists()) {
         let extra = [
-            Resource::FpgaRuntimeInclude,
-            Resource::TapaExtraRuntimeInclude,
+            Resource::FPGA_RUNTIME_INCLUDE,
+            Resource::TAPA_EXTRA_RUNTIME_INCLUDE,
         ];
-        for dir in std::iter::once(lib).chain(extra.into_iter().flat_map(find_resource)) {
+        for dir in std::iter::once(lib).chain(extra.into_iter().filter_map(find_resource)) {
             let flag = if native.is_some() && dir.canonicalize().ok().as_deref() == native {
                 "-idirafter"
             } else {
@@ -103,7 +103,7 @@ pub fn get_remote_hls_cflags() -> Vec<String> {
 /// `-idirafter <tapa-system-include>` if available.
 pub fn get_system_cflags() -> Vec<String> {
     let mut flags = macos_sysroot_flags();
-    if let Ok(p) = find_resource(Resource::TapaSystemInclude) {
+    if let Some(p) = find_resource(Resource::TAPA_SYSTEM_INCLUDE) {
         flags.push(format!("-idirafter{}", p.display()));
     }
     flags
@@ -112,17 +112,17 @@ pub fn get_system_cflags() -> Vec<String> {
 /// LDFLAGS for linking TAPA programs.
 ///
 /// Derives `-L` and
-/// `-Wl,-rpath` from `find_resource(Resource::FpgaRuntimeLib)` /
-/// `find_resource(Resource::TapaLibLib)`, plus every external library
+/// `-Wl,-rpath` from `find_resource(Resource::FPGA_RUNTIME_LIB)` /
+/// `find_resource(Resource::TAPA_LIB)`, plus every external library
 /// directory the Bazel runfiles tree provides (gflags, glog, boost).
 /// Without the runfiles dirs, links from
 /// the `bazel run //tapa-core:tapa -- g++` wrapper would fail to resolve
 /// `-lgflags`, `-lglog`, etc.
 pub fn get_tapa_ldflags() -> Vec<String> {
     use std::collections::BTreeSet;
-    let libs: BTreeSet<_> = [Resource::FpgaRuntimeLib, Resource::TapaLibLib]
+    let libs: BTreeSet<_> = [Resource::FPGA_RUNTIME_LIB, Resource::TAPA_LIB]
         .into_iter()
-        .filter_map(|resource| find_resource(resource).ok())
+        .filter_map(find_resource)
         .chain(find_external_lib_in_runfiles())
         .collect();
     let mut out = Vec::new();
