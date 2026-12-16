@@ -295,7 +295,9 @@ void PragmaTop(int n) {
       out.find("_Pragma(\"HLS dependence variable=out inter false\")");
   ASSERT_NE(dependence, std::string::npos) << out;
   EXPECT_LT(out.find("++ i ) "), dependence) << out;
-  EXPECT_LT(dependence, out.find("out . write ( i )")) << out;
+  const auto write = out.find("out . write ( i )");
+  EXPECT_LT(dependence, write) << out;
+  EXPECT_NE(write, std::string::npos) << out;
 }
 
 // (a) A task invocation wrapped in a user macro (the multi-file app's

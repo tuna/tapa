@@ -163,6 +163,13 @@ void Top() {}
   EXPECT_THAT(conflict.diags.front(), HasSubstr("different rewrites"));
 }
 
+void ExpectStreamHeadersBefore(const std::string& code, const char* boundary) {
+  const auto pos = code.find(boundary);
+  EXPECT_NE(pos, std::string::npos) << boundary << '\n' << code;
+  EXPECT_LT(code.find("#include \"ap_axi_sdata.h\""), pos) << code;
+  EXPECT_LT(code.find("#include \"hls_stream.h\""), pos) << code;
+}
+
 TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   const TreePipelineRun run = test_support::RunTreePipeline(
       {{"/proj/src/stream.cpp", R"cpp(
@@ -203,14 +210,9 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   EXPECT_THAT(header, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
   EXPECT_THAT(header,
               HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
-  for (const auto* file : {&code, &header}) {
-    // Vendor templates must be declared before the rewritten signature and
-    // outside its C linkage block, including for declarations in headers.
-    EXPECT_LT(file->find("#include \"ap_axi_sdata.h\""),
-              file->find("extern \"C\""));
-    EXPECT_LT(file->find("#include \"hls_stream.h\""),
-              file->find("extern \"C\""));
-  }
+  // Vendor templates must be outside the C linkage block in both files.
+  for (const auto* file : {&code, &header})
+    ExpectStreamHeadersBefore(*file, "extern \"C\" {");
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& out"));
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
@@ -238,10 +240,7 @@ TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
   ASSERT_TRUE(run.ok);
   const std::string& code = run.files.at("scoped.cpp");
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<32, 0, 0, 0> >& in"));
-  EXPECT_LT(code.find("#include \"ap_axi_sdata.h\""),
-            code.find("namespace outer"));
-  EXPECT_LT(code.find("#include \"hls_stream.h\""),
-            code.find("namespace outer"));
+  ExpectStreamHeadersBefore(code, "namespace outer {");
 }
 
 // A Vitis top's stream argument that reaches a frame port, here through an
@@ -423,9 +422,13 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
   // An `if` region takes the pragma INSIDE its braces: before the `if`
   // would hand the constraint to the enclosing region instead. The
   // pragma's synthetic lead line sits between the `{` and the pragma.
-  ASSERT_THAT(code, HasSubstr("if (n > 0) {"));
-  EXPECT_GT(code.find("#pragma HLS latency min = 1 max = 1"),
-            code.find("if (n > 0) {"));
+  const auto open = code.find("if (n > 0) {");
+  ASSERT_NE(open, std::string::npos) << code;
+  const auto latency = code.find("#pragma HLS latency min = 1 max = 1");
+  const auto close = code.find('}', open);
+  EXPECT_LT(open, latency) << code;
+  EXPECT_LT(latency, close) << code;
+  EXPECT_NE(close, std::string::npos) << code;
   EXPECT_THAT(code, HasSubstr("HLS pipeline off"));
   // The function-level form lowers into the body; leaving the raw
   // attribute would hand `[[tapa::pipeline]]` to the vendor compiler.
@@ -880,13 +883,18 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
       code.find("#ifdef " + TaskGuardDefine(readable["Scale<2>"]) + "\n");
   const size_t body = code.find("template <>\nvoid Scale<2>(");
   const size_t preamble = code.find("#pragma HLS interface ap_fifo", body);
+  const size_t write = code.find("out.write(in.read() << 1)");
+  // A line directive can separate the fallback from its declaration.
+  const size_t fallback = code.find("#else", body);
   const size_t stub = code.find(
-      "#else\ntemplate <>\nvoid Scale<2>(tapa::istream<int>& in, "
+      "template <>\nvoid Scale<2>(tapa::istream<int>& in, "
       "tapa::ostream<int>& out) ;\n#endif");
   ASSERT_NE(guard, std::string::npos) << code;
   EXPECT_LT(guard, body) << code;
-  EXPECT_LT(preamble, code.find("out.write(in.read() << 1)")) << code;
-  EXPECT_LT(body, stub) << code;
+  EXPECT_LT(preamble, write) << code;
+  EXPECT_LT(write, fallback) << code;
+  EXPECT_LT(fallback, stub) << code;
+  EXPECT_NE(stub, std::string::npos) << code;
   EXPECT_THAT(code, Not(HasSubstr("noinline")));
   EXPECT_THAT(code, HasSubstr("void " + readable["Scale<2>"] + "("));
   EXPECT_THAT(code, HasSubstr("  ::Scale<2>(in, out);"));

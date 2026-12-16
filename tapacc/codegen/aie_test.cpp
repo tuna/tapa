@@ -475,9 +475,11 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
   // an offset; the marker must stay inside the guard, or every PL task's
   // HLS compile of this file meets an undefined `TAPA_AIE_INLINE`.
   const std::string& mapped = aie.files.at("map_aie.cpp");
-  EXPECT_LT(mapped.find("#ifdef TAPA_TASK_DEF_Add"),
-            mapped.find("TAPA_AIE_INLINE"))
-      << mapped;
+  const auto marker = mapped.find("TAPA_AIE_INLINE");
+  const auto signature = mapped.find("void Add(");
+  EXPECT_LT(mapped.find("#ifdef TAPA_TASK_DEF_Add"), marker) << mapped;
+  EXPECT_LT(marker, signature) << mapped;
+  EXPECT_NE(signature, std::string::npos) << mapped;
 
   const TreePipelineRun typo =
       Analyze("map_typo", Design(add), "Top", {{"Ad", SynthTarget::Aie}});
