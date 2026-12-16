@@ -219,7 +219,7 @@ fn parse_remote_host_spec_variants() {
     assert_eq!(with_port.port, Some(2222));
 
     let full = parse_remote_host_spec("alice@h.example:2222").unwrap();
-    assert_eq!(full.user.as_deref(), Some("alice"));
+    assert_eq!(full.user, Some("alice"));
     assert_eq!(full.host, "h.example");
     assert_eq!(full.port, Some(2222));
 

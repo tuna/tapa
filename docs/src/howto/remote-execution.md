@@ -146,7 +146,9 @@ remote:
 CLI flags override the corresponding `~/.taparc` values. `--remote-host`
 replaces `host` and also replaces `user` and `port` only when they are present
 in the command-line value; omitted fields retain the config values, or default
-to the current username and port 22 without a config.
+to the current username and port 22 without a config. When a host is set,
+TAPA validates the merged host, user and port. It validates the other fields
+in the file before applying their command-line overrides.
 
 ## Validation
 

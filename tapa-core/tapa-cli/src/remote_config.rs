@@ -1,32 +1,13 @@
-//! Remote-config bootstrap for the `tapa` CLI entry.
+//! The CLI chooses a remote tool host from `~/.taparc` and `--remote-*`.
 //!
-//! Named `remote_config` (not `remote`) to disambiguate from
-//! `tapa_xilinx::runtime::remote`.
-//!
-//! Resolution happens in three stages:
-//!
-//! 1. `load_remote_config(remote_host)` — read `~/.taparc` (YAML),
-//!    optionally splice in `--remote-host=user@host[:port]`. Returns
-//!    `None` when neither source provides a `host`.
-//! 2. `apply_cli_overrides(...)` — overlay the remaining
-//!    `--remote-*` CLI flags onto the loaded config. CLI wins.
-//! 3. `sync_remote_vendor_includes(config)` — when a config is
-//!    active, mirror `$XILINX_HLS/include` (and `gcc-*/include`)
-//!    into a local cache and export `XILINX_HLS` / `XILINX_VITIS`
-//!    via `setenv`-with-default semantics. Sync failures are
-//!    non-fatal: the loader logs a warning and continues so
-//!    the in-tree `tapacc` flow can still run.
-//!
-//! The `~/.taparc` location is resolved via:
-//!   - `TAPA_RC_PATH` env var (test override), then
-//!   - `$HOME/.taparc`, then
-//!   - silently skipped if `HOME` is unset.
-//!
-//! The function is deliberately small — anything more complex belongs
-//! in `tapa-xilinx` (where the `RemoteConfig` schema lives).
+//! Parse the command-line host before touching the file. Its supplied
+//! fields replace even invalid YAML values before `RemoteConfig` checks
+//! the merged mapping. Other flags override the validated settings.
+//! Only `bootstrap_remote` contacts the host to sync vendor headers.
 
 use std::path::{Path, PathBuf};
 
+use serde_yaml::{Mapping, Value};
 use tapa_xilinx::{sync_remote_vendor_includes, RemoteConfig, SshSession};
 
 use crate::error::{CliError, Result};
@@ -46,10 +27,10 @@ fn taparc_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".taparc"))
 }
 
-/// Parse `user@host[:port]` into the three optional pieces.
-fn parse_remote_host_spec(spec: &str) -> std::result::Result<RemoteHostSpec, String> {
+/// Parse `user@host[:port]` with the user and port both optional.
+fn parse_remote_host_spec(spec: &str) -> std::result::Result<RemoteHostSpec<'_>, String> {
     let (user, rest) = match spec.split_once('@') {
-        Some((u, r)) => (Some(u.to_string()), r),
+        Some((u, r)) => (Some(u), r),
         None => (None, spec),
     };
     let (host, port) = match rest.rsplit_once(':') {
@@ -57,9 +38,9 @@ fn parse_remote_host_spec(spec: &str) -> std::result::Result<RemoteHostSpec, Str
             let port: u16 = p
                 .parse()
                 .map_err(|e| format!("invalid port `{p}` in `--remote-host`: {e}"))?;
-            (h.to_string(), Some(port))
+            (h, Some(port))
         }
-        None => (rest.to_string(), None),
+        None => (rest, None),
     };
     if host.is_empty() {
         return Err(format!("`--remote-host` is missing a host: `{spec}`"));
@@ -68,81 +49,39 @@ fn parse_remote_host_spec(spec: &str) -> std::result::Result<RemoteHostSpec, Str
 }
 
 #[derive(Debug)]
-struct RemoteHostSpec {
-    user: Option<String>,
-    host: String,
+struct RemoteHostSpec<'a> {
+    user: Option<&'a str>,
+    host: &'a str,
     port: Option<u16>,
 }
 
-/// Read `~/.taparc` and return the `remote` mapping as a YAML value.
-/// Returns `Ok(None)` when the file is absent or holds no `remote:`
-/// section. A present-but-broken file — unreadable, unparseable, or
-/// not a top-level mapping — is a hard error naming the path.
-fn load_taparc_remote_section(path: &Path) -> Result<Option<serde_yaml::Mapping>> {
+/// Missing files, empty documents and absent or null remote sections
+/// all contribute no settings. Reject malformed mappings at either level.
+fn load_taparc_remote_section(path: &Path) -> Result<Mapping> {
+    let invalid = |message| CliError::RemoteConfigParse {
+        path: path.to_path_buf(),
+        message,
+    };
     let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(CliError::RemoteConfigParse {
-                path: path.to_path_buf(),
-                message: e.to_string(),
-            });
-        }
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Mapping::new()),
+        Err(e) => return Err(invalid(e.to_string())),
     };
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(&text).map_err(|e| CliError::RemoteConfigParse {
-            path: path.to_path_buf(),
-            message: e.to_string(),
-        })?;
-    let mut map = match value {
-        serde_yaml::Value::Mapping(m) => m,
-        // An empty file parses as a null document: no config.
-        serde_yaml::Value::Null => return Ok(None),
-        other @ (serde_yaml::Value::Bool(_)
-        | serde_yaml::Value::Number(_)
-        | serde_yaml::Value::String(_)
-        | serde_yaml::Value::Sequence(_)
-        | serde_yaml::Value::Tagged(_)) => {
-            return Err(CliError::RemoteConfigParse {
-                path: path.to_path_buf(),
-                message: format!("expected a top-level YAML mapping, got {other:?}"),
-            });
-        }
+    let mapping = |value, expected: &str| match value {
+        Value::Mapping(map) => Ok(map),
+        Value::Null => Ok(Mapping::new()),
+        other @ (Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Sequence(_)
+        | Value::Tagged(_)) => Err(invalid(format!("expected {expected}, got {other:?}"))),
     };
-    match map.remove("remote") {
-        None | Some(serde_yaml::Value::Null) => Ok(None),
-        Some(serde_yaml::Value::Mapping(section)) => Ok(Some(section)),
-        Some(other) => Err(CliError::RemoteConfigParse {
-            path: path.to_path_buf(),
-            message: format!("expected `remote` to be a YAML mapping, got {other:?}"),
-        }),
-    }
-}
-
-/// Splice the CLI `--remote-host=user@host[:port]` triple into a YAML
-/// mapping (creating one if needed). The CLI value wins on every key.
-fn apply_remote_host_to_yaml(
-    base: Option<serde_yaml::Mapping>,
-    spec: &RemoteHostSpec,
-) -> serde_yaml::Mapping {
-    let mut map = base.unwrap_or_default();
-    map.insert(
-        serde_yaml::Value::String("host".into()),
-        serde_yaml::Value::String(spec.host.clone()),
-    );
-    if let Some(u) = spec.user.as_ref() {
-        map.insert(
-            serde_yaml::Value::String("user".into()),
-            serde_yaml::Value::String(u.clone()),
-        );
-    }
-    if let Some(p) = spec.port {
-        map.insert(
-            serde_yaml::Value::String("port".into()),
-            serde_yaml::Value::Number(serde_yaml::Number::from(p)),
-        );
-    }
-    map
+    let doc = serde_yaml::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+    let mut root = mapping(doc, "a top-level YAML mapping")?;
+    mapping(
+        root.remove("remote").unwrap_or_default(),
+        "`remote` to be a YAML mapping",
+    )
 }
 
 /// Apply non-host CLI overrides to the resolved remote configuration.
@@ -166,38 +105,39 @@ fn apply_cli_overrides(cfg: &mut RemoteConfig, globals: &GlobalArgs) {
 }
 
 /// Build the active `RemoteConfig` (or `None`) from `~/.taparc` plus
-/// the CLI override flags. Pure: does not touch the network or env.
+/// the CLI override flags, without connecting to the tool host.
 pub fn build_remote_config(globals: &GlobalArgs) -> Result<Option<RemoteConfig>> {
-    let cli_spec = match globals.remote_host.as_deref() {
-        Some(s) => Some(parse_remote_host_spec(s).map_err(CliError::InvalidArg)?),
-        None => None,
-    };
-
+    let host = globals
+        .remote_host
+        .as_deref()
+        .map(parse_remote_host_spec)
+        .transpose()
+        .map_err(CliError::InvalidArg)?;
     let taparc = taparc_path();
-    let file_remote = match taparc.as_deref() {
-        Some(p) => load_taparc_remote_section(p)?,
-        None => None,
-    };
-
-    let map = match (cli_spec.as_ref(), file_remote) {
-        (Some(spec), base) => apply_remote_host_to_yaml(base, spec),
-        (None, Some(m)) => m,
-        (None, None) => return Ok(None),
-    };
-
-    if !map.contains_key(serde_yaml::Value::String("host".into())) {
+    let mut map = taparc
+        .as_deref()
+        .map(load_taparc_remote_section)
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(spec) = host {
+        map.insert("host".into(), spec.host.into());
+        if let Some(user) = spec.user {
+            map.insert("user".into(), user.into());
+        }
+        if let Some(port) = spec.port {
+            map.insert("port".into(), port.into());
+        }
+    } else if !map.contains_key("host") {
         return Ok(None);
     }
 
     let source_path = taparc.unwrap_or_else(|| PathBuf::from("<merged>"));
-    let mut cfg = RemoteConfig::from_yaml_value(
-        serde_yaml::Value::Mapping(map),
-        crate::util::utf8(&source_path),
-    )
-    .map_err(|e| CliError::RemoteConfigParse {
-        path: source_path,
-        message: e.to_string(),
-    })?;
+    let mut cfg =
+        RemoteConfig::from_yaml_value(Value::Mapping(map), crate::util::utf8(&source_path))
+            .map_err(|e| CliError::RemoteConfigParse {
+                path: source_path,
+                message: e.to_string(),
+            })?;
     apply_cli_overrides(&mut cfg, globals);
     Ok(Some(cfg))
 }
@@ -212,11 +152,10 @@ fn sync_and_export_env(cfg: &RemoteConfig) {
         Ok(cache_dir) => {
             // `setdefault` semantics: never clobber an explicit
             // `XILINX_HLS=...` already exported by the user.
-            if std::env::var_os("XILINX_HLS").is_none() {
-                std::env::set_var("XILINX_HLS", cache_dir.as_str());
-            }
-            if std::env::var_os("XILINX_VITIS").is_none() {
-                std::env::set_var("XILINX_VITIS", cache_dir.as_str());
+            for name in ["XILINX_HLS", "XILINX_VITIS"] {
+                if std::env::var_os(name).is_none() {
+                    std::env::set_var(name, cache_dir.as_str());
+                }
             }
         }
         Err(e) => {

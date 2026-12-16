@@ -35,12 +35,6 @@ fn current_username() -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
-fn expand_tilde(p: &Utf8PathBuf) -> Utf8PathBuf {
-    let s = p.as_str();
-    let expanded = shellexpand::tilde(s);
-    Utf8PathBuf::from(expanded.as_ref())
-}
-
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct RemoteConfig {
     pub host: String,
@@ -73,11 +67,10 @@ pub struct RemoteConfig {
 impl RemoteConfig {
     /// Expand home-relative paths after configuration overrides.
     pub fn normalize_paths(&mut self) {
-        if let Some(p) = self.key_file.take() {
-            self.key_file = Some(expand_tilde(&p));
-        }
-        if let Some(p) = self.ssh_control_dir.take() {
-            self.ssh_control_dir = Some(expand_tilde(&p));
+        for path in self.key_file.iter_mut().chain(&mut self.ssh_control_dir) {
+            if let std::borrow::Cow::Owned(expanded) = shellexpand::tilde(path.as_str()) {
+                *path = expanded.into();
+            }
         }
     }
 
