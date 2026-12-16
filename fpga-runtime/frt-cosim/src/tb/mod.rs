@@ -105,8 +105,7 @@ impl<'src> Dut<'src> {
     fn parse(code: &'src str) -> Self {
         // Save references to ranges and parameter defaults. A non-ANSI
         // module can put a parameter after the port that uses it.
-        let mut parameters = HashMap::new();
-        let mut declarations = Vec::new();
+        let mut dut = Self::default();
         let (mut declaration, mut range, mut name) = ("", None, "");
         let mut tokens = code_tokens(code).peekable();
         while let Some((token, rest)) = tokens.next() {
@@ -125,7 +124,7 @@ impl<'src> Dut<'src> {
                         // A nonliteral default still owns the name. A nested
                         // localparam cannot supply its value.
                         let key = token.strip_prefix('\\').unwrap_or(token);
-                        parameters.entry(key).or_insert(rhs);
+                        dut.parameters.entry(key).or_insert(rhs);
                     }
                 }
                 "," | ";" | ")" | "=" => {
@@ -135,7 +134,7 @@ impl<'src> Dut<'src> {
                             "output" => Some(PortDir::Output),
                             _ => None,
                         };
-                        declarations.push((name, range, port_dir));
+                        dut.ports.entry(name).or_insert((range, port_dir));
                     }
                     name = "";
                     // Comma-separated names share the last direction and packed range.
@@ -151,11 +150,7 @@ impl<'src> Dut<'src> {
                 _ => name = token.trim_start_matches('\\'),
             }
         }
-        let mut ports = IndexMap::with_capacity(declarations.len());
-        for (name, range, dir) in declarations {
-            ports.entry(name).or_insert((range, dir));
-        }
-        Self { ports, parameters }
+        dut
     }
 
     fn parameter(&self, name: &str) -> Option<u32> {
@@ -616,13 +611,14 @@ fn classify_args<'a>(
                 } else {
                     width_bytes * 8
                 };
+                let pin = |suffix| backend.port([base, suffix].concat());
                 let s = StreamArg {
                     name: &arg.name,
                     ident: ident(arg),
                     data: backend.port(data),
-                    valid: backend.signal(base, valid),
-                    ready: backend.signal(base, ready),
-                    last: backend.signal(base, "_TLAST"),
+                    valid: pin(valid),
+                    ready: pin(ready),
+                    last: pin("_TLAST"),
                     peek: peek.map(|(data, valid)| (backend.port(data), backend.port(valid))),
                     width_bytes,
                     payload_width_bits,
@@ -788,8 +784,7 @@ fn mmap_buses<'a>(args: &'a [MmapArg<'a>], xsim: Option<&Dut>) -> Result<Vec<Mma
     for mut regions in groups {
         let port = regions[0];
         regions.sort_unstable_by_key(|arg| arg.base_addr);
-        for pair in regions.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
+        for [a, b] in regions.array_windows() {
             if a.data_width != b.data_width
                 || a.addr_width != b.addr_width
                 || a.base_addr == b.base_addr

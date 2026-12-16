@@ -131,19 +131,14 @@ impl ArgSpec {
 
 /// Keep the first-argument order of interfaces in the generated testbench.
 /// The host places the same groups in independent address spaces.
-pub(crate) fn memory_groups<'a, T>(
+pub(crate) fn memory_groups<'a, T: 'a>(
     arguments: impl IntoIterator<Item = (Cow<'a, str>, T)>,
-) -> Vec<Vec<T>> {
-    let mut groups = Vec::new();
-    let mut indices = HashMap::new();
+) -> impl ExactSizeIterator<Item = Vec<T>> + 'a {
+    let mut groups = indexmap::IndexMap::new();
     for (port, arg) in arguments {
-        let index = indices.entry(port).or_insert_with(|| {
-            groups.push(Vec::new());
-            groups.len() - 1
-        });
-        groups[*index].push(arg);
+        groups.entry(port).or_insert_with(Vec::new).push(arg);
     }
-    groups
+    groups.into_values()
 }
 
 /// Resolve the XML names referenced by generated ports and registers.

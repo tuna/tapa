@@ -1,7 +1,7 @@
 use super::Backend;
 use std::borrow::Cow;
 
-impl Backend<'_> {
+impl<'a> Backend<'a> {
     /// Render the host's UTF-8 lookup key independently of the physical pin.
     /// `XSim` sign-extends high bytes in string literals, even with escapes.
     /// In C++ a three-digit octal escape ends before any following digit.
@@ -64,8 +64,18 @@ impl Backend<'_> {
         }
     }
 
-    pub(super) fn signal(self, name: &str, suffix: &str) -> String {
-        self.port([name, suffix].concat())
+    // AXI suffixes are bare. Only escaped names and header overrides
+    // require spelling the entire pin before writing it to the template.
+    pub(super) fn signal(self, name: &'a str, suffix: &'a str) -> impl std::fmt::Display + 'a {
+        std::fmt::from_fn(move |f| {
+            if is_bare_verilog_identifier(name)
+                && !matches!(self, Self::Verilator(pins, _) if !pins.is_empty())
+            {
+                write!(f, "{name}{suffix}")
+            } else {
+                f.write_str(&self.port([name, suffix].concat()))
+            }
+        })
     }
 }
 
@@ -78,12 +88,8 @@ pub(super) fn fifo_names(name: &str, peek: bool) -> impl Iterator<Item = String>
 }
 
 fn is_bare_verilog_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
 }
 
 #[cfg(test)]
