@@ -106,9 +106,8 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
   std::set<const clang::VarDecl*> seen;
   while (arg && !arg->isValueDependent()) {
     arg = arg->IgnoreImplicit()->IgnoreParenNoopCasts(ctx);
-    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(arg);
-        call && call->isCallToStdMove()) {
-      arg = call->getArg(0);
+    if (const auto* moved = MoveOperand(arg)) {
+      arg = moved;
       continue;
     }
     if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg)) {

@@ -55,18 +55,40 @@ TapaKind ClassifyTapaType(clang::QualType type) {
               : TapaKind::kNotTapa;
 }
 
-std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
+const clang::Expr* MoveOperand(const clang::Expr* expr) {
+  const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
+  return call && call->isCallToStdMove() ? call->getArg(0) : nullptr;
+}
+
+static std::optional<NamedSource> FindSource(const clang::Expr* expr,
+                                             bool for_close) {
   if (!expr) return std::nullopt;
-  expr = expr->IgnoreParenImpCasts();
+  // A close follows the original stream through reference casts and
+  // std::move, even inside a handle copy or an array subscript. Invoke
+  // arguments have their own rules for the expressions they admit.
+  const auto operand = [for_close](const clang::Expr* arg) {
+    while (true) {
+      arg = arg->IgnoreParenImpCasts();
+      if (!for_close || !arg->isGLValue()) return arg;
+      const auto* cast = llvm::dyn_cast<clang::CastExpr>(arg);
+      if (cast && cast->getCastKind() == clang::CK_NoOp)
+        arg = cast->getSubExpr();
+      else if (const auto* moved = MoveOperand(arg))
+        arg = moved;
+      else
+        return arg;
+    }
+  };
+  expr = operand(expr);
   // A copied stream handle still refers to the same queue. In C++14 a
   // selected lane can have a copy even when the source spells none.
   if (!llvm::isa<clang::DeclRefExpr, clang::CXXOperatorCallExpr>(expr) &&
       !expr->getType().isNull() &&
       IsStream(ClassifyTapaType(expr->getType()))) {
-    expr = expr->IgnoreUnlessSpelledInSource()->IgnoreParenImpCasts();
+    expr = operand(expr->IgnoreUnlessSpelledInSource());
     if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
         copy && copy->getConstructor()->isCopyOrMoveConstructor())
-      expr = copy->getArg(0)->IgnoreParenImpCasts();
+      expr = operand(copy->getArg(0));
   }
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
     const auto* decl = ref->getDecl();
@@ -75,7 +97,7 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
   const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
   if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)
     return std::nullopt;
-  const auto* array = op->getArg(0)->IgnoreParenImpCasts();
+  const auto* array = operand(op->getArg(0));
   const auto kind = ClassifyTapaType(array->getType());
   if (!IsChannelArray(kind)) return std::nullopt;
   NamedSource element{nullptr, kind, true};
@@ -88,6 +110,14 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
       element.index = static_cast<uint32_t>(index->getZExtValue());
   }
   return element;
+}
+
+std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
+  return FindSource(expr, /*for_close=*/false);
+}
+
+std::optional<NamedSource> GetStreamCloseSource(const clang::Expr* expr) {
+  return FindSource(expr, /*for_close=*/true);
 }
 
 const char* TapaTypeName(TapaKind kind) {

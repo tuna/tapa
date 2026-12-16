@@ -934,6 +934,17 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
          void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
            Finish(out);
          })cpp"},
+      {"moved_alias_eot", R"cpp(
+         namespace std {
+         template <class T>
+         T&& move(T&);
+         }
+         void Finish(tapa::ostream<float>&) {}
+         void Finish(tapa::ostream<float>&& out) { out.close(); }
+         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           auto copy = std::move(out);
+           Finish(static_cast<tapa::ostream<float>&&>(copy));
+         })cpp"},
       {"shadowed_alias_eot", R"cpp(
          void Finish(tapa::ostream<float>& out, tapa::ostream<float>& other) {
            auto& alias = out;
@@ -1010,7 +1021,7 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
 TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   const std::string code = R"cpp(
     void Finish(tapa::ostreams<int, 2>& pair, int i) {
-      if constexpr (auto&& out = pair[LANE]; true) {
+      if constexpr (auto&& out = RECEIVER[LANE]; true) {
         out.close();
       } else {
         pair[1].close();
@@ -1027,13 +1038,17 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
       tapa::task().invoke(Load, fifo, i).invoke(Route, fifo);
     }
   )cpp";
-  for (const std::string lane : {"0", "1", "i"}) {
-    std::string source = code;
-    source.replace(source.find("LANE"), 4, lane);
-    const auto run = Analyze("lane_close_" + lane, source);
-    EXPECT_EQ(run.ok, lane == "0") << lane;
-    EXPECT_EQ(AnyDiagContains(run, "closes its stream 'out[1]'"), lane != "0")
-        << lane;
+  for (const std::string receiver :
+       {"pair", "static_cast<tapa::ostreams<int, 2>&>(pair)"}) {
+    for (const std::string lane : {"0", "1", "i"}) {
+      std::string source = code;
+      source.replace(source.find("RECEIVER"), 8, receiver);
+      source.replace(source.find("LANE"), 4, lane);
+      const auto run = Analyze("lane_close_" + lane, source);
+      EXPECT_EQ(run.ok, lane == "0") << receiver << lane;
+      EXPECT_EQ(AnyDiagContains(run, "closes its stream 'out[1]'"), lane != "0")
+          << receiver << lane;
+    }
   }
 }
 

@@ -70,6 +70,9 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
   return ClassifyTapaType(param->getType());
 }
 
+// Return the operand of the one-argument std::move, or nullptr.
+const clang::Expr* MoveOperand(const clang::Expr* expr);
+
 // A named argument or an explicit channel subscript. A subscript can be
 // dynamic or invalid, in which case it selects no fixed index.
 struct NamedSource {
@@ -79,6 +82,8 @@ struct NamedSource {
   std::optional<uint32_t> index = std::nullopt;
 };
 std::optional<NamedSource> GetNamedSource(const clang::Expr* expr);
+// A close can reach the same handle through an explicit reference cast.
+std::optional<NamedSource> GetStreamCloseSource(const clang::Expr* expr);
 
 // --- category predicates (enum checks, no strings) ---
 

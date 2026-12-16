@@ -100,10 +100,13 @@ buffer value of type `U` occupies `sizeof(U)` bytes, including padding
 between numeric lanes. A buffer of those same vectors uses eight bytes
 per vector.
 
-A PL task must not `close()` a stream that feeds an AI Engine task.
-The AI Engine would read the end-of-transmission token as data.
-`tapa analyze` checks which lane feeds the task, including calls through a
-helper or a copied stream handle.
+A PL task must not call `close()` or `try_close()` on a stream that feeds an
+AI Engine task. The AI Engine would read the end-of-transmission token as
+data. `tapa analyze` follows the lane through helper arguments, copied
+handles and reference casts that keep the stream type. For example,
+`std::move(out).close()` closes the same lane as `out.close()`. The check
+uses each alias's initializer. It cannot reliably follow later assignments,
+pointers or references returned by helpers.
 
 An AI Engine task that a cycle of streams runs through, such as a ring of
 tasks or a round trip through a PL task, keeps every stream access behind its
