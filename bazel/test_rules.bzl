@@ -22,6 +22,27 @@ _HOST_DEPS = [
     "@gflags",
 ]
 
+def _verilator_test(name, host, package, args = [], data = [], timeout = "moderate"):
+    sh_test(
+        name = name,
+        size = "enormous",
+        timeout = timeout,
+        srcs = ["//bazel:sim_env.sh"],
+        args = [
+            "$(rootpath %s)" % host,
+            "--bitstream=$(rootpath %s)" % package,
+            "--cosim_simulator=verilator",
+        ] + args,
+        data = data + [
+            ":" + host,
+            ":" + package,
+            _CARGO_RELEASE_ARTIFACTS,
+            "@verilator//:verilator_executable",
+        ],
+        env = {"VERILATOR_BIN": "$(rootpath @verilator//:verilator_executable)"},
+        tags = ["cpu:2"],
+    )
+
 def tapa_app_test(
         name,
         host_srcs,
@@ -60,7 +81,6 @@ def tapa_app_test(
     """
     host_label = ":%s-host" % name
     xo_label = ":%s-xo" % name
-    zip_label = ":%s-zip" % name
     xclbin_label = ":%s-hw-emu-xclbin" % name
     if kernel_hdrs == None:
         kernel_hdrs = ["%s.h" % name]
@@ -125,24 +145,13 @@ def tapa_app_test(
         target_compatible_with = [] if HAS_XRT else ["@platforms//:incompatible"],
     )
 
-    sh_test(
-        name = "%s-verilator-zipsim" % name,
-        size = "enormous",
+    _verilator_test(
+        name = name + "-verilator-zipsim",
+        host = name + "-host",
+        package = name + "-zip",
+        args = hw_test_args,
+        data = extra_test_data,
         timeout = hw_test_timeout,
-        srcs = ["//bazel:sim_env.sh"],
-        args = [
-            "$(rootpath %s-host)" % name,
-            "--bitstream=$(rootpath %s-zip)" % name,
-            "--cosim_simulator=verilator",
-        ] + hw_test_args,
-        data = extra_test_data + [
-            host_label,
-            zip_label,
-            _CARGO_RELEASE_ARTIFACTS,
-            "@verilator//:verilator_executable",
-        ],
-        env = {"VERILATOR_BIN": "$(rootpath @verilator//:verilator_executable)"},
-        tags = ["cpu:2"],
     )
 
     cc_binary(
@@ -278,6 +287,38 @@ def tapa_functional_test(
         include = kernel_includes,
         top_name = top_name,
     )
+
+def tapa_width_test(name, kernel, top_name):
+    """Check the same port widths in software and both Verilator packages.
+
+    Args:
+        name: Test name and prefix of the host and simulator targets.
+        kernel: Basename of the kernel .cpp, .h and -host.cpp files.
+        top_name: Top function to synthesize for both interfaces.
+    """
+    host = name + "-host"
+    cc_binary(
+        name = host,
+        srcs = [kernel + ".cpp", kernel + ".h", kernel + "-host.cpp"],
+        deps = _HOST_DEPS,
+    )
+    sh_test(
+        name = name,
+        srcs = ["//bazel:sim_env.sh"],
+        args = ["$(rootpath %s)" % host],
+        data = [":" + host],
+        env = {"TAPA_CONCURRENCY": "2"},
+    )
+    for suffix, target in [("-xo", "xilinx-vitis"), ("-zip", "xilinx-hls")]:
+        package = name + suffix
+        tapa_xo(
+            name = package,
+            srcs = [kernel + ".cpp"],
+            hdrs = [kernel + ".h"],
+            target = target,
+            top_name = top_name,
+        )
+        _verilator_test(name = package + "sim", host = host, package = package)
 
 def aie_sim_test(
         name,
