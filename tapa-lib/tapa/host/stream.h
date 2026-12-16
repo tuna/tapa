@@ -304,14 +304,6 @@ std::shared_ptr<base_queue<T>> make_queue(uint64_t depth,
   return std::make_shared<frt_queue<T>>(depth, name, log_name);
 }
 
-// The log name of a stream `name` that the function `function` declares:
-// its task instance's path and its name (see `instance_path`); none for an
-// unnamed stream, which is not logged.
-inline std::string stream_log_name(const char* function,
-                                   const std::string& name) {
-  return name.empty() ? name : join_path(instance_path(function), name);
-}
-
 template <typename T, typename U>
 void check_bulk_count(int n) {
   constexpr int kValues = bulk_layout<T, U>::kValues;
@@ -401,10 +393,12 @@ class basic_streams {
              const char* function)
         : name(base ? base : "") {
       refs.reserve(size);
+      // Empty arrays and unnamed lanes leave the instance path unresolved.
+      const auto parent = base && size ? instance_path(function) : "";
+      std::string element;
       for (uint64_t i = 0; i < size; ++i) {
-        const std::string element =
-            base ? name + "[" + std::to_string(i) + "]" : "";
-        refs.emplace_back(element, depth, stream_log_name(function, element));
+        if (base) element.assign(name).append("[" + std::to_string(i) + "]");
+        refs.emplace_back(element, depth, join_path(parent, element));
       }
     }
     std::vector<basic_stream<T>> refs;
@@ -741,8 +735,10 @@ class stream : public istream<T>, public ostream<T> {
   /// the stream, places its log (see `internal::instance_path`).
   template <size_t S>
   stream(const char (&name)[S], const char* function = __builtin_FUNCTION())
-      : internal::basic_stream<T>(name, SimulationDepth,
-                                  internal::stream_log_name(function, name)) {}
+      : internal::basic_stream<T>(
+            name, SimulationDepth,
+            *name ? internal::join_path(internal::instance_path(function), name)
+                  : "") {}
 
  private:
   template <typename, uint64_t, uint64_t, uint64_t>
