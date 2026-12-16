@@ -86,19 +86,18 @@ enum MetricSource {
 #[derive(Debug, Clone, Serialize)]
 struct Performance<'a> {
     source: MetricSource,
-    /// Published as decimal nanoseconds; the schema is a document, so the
-    /// reading stays the text a user recognizes.
+    /// Only the decimal period goes on disk. The CLI also names the task.
     #[serde(serialize_with = "serialize_nanoseconds", rename = "clock_period")]
-    clock: ClockPeriod,
+    critical: (ClockPeriod, Option<&'a str>),
     #[serde(skip_serializing_if = "Option::is_none")]
     critical_path: Option<BTreeMap<&'a str, &'a Self>>,
 }
 
 fn serialize_nanoseconds<S: serde::Serializer>(
-    clock: impl std::fmt::Display,
+    (clock, _): &(ClockPeriod, Option<&str>),
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    serializer.collect_str(&clock)
+    serializer.collect_str(clock)
 }
 
 /// The `area` section of a task's published report: where the numbers came
@@ -119,7 +118,8 @@ struct BreakdownEntry<'a> {
     area: &'a AreaSection<'a>,
 }
 
-/// Write `<work_dir>/report.{json,yaml}` for the design's top task.
+/// Write `<work_dir>/report.{json,yaml}` for the top task and return the
+/// slowest measured task in that report for the command-line summary.
 /// `override_schema` (mirrors `--override-report-schema-version`) wins
 /// over the baked `VERSION` constant when non-empty.
 pub(super) fn write_top_report(
@@ -127,7 +127,7 @@ pub(super) fn write_top_report(
     design: &Design,
     override_schema: &str,
     aie: Option<&AieSection>,
-) -> Result<()> {
+) -> Result<Option<(ClockPeriod, String)>> {
     let schema = if override_schema.is_empty() {
         TAPA_VERSION
     } else {
@@ -138,13 +138,13 @@ pub(super) fn write_top_report(
     // visits every path, and dropping the slots never descends the graph.
     let mut storage = vec![None; design.tasks.len()];
     let mut slots = storage.iter_mut();
-    let reports =
-        design.try_summarize_hierarchy([design.top.as_str()], |name, task, children| {
+    let (performance, area) = design
+        .try_summarize_hierarchy([design.top.as_str()], |name, task, children| {
             let slot = slots.next().expect("at most one summary per definition");
             Ok::<&TaskReport<'_>, CliError>(slot.insert(task_report(name, task, children)))
-        })?;
-    let (performance, area) = reports
+        })?
         .get(design.top.as_str())
+        .copied()
         .ok_or_else(|| CliError::Report(format!("task `{}` not found in the design", design.top)))?
         .as_ref()
         .map_err(|message| CliError::Report(message.clone()))?;
@@ -163,7 +163,8 @@ pub(super) fn write_top_report(
     let yaml_str = serde_yaml::to_string(&report)
         .map_err(|e| CliError::Report(format!("cannot serialize report.yaml: {e}")))?;
     fs::write(work_dir.join("report.yaml"), yaml_str)?;
-    Ok(())
+    let (clock, task) = performance.critical;
+    Ok(task.map(|name| (clock, name.to_owned())))
 }
 
 /// An upper task reports the slowest clock in its subtree and counts each
@@ -172,12 +173,18 @@ pub(super) fn write_top_report(
 type TaskReport<'a> = std::result::Result<(Performance<'a>, AreaSection<'a>), String>;
 
 fn task_report<'a>(
-    task_name: &str,
+    task_name: &'a str,
     task: &'a tapa_ir::Task,
     children: &BTreeMap<&'a str, &'a TaskReport<'a>>,
 ) -> TaskReport<'a> {
     let upper = task.level == TaskLevel::Upper;
-    let mut clock = task.clock_period.unwrap_or(ClockPeriod::ZERO);
+    // Break ties by task name as in the ordered task index. A missing
+    // measurement still contributes zero to the published critical path.
+    let mut critical = task
+        .clock_period
+        .map_or((ClockPeriod::ZERO, None), |period| {
+            (period, Some(task_name))
+        });
     let mut critical_path = BTreeMap::new();
     let mut breakdown = BTreeMap::new();
     for (name, calls) in task.tasks.iter().filter(|(_, calls)| !calls.is_empty()) {
@@ -186,11 +193,11 @@ fn task_report<'a>(
             continue;
         };
         let (performance, area) = child.as_ref().map_err(Clone::clone)?;
-        if performance.clock > clock {
+        if performance.critical.0 > critical.0 {
             critical_path.clear();
-            clock = performance.clock;
         }
-        if performance.clock == clock {
+        critical = critical.max(performance.critical);
+        if performance.critical.0 == critical.0 {
             critical_path.insert(name.as_str(), performance);
         }
         let count = calls.len();
@@ -221,7 +228,7 @@ fn task_report<'a>(
     Ok((
         Performance {
             source: MetricSource::Hls,
-            clock,
+            critical,
             critical_path: upper.then_some(critical_path),
         },
         AreaSection {
@@ -627,14 +634,22 @@ mod tests {
             ..timed_task(name, clock, calls)
         };
         let design = design([
-            ("Top", measured("Top", 2000, area(5, 3), &[("Middle", 2)])),
+            (
+                "Top",
+                measured("Top", 2000, area(5, 3), &[("Middle", 2), ("Unused", 0)]),
+            ),
+            ("Unused", timed_task("Unused", 17_890, &[])),
             (
                 "Middle",
                 measured("Middle", 2500, area(7, 2), &[("Leaf", 3)]),
             ),
             ("Leaf", measured("Leaf", 4000, area(11, 1), &[])),
         ]);
-        write_top_report(dir.path(), &design, "", None).expect("write report");
+        let timing = write_top_report(dir.path(), &design, "", None).expect("write report");
+        assert_eq!(
+            timing,
+            Some((ClockPeriod::from_picoseconds(4000), "Leaf".to_owned()))
+        );
         let parsed = fixtures::read_report(dir.path());
 
         // Published in canonical nanoseconds: `4`, not the `4.0` a

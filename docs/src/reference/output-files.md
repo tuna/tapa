@@ -174,6 +174,12 @@ an input or the requested output. The hook reports follow the hooks.
 | `link/control-coverage.tsv` | SLASH hardware link: eligible high-fanout fabric controls requested for clock-region replication. |
 | `dse/candidates.json` | Implementation results and ranking diagnostics for every candidate of `--run-impl` or `--dse`; final full-link metrics are in `floorplan-metrics.json`. |
 
+The synthesis log and `performance.clock_period` in the reports use the
+slowest HLS estimate among the top and the tasks it invokes directly or
+indirectly. Empty invocation groups do not count. For a tie the log names
+the lexicographically last measured task. Unmeasured tasks contribute
+zero to the report. A zero period has no frequency estimate.
+
 ### Files TAPA manages for you
 
 - **`rewritten/`** contains the sources used for synthesis. Regenerate it with

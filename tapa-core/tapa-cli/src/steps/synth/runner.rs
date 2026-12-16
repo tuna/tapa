@@ -106,7 +106,7 @@ pub(super) fn run_native(
         }
     }
     let kernel = projected.as_ref().unwrap_or(&state.graph);
-    report(kernel)?;
+    let timing = report(kernel)?;
     if has_pl {
         write_templates_info(&ctx.work_dir, kernel)?;
     }
@@ -122,8 +122,8 @@ pub(super) fn run_native(
     }
     state.flow.synthed = true;
     work_io::store(&ctx.work_dir, &state)?;
-    if has_pl {
-        report_timing_summary(clock_period, projected.as_ref().unwrap_or(&state.graph));
+    if let Some((worst, task)) = timing.filter(|_| has_pl) {
+        report_timing_summary(clock_period, worst, &task);
     }
     Ok(state)
 }
@@ -236,15 +236,13 @@ fn build_aie(
 
 /// Say whether HLS met the requested clock period, and if not, which task
 /// was worst.
-fn report_timing_summary(target: ClockPeriod, graph: &tapa_ir::TaskGraph) {
-    let Some((worst_task, worst)) = graph
-        .tasks
-        .iter()
-        .filter_map(|(name, task)| task.clock_period.map(|period| (name, period)))
-        .max_by_key(|(_, period)| period.picoseconds())
-    else {
+fn report_timing_summary(target: ClockPeriod, worst: ClockPeriod, worst_task: &str) {
+    if worst == ClockPeriod::ZERO {
+        log::info!(
+            "HLS estimates 0.000 ns for `{worst_task}`. No frequency estimate is available."
+        );
         return;
-    };
+    }
     let target_ns = target.nanoseconds();
     let worst_ns = worst.nanoseconds();
     if worst > target {
