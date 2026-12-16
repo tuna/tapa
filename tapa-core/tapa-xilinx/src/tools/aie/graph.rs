@@ -22,16 +22,37 @@ use tapa_ir::{
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
 
-/// The per-instance wrapper name also identifies the kernel in ADF reports.
-pub(super) fn kernel_function(name: &str) -> String {
-    format!("tapa_aie_{name}")
+/// A wrapper can clash with the graph and the global task it calls.
+/// Disjoint prefixes keep all candidates unique across instances.
+pub(super) fn wrapper_names<'a>(
+    run_forever: bool,
+    name: &'a str,
+    call: Option<&'a str>,
+) -> (String, impl Iterator<Item = String> + 'a) {
+    let primary = format!("tapa_aie_{name}");
+    let graph_clash = primary == graph_instance(run_forever);
+    let call = call.map(|f| f.trim_start_matches("::"));
+    // A packet controller lacks the C++ task name, so try every possible
+    // alias. With the task known, only the first free alias can be used.
+    let count = call.map_or(2, |f| usize::from(graph_clash || f == primary));
+    let alternatives = std::iter::once("tapa_kernel_")
+        .chain(graph_clash.then_some("tapa_entry_"))
+        .map(move |prefix| [prefix, name].concat())
+        .filter(move |symbol| call != Some(symbol))
+        .take(count);
+    (primary, alternatives)
+}
+
+fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
+    let (primary, mut aliases) = wrapper_names(run_forever, &kernel.name, Some(&kernel.call));
+    aliases.next().unwrap_or(primary)
 }
 
 /// The instance name of the generated graph, which XRT addresses it by. A
 /// graph with a never-returning kernel is named apart, so the runtime knows
 /// to run it forever and stop it rather than wait for it.
 #[must_use]
-const fn graph_instance(run_forever: bool) -> &'static str {
+pub(super) const fn graph_instance(run_forever: bool) -> &'static str {
     if run_forever {
         "tapa_aie_forever"
     } else {
@@ -116,7 +137,6 @@ pub struct GraphSources {
 pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<GraphSources> {
     let mut graph = AdfGraph {
         connections: Vec::with_capacity(partition.streams.len()),
-        graph: graph_instance(partition.run_forever),
         sim: options.sim.as_ref(),
         run_forever: partition.run_forever,
         pl_control: options.pl_control,
@@ -394,7 +414,7 @@ fn kernel_wrapper<'a>(
         kernel,
         inputs: 0,
         outputs: 0,
-        signature: format!("void {}(", kernel_function(&kernel.name)),
+        signature: format!("void {}(", kernel_function(graph.run_forever, kernel)),
         arguments: 0,
         ports: KernelPorts::default(),
     };
@@ -540,7 +560,6 @@ impl Connection<'_> {
 #[derive(Default, askama::Template)]
 #[template(path = "aie_graph.cpp.j2", escape = "none")]
 struct AdfGraph<'s> {
-    graph: &'static str,
     sim: Option<&'s SimMain>,
     run_forever: bool,
     pl_control: bool,
@@ -1092,6 +1111,40 @@ mod tests {
                 .contains("exceeding the representable size"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn wrappers_avoid_the_xrt_graph_and_the_tasks_they_call() {
+        let mut part = partition();
+        part.kernels[0].name = "forever".into();
+        part.kernels[1].name = "kernel_forever".into();
+        let forever = "tapa_aie_forever";
+        for (graph, call, wrapper) in [
+            ("tapa_aie", "Fan", forever),
+            ("tapa_aie", "lib::tapa_aie_forever", forever),
+            ("tapa_aie", "tapa_aie_forever<int>", forever),
+            ("tapa_aie", forever, "tapa_kernel_forever"),
+            (forever, "Fan", "tapa_kernel_forever"),
+            (forever, "tapa_kernel_forever", "tapa_entry_forever"),
+        ] {
+            part.run_forever = graph == forever;
+            part.kernels[0].call = call.into();
+            let files = render_with_control(&part, None, true).files;
+            let source = &files["graph.cpp"];
+            let declaration = format!("TapaAieGraph {graph};");
+            assert!(source.contains(&declaration), "{source}");
+            for (name, function) in [
+                ("forever", wrapper),
+                ("kernel_forever", "tapa_aie_kernel_forever"),
+            ] {
+                let signature = format!("void {function}(");
+                let body = &files[&format!("kernels/{name}.cc")];
+                assert!(files["kernels.h"].contains(&signature), "{signature}");
+                assert!(body.contains(&signature), "{body}");
+                let create = format!("k_{name} = adf::kernel::create({function});");
+                assert!(source.contains(&create), "{source}");
+            }
+        }
     }
 
     #[test]

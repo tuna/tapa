@@ -583,8 +583,14 @@ tapa --work-dir work.out link --package vadd.xo -o vadd.xclbin
   have a root-level `aie` block. It records `tiles_used`, a `plio_map` with each
   logical PLIO's direction, interface column, width and consumed 64-bit
   channels, and `per_kernel` tile and program-memory usage. PL-only builds
-  and `--skip-aie` omit this block. For
-  the supported AIE1 flow, synth also logs each occupied interface column's
+  and `--skip-aie` omit this block. The `per_kernel` keys name the generated
+  wrappers, normally `tapa_aie_<instance>`. If the C++ task or the graph
+  already uses that name, TAPA tries `tapa_kernel_<instance>` and then
+  `tapa_entry_<instance>`. For example, in a graph with a detached task,
+  XRT uses `tapa_aie_forever` for the graph itself, so an instance named
+  `forever` needs a different wrapper name.
+
+  For the supported AIE1 flow, synth also logs each occupied interface column's
   usage against 8 PL-to-AI Engine and 6 AI Engine-to-PL 64-bit channels; a
   128-bit PLIO consumes two channels. The check includes the two VCK5000
   controller PLIOs on their mapped columns. The report's `plio_map` lists

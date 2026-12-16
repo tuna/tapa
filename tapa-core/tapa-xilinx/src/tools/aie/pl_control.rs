@@ -87,20 +87,19 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
     }
     let mut tiles = Vec::new();
     for (control, ends) in ids {
-        let Some((_, kernel)) = control.rsplit_once(".control_") else {
+        let Some((graph, kernel)) = control.rsplit_once(".control_") else {
             continue;
         };
-        let placed = report
-            .per_kernel
-            .get(&super::graph::kernel_function(kernel))
-            .ok_or_else(|| parse_error(format!("`{control}` controls no placed kernel")))?;
+        let (_, tile) = report
+            .placement(graph == super::graph::graph_instance(true), kernel, None)
+            .map_err(|_| parse_error(format!("`{control}` controls no placed kernel")))?;
         let [Some(packet), Some(reply)] = ends else {
             return Err(parse_error(format!(
                 "`{control}` lacks its input or its return packet id"
             )));
         };
         tiles.push(ControlTile {
-            tile: placed.tile,
+            tile,
             packet,
             reply,
         });

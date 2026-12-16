@@ -32,7 +32,7 @@ class TapaAieGraph : public adf::graph {
   TapaAieGraph() {
 {%- for (kernel, ports) in kernels %}
 {%- let k = kernel.name %}
-    k_{{ k }} = adf::kernel::create({{ self::kernel_function(k) }});
+    k_{{ k }} = adf::kernel::create({{ self::kernel_function(*run_forever, kernel) }});
     adf::source(k_{{ k }}) = "kernels/{{ k }}.cc";
     adf::runtime<adf::ratio>(k_{{ k }}) = 0.9;
 {%- if let Some(tile) = kernel.location %}
@@ -96,6 +96,8 @@ class TapaAieGraph : public adf::graph {
 {%- endfor %}
   }
 };
+
+{%- let graph = self::graph_instance(*run_forever) %}
 
 TapaAieGraph {{ graph }};
 

@@ -53,6 +53,23 @@ pub struct AieKernelReport {
     pub program_bytes: u64,
 }
 
+impl AieReport {
+    /// Preserve literal matches and missing-placement errors in existing reports.
+    pub(super) fn placement(
+        &self,
+        run_forever: bool,
+        name: &str,
+        call: Option<&str>,
+    ) -> Result<(&str, AieTile)> {
+        let (function, mut aliases) = super::graph::wrapper_names(run_forever, name, call);
+        self.per_kernel
+            .get_key_value(&function)
+            .or_else(|| aliases.find_map(|name| self.per_kernel.get_key_value(&name)))
+            .map(|(symbol, kernel)| (symbol.as_str(), kernel.tile))
+            .ok_or_else(|| XilinxError::AieGraph(format!("no placement reported for `{function}`")))
+    }
+}
+
 /// Check that every kernel was mapped and each requested location was
 /// honoured. ADF has no tile mapping for x86 simulation.
 pub fn read_mapping(
@@ -63,14 +80,8 @@ pub fn read_mapping(
     // channels. Each of its ports occupies one channel on its own column.
     let report = read_report_with_control(&job.graph_dir, false)?;
     for kernel in &partition.kernels {
-        let function = super::graph::kernel_function(&kernel.name);
-        let actual = report
-            .per_kernel
-            .get(&function)
-            .ok_or_else(|| {
-                XilinxError::AieGraph(format!("no placement reported for `{function}`"))
-            })?
-            .tile;
+        let (function, actual) =
+            report.placement(partition.run_forever, &kernel.name, Some(&kernel.call))?;
         let Some(pin) = kernel.location else { continue };
         if pin != actual {
             return Err(XilinxError::AieGraph(format!(
