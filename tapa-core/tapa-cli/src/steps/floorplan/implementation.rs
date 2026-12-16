@@ -1,5 +1,6 @@
 //! Isolated implementation and frequency selection for floorplan candidates.
 
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -67,20 +68,20 @@ impl From<CandidateCaps> for CapReport {
     }
 }
 
-impl CandidateCaps {
-    fn summary(self, precision: usize) -> String {
-        let caps = CapReport::from(self);
+impl fmt::Display for CandidateCaps {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let caps = CapReport::from(*self);
+        let precision = out.precision().unwrap_or(3);
         let logic = caps.requested_utilization_cap;
         let policy = caps.utilization_cap_policy;
-        let mut text = format!("{policy} logic cap {logic:.precision$}");
+        write!(out, "{policy} logic cap {logic:.precision$}")?;
         if let Some(block) = caps.effective_block_utilization_cap {
-            use std::fmt::Write as _;
-            write!(text, ", effective block cap {block:.precision$}").expect("write String");
+            write!(out, ", effective block cap {block:.precision$}")?;
         }
         if caps.multilevel_block_margin_applied {
-            text.push_str(", multilevel block margin applied");
+            out.write_str(", multilevel block margin applied")?;
         }
-        text
+        Ok(())
     }
 }
 
@@ -229,7 +230,7 @@ impl Implementation<'_> {
         log::info!(
             "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
             candidate.index,
-            candidate.caps.summary(3),
+            candidate.caps,
             candidate.realized_max_utilization,
         );
         let floorplan = &candidate.floorplan;
@@ -447,7 +448,7 @@ impl WinnerMetrics {
         log::info!(
             "selected floorplan candidate_{:03}: {}, realized max utilization {:.3}, achieved Fmax {:.3} MHz; metrics at {}",
             self.candidate_index,
-            self.caps.summary(3),
+            self.caps,
             self.realized_max_utilization,
             self.timing.fmax_mhz,
             work_dir.join(IMPLEMENTATION_METRICS).display(),
@@ -489,7 +490,7 @@ fn run_sweep<T: Send>(
     winner
         .into_inner()
         .expect("winner lock poisoned")
-        .ok_or_else(|| all_failed_error(&diagnostics))?
+        .ok_or_else(|| all_failed_error(diagnostics))?
         .finish(runner, target_mhz)
 }
 
@@ -533,24 +534,23 @@ fn record_candidate(
     Ok(diagnostic)
 }
 
-fn all_failed_error(diagnostics: &[CandidateDiagnostic]) -> CliError {
-    let details = diagnostics
-        .iter()
-        .filter_map(|d| {
-            let error = d.error.as_ref()?;
-            Some(format!(
-                "candidate_{:03} ({}): {error}",
-                d.index,
-                d.caps.summary(9)
-            ))
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    CliError::Floorplan(if details.is_empty() {
-        "no floorplan candidates were available for implementation".to_string()
-    } else {
-        format!("no floorplan candidate completed implementation: {details}")
-    })
+fn all_failed_error(diagnostics: Vec<CandidateDiagnostic>) -> CliError {
+    let mut message = String::new();
+    let mut prefix = "no floorplan candidate completed implementation: ";
+    for d in diagnostics {
+        let Some(error) = d.error else { continue };
+        write!(
+            message,
+            "{prefix}candidate_{:03} ({:.9}): {error}",
+            d.index, d.caps
+        )
+        .expect("write String");
+        prefix = "; ";
+    }
+    if message.is_empty() {
+        message.push_str("no floorplan candidates were available for implementation");
+    }
+    CliError::Floorplan(message)
 }
 
 fn write_json(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
