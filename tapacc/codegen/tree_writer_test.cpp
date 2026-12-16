@@ -367,6 +367,28 @@ static_assert(__builtin_strcmp(__FILE__, "logical.cpp") == 0);
       std::vector<std::string>{"-std=c++17"}, "main.cpp"));
 }
 
+TEST(TreeFileBuffer, LineMarkersPreserveFilenameEscapes) {
+  constexpr char path[] = R"tapa(/src/q\"4.cpp)tapa";
+  constexpr char code[] = R"tapa(
+static_assert(__builtin_strcmp(__FILE__, "/src/q\\\"4.cpp") == 0, "physical");
+#line 81 "C:\\src\\λ\\123\?\?=.cpp"
+static_assert(__LINE__ == 81, "line");
+static_assert(__builtin_strcmp(__FILE__, "C:\\src\\λ\\123\?\?=.cpp") == 0, "logical");
+)tapa";
+  const std::vector<std::string> args{"-std=c++14", "-Werror"};
+  auto ast = clang::tooling::buildASTFromCodeWithArgs(code, args, path);
+  ASSERT_TRUE(ast);
+  auto& sm = ast->getSourceManager();
+  EditSink edits(ast->getASTContext(), {{path, {sm.getMainFileID()}}});
+  const auto at = RangeOf(sm, "static_assert(__LINE__").getBegin();
+  ASSERT_FALSE(edits.InsertTextBefore(at, R"tapa(
+static_assert(__builtin_strcmp(__FILE__, "tapa:/src/q\\\"4.cpp") == 0, "generated");
+)tapa"));
+  EXPECT_TRUE(clang::tooling::runToolOnCodeWithArgs(
+      std::make_unique<clang::SyntaxOnlyAction>(),
+      edits.BufferForPath(path)->Render(), args, "mirror.cpp"));
+}
+
 TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
   // A guard edge and a helper's inline attribute can land at the same
   // offset; the `#line` re-snap must still start its own line. This is the

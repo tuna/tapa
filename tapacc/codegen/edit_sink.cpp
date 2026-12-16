@@ -41,6 +41,33 @@ static std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
 
 // ── Per-file buffer with #line re-snap ────────────────────────────────────
 
+static std::string FormatLineMarker(unsigned line, llvm::StringRef path,
+                                    bool new_line = false,
+                                    llvm::StringRef generated = {}) {
+  std::string marker;
+  // 26 bytes cover the directive, ten digits and the synthetic prefix.
+  marker.reserve(path.size() + generated.size() + 26);
+  llvm::raw_string_ostream out(marker);
+  if (new_line) out << '\n';
+  out << "#line " << line << " \"";
+  if (!generated.empty()) out << "tapa:";
+  // #line takes an unevaluated string literal. Keep UTF-8 bytes as they
+  // are and use simple escapes only. Separate adjacent question marks
+  // so C++14 cannot turn them into a trigraph before lexing the string.
+  size_t start = 0;
+  for (size_t i = 0; i < path.size(); ++i) {
+    const char c = path[i];
+    if (c == '\\' || c == '"' || c == '\n' || c == '\r' ||
+        (c == '?' && i && path[i - 1] == '?')) {
+      const auto escaped = c == '\n' ? 'n' : c == '\r' ? 'r' : c;
+      out << path.slice(start, i) << '\\' << escaped;
+      start = i + 1;
+    }
+  }
+  out << path.substr(start) << "\"\n" << generated;
+  return marker;
+}
+
 // Synthetic text always uses the canonical path. For user text, honor
 // #line when it changes either component of the physical identity.
 std::string TreeFileBuffer::LineMarker(clang::SourceLocation at, bool new_line,
@@ -55,15 +82,7 @@ std::string TreeFileBuffer::LineMarker(clang::SourceLocation at, bool new_line,
         llvm::StringRef(presumed.getFilename()) != physical.getFilename())
       path = presumed.getFilename();
   }
-  std::string marker;
-  // 26 bytes cover the directive, ten digits and the synthetic prefix.
-  marker.reserve(path.size() + generated.size() + 26);
-  llvm::raw_string_ostream out(marker);
-  if (new_line) out << '\n';
-  out << "#line " << line << " \"";
-  if (!generated.empty()) out << "tapa:";
-  out << path << "\"\n" << generated;
-  return marker;
+  return FormatLineMarker(line, path, new_line, generated);
 }
 
 bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
@@ -121,7 +140,7 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
   const auto first = *files_.begin();
   const auto original = sm_.getBufferData(first);
   if (!had_edits_) return original.str();
-  std::string out = "#line 1 \"" + abs_path_ + "\"\n";
+  std::string out = FormatLineMarker(1, abs_path_);
   if (edits_.empty()) {
     const auto& buffer = rewriter_.getEditBuffer(first);
     out.reserve(out.size() + buffer.size());
