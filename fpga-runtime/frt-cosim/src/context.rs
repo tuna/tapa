@@ -26,6 +26,13 @@ pub struct CosimContext {
     pub control: Option<std::sync::Arc<Control>>,
 }
 
+fn missing_argument(kind: &str, name: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("the kernel metadata declares no {kind} argument `{name}`"),
+    )
+}
+
 impl CosimContext {
     /// Reopen only buffers for resume. The caller separately validates the
     /// config's stream attachments against the kernel spec.
@@ -169,20 +176,14 @@ impl CosimContext {
     where
         F: FnOnce(&str, usize) -> std::io::Result<MmapSegment>,
     {
-        let seg = {
-            let Some(old) = self.buffers.get(name) else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("the kernel metadata declares no buffer argument `{name}`"),
-                )
-                .into());
-            };
-            let mut seg = create(name, size.max(1))?;
-            let len = old.byte_len().min(seg.byte_len());
-            seg.as_mut_slice()[..len].copy_from_slice(&old.as_slice()[..len]);
-            seg
-        };
-        self.buffers.insert(name.to_owned(), seg);
+        let old = self
+            .buffers
+            .get_mut(name)
+            .ok_or_else(|| missing_argument("buffer", name))?;
+        let mut seg = create(name, size.max(1))?;
+        let len = old.byte_len().min(seg.byte_len());
+        seg.as_mut_slice()[..len].copy_from_slice(&old.as_slice()[..len]);
+        *old = seg;
         Ok(())
     }
 
@@ -203,13 +204,10 @@ impl CosimContext {
     }
 
     pub fn bind_stream_path(&mut self, name: &str, path: &str) -> Result<()> {
-        let Some(binding) = self.stream_bindings.get_mut(name) else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("the kernel metadata declares no stream argument `{name}`"),
-            )
-            .into());
-        };
+        let binding = self
+            .stream_bindings
+            .get_mut(name)
+            .ok_or_else(|| missing_argument("stream", name))?;
         if path.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
