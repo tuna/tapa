@@ -9,7 +9,7 @@
 //! Invoke-site constants are compiled into the wrapper.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{Arguments, Display, Write as _};
 
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
@@ -259,7 +259,7 @@ impl<'a> KernelParams<'a> {
         self.push(ty.unwrap_or("int32"), what)
     }
 
-    fn push(&mut self, ty: impl std::fmt::Display, what: &str) -> String {
+    fn push(&mut self, ty: impl Display, what: impl Display) -> String {
         let name = format!("tapa_arg{}", self.arguments);
         let separator = if self.arguments == 0 { "" } else { ", " };
         self.arguments += 1;
@@ -273,7 +273,7 @@ impl<'a> KernelParams<'a> {
     fn stream<'s>(
         &mut self,
         graph: &mut AdfGraph<'s>,
-        what: &str,
+        what: impl Display,
         stream: usize,
         input: bool,
         words: Option<u32>,
@@ -332,18 +332,18 @@ impl<'a> KernelParams<'a> {
         body.push_str(invoke);
 
         for (stream, _, local) in reports {
-            let what = format!("frames of {}", stream.name);
+            let what = format_args!("frames of {}", stream.name);
             if stream.ring == Some(RingPlio::Frames) {
                 let fifo = &stream.fifo;
                 let index = graph.counts.get(fifo.as_str()).ok_or_else(|| {
                     XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
                 })?;
-                let (report, _) = self.stream(graph, &what, *index, false, None)?;
+                let (report, _) = self.stream(graph, what, *index, false, None)?;
                 // TLAST releases the lone word without waiting for a second.
                 let _ = writeln!(body, "  writeincr({report}, {local}, true);");
             } else {
                 self.ports.counts.push(format!("frames_{}", stream.name));
-                let report = self.push("int32 &", &what);
+                let report = self.push("int32 &", what);
                 let _ = writeln!(body, "  {report} = {local};");
             }
         }
@@ -364,7 +364,7 @@ impl<'a> KernelParams<'a> {
             let Some((i, input)) = pin else {
                 return Ok("nullptr".to_owned());
             };
-            self.stream(graph, &format!("{name}.{suffix}"), i, input, None)
+            self.stream(graph, format_args!("{name}.{suffix}"), i, input, None)
                 .map(|(param, _)| param)
         };
         let [address, data, write, response] = memory.channels();
@@ -410,7 +410,7 @@ fn kernel_wrapper<'a>(
                 let words = port
                     .frame_words()
                     .map_err(|err| XilinxError::AieGraph(err.0))?;
-                let mut argument = |what: &str, stream| {
+                let mut argument = |what: Arguments<'_>, stream| {
                     let (param, channel) = params.stream(graph, what, stream, *input, words)?;
                     if *input || !channel.is_top_frame() {
                         return Ok(param);
@@ -429,14 +429,16 @@ fn kernel_wrapper<'a>(
                     Ok(counted)
                 };
                 if *plural {
-                    let args = channels
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &id)| argument(&format!("{name}[{i}]"), id))
-                        .collect::<Result<Vec<_>>>()?;
-                    format!("tapa::aie::pack({})", args.join(", "))
+                    let mut pack = String::from("tapa::aie::pack(");
+                    for (i, &id) in channels.iter().enumerate() {
+                        let sep = if i == 0 { "" } else { ", " };
+                        let arg = argument(format_args!("{name}[{i}]"), id)?;
+                        let _ = write!(pack, "{sep}{arg}");
+                    }
+                    pack.push(')');
+                    pack
                 } else if let [id] = channels.as_slice() {
-                    argument(&name, *id)?
+                    argument(format_args!("{name}"), *id)?
                 } else {
                     return Err(XilinxError::AieGraph(format!(
                         "the port `{}` of the AI Engine kernel `{}` needs exactly one stream",
