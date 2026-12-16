@@ -675,8 +675,7 @@ impl<'g> StreamProjection<'g> {
                     continue;
                 };
                 let binding = ports.binding(owner, arg);
-                let source = argument.name().and_then(|name| task.fifos.get(name));
-                if let Err(error) = binding.validate(owner, source) {
+                if let Err(error) = binding.validate(owner, task) {
                     if inspect {
                         continue;
                     }
@@ -704,13 +703,12 @@ impl<'g> StreamProjection<'g> {
                             })
                         }
                     };
-                    let fifo = task.fifos.get(&name);
                     let arg = Arg::named(name, channel);
                     if !inspect {
                         // Direct lowering may start with an unchecked graph.
                         ports
                             .binding(owner, (invocation, lane, &arg))
-                            .validate(owner, fifo)?;
+                            .validate(owner, task)?;
                     }
                     lanes.push((lane, arg));
                 }

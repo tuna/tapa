@@ -414,12 +414,13 @@ The optional field keeps those states readable. Older readers that reject
 unknown fields cannot open states containing it. Rust struct literals
 that list every `FlowSettings` field must include `versal`.
 
-For a FIFO with a depth, each child writer must have a matching
-`produced_by` reference and each child reader a matching `consumed_by`
-reference. The hierarchy walk checks for missing references when reading
-the graph, before flattening or AI Engine partitioning, and on the physical
-graph used for RTL generation. An unbound direction or a depthless external
-port such as a projected PLIO needs no such reference.
+A FIFO with a depth requires a `produced_by` reference for its writer and
+a `consumed_by` reference for its reader. Validation and wiring match the
+child task name and instance index in each direction. The hierarchy walk
+checks for missing references when reading the graph, before flattening
+or AI Engine partitioning, and on the physical graph used for RTL generation.
+An unbound direction or a depthless external port such as a projected PLIO
+needs no such reference.
 A depthless entry on a nested stream port forwards its pins, including
 frame views, just as when the entry is omitted. Only the kernel connects
 external streams to adapters.

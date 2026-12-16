@@ -19,6 +19,10 @@ pub struct PortBinding<'a> {
 }
 
 impl PortBinding<'_> {
+    pub(crate) fn matches_end(&self, end: &EndpointRef) -> bool {
+        end.0 == self.invocation.0 && end.1 as usize == self.invocation.1
+    }
+
     /// The frame view reached through this child binding. See [`TaskGraph::view_frame`].
     #[must_use]
     pub fn view_frame(&self, graph: &TaskGraph) -> Option<u32> {
@@ -198,11 +202,8 @@ impl<'g> PortDeclarations<'g> {
                 width.get_or_insert(port.width);
             }
             // Feedback can bind both directions of the same instance.
-            if let Some(end) = end {
-                let (child, index, _) = binding.invocation;
-                if end.reference.0 == child && end.reference.1 as usize == index {
-                    end.binding.get_or_insert(binding);
-                }
+            if let Some(end) = end.as_mut().filter(|e| binding.matches_end(e.reference)) {
+                end.binding.get_or_insert(binding);
             }
         }
         fifos
