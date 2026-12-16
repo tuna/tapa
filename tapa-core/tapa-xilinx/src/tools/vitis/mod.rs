@@ -506,42 +506,44 @@ fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocat
 /// For example, v++ renames both memory `x[0]` and scalar `x_0`, leaving
 /// only the packaged physical port addressable by the linker. Physical port
 /// names also take precedence over argument names.
-fn memory_aliases(job: &VitisLinkJob) -> Result<BTreeMap<String, String>> {
+fn linked_config(job: &VitisLinkJob, text: &str) -> Result<String> {
     let file = fs_err::File::open(&job.xo)?;
     let mut archive = crate::open_archive(&file)?;
-    let mut aliases = BTreeMap::new();
     let Some(index) = archive
         .index_for_name("kernel.xml")
         .or_else(|| archive.index_for_name(&format!("{}/kernel.xml", job.kernel_name)))
     else {
-        return Ok(aliases);
+        return Ok(crate::connectivity::vitis_link_config(text));
     };
     let xml = std::io::read_to_string(archive.by_index(index)?)?;
     let doc: super::KernelDocument = quick_xml::de::from_str(&xml)
         .map_err(|error| XilinxError::VitisLink(format!("cannot parse XO kernel.xml: {error}")))?;
     if doc.kernel.name != job.kernel_name {
-        return Ok(aliases);
+        return Ok(crate::connectivity::vitis_link_config(text));
     }
-    let args = doc.kernel.args.args;
-    let mut counts = BTreeMap::new();
+    let args = &doc.kernel.args.args;
+    let mut masters = BTreeMap::<&str, _>::new();
+    for arg in args.iter().filter(|arg| arg.address_qualifier == 1) {
+        let (first, _) = masters.entry(&arg.name).or_insert((arg, 0usize));
+        if first.port != arg.port {
+            return link_error(format!(
+                "kernel argument `{}` names both `{}` and `{}`",
+                arg.name, first.port, arg.port
+            ));
+        }
+    }
     let ports = doc.kernel.ports.ports.iter().map(|port| &port.name);
     for name in args.iter().map(|arg| &arg.name).chain(ports) {
-        *counts.entry(name).or_insert(0usize) += 1;
-    }
-    for arg in &args {
-        if arg.address_qualifier != 1 || counts[&arg.name] == 1 {
-            continue;
-        }
-        if let Some(previous) = aliases.insert(arg.name.clone(), arg.port.clone()) {
-            if previous != arg.port {
-                return link_error(format!(
-                    "kernel argument `{}` names both `{previous}` and `{}`",
-                    arg.name, arg.port
-                ));
-            }
+        if let Some((_, count)) = masters.get_mut(name.as_ref()) {
+            *count += 1;
         }
     }
-    Ok(aliases)
+    drop(doc.kernel.ports);
+    let physical = |kernel: &str, name: &str| {
+        let &(arg, count) = masters.get(name)?;
+        (kernel == job.kernel_name && count > 1).then_some(arg.port.as_ref())
+    };
+    Ok(crate::connectivity::rewrite_vitis_sp(text, physical))
 }
 
 /// Run one link and return the routed kernel timing if implemented.
@@ -573,13 +575,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
     let config_stage;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
-        let aliases = memory_aliases(&job)?;
-        let linked = crate::connectivity::rewrite_vitis_sp(&text, |kernel, name| {
-            aliases
-                .get(name)
-                .filter(|_| kernel == job.kernel_name)
-                .map(String::as_str)
-        });
+        let linked = linked_config(&job, &text)?;
         if linked != text {
             config_stage = files.scratch(&job.work_dir, &[LINK_CONFIG_NAME])?;
             job.connectivity_config = Some(stage_file(
@@ -1149,7 +1145,8 @@ ap_clk             -0.100       -1.000
         let config = fixture.job.connectivity_config.clone().expect("config");
         let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
             .replace("VecAdd", "Top")
-            .replace(r#"arg name="a""#, r#"arg name="chan_0""#)
+            // The memory and scalar names collide after XML decoding.
+            .replace(r#"arg name="a""#, r#"arg name="chan_&#48;""#)
             .replace(r#"arg name="b""#, r#"arg name="m_axi_a""#)
             .replace(r#"arg name="n""#, r#"arg name="chan_0""#);
         crate::util::write_xo(&fixture.job.xo, &[("Top/kernel.xml", &xml)]);

@@ -5,6 +5,7 @@ pub mod slash;
 pub mod vitis;
 pub mod vivado;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -16,52 +17,55 @@ use vitis::timing::KernelTiming;
 
 /// Packaged `kernel.xml` declarations shared by the Vitis and SLASH linkers.
 #[derive(Debug, Deserialize)]
-struct KernelDocument {
-    kernel: KernelMetadata,
+struct KernelDocument<'a> {
+    #[serde(borrow)]
+    kernel: KernelMetadata<'a>,
 }
 
 #[derive(Debug, Deserialize)]
-struct KernelMetadata {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@hwControlProtocol")]
-    hw_control_protocol: String,
-    ports: PortList,
-    args: ArgList,
+struct KernelMetadata<'a> {
+    #[serde(rename = "@name", borrow)]
+    name: Cow<'a, str>,
+    #[serde(rename = "@hwControlProtocol", borrow)]
+    hw_control_protocol: Cow<'a, str>,
+    #[serde(borrow)]
+    ports: PortList<'a>,
+    #[serde(borrow)]
+    args: ArgList<'a>,
 }
 
 #[derive(Debug, Deserialize)]
-struct PortList {
-    #[serde(rename = "port", default)]
-    ports: Vec<PhysicalPort>,
+struct PortList<'a> {
+    #[serde(rename = "port", default, borrow)]
+    ports: Vec<PhysicalPort<'a>>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
-struct PhysicalPort {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@mode")]
-    mode: String,
+struct PhysicalPort<'a> {
+    #[serde(rename = "@name", borrow)]
+    name: Cow<'a, str>,
+    #[serde(rename = "@mode", borrow)]
+    mode: Cow<'a, str>,
     #[serde(rename = "@dataWidth")]
     data_width: u32,
 }
 
 #[derive(Debug, Deserialize)]
-struct ArgList {
-    #[serde(rename = "arg", default)]
-    args: Vec<KernelArgument>,
+struct ArgList<'a> {
+    #[serde(rename = "arg", default, borrow)]
+    args: Vec<KernelArgument<'a>>,
 }
 
 #[derive(Debug, Deserialize)]
-struct KernelArgument {
-    #[serde(rename = "@name")]
-    name: String,
+struct KernelArgument<'a> {
+    #[serde(rename = "@name", borrow)]
+    name: Cow<'a, str>,
     #[serde(rename = "@addressQualifier")]
     address_qualifier: u8,
-    #[serde(rename = "@port")]
-    port: String,
-    #[serde(rename = "@type")]
-    ctype: String,
+    #[serde(rename = "@port", borrow)]
+    port: Cow<'a, str>,
+    #[serde(rename = "@type", borrow)]
+    ctype: Cow<'a, str>,
 }
 
 /// A routed PL kernel measurement and the report it came from.

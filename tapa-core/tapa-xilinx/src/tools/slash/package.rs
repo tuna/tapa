@@ -95,7 +95,7 @@ fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
             kernel.name
         )));
     }
-    let physical_ports = kernel_port_index(kernel.ports.ports.iter().map(|p| (p.name.as_str(), p)))
+    let physical_ports = kernel_port_index(kernel.ports.ports.iter().map(|p| (p.name.as_ref(), p)))
         .map_err(slash_error)?;
     let mut ports = Vec::new();
     for arg in kernel.args.args {
@@ -103,7 +103,7 @@ fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
             continue;
         }
         let physical = physical_ports
-            .get(arg.port.as_str())
+            .get(arg.port.as_ref())
             .filter(|p| p.mode == "master")
             .ok_or_else(|| {
                 slash_error(format!(
@@ -118,15 +118,15 @@ fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
             ))
         })?;
         ports.push(KernelXmlPort {
-            name: arg.name,
+            name: arg.name.into_owned(),
             category: PortCategory::MAxi,
             width: physical.data_width,
             port: base.to_string(),
-            ctype: arg.ctype,
+            ctype: arg.ctype.into_owned(),
         });
     }
     Ok(KernelXmlArgs {
-        top_name: kernel.name,
+        top_name: kernel.name.into_owned(),
         ports,
     })
 }
@@ -138,8 +138,8 @@ mod tests {
 
     #[test]
     fn shared_bundles_require_one_physical_width() {
-        let xml =
-            include_str!("../../../testdata/slash/vadd-kernel.xml").replace("m_axi_b", "m_axi_a");
+        let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
+            .replace("m_axi_b", "m_axi_&#97;");
         let shared = parse_kernel_xml(&xml).expect("two arguments sharing one memory");
         assert_eq!(shared.ports[1].compiled_port(), "m_axi_a");
         let conflict = xml.replacen("dataWidth=\"32\"", "dataWidth=\"512\"", 1);
