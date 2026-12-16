@@ -26,18 +26,9 @@ namespace {
 using ::testing::HasSubstr;
 using ::testing::Not;
 
+using test_support::Analyze;
+using test_support::Rewrite;
 using test_support::TreePipelineRun;
-
-// One clean single-TU run over `code`, top `top`: the mirrored TU the way
-// tapacc writes it.
-std::string Rewrite(const std::string& name, const std::string& code,
-                    const std::string& top) {
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/" + name + ".cpp", code}}, top);
-  EXPECT_TRUE(run.ok);
-  EXPECT_EQ(run.files.size(), 1u) << "one TU, no includes";
-  return run.files.at(name + ".cpp");
-}
 
 std::string RewriteVadd() {
   return test_support::VectorAdd().files.at("vadd.cpp");
@@ -49,7 +40,7 @@ TEST(Rewrite, DeepExpressionBeforePragma) {
   std::string body = "void Top(int x) { (void)sizeof(x";
   for (int i = 0; i < 8192; ++i) body += "+x";
   body += R"tapa(); [[tapa::partition("complete")]] int values[4]; })tapa";
-  const auto code = Rewrite("deep", body, "Top");
+  const auto code = Rewrite("deep", body);
   EXPECT_THAT(code,
               HasSubstr("array_partition variable = values type = complete"));
 }
@@ -231,8 +222,7 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
 // nests in the user's, and Vitis HLS rejects every `hls::stream` after
 // it: the includes go at file scope, ahead of the outermost block.
 TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/scoped.cpp", R"cpp(
+  const TreePipelineRun run = Analyze("scoped", R"tapa(
           namespace outer {
           namespace inner {
           void Copy(tapa::istream<int>& in, tapa::ostream<int>& out) {
@@ -243,8 +233,8 @@ TEST(Rewrite, VitisStreamHeadersGoAtFileScope) {
           }
           }  // namespace inner
           }  // namespace outer
-        )cpp"}},
-      "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
+        )tapa",
+                                      "Top", {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const std::string& code = run.files.at("scoped.cpp");
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<32, 0, 0, 0> >& in"));
@@ -318,9 +308,8 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
       tapa::task().invoke(Copy, in, out);
     }
   )cpp";
-  const TreePipelineRun stray = test_support::RunTreePipeline(
-      {{"/proj/src/stray.cpp", kStray}}, "Top", {}, {"-std=c++17"}, {}, {},
-      FlowTarget::kXilinxVitis);
+  const TreePipelineRun stray =
+      Analyze("stray", kStray, "Top", {}, FlowTarget::kXilinxVitis);
   EXPECT_FALSE(stray.ok);
   EXPECT_THAT(stray.builder.errors(),
               ::testing::Contains(
@@ -345,9 +334,8 @@ void Top([[tapa::ring(SLOTS)]] tapa::istream<float>& in,
   for (const std::string slots : {"0", "3", "12", "1UL << 31"}) {
     std::string code = kRingOf;
     code.replace(code.find("SLOTS"), 5, slots);
-    const TreePipelineRun run = test_support::RunTreePipeline(
-        {{"/proj/src/ring_slots.cpp", code}}, "Top", {}, {"-std=c++17"}, {}, {},
-        FlowTarget::kXilinxVitis);
+    const TreePipelineRun run =
+        Analyze("ring_slots", code, "Top", {}, FlowTarget::kXilinxVitis);
     EXPECT_FALSE(run.ok) << slots;
     ASSERT_EQ(run.builder.errors().size(), 1u) << slots;
     EXPECT_THAT(run.builder.errors().front(),
@@ -431,7 +419,7 @@ constexpr char kAttrs[] = R"cpp(
 )cpp";
 
 TEST(Rewrite, StmtAttrsLowerToPragmas) {
-  const std::string code = Rewrite("attrs", kAttrs, "Top");
+  const std::string code = Rewrite("attrs", kAttrs);
   // An `if` region takes the pragma INSIDE its braces: before the `if`
   // would hand the constraint to the enclosing region instead. The
   // pragma's synthetic lead line sits between the `{` and the pragma.
@@ -480,7 +468,7 @@ TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
       [[using tapa: pipeline]] for (int i = 0; i < 4; ++i) { values[i] = n; }
     }
   )tapa";
-  const auto code = Rewrite("attribute_scope", kCode, "Top");
+  const auto code = Rewrite("attribute_scope", kCode);
   EXPECT_THAT(code, Not(HasSubstr("using")));
   EXPECT_THAT(code, HasSubstr("[[maybe_unused]]"));
   EXPECT_THAT(code, HasSubstr("HLS array_partition variable = values"));
@@ -489,7 +477,7 @@ TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
 }
 
 TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
-  const std::string code = Rewrite("attrs", kAttrs, "Top");
+  const std::string code = Rewrite("attrs", kAttrs);
   EXPECT_THAT(
       code,
       HasSubstr(
@@ -561,8 +549,7 @@ TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
        }) {
     const std::string code = "void Top() { int v[4]; [[tapa::" + attr +
                              "]] for (int i=0; i<4; ++i) v[i] = i; }";
-    const auto run =
-        test_support::RunTreePipeline({{"/proj/src/wide.cpp", code}});
+    const auto run = Analyze("wide", code);
     EXPECT_FALSE(run.ok) << attr;
     ASSERT_FALSE(run.diags.empty()) << attr;
     EXPECT_THAT(run.diags.front(), HasSubstr("narrow string literal"));
@@ -573,8 +560,7 @@ TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
   const auto reject = [](const std::string& args, const char* diagnostic) {
     const std::string code =
         "void Top() { [[tapa::partition(" + args + ")]] int values[16]; }";
-    const auto run =
-        test_support::RunTreePipeline({{"/proj/src/partition.cpp", code}});
+    const auto run = Analyze("partition", code);
     EXPECT_FALSE(run.ok) << args;
     ASSERT_FALSE(run.diags.empty()) << args;
     EXPECT_THAT(run.diags.front(), HasSubstr(diagnostic));
@@ -591,12 +577,11 @@ TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
 // the rewrite rejects it where it is written instead of letting the raw
 // text reach the vendor.
 TEST(Rewrite, PipelineOnDeclarationIsRejected) {
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/pipedecl.cpp", R"cpp(
+  const TreePipelineRun run = Analyze("pipedecl", R"tapa(
           [[tapa::pipeline(2)]] void Task(tapa::ostream<float>& out);
           void Task(tapa::ostream<float>& out) { out.write(1.f); }
           void Top(tapa::ostream<float>& out) { tapa::task().invoke(Task, out); }
-        )cpp"}});
+        )tapa");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_THAT(run.diags.front(), HasSubstr("on a function declaration"));
@@ -666,16 +651,15 @@ void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
 }
 
 TEST(Rewrite, GeneratedControlsPreserveExistingParameterNames) {
-  const auto run = test_support::RunTreePipeline(
-      {{"/proj/src/controls.cpp", R"tapa(
+  const auto run = Analyze("controls", R"tapa(
 void Leaf(tapa::mmap<int> m, [[tapa::frame(4)]] tapa::istream<int>& in) {}
 void Top(tapa::mmap<int> a, int a_offset, int, tapa::istream<int>&, int);
 void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset_tapa,
          tapa::istream<int>& q, int q_kernel_frames) {
   tapa::task().invoke(Leaf, mem, q);
 }
-)tapa"}},
-      "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
+)tapa",
+                           "Top", {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const auto& code = run.files.at("controls.cpp");
   EXPECT_THAT(code,
@@ -852,8 +836,7 @@ TEST(Rewrite, SharedWrapperDoesNotRequireALaterTypeAlias) {
 // Clang gives every element of an expanded pack the same source name.
 // The graph, invoke bindings and concrete HLS wrapper need distinct ports.
 TEST(Rewrite, ExpandedPacksHaveDistinctPorts) {
-  const auto run =
-      test_support::RunTreePipeline({{"/proj/src/packs.cpp", R"tapa(
+  const auto run = Analyze("packs", R"tapa(
 template <class... T>
 void Leaf(int values_1, tapa::istream<T>&... values, int sep,
           tapa::ostream<T>&... rhs, int tail) {}
@@ -861,7 +844,7 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
          tapa::ostream<int>& c, tapa::ostream<int>& d) {
   tapa::task().invoke(Leaf<int, int>, 7, a, b, 3, c, d, 4);
 }
-)tapa"}});
+)tapa");
   ASSERT_TRUE(run.ok);
   const auto& children = run.Upper("Top").instances;
   ASSERT_EQ(children.size(), 1u);
@@ -892,8 +875,7 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
 // rejected as a redefinition of the primary, or, without a defined
 // primary, rewritten as a non-inlined helper.
 TEST(Rewrite, ExplicitlySpecializedLeafIsATaskBody) {
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/explicit_leaf.cpp", R"tapa(
+  const TreePipelineRun run = Analyze("explicit_leaf", R"tapa(
 template <int K>
 void Scale(tapa::istream<int>& in, tapa::ostream<int>& out) {
   out.write(in.read() * K);
@@ -906,7 +888,7 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
   tapa::stream<int> mid;
   tapa::task().invoke(Scale<2>, in, mid).invoke(Scale<3>, mid, out);
 }
-)tapa"}});
+)tapa");
   ASSERT_TRUE(run.ok);
   std::map<std::string, std::string> readable;
   const nlohmann::json graph = run.Graph();
@@ -937,8 +919,7 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
 // and its mangled wrapper is the shell every upper task has, memory ports
 // as base addresses.
 TEST(Rewrite, ExplicitlySpecializedUpperIsAShellWrapper) {
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/explicit_upper.cpp", R"tapa(
+  const TreePipelineRun run = Analyze("explicit_upper", R"tapa(
 void Fill(tapa::mmap<int> m, tapa::ostream<int>& out) {}
 template <int K>
 void Load(tapa::mmap<int> m, tapa::ostream<int>& out);
@@ -949,7 +930,7 @@ void Load<0>(tapa::mmap<int> m, tapa::ostream<int>& out) {
 void Top(tapa::mmap<int> m, tapa::ostream<int>& out) {
   tapa::task().invoke(Load<0>, m, out);
 }
-)tapa"}});
+)tapa");
   ASSERT_TRUE(run.ok);
   std::string load;
   const nlohmann::json graph = run.Graph();
@@ -997,8 +978,7 @@ constexpr char kLeakedAttr[] = R"cpp(
 // must not be silenced by what the first already reported.
 TEST(Rewrite, AttrThatCannotLowerIsAnError) {
   for (int pass = 0; pass < 2; ++pass) {
-    const TreePipelineRun run = test_support::RunTreePipeline(
-        {{"/proj/src/leak.cpp", kLeakedAttr}}, "LeakTop");
+    const TreePipelineRun run = Analyze("leak", kLeakedAttr, "LeakTop");
     EXPECT_FALSE(run.ok) << "pass " << pass;
     ASSERT_EQ(run.diags.size(), 1u) << "pass " << pass;
     EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
@@ -1069,22 +1049,20 @@ TEST(Rewrite, TapaNameInsideAnotherAttrArgumentIsNotALeak) {
     void Leaf(tapa::istream<int>& in) { in.read(); }
     void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
   )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/nested_attr.cpp", kNested}});
+  const TreePipelineRun run = Analyze("nested_attr", kNested);
   EXPECT_TRUE(run.ok);
 }
 
 // A C++14 digit separator is no character literal: blanking from it to
 // the next quote used to hide a leaked attribute in between.
 TEST(Rewrite, DigitSeparatorsDoNotHideALeak) {
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/separator.cpp", R"cpp(
+  const TreePipelineRun run = Analyze("separator", R"tapa(
                                         constexpr int kLow = 1'000;
                                         [[tapa::partition("complete")]] void Leaf(tapa::istream<int>& in) { in.read(); }
                                         constexpr int kHigh = 2'000;
                                         constexpr char kQuote = u8'q';
                                         void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
-                                      )cpp"}});
+                                      )tapa");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
@@ -1102,14 +1080,12 @@ TEST(Rewrite, TargetTakesTheCliMappingValues) {
       tapa::task().invoke(Copy, in, out);
     }
   )cpp";
-  const TreePipelineRun hls =
-      test_support::RunTreePipeline({{"/proj/src/hls.cpp", kHls}}, "CopyTop");
+  const TreePipelineRun hls = Analyze("hls", kHls, "CopyTop");
   EXPECT_TRUE(hls.ok);
 
   const std::string retired = std::string(kHls).replace(
       std::string(kHls).find("\"hls\""), 5, "\"xilinx_vitis\"");
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/retired_target.cpp", retired}}, "CopyTop");
+  const TreePipelineRun run = Analyze("retired_target", retired, "CopyTop");
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
   EXPECT_THAT(run.diags.front(),
@@ -1148,8 +1124,7 @@ TEST(Rewrite, TargetOnADeclarationApplies) {
 }
 
 TEST(Rewrite, ConflictingTargetsOnDeclarationsAreAnError) {
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/conflict.cpp", R"cpp(
+  const TreePipelineRun run = Analyze("conflict", R"tapa(
           [[tapa::target("ignore")]] void Model(tapa::istream<float>& in,
                                                 tapa::ostream<float>& out);
           [[tapa::target("hls")]] void Model(tapa::istream<float>& in,
@@ -1159,7 +1134,7 @@ TEST(Rewrite, ConflictingTargetsOnDeclarationsAreAnError) {
           void Top(tapa::istream<float>& in, tapa::ostream<float>& out) {
             tapa::task().invoke(Model, in, out);
           }
-        )cpp"}});
+        )tapa");
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
   EXPECT_THAT(run.diags.front(),
@@ -1178,8 +1153,7 @@ TEST(Rewrite, UnknownTapaAttributeIsAnError) {
       tapa::task().invoke(Copy, in, out);
     }
   )cpp";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/retired.cpp", kRetired}}, "CopyTop");
+  const TreePipelineRun run = Analyze("retired", kRetired, "CopyTop");
   EXPECT_FALSE(run.ok);
   ASSERT_FALSE(run.diags.empty());
   EXPECT_THAT(run.diags.front(),
@@ -1266,13 +1240,7 @@ TEST(Rewrite, ForwardDeclaredHelperGetsOneStreamPragma) {
 
   // The depth walk must also reach declarations inside initializers.
   EXPECT_THAT(code, HasSubstr("HLS stream variable = inner._ depth = 8"));
-  const std::string pragma = "HLS stream variable = s";
-  size_t count = 0;
-  for (size_t pos = code.find(pragma); pos != std::string::npos;
-       pos = code.find(pragma, pos + pragma.size())) {
-    ++count;
-  }
-  EXPECT_EQ(count, 1u) << code;
+  EXPECT_EQ(llvm::StringRef(code).count("HLS stream variable = s"), 1u) << code;
 }
 
 // Declaration-only TUs close the wrapper at the semicolon, without

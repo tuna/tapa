@@ -79,6 +79,16 @@ TreePipelineRun RunTreePipeline(
     std::map<std::string, SynthTarget> task_targets = {},
     FlowTarget flow = FlowTarget::kXilinxHls);
 
+// Analyze one virtual /proj/src/<name>.cpp with the production pipeline.
+TreePipelineRun Analyze(const std::string& name, const std::string& code,
+                        const std::string& top = "Top",
+                        std::map<std::string, SynthTarget> targets = {},
+                        FlowTarget flow = FlowTarget::kXilinxHls);
+
+// Run one source file and return its entire rewritten text.
+std::string Rewrite(const std::string& name, const std::string& code,
+                    const std::string& top = "Top");
+
 // Run one vector-add design through both graph construction and rewriting.
 TreePipelineRun VectorAdd();
 

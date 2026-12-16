@@ -4,13 +4,13 @@
 // the rewritten tree that the AI Engine compiler builds.
 
 #include <algorithm>
-#include <map>
 #include <string>
 #include <vector>
 
 #include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "nlohmann/json.hpp"
 
 #include "tree_pipeline.h"
@@ -21,33 +21,15 @@ namespace {
 using ::testing::HasSubstr;
 using ::testing::Not;
 
+using test_support::Analyze;
+using test_support::Rewrite;
 using test_support::TreePipelineRun;
 using test_support::VirtualTu;
 
-TreePipelineRun Analyze(const std::string& name, const std::string& code,
-                        std::map<std::string, SynthTarget> task_targets = {}) {
-  return test_support::RunTreePipeline({{"/proj/src/" + name + ".cpp", code}},
-                                       "Top", {}, {"-std=c++17"}, {},
-                                       std::move(task_targets));
-}
-
-size_t CountOccurrences(const std::string& text, const std::string& needle) {
-  size_t count = 0, pos = 0;
-  while ((pos = text.find(needle, pos)) != std::string::npos) {
-    ++count;
-    ++pos;
-  }
-  return count;
-}
-
 bool AnyDiagContains(const TreePipelineRun& run, const std::string& needle) {
-  for (const std::string& diag : run.diags) {
-    if (diag.find(needle) != std::string::npos) return true;
-  }
-  for (const std::string& error : run.builder.errors()) {
-    if (error.find(needle) != std::string::npos) return true;
-  }
-  return false;
+  const auto contains =
+      ::testing::Matches(::testing::Contains(HasSubstr(needle)));
+  return contains(run.diags) || contains(run.builder.errors());
 }
 
 // A PL loader feeding an AI Engine adder; `kAdd` is spliced in.
@@ -187,8 +169,9 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
   EXPECT_EQ(task->at("aie_entry"), "design::" + task.key());
   EXPECT_THAT(code, HasSubstr("TAPA_AIE_INLINE void " + task.key()));
   EXPECT_THAT(code, HasSubstr("::Read<int>(in);"));
-  EXPECT_EQ(CountOccurrences(code, "tapa::aie::frame_t<tapa::istream<T>, 8>&"),
-            2u)
+  EXPECT_EQ(
+      llvm::StringRef(code).count("tapa::aie::frame_t<tapa::istream<T>, 8>&"),
+      2u)
       << code;
   EXPECT_THAT(code, HasSubstr("tapa::aie::frame_t<tapa::istream<T>, 8>& in"));
   EXPECT_THAT(code, HasSubstr("tapa::aie::frame_t<tapa::istream<int>, 8>& in"));
@@ -279,8 +262,8 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
   EXPECT_EQ(mover["srcs"], nlohmann::json::array({"owner.cpp"}));
   EXPECT_EQ(tasks["Top"]["srcs"],
             nlohmann::json::array({"owner.cpp", "top.cpp"}));
-  EXPECT_EQ(CountOccurrences(run.files.at("store.h"),
-                             "void tapa_mover_Store_dst_writes("),
+  EXPECT_EQ(llvm::StringRef(run.files.at("store.h"))
+                .count("void tapa_mover_Store_dst_writes("),
             1u);
   // Only the top instantiates Load. The mover follows its wrapper.
   EXPECT_THAT(run.files.at("top.cpp"),
@@ -314,7 +297,7 @@ TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {
   ASSERT_TRUE(run.ok);
   const auto& code = run.files.at("top.cpp");
   // One memory on the wrapper, plus a memory and a payload on each mover.
-  EXPECT_EQ(CountOccurrences(code, "::device::Word>"), 5u);
+  EXPECT_EQ(llvm::StringRef(code).count("::device::Word>"), 5u);
   EXPECT_THAT(
       code,
       HasSubstr("ostream<tapa::internal::memory_beat<::device::Word>>& data"));
@@ -327,8 +310,7 @@ TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {
 // of the PL kernel that carries its frame arguments through rings where
 // only PL drives the graph (a VCK5000); synth picks one per platform.
 TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/pl_kernel.cpp", R"cpp(
+  const TreePipelineRun run = Analyze("pl_kernel", R"tapa(
           void Turn([[tapa::frame(64)]] tapa::istream<float>& in,
                     [[tapa::frame(64)]] tapa::ostream<float>& out, int n) {
             for (int i = 0; i < n * 64; ++i) out.write(in.read());
@@ -338,8 +320,8 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
                    [[tapa::ring(8)]] tapa::ostreams<float, 2>& cols, int n) {
             tapa::task().invoke<0, 2>(Turn, rows, cols, n);
           }
-        )cpp"}},
-      "Top", {}, {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
+        )tapa",
+                                      "Top", {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const nlohmann::json top = run.Graph()["tasks"]["Top"];
   EXPECT_EQ(top["synth"], "aie");
@@ -377,22 +359,18 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
 }
 
 TEST(AieTest, PipelineUnrollsNestedLoops) {
-  const TreePipelineRun automatic = Analyze(
-      "nested_pipeline", Design(R"cpp(
+  const auto automatic_tu = Rewrite("nested_pipeline", Design(R"tapa(
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           [[tapa::pipeline]] for (int i = 0; i < n; ++i) {
             for (int j = 0; j < 4; ++j) c.write(a.read());
           }
         }
-      )cpp"));
-  ASSERT_TRUE(automatic.ok);
-  const std::string& automatic_tu = automatic.files.at("nested_pipeline.cpp");
+      )tapa"));
   EXPECT_THAT(automatic_tu, HasSubstr("chess_prepare_for_pipelining"));
-  EXPECT_EQ(CountOccurrences(automatic_tu, "chess_flatten_loop"), 1);
+  EXPECT_EQ(llvm::StringRef(automatic_tu).count("chess_flatten_loop"), 1);
 
-  const TreePipelineRun explicit_unroll = Analyze(
-      "nested_explicit_unroll", Design(R"cpp(
+  const auto explicit_unroll = Rewrite("nested_explicit_unroll", Design(R"tapa(
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           [[tapa::pipeline]] for (int i = 0; i < n; ++i) {
@@ -400,17 +378,12 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
               c.write(a.read());
           }
         }
-      )cpp"));
-  ASSERT_TRUE(explicit_unroll.ok);
-  EXPECT_EQ(
-      CountOccurrences(explicit_unroll.files.at("nested_explicit_unroll.cpp"),
-                       "chess_flatten_loop"),
-      1);
+      )tapa"));
+  EXPECT_EQ(llvm::StringRef(explicit_unroll).count("chess_flatten_loop"), 1);
 
   // The unbraced j loop is itself the pipeline body. Only the nearest
   // pipeline should unroll the innermost loop, even below a partial unroll.
-  const TreePipelineRun nested = Analyze(
-      "nested_pipelines", Design(R"cpp(
+  const auto loops = Rewrite("nested_pipelines", Design(R"tapa(
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           [[tapa::pipeline]] for (int i = 0; i < n; ++i)
@@ -422,50 +395,37 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
               }
             }
         }
-      )cpp"));
-  ASSERT_TRUE(nested.ok);
-  const auto& loops = nested.files.at("nested_pipelines.cpp");
+      )tapa"));
   EXPECT_THAT(loops, HasSubstr("++j) chess_flatten_loop {"));
-  EXPECT_EQ(CountOccurrences(loops, "chess_prepare_for_pipelining"), 2);
-  EXPECT_EQ(CountOccurrences(loops, "chess_unroll_loop(2)"), 1);
-  EXPECT_EQ(CountOccurrences(loops, "chess_flatten_loop"), 3) << loops;
+  EXPECT_EQ(llvm::StringRef(loops).count("chess_prepare_for_pipelining"), 2);
+  EXPECT_EQ(llvm::StringRef(loops).count("chess_unroll_loop(2)"), 1);
+  EXPECT_EQ(llvm::StringRef(loops).count("chess_flatten_loop"), 3) << loops;
 
   // A function-level pipeline has no chess form: ignored, like other
   // HLS-only attributes, so a portable source still builds.
-  const TreePipelineRun function_level = Analyze(
-      "function_pipeline", Design(R"cpp(
+  const auto function_level = Rewrite("function_pipeline", Design(R"tapa(
         [[tapa::target("aie")]] [[tapa::pipeline]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           for (int i = 0; i < n; ++i) c.write(a.read());
         }
-      )cpp"));
-  ASSERT_TRUE(function_level.ok);
-  EXPECT_THAT(function_level.files.at("function_pipeline.cpp"),
-              Not(HasSubstr("chess_prepare_for_pipelining")));
+      )tapa"));
+  EXPECT_THAT(function_level, Not(HasSubstr("chess_prepare_for_pipelining")));
 }
 
 TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
-  const TreePipelineRun run = Analyze(
-      "pl_only_attrs", Design(R"cpp(
-        [[tapa::target("aie")]]
+  const std::string add = R"tapa(
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           [[tapa::partition("complete")]] float bias[4] = {};
           [[tapa::pipeline]] [[tapa::dependence("c")]]
           for (int i = 0; i < n; ++i)
             c.write(a.read() + bias[i % 4]);
         }
-      )cpp"));
+      )tapa";
+  const auto run = Analyze("pl_only_attrs",
+                           Design("\n        [[tapa::target(\"aie\")]]" + add));
   ASSERT_TRUE(run.ok);
-  const TreePipelineRun pl = Analyze(
-      "pl_only_attrs_hls", Design(R"cpp(
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-          [[tapa::partition("complete")]] float bias[4] = {};
-          [[tapa::pipeline]] [[tapa::dependence("c")]]
-          for (int i = 0; i < n; ++i)
-            c.write(a.read() + bias[i % 4]);
-        }
-      )cpp"),
-      {{"Add", SynthTarget::HLS}});
+  const auto pl = Analyze("pl_only_attrs_hls", Design(add), "Top",
+                          {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok);
   const std::string& tu = pl.files.at("pl_only_attrs_hls.cpp");
   EXPECT_THAT(tu, HasSubstr("HLS array_partition"));
@@ -475,8 +435,7 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
 }
 
 TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
-  const TreePipelineRun run = Analyze(
-      "tripcount", Design(R"cpp(
+  const auto tu = Rewrite("tripcount", Design(R"tapa(
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
           [[tapa::pipeline]] [[tapa::tripcount(1, 4)]]
@@ -484,12 +443,10 @@ TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
             c.write(a.read());
           [[tapa::tripcount(2, 8)]] { c.write(a.read()); }
         }
-      )cpp"));
-  ASSERT_TRUE(run.ok);
-  const std::string& tu = run.files.at("tripcount.cpp");
+      )tapa"));
   EXPECT_THAT(tu,
               HasSubstr("chess_loop_range(1, 4) chess_prepare_for_pipelining"));
-  EXPECT_EQ(CountOccurrences(tu, "chess_loop_range"), 1)
+  EXPECT_EQ(llvm::StringRef(tu).count("chess_loop_range"), 1)
       << "a region is not a loop: " << tu;
   EXPECT_THAT(tu, Not(HasSubstr("[[tapa::tripcount")));
 }
@@ -505,7 +462,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
   // Mapped to PL, the same source builds there; its frame stays in the graph
   // as the channel contract every target checks.
   const TreePipelineRun pl =
-      Analyze("map_hls", Design(add), {{"Add", SynthTarget::HLS}});
+      Analyze("map_hls", Design(add), "Top", {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok);
   const nlohmann::json pl_add = pl.Graph()["tasks"]["Add"];
   EXPECT_EQ(pl_add["synth"], "hls");
@@ -517,7 +474,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
           for (int i = 0; i < n; ++i) c.write(a.read());
         }
       )cpp"),
-      {{"Add", SynthTarget::Aie}});
+      "Top", {{"Add", SynthTarget::Aie}});
   ASSERT_TRUE(aie.ok);
   EXPECT_EQ(aie.Graph()["tasks"]["Add"]["synth"], "aie");
   // With no attribute before `void`, the guard and the inline marker share
@@ -529,7 +486,7 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
       << mapped;
 
   const TreePipelineRun typo =
-      Analyze("map_typo", Design(add), {{"Ad", SynthTarget::Aie}});
+      Analyze("map_typo", Design(add), "Top", {{"Ad", SynthTarget::Aie}});
   EXPECT_FALSE(typo.ok);
   EXPECT_TRUE(AnyDiagContains(typo, "--target maps 'Ad'"));
 
@@ -540,8 +497,8 @@ TEST(AieTest, MappingWinsOverTheAttributeAndNamesARealTask) {
     void Spare(tapa::istream<float>& a, tapa::ostream<float>& c) {}
   )cpp";
   for (const char* name : {"Scale", "Spare"}) {
-    const TreePipelineRun unreached =
-        Analyze("map_unreached", Design(extra), {{name, SynthTarget::Aie}});
+    const TreePipelineRun unreached = Analyze(
+        "map_unreached", Design(extra), "Top", {{name, SynthTarget::Aie}});
     EXPECT_FALSE(unreached.ok) << name;
     ASSERT_EQ(unreached.builder.errors().size(), 1u) << name;
     EXPECT_THAT(
@@ -600,7 +557,7 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
           tapa::task().invoke(Add, a, mid, n).invoke(Model, mid, c, n);
         }
       )cpp",
-      {{"Add", SynthTarget::Ignore}, {"Model", SynthTarget::Aie}});
+      "Top", {{"Add", SynthTarget::Ignore}, {"Model", SynthTarget::Aie}});
   ASSERT_TRUE(swapped.ok) << swapped.json;
   EXPECT_EQ(swapped.Graph()["tasks"]["Inc"]["synth"], "aie");
 
@@ -748,7 +705,7 @@ TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
 }
 
 TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
-  const TreePipelineRun run = Analyze("mixed_template", R"cpp(
+  const auto tu = Rewrite("mixed_template", R"tapa(
     template <typename T>
     [[tapa::pipeline]] void Pass(tapa::istream<T>& in, tapa::ostream<T>& out) {
       [[tapa::pipeline]] for (int i = 0; i < 1; ++i)
@@ -773,9 +730,7 @@ TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
           .invoke(Pass<int>, ai, bi)
           .invoke(SinkI, bi);
     }
-  )cpp");
-  ASSERT_TRUE(run.ok);
-  const std::string& tu = run.files.at("mixed_template.cpp");
+  )tapa");
   EXPECT_THAT(tu, HasSubstr("#elif "));
   EXPECT_THAT(tu, Not(HasSubstr("[[tapa::pipeline")));
   EXPECT_THAT(tu, HasSubstr("TAPA_AIE_INLINE void Pass"));
@@ -784,8 +739,7 @@ TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
 }
 
 TEST(AieTest, HelpersGetTargetVariants) {
-  const TreePipelineRun run = Analyze(
-      "helper_pipeline", Design(R"cpp(
+  const auto tu = Rewrite("helper_pipeline", Design(R"tapa(
         void Copy(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
           [[tapa::pipeline]] for (int i = 0; i < n; ++i)
             out.write(in.read());
@@ -794,9 +748,7 @@ TEST(AieTest, HelpersGetTargetVariants) {
         void Add(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
           Copy(in, out, n);
         }
-      )cpp"));
-  ASSERT_TRUE(run.ok);
-  const std::string& tu = run.files.at("helper_pipeline.cpp");
+      )tapa"));
   const auto first = tu.find("void Copy(");
   const auto second = tu.rfind("void Copy(");
   const auto guard = tu.rfind("#ifdef TAPA_TARGET_AIE_", first);
@@ -811,7 +763,7 @@ TEST(AieTest, HelpersGetTargetVariants) {
   EXPECT_LT(pl, second) << tu;
   EXPECT_LT(second, end) << tu;
   EXPECT_NE(end, std::string::npos) << tu;
-  EXPECT_EQ(CountOccurrences(tu, "void Copy("), 2u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("void Copy("), 2u) << tu;
 }
 
 // The leaf TU sees no top declaration. Both TUs still need the same
@@ -867,7 +819,7 @@ TEST(AieTest, RecursiveUpperTasksAreRejectedInsteadOfLooping) {
 // token stream"): the copies now compose macro edits into splices of their
 // own.
 TEST(AieTest, HelperVariantsRewriteThroughMacros) {
-  const TreePipelineRun run = Analyze("helper_macro", Design(R"tapa(
+  const auto tu = Rewrite("helper_macro", Design(R"tapa(
 #define PIPE [[tapa::pipeline]]
 #define VALUE(name) int name() { return 1; }
 #define BOTH VALUE(First) VALUE(Second)
@@ -891,29 +843,28 @@ TEST(AieTest, HelperVariantsRewriteThroughMacros) {
           Copy(a, c, n);
         }
       )tapa"));
-  ASSERT_TRUE(run.ok);
-  const std::string& tu = run.files.at("helper_macro.cpp");
   // First and Second come from one invocation and share one guard.
   // A constructor initializer list needs a body in every branch.
   const auto macros = tu.find("#define PIPE ");
   ASSERT_NE(macros, std::string::npos) << tu;
-  EXPECT_EQ(CountOccurrences(tu.substr(macros), "#ifdef TAPA_TARGET_AIE_"), 4u)
+  EXPECT_EQ(llvm::StringRef(tu).substr(macros).count("#ifdef TAPA_TARGET_AIE_"),
+            4u)
       << tu;
   EXPECT_THAT(tu, HasSubstr("chess_prepare_for_pipelining"));
   EXPECT_THAT(tu, HasSubstr("_Pragma(\"HLS pipeline\")"));
   EXPECT_THAT(tu, Not(HasSubstr("PIPE for")));
   EXPECT_THAT(tu, Not(HasSubstr("[[tapa::pipeline(2)]]")));
-  EXPECT_EQ(CountOccurrences(tu, "out.write(in.read() + 1)"), 2u) << tu;
-  EXPECT_EQ(CountOccurrences(tu, "int First ( ) {"), 1u) << tu;
-  EXPECT_EQ(CountOccurrences(tu, "int Second ( ) {"), 1u) << tu;
-  EXPECT_EQ(CountOccurrences(tu, "int Sum() BODY"), 2u) << tu;
-  EXPECT_EQ(CountOccurrences(tu, "Counter() : value(Sum()) {"), 2u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("out.write(in.read() + 1)"), 2u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("int First ( ) {"), 1u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("int Second ( ) {"), 1u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("int Sum() BODY"), 2u) << tu;
+  EXPECT_EQ(llvm::StringRef(tu).count("Counter() : value(Sum()) {"), 2u) << tu;
 }
 
 // Both a guard over multiple helpers and a splice of a loop must include
 // the arguments following the alias. A partial splice runs ++next twice.
 TEST(AieTest, MacroAliasesConsumeTheirArgumentsOnce) {
-  const auto run = Analyze("alias", Design(R"tapa(
+  const auto tu = Rewrite("alias", Design(R"tapa(
 #define VALUE(name) int name() { return 1; }
 #define PAIR VALUE(First) VALUE
         PAIR(Second)
@@ -925,8 +876,6 @@ TEST(AieTest, MacroAliasesConsumeTheirArgumentsOnce) {
           STEP(++next);
         }
       )tapa"));
-  ASSERT_TRUE(run.ok);
-  const auto& tu = run.files.at("alias.cpp");
   EXPECT_THAT(tu, HasSubstr("#ifdef TAPA_TARGET_AIE_\nPAIR(Second)"));
   EXPECT_THAT(tu, HasSubstr("int Second ( ) {"));
   EXPECT_THAT(tu, HasSubstr("chess_prepare_for_pipelining"));
@@ -1145,7 +1094,7 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
   EXPECT_THAT(tu, Not(HasSubstr("[[tapa::frame")));
 
   const TreePipelineRun pl =
-      Analyze("decl_hls", code, {{"Add", SynthTarget::HLS}});
+      Analyze("decl_hls", code, "Top", {{"Add", SynthTarget::HLS}});
   ASSERT_TRUE(pl.ok);
   const nlohmann::json pl_add = pl.Graph()["tasks"]["Add"];
   EXPECT_EQ(pl_add["ports"][0]["frame"], 64);

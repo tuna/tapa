@@ -50,8 +50,26 @@ constexpr char kVadd[] = R"cpp(
   }
 )cpp";
 
+TreePipelineRun Analyze(const std::string& name, const std::string& code,
+                        const std::string& top,
+                        std::map<std::string, SynthTarget> targets,
+                        FlowTarget flow) {
+  return RunTreePipeline({{"/proj/src/" + name + ".cpp", code}}, top, {},
+                         {"-std=c++17"}, {}, std::move(targets), flow);
+}
+
+std::string Rewrite(const std::string& name, const std::string& code,
+                    const std::string& top) {
+  SCOPED_TRACE(name);
+  auto run = Analyze(name, code, top);
+  EXPECT_TRUE(run.ok);
+  EXPECT_TRUE(run.diags.empty()) << run.diags.front();
+  EXPECT_EQ(run.files.size(), 1u) << "one TU, no includes";
+  return std::move(run.files.at(name + ".cpp"));
+}
+
 TreePipelineRun VectorAdd() {
-  auto run = RunTreePipeline({{"/proj/src/vadd.cpp", kVadd}}, "VecAdd");
+  auto run = Analyze("vadd", kVadd, "VecAdd");
   EXPECT_TRUE(run.ok);
   EXPECT_EQ(run.files.size(), 1u);
   return run;

@@ -28,6 +28,8 @@ using ::testing::Not;
 
 // ── Test scaffolding ──────────────────────────────────────────────────────
 
+using test_support::Analyze;
+using test_support::Rewrite;
 using test_support::TreePipelineRun;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
@@ -86,11 +88,7 @@ void LoopTask(tapa::istream<float>& q, tapa::mmap<float> c,
       f) { q.read(); } FLUSH(f);
 }
 )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/loop.cpp", code}}, "LoopTop");
-  ASSERT_TRUE(run.diags.empty()) << run.diags.front();
-  ASSERT_EQ(run.files.size(), 1u) << "one TU, no includes";
-  const std::string& file = run.files.at("loop.cpp");
+  const auto file = Rewrite("loop", code, "LoopTop");
   // The invocation is replaced by its expansion with the pragma immediately
   // before the `if` the attribute scoped to; the attribute text is gone.
   EXPECT_THAT(
@@ -122,10 +120,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c, n);
 }
 )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/body.cpp", code}});
-  ASSERT_TRUE(run.diags.empty()) << run.diags.front();
-  const std::string& file = run.files.at("body.cpp");
+  const auto file = Rewrite("body", code);
   // The guard opens in user source (before the signature, its own #line
   // re-snap) and closes after the splice; the stub is the file-spelled
   // signature.
@@ -165,10 +160,7 @@ void AttrTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(AttrTask, q, c, n);
 }
 )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/attr.cpp", code}}, "AttrTop");
-  ASSERT_TRUE(run.diags.empty()) << run.diags.front();
-  const std::string& file = run.files.at("attr.cpp");
+  const auto file = Rewrite("attr", code, "AttrTop");
   // The brackets went with the attribute (an empty `[[]]` would not
   // compile), and the loop keeps its braces: the loop body's `{` is user
   // source, so its pragma is an ordinary file edit whose synthetic lead
@@ -215,8 +207,7 @@ void DefTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c);
 }
 )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/def.cpp", code}}, "DefTop");
+  const TreePipelineRun run = Analyze("def", code, "DefTop");
   // One diagnostic: the macro-defined task. The helper referencing it is
   // not itself an error, and no tree is materialized from a failed run.
   ASSERT_EQ(run.diags.size(), 1u)
@@ -243,10 +234,7 @@ void SpecTop(tapa::mmap<float> c, unsigned long long n) {
   tapa::task().invoke(Prod, q, n).invoke(Spec, q, c);
 }
 )tapa";
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/spec.cpp", code}}, "SpecTop");
-  ASSERT_TRUE(run.ok);
-  const std::string& out = run.files.at("spec.cpp");
+  const auto out = Rewrite("spec", code, "SpecTop");
   EXPECT_LT(out.find("#ifdef TAPA_TASK_DEF_Spec"),
             out.find("KERNEL void Spec("))
       << out;
@@ -270,10 +258,7 @@ void MidTop(tapa::mmap<int> m, int n) {
   tapa::task().invoke(Mid, m, n);
 }
 )tapa");
-  const TreePipelineRun run =
-      test_support::RunTreePipeline({{"/proj/src/sig.cpp", code}}, "MidTop");
-  ASSERT_TRUE(run.ok);
-  const std::string& out = run.files.at("sig.cpp");
+  const auto out = Rewrite("sig", code, "MidTop");
   EXPECT_THAT(out, HasSubstr("void Mid(uint64_t m_offset, int n) {"));
   EXPECT_THAT(out, HasSubstr("void Mid(uint64_t m_offset, int n) ;"));
   EXPECT_THAT(out, Not(HasSubstr("MMAP(int) m_offset")));
@@ -301,10 +286,7 @@ void PragmaTop(int n) {
   tapa::task().invoke(Fill, q, n).invoke(Drain, q, n);
 }
 )tapa");
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/pragma.cpp", code}}, "PragmaTop");
-  ASSERT_TRUE(run.ok);
-  const std::string& out = run.files.at("pragma.cpp");
+  const auto out = Rewrite("pragma", code, "PragmaTop");
   // Each pragma stays where the expansion carried it: one ahead of the
   // loop, one inside its body, ahead of the statement.
   EXPECT_THAT(out,
@@ -328,8 +310,7 @@ void InvokeTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, q, n) INVOKE_LEAF(q, c, n);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/invoke.cpp", code}}, "InvokeTop");
+  const TreePipelineRun run = Analyze("invoke", code, "InvokeTop");
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   ASSERT_EQ(run.files.size(), 1u);
   // The graph carries the edge through the macro (the tapa.json payload).
@@ -360,8 +341,7 @@ void MidTop(tapa::mmap<const float> a, tapa::mmap<float> c,
   tapa::task().invoke(Prod, s, n).invoke(MidTask, s, c, n);
 }
 )tapa";
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/overlap.cpp", code}}, "MidTop");
+  const TreePipelineRun run = Analyze("overlap", code, "MidTop");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u);
   EXPECT_THAT(run.diags[0], HasSubstr("computes outside its invokes"));
