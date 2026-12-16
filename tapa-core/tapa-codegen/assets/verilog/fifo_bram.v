@@ -86,45 +86,33 @@ always @(posedge clk) begin
   end
 end
 
-// mem
+// Keep the synchronous RAM read independent of forwarding so block
+// RAM and UltraRAM can absorb the read register.
 always @(posedge clk) begin
   if (push)
     mem[waddr] <= if_din;
-end
-
-// q_buf
-always @(posedge clk) begin
   q_buf <= mem[rnext];
 end
 
-// q_tmp
+// A push into an empty RAM, or a push while taking its last word,
+// supplies the next prefetch directly. A pop uses the previous prefetch.
 always @(posedge clk) begin
-  if (reset)
-    q_tmp <= {DATA_WIDTH{1'b0}};
-  else if (push)
-    q_tmp <= if_din;
-end
-
-// show_ahead
-always @(posedge clk) begin
-  if (reset)
-    show_ahead <= 1'b0;
-  else if (push && used == {{(ADDR_WIDTH-1){1'b0}},pop})
-    show_ahead <= 1'b1;
-  else
-    show_ahead <= 1'b0;
-end
-
-// The output register can be refilled on the edge that consumes it.
-always @(posedge clk) begin
+  show_ahead <= 1'b0;
   if (reset) begin
+    q_tmp <= {DATA_WIDTH{1'b0}};
     dout_buf <= {DATA_WIDTH{1'b0}};
     dout_valid <= 1'b0;
-  end else if (pop) begin
-    dout_buf <= show_ahead ? q_tmp : q_buf;
-    dout_valid <= 1'b1;
-  end else if (if_read_ce & if_read) begin
-    dout_valid <= 1'b0;
+  end else begin
+    if (push)
+      q_tmp <= if_din;
+    if (push && used == {{(ADDR_WIDTH-1){1'b0}},pop})
+      show_ahead <= 1'b1;
+    if (pop) begin
+      dout_buf <= show_ahead ? q_tmp : q_buf;
+      dout_valid <= 1'b1;
+    end else if (if_read_ce & if_read) begin
+      dout_valid <= 1'b0;
+    end
   end
 end
 
