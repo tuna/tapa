@@ -162,8 +162,8 @@ impl RemoteToolRunner {
         let out = child.wait_with_output().map_err(|e| {
             XilinxError::RemoteTransfer(format!("cannot wait for the ssh command: {e}"))
         })?;
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy_owned(out.stdout);
+        let stderr = String::from_utf8_lossy_owned(out.stderr);
         let code = out.status.code().unwrap_or(-1);
         // ssh forwards the remote command's own exit status and stderr, and
         // exits 255 only for its own failures. A tool that fails with "Broken
@@ -199,25 +199,17 @@ impl RemoteToolRunner {
     }
 }
 
-/// Pure mux-retry driver. Takes two callbacks — the attempt and the
-/// recovery — so the retry branch is unit-testable without a live
-/// `SshSession`. `attempt` is invoked once; if it returns a
-/// recoverable mux error (per [`is_recoverable_mux_error`]) the
-/// caller runs `recover` (typically `reset_mux` + `ensure_established`)
-/// and then retries `attempt` exactly once. Non-recoverable errors pass
-/// through unchanged.
-fn run_with_mux_retry<A, R>(mut attempt: A, mut recover: R) -> Result<ToolOutput>
-where
-    A: FnMut() -> Result<ToolOutput>,
-    R: FnMut() -> Result<()>,
-{
+/// Retry the whole invocation once after a successful mux reset.
+fn run_with_mux_retry(
+    mut attempt: impl FnMut() -> Result<ToolOutput>,
+    recover: impl FnOnce() -> Result<()>,
+) -> Result<ToolOutput> {
     match attempt() {
-        Ok(out) => Ok(out),
         Err(err) if is_recoverable_mux_error(&err) => {
             recover()?;
             attempt()
         }
-        Err(e) => Err(e),
+        result => result,
     }
 }
 

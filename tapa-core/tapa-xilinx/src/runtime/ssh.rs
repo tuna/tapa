@@ -64,24 +64,6 @@ const UNREACHABLE_PATTERNS: &[&str] = &[
     "network is unreachable",
 ];
 
-/// Map an OpenSSH stderr capture to the corresponding `XilinxError`
-/// variant. Classifies via [`classify_ssh_error`] and routes transient
-/// mux failures to `SshMuxLost`, everything else to `SshConnect`.
-/// Callers pass the configured host so the error carries actionable
-/// context.
-#[must_use]
-pub(crate) fn map_ssh_stderr_to_error(host: &str, stderr: &str) -> XilinxError {
-    match classify_ssh_error(stderr) {
-        SshErrorKind::TransientMux => XilinxError::SshMuxLost {
-            detail: stderr.to_string(),
-        },
-        _ => XilinxError::SshConnect {
-            host: host.to_string(),
-            detail: stderr.to_string(),
-        },
-    }
-}
-
 /// Classify raw OpenSSH stderr into an actionable kind.
 ///
 /// Priority: auth / host-unreachable / mux-transient. The auth and
@@ -111,19 +93,14 @@ const SERVER_ALIVE_COUNT_MAX: u32 = 3;
 /// teardown, and reconnection after transient mux failures.
 pub struct SshSession {
     cfg: RemoteConfig,
-    state: Mutex<SessionState>,
-}
-
-#[derive(Debug, Default)]
-struct SessionState {
-    ready: bool,
+    ready: Mutex<bool>,
 }
 
 impl SshSession {
     pub fn new(cfg: RemoteConfig) -> Self {
         Self {
             cfg,
-            state: Mutex::new(SessionState::default()),
+            ready: Mutex::new(false),
         }
     }
 
@@ -207,8 +184,7 @@ impl SshSession {
     /// re-establishes it. Called by the remote tool runner when
     /// `classify_ssh_error` returns `TransientMux`.
     pub fn invalidate(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.ready = false;
+        *self.ready.lock().unwrap() = false;
     }
 
     /// Tear down the control master end-to-end so the next
@@ -230,19 +206,16 @@ impl SshSession {
         if !self.cfg.ssh_multiplex {
             return;
         }
-        let _ = self
-            .control_cmd("exit")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        self.run_control("exit");
         let dir = self.control_dir();
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for ent in entries.flatten() {
-                let name = ent.file_name();
-                if let Some(s) = name.to_str() {
-                    if s.starts_with("cm-") {
-                        let _ = std::fs::remove_file(ent.path());
-                    }
+                if ent
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|s| s.starts_with("cm-"))
+                {
+                    let _ = std::fs::remove_file(ent.path());
                 }
             }
         }
@@ -254,10 +227,11 @@ impl SshSession {
     /// `ensure_established()` uses it as its liveness gate.
     #[must_use]
     pub fn control_master_alive(&self) -> bool {
-        if !self.cfg.ssh_multiplex {
-            return false;
-        }
-        self.control_cmd("check")
+        self.cfg.ssh_multiplex && self.run_control("check")
+    }
+
+    fn run_control(&self, op: &str) -> bool {
+        self.control_cmd(op)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -275,33 +249,32 @@ impl SshSession {
     /// `SshConnect`.
     pub fn ensure_established(&self) -> Result<()> {
         {
-            let s = self.state.lock().unwrap();
-            if s.ready && self.cfg.ssh_multiplex && self.control_master_alive() {
+            let ready = self.ready.lock().unwrap();
+            if *ready && self.control_master_alive() {
                 return Ok(());
             }
         }
+        let failed = |detail| XilinxError::SshConnect {
+            host: self.cfg.host.clone(),
+            detail,
+        };
         if self.cfg.ssh_multiplex {
             let dir = self.control_dir();
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                return Err(XilinxError::SshConnect {
-                    host: self.cfg.host.clone(),
-                    detail: format!("create control dir {dir}: {e}"),
-                });
-            }
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| failed(format!("create control dir {dir}: {e}")))?;
         }
         let out = self
             .probe_cmd()
             .output()
-            .map_err(|e| XilinxError::SshConnect {
-                host: self.cfg.host.clone(),
-                detail: format!("spawn ssh: {e}"),
-            })?;
+            .map_err(|e| failed(format!("spawn ssh: {e}")))?;
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            return Err(map_ssh_stderr_to_error(&self.cfg.host, &stderr));
+            let detail = String::from_utf8_lossy_owned(out.stderr);
+            return Err(match classify_ssh_error(&detail) {
+                SshErrorKind::TransientMux => XilinxError::SshMuxLost { detail },
+                _ => failed(detail),
+            });
         }
-        let mut s = self.state.lock().unwrap();
-        s.ready = true;
+        *self.ready.lock().unwrap() = true;
         Ok(())
     }
 }
