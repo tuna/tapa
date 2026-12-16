@@ -126,10 +126,10 @@ impl XrtAieTopDevice {
 
     /// Starts every pump, once each GMIO has a host queue.
     fn start_pumps(&mut self) -> Result<()> {
-        if !self.threads.is_empty() {
-            return Ok(());
-        }
-        for pump in &self.pumps {
+        // A failed spawn leaves earlier pumps running. Retry only the
+        // remaining GMIOs so each host queue has exactly one worker.
+        let pending = &self.pumps[self.threads.len()..];
+        for pump in pending {
             if !pump.frames.is_bound() {
                 return Err(FrtError::Xrt(format!(
                     "the stream argument {} (`{}`) was never bound",
@@ -137,7 +137,7 @@ impl XrtAieTopDevice {
                 )));
             }
         }
-        for pump in &self.pumps {
+        for pump in pending {
             let (api, gmio, device) = (self.api, self.gmio, Arc::clone(&self.graph.device));
             let pump = Arc::clone(pump);
             let thread = std::thread::Builder::new()
@@ -516,6 +516,36 @@ mod tests {
             beat_words: 4.try_into().unwrap(),
             transfer_words: 4.try_into().unwrap(),
         }
+    }
+
+    #[test]
+    fn retry_starts_the_remaining_gmio_pumps() {
+        let fake = Fake::leak();
+        let second = HostStream {
+            index: 1,
+            name: "second".into(),
+            ..port(true)
+        };
+        let mut top = device(fake, vec![port(true), second]);
+        let inputs = [0, 1].map(|index| {
+            let queue = SharedMemoryQueue::create("aie_retry", 4, 5).expect("queue");
+            top.set_stream_arg(index, &queue.path().to_string_lossy())
+                .expect("bind");
+            queue
+        });
+
+        // Reproduce the state left if spawning the second thread failed.
+        let pending = top.pumps.pop().unwrap();
+        top.start_pumps().expect("start first");
+        let first = top.threads[0].thread().id();
+        top.pumps.push(pending);
+
+        top.exec().expect("retry");
+        assert_eq!(top.threads.len(), inputs.len());
+        assert_eq!(top.threads[0].thread().id(), first);
+        top.finish().expect("finish");
+        drop(top);
+        assert_eq!(fake.count("bo_free"), inputs.len());
     }
 
     #[test]
