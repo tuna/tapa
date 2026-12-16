@@ -229,10 +229,10 @@ for `ap_done`, moving the argument `ap_done_r` to `ap_done_r_r_r`. Preserve
 exact declarations that have no case collision. Match the remaining
 arguments with the same stem in declaration order only when the counts
 and all spellings agree. Every suffix must account for earlier uses of
-the same case-folded name. If a group includes direct memories, their
-address pins must already match those positions. Keep a complete binding
-when ordinary scalars and addresses have distinct inputs. An explicit
-`<bus>_offset` still takes precedence.
+the same case-folded name. A direct memory with a separate `<bus>_offset`
+input takes its address there and occupies no slot among the `_r` pins.
+An address in the group must match its position. Keep a complete
+assignment when ordinary scalars and addresses have distinct inputs.
 If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with
 the FIFO base can number the entire interface.

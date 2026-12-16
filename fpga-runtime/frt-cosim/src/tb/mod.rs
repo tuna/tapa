@@ -1158,6 +1158,26 @@ mod tests {
              input [31:0] data_r_offset, data_r_r, data_r1, data_r2, data_offset_tapa;",
         );
         assert!(classify(&spec, &dut).is_err());
+
+        // One address and three scalars share a stem. The older address
+        // spelling must leave the same three scalar inputs in order.
+        let names = ["edge_r", "EDGE", "edge", "edge_r_r"];
+        spec.args.truncate(names.len());
+        for (arg, name) in spec.args.iter_mut().zip(names) {
+            arg.name = name.into();
+        }
+        for address in ["edge_r_r47", "edge_r_offset"] {
+            let code = format!(
+                "output [63:0] m_axi_edge_r_ARADDR;
+                 input [63:0] {address};
+                 input [31:0] EDGE_r_r_r, edge_r_r_r_r, edge_r_r_r_r_r;"
+            );
+            let args = classify(&spec, &Dut::parse(&code)).unwrap();
+            assert_eq!(args.mmaps[0].offset_port, address);
+            assert_eq!(args.scalars[0].port, "EDGE_r_r_r");
+            assert_eq!(args.scalars[1].port, "edge_r_r_r_r");
+            assert_eq!(args.scalars[2].port, "edge_r_r_r_r_r");
+        }
     }
 
     #[test]

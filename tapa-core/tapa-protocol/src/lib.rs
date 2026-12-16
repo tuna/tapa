@@ -735,32 +735,34 @@ impl<'a> HlsPins<'a> {
                 offsets.insert(bus);
             }
             if let Some(stem) = alias_stem(pin).filter(|_| !fixed(pin)) {
-                let (count, entries) = groups
+                let (count, entries, _) = groups
                     .entry(stem)
-                    .or_insert_with(|| (0, Vec::with_capacity(2)));
+                    .or_insert_with(|| (0, Vec::with_capacity(2), false));
                 *count += 1;
                 entries.push(pin);
             }
         }
-        for (name, _) in parameters {
+        for (name, memory) in parameters {
             let stem = alias_stem(name).unwrap_or(name);
-            if let Some((_, entries)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
-                entries.push(name);
+            if let Some((_, entries, mixed)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
+                *mixed |= memory;
+                // A separate _offset pin occupies no slot among _r aliases.
+                if !memory || !offsets.contains(self.memory(name)) {
+                    entries.push(name);
+                }
             }
         }
-        for (count, entries) in groups.into_values() {
+        for (count, entries, mixed) in groups.into_values() {
             let (pins, names) = entries.split_at(count);
             if names.len() != count {
                 continue;
             }
             // Each address fixes its position. Scalar suffixes must
             // leave room for every earlier use of the same spelling.
-            let mut mixed = false;
             let pairs = names.iter().copied().zip(pins.iter().copied());
             let fits = pairs.clone().all(|(name, pin)| {
-                if let Some(&(bus, _)) = self.memories.get(name) {
-                    mixed = true;
-                    return self.memory_offset(name) == Some(pin) && !offsets.contains(bus);
+                if self.memories.contains_key(name) {
+                    return self.memory_offset(name) == Some(pin);
                 }
                 let minimum = repeated.get(name).copied().unwrap_or_default();
                 pin.strip_prefix(name)
