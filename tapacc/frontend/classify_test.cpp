@@ -9,48 +9,36 @@
 namespace tapa::cc {
 namespace {
 
-TapaKind ClassifyFirstParam(const std::string& decl) {
-  return ClassifyTapaType(ParseProbe(decl).Param());
+TapaKind ClassifyParam(const std::string& param) {
+  return ClassifyTapaType(ParseProbe("void probe(" + param + ");").Param());
 }
 
 TEST(Classify, StreamInterfaces) {
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::istream<float>& s);"),
-            TapaKind::kIStream);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::ostream<float>& s);"),
-            TapaKind::kOStream);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::istreams<float, 4>& s);"),
-            TapaKind::kIStreams);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::ostreams<float, 4>& s);"),
-            TapaKind::kOStreams);
+  EXPECT_EQ(ClassifyParam("tapa::istream<float>& s"), TapaKind::kIStream);
+  EXPECT_EQ(ClassifyParam("tapa::ostream<float>& s"), TapaKind::kOStream);
+  EXPECT_EQ(ClassifyParam("tapa::istreams<float, 4>& s"), TapaKind::kIStreams);
+  EXPECT_EQ(ClassifyParam("tapa::ostreams<float, 4>& s"), TapaKind::kOStreams);
 }
 
 TEST(Classify, MmapInterfaces) {
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::mmap<float> m);"),
-            TapaKind::kMmap);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::mmaps<float, 2> m);"),
-            TapaKind::kMmaps);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::async_mmap<float> m);"),
-            TapaKind::kAsyncMmap);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::hmap<float, 2, 8> m);"),
-            TapaKind::kHmap);
+  EXPECT_EQ(ClassifyParam("tapa::mmap<float> m"), TapaKind::kMmap);
+  EXPECT_EQ(ClassifyParam("tapa::mmaps<float, 2> m"), TapaKind::kMmaps);
+  EXPECT_EQ(ClassifyParam("tapa::async_mmap<float> m"), TapaKind::kAsyncMmap);
+  EXPECT_EQ(ClassifyParam("tapa::hmap<float, 2, 8> m"), TapaKind::kHmap);
 }
 
 TEST(Classify, ScalarAndReferencePeeling) {
-  EXPECT_EQ(ClassifyFirstParam("void probe(int n);"), TapaKind::kNotTapa);
-  EXPECT_EQ(ClassifyFirstParam("void probe(unsigned long long n);"),
-            TapaKind::kNotTapa);
+  EXPECT_EQ(ClassifyParam("int n"), TapaKind::kNotTapa);
+  EXPECT_EQ(ClassifyParam("unsigned long long n"), TapaKind::kNotTapa);
   // const-ref mmap still classifies as mmap (references/const are peeled).
-  EXPECT_EQ(ClassifyFirstParam("void probe(const tapa::mmap<const float>& m);"),
+  EXPECT_EQ(ClassifyParam("const tapa::mmap<const float>& m"), TapaKind::kMmap);
+  EXPECT_EQ(ClassifyParam("const tapa::mmap<const float>&& m"),
             TapaKind::kMmap);
-  EXPECT_EQ(
-      ClassifyFirstParam("void probe(const tapa::mmap<const float>&& m);"),
-      TapaKind::kMmap);
 }
 
 TEST(Classify, Markers) {
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::seq s);"), TapaKind::kSeq);
-  EXPECT_EQ(ClassifyFirstParam("void probe(tapa::executable e);"),
-            TapaKind::kExecutable);
+  EXPECT_EQ(ClassifyParam("tapa::seq s"), TapaKind::kSeq);
+  EXPECT_EQ(ClassifyParam("tapa::executable e"), TapaKind::kExecutable);
 }
 
 TEST(Classify, Predicates) {
