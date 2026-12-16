@@ -1,5 +1,5 @@
 //! Subprocess abstraction: the `ToolRunner` trait plus the local
-//! `duct`-backed implementation and a test-only mock.
+//! `std::process`-backed implementation and a test-only mock.
 //!
 //! Every tool wrapper speaks through this trait so unit tests never
 //! need `vitis_hls` or `vivado` on the host.
@@ -184,86 +184,79 @@ pub(crate) fn unified_hls_args(mut args: Vec<String>) -> Vec<String> {
     mode.into_iter().chain(args).collect()
 }
 
-fn local_command(inv: &ToolInvocation) -> duct::Expression {
-    let Some(settings) = local_xilinx_settings(inv) else {
-        #[cfg(unix)]
-        if let Some(cwd) = &inv.cwd {
-            // Duct resolves relative executable paths from the parent directory;
-            // local tools historically resolve them from the requested cwd.
-            if inv.program.contains('/') && Path::new(&inv.program).is_relative() {
-                let program = inv.program.clone();
-                return duct::cmd(cwd.join(&program).into_string(), inv.local_args()).before_spawn(
-                    move |command| {
-                        use std::os::unix::process::CommandExt as _;
-                        command.arg0(&program);
-                        Ok(())
-                    },
-                );
-            }
+fn spawn_local(inv: &ToolInvocation) -> std::io::Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+
+    let program = inv.program.as_str();
+    let mut args = inv.local_args();
+    let mut cmd;
+    if let Some(settings) = local_xilinx_settings(inv) {
+        // Positional parameters keep settings and argv out of the shell program.
+        let script = r#"source "$1" && shift && exec "$@""#;
+        cmd = Command::new("bash");
+        cmd.args(["-c", script, "tapa-xilinx-settings"])
+            .arg(&settings);
+        if xilinx_tool_name(program) == "vitis_hls"
+            && settings.parent().is_some_and(hls_needs_unified_rewrite)
+        {
+            cmd.arg("vitis-run");
+            args = unified_hls_args(args);
+        } else {
+            cmd.arg(program);
         }
-        return duct::cmd(&inv.program, inv.local_args());
-    };
-
-    // Normalized the same way settings resolution normalizes it: an
-    // absolute path or a `.exe` suffix still resolves settings64.sh and
-    // takes this branch, so an exact-string test would leave the classic
-    // `vitis_hls` name in place on a 2025.1+ install, where it does not
-    // exist, and the step would fail with "command not found".
-    let unified = xilinx_tool_name(&inv.program) == "vitis_hls"
-        && settings.parent().is_some_and(hls_needs_unified_rewrite);
-    let (program, args) = if unified {
-        ("vitis-run", unified_hls_args(inv.local_args()))
+    } else if let Some(cwd) = inv
+        .cwd
+        .as_ref()
+        .filter(|_| Path::new(program).is_relative() && program.contains(std::path::is_separator))
+    {
+        // Relative tools resolve from the tool directory on Unix and
+        // the caller elsewhere. Scripts see the resolved path, binaries
+        // retain the requested argv[0].
+        let path = if cfg!(unix) {
+            cwd.as_std_path().join(program)
+        } else {
+            PathBuf::from(program)
+        };
+        cmd = Command::new(if path.is_relative() {
+            path.canonicalize()?
+        } else {
+            path
+        });
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::arg0(&mut cmd, program);
     } else {
-        (inv.program.as_str(), inv.local_args())
-    };
-
-    // Keep the settings path and tool argv out of the shell program
-    // text. Positional parameters preserve spaces and shell
-    // metacharacters exactly while settings64.sh populates PATH and
-    // the XILINX_* environment before exec.
-    let mut shell_args = vec![
-        "-c".into(),
-        "source \"$1\" && shift && exec \"$@\"".into(),
-        "tapa-xilinx-settings".into(),
-        settings.into_os_string(),
-        program.into(),
-    ];
-    shell_args.extend(args.into_iter().map(Into::into));
-    duct::cmd("bash", shell_args)
+        cmd = Command::new(program);
+    }
+    // Preserve the inherited environment in key order before overlays.
+    cmd.env_clear().envs(std::env::vars_os());
+    for (key, value) in &inv.env {
+        cmd.env(key, value.render_local());
+    }
+    if let Some(cwd) = &inv.cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
 }
 
 impl ToolRunner for LocalToolRunner {
     fn run(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
-        let mut cmd = local_command(inv);
-        // Inherit the parent's full env, then overlay `inv.env` so
-        // per-invocation entries win.
-        for (k, v) in &inv.env {
-            cmd = cmd.env(k, v.render_local());
-        }
-        if let Some(cwd) = &inv.cwd {
-            cmd = cmd.dir(cwd.as_str());
-        }
-        cmd = cmd
-            .stdin_null()
-            .stdout_capture()
-            .stderr_capture()
-            .unchecked();
-        let child = cmd.start().map_err(|e| XilinxError::ToolFailure {
+        let child = spawn_local(inv).map_err(|e| XilinxError::ToolFailure {
             program: inv.program.clone(),
             code: -1,
             stderr: format!("cannot spawn the process: {e}"),
         })?;
-        let output = child.wait()?;
-        match output.status.code() {
-            Some(code) => Ok(ToolOutput {
-                exit_code: code,
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }),
-            None => Err(XilinxError::ToolSignaled {
+        let out = child.wait_with_output()?;
+        Ok(ToolOutput {
+            exit_code: out.status.code().ok_or_else(|| XilinxError::ToolSignaled {
                 program: inv.program.clone(),
-            }),
-        }
+            })?,
+            stdout: String::from_utf8_lossy_owned(out.stdout),
+            stderr: String::from_utf8_lossy_owned(out.stderr),
+        })
     }
 }
 
