@@ -262,9 +262,6 @@ fn finish_link(
         let fixed_wns_ns = summary.wns(FIXED_CLOCK)?;
         let kernel_whs_ns = summary.whs(KERNEL_CLOCK)?;
         let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
-        if vbin_hz != clock_hz {
-            vbin::rewrite_clock(&output, clock_hz)?;
-        }
         if clock_hz < requested_hz {
             log::warn!(
                 "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
@@ -293,6 +290,9 @@ fn finish_link(
     } else {
         (None, requested_hz)
     };
+    if vbin_hz != recorded_hz {
+        vbin::rewrite_clock(&output, recorded_hz)?;
+    }
 
     let metrics = LinkMetrics {
         platform: job.platform.name,
@@ -469,6 +469,17 @@ mod tests {
         }
     }
 
+    fn job_at_400_mhz(root: &Utf8Path, mode: SlashLinkMode) -> (SlashLinkJob, String) {
+        let mut job = job(root, mode);
+        let text = fs_err::read_to_string(&job.config)
+            .expect("config")
+            .replace("300000000", "400000000");
+        job.config = root.join("vadd.cfg");
+        job.target_mhz = 400;
+        fs_err::write(&job.config, &text).expect("400 MHz config");
+        (job, text)
+    }
+
     fn invocation(job: &SlashLinkJob) -> ToolInvocation {
         let runner = MockToolRunner::new();
         runner.push_ok(
@@ -549,19 +560,10 @@ mod tests {
         let root = crate::util::utf8(temp.path());
         let floorplan = root.join("floorplan-input.xdc");
         fs_err::write(&floorplan, "# floorplan\n").expect("write floorplan");
-        let config = root.join("vadd.cfg");
-        let config_text = fs_err::read_to_string(fixture("vadd-config.cfg"))
-            .expect("config")
-            .replace("300000000", "400000000");
-        fs_err::write(&config, &config_text).expect("400 MHz config");
-        let mut job = SlashLinkJob {
-            config,
-            vivado: "vivado-on-tool-host".into(),
-            jobs: 3,
-            target_mhz: 400,
-            floorplan_xdc: Some(floorplan),
-            ..job(&root, SlashLinkMode::Hardware)
-        };
+        let (mut job, config_text) = job_at_400_mhz(&root, SlashLinkMode::Hardware);
+        job.vivado = "vivado-on-tool-host".into();
+        job.jobs = 3;
+        job.floorplan_xdc = Some(floorplan);
         let work = &job.work_dir;
         let report_path = routed_timing_report(&job.output).expect("report path");
         fs_err::create_dir_all(work).unwrap();
@@ -728,7 +730,9 @@ mod tests {
     fn simulation_finish_link_needs_no_timing_report() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = crate::util::utf8(temp.path());
-        let job = job(&root, SlashLinkMode::Simulation);
+        // Slashkit's fixture carries 300 MHz. The output and metrics
+        // must agree on the requested clock even without a report.
+        let (job, _) = job_at_400_mhz(&root, SlashLinkMode::Simulation);
         let runner = MockToolRunner::new();
         runner.push_ok(
             &job.slashkit,
@@ -741,22 +745,22 @@ mod tests {
         let result = link(&runner, &job).expect("simulation link needs no routed timing report");
 
         assert_eq!(result.bitstream, job.output);
-        assert_eq!(result.requested_mhz, 300);
-        assert_eq!(result.recorded_mhz, 300.0);
+        assert_eq!(result.requested_mhz, 400);
+        assert_eq!(result.recorded_mhz, 400.0);
         assert_eq!(result.timing, None);
         assert_eq!(result.stdout, "simulated");
         assert_eq!(
             vbin::read_system_map(&result.bitstream)
                 .expect("simulation map")
                 .clock_hz,
-            300_000_000,
+            400_000_000,
             "the simulation vbin is recorded at the requested clock, not derated",
         );
 
         let metrics = read_metrics(&job.work_dir);
         assert_eq!(metrics["platform"], "slash_v80_service");
-        assert_eq!(metrics["requested_mhz"], 300);
-        assert_eq!(metrics["recorded_mhz"], 300.0);
+        assert_eq!(metrics["requested_mhz"], 400);
+        assert_eq!(metrics["recorded_mhz"], 400.0);
         for field in [
             "kernel_wns_ns",
             "kernel_fmax_mhz",
