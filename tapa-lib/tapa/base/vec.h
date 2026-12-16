@@ -136,15 +136,15 @@ struct vec_t : protected std::array<T, N> {
   using typename base_type::reference;
   using typename base_type::reverse_iterator;
   using typename base_type::value_type;
-
+  // A lane can live in bit-packed local storage or a padded AXI element.
   constexpr const_reference operator[](size_type pos) const {
     TAPA_PRAGMA(HLS inline);
-    TAPA_PRAGMA(HLS aggregate variable = this bit);
+    TAPA_PRAGMA(HLS aggregate variable = this compact = auto);
     return base_type::operator[](pos);
   }
   reference operator[](size_type pos) {
     TAPA_PRAGMA(HLS inline);
-    TAPA_PRAGMA(HLS aggregate variable = this bit);
+    TAPA_PRAGMA(HLS aggregate variable = this compact = auto);
     return base_type::operator[](pos);
   }
   constexpr const_reference get(size_type pos) const {

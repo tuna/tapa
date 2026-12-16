@@ -484,7 +484,9 @@ An N-element SIMD vector of type `T`. Supports element access via
 `operator[]`, element-wise arithmetic, and reductions (`sum`, `product`).
 [Streams](#streams) pack integer and fixed-point lanes at their declared
 widths. In host memory and `mmap` buffers each lane retains its C++ object
-layout, including any padding.
+layout, including any padding. Direct lane access such as `mem[i][k]`
+preserves this layout. For example, four `tapa::i<17>` lanes start at
+bits 0, 32, 64 and 96 in memory and at bits 0, 17, 34 and 51 on a stream.
 
 ```cpp
 template <typename T, int N>

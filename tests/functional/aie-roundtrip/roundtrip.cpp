@@ -2,7 +2,12 @@
 
 void Load(tapa::mmap<vec16i> src, int n, tapa::ostream<vec16i>& dst) {
   for (int i = 0; i < n; ++i) {
-    dst.write(src[i]);
+    // Direct lane access must keep the AXI element layout.
+    vec16i word;
+    [[tapa::unroll]] for (int lane = 0; lane < vec16i::length; ++lane) {
+      word[lane] = src[i].get(lane);
+    }
+    dst.write(word);
   }
 }
 
@@ -22,7 +27,10 @@ void AddThree(tapa::istream<vec16i>& src, tapa::ostream<vec16i>& dst, int n) {
 
 void Store(tapa::istream<vec16i>& src, tapa::mmap<vec16i> dst, int n) {
   for (int i = 0; i < n; ++i) {
-    dst[i] = src.read();
+    const vec16i word = src.read();
+    [[tapa::unroll]] for (int lane = 0; lane < vec16i::length; ++lane) {
+      dst[i][lane] = word[lane];
+    }
   }
 }
 
