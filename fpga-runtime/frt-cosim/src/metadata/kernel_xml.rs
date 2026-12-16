@@ -10,6 +10,7 @@ use crate::error::{CosimError, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Deserializer};
+use std::borrow::Cow;
 use tapa_protocol::{kernel_port_index, AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
 
 /// What the `<core target="...">` attribute says the binary was built for.
@@ -39,11 +40,11 @@ pub struct KernelXml {
 /// `<port>`, and a stream's direction is only stated there.
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-struct PortInfo {
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@mode")]
-    mode: String,
+struct PortInfo<'a> {
+    #[serde(rename = "@name", borrow)]
+    name: Cow<'a, str>,
+    #[serde(rename = "@mode", borrow)]
+    mode: Cow<'a, str>,
     #[serde(rename = "@dataWidth", deserialize_with = "optional_width")]
     data_width: Option<u32>,
 }
@@ -82,22 +83,22 @@ struct RawArg {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct RawKernel {
+struct RawKernel<'a> {
     #[serde(rename = "@name")]
     name: String,
-    #[serde(rename = "$value")]
-    entries: Vec<KernelElement>,
+    #[serde(rename = "$value", borrow)]
+    entries: Vec<KernelElement<'a>>,
 }
 
 /// XO metadata groups declarations; Vitis flattens them in xclbin metadata.
 /// A single sequence accepts both layouts, even in the same kernel.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum KernelElement {
-    Port(PortInfo),
+enum KernelElement<'a> {
+    Port(#[serde(borrow)] PortInfo<'a>),
     Ports {
-        #[serde(rename = "port", default)]
-        entries: Vec<PortInfo>,
+        #[serde(rename = "port", default, borrow)]
+        entries: Vec<PortInfo<'a>>,
     },
     Arg(RawArg),
     Args {
@@ -108,8 +109,12 @@ enum KernelElement {
     Other,
 }
 
+/// Parse plain attributes in place. Decoded XML escapes may need their own text.
+#[derive(Deserialize)]
+struct XmlText<'a>(#[serde(borrow)] Cow<'a, str>);
+
 fn optional_width<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<u32>, D::Error> {
-    let value = String::deserialize(de)?;
+    let XmlText(value) = XmlText::deserialize(de)?;
     value.parse().map(Some).map_err(|error| {
         serde::de::Error::custom(format!(
             "malformed width {value:?} in kernel metadata XML: {error}"
@@ -118,19 +123,33 @@ fn optional_width<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Optio
 }
 
 fn optional_size<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<u32>, D::Error> {
-    let value = String::deserialize(de)?;
-    parse_size_bytes(&value).map(Some).ok_or_else(|| {
+    let XmlText(value) = XmlText::deserialize(de)?;
+    let s = value.trim();
+    let size = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    size.map(Some).map_err(|_parse_err| {
         serde::de::Error::custom(format!(
             "malformed byte size {value:?} in kernel metadata XML"
         ))
     })
 }
 
+/// Reuse the first group as the destination for any later declarations.
+fn append_group<T>(declarations: &mut Vec<T>, entries: Vec<T>) {
+    if declarations.is_empty() {
+        *declarations = entries;
+    } else {
+        declarations.extend(entries);
+    }
+}
+
 pub fn parse(xml: &str) -> Result<KernelXml> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     reader.config_mut().expand_empty_elements = true;
-    let mut kernel: Option<RawKernel> = None;
+    let mut kernel: Option<RawKernel<'_>> = None;
     let mut platform = String::new();
     let mut target = XclbinTarget::Flat;
     let mut aie_pl_control = false;
@@ -188,22 +207,20 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .ok_or_else(|| {
             CosimError::Metadata("no kernel name found in kernel metadata XML".into())
         })?;
-    let mut ports = Vec::new();
-    let mut raw_args = Vec::new();
+    let (mut ports, mut raw_args) = (Vec::new(), Vec::new());
     for entry in kernel.entries {
         match entry {
             KernelElement::Port(port) => ports.push(port),
-            KernelElement::Ports { entries } => ports.extend(entries),
+            KernelElement::Ports { entries } => append_group(&mut ports, entries),
             KernelElement::Arg(arg) => raw_args.push(arg),
-            KernelElement::Args { entries } => raw_args.extend(entries),
+            KernelElement::Args { entries } => append_group(&mut raw_args, entries),
             KernelElement::Other => {}
         }
     }
     let ports = kernel_port_index(
         ports
             .iter()
-            .filter(|p| !p.name.is_empty())
-            .map(|p| (p.name.as_str(), p)),
+            .filter_map(|port| (!port.name.is_empty()).then_some((port.name.as_ref(), port))),
     )
     .map_err(CosimError::metadata)?;
     // Resolve only after reading all ports: XML child order does not change the ABI.
@@ -212,14 +229,11 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .map(|arg| resolve_arg(ports.get(arg.port.as_str()).copied(), arg))
         .collect::<Result<Vec<_>>>()?;
     args.sort_unstable_by_key(|arg| arg.id);
-    for pair in args.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        if a.id == b.id {
-            return Err(CosimError::Metadata(format!(
-                "kernel arguments {:?} and {:?} share id {}",
-                a.name, b.name, a.id
-            )));
-        }
+    if let Some([a, b]) = args.array_windows().find(|[a, b]| a.id == b.id) {
+        return Err(CosimError::Metadata(format!(
+            "kernel arguments {:?} and {:?} share id {}",
+            a.name, b.name, a.id
+        )));
     }
     Ok(KernelXml {
         top_name: kernel.name,
@@ -251,28 +265,26 @@ fn parse_attr(value: &str, attr: &str) -> Result<u32> {
 }
 
 fn arg_id<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<u32, D::Error> {
-    parse_attr(&String::deserialize(de)?, "id").map_err(serde::de::Error::custom)
+    parse_attr(&XmlText::deserialize(de)?.0, "id").map_err(serde::de::Error::custom)
 }
 
 fn arg_qualifier<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<u32, D::Error> {
-    parse_attr(&String::deserialize(de)?, "addressQualifier").map_err(serde::de::Error::custom)
+    parse_attr(&XmlText::deserialize(de)?.0, "addressQualifier").map_err(serde::de::Error::custom)
 }
 
 fn stream_depth<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<u32>, D::Error> {
-    let value = String::deserialize(de)?;
+    let XmlText(value) = XmlText::deserialize(de)?;
     value
-        .parse::<u32>()
-        .ok()
-        .filter(|depth| *depth > 0)
-        .map(Some)
-        .ok_or_else(|| {
+        .parse::<std::num::NonZeroU32>()
+        .map(|depth| Some(depth.get()))
+        .map_err(|_parse_err| {
             serde::de::Error::custom(format!(
                 "invalid stream depth {value:?} in kernel metadata XML (want an integer >= 1)"
             ))
         })
 }
 
-fn resolve_arg(port: Option<&PortInfo>, arg: RawArg) -> Result<ArgSpec> {
+fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
     // The bus declaration takes precedence. A pointer's size does not
     // describe the width of the data it addresses.
     let width = port
@@ -352,17 +364,12 @@ fn scalar_width(arg: &RawArg) -> Result<u32> {
 /// TAPA names stream ports after the bare argument (`a`), so the
 /// `s_axis`/`istream` spelling only decides for foreign `.xo` files that
 /// carry no `<port mode="...">`.
-fn stream_dir(port: Option<&PortInfo>, port_name: &str) -> StreamDir {
-    match port.map(|p| p.mode.as_str()) {
+fn stream_dir(port: Option<&PortInfo<'_>>, port_name: &str) -> StreamDir {
+    match port.map(|p| p.mode.as_ref()) {
         Some("read_only") => StreamDir::In,
         Some("write_only") => StreamDir::Out,
-        _ => {
-            if port_name.starts_with("s_axis") || port_name.contains("istream") {
-                StreamDir::In
-            } else {
-                StreamDir::Out
-            }
-        }
+        _ if port_name.starts_with("s_axis") || port_name.contains("istream") => StreamDir::In,
+        _ => StreamDir::Out,
     }
 }
 
@@ -379,15 +386,6 @@ fn c_scalar_type_bits(ty: &str) -> Option<u32> {
         "long" | "long int" | "unsigned long" | "unsigned long int" | "long long"
         | "unsigned long long" | "int64_t" | "uint64_t" | "double" => Some(64),
         _ => None,
-    }
-}
-
-/// Parse a Vitis XML `size` attribute (hex `0x..` or decimal) into bytes.
-fn parse_size_bytes(value: &str) -> Option<u32> {
-    let s = value.trim();
-    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => s.parse().ok(),
     }
 }
 
