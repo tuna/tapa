@@ -1,5 +1,6 @@
 #include "invoke_parser.h"
 
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -78,28 +79,24 @@ constexpr char kTopStreamProgram[] = R"cpp(
   }
 )cpp";
 
+// Match both the FIFO end and the exact single-stream port it binds.
+auto StreamEnd(const std::string& task, unsigned port, unsigned instance = 0) {
+  return ::testing::Optional(::testing::FieldsAre(
+      ::testing::Pointee(::testing::Field(&TaskModel::name, task)), instance,
+      PortIndex{port, std::nullopt}));
+}
+
 TEST(InvokeParser, TopLevelStreamPortsBecomeExternalFifos) {
   auto p = ParseCode(kTopStreamProgram);
-  const auto& top = p.Upper("Top");
-  ASSERT_EQ(top.streams.size(), 3u);
-
-  const StreamDecl& a = top.streams.at("a");
-  EXPECT_FALSE(a.depth.has_value());  // external FIFO: no depth
-  EXPECT_FALSE(a.produced_by.has_value());
-  ASSERT_TRUE(a.consumed_by.has_value());
-  EXPECT_EQ(a.consumed_by->task->name, "Adder");
-  EXPECT_EQ(a.consumed_by->index, 0u);
-
-  const StreamDecl& b = top.streams.at("b");
-  ASSERT_TRUE(b.consumed_by.has_value());
-  EXPECT_EQ(b.consumed_by->task->name, "Adder");
-
-  const StreamDecl& c = top.streams.at("c");
-  EXPECT_FALSE(c.depth.has_value());
-  EXPECT_FALSE(c.consumed_by.has_value());
-  ASSERT_TRUE(c.produced_by.has_value());
-  EXPECT_EQ(c.produced_by->task->name, "Adder");
-  EXPECT_EQ(c.produced_by->index, 0u);
+  const auto& streams = p.Upper("Top").streams;
+  ASSERT_EQ(streams.size(), 3u);
+  for (const auto& [name, stream] : streams) EXPECT_FALSE(stream.depth) << name;
+  EXPECT_FALSE(streams.at("a").produced_by);
+  EXPECT_FALSE(streams.at("b").produced_by);
+  EXPECT_FALSE(streams.at("c").consumed_by);
+  EXPECT_THAT(streams.at("a").consumed_by, StreamEnd("Adder", 0));
+  EXPECT_THAT(streams.at("b").consumed_by, StreamEnd("Adder", 1));
+  EXPECT_THAT(streams.at("c").produced_by, StreamEnd("Adder", 2));
 }
 
 TEST(InvokeParser, NonTopStreamPortsDoNotBecomeFifos) {
@@ -117,23 +114,13 @@ TEST(InvokeParser, NonTopStreamPortsDoNotBecomeFifos) {
 
 TEST(InvokeParser, ProducerConsumerEndpoints) {
   auto p = ParseCode();
-  const auto& top = p.Upper("Top");
-
-  const StreamDecl& q1 = top.streams.at("q1");
-  ASSERT_TRUE(q1.produced_by.has_value());
-  ASSERT_TRUE(q1.consumed_by.has_value());
-  EXPECT_EQ(q1.produced_by->task->name, "Producer");
-  EXPECT_EQ(q1.produced_by->index, 0u);
-  EXPECT_EQ(q1.consumed_by->task->name, "Adder");
-  EXPECT_EQ(q1.consumed_by->index, 0u);
-
-  const StreamDecl& q2 = top.streams.at("q2");
-  EXPECT_EQ(q2.produced_by->task->name, "Producer");
-  EXPECT_EQ(q2.produced_by->index, 1u);  // second Producer instance
-
-  const StreamDecl& qc = top.streams.at("qc");
-  EXPECT_EQ(qc.produced_by->task->name, "Adder");
-  EXPECT_EQ(qc.consumed_by->task->name, "Consumer");
+  const auto& streams = p.Upper("Top").streams;
+  EXPECT_THAT(streams.at("q1").produced_by, StreamEnd("Producer", 0));
+  EXPECT_THAT(streams.at("q2").produced_by, StreamEnd("Producer", 0, 1));
+  EXPECT_THAT(streams.at("q1").consumed_by, StreamEnd("Adder", 0));
+  EXPECT_THAT(streams.at("q2").consumed_by, StreamEnd("Adder", 1));
+  EXPECT_THAT(streams.at("qc").produced_by, StreamEnd("Adder", 2));
+  EXPECT_THAT(streams.at("qc").consumed_by, StreamEnd("Consumer", 0));
 }
 
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
