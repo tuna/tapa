@@ -431,29 +431,26 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
   // attribute would hand `[[tapa::pipeline]]` to the vendor compiler.
   EXPECT_THAT(code, HasSubstr("HLS pipeline style = flp II = 2"));
   EXPECT_THAT(code, Not(HasSubstr("tapa::pipeline")));
-  // Bare `[[tapa::pipeline]]` still means "pipeline, vendor's II", not off.
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS pipeline\")"));
-  // Single-statement loop bodies lower to _Pragma, compound bodies to
-  // #pragma (same as pipeline/unroll).
-  EXPECT_THAT(code,
-              HasSubstr("_Pragma(\"HLS loop_tripcount min = 1 max = 800\")"));
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS loop_flatten\")"));
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS latency min = 2 max = 2\")"));
-  // Zero bounds are meaningful (combinational), not "absent".
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS latency min = 0 max = 0\")"));
-  // Flatten-off and the vendor dependence-true forms round-trip.
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS loop_flatten off\")"));
-  EXPECT_THAT(code,
-              HasSubstr("_Pragma(\"HLS dependence variable = v type = inter "
-                        "direction = RAW dependent = true distance = 6\")"));
-  EXPECT_THAT(code,
-              HasSubstr("_Pragma(\"HLS dependence variable = w type = intra "
-                        "dependent = true\")"));
-  EXPECT_THAT(code,
-              HasSubstr("_Pragma(\"HLS dependence variable = local_c type = "
-                        "inter dependent = false\")"));
-  EXPECT_THAT(code, HasSubstr("_Pragma(\"HLS expression_balance\")"));
-  // The attribute spellings themselves are removed from the source.
+
+  // A one-statement loop takes _Pragma in its body. A compound body
+  // takes #pragma instead.
+  constexpr const char* kLoopPragmas[] = {
+      "pipeline",  // The bare form uses the vendor's default interval.
+      "loop_tripcount min = 1 max = 800",
+      "loop_flatten",
+      "latency min = 2 max = 2",
+      // Zero bounds mean combinational logic.
+      "latency min = 0 max = 0",
+      "loop_flatten off",
+      ("dependence variable = v type = inter direction = RAW dependent = true "
+       "distance = 6"),
+      "dependence variable = w type = intra dependent = true",
+      "dependence variable = local_c type = inter dependent = false",
+      "expression_balance",
+  };
+  for (const auto* pragma : kLoopPragmas)
+    EXPECT_THAT(code,
+                HasSubstr(std::string("_Pragma(\"HLS ") + pragma + "\")"));
   EXPECT_THAT(code, Not(HasSubstr("tapa::tripcount")));
   EXPECT_THAT(code, Not(HasSubstr("tapa::dependence")));
 }
@@ -478,68 +475,49 @@ TEST(Rewrite, UsingTapaListsLowerWithTheirSharedPrefix) {
 
 TEST(Rewrite, DeclAttrsAndInlineRuleLowerToPragmas) {
   const std::string code = Rewrite("attrs", kAttrs);
-  EXPECT_THAT(
-      code,
-      HasSubstr(
-          "#pragma HLS array_partition variable = values type = complete"));
-  EXPECT_THAT(code, HasSubstr("[[maybe_unused]] float a[32]"));
-  EXPECT_THAT(
-      code, HasSubstr("#pragma HLS array_partition variable = a type = cyclic "
-                      "factor = 32"));
-  // A dim-only partition: the -1 factor sentinel is omitted from the
-  // pragma, and the dim survives. Emitting `factor = ...` here instead
-  // would silently partition dimension 1.
-  EXPECT_THAT(code,
-              HasSubstr("#pragma HLS array_partition variable = stencil type = "
-                        "complete dim = 0"));
-  EXPECT_THAT(code,
-              HasSubstr("#pragma HLS bind_storage variable = local_c type = "
-                        "RAM_2P impl = URAM"));
-  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = tmpv"));
-  EXPECT_THAT(code,
-              HasSubstr("#pragma HLS bind_op variable = acc op = add impl = "
-                        "dsp"));
-  EXPECT_THAT(
-      code, HasSubstr("#pragma HLS array_map variable = local_A_ping instance "
-                      "= local_A offset = 128 horizontal"));
-  // Minimal form: only the instance name; offset/orient keywords omitted.
-  EXPECT_THAT(
-      code, HasSubstr("#pragma HLS array_map variable = local_B_pong instance "
-                      "= local_B\n"));
-  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = x0"));
-  EXPECT_THAT(code, HasSubstr("#pragma HLS aggregate variable = x1"));
+  constexpr const char* kDeclarations[] = {
+      "#pragma HLS array_partition variable = values type = complete",
+      "[[maybe_unused]] float a[32]",
+      "#pragma HLS array_partition variable = a type = cyclic factor = 32",
+      // A dim-only partition must omit the factor sentinel. Emitting
+      // it as a factor would silently partition dimension 1.
+      "#pragma HLS array_partition variable = stencil type = complete dim = 0",
+      "#pragma HLS bind_storage variable = local_c type = RAM_2P impl = URAM",
+      "#pragma HLS aggregate variable = tmpv",
+      "#pragma HLS bind_op variable = acc op = add impl = dsp",
+      ("#pragma HLS array_map variable = local_A_ping instance = local_A "
+       "offset "
+       "= 128 horizontal"),
+      // The minimal form ends immediately after the instance name.
+      "#pragma HLS array_map variable = local_B_pong instance = local_B\n",
+      "#pragma HLS aggregate variable = x0",
+      "#pragma HLS aggregate variable = x1",
+  };
+  for (const auto* text : kDeclarations) EXPECT_THAT(code, HasSubstr(text));
   EXPECT_THAT(code, Not(HasSubstr("tapa::partition")));
   EXPECT_THAT(code, Not(HasSubstr("tapa::storage")));
-  // `inline` present -> always_inline + inline pragma.
-  EXPECT_THAT(code,
-              HasSubstr("__attribute__((always_inline)) inline float Scale"));
-  // Redeclaration chains: the definition is rewritten once with the chain's
-  // policy; `inline` on any declaration means inline (the keyword is added
-  // to the definition for always_inline's legality).
-  EXPECT_THAT(
-      code,
-      HasSubstr(" __attribute__((always_inline)) inline float DeclFirst"));
-  EXPECT_THAT(code,
-              HasSubstr(" __attribute__((always_inline)) inline int Second"));
-  EXPECT_THAT(code, HasSubstr("#pragma HLS inline\n"));
-  // No keyword -> never inline.
-  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) float Mix"));
-  // Internal linkage is not an exemption from the inline policy: without a
-  // control the vendor picks the hierarchy itself.
-  EXPECT_THAT(code,
-              HasSubstr("__attribute__((noinline)) static float StaticHelper"));
-  EXPECT_THAT(code,
-              HasSubstr("__attribute__((always_inline)) static inline float "
-                        "StaticInlineHelper"));
-  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) float AnonHelper"));
-  // Sharing a name with a task is not a reason to skip a helper: tasks are
-  // discovered from the global-function list, so this overload cannot be one.
-  EXPECT_THAT(code, HasSubstr("__attribute__((noinline)) static float Top"));
-  EXPECT_THAT(code, HasSubstr("#pragma HLS inline off\n"));
-  // Template helper: the attribute follows the template header (and the
-  // `inline` keyword may stay on its own line).
-  EXPECT_THAT(code, HasSubstr("> __attribute__((always_inline))"));
-  EXPECT_THAT(code, HasSubstr("inline T Twice"));
+
+  constexpr const char* kHelpers[] = {
+      "__attribute__((always_inline)) inline float Scale",
+      // An inline declaration makes the definition inline too, keeping
+      // always_inline legal across redeclarations.
+      " __attribute__((always_inline)) inline float DeclFirst",
+      " __attribute__((always_inline)) inline int Second",
+      "#pragma HLS inline\n",
+      // Even internal helpers need an explicit inline policy.
+      "__attribute__((noinline)) float Mix",
+      "__attribute__((noinline)) static float StaticHelper",
+      "__attribute__((always_inline)) static inline float StaticInlineHelper",
+      "__attribute__((noinline)) float AnonHelper",
+      // This overload shares a task name but is still a helper.
+      "__attribute__((noinline)) static float Top",
+      "#pragma HLS inline off\n",
+      // The attribute follows the template header. The inline keyword
+      // may stay on a separate line.
+      "> __attribute__((always_inline))",
+      "inline T Twice",
+  };
+  for (const auto* text : kHelpers) EXPECT_THAT(code, HasSubstr(text));
 }
 
 TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
