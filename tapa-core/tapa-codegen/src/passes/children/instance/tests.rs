@@ -9,7 +9,7 @@ use tapa_rtl::VerilogModule;
 fn check_instance(
     child_name: &str,
     bindings: &[(&str, ArgCategory, &str)],
-    child: Option<&str>,
+    child_pins: Option<&[&str]>,
     parent: Option<&str>,
     required: &[&str],
     forbidden: &[&str],
@@ -19,8 +19,13 @@ fn check_instance(
         .map(|&(port, category, source)| (port.to_owned(), Arg::named(source.to_owned(), category)))
         .collect();
     let sig = InstanceSignals::new(&format!("{child_name}_0"), false);
-    let parse = |text| VerilogModule::parse(text).unwrap();
-    let child_rtl = child.map(parse);
+    let parse = |text: &str| VerilogModule::parse(text).unwrap();
+    let child_rtl = child_pins.map(|pins| {
+        let pins = pins.join(",\n");
+        parse(&format!(
+            "module {child_name}(\ninput wire ap_clk,\n{pins}\n); endmodule"
+        ))
+    });
     let parent_rtl = parent.map(parse);
     let parent = parent_rtl
         .as_ref()
@@ -35,10 +40,8 @@ fn check_instance(
         args: &args,
     }
     .build(
-        &mut tapa_rtl::mutation::MutableModule::from_interface(
-            VerilogModule::parse("module parent(); endmodule").unwrap(),
-        )
-        .declarations(),
+        &mut tapa_rtl::mutation::MutableModule::from_interface(parse("module parent(); endmodule"))
+            .declarations(),
         |port, parent| {
             [ChildMmap {
                 parent,
@@ -111,11 +114,10 @@ fn build_child_instance_ties_off_ostream_peek_artifact() {
     check_instance(
         "worker",
         &[("data_out", Ostream, "fifo_1")],
-        Some(concat!(
-            "module worker(input wire ap_clk, output wire [32:0] data_out_s_din, ",
-            "input wire data_out_s_full_n, output wire data_out_s_write, ",
-            "input wire [32:0] data_out_peek); endmodule"
-        )),
+        Some(&[
+            &output_pins("[32:0]", "data_out_s"),
+            "input wire [32:0] data_out_peek",
+        ]),
         None,
         &[".data_out_peek('d0)"],
         &[],
@@ -127,14 +129,34 @@ fn build_child_instance_sanitizes_indexed_stream_names() {
     check_instance(
         "worker",
         &[("qs[24]_Network", Istream, "qs[24]_Network")],
-        Some(
-            "module worker(input wire ap_clk, input wire qs_24_Network_s_dout, \
-            input wire qs_24_Network_s_empty_n, output wire qs_24_Network_s_read); endmodule",
-        ),
+        Some(&[
+            "input wire qs_24_Network_s_dout",
+            "input wire qs_24_Network_s_empty_n",
+            "output wire qs_24_Network_s_read",
+        ]),
         None,
         &[".qs_24_Network_s_dout(qs_24_Network_dout)"],
         &["qs[24]"],
     );
+}
+
+// Keep HLS spellings explicit. A peek group can omit the read output.
+fn peek_input(range: &str, name: &str, peek: &str) -> String {
+    format!(
+        "input wire {range} {name}_dout,\n\
+         input wire {name}_empty_n,\n\
+         output wire {name}_read,\n\
+         input wire {range} {peek}_dout,\n\
+         input wire {peek}_empty_n"
+    )
+}
+
+fn output_pins(range: &str, name: &str) -> String {
+    format!(
+        "output wire {range} {name}_din,\n\
+         input wire {name}_full_n,\n\
+         output wire {name}_write"
+    )
 }
 
 #[test]
@@ -142,16 +164,7 @@ fn build_child_instance_connects_istream_peek_inputs() {
     check_instance(
         "switch",
         &[("pkt_in_q0", Istream, "fifo_0")],
-        Some(
-            "module switch(\n\
-             input wire ap_clk,\n\
-             input wire pkt_in_q0_dout,\n\
-             input wire pkt_in_q0_empty_n,\n\
-             output wire pkt_in_q0_read,\n\
-             input wire pkt_in_q0_peek_dout,\n\
-             input wire pkt_in_q0_peek_empty_n\n\
-             ); endmodule",
-        ),
+        Some(&[&peek_input("", "pkt_in_q0", "pkt_in_q0_peek")]),
         None,
         &[
             ".pkt_in_q0_peek_dout(fifo_0_dout)",
@@ -166,16 +179,7 @@ fn build_child_instance_connects_array_istream_peek_inputs() {
     check_instance(
         "stage",
         &[("in_q[0]", Istream, "fifo[0]")],
-        Some(
-            "module stage(\n\
-             input wire ap_clk,\n\
-             input wire in_q_0_dout,\n\
-             input wire in_q_0_empty_n,\n\
-             output wire in_q_0_read,\n\
-             input wire in_q_peek_0_dout,\n\
-             input wire in_q_peek_0_empty_n\n\
-             ); endmodule",
-        ),
+        Some(&[&peek_input("", "in_q_0", "in_q_peek_0")]),
         None,
         &[
             ".in_q_peek_0_dout(fifo_0_dout)",
@@ -191,17 +195,10 @@ fn build_child_instance_connects_one_channel_array_istream_peek_inputs() {
     check_instance(
         "one",
         &[("in[0]", Istream, "q[0]")],
-        Some(
-            "module one(\n\
-             input wire ap_clk,\n\
-             input wire [32:0] in_s_dout,\n\
-             input wire in_s_empty_n,\n\
-             output wire in_s_read,\n\
-             input wire [32:0] in_peek_dout,\n\
-             input wire in_peek_empty_n,\n\
-             output wire in_peek_read\n\
-             ); endmodule",
-        ),
+        Some(&[
+            &peek_input("[32:0]", "in_s", "in_peek"),
+            "output wire in_peek_read",
+        ]),
         None,
         &[
             ".in_s_dout(q_0_dout)",
@@ -218,32 +215,16 @@ fn build_child_instance_passes_stream_ports_through_with_s_infix() {
     check_instance(
         "Add",
         &[("a_int", Istream, "a_ext"), ("c_int", Ostream, "c_ext")],
-        Some(
-            "module Add(\n\
-             input wire ap_clk,\n\
-             input wire [32:0] a_int_s_dout,\n\
-             input wire a_int_s_empty_n,\n\
-             output wire a_int_s_read,\n\
-             input wire [32:0] a_int_peek_dout,\n\
-             input wire a_int_peek_empty_n,\n\
-             output wire a_int_peek_read,\n\
-             output wire [32:0] c_int_s_din,\n\
-             input wire c_int_s_full_n,\n\
-             output wire c_int_s_write\n\
-             ); endmodule",
-        ),
-        Some(
-            "module Mid(\n\
-             input wire [32:0] a_ext_s_dout,\n\
-             input wire a_ext_s_empty_n,\n\
-             output wire a_ext_s_read,\n\
-             input wire [32:0] a_ext_peek_dout,\n\
-             input wire a_ext_peek_empty_n,\n\
-             output wire [32:0] c_ext_s_din,\n\
-             input wire c_ext_s_full_n,\n\
-             output wire c_ext_s_write\n\
-             ); endmodule",
-        ),
+        Some(&[
+            &peek_input("[32:0]", "a_int_s", "a_int_peek"),
+            "output wire a_int_peek_read",
+            &output_pins("[32:0]", "c_int_s"),
+        ]),
+        Some(&format!(
+            "module Mid(\n{},\n{}\n); endmodule",
+            peek_input("[32:0]", "a_ext_s", "a_ext_peek"),
+            output_pins("[32:0]", "c_ext_s"),
+        )),
         &[
             ".a_int_s_dout(a_ext_s_dout)",
             ".a_int_peek_dout(a_ext_peek_dout)",
@@ -262,32 +243,15 @@ fn build_child_instance_passes_array_stream_ports_through_without_infix() {
             ("in_q0[0]", Istream, "in_q[0]"),
             ("out_q[0]", Ostream, "out_q[0]"),
         ],
-        Some(
-            "module Inner(\n\
-             input wire ap_clk,\n\
-             input wire [64:0] in_q0_0_dout,\n\
-             input wire in_q0_0_empty_n,\n\
-             output wire in_q0_0_read,\n\
-             input wire [64:0] in_q0_peek_0_dout,\n\
-             input wire in_q0_peek_0_empty_n,\n\
-             output wire [64:0] out_q_0_din,\n\
-             input wire out_q_0_full_n,\n\
-             output wire out_q_0_write\n\
-             ); endmodule",
-        ),
-        Some(
-            "module Stage(\n\
-             input wire ap_clk,\n\
-             input wire [64:0] in_q_0_dout,\n\
-             input wire in_q_0_empty_n,\n\
-             output wire in_q_0_read,\n\
-             input wire [64:0] in_q_peek_0_dout,\n\
-             input wire in_q_peek_0_empty_n,\n\
-             output wire [64:0] out_q_0_din,\n\
-             input wire out_q_0_full_n,\n\
-             output wire out_q_0_write\n\
-             ); endmodule",
-        ),
+        Some(&[
+            &peek_input("[64:0]", "in_q0_0", "in_q0_peek_0"),
+            &output_pins("[64:0]", "out_q_0"),
+        ]),
+        Some(&format!(
+            "module Stage(\ninput wire ap_clk,\n{},\n{}\n); endmodule",
+            peek_input("[64:0]", "in_q_0", "in_q_peek_0"),
+            output_pins("[64:0]", "out_q_0"),
+        )),
         &[
             ".in_q0_0_dout(in_q_0_dout)",
             ".in_q0_peek_0_dout(in_q_peek_0_dout)",
@@ -316,27 +280,18 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
     check_instance(
         "copy",
         &[("mem", AsyncMmap, "chan[0]")],
-        Some(
-            "module copy(\n\
-             input wire ap_clk,\n\
-             output wire [63:0] mem_read_addr_s_din,\n\
-             input wire mem_read_addr_s_full_n,\n\
-             output wire mem_read_addr_s_write,\n\
-             input wire [63:0] mem_read_addr_offset,\n\
-             input wire [512:0] mem_read_data_s_dout,\n\
-             input wire mem_read_data_s_empty_n,\n\
-             output wire mem_read_data_s_read,\n\
-             input wire [512:0] mem_read_data_peek_dout,\n\
-             input wire mem_read_data_peek_empty_n,\n\
-             output wire mem_write_addr_s_write,\n\
-             input wire [63:0] mem_write_addr_offset,\n\
-             output wire [512:0] mem_write_data_s_din,\n\
-             input wire mem_write_data_s_full_n,\n\
-             input wire [8:0] mem_write_resp_s_dout,\n\
-             input wire mem_write_resp_s_empty_n,\n\
-             output wire mem_write_resp_s_read\n\
-             ); endmodule",
-        ),
+        Some(&[
+            &output_pins("[63:0]", "mem_read_addr_s"),
+            "input wire [63:0] mem_read_addr_offset",
+            &peek_input("[512:0]", "mem_read_data_s", "mem_read_data_peek"),
+            "output wire mem_write_addr_s_write",
+            "input wire [63:0] mem_write_addr_offset",
+            "output wire [512:0] mem_write_data_s_din",
+            "input wire mem_write_data_s_full_n",
+            "input wire [8:0] mem_write_resp_s_dout",
+            "input wire mem_write_resp_s_empty_n",
+            "output wire mem_write_resp_s_read",
+        ]),
         None,
         &[
             ".mem_read_addr_s_din(chan_0_read_addr__din)",
@@ -356,12 +311,7 @@ fn build_child_instance_connects_async_mmap_slot_axi_ports() {
         check_instance(
             "SLOT_X0Y2_SLOT_X0Y2",
             &[("mem_Copy_0", AsyncMmap, "chan[0]")],
-            Some(&format!(
-                "module SLOT_X0Y2_SLOT_X0Y2(\n\
-                 input wire ap_clk,\n\
-                 input wire [63:0] {pin}\n\
-                 ); endmodule"
-            )),
+            Some(&[&format!("input wire [63:0] {pin}")]),
             None,
             &[
                 &format!(".{pin}(SLOT_X0Y2_SLOT_X0Y2_0__mem_Copy_0_offset)"),
@@ -379,10 +329,10 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
     check_instance(
         "Mmap2Stream",
         &[("mmap", Mmap, "a")],
-        Some(
-            "module Mmap2Stream(input wire ap_clk, input wire [63:0] mmap_r, \
-         output wire [63:0] m_axi_mmap_AWADDR); endmodule",
-        ),
+        Some(&[
+            "input wire [63:0] mmap_r",
+            "output wire [63:0] m_axi_mmap_AWADDR",
+        ]),
         None,
         &[".mmap_r(Mmap2Stream_0__mmap_offset)"],
         &[".mmap_offset("],
@@ -411,10 +361,10 @@ fn build_child_instance_keeps_conventional_offset_spelling() {
     check_instance(
         "Mmap2Stream",
         &[("mmap", Mmap, "a")],
-        Some(
-            "module Mmap2Stream(input wire ap_clk, input wire [63:0] mmap_offset, \
-         output wire [63:0] m_axi_mmap_AWADDR); endmodule",
-        ),
+        Some(&[
+            "input wire [63:0] mmap_offset",
+            "output wire [63:0] m_axi_mmap_AWADDR",
+        ]),
         None,
         &[".mmap_offset(Mmap2Stream_0__mmap_offset)"],
         &[],
