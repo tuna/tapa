@@ -268,7 +268,7 @@ impl<T: FrameTransport> SimDevice<T> {
         };
         // Only an acknowledged session needs an exit command on close.
         backend.acknowledge(&Request::Start, "start")?;
-        Ok(Control::new(vbin.kernel, backend))
+        Ok(Control::new(vbin.metadata.kernel, backend))
     }
 
     fn acknowledge(&mut self, request: &Request, command: &str) -> Result<()> {

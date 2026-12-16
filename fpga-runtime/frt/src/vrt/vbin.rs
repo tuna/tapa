@@ -161,10 +161,7 @@ pub(super) const PLACEHOLDER_BYTES: u64 = 4096;
 pub(super) struct Vbin {
     /// Owns every extracted path for as long as a backend needs them.
     pub(super) temp_dir: TempDir,
-    pub(super) platform: Platform,
-    pub(super) shell: ShellType,
-    pub(super) clock_frequency_hz: u64,
-    pub(super) kernel: Kernel,
+    pub(super) metadata: Metadata,
     pub(super) pdi_paths: Vec<PathBuf>,
     /// Path to the extracted `vpp_sim`, when present.
     pub(super) simulation_executable: Option<PathBuf>,
@@ -174,10 +171,31 @@ impl Vbin {
     pub(super) fn open(path: &Path) -> Result<Self> {
         let temp_dir = tempfile::tempdir()
             .map_err(|error| FrtError::Vrt(format!("cannot create VBIN temp dir: {error}")))?;
+        // The set already orders PDI paths and catches duplicates before unpacking.
         let files = extract(path, temp_dir.path())?;
-        let system_map = exactly_one(files.system_maps, "system_map.xml")?.ok_or_else(|| {
+        let named = |name: &str| {
+            let mut matches = files
+                .iter()
+                .filter(|path| path.file_name().is_some_and(|file| file == name));
+            let first = matches.next();
+            match matches.count() {
+                0 => Ok(first.map(|path| temp_dir.path().join(path))),
+                extra => Err(FrtError::Vrt(format!(
+                    "VBIN contains {} files named `{name}`; expected at most one",
+                    extra + 1
+                ))),
+            }
+        };
+        let system_map = named("system_map.xml")?.ok_or_else(|| {
             FrtError::Vrt(format!("{} contains no system_map.xml", path.display()))
         })?;
+        // Defer an ambiguous simulator error until the system map has been validated.
+        let simulation_executable = named("vpp_sim");
+        let pdi_paths = files
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pdi"))
+            .map(|path| temp_dir.path().join(path))
+            .collect();
         let xml = std::fs::read_to_string(&system_map).map_err(|error| {
             FrtError::Vrt(format!(
                 "cannot read extracted `{}`: {error}",
@@ -185,16 +203,11 @@ impl Vbin {
             ))
         })?;
         let metadata = parse_system_map(&xml)?;
-        let mut pdi_paths = files.pdis;
-        pdi_paths.sort();
         Ok(Self {
             temp_dir,
-            platform: metadata.platform,
-            shell: metadata.shell,
-            clock_frequency_hz: metadata.clock_frequency_hz,
-            kernel: metadata.kernel,
+            metadata,
             pdi_paths,
-            simulation_executable: exactly_one(files.simulators, "vpp_sim")?,
+            simulation_executable: simulation_executable?,
         })
     }
 
@@ -204,24 +217,7 @@ impl Vbin {
     }
 }
 
-#[derive(Default)]
-struct ExtractedFiles {
-    system_maps: Vec<PathBuf>,
-    pdis: Vec<PathBuf>,
-    simulators: Vec<PathBuf>,
-}
-
-fn exactly_one(mut paths: Vec<PathBuf>, name: &str) -> Result<Option<PathBuf>> {
-    match paths.len() {
-        0 => Ok(None),
-        1 => Ok(paths.pop()),
-        count => Err(FrtError::Vrt(format!(
-            "VBIN contains {count} files named `{name}`; expected at most one"
-        ))),
-    }
-}
-
-fn extract(path: &Path, destination: &Path) -> Result<ExtractedFiles> {
+fn extract(path: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>> {
     let file = File::open(path)
         .map_err(|error| FrtError::Vrt(format!("cannot open `{}`: {error}", path.display())))?;
     let mut reader = BufReader::new(file);
@@ -241,8 +237,7 @@ fn extract(path: &Path, destination: &Path) -> Result<ExtractedFiles> {
             path.display()
         ))
     })?;
-    let mut files = ExtractedFiles::default();
-    let mut seen_files = BTreeSet::new();
+    let mut files = BTreeSet::new();
 
     for entry in entries {
         let mut entry = entry.map_err(|error| {
@@ -261,7 +256,7 @@ fn extract(path: &Path, destination: &Path) -> Result<ExtractedFiles> {
         let Some(relative) = safe_relative_path(&entry_path)? else {
             continue;
         };
-        if entry_type == EntryType::Regular && !seen_files.insert(relative.clone()) {
+        if entry_type == EntryType::Regular && !files.insert(relative.clone()) {
             return Err(FrtError::Vrt(format!(
                 "VBIN contains duplicate file `{}`",
                 relative.display()
@@ -282,18 +277,6 @@ fn extract(path: &Path, destination: &Path) -> Result<ExtractedFiles> {
                 relative.display()
             )));
         }
-        if entry_type != EntryType::Regular {
-            continue;
-        }
-        let extracted = destination.join(&relative);
-        match relative.file_name().and_then(|name| name.to_str()) {
-            Some("system_map.xml") => files.system_maps.push(extracted),
-            Some("vpp_sim") => files.simulators.push(extracted),
-            _ if relative.extension().and_then(|ext| ext.to_str()) == Some("pdi") => {
-                files.pdis.push(extracted);
-            }
-            _ => {}
-        }
     }
     Ok(files)
 }
@@ -306,7 +289,7 @@ fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>> {
             path.display()
         )));
     }
-    let mut clean = PathBuf::new();
+    let mut clean = PathBuf::with_capacity(path.as_os_str().len());
     for component in path.components() {
         match component {
             Component::Normal(part) => clean.push(part),
@@ -323,11 +306,11 @@ fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>> {
 }
 
 #[derive(Debug)]
-struct Metadata {
-    platform: Platform,
-    shell: ShellType,
-    clock_frequency_hz: u64,
-    kernel: Kernel,
+pub(super) struct Metadata {
+    pub(super) platform: Platform,
+    pub(super) shell: ShellType,
+    pub(super) clock_frequency_hz: u64,
+    pub(super) kernel: Kernel,
 }
 
 #[derive(Deserialize)]
@@ -620,11 +603,11 @@ mod tests {
             let path = temp.path().join("vadd.vbin");
             archive(&path, VADD_MAP, gzip, None);
             let vbin = Vbin::open(&path).expect("open VBIN");
-            assert_eq!(vbin.platform, Platform::Hardware);
-            assert_eq!(vbin.clock_frequency_hz, 300_000_000);
-            assert_eq!(vbin.kernel.name, "VecAdd_0");
-            assert_eq!(vbin.kernel.base_address, 0x202_0000_0000);
-            let args = &vbin.kernel.args;
+            assert_eq!(vbin.metadata.platform, Platform::Hardware);
+            assert_eq!(vbin.metadata.clock_frequency_hz, 300_000_000);
+            assert_eq!(vbin.metadata.kernel.name, "VecAdd_0");
+            assert_eq!(vbin.metadata.kernel.base_address, 0x202_0000_0000);
+            let args = &vbin.metadata.kernel.args;
             assert_eq!(args.len(), 3);
             assert_eq!(args[0].kind, ArgKind::Buffer(MemoryTarget::Hbm(0)));
             assert_eq!(args[1].kind, ArgKind::Buffer(MemoryTarget::Ddr));

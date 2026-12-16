@@ -183,16 +183,16 @@ impl VrtDevice {
             tracing::info!(path = %pdi.display(), device = device_index, "programming VRT PDI");
             // SAFETY: live socket and path; vrtd closes the file it opens.
             let rc = unsafe {
-                (api.design_write_file)(fd, device_index, path.as_ptr(), vbin.shell as u8)
+                (api.design_write_file)(fd, device_index, path.as_ptr(), vbin.metadata.shell as u8)
             };
             check(rc, format_args!("program PDI `{}`", pdi.display()))?;
         }
         std::thread::sleep(PROGRAM_SETTLE);
-        this.program_clock(vbin.clock_frequency_hz)?;
+        this.program_clock(vbin.metadata.clock_frequency_hz)?;
         let bar = this.bar.insert(this.open_bar()?);
-        vbin.kernel
-            .validate_registers(|addr| bar.register_ptr(addr))?;
-        Ok(Control::new(vbin.kernel, this))
+        let kernel = vbin.metadata.kernel;
+        kernel.validate_registers(|addr| bar.register_ptr(addr))?;
+        Ok(Control::new(kernel, this))
     }
 
     fn program_clock(&self, recorded_hz: u64) -> Result<()> {

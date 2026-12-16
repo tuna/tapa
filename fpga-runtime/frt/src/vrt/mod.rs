@@ -16,7 +16,7 @@ use vbin::{Platform, Vbin};
 /// Parsing and rejection happen before any attempt to load libvrtd.
 pub fn open(path: &Path) -> Result<Box<dyn Device>> {
     let vbin = Vbin::open(path)?;
-    match vbin.platform {
+    match vbin.metadata.platform {
         Platform::Hardware => Ok(Box::new(device::VrtDevice::open(vbin)?)),
         Platform::Simulation => Ok(Box::new(sim::SimDevice::open(vbin)?)),
         Platform::Emulation => Err(FrtError::Vrt(
