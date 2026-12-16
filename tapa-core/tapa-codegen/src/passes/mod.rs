@@ -252,8 +252,8 @@ pub fn instrument_task(
         pins.as_mut().zip(source),
         &ring_channels,
     )?;
-    m_axi::add_m_axi_and_crossbars(pins.as_mut(), artifacts, connections, source)?;
     if let Some(mut pins) = pins {
+        m_axi::add_m_axi_and_crossbars(&mut pins, connections, source)?;
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
         }

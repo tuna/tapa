@@ -1,8 +1,8 @@
 //! Cosim of the M-AXI crossbar codegen puts behind a memory that
 //! several tasks share.
 //!
-//! Tasks sharing a memory reach it through a generated `axi_crossbar_SxM`
-//! wrapper; an hmap's channels are its masters, each addressed from its own
+//! Tasks sharing a memory reach it through `axi_crossbar`. An hmap's
+//! channels are its masters, each addressed from its own
 //! offset. Each task here writes bursts into its own region and reads them
 //! back, with random lengths and stalls, while the memory stalls every
 //! channel at random and returns responses of different IDs out of order.
@@ -439,19 +439,17 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
     for (masters, hmap, buffered) in [(3, false, false), (2, true, false), (3, false, true)] {
         let (mut state, sources) = shared_memory_state(masters, hmap);
         let manifest = generate_manifest(&mut state);
-        let crossbar = format!("axi_crossbar_{masters}x{}.v", if hmap { 2 } else { 1 });
-        let mut wrapper = rtl_file(&manifest, &crossbar).to_owned();
+        let mut top = rtl_file(&manifest, "top.v").to_owned();
         if buffered {
-            wrapper = wrapper.replacen(
+            top = top.replacen(
                 "axi_crossbar #(",
                 "axi_crossbar #(.M_R_REG_TYPE(2'd2), .M_B_REG_TYPE(2'd1),",
                 1,
             );
         }
         let mut extra: Vec<(&str, &str)> = vec![
-            ("top.v", rtl_file(&manifest, "top.v")),
+            ("top.v", &top),
             ("top_fsm.v", rtl_file(&manifest, "top_fsm.v")),
-            (crossbar.as_str(), &wrapper),
             ("master.v", MASTER),
         ];
         extra.extend(

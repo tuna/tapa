@@ -147,8 +147,7 @@ pub fn ring_count_plio(port: &str) -> String {
 /// The Verilog modules TAPA ships beside the RTL of every design.
 ///
 /// They are `tapa-codegen`'s support assets. A task's RTL module takes the
-/// task's name, so a task may take none of these names, nor that of a
-/// generated `axi_crossbar_{S}x{M}` crossbar.
+/// task's name, so a task may take none of these names.
 pub const SUPPORT_MODULES: &[&str] = &[
     "arbiter",
     "async_mmap",
@@ -188,17 +187,6 @@ pub const SUPPORT_MODULES: &[&str] = &[
     "tapa_hs_pipeline_head_gate",
     "tapa_local_controller",
 ];
-
-/// Whether `name` is a module TAPA ships with a design (see
-/// [`SUPPORT_MODULES`]).
-fn is_support_module(name: &str) -> bool {
-    let crossbar = name.strip_prefix("axi_crossbar_").and_then(|shape| {
-        let (slaves, masters) = shape.split_once('x')?;
-        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        Some(digits(slaves) && digits(masters))
-    });
-    SUPPORT_MODULES.contains(&name) || crossbar == Some(true)
-}
 
 /// Root of the unified task graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -323,7 +311,7 @@ impl TaskGraph {
         ports: &mut PortDeclarations<'g>,
         children: &PortFrames<'g>,
     ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
-        if is_support_module(name) {
+        if SUPPORT_MODULES.contains(&name) {
             return Err(ParseError::Schema {
                 path: format!("tasks.{name}"),
                 message: format!(
@@ -1278,11 +1266,16 @@ mod tests {
     #[test]
     fn a_task_named_after_a_support_module_is_rejected() {
         let graph = |name: &str| hls(name, json!({(name): {"level": "lower"}}));
-        for name in ["fifo", "relay_station", "axi_crossbar_2x1"] {
+        for name in ["fifo", "relay_station", "axi_crossbar"] {
             let message = parse(&graph(name)).expect_err(name).to_string();
             assert!(message.contains(&format!("module `{name}`")), "{message}");
         }
-        for name in ["fifos", "axi_crossbar_2", "axi_crossbar_axb"] {
+        for name in [
+            "fifos",
+            "axi_crossbar_2",
+            "axi_crossbar_axb",
+            "axi_crossbar_2x1",
+        ] {
             parse(&graph(name)).expect(name);
         }
     }

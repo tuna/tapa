@@ -273,6 +273,17 @@ Each parent memory lists its child ports in graph argument order.
 Wiring follows that order and checks each instance and port against
 the plan. An `hmap` port consumes consecutive crossbar lanes.
 
+The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
+Each AXI field is packed in interface order with lane zero in the low
+bits. The same order applies to thread counts, region widths, base
+addresses and issue limits. Standalone builds use the packaged core
+and its dependencies below. Scripts that listed a shape-specific
+`axi_crossbar_2x1.v` or similar file can omit it. For constraints on
+the core, use the parent instance path without a trailing `/xbar`.
+Names such as `axi_crossbar_2x1` are available for tasks. Rebuild hosts
+with a matching FRT before using such names. Older runtimes still
+reserve them when reading a package.
+
 The read and write crossbar modules each instantiate
 `tapa_axi_crossbar_path` for address arbitration, admission and response
 routing. Each path selects a complete AXI payload, including its USER

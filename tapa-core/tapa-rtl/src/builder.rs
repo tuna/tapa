@@ -1,8 +1,8 @@
 //! AST node types for Verilog code generation.
 //!
 //! These types support programmatic construction of Verilog fragments.
-//! They are used by tapa-codegen to build new modules (FSM, crossbar)
-//! and to generate code snippets appended to existing HLS modules.
+//! The code generator uses them to build FSM modules and add logic
+//! such as crossbar instances to existing HLS modules.
 
 use std::fmt;
 

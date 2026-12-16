@@ -21,8 +21,6 @@ pub struct ArtifactManifest {
     /// The subset of `files` keys holding the embedded support assets
     /// (case-invariant; everything else is design-specific).
     support_asset_paths: BTreeSet<String>,
-    /// Generated crossbar wrappers, keyed by (slaves, channels).
-    pub(crate) crossbars: BTreeSet<(u32, u32)>,
 }
 
 impl ArtifactManifest {
@@ -35,14 +33,12 @@ impl ArtifactManifest {
             files.insert(format!("rtl/{name}"), text);
         }
         Self {
-            crossbars: BTreeSet::new(),
             support_asset_paths: files.keys().cloned().collect(),
             files,
         }
     }
 
-    /// Equal crossbar shapes share a wrapper. Distinct modules cannot
-    /// occupy the same file, including one reserved for a support asset.
+    /// Distinct modules cannot occupy the same file, including a support asset.
     pub(crate) fn add_rtl(&mut self, name: &str, rtl: String) -> Result<(), CodegenError> {
         match self.files.entry(format!("rtl/{name}.v")) {
             Entry::Vacant(file) => {

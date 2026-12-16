@@ -1000,13 +1000,8 @@ pub const AXI_ADDR_WIDTH: u32 = 64;
 /// child; TAPA widens IDs only at crossbars for thread routing.
 pub const AXI_ID_WIDTH: u32 = 1;
 
-/// Outstanding-transaction budget baked into the generated AXI
-/// crossbar wrapper.
-///
-/// It parameterises both the per-channel `M<idx>_ISSUE` parameter and
-/// the per-slave `S_ACCEPT` acceptance count. 16 mirrors the
-/// `S_ACCEPT` default of the vendored `axi_crossbar.v`; TAPA applies
-/// the same budget to issue tracking.
+/// Budget for each crossbar master's `M_ISSUE` and slave's `S_ACCEPT`.
+/// The value matches the `S_ACCEPT` default in `axi_crossbar.v`.
 pub const M_AXI_MAX_OUTSTANDING: u32 = 16;
 
 /// Resolve a sub-port width from the emitted catalog; unknown names use one bit.

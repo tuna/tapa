@@ -1609,23 +1609,22 @@ fn test_generate_rtl_multithread_mmap() {
 
     let top_v = rtl_file(&manifest, "top.v");
 
-    // Crossbar instance should appear (2 threads sharing 'mem')
-    check(top_v, &["axi_crossbar"], &[]);
-
-    // Downstream wires m_axi_mem_s0_* and m_axi_mem_s1_* should be declared
-    check(top_v, &["m_axi_mem_s0_", "m_axi_mem_s1_"], &[]);
-
-    // Crossbar auxiliary RTL file should be generated
-    assert!(
-        manifest
-            .design_files()
-            .any(|(path, _)| path.contains("axi_crossbar")),
-        "should emit crossbar RTL file, got keys: {:?}",
-        manifest
-            .design_files()
-            .map(|(path, _)| path)
-            .collect::<Vec<_>>()
+    check(
+        top_v,
+        &[
+            "axi_crossbar #(",
+            ".S_COUNT(2)",
+            ".M_COUNT(1)",
+            ".s_axi_araddr({m_axi_mem_s1_ARADDR, m_axi_mem_s0_ARADDR})",
+        ],
+        &[],
     );
+    assert!(manifest
+        .support_asset_files()
+        .any(|(path, _)| path == "rtl/axi_crossbar.v"));
+    assert!(!manifest
+        .design_files()
+        .any(|(path, _)| path == "rtl/axi_crossbar_2x1.v"));
 }
 
 #[test]
@@ -1639,12 +1638,12 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
     let mid_v = rtl_file(&manifest, "mid.v");
-    check(mid_v, &["S00_THREADS(32'd1)", "S01_THREADS(32'd1)"], &[]);
+    check(mid_v, &[".S_THREADS({32'd1, 32'd1})"], &[]);
 
     // top's crossbar: slave 0 = leaf (1 thread), slave 1 = mid
     // (2 aggregated threads). Task iteration is alphabetical.
     let top_v = rtl_file(&manifest, "top.v");
-    check(top_v, &["S00_THREADS(32'd1)", "S01_THREADS(32'd2)"], &[]);
+    check(top_v, &[".S_THREADS({32'd2, 32'd1})"], &[]);
 }
 
 /// An upper task hands its `mmaps` whole to another, whose regions (`m[0]`)
@@ -1731,11 +1730,10 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         rtl_file(&manifest, "top.v"),
         &[
             ".DATA_WIDTH(512)",
-            ".M01_BASE_ADDR(64'd4096)",
-            "axi_crossbar_3x2",
-            "S00_THREADS(32'd1)",
-            "S01_THREADS(32'd2)",
-            "S02_THREADS(32'd2)",
+            ".M_BASE_ADDR({64'd4096, 64'd0})",
+            ".S_COUNT(3)",
+            ".M_COUNT(2)",
+            ".S_THREADS({32'd2, 32'd2, 32'd1})",
             ".m_axi_data_ARADDR(m_axi_h_s0_ARADDR)",
             ".m_axi_g_0_ARADDR(m_axi_h_s1_ARADDR)",
             ".m_axi_g_1_ARADDR(m_axi_h_s2_ARADDR)",
@@ -1749,7 +1747,8 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     check(
         rtl_file(&manifest, "mid.v"),
         &[
-            "axi_crossbar_2x2",
+            ".S_COUNT(2)",
+            ".M_COUNT(2)",
             "assign m_axi_g_1_ARADDR = (g_1_offset + m_axi_g_1_ARADDR_raw[11:0]);",
         ],
         &[],
@@ -1820,10 +1819,11 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
 
         let manifest = run_manifest(prog, &[&stub("top"), &stub("copy")]);
 
-        let crossbar = format!("axi_crossbar_2x{}", chan_count.unwrap_or(1));
+        let crossbar = format!(".M_COUNT({})", chan_count.unwrap_or(1));
         check(
             rtl_file(&manifest, "top.v"),
             &[
+                ".S_COUNT(2)",
                 &crossbar,
                 ".m_axi_dst_ARADDR(m_axi_mem_s0_ARADDR)",
                 ".m_axi_src_ARADDR(m_axi_mem_s1_ARADDR)",
