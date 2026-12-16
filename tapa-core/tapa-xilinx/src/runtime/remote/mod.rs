@@ -16,7 +16,6 @@
 
 mod transport;
 
-use std::process::Stdio;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -156,12 +155,10 @@ impl RemoteToolRunner {
     }
 
     fn exec_and_collect(&self, plan: &RemoteInvocation<'_>) -> Result<ToolOutput> {
-        let mut ssh = self.session.exec_cmd(&plan.script);
-        ssh.stdout(Stdio::piped());
-        ssh.stderr(Stdio::piped());
-        let child = ssh.spawn().map_err(|e| {
-            XilinxError::RemoteTransfer(format!("cannot spawn ssh to run a remote command: {e}"))
-        })?;
+        let child = transport::spawn_ssh(
+            &mut self.session.exec_cmd(&plan.script),
+            "run a remote command",
+        )?;
         let out = child.wait_with_output().map_err(|e| {
             XilinxError::RemoteTransfer(format!("cannot wait for the ssh command: {e}"))
         })?;

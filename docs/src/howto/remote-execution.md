@@ -37,7 +37,9 @@ A `host` in [`~/.taparc`](#persistent-configuration-via-taparc) has the same
 effect as `--remote-host`: every `tapa` invocation then runs these steps
 remotely.
 
-TAPA stages each remote job's inputs and returns its outputs automatically.
+TAPA uploads inputs and downloads outputs as compressed tar streams.
+It reads SSH diagnostics while each archive is in flight and waits for the
+transfer process to finish before cleanup, even if a local file fails.
 Each job runs in its own directory under the remote `work_dir` (a
 `~/.taparc` key, default `/tmp/tapa-remote`), which TAPA removes when the
 job ends, so only the outputs the step returns are kept. When

@@ -19,6 +19,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
+# Print more than a pipe can hold before consuming any upload.
+case "$*" in
+  *"tar -xzf -"*) timeout 15 head -c 2M /dev/zero >&2 || exit 71 ;;
+esac
 exec sh -c "$*"
 "#;
 
@@ -110,10 +114,12 @@ fn a_tool_failure_mentioning_a_broken_pipe_is_not_retried() {
 fn successful_tool_outputs_are_downloaded_to_their_own_paths() {
     let (_temp, root) = temp_root();
     let work = root.join("local work");
-    std::fs::write(work.join("input.txt"), "uploaded\n").expect("input");
+    // Fill the upload pipe while ssh is still printing diagnostics.
+    let input: Vec<_> = (0_u32..1 << 18).flat_map(u32::to_le_bytes).collect();
+    std::fs::write(work.join("input.bin"), &input).expect("input");
     let mut inv = ToolInvocation::new("sh")
         .arg("-c")
-        .arg("mkdir -p 'out dir' && cp input.txt 'out dir/result.txt' && echo done > log");
+        .arg("mkdir -p 'out dir' && cp input.bin 'out dir/result.bin' && echo done > log");
     inv.cwd = Some(work.clone());
     inv.downloads
         .extend([work.join("out dir"), work.join("log")]);
@@ -121,9 +127,10 @@ fn successful_tool_outputs_are_downloaded_to_their_own_paths() {
     let out = runner(&root).run(&inv).expect("remote run");
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert_eq!(std::fs::read_to_string(work.join("log")).unwrap(), "done\n");
-    assert_eq!(
-        std::fs::read_to_string(work.join("out dir/result.txt")).expect("downloaded"),
-        "uploaded\n"
+    let output = std::fs::read(work.join("out dir/result.bin")).expect("downloaded");
+    assert!(
+        output.iter().eq(&input),
+        "archive round trip changed the bytes"
     );
 }
 

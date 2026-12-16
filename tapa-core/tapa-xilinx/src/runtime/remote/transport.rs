@@ -6,8 +6,9 @@
 //! rewriting, retry) without the batched-tar mechanics mixed in.
 
 use std::borrow::Cow;
+use std::io;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Command, Output, Stdio};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -40,15 +41,34 @@ pub(super) fn unique_session_id() -> String {
     format!("tapa-{pid}-{ns}-{n}")
 }
 
+pub(super) fn spawn_ssh(command: &mut Command, purpose: impl std::fmt::Display) -> Result<Child> {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| XilinxError::RemoteTransfer(format!("cannot spawn ssh to {purpose}: {e}")))
+}
+
+// Take the archive pipe before waiting. Drain the remaining pipes concurrently
+// so a full diagnostic pipe cannot block tar. Reap ssh even on a local error.
+fn transfer(
+    ssh: Child,
+    archive: impl FnOnce() -> Result<()> + Send,
+) -> (Result<()>, io::Result<Output>) {
+    std::thread::scope(|scope| {
+        let task = std::thread::Builder::new().spawn_scoped(scope, archive);
+        let output = ssh.wait_with_output();
+        let local = task
+            .map_err(|e| XilinxError::RemoteTransfer(format!("cannot start archive transfer: {e}")))
+            .and_then(|handle| handle.join().expect("archive thread panicked"));
+        (local, output)
+    })
+}
+
 /// Upload a batch of local absolute paths into `session_dir/rootfs`
 /// via a single `tar | ssh tar -xzf -` session. Each path is added
 /// to the archive preserving its absolute layout (minus the leading
 /// `/`) so the remote tree mirrors the local one.
-#[allow(
-    clippy::too_many_lines,
-    reason = "streams the in-memory tar archive inline for one SSH session; \
-              splitting into helpers would obscure the batched-upload flow"
-)]
 pub(super) fn upload_batch(
     session: &SshSession,
     session_dir: &str,
@@ -59,38 +79,40 @@ pub(super) fn upload_batch(
         "mkdir -p {rf} && tar -xzf - -C {rf} --no-same-owner",
         rf = shell_quote(&rootfs),
     );
-    let mut ssh_child = session
-        .exec_cmd(&remote_cmd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot spawn ssh to upload the session files: {e}"
-            ))
-        })?;
+    let mut ssh = spawn_ssh(
+        session.exec_cmd(&remote_cmd).stdin(Stdio::piped()),
+        "upload the session files",
+    )?;
+    let input = ssh.stdin.take().expect("piped stdin");
+    let (archive, output) = transfer(ssh, move || upload_archive(input, local_paths));
+    archive?;
+    let out = output
+        .map_err(|e| XilinxError::RemoteTransfer(format!("cannot wait for the ssh upload: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(XilinxError::RemoteTransfer(format!(
+            "remote upload tar-extract failed (exit {}): {}",
+            out.status.code().unwrap_or(-1),
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
 
-    let ssh_in = ssh_child
-        .stdin
-        .take()
-        .ok_or_else(|| XilinxError::RemoteTransfer("the ssh stdin pipe is unavailable".into()))?;
+fn upload_archive(ssh_in: std::process::ChildStdin, local_paths: &[Utf8PathBuf]) -> Result<()> {
     let gz = flate2::write::GzEncoder::new(ssh_in, flate2::Compression::fast());
     let mut builder = tar::Builder::new(gz);
     builder.follow_symlinks(true);
     for p in local_paths {
-        if !p.exists() {
-            continue;
-        }
-        let rel = p.as_str();
-        let rel = rel.trim_start_matches('/');
-        if p.is_dir() {
+        let Ok(metadata) = p.metadata() else { continue };
+        let rel = p.as_str().trim_start_matches('/');
+        if metadata.is_dir() {
             builder.append_dir_all(rel, p.as_std_path()).map_err(|e| {
                 XilinxError::RemoteTransfer(format!(
                     "cannot add directory `{rel}` to the upload archive: {e}"
                 ))
             })?;
-        } else if p.is_file() {
+        } else if metadata.is_file() {
             let mut f = std::fs::File::open(p.as_std_path())
                 .map_err(|e| XilinxError::RemoteTransfer(format!("cannot open `{p}`: {e}")))?;
             builder.append_file(rel, &mut f).map_err(|e| {
@@ -103,22 +125,10 @@ pub(super) fn upload_batch(
     let gz = builder.into_inner().map_err(|e| {
         XilinxError::RemoteTransfer(format!("cannot finish the upload archive: {e}"))
     })?;
-    let stdin_handle = gz.finish().map_err(|e| {
+    gz.finish().map_err(|e| {
         XilinxError::RemoteTransfer(format!("cannot compress the upload archive: {e}"))
     })?;
-    drop(stdin_handle);
 
-    let out = ssh_child
-        .wait_with_output()
-        .map_err(|e| XilinxError::RemoteTransfer(format!("cannot wait for the ssh upload: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        return Err(XilinxError::RemoteTransfer(format!(
-            "remote upload tar-extract failed (exit {}): {}",
-            out.status.code().unwrap_or(-1),
-            stderr.trim()
-        )));
-    }
     Ok(())
 }
 
@@ -145,52 +155,29 @@ pub fn download_path(session: &SshSession, remote_path: &str, dest: &Path) -> Re
         shell_quote(remote_parent.as_str()),
         shell_quote(remote_name),
     );
-    let mut ssh_child = session
-        .exec_cmd(&remote_cmd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            XilinxError::RemoteTransfer(format!(
-                "cannot spawn ssh to download `{remote_path}`: {e}"
-            ))
-        })?;
-
-    let ssh_out = ssh_child
-        .stdout
-        .take()
-        .ok_or_else(|| XilinxError::RemoteTransfer("the ssh stdout pipe is unavailable".into()))?;
-    let mut ssh_err = ssh_child
-        .stderr
-        .take()
-        .ok_or_else(|| XilinxError::RemoteTransfer("the ssh stderr pipe is unavailable".into()))?;
-
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut ssh_err, &mut buf);
-        buf
+    let mut ssh = spawn_ssh(
+        &mut session.exec_cmd(&remote_cmd),
+        format_args!("download `{remote_path}`"),
+    )?;
+    let data = ssh.stdout.take().expect("piped stdout");
+    let (archive, output) = transfer(ssh, move || {
+        tar::Archive::new(flate2::read::GzDecoder::new(data))
+            .unpack(dest_parent)
+            .map_err(|e| {
+                XilinxError::RemoteTransfer(format!("cannot unpack the downloaded path: {e}"))
+            })
     });
-
-    let unpack_result = {
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(ssh_out));
-        archive.unpack(dest_parent)
-    };
-
-    let ssh_status = ssh_child.wait().map_err(|e| {
+    let out = output.map_err(|e| {
         XilinxError::RemoteTransfer(format!("cannot wait for the ssh download: {e}"))
     })?;
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr_bytes);
-    if !ssh_status.success() {
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(XilinxError::RemoteTransfer(format!(
             "remote tar -cz failed (exit {}): {stderr}",
-            ssh_status.code().unwrap_or(-1),
+            out.status.code().unwrap_or(-1),
         )));
     }
-    unpack_result.map_err(|e| {
-        XilinxError::RemoteTransfer(format!("cannot unpack the downloaded path: {e}"))
-    })?;
-    Ok(())
+    archive
 }
 
 /// Best-effort teardown of the per-invocation session directory. Run
