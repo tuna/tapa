@@ -234,22 +234,15 @@ fn flatten_hoists_leaf_under_nested_upper() {
     );
     // Control lowering must still see both original forwarding boundaries:
     // Outer.n -> Inner.p -> Leaf.q, rather than the substituted leaf binding.
-    assert_eq!(
-        projection
-            .source_invocation(&g, OccurrenceId(1))
-            .expect("original Inner invocation")
-            .args["p"]
-            .name(),
-        Some("n")
-    );
-    assert_eq!(
-        projection
-            .source_invocation(&g, OccurrenceId(2))
-            .expect("original Leaf invocation")
-            .args["q"]
-            .name(),
-        Some("p")
-    );
+    for (id, label, port, binding) in [
+        (1, "original Inner invocation", "p", "n"),
+        (2, "original Leaf invocation", "q", "p"),
+    ] {
+        let original = projection
+            .source_invocation(&g, OccurrenceId(id))
+            .expect(label);
+        assert_eq!(original.args[port].name(), Some(binding), "{label}");
+    }
     assert_eq!(projection.occurrences[2].parent, Some(OccurrenceId(1)));
 }
 
@@ -296,69 +289,42 @@ fn flat_projection_preserves_repeated_upper_control_ownership() {
     assert_eq!(projection.occurrences[0].global_name, "Outer");
     assert_eq!(projection.source_invocation(&graph, OccurrenceId(0)), None);
 
-    for (index, cluster_name, step) in [(0, "west_cluster", -1), (1, "east_cluster", 0)] {
-        let cluster = projection
-            .occurrences
-            .iter()
-            .position(|occurrence| occurrence.source == Some(EndpointRef("Cluster".into(), index)))
-            .map(OccurrenceId)
-            .expect("cluster occurrence");
-        assert_eq!(
-            projection.occurrences[cluster.0].parent,
-            Some(OccurrenceId(0))
-        );
-        assert_eq!(
-            projection
-                .source_invocation(&graph, cluster)
-                .expect("cluster invocation")
-                .step,
-            step
-        );
-        let stage = projection
-            .occurrences
-            .iter()
-            .position(|occurrence| occurrence.parent == Some(cluster))
-            .map(OccurrenceId)
-            .expect("stage occurrence");
-        assert_eq!(
-            projection.occurrences[cluster.0].global_name,
-            format!("{cluster_name}_Outer")
-        );
-        assert_eq!(
-            projection.occurrences[stage.0].source,
-            Some(EndpointRef("compute_stage_west_cluster_Outer".into(), 0))
-        );
-        assert_eq!(
-            projection
-                .source_invocation(&graph, stage)
-                .expect("stage invocation")
-                .step,
-            0
-        );
-        assert_eq!(
-            projection
-                .occurrences
-                .iter()
-                .filter(|occurrence| occurrence.parent == Some(stage))
-                .count(),
-            2,
-            "both original leaf occurrences must survive"
-        );
-        for (id, leaf) in projection
+    let occurrences = || {
+        projection
             .occurrences
             .iter()
             .enumerate()
-            .filter(|(_, occurrence)| occurrence.parent == Some(stage))
-        {
+            .map(|(id, occurrence)| (OccurrenceId(id), occurrence))
+    };
+    let children = |id| occurrences().filter(move |(_, child)| child.parent == Some(id));
+    let call = |id| projection.source_invocation(&graph, id);
+
+    for (index, cluster_name, step) in [(0, "west_cluster", -1), (1, "east_cluster", 0)] {
+        let (cluster_id, cluster) = occurrences()
+            .find(|(_, occurrence)| occurrence.source == Some(EndpointRef("Cluster".into(), index)))
+            .expect("cluster occurrence");
+        assert_eq!(cluster.parent, Some(OccurrenceId(0)));
+        assert_eq!(call(cluster_id).expect("cluster invocation").step, step);
+        let (stage_id, stage) = children(cluster_id).next().expect("stage occurrence");
+        assert_eq!(cluster.global_name, format!("{cluster_name}_Outer"));
+        assert_eq!(
+            stage.source,
+            Some(EndpointRef("compute_stage_west_cluster_Outer".into(), 0))
+        );
+        assert_eq!(call(stage_id).expect("stage invocation").step, 0);
+        assert_eq!(
+            children(stage_id).count(),
+            2,
+            "both original leaf occurrences must survive"
+        );
+        for (id, leaf) in children(stage_id) {
             let source = leaf.source.as_ref().expect("original leaf endpoint");
             assert_eq!(source.1, 0, "original index belongs to the repeated stage");
             assert_eq!(
                 leaf.flat_endpoint,
                 Some(EndpointRef(source.0.clone(), index))
             );
-            let invocation = projection
-                .source_invocation(&graph, OccurrenceId(id))
-                .expect("leaf invocation");
+            let invocation = call(id).expect("leaf invocation");
             assert_eq!(
                 invocation.step, 0,
                 "children still join their detached owner"
@@ -424,32 +390,26 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
 }
 
 fn stream_bundle() -> Value {
+    let mut args = json!({});
+    let mut outer_fifos = json!({});
+    let mut stage_fifos = json!({});
+    for (i, channel) in (4..8).enumerate() {
+        let lane = format!("in_q[{i}]");
+        let fifo = format!("qs[{channel}]");
+        args[&lane] = arg(&fifo, "istream");
+        outer_fifos[fifo] = json!({"depth": 2, "consumed_by": ["Stage", 0]});
+        stage_fifos[lane] = json!({"consumed_by": ["Leaf", 0]});
+    }
     hls(
         "Outer",
         json!({
             "Outer": {"level": "upper",
-                "tasks": {"Stage": [{"args": {
-                    "in_q[0]": arg("qs[4]", "istream"),
-                    "in_q[1]": arg("qs[5]", "istream"),
-                    "in_q[2]": arg("qs[6]", "istream"),
-                    "in_q[3]": arg("qs[7]", "istream")
-                }}]},
-                "fifos": {
-                    "qs[4]": {"depth": 2, "consumed_by": ["Stage", 0]},
-                    "qs[5]": {"depth": 2, "consumed_by": ["Stage", 0]},
-                    "qs[6]": {"depth": 2, "consumed_by": ["Stage", 0]},
-                    "qs[7]": {"depth": 2, "consumed_by": ["Stage", 0]}
-                }},
+                "tasks": {"Stage": [{"args": args}]}, "fifos": outer_fifos},
             "Stage": {"level": "upper",
                 "ports": [{"cat": "istreams", "name": "in_q", "type": "uint64_t",
                            "width": 64, "chan_count": 4}],
                 "tasks": {"Leaf": [{"args": {"pkt_in": arg("in_q[3]", "istream")}}]},
-                "fifos": {
-                    "in_q[0]": {"consumed_by": ["Leaf", 0]},
-                    "in_q[1]": {"consumed_by": ["Leaf", 0]},
-                    "in_q[2]": {"consumed_by": ["Leaf", 0]},
-                    "in_q[3]": {"consumed_by": ["Leaf", 0]}
-                }},
+                "fifos": stage_fifos},
             "Leaf": {"level": "lower", "ports": [
                 {"cat": "istream", "name": "pkt_in", "type": "uint64_t", "width": 64}]}
         }),
