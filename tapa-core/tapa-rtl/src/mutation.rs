@@ -544,16 +544,16 @@ mod tests {
 
     #[test]
     fn emit_preserves_instances_before_procedural_body() {
-        let source = "
+        let declarations = "
 module HasAdapter (
     ap_clk,
     out
 );
 input ap_clk;
 output out;
-wire internal;
-
-adapter #(
+wire internal;";
+        // A bare `);` also terminates the adapter instance.
+        let body = "adapter #(
     .WIDTH(1))
 adapter_U(
     .I(ap_clk),
@@ -564,18 +564,10 @@ always @(*) begin
 end
 
 assign out = internal;
-endmodule
 ";
-        let mm = mutable(source);
-        let emitted = mm.emit().unwrap();
-        assert!(
-            emitted.contains("adapter_U"),
-            "body extraction must not drop instances closed by a bare `);`:\n{emitted}"
-        );
-        assert!(
-            emitted.contains("assign out = internal;"),
-            "body after the instance should also be preserved:\n{emitted}"
-        );
+        let source = format!("{declarations}\n\n{body}endmodule\n");
+        let emitted = mutable(&source).emit().unwrap();
+        assert!(emitted.contains(body), "{emitted}");
     }
 
     #[test]
@@ -626,20 +618,7 @@ wire[3:0] tmp;
 assign tmp = out;
 endmodule
 ";
-        let mm = mutable(source);
-
-        assert!(
-            !mm.body_text.contains("reg[3:0] out;"),
-            "compact reg declarations are part of the declaration block, not the body"
-        );
-        assert!(
-            !mm.body_text.contains("wire[3:0] tmp;"),
-            "compact wire declarations are part of the declaration block, not the body"
-        );
-        assert!(
-            mm.body_text.contains("assign tmp = out;"),
-            "non-declaration body statements must still be preserved"
-        );
+        assert_eq!(mutable(source).body_text, "\n\nassign tmp = out;\n");
     }
 
     #[test]
@@ -764,35 +743,21 @@ endmodule
             "`ifdef UNUSED\n",
             "`endif\n\n  ",
         );
-        let source = format!(
-            "module First(input i, output o);\n\
-             wire tmp;\n\
-             assign o = i; // endmodule inside a body comment\n\
-             initial $display(\"endmodule inside a string\");\n\
-             endmodule\n\
-             {tail}"
-        );
-        let module = VerilogModule::parse(&source).unwrap();
-        let mut mm = MutableModule::from_parsed(module);
+        let body = "assign o = i; // endmodule inside a body comment\n\
+                    initial $display(\"endmodule inside a string\");\n";
+        let source =
+            format!("module First(input i, output o);\nwire tmp;\n{body}endmodule\n{tail}");
+        let mut mm = mutable(&source);
+        assert_eq!(mm.body_text, format!("\n{body}"));
         mm.add_assign(ContinuousAssign::new(Expr::ident("tmp"), Expr::ident("i")));
         let emitted = mm.emit().unwrap();
 
-        let endmodule_line = emitted
-            .lines()
-            .position(|line| line.starts_with("endmodule"))
+        let (first, _) = emitted
+            .split_once("\nendmodule")
             .expect("first module has a terminator");
-        let added_line = emitted
-            .lines()
-            .position(|line| line.contains("assign tmp = i;"))
-            .expect("added assign emitted");
         assert!(
-            added_line < endmodule_line,
+            first.lines().any(|line| line.trim() == "assign tmp = i;"),
             "added statements must stay inside the first module:\n{emitted}"
-        );
-        assert!(
-            !mm.body_text.contains("module Second"),
-            "later modules belong to the trailing text, not the body:\n{}",
-            mm.body_text
         );
         assert_eq!(
             emitted.matches("\nendmodule").count(),
