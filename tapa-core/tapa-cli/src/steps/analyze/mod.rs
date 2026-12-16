@@ -124,6 +124,7 @@ pub struct AnalyzeArgs {
 
     /// Pin an AI Engine leaf task to a tile, `TASK:COL,ROW`, or one instance
     /// of a task invoked several times, `TASK:COL,ROW,INSTANCE`. Repeatable.
+    /// Use a task graph key or a unique readable C++ name.
     #[arg(
         long = "aie-location",
         value_name = "TASK:COL,ROW[,INSTANCE]",
@@ -134,7 +135,9 @@ pub struct AnalyzeArgs {
     /// Set the PLIO width of an AI Engine boundary stream to 32, 64 or
     /// 128 bits. The default is the widest of these that divides the
     /// element width. A wide element uses several beats.
-    /// Repeatable. Ports forwarding the same crossing must agree.
+    /// Use a task graph key or a unique readable C++ name. A stream
+    /// array name covers all crossing lanes. Repeatable. Ports forwarding
+    /// the same crossing must agree.
     #[arg(long = "aie-plio", value_name = "TASK.PORT:WIDTH", value_parser = parse_aie_plio)]
     pub aie_plios: Vec<AiePlioArg>,
 

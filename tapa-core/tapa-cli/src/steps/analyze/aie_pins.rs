@@ -61,12 +61,12 @@ pub fn parse_aie_plio(value: &str) -> std::result::Result<AiePlioArg, String> {
     })
 }
 
-/// Records the pins and widths in `graph`, rejecting any that names no AI
-/// Engine task, or a port that is not one of its streams.
+/// Record each annotation on one AI Engine task. Array declarations
+/// carry one width for all their crossing lanes.
 pub fn apply(graph: &mut Graph, locations: &[AieLocationArg], plios: &[AiePlioArg]) -> Result<()> {
     for pin in locations {
-        let flag = format!("--aie-location {}", pin.task);
-        let task = aie_task(graph, &pin.task, &flag)?;
+        let flag = format_args!("--aie-location {}", pin.task);
+        let task = aie_task(graph, &pin.task, flag)?;
         if task.level != TaskLevel::Lower {
             return Err(CliError::InvalidArg(format!(
                 "`{flag}` pins an AI Engine leaf task to a tile, but `{}` is an upper task",
@@ -78,8 +78,8 @@ pub fn apply(graph: &mut Graph, locations: &[AieLocationArg], plios: &[AiePlioAr
         }
     }
     for plio in plios {
-        let flag = format!("--aie-plio {}.{}", plio.task, plio.port);
-        let task = aie_task(graph, &plio.task, &flag)?;
+        let flag = format_args!("--aie-plio {}.{}", plio.task, plio.port);
+        let task = aie_task(graph, &plio.task, flag)?;
         let port = task
             .ports
             .iter_mut()
@@ -103,11 +103,30 @@ pub fn apply(graph: &mut Graph, locations: &[AieLocationArg], plios: &[AiePlioAr
     Ok(())
 }
 
-fn aie_task<'g>(graph: &'g mut Graph, name: &str, flag: &str) -> Result<&'g mut Task> {
-    let task = graph
-        .tasks
-        .get_mut(name)
-        .ok_or_else(|| CliError::InvalidArg(format!("`{flag}` names no task `{name}`")))?;
+fn aie_task<'g>(
+    graph: &'g mut Graph,
+    name: &str,
+    flag: std::fmt::Arguments<'_>,
+) -> Result<&'g mut Task> {
+    // Graph keys remain authoritative. A readable C++ name may refer
+    // to several template overloads, even on different fabrics.
+    let task = if graph.tasks.contains_key(name) {
+        graph.tasks.get_mut(name).expect("checked graph key")
+    } else {
+        let mut matches = graph
+            .tasks
+            .iter_mut()
+            .filter(|(_, task)| task.readable_name == name);
+        let (key, task) = matches
+            .next()
+            .ok_or_else(|| CliError::InvalidArg(format!("`{flag}` names no task `{name}`")))?;
+        if let Some((other, _)) = matches.next() {
+            return Err(CliError::InvalidArg(format!(
+                "`{flag}` matches multiple tasks including `{key}` and `{other}`. Use a task graph key"
+            )));
+        }
+        task
+    };
     if task.synth != SynthTarget::Aie {
         return Err(CliError::InvalidArg(format!(
             "`{flag}` names `{name}`, which is not an AI Engine task"
@@ -180,9 +199,12 @@ mod tests {
     #[test]
     fn pins_land_on_ai_engine_leaves_and_streams_only() {
         let mut graph = graph();
-        let location = parse_aie_location("Add:22,0").expect("tile");
-        let plio = parse_aie_plio("Add.a:64").expect("width");
-        apply(&mut graph, &[location.clone(), location], &[plio]).expect("valid pins");
+        graph.tasks.get_mut("Add").unwrap().readable_name = "ns::Add<1>".into();
+        for name in ["ns::Add<1>", "Add"] {
+            let location = parse_aie_location(&format!("{name}:22,0")).expect("tile");
+            let plio = parse_aie_plio(&format!("{name}.a:64")).expect("width");
+            apply(&mut graph, &[location.clone(), location], &[plio]).expect("valid pins");
+        }
         assert_eq!(
             graph.tasks["Add"].aie_location,
             [AieLocation {
@@ -194,7 +216,12 @@ mod tests {
         );
         assert_eq!(graph.tasks["Add"].ports[0].aie_plio, Some(64));
 
+        // Overloads can share a spelling across fabrics. An exact key
+        // still wins over another task's readable name.
+        graph.tasks.get_mut("Load").unwrap().readable_name = "ns::Add<1>".into();
+        graph.tasks.get_mut("Mid").unwrap().readable_name = "Load".into();
         for (location, plio, message) in [
+            ("ns::Add<1>:1,1", None, "`Add` and `Load`"),
             ("Nope:1,1", None, "names no task `Nope`"),
             ("Load:1,1", None, "not an AI Engine task"),
             ("Mid:1,1", None, "is an upper task"),

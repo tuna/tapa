@@ -357,9 +357,16 @@ software ([Hybrid cosimulation](#hybrid-cosimulation));
 | Knob | Where | Effect |
 |---|---|---|
 | `[[tapa::frame(N)]]` | `istream`/`ostream` parameter of a leaf task | The port moves whole frames of `N` elements, and its stream must hold at least one: `tapa analyze` rejects a shallower stream on every target, since the AI Engine fills a frame before its reader sees any of it. On the AI Engine the frames arrive in tile memory, filled by DMA, instead of through the core's stream port. The body is unchanged. A final partial output frame is zero-padded; an input frame releases and discards unused padding when the task returns. On PL the port is an ordinary stream, and on Vitis a stream argument of the top that reaches it moves through a [ring](../concepts/streams.md#frames-from-and-to-the-host). Where both ends of a stream move frames, here or through `tapa::iframes` / `tapa::oframes`, they must agree on `N`. |
-| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default is the widest of these that divides the element width. |
+| `tapa analyze --aie-plio TASK.PORT:W` | `istream`, `ostream`, `istreams`, `ostreams`, `iframes` or `oframes` port of an AI Engine task | Set the PLIO width `W` of each PL↔AI Engine crossing through this port to 32, 64 or 128 bits. The default is the widest of these that divides the element width. |
 | `tapa analyze --aie-location TASK:COL,ROW[,INSTANCE]` | AI Engine leaf task | Pins one kernel to a tile. When the task runs in several instances, `INSTANCE` selects one by its zero-based index in task-graph order, across all parent instances. Repeating the same pin is harmless. Each instance can occupy only one tile and each tile can host only one instance. |
 | `tapa synth --aie-place` | VC1902 (VCK190 or VCK5000) | Assign each remaining kernel to its own tile before compiling the graph. Also available on `tapa compile`. |
+
+For `--aie-location` and `--aie-plio`, TAPA looks up `TASK` among the keys
+of `tasks` in `tapacc.json` first. Otherwise the exact C++ spelling in
+`readable_name` must match one task in the graph. For example, use
+`--aie-location 'ns::Read<1>:3,4'` and `--aie-plio 'ns::Read<1>.in:64'`.
+If two overloads share a spelling, use the task key even when only one
+overload runs on the AI Engine.
 
 ### PLIO beats
 
@@ -378,6 +385,10 @@ from another AI Engine task keeps its internal connection. The PL kernel's
 AXIS port uses the widest 32-, 64- or 128-bit beat that divides the element
 width and fits the chosen PLIO. If the PLIO is wider, `v++` handles the
 width conversion.
+
+For `tapa::istreams` and `tapa::ostreams`, give the declared array name
+without a lane index. For example, `--aie-plio Pipeline.src:64` sets every
+lane of `src` that crosses the PL boundary to 64 bits.
 
 The PL adapter asserts `TLAST` on the last beat of each element it sends.
 For example, it sends a 512-bit element on a 64-bit AXIS port in eight
