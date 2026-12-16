@@ -215,61 +215,47 @@ mod tests {
             .collect()
     }
 
+    #[track_caller]
+    fn assert_program(program: &[u8], count: u32, writes: &[[u32; 3]]) {
+        let mut expected = vec![count];
+        expected.extend_from_slice(writes.as_flattened());
+        assert_eq!(words(program), expected);
+    }
+
     #[test]
     fn forever_start_encodes_rtp_endless_iterations_and_core_enable() {
         let program = start(&graph(true), &bindings(&[64, 0, 0, 0])).expect("encode start");
-        assert_eq!(
-            words(&program),
-            [
-                12,
-                K0,
-                0x1fe0,
-                64,
-                K0,
-                0x2004,
-                u32::MAX,
-                K0,
-                CORE_CONTROL,
-                CORE_ENABLE,
-                K1,
-                CORE_CONTROL,
-                CORE_ENABLE,
-            ]
+        assert_program(
+            &program,
+            12,
+            &[
+                [K0, 0x1fe0, 64],
+                [K0, 0x2004, u32::MAX],
+                [K0, CORE_CONTROL, CORE_ENABLE],
+                [K1, CORE_CONTROL, CORE_ENABLE],
+            ],
         );
     }
 
     #[test]
     fn bounded_start_and_stop_have_exact_programs() {
         let program = start(&graph(false), &bindings(&[7])).expect("encode start");
-        assert_eq!(
-            words(&program),
-            [
-                12,
-                K0,
-                0x1fe0,
-                7,
-                K0,
-                0x2004,
-                1,
-                K0,
-                CORE_CONTROL,
-                CORE_ENABLE,
-                K1,
-                CORE_CONTROL,
-                CORE_ENABLE
-            ]
+        assert_program(
+            &program,
+            12,
+            &[
+                [K0, 0x1fe0, 7],
+                [K0, 0x2004, 1],
+                [K0, CORE_CONTROL, CORE_ENABLE],
+                [K1, CORE_CONTROL, CORE_ENABLE],
+            ],
         );
         let stopped = [
-            6,
-            K0,
-            CORE_CONTROL,
-            CORE_DISABLE,
-            K1,
-            CORE_CONTROL,
-            CORE_DISABLE,
+            [K0, CORE_CONTROL, CORE_DISABLE],
+            [K1, CORE_CONTROL, CORE_DISABLE],
         ];
-        assert_eq!(words(&stop(&graph(false)).expect("stop")), stopped);
-        assert_eq!(words(&stop(&graph(true)).expect("stop forever")), stopped);
+        assert_program(&stop(&graph(false)).expect("stop"), 6, &stopped);
+        assert_program(&stop(&graph(true)).expect("stop forever"), 6, &stopped);
     }
 
     #[test]
@@ -278,23 +264,15 @@ mod tests {
         graph.rtps[0].bytes = 8;
         graph.cores.pop();
         let program = start(&graph, &bindings(&[1, 2])).expect("encode wide RTP");
-        assert_eq!(
-            words(&program),
-            [
-                12,
-                K0,
-                0x1fe0,
-                0x0201,
-                K0,
-                0x1fe4,
-                0,
-                K0,
-                0x2004,
-                1,
-                K0,
-                CORE_CONTROL,
-                CORE_ENABLE
-            ]
+        assert_program(
+            &program,
+            12,
+            &[
+                [K0, 0x1fe0, 0x0201],
+                [K0, 0x1fe4, 0],
+                [K0, 0x2004, 1],
+                [K0, CORE_CONTROL, CORE_ENABLE],
+            ],
         );
     }
 
@@ -314,7 +292,7 @@ mod tests {
     fn oversized_control_words_do_not_alias_another_tile_or_address() {
         let command = |column, row, address| encode(&[(AieTile { column, row }, address, 7)]);
         let last = command(0xffff, 0xffff, 0x3_ffff).expect("all command bits usable");
-        assert_eq!(words(&last), [3, u32::MAX, 0x3_ffff, 7]);
+        assert_program(&last, 3, &[[u32::MAX, 0x3_ffff, 7]]);
         command(0x1_0000, 0, 0).expect_err("column overflows");
         command(0, 0x1_0000, 0).expect_err("row overlaps column");
 
