@@ -828,7 +828,10 @@ across the complete source graph. PLIO width requests follow the original
 stream bindings. When no crossing enters a subtree, the compiler visits it
 only if inlining lifts an internal FIFO from it. A retained AI Engine
 scope emits no net for a FIFO with neither endpoint. Inlining a mixed PL
-scope lifts even unused local FIFOs and checks their names.
+scope lifts even unused local FIFOs and checks their names. For an empty
+AI Engine body, the compiler lists the distinct argument names used by
+child calls. It checks that the caller binds each name before skipping
+the body.
 
 The source graph and host schedule keep the original invocation labels.
 The PL graph must expose the AXIS identifier used by ADF and the link

@@ -1321,7 +1321,7 @@ struct Leaves<'g> {
     kind: ScopeKind,
     // A body with no kernels or nets may still forward these names.
     // This is independent of whether the host inlines its calls.
-    empty_inputs: Option<BTreeSet<&'g str>>,
+    empty_inputs: Option<Box<[&'g str]>>,
     // Independent counts per invocation. One retained host call can
     // represent many kernels. Saturation exceeds any allocatable vector.
     slots: Saturating<u64>,
@@ -1417,11 +1417,11 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.pl = !aie;
                 }
                 if empty && !below.pl {
-                    below.empty_inputs = Some(
-                        task.arguments()
-                            .filter_map(|(_, _, arg)| arg.name())
-                            .collect(),
-                    );
+                    let names = task.arguments().filter_map(|(_, _, arg)| arg.name());
+                    let mut inputs = Vec::from_iter(names);
+                    inputs.sort_unstable();
+                    inputs.dedup();
+                    below.empty_inputs = Some(inputs.into_boxed_slice());
                 }
                 let mixed = (aie && below.pl) || (!aie && below.aie);
                 if name != graph.top && mixed {
@@ -1473,7 +1473,7 @@ fn by_fabric<'g>(
         Leaves::inlined,
         // Before substitution only literal arguments are independent of
         // the enclosing scope. A name might still create a crossing.
-        |s| s.empty_inputs.as_ref().is_some_and(BTreeSet::is_empty),
+        |s| matches!(s.empty_inputs.as_deref(), Some([])),
     )
     .map(Cow::Owned)
     .map_err(|error| {
