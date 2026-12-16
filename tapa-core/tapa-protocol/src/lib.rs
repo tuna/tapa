@@ -590,14 +590,6 @@ impl<'a> HlsPins<'a> {
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
     ) -> Self {
-        let mut pins = Self::default();
-        for (name, memory) in parameters.clone() {
-            if memory {
-                pins.memories.insert(name, (name, None));
-            } else {
-                pins.scalars.insert(name, None);
-            }
-        }
         // Most headers have no collisions. Only index the full header
         // when one arises. Stable ties preserve the first pin's direction.
         let all = ports.clone();
@@ -607,11 +599,11 @@ impl<'a> HlsPins<'a> {
             pins
         });
         let matching = |prefix: &str| prefixed(&sorted, prefix, |pin| pin.0).iter().copied();
+        let declared = |key: &str, dir| matching(key).next() == Some((key, Some(dir)));
         let complete = |base: &str, group: &[StreamPort; 3]| {
-            group.iter().all(|pin| {
-                let key = format!("{base}{}", pin.suffix);
-                matching(&key).next() == Some((key.as_str(), Some(pin.direction)))
-            })
+            group
+                .iter()
+                .all(|pin| declared(&format!("{base}{}", pin.suffix), pin.direction))
         };
         // For each physical x_peek_0, a complete sibling can disambiguate
         // two owners. HLS adds _r to the second declaration. Custom shells
@@ -638,16 +630,34 @@ impl<'a> HlsPins<'a> {
                 None => (stem, None),
             })
         };
-        let mut buses = BTreeSet::new();
-        for (name, dir) in ports.clone() {
-            pins.record(name, dir, collision(name), &mut buses);
-        }
-        pins.renamed.sort_unstable();
+        let (mut pins, buses) = Self::index(parameters.clone(), ports.clone(), collision);
         let is_fifo = |base: &str, writes| {
             fifo_is_peek(base, writes, |name, index| {
                 fifo_order(name, index, writes).is_some()
             })
             .is_some()
+        };
+        let fifo_pin = |name: &str| {
+            [false, true].into_iter().any(|writes| {
+                let group = stream_ports(writes);
+                group
+                    .iter()
+                    .find_map(|pin| name.strip_suffix(pin.suffix))
+                    .is_some_and(|base| is_fifo(base, writes) && complete(base, group))
+            })
+        };
+        // Native HLS declares WID and channel USER pins even though
+        // the compact fabric and the packaged interface omit them.
+        let master_pin = |name: &str| {
+            name.strip_prefix(M_AXI_PREFIX)
+                .and_then(|pin| pin.rsplit_once('_'))
+                .is_some_and(|(bus, field)| {
+                    buses.contains(bus)
+                        && (m_axi_suffixes().any(|suffix| name.ends_with(suffix))
+                            || field == "WID"
+                            || field.strip_suffix("USER").and_then(m_axi_channel).is_some())
+                        && declared(&format!("{M_AXI_PREFIX}{bus}_ARADDR"), PortDir::Output)
+                })
         };
         let repeated = pins.bind_buses(parameters.clone(), &buses);
         pins.bind_ordered(parameters.clone(), ports, &repeated);
@@ -655,18 +665,8 @@ impl<'a> HlsPins<'a> {
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = match pins.scalars[name] {
                 Some(pin) if pin != name => Some(pin),
-                Some(_) => {
-                    if ![false, true].into_iter().any(|writes| {
-                        let group = stream_ports(writes);
-                        group
-                            .iter()
-                            .find_map(|pin| name.strip_suffix(pin.suffix))
-                            .is_some_and(|base| is_fifo(base, writes) && complete(base, group))
-                    }) {
-                        continue;
-                    }
-                    pins.renamed_scalar(name)
-                }
+                Some(_) if master_pin(name) || fifo_pin(name) => pins.renamed_scalar(name),
+                Some(_) => continue,
                 None => pins.scalar_alias(name, repeated.get(name).copied(), &mut spelling),
             };
             let Some(alias) = alias else { continue };
@@ -809,33 +809,49 @@ impl<'a> HlsPins<'a> {
         repeated
     }
 
-    fn record(
-        &mut self,
-        name: &'a str,
-        dir: Option<PortDir>,
-        fifo: Option<(&'a str, Option<&'a str>)>,
-        buses: &mut BTreeSet<&'a str>,
-    ) {
-        if !self.memories.is_empty() && !self.scalars.contains_key(name) {
-            buses.extend(
-                name.strip_prefix(M_AXI_PREFIX)
-                    .and_then(|s| s.strip_suffix("_ARADDR")),
-            );
-        }
-        if dir == Some(PortDir::Input) && alias_stem(name).is_some() {
-            self.renamed.push(name);
-        }
-        if let Some(pair) = fifo {
-            self.fifos.insert(pair.0, pair);
-            if let Some(peek) = pair.1 {
-                self.fifos.insert(peek, pair);
+    // Reserve each logical name before indexing the physical declarations.
+    fn index(
+        parameters: impl Iterator<Item = (&'a str, bool)>,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)>,
+        collision: impl Fn(&'a str) -> Option<(&'a str, Option<&'a str>)>,
+    ) -> (Self, BTreeSet<&'a str>) {
+        let mut pins = Self::default();
+        for (name, memory) in parameters {
+            if memory {
+                pins.memories.insert(name, (name, None));
+            } else {
+                pins.scalars.insert(name, None);
             }
         }
-        if let Some(slot) = self.scalars.get_mut(name) {
-            if !task_handshake().any(|pin| pin == name) {
-                slot.get_or_insert(name);
+        let mut buses = BTreeSet::new();
+        for (name, dir) in ports {
+            // An ARADDR output belongs to the master even when a scalar
+            // requested the same name. A scalar input alone proves nothing.
+            if !pins.memories.is_empty()
+                && (dir == Some(PortDir::Output) || !pins.scalars.contains_key(name))
+            {
+                buses.extend(
+                    name.strip_prefix(M_AXI_PREFIX)
+                        .and_then(|s| s.strip_suffix("_ARADDR")),
+                );
+            }
+            if dir == Some(PortDir::Input) && alias_stem(name).is_some() {
+                pins.renamed.push(name);
+            }
+            if let Some(pair) = collision(name) {
+                pins.fifos.insert(pair.0, pair);
+                if let Some(peek) = pair.1 {
+                    pins.fifos.insert(peek, pair);
+                }
+            }
+            if let Some(slot) = pins.scalars.get_mut(name) {
+                if !task_handshake().any(|pin| pin == name) {
+                    slot.get_or_insert(name);
+                }
             }
         }
+        pins.renamed.sort_unstable();
+        (pins, buses)
     }
 
     fn scalar_alias(
@@ -867,7 +883,7 @@ impl<'a> HlsPins<'a> {
         }))
     }
 
-    /// A scalar shadowing a FIFO pin skips each declared scalar spelling.
+    /// A scalar shadowing a protocol pin skips each declared scalar spelling.
     fn renamed_scalar(&self, name: &str) -> Option<&'a str> {
         let mut key = format!("{name}_r");
         while self.scalar(&key).is_some() {
