@@ -635,7 +635,10 @@ M-AXI masters differ only in case, the packer gives the later one a
 `_tapa` suffix, repeating it until the name is free. A master that would
 overlap a declared stream gets the same treatment. Only the packaging
 copy of the top RTL and the XML port binding use the new name. Argument
-names, IDs, offsets and the synthesis tree stay unchanged.
+names, IDs, offsets and the synthesis tree stay unchanged. The packer
+bridges each renamed pin at the module boundary. The logical pins keep their
+signedness and register storage. Parameter declarations, internal initializers
+and procedural logic remain in the original source order.
 
 In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
 register maps extend through the word HLS reserves after the final

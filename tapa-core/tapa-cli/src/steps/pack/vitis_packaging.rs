@@ -216,7 +216,7 @@ fn prepare_package_inputs(
         .map(collect_hls_report_paths)
         .transpose()?
         .unwrap_or_default();
-    let staged = stage_master_aliases(rtl_dir, &design.top, module, &mut kernel_ports)?;
+    let staged = stage_master_aliases(rtl_dir, &design.top, &module, &mut kernel_ports)?;
     let hdl_dir = staged.as_ref().map_or(rtl_dir, tempfile::TempDir::path);
     let inputs = PackageXoInputs::builder()
         .hdl_dir(crate::util::utf8(hdl_dir))
@@ -305,51 +305,19 @@ fn assign_master_aliases<'a>(
 fn stage_master_aliases(
     rtl_dir: &Path,
     top: &str,
-    mut module: VerilogModule,
+    module: &VerilogModule,
     ports: &mut [KernelXmlPort],
 ) -> Result<Option<tempfile::TempDir>> {
-    use tapa_rtl::{
-        builder::Expr,
-        mutation::MutableModule,
-        port::Direction,
-        signal::{Signal, SignalKind},
-    };
-    let aliases = assign_master_aliases(&module, ports);
+    let aliases = assign_master_aliases(module, ports);
     if aliases.is_empty() {
         return Ok(None);
     }
-    let existing: BTreeSet<_> = module.signals.iter().map(|s| identifier(&s.name)).collect();
-    let mut wires = Vec::new();
-    let mut drivers = Vec::new();
-    for pin in &mut module.ports {
-        let Some((base, suffix)) = master_pin(&pin.name) else {
-            continue;
-        };
-        let Some(alias) = aliases.get(base) else {
-            continue;
-        };
-        let physical = format!("{M_AXI_PREFIX}{alias}{suffix}");
-        let logical = std::mem::replace(&mut pin.name, physical.clone());
-        if !existing.contains(identifier(&logical)) {
-            wires.push(Signal::new(&logical, SignalKind::Wire, pin.width.clone()));
-        }
-        drivers.push(match pin.direction {
-            Direction::Input => (logical, physical),
-            Direction::Output => (physical, logical),
-            Direction::Inout => {
-                return Err(CliError::Codegen(format!(
-                    "bidirectional M-AXI pin `{logical}` has no master direction"
-                )))
-            }
-        });
-    }
-    module.signals.extend(wires);
-    let mut module = MutableModule::from_parsed(module);
-    for (dst, src) in drivers {
-        module.drive(dst, Expr::ident(src));
-    }
     let rtl = module
-        .emit()
+        .with_port_aliases(|pin| {
+            let (base, suffix) = master_pin(pin)?;
+            let alias = aliases.get(base)?;
+            Some(format!("{M_AXI_PREFIX}{alias}{suffix}"))
+        })
         .map_err(|e| CliError::Codegen(e.to_string()))?;
     let staged = tempfile::tempdir()?;
     tapa_xilinx::copy_tree(
@@ -855,9 +823,11 @@ mod tests {
         let path = dir.path().join("Top.v");
         let rtl = r"module Helper(input [127:0] m_axi_A_RDATA); endmodule
                       (* keep_hierarchy = 1 *) module Top(input [3:0] m_axi_a_ARREGION,
-                      input [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
-                      output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
-                      input [31:0] m_axi_b_TDATA);
+                      input signed [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
+                      output reg m_axi_A_ARVALID, event_seen, output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
+                      input wire [31:0] m_axi_b_TDATA);
+                      wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;
+                      always @* {m_axi_A_ARVALID, event_seen} = sign_mask[1:0];
                       assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0]; endmodule";
         fs_err::write(&path, rtl).unwrap();
         let mut state = crate::testutil::scalar_top();
@@ -875,7 +845,7 @@ mod tests {
             bases.into_keys().collect::<Vec<_>>(),
             ["A", "A_tapa", "a", "b"]
         );
-        let staged = stage_master_aliases(dir.path(), "Top", module, &mut ports)
+        let staged = stage_master_aliases(dir.path(), "Top", &module, &mut ports)
             .unwrap()
             .unwrap();
         assert_eq!(ports[3].port, "b_tapa");
@@ -887,6 +857,10 @@ mod tests {
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
         assert!(src.starts_with(rtl.split_once("Top(").unwrap().0));
         assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
+        assert!(src.contains("output wire m_axi_A_tapa_tapa_ARVALID, output reg event_seen"));
+        assert!(src.contains("wire signed [31:0] m_axi_A_RDATA;"));
+        assert!(src.contains("reg m_axi_A_ARVALID;"));
+        assert!(src.contains("wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;"));
         assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));

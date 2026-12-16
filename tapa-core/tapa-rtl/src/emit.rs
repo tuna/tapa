@@ -18,7 +18,7 @@ use crate::VerilogModule;
 /// An identifier as Verilog source. An escaped identifier (`\a[0]`) runs to
 /// the next whitespace, so it carries its terminating space; without it a
 /// following `,`, `;`, `(` or `[` would join the name.
-fn ident(name: &str) -> impl fmt::Display + '_ {
+pub fn ident(name: &str) -> impl fmt::Display + '_ {
     let end = if name.starts_with('\\') { " " } else { "" };
     fmt::from_fn(move |f| write!(f, "{name}{end}"))
 }
