@@ -745,38 +745,21 @@ TEST(IntTest, IstreamParsesWithBasefieldAndPrefixes) {
   EXPECT_EQ(wide(99, 96), 0xf);
 }
 
-// Object size AND alignment are observable: the size is the mmap element
-// stride and the stream element size, the alignment decides where the value
-// sits inside any struct holding it. Both must be the vendor's, which gives
-// an arbitrary-precision integer the next power of two at or above ceil(W/8)
-// bytes, for both.
-//
-// The widths below deliberately include the ones where that rule and "one
-// 64-bit limb per 64 bits" disagree -- 3 limbs (192 bits) and 5 (320) round
-// up to 32 and 64 bytes, not 24 and 40. Every width the list used to carry
-// was a case where the two rules happen to agree, which is how the
-// difference went unnoticed. tapa/vendor_parity_test.cpp checks these
-// against ap_uint/ap_int directly when the vendor headers are installed.
-static_assert(sizeof(tapa::u<1>) == 1 && alignof(tapa::u<1>) == 1);
-static_assert(sizeof(tapa::u<8>) == 1 && alignof(tapa::u<8>) == 1);
-static_assert(sizeof(tapa::u<9>) == 2 && alignof(tapa::u<9>) == 2);
-static_assert(sizeof(tapa::u<16>) == 2 && alignof(tapa::u<16>) == 2);
-static_assert(sizeof(tapa::i<17>) == 4 && alignof(tapa::i<17>) == 4);
-static_assert(sizeof(tapa::u<24>) == 4 && alignof(tapa::u<24>) == 4);
-static_assert(sizeof(tapa::i<32>) == 4 && alignof(tapa::i<32>) == 4);
-static_assert(sizeof(tapa::i<33>) == 8 && alignof(tapa::i<33>) == 8);
-static_assert(sizeof(tapa::u<48>) == 8 && alignof(tapa::u<48>) == 8);
-static_assert(sizeof(tapa::u<64>) == 8 && alignof(tapa::u<64>) == 8);
-static_assert(sizeof(tapa::u<65>) == 16 && alignof(tapa::u<65>) == 16);
-static_assert(sizeof(tapa::u<100>) == 16 && alignof(tapa::u<100>) == 16);
-static_assert(sizeof(tapa::u<128>) == 16 && alignof(tapa::u<128>) == 16);
-static_assert(sizeof(tapa::u<129>) == 32 && alignof(tapa::u<129>) == 32);
-static_assert(sizeof(tapa::u<192>) == 32 && alignof(tapa::u<192>) == 32);
-static_assert(sizeof(tapa::i<256>) == 32 && alignof(tapa::i<256>) == 32);
-static_assert(sizeof(tapa::u<288>) == 64 && alignof(tapa::u<288>) == 64);
-static_assert(sizeof(tapa::u<320>) == 64 && alignof(tapa::u<320>) == 64);
-static_assert(sizeof(tapa::u<512>) == 64 && alignof(tapa::u<512>) == 64);
-static_assert(sizeof(tapa::u<1024>) == 128 && alignof(tapa::u<1024>) == 128);
+// mmap stride and record offsets depend on both size and alignment.
+// The vendor rounds each up to a power of two, even for odd limb counts
+// such as 192 and 320 bits. These expectations also run without its headers.
+template <int Bytes, typename... Integers>
+constexpr bool kHasLayout =
+    ((sizeof(Integers) == Bytes && alignof(Integers) == Bytes) && ...);
+
+static_assert(kHasLayout<1, tapa::u<1>, tapa::u<8>>);
+static_assert(kHasLayout<2, tapa::u<9>, tapa::u<16>>);
+static_assert(kHasLayout<4, tapa::i<17>, tapa::u<24>, tapa::i<32>>);
+static_assert(kHasLayout<8, tapa::i<33>, tapa::u<48>, tapa::u<64>>);
+static_assert(kHasLayout<16, tapa::u<65>, tapa::u<100>, tapa::u<128>>);
+static_assert(kHasLayout<32, tapa::u<129>, tapa::u<192>, tapa::i<256>>);
+static_assert(kHasLayout<64, tapa::u<288>, tapa::u<320>, tapa::u<512>>);
+static_assert(kHasLayout<128, tapa::u<1024>>);
 
 TEST(IntTest, SizeMatchesVendorLayout) {
   // Beyond the static asserts: values still behave after the narrow

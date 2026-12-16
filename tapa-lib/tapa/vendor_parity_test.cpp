@@ -354,6 +354,17 @@ TEST(VendorParity, BuiltinDividend) {
   }
 }
 
+// Mixed integer tests pass the promoted RTL operands as x and y.
+template <typename A, typename B, typename X, typename Y>
+void CheckRelations(A& a, B& b, X& x, Y& y) {
+  EXPECT_EQ(a == b, x == y);
+  EXPECT_EQ(a != b, x != y);
+  EXPECT_EQ(a < b, x < y);
+  EXPECT_EQ(a <= b, x <= y);
+  EXPECT_EQ(a > b, x > y);
+  EXPECT_EQ(a >= b, x >= y);
+}
+
 template <int W, bool S>
 void CheckBinaryOps(uint64_t& state, int rounds) {
   using T = Integer<W, S>;
@@ -393,11 +404,7 @@ void CheckBinaryOps(uint64_t& state, int rounds) {
     EXPECT_EQ(a.xor_reduce(), ap_uint<W>(va).xor_reduce());
     EXPECT_EQ(a.xnor_reduce(), ap_uint<W>(va).xnor_reduce());
 
-    EXPECT_EQ(a == b, va == vb);
-    EXPECT_EQ(a < b, va < vb);
-    EXPECT_EQ(a <= b, va <= vb);
-    EXPECT_EQ(a > b, va > vb);
-    EXPECT_EQ(a >= b, va >= vb);
+    CheckRelations(a, b, va, vb);
 
     // Negative counts reverse direction. Signed right shifts keep the sign.
     for (int sh : {0, 1, 3, W / 2, W - 1, W, -1, -(W / 2)}) {
@@ -430,18 +437,12 @@ void CheckMixedCompare(uint64_t& state, int rounds) {
   for (int r = 0; r < rounds; ++r) {
     auto [a, va] = IntegerPair<W1, S1>(RandomBits(W1, state));
     auto [b, vb] = IntegerPair<W2, S2>(RandomBits(W2, state));
-    const std::string where = std::string(S1 ? "i" : "u") + std::to_string(W1) +
-                              " vs " + (S2 ? "i" : "u") + std::to_string(W2) +
-                              " round " + std::to_string(r) +
-                              " a=" + TapaBits(a) + " b=" + TapaBits(b);
-    const Common x(va);
-    const Common y(vb);
-    EXPECT_EQ(a == b, x == y) << "eq " << where;
-    EXPECT_EQ(a != b, x != y) << "ne " << where;
-    EXPECT_EQ(a < b, x < y) << "lt " << where;
-    EXPECT_EQ(a <= b, x <= y) << "le " << where;
-    EXPECT_EQ(a > b, x > y) << "gt " << where;
-    EXPECT_EQ(a >= b, x >= y) << "ge " << where;
+    SCOPED_TRACE(::testing::Message()
+                 << (S1 ? "i" : "u") << W1 << " vs " << (S2 ? "i" : "u") << W2
+                 << " round " << r << " a=" << TapaBits(a)
+                 << " b=" << TapaBits(b));
+    const Common x(va), y(vb);
+    CheckRelations(a, b, x, y);
   }
 }
 
@@ -664,21 +665,15 @@ TEST(VendorParity, ConversionsFromAndToNative) {
                             0x123456789abcdefLL,
                             -0x123456789abcdefLL};
   for (const int64_t v : values) {
-    EXPECT_EQ(TapaBits(u<12>(v)), VendorBits(ap_uint<12>(v))) << "u12 " << v;
-    EXPECT_EQ(TapaBits(i<12>(v)), VendorBits(ap_int<12>(v))) << "i12 " << v;
-    EXPECT_EQ(TapaBits(u<64>(v)), VendorBits(ap_uint<64>(v))) << "u64 " << v;
-    EXPECT_EQ(TapaBits(i<64>(v)), VendorBits(ap_int<64>(v))) << "i64 " << v;
-    EXPECT_EQ(TapaBits(u<96>(v)), VendorBits(ap_uint<96>(v))) << "u96 " << v;
-    EXPECT_EQ(TapaBits(i<96>(v)), VendorBits(ap_int<96>(v))) << "i96 " << v;
-
-    EXPECT_EQ(i<12>(v).to_int64(), ap_int<12>(v).to_int64())
-        << "to_int64 " << v;
-    EXPECT_EQ(u<12>(v).to_uint64(), ap_uint<12>(v).to_uint64())
-        << "to_uint64 " << v;
-    EXPECT_EQ(i<40>(v).to_int64(), ap_int<40>(v).to_int64())
-        << "to_int64 " << v;
-    EXPECT_EQ(i<96>(v).to_int64(), ap_int<96>(v).to_int64())
-        << "to_int64 " << v;
+    SCOPED_TRACE(v);
+    ForWidths<12, 64, 96>([&](auto w) {
+      EXPECT_EQ(TapaBits(u<w>(v)), VendorBits(ap_uint<w>(v))) << "u" << w;
+      EXPECT_EQ(TapaBits(i<w>(v)), VendorBits(ap_int<w>(v))) << "i" << w;
+    });
+    ForWidths<12, 40, 96>([&](auto w) {
+      EXPECT_EQ(i<w>(v).to_int64(), ap_int<w>(v).to_int64()) << "i" << w;
+    });
+    EXPECT_EQ(u<12>(v).to_uint64(), ap_uint<12>(v).to_uint64());
   }
 
   const double reals[] = {0.0,     1.0,      -1.0, 2.5, -2.5,
@@ -848,23 +843,15 @@ void CheckFixedArithmetic(uint64_t& state, int rounds, Divide divide = {}) {
   for (int r = 0; r < rounds; ++r) {
     auto [a, va] = fx<W1, I1, S1>::Pair(RandomBits(W1, state));
     auto [b, vb] = fx<W2, I2, S2>::Pair(RandomBits(W2, state));
-    const std::string where = std::to_string(W1) + "," + std::to_string(I1) +
-                              " op " + std::to_string(W2) + "," +
-                              std::to_string(I2) + " round " +
-                              std::to_string(r);
-
-    EXPECT_EQ(TapaBits((a + b).V), VendorBits((va + vb).V)) << "add " << where;
-    EXPECT_EQ(TapaBits((a - b).V), VendorBits((va - vb).V)) << "sub " << where;
-    EXPECT_EQ(TapaBits((a * b).V), VendorBits((va * vb).V)) << "mul " << where;
+    SCOPED_TRACE(::testing::Message() << W1 << "," << I1 << " op " << W2 << ","
+                                      << I2 << " round " << r);
+    EXPECT_EQ(TapaBits((a + b).V), VendorBits((va + vb).V));
+    EXPECT_EQ(TapaBits((a - b).V), VendorBits((va - vb).V));
+    EXPECT_EQ(TapaBits((a * b).V), VendorBits((va * vb).V));
     if (!b.is_zero()) {
-      EXPECT_EQ(TapaBits((a / b).V), VendorBits(divide(va, vb).V))
-          << "div " << where;
+      EXPECT_EQ(TapaBits((a / b).V), VendorBits(divide(va, vb).V));
     }
-    EXPECT_EQ(a == b, va == vb) << "eq " << where;
-    EXPECT_EQ(a < b, va < vb) << "lt " << where;
-    EXPECT_EQ(a <= b, va <= vb) << "le " << where;
-    EXPECT_EQ(a > b, va > vb) << "gt " << where;
-    EXPECT_EQ(a >= b, va >= vb) << "ge " << where;
+    CheckRelations(a, b, va, vb);
   }
 }
 
@@ -953,12 +940,8 @@ TEST(VendorParity, FixedCompoundAssignmentAndNativeComparison) {
   EXPECT_EQ(TapaBits(b.V), VendorBits(vb.V)) << "/=";
 
   for (const double d : {0.0, 1.0, 1.5, 2.0, -1.0}) {
-    EXPECT_EQ(a == d, va == d) << "== " << d;
-    EXPECT_EQ(a != d, va != d) << "!= " << d;
-    EXPECT_EQ(a < d, va < d) << "< " << d;
-    EXPECT_EQ(a <= d, va <= d) << "<= " << d;
-    EXPECT_EQ(a > d, va > d) << "> " << d;
-    EXPECT_EQ(a >= d, va >= d) << ">= " << d;
+    SCOPED_TRACE(d);
+    CheckRelations(a, d, va, d);
   }
   for (const int n : {0, 1, 2, -1}) {
     EXPECT_EQ(a > n, va > n) << "> " << n;
