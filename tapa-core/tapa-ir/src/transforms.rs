@@ -250,13 +250,12 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         flat_endpoint: None,
     });
     let top_def = counts[top_name.as_str()].0;
-    let names = lift_fifos(top_def, &mut top.fifos, true, |name| {
-        format!("{name}_{top_name}")
-    })?;
+    let qualify = |path: &str, name: &str| [name, "_", path].concat();
+    let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
     let mut top_ports = None;
     top_def.visit_instances(
-        (OccurrenceId(0), names, BTreeMap::<&str, Arg>::new()),
-        |(owner, names, bindings), (child, index, instance)| {
+        (OccurrenceId(0), resolve, BTreeMap::<&str, Arg>::new()),
+        |(owner, resolve, bindings), (child, index, instance)| {
             let endpoint = |index| {
                 EndpointRef(
                     child.to_owned(),
@@ -264,11 +263,13 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 )
             };
             let at_top = *owner == OccurrenceId(0);
-            let is_top_port = |name: &str| {
-                at_top && top_ports.get_or_insert_with(|| top_def.indexed_ports())(name).is_some()
+            let can_index = |base: &str, lane: &str| {
+                !at_top
+                    || top_def.fifos.contains_key(base)
+                        && top_ports.get_or_insert_with(|| top_def.indexed_ports())(lane).is_none()
             };
             let path = &occurrences[owner.0].global_name;
-            let qualify = |name: &str| format!("{name}_{path}");
+            let global = |name: &str| resolve(path, name);
             let (global_name, flat_endpoint, next) = if let Some(leaves) = top.tasks.get_mut(child)
             {
                 // Only explicit names nested below the top need a scope.
@@ -276,9 +277,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                     name: if at_top {
                         instance.name.clone()
                     } else {
-                        instance.name.as_deref().map(qualify)
+                        instance.name.as_deref().map(|name| qualify(path, name))
                     },
-                    args: scoped_args(instance, names, bindings, is_top_port)?,
+                    args: scoped_args(instance, global, bindings, can_index)?,
                     ..*instance
                 };
                 let index = leaves.len();
@@ -287,12 +288,11 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 (name, Some(endpoint(index)), None)
             } else {
                 let def = counts[child].0;
-                let args = scoped_args(instance, names, bindings, is_top_port)?;
-                let path = qualify(&instance.canonical_name(child, index));
-                let names =
-                    lift_fifos(def, &mut top.fifos, false, |name| format!("{name}_{path}"))?;
+                let args = scoped_args(instance, global, bindings, can_index)?;
+                let path = qualify(path, &instance.canonical_name(child, index));
+                let resolve = lift_fifos(def, &mut top.fifos, &path, false, qualify)?;
                 let id = OccurrenceId(occurrences.len());
-                (path, None, Some((def, (id, names, args))))
+                (path, None, Some((def, (id, resolve, args))))
             };
             occurrences.push(TaskOccurrence {
                 parent: Some(*owner),
@@ -468,9 +468,8 @@ fn expand(
         }
         let Some(def) = def else { continue };
         let scope = instance.canonical_name(child, index);
-        let fifos = lift_fifos(def, &mut owner.fifos, false, |name| {
-            scoped_name(&scope, name)
-        })?;
+        let resolve = lift_fifos(def, &mut owner.fifos, &scope, false, scoped_name)?;
+        let global = |name: &str| resolve(&scope, name);
         for (grandchild, inner_index, inner_instance) in def.invocations() {
             if inner_instance.step > 0 {
                 return Err(refuse(format!(
@@ -485,7 +484,7 @@ fn expand(
                 .or_default()
                 .push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner_instance, &fifos, &instance.args, |_| false)?,
+                    args: scoped_args(inner_instance, global, &instance.args, |_, _| true)?,
                     step: if instance.step < 0 {
                         -1
                     } else {
@@ -498,28 +497,31 @@ fn expand(
     Ok(())
 }
 
-/// Only nested external FIFOs resolve through their enclosing port bindings.
-/// Keep each lifted end's presence until backfill resolves its new index.
+/// Use the same naming rule when lifting declarations and resolving arguments.
+/// Nested external FIFOs forward a port binding. Keep each lifted end's
+/// presence until backfill resolves its new index.
 fn lift_fifos<'g>(
     task: &'g Task,
     destination: &mut BTreeMap<String, InterconnectDefinition>,
+    scope: &str,
     top: bool,
-    rename: impl Fn(&str) -> String,
-) -> Result<BTreeMap<&'g str, Cow<'g, str>>, TransformError> {
-    let mut names = BTreeMap::new();
+    qualify: impl Fn(&str, &str) -> String + 'g,
+) -> Result<impl Fn(&str, &str) -> Option<String> + 'g, TransformError> {
+    let lifted = move |path: &str, name: &str, fifo: &InterconnectDefinition| match fifo.depth {
+        Some(_) => Some(qualify(path, name)),
+        None => top.then(|| name.to_owned()),
+    };
     for (name, fifo) in &task.fifos {
-        let global = match fifo.depth {
-            Some(_) => Cow::Owned(rename(name)),
-            None if top => Cow::Borrowed(name.as_str()),
-            None => continue,
+        let Some(global) = lifted(scope, name, fifo) else {
+            continue;
         };
-        let Entry::Vacant(slot) = destination.entry(global.to_string()) else {
-            return Err(TransformError::FifoNameCollision(global.into_owned()));
+        let entry = destination.entry(global);
+        let Entry::Vacant(slot) = entry else {
+            return Err(TransformError::FifoNameCollision(entry.key().clone()));
         };
         slot.insert(fifo.clone());
-        names.insert(name.as_str(), global);
     }
-    Ok(names)
+    Ok(move |path: &str, name: &str| lifted(path, name, task.fifos.get(name)?))
 }
 
 /// Both physical flattening and selective inlining substitute one scope at
@@ -527,11 +529,10 @@ fn lift_fifos<'g>(
 /// Upper scopes borrow the child port names. Only materialized calls own them.
 fn scoped_args<'g, K: Ord + From<&'g str>>(
     instance: &'g TaskInstance,
-    fifos: &BTreeMap<&str, Cow<'_, str>>,
+    global: impl Fn(&str) -> Option<String>,
     bindings: &BTreeMap<impl Borrow<str> + Ord, Arg>,
-    mut is_top_port: impl FnMut(&str) -> bool,
+    mut can_index: impl FnMut(&str, &str) -> bool,
 ) -> Result<BTreeMap<K, Arg>, TransformError> {
-    let global = |name: &str| fifos.get(name).map(AsRef::as_ref);
     // A whole bundle binding supplies the base channel of a slice.
     // A declared kernel lane keeps its own identity even when its
     // external FIFO is implicit and a local FIFO has the same base.
@@ -539,20 +540,19 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
         let (base, offset, "") = split_array_index(name)? else {
             return None;
         };
-        let source = bindings
-            .get(base)
-            .and_then(Arg::name)
-            .or_else(|| global(base).filter(|_| !is_top_port(name)))?;
-        Some((source, offset))
+        let source = match bindings.get(base).and_then(Arg::name) {
+            Some(bound) => Cow::Borrowed(bound),
+            None if can_index(base, name) => Cow::Owned(global(base)?),
+            None => return None,
+        };
+        Some(offset_array_binding(&source, offset))
     };
     let mut args = BTreeMap::new();
     for (port, binding) in &instance.args {
         let arg = match binding.name() {
-            Some(name) if let Some(local) = global(name) => ArgSource::Name(local.to_owned()),
+            Some(name) if let Some(local) = global(name) => ArgSource::Name(local),
             Some(name) if let Some(bound) = bindings.get(name) => bound.arg.clone(),
-            Some(name) if let Some((base, offset)) = slice(name) => {
-                ArgSource::Name(offset_array_binding(base, offset)?)
-            }
+            Some(name) if let Some(channel) = slice(name) => ArgSource::Name(channel?),
             _ => binding.arg.clone(),
         };
         args.insert(port.as_str().into(), Arg { arg, ..*binding });
