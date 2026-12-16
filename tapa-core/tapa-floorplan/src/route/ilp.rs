@@ -210,36 +210,51 @@ pub struct RegisterBudget<'a> {
     pub available: BTreeMap<Cell, u64>,
 }
 
-/// Keep the exact model row order: available registers by slot, then
-/// facing wire budgets in physical order. Zero-capacity rows stay binding.
-fn add_capacity_rows(
+/// Project the path variables in net order for all budgets and costs.
+fn add_costs(
     lp: &mut LpModel,
     nets: &[RouteNet],
     candidates: &Candidates,
     vars: &[ChoiceRow],
     balance: Option<LpVar>,
 ) {
-    for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
-        let mut terms = LinExpr::new();
-        for ((net, paths), choices) in nets.iter().zip(candidates.paths.iter()).zip(vars) {
+    let path_terms = |cost: &dyn Fn(u32, &Candidate) -> f64| {
+        let mut expr = LinExpr::new();
+        for ((net, paths), choices) in nets.iter().zip(&candidates.paths).zip(vars) {
             for (path, var) in paths.iter().zip(choices.vars()) {
-                terms.push(path.loads[row].as_f64() * f64::from(net.width), var);
+                expr.push(cost(net.width, path), var);
             }
         }
+        expr
+    };
+    // Registers in slot order, then wires in physical boundary order.
+    for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
+        let expr = path_terms(&|width, path| path.loads[row].as_f64() * f64::from(width));
         let name = match limit {
             Limit::Registers((x, y)) => format!("slot_{x}_{y}_registers"),
             Limit::Wires(i, ..) => format!("bound_{i}_capacity"),
         };
-        let normalized = match limit {
-            Limit::Wires(i, ..) if capacity > 0 => balance.map(|max| (i, max, terms.clone())),
-            Limit::Registers(_) | Limit::Wires(..) => None,
+        let cap = capacity.as_f64();
+        let normalized = match (limit, balance) {
+            (Limit::Wires(i, ..), Some(max)) if capacity != 0 => {
+                let coefficients = expr.terms.iter().copied().chain([(-cap, max)]);
+                Some((i, LinExpr::sum(coefficients)))
+            }
+            _ => None,
         };
-        lp.add_constraint(name, terms, Comparison::Le, capacity.as_f64());
-        if let Some((i, max, mut row)) = normalized {
-            row.push(-capacity.as_f64(), max);
+        lp.add_constraint(name, expr, Comparison::Le, cap);
+        if let Some((i, row)) = normalized {
             lp.add_constraint(format!("bound_{i}"), row, Comparison::Le, 0.0);
         }
     }
+    // Balance bounded links by worst utilization. Otherwise minimize hops.
+    lp.set_objective(if let Some(max) = balance {
+        LinExpr::sum([(1.0, max)])
+    } else {
+        path_terms(&|_, path| {
+            f64::from(u32::try_from(path.cells.len() - 1).expect("hop count fits u32"))
+        })
+    });
 }
 
 fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> ChoiceRow {
@@ -362,20 +377,6 @@ fn describe_congestion(nets: &[RouteNet], candidates: &Candidates) -> String {
     }
 }
 
-/// The total-hop objective over the path variables, used on devices with no
-/// bounded boundary and to pin an unconstrained primary solve.
-fn hop_objective(candidates: &Candidates, path_vars: &[ChoiceRow]) -> LinExpr {
-    let mut terms = LinExpr::new();
-    for (paths, row) in candidates.paths.iter().zip(path_vars) {
-        for (path, var) in paths.iter().zip(row.vars()) {
-            let hops =
-                u32::try_from(path.cells.len().saturating_sub(1)).expect("hop count fits u32");
-            terms.push(f64::from(hops), var);
-        }
-    }
-    terms
-}
-
 /// Route every net, returning a chosen slot path (`src` first, `dst` last) per
 /// net in input order.
 pub fn route_nets(
@@ -407,15 +408,7 @@ pub fn route_nets(
         .map(|(net, paths)| add_path_row(&mut lp, net, paths.len()))
         .collect();
     add_symmetry_rows(&mut lp, nets, &path_vars);
-    add_capacity_rows(&mut lp, nets, &candidates, &path_vars, max_crossings);
-
-    // Balance bounded-boundary utilization when one exists; otherwise prefer
-    // short routes on unconstrained devices.
-    let objective = max_crossings.map_or_else(
-        || hop_objective(&candidates, &path_vars),
-        |max_crossings| LinExpr::sum([(1.0, max_crossings)]),
-    );
-    lp.set_objective(objective);
+    add_costs(&mut lp, nets, &candidates, &path_vars, max_crossings);
 
     let mut route_opts = opts.clone();
     route_opts.mip_gap_abs = max_crossings.map(|_| UTILIZATION_MIP_GAP_ABS);
