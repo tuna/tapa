@@ -32,7 +32,7 @@ bool AnyDiagContains(const TreePipelineRun& run, const std::string& needle) {
   return contains(run.diags) || contains(run.builder.errors());
 }
 
-// A PL loader feeding an AI Engine adder; `kAdd` is spliced in.
+// A PL loader and store around the supplied Add kernel.
 std::string Design(const std::string& add, const std::string& load = R"cpp(
   void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
     for (int i = 0; i < n; ++i) out.write(mem[i]);
@@ -51,6 +51,15 @@ std::string Design(const std::string& add, const std::string& load = R"cpp(
           .invoke(Store, c_q, c, n);
     }
   )cpp";
+}
+
+std::string WithAieAdd(const std::string& body) {
+  return Design(R"tapa(
+        [[tapa::target("aie")]]
+        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {)tapa" +
+                body + R"tapa(
+        }
+      )tapa");
 }
 
 // A constructor is a function the task calls: its locals share the
@@ -359,33 +368,24 @@ TEST(AieTest, AnAieTopAlsoGetsItsPlKernelStub) {
 }
 
 TEST(AieTest, PipelineUnrollsNestedLoops) {
-  const auto automatic_tu = Rewrite("nested_pipeline", Design(R"tapa(
-        [[tapa::target("aie")]]
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+  const auto automatic_tu = Rewrite("nested_pipeline", WithAieAdd(R"tapa(
           [[tapa::pipeline]] for (int i = 0; i < n; ++i) {
             for (int j = 0; j < 4; ++j) c.write(a.read());
-          }
-        }
-      )tapa"));
+          })tapa"));
   EXPECT_THAT(automatic_tu, HasSubstr("chess_prepare_for_pipelining"));
   EXPECT_EQ(llvm::StringRef(automatic_tu).count("chess_flatten_loop"), 1);
 
-  const auto explicit_unroll = Rewrite("nested_explicit_unroll", Design(R"tapa(
-        [[tapa::target("aie")]]
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+  const auto explicit_unroll =
+      Rewrite("nested_explicit_unroll", WithAieAdd(R"tapa(
           [[tapa::pipeline]] for (int i = 0; i < n; ++i) {
             [[tapa::unroll]] for (int j = 0; j < 4; ++j)
               c.write(a.read());
-          }
-        }
-      )tapa"));
+          })tapa"));
   EXPECT_EQ(llvm::StringRef(explicit_unroll).count("chess_flatten_loop"), 1);
 
   // The unbraced j loop is itself the pipeline body. Only the nearest
   // pipeline should unroll the innermost loop, even below a partial unroll.
-  const auto loops = Rewrite("nested_pipelines", Design(R"tapa(
-        [[tapa::target("aie")]]
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+  const auto loops = Rewrite("nested_pipelines", WithAieAdd(R"tapa(
           [[tapa::pipeline]] for (int i = 0; i < n; ++i)
             for (int j = 0; j < 4; ++j) {
               [[tapa::pipeline]] for (int k = 0; k < 4; ++k) {
@@ -393,9 +393,7 @@ TEST(AieTest, PipelineUnrollsNestedLoops) {
                   for (int m = 0; m < 4; ++m) c.write(a.read());
                 }
               }
-            }
-        }
-      )tapa"));
+            })tapa"));
   EXPECT_THAT(loops, HasSubstr("++j) chess_flatten_loop {"));
   EXPECT_EQ(llvm::StringRef(loops).count("chess_prepare_for_pipelining"), 2);
   EXPECT_EQ(llvm::StringRef(loops).count("chess_unroll_loop(2)"), 1);
@@ -435,15 +433,11 @@ TEST(AieTest, PlOnlyAttrsAreIgnoredWithoutChangingThePlVariant) {
 }
 
 TEST(AieTest, TripcountBoundsTheLoopItIsWrittenOn) {
-  const auto tu = Rewrite("tripcount", Design(R"tapa(
-        [[tapa::target("aie")]]
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+  const auto tu = Rewrite("tripcount", WithAieAdd(R"tapa(
           [[tapa::pipeline]] [[tapa::tripcount(1, 4)]]
           for (int i = 0; i < n; ++i)
             c.write(a.read());
-          [[tapa::tripcount(2, 8)]] { c.write(a.read()); }
-        }
-      )tapa"));
+          [[tapa::tripcount(2, 8)]] { c.write(a.read()); })tapa"));
   EXPECT_THAT(tu,
               HasSubstr("chess_loop_range(1, 4) chess_prepare_for_pipelining"));
   EXPECT_EQ(llvm::StringRef(tu).count("chess_loop_range"), 1)
@@ -692,13 +686,8 @@ TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
               )cpp"));
   EXPECT_TRUE(bulk.ok);
 
-  const TreePipelineRun nonblocking = Analyze(
-      "nonblocking", Design(R"cpp(
-        [[tapa::target("aie")]]
-        void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-          c.write(a.read(nullptr));
-        }
-      )cpp"));
+  const TreePipelineRun nonblocking = Analyze("nonblocking", WithAieAdd(R"tapa(
+          c.write(a.read(nullptr));)tapa"));
   EXPECT_FALSE(nonblocking.ok);
   EXPECT_TRUE(
       AnyDiagContains(nonblocking, "AI Engine stream reads are blocking"));
@@ -1102,27 +1091,17 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
 }
 
 TEST(AieTest, APlTaskMustNotCloseAStreamIntoTheAiEngine) {
-  const TreePipelineRun run = Analyze("eot", R"cpp(
+  constexpr char kLoad[] = R"tapa(
     void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
       for (int i = 0; i < n; ++i) out.write(mem[i]);
       out.close();
-    }
+    })tapa";
+  constexpr char kAdd[] = R"tapa(
     [[tapa::target("aie")]]
     void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
       for (int i = 0; i < n; ++i) c.write(a.read());
-    }
-    void Store(tapa::istream<float>& in, tapa::mmap<float> mem, int n) {
-      for (int i = 0; i < n; ++i) mem[i] = in.read();
-    }
-    void Top(tapa::mmap<const float> a, tapa::mmap<float> c, int n) {
-      tapa::stream<float> a_q;
-      tapa::stream<float> c_q;
-      tapa::task()
-          .invoke(Load, a, n, a_q)
-          .invoke(Add, a_q, c_q, n)
-          .invoke(Store, c_q, c, n);
-    }
-  )cpp");
+    })tapa";
+  const auto run = Analyze("eot", Design(kAdd, kLoad));
   EXPECT_FALSE(run.ok);
   EXPECT_TRUE(AnyDiagContains(
       run,
