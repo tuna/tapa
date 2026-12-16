@@ -210,12 +210,12 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
 void Backend::RewriteDeclSignature(const TaskDecl& task,
                                    const clang::FunctionDecl* decl,
                                    EditSink& edits) const {
-  // The body uses graph names. Only a different declaration or a
-  // different local spelling needs another parameter layout.
+  // Matching declarations share the control layout. Each edit still
+  // uses that declaration's own source locations.
+  const auto params = decl->parameters();
   std::vector<PortContext> local;
-  if (ports_.empty() || decl != task.def ||
-      llvm::any_of(ports_, [](const auto& p) {
-        return p.param->getName() != p.formal.name;
+  if (!llvm::equal(params, ports_, [](const auto* param, const auto& p) {
+        return param->getName() == p.formal.name;
       }))
     local = ProjectPorts(task, decl);
   bool rewrote_axis_stream = false;
@@ -223,8 +223,7 @@ void Backend::RewriteDeclSignature(const TaskDecl& task,
   const auto named = [](const std::string& name) {
     return name.empty() ? std::string() : " " + name;
   };
-  for (const auto& port : local.empty() ? ports_ : local) {
-    const auto* param = port.param;
+  for (auto [param, port] : llvm::zip(params, local.empty() ? ports_ : local)) {
     const auto& formal = port.formal;
     const auto kind = formal.kind;
     if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
