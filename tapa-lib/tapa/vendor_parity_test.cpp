@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -125,11 +126,11 @@ auto IntegerPair(const std::vector<bool>& bits) {
 
 // ---------------------------------------------------------------- layout
 
-// A comma fold visits widths in declaration order. Randomized checks share
-// one deterministic bit sequence within each test.
-template <int... Widths, typename Check>
-void ForWidths(Check check) {
-  (check(std::integral_constant<int, Widths>{}), ...);
+// Visit widths and modes in declaration order. Each test consumes a
+// single reproducible sequence of random bits.
+template <auto... Values, typename Check>
+void ForValues(Check check) {
+  (check(std::integral_constant<decltype(Values), Values>{}), ...);
 }
 
 template <int W>
@@ -144,7 +145,7 @@ TEST(VendorParity, IntegerObjectLayout) {
   // Both sides of every rounding boundary, plus the limb counts that are not
   // powers of two -- 3 limbs (192) and 5 (320) are where the two rules first
   // disagreed.
-  ForWidths<1, 7, 8, 9, 16, 17, 24, 32, 33, 48, 64, 65, 96, 128, 129, 192, 256,
+  ForValues<1, 7, 8, 9, 16, 17, 24, 32, 33, 48, 64, 65, 96, 128, 129, 192, 256,
             288, 320, 448, 512, 576, 1024>([](auto w) { CheckIntLayout<w>(); });
 }
 
@@ -240,7 +241,7 @@ void CheckMixedStructLayout() {
 }
 
 TEST(VendorParity, IntegerInsideAStruct) {
-  ForWidths<32, 64, 96, 192, 288, 512>(
+  ForValues<32, 64, 96, 192, 288, 512>(
       [](auto w) { CheckMixedStructLayout<w>(); });
 }
 
@@ -264,7 +265,7 @@ void CheckAxisLayout() {
 }
 
 TEST(VendorParity, AxisPacketLayout) {
-  ForWidths<8, 12, 32, 64, 512>([](auto w) { CheckAxisLayout<w, 0, 0, 0>(); });
+  ForValues<8, 12, 32, 64, 512>([](auto w) { CheckAxisLayout<w, 0, 0, 0>(); });
   CheckAxisLayout<32, 4, 3, 2>();
   CheckAxisLayout<64, 8, 0, 0>();
   CheckAxisLayout<128, 0, 5, 0>();
@@ -285,16 +286,12 @@ TEST(VendorParity, AxisKeepAll) {
 
 // ------------------------------------------------------------ arithmetic
 
-// Result widths come from the vendor's RType rules; getting one wrong
-// truncates a product or an intermediate sum with no other symptom.
+// The vendor width has no out-of-class definition. Copy it before
+// EXPECT_EQ takes a reference. Keep the expressions unevaluated.
+template <typename T>
+constexpr int kWidth = T::width;
+
 TEST(VendorParity, MixedArithmeticResultWidths) {
-  // `ap_int_base::width` is a static const with no out-of-class definition,
-  // so it has to be read as a value; passing it to EXPECT_EQ by reference
-  // would odr-use it and fail to link.
-#define TAPA_CHECK_WIDTH(expr_tapa, expr_vendor) \
-  EXPECT_EQ(int{decltype(expr_tapa)::width},     \
-            int{decltype(expr_vendor)::width})   \
-      << #expr_tapa
   u<12> a12;
   u<20> b20;
   i<12> s12;
@@ -304,37 +301,32 @@ TEST(VendorParity, MixedArithmeticResultWidths) {
   ap_int<12> vs12;
   ap_int<20> vt20;
 
-  TAPA_CHECK_WIDTH(a12 + b20, va12 + vb20);
-  TAPA_CHECK_WIDTH(a12 - b20, va12 - vb20);
-  TAPA_CHECK_WIDTH(a12 * b20, va12 * vb20);
-  TAPA_CHECK_WIDTH(a12 / b20, va12 / vb20);
-  TAPA_CHECK_WIDTH(a12 % b20, va12 % vb20);
-  TAPA_CHECK_WIDTH(a12 & b20, va12 & vb20);
-  TAPA_CHECK_WIDTH(a12 | b20, va12 | vb20);
-  TAPA_CHECK_WIDTH(a12 ^ b20, va12 ^ vb20);
-
-  TAPA_CHECK_WIDTH(s12 + t20, vs12 + vt20);
-  TAPA_CHECK_WIDTH(s12 - t20, vs12 - vt20);
-  TAPA_CHECK_WIDTH(s12 * t20, vs12 * vt20);
-  TAPA_CHECK_WIDTH(s12 / t20, vs12 / vt20);
-  TAPA_CHECK_WIDTH(s12 % t20, vs12 % vt20);
-
   // Mixed signedness is where the width rules stop being symmetric.
-  TAPA_CHECK_WIDTH(a12 + t20, va12 + vt20);
-  TAPA_CHECK_WIDTH(s12 + b20, vs12 + vb20);
-  TAPA_CHECK_WIDTH(a12 - t20, va12 - vt20);
-  TAPA_CHECK_WIDTH(s12 * b20, vs12 * vb20);
-  TAPA_CHECK_WIDTH(a12 / t20, va12 / vt20);
-  TAPA_CHECK_WIDTH(s12 % b20, vs12 % vb20);
-  TAPA_CHECK_WIDTH(a12 & t20, va12 & vt20);
+  auto check = [](auto& a, auto& b, auto& x, auto& y) {
+    SCOPED_TRACE(::testing::Message()
+                 << (a.sign_flag ? "i" : "u") << a.width << " "
+                 << (b.sign_flag ? "i" : "u") << b.width);
+    EXPECT_EQ(kWidth<decltype(a + b)>, kWidth<decltype(x + y)>);
+    EXPECT_EQ(kWidth<decltype(a - b)>, kWidth<decltype(x - y)>);
+    EXPECT_EQ(kWidth<decltype(a * b)>, kWidth<decltype(x * y)>);
+    EXPECT_EQ(kWidth<decltype(a / b)>, kWidth<decltype(x / y)>);
+    EXPECT_EQ(kWidth<decltype(a % b)>, kWidth<decltype(x % y)>);
+    EXPECT_EQ(kWidth<decltype(a & b)>, kWidth<decltype(x & y)>);
+    EXPECT_EQ(kWidth<decltype(a | b)>, kWidth<decltype(x | y)>);
+    EXPECT_EQ(kWidth<decltype(a ^ b)>, kWidth<decltype(x ^ y)>);
+  };
+  check(a12, b20, va12, vb20);
+  check(s12, t20, vs12, vt20);
+  check(a12, t20, va12, vt20);
+  check(s12, b20, vs12, vb20);
 
   // A builtin dividend, which the vendor types as if it were the divisor.
-  TAPA_CHECK_WIDTH(1000 / s12, 1000 / vs12);
-  TAPA_CHECK_WIDTH(1000 % a12, 1000 % va12);
-  TAPA_CHECK_WIDTH(-1 % b20, -1 % vb20);
-  TAPA_CHECK_WIDTH(7u / t20, 7u / vt20);
-  TAPA_CHECK_WIDTH(int64_t{-3} % s12, int64_t{-3} % vs12);
-#undef TAPA_CHECK_WIDTH
+  EXPECT_EQ(kWidth<decltype(1000 / s12)>, kWidth<decltype(1000 / vs12)>);
+  EXPECT_EQ(kWidth<decltype(1000 % a12)>, kWidth<decltype(1000 % va12)>);
+  EXPECT_EQ(kWidth<decltype(-1 % b20)>, kWidth<decltype(-1 % vb20)>);
+  EXPECT_EQ(kWidth<decltype(7u / t20)>, kWidth<decltype(7u / vt20)>);
+  EXPECT_EQ(kWidth<decltype(int64_t{-3} % s12)>,
+            kWidth<decltype(int64_t{-3} % vs12)>);
 }
 
 // A builtin dividend's quotient and remainder truncate into that type.
@@ -416,16 +408,16 @@ void CheckBinaryOps(uint64_t& state, int rounds) {
 
 TEST(VendorParity, UnsignedArithmetic) {
   uint64_t state = 0x1234;
-  ForWidths<8, 13, 32, 64>(
+  ForValues<8, 13, 32, 64>(
       [&](auto w) { CheckBinaryOps<w, false>(state, 24); });
-  ForWidths<65, 96, 128>([&](auto w) { CheckBinaryOps<w, false>(state, 16); });
-  ForWidths<192, 256>([&](auto w) { CheckBinaryOps<w, false>(state, 8); });
+  ForValues<65, 96, 128>([&](auto w) { CheckBinaryOps<w, false>(state, 16); });
+  ForValues<192, 256>([&](auto w) { CheckBinaryOps<w, false>(state, 8); });
 }
 
 TEST(VendorParity, SignedArithmetic) {
   uint64_t state = 0x5678;
-  ForWidths<8, 13, 32, 64>([&](auto w) { CheckBinaryOps<w, true>(state, 24); });
-  ForWidths<65, 128>([&](auto w) { CheckBinaryOps<w, true>(state, 16); });
+  ForValues<8, 13, 32, 64>([&](auto w) { CheckBinaryOps<w, true>(state, 24); });
+  ForValues<65, 128>([&](auto w) { CheckBinaryOps<w, true>(state, 16); });
   CheckBinaryOps<192, true>(state, 8);
 }
 
@@ -533,33 +525,39 @@ std::vector<bool> TextBits(int width, int pattern, uint64_t& state) {
   return bits;
 }
 
+constexpr int kRadices[] = {2, 8, 10, 16};
+
+template <typename A, typename V>
+void CheckTextSigns(A& a, V& va, int radix) {
+  for (const bool sign : {true, false}) {
+    EXPECT_EQ(a.to_string(radix, sign), va.to_string(radix, sign))
+        << "radix " << radix << " sign " << sign;
+  }
+}
+
 template <int W, bool S>
 void CheckText(uint64_t& state, int rounds) {
   for (int r = 0; r < rounds; ++r) {
     auto [a, va] = IntegerPair<W, S>(TextBits(W, r % 5, state));
-    const std::string where =
-        std::string(S ? "i" : "u") + std::to_string(W) + " " + TapaBits(a);
-    EXPECT_EQ(a.to_string(), va.to_string()) << where;
-    for (const int radix : {2, 8, 10, 16}) {
-      EXPECT_EQ(a.to_string(radix), va.to_string(radix))
-          << "radix " << radix << ", " << where;
-      EXPECT_EQ(a.to_string(radix, true), va.to_string(radix, true))
-          << "signed radix " << radix << ", " << where;
-      EXPECT_EQ(a.to_string(radix, false), va.to_string(radix, false))
-          << "unsigned radix " << radix << ", " << where;
+    SCOPED_TRACE(::testing::Message() << (S ? "i" : "u") << W << " round " << r
+                                      << " " << TapaBits(a));
+    EXPECT_EQ(a.to_string(), va.to_string());
+    for (const int radix : kRadices) {
+      EXPECT_EQ(a.to_string(radix), va.to_string(radix)) << "radix " << radix;
+      CheckTextSigns(a, va, radix);
       EXPECT_EQ(to_string(a, radix), va.to_string(radix))
-          << "free radix " << radix << ", " << where;
+          << "free radix " << radix;
     }
     // The vendor's ostream reads std::cout's basefield, decimal here, and
     // prints `to_string` in it; ours reads the stream's own.
     std::ostringstream ours, vendor, hex, oct;
     ours << a;
     vendor << va;
-    EXPECT_EQ(ours.str(), vendor.str()) << "ostream, " << where;
+    EXPECT_EQ(ours.str(), vendor.str()) << "ostream";
     hex << std::hex << a;
-    EXPECT_EQ(hex.str(), va.to_string(16)) << "hex ostream, " << where;
+    EXPECT_EQ(hex.str(), va.to_string(16)) << "hex ostream";
     oct << std::oct << a;
-    EXPECT_EQ(oct.str(), va.to_string(8)) << "oct ostream, " << where;
+    EXPECT_EQ(oct.str(), va.to_string(8)) << "oct ostream";
   }
 }
 
@@ -629,8 +627,8 @@ void CheckRanges(uint64_t& state, int rounds) {
 
 TEST(VendorParity, RangeAndBitAccess) {
   uint64_t state = 0x9abc;
-  ForWidths<32, 64, 96, 128>([&](auto w) { CheckRanges<w>(state, 4); });
-  ForWidths<192, 256>([&](auto w) { CheckRanges<w>(state, 2); });
+  ForValues<32, 64, 96, 128>([&](auto w) { CheckRanges<w>(state, 4); });
+  ForValues<192, 256>([&](auto w) { CheckRanges<w>(state, 2); });
 }
 
 TEST(VendorParity, Concatenation) {
@@ -646,39 +644,23 @@ TEST(VendorParity, Concatenation) {
 // ---------------------------------------------------------- conversions
 
 TEST(VendorParity, ConversionsFromAndToNative) {
-  const int64_t values[] = {0,
-                            1,
-                            -1,
-                            2,
-                            -2,
-                            127,
-                            -128,
-                            255,
-                            256,
-                            -256,
-                            4095,
-                            -4096,
-                            65535,
-                            -65536,
-                            0x7fffffffLL,
-                            -0x80000000LL,
-                            0x123456789abcdefLL,
-                            -0x123456789abcdefLL};
-  for (const int64_t v : values) {
+  for (const int64_t v : std::initializer_list<int64_t>{
+           0, 1, -1, 2, -2, 127, -128, 255, 256, -256, 4095, -4096, 65535,
+           -65536, 0x7fffffffLL, -0x80000000LL, 0x123456789abcdefLL,
+           -0x123456789abcdefLL}) {
     SCOPED_TRACE(v);
-    ForWidths<12, 64, 96>([&](auto w) {
+    ForValues<12, 64, 96>([&](auto w) {
       EXPECT_EQ(TapaBits(u<w>(v)), VendorBits(ap_uint<w>(v))) << "u" << w;
       EXPECT_EQ(TapaBits(i<w>(v)), VendorBits(ap_int<w>(v))) << "i" << w;
     });
-    ForWidths<12, 40, 96>([&](auto w) {
+    ForValues<12, 40, 96>([&](auto w) {
       EXPECT_EQ(i<w>(v).to_int64(), ap_int<w>(v).to_int64()) << "i" << w;
     });
     EXPECT_EQ(u<12>(v).to_uint64(), ap_uint<12>(v).to_uint64());
   }
 
-  const double reals[] = {0.0,     1.0,      -1.0, 2.5, -2.5,
-                          1023.75, -1023.75, 1e6,  -1e6};
-  for (const double d : reals) {
+  for (const double d :
+       {0.0, 1.0, -1.0, 2.5, -2.5, 1023.75, -1023.75, 1e6, -1e6}) {
     EXPECT_EQ(TapaBits(i<32>(d)), VendorBits(ap_int<32>(d)))
         << "from double " << d;
     EXPECT_EQ(TapaBits(u<32>(d)), VendorBits(ap_uint<32>(d)))
@@ -708,104 +690,76 @@ struct fx {
   }
 };
 
-// Every conversion in one place: build the same source both ways, assign it
-// into the target type, compare the raw patterns. Quantization and overflow
-// are what this exercises, so the source is deliberately wider and finer
-// than the target.
-template <int W, int I, bool S, q_mode Q, o_mode O, int N, int W2, int I2,
-          bool S2>
-void CheckConvert(uint64_t& state, int rounds, const char* what) {
-  using target = fx<W, I, S, Q, O, N>;
-  using source = fx<W2, I2, S2>;
+// Convert identical source patterns to the target, preserving both formats
+// in failure messages, including the names of the quantization and overflow
+// modes. The source is wider or finer than the target.
+template <int W, int I, bool Signed, q_mode Q, o_mode O, int N, int SrcW,
+          int SrcI, bool SrcSigned>
+void CheckConvert(uint64_t& state, int rounds = 40) {
+  using target = fx<W, I, Signed, Q, O, N>;
+  using source = fx<SrcW, SrcI, SrcSigned>;
+  SCOPED_TRACE(__PRETTY_FUNCTION__);
   for (int r = 0; r < rounds; ++r) {
-    auto [src_mine, src_theirs] = source::Pair(RandomBits(W2, state));
-    ASSERT_EQ(TapaBits(src_mine.V), VendorBits(src_theirs.V));
-
-    typename target::mine dst_mine(src_mine);
-    typename target::theirs dst_theirs(src_theirs);
-    EXPECT_EQ(TapaBits(dst_mine.V), VendorBits(dst_theirs.V))
-        << what << " round " << r << " src=" << TapaBits(src_mine.V);
+    auto [a, va] = source::Pair(RandomBits(SrcW, state));
+    ASSERT_EQ(TapaBits(a.V), VendorBits(va.V)) << "round " << r;
+    typename target::mine b(a);
+    typename target::theirs vb(va);
+    EXPECT_EQ(TapaBits(b.V), VendorBits(vb.V))
+        << "round " << r << " src=" << TapaBits(a.V);
   }
 }
 
-// Every quantization mode, against a source with more fractional bits than
-// the target keeps.
 TEST(VendorParity, FixedQuantizationModes) {
   uint64_t state = 0x11;
-#define TAPA_CHECK_Q(q)                                                 \
-  CheckConvert<12, 6, true, q_mode::q, o_mode::wrap, 0, 24, 6, true>(   \
-      state, 40, "signed " #q);                                         \
-  CheckConvert<12, 6, false, q_mode::q, o_mode::wrap, 0, 24, 6, false>( \
-      state, 40, "unsigned " #q);                                       \
-  CheckConvert<12, 6, true, q_mode::q, o_mode::wrap, 0, 24, 6, false>(  \
-      state, 40, "signed from unsigned " #q);                           \
-  CheckConvert<12, 6, false, q_mode::q, o_mode::wrap, 0, 24, 6, true>(  \
-      state, 40, "unsigned from signed " #q);                           \
-  CheckConvert<9, 9, true, q_mode::q, o_mode::wrap, 0, 20, 9, true>(    \
-      state, 40, "to whole " #q);
-  TAPA_CHECK_Q(trn)
-  TAPA_CHECK_Q(trn_zero)
-  TAPA_CHECK_Q(rnd)
-  TAPA_CHECK_Q(rnd_zero)
-  TAPA_CHECK_Q(rnd_min_inf)
-  TAPA_CHECK_Q(rnd_inf)
-  TAPA_CHECK_Q(rnd_conv)
-#undef TAPA_CHECK_Q
+  ForValues<q_mode::trn, q_mode::trn_zero, q_mode::rnd, q_mode::rnd_zero,
+            q_mode::rnd_min_inf, q_mode::rnd_inf, q_mode::rnd_conv>(
+      [&](auto q) {
+        CheckConvert<12, 6, true, q, o_mode::wrap, 0, 24, 6, true>(state);
+        CheckConvert<12, 6, false, q, o_mode::wrap, 0, 24, 6, false>(state);
+        CheckConvert<12, 6, true, q, o_mode::wrap, 0, 24, 6, false>(state);
+        CheckConvert<12, 6, false, q, o_mode::wrap, 0, 24, 6, true>(state);
+        CheckConvert<9, 9, true, q, o_mode::wrap, 0, 20, 9, true>(state);
+      });
 }
 
-// Every overflow mode, against a source with a wider integer part.
+template <bool Signed, o_mode Mode, int N = 0>
+void CheckOverflow(uint64_t& state) {
+  CheckConvert<10, 5, Signed, q_mode::trn, Mode, N, 20, 14, Signed>(state);
+  CheckConvert<10, 5, Signed, q_mode::rnd, Mode, N, 20, 14, true>(state);
+  if constexpr (Signed) {
+    CheckConvert<10, 5, true, q_mode::trn, Mode, N, 20, 14, false>(state);
+  }
+}
+
+template <bool Signed>
+void CheckOverflowModes(uint64_t& state) {
+  ForValues<0, 1, 3>(
+      [&](auto n) { CheckOverflow<Signed, o_mode::wrap, n>(state); });
+  CheckOverflow<Signed, o_mode::sat>(state);
+  CheckOverflow<Signed, o_mode::sat_zero>(state);
+  CheckOverflow<Signed, o_mode::sat_sym>(state);
+  // Vitis aborts on unsigned wrap_sm. TAPA rejects it at compile time.
+  if constexpr (Signed) {
+    ForValues<0, 1, 3>(
+        [&](auto n) { CheckOverflow<true, o_mode::wrap_sm, n>(state); });
+  }
+}
+
 TEST(VendorParity, FixedOverflowModes) {
   uint64_t state = 0x22;
-#define TAPA_CHECK_O(o, n)                                             \
-  CheckConvert<10, 5, true, q_mode::trn, o_mode::o, n, 20, 14, true>(  \
-      state, 40, "signed " #o "/" #n);                                 \
-  CheckConvert<10, 5, true, q_mode::rnd, o_mode::o, n, 20, 14, true>(  \
-      state, 40, "rounded signed " #o "/" #n);                         \
-  CheckConvert<10, 5, true, q_mode::trn, o_mode::o, n, 20, 14, false>( \
-      state, 40, "signed from unsigned " #o "/" #n);
-  // Unsigned targets, for the modes an unsigned value can have: the vendor
-  // aborts at run time on ap_ufixed with AP_WRAP_SM, and tapa::ufixed
-  // refuses it at compile time.
-#define TAPA_CHECK_O_UNSIGNED(o, n)                                     \
-  CheckConvert<10, 5, false, q_mode::trn, o_mode::o, n, 20, 14, false>( \
-      state, 40, "unsigned " #o "/" #n);                                \
-  CheckConvert<10, 5, false, q_mode::rnd, o_mode::o, n, 20, 14, true>(  \
-      state, 40, "unsigned from signed " #o "/" #n);
-  TAPA_CHECK_O(wrap, 0)
-  TAPA_CHECK_O(wrap, 1)
-  TAPA_CHECK_O(wrap, 3)
-  TAPA_CHECK_O(sat, 0)
-  TAPA_CHECK_O(sat_zero, 0)
-  TAPA_CHECK_O(sat_sym, 0)
-  TAPA_CHECK_O(wrap_sm, 0)
-  TAPA_CHECK_O(wrap_sm, 1)
-  TAPA_CHECK_O(wrap_sm, 3)
-  TAPA_CHECK_O_UNSIGNED(wrap, 0)
-  TAPA_CHECK_O_UNSIGNED(wrap, 1)
-  TAPA_CHECK_O_UNSIGNED(wrap, 3)
-  TAPA_CHECK_O_UNSIGNED(sat, 0)
-  TAPA_CHECK_O_UNSIGNED(sat_zero, 0)
-  TAPA_CHECK_O_UNSIGNED(sat_sym, 0)
-#undef TAPA_CHECK_O_UNSIGNED
-#undef TAPA_CHECK_O
+  CheckOverflowModes<true>(state);
+  CheckOverflowModes<false>(state);
 }
 
-// Shapes the arithmetic never produces but a user can still write: no
-// fractional bits, no integer bits, and a binary point outside the word.
 TEST(VendorParity, FixedUnusualShapes) {
   uint64_t state = 0x33;
-  CheckConvert<12, 12, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(
-      state, 40, "whole");
-  CheckConvert<12, 0, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(
-      state, 40, "fraction");
-  CheckConvert<12, 18, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(
-      state, 40, "point above the word");
-  CheckConvert<12, -4, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(
-      state, 40, "point below the word");
-  CheckConvert<1, 1, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(state, 40,
-                                                                     "one bit");
+  // No fraction, no integer part and a point outside either end of the word.
+  ForValues<12, 0, 18, -4>([&](auto i) {
+    CheckConvert<12, i, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(state);
+  });
+  CheckConvert<1, 1, true, q_mode::rnd, o_mode::sat, 0, 20, 6, true>(state);
   CheckConvert<40, 20, true, q_mode::rnd_conv, o_mode::sat_sym, 0, 80, 40,
-               true>(state, 20, "wide");
+               true>(state, 20);
 }
 
 TEST(VendorParity, FixedObjectLayout) {
@@ -984,9 +938,8 @@ TEST(VendorParity, FixedIncrement) {
 // conversions between fixed-point types, not this. The exception is a
 // signed type with no integer bits, whose negative values give -1.
 TEST(VendorParity, FixedToInteger) {
-  const double values[] = {0.0,  2.75, -2.75, 2.25, -2.25, 2.5,
-                           -2.5, 7.0,  -7.0,  0.5,  -0.5};
-  for (const double d : values) {
+  for (const double d :
+       {0.0, 2.75, -2.75, 2.25, -2.25, 2.5, -2.5, 7.0, -7.0, 0.5, -0.5}) {
     EXPECT_EQ((fixed<16, 8>(d)).to_int64(), (ap_fixed<16, 8>(d)).to_int64())
         << "trn " << d;
     EXPECT_EQ((fixed<16, 8, q_mode::rnd>(d)).to_int64(),
@@ -1018,15 +971,11 @@ template <int W, int I, bool S, q_mode Q, o_mode O>
 void CheckFixedText(uint64_t& state, int rounds) {
   for (int r = 0; r < rounds; ++r) {
     auto [a, va] = fx<W, I, S, Q, O>::Pair(TextBits(W, r % 6, state));
-    const std::string where = std::to_string(W) + "," + std::to_string(I) +
-                              (S ? " signed " : " unsigned ") + TapaBits(a.V);
-    EXPECT_EQ(a.to_string(), va.to_string()) << where;
-    for (const int radix : {2, 8, 10, 16}) {
-      for (const bool sign : {true, false}) {
-        EXPECT_EQ(a.to_string(radix, sign), va.to_string(radix, sign))
-            << "radix " << radix << " sign " << sign << ", " << where;
-      }
-    }
+    SCOPED_TRACE(::testing::Message()
+                 << W << "," << I << (S ? " signed " : " unsigned ") << "round "
+                 << r << " " << TapaBits(a.V));
+    EXPECT_EQ(a.to_string(), va.to_string());
+    for (const int radix : kRadices) CheckTextSigns(a, va, radix);
     // The vendor's ostream reads past "-0" (a signed type with I > W prints
     // its most negative values so) and fails; ours prints it as it is.
     const std::string decimal = va.to_string(10, S);
@@ -1034,7 +983,7 @@ void CheckFixedText(uint64_t& state, int rounds) {
         decimal.find('-') != std::string::npos) {
       std::ostringstream ours;
       ours << a;
-      EXPECT_EQ(ours.str(), decimal) << where;
+      EXPECT_EQ(ours.str(), decimal);
       continue;
     }
     for (const int precision : {1, 3, 6, 10, 17, 40}) {
@@ -1048,7 +997,7 @@ void CheckFixedText(uint64_t& state, int rounds) {
         ours << a;
         vendor << va;
         EXPECT_EQ(ours.str(), vendor.str())
-            << "precision " << precision << " width " << width << ", " << where;
+            << "precision " << precision << " width " << width;
       }
     }
   }
@@ -1072,63 +1021,38 @@ TEST(VendorParity, FixedTextForms) {
   CheckFixedText<2, 1, true, q_mode::trn, o_mode::wrap>(state, 12);
 }
 
-TEST(VendorParity, FixedFromAndToNative) {
-  const double reals[] = {0.0,
-                          1.0,
-                          -1.0,
-                          0.5,
-                          -0.5,
-                          0.25,
-                          -0.25,
-                          1.0 / 3,
-                          -7.75,
-                          1023.5,
-                          -1023.5,
-                          1e9,
-                          -1e9,
-                          1e-9,
-                          -1e-9,
-                          3.14159265358979,
-                          -2.718281828459045,
-                          65535.999,
-                          -65536.001};
-  for (const double d : reals) {
-#define TAPA_CHECK_FROM_DOUBLE(W, I, S, Q, O)                       \
-  {                                                                 \
-    using P = fx<W, I, S, q_mode::Q, o_mode::O, 0>;                 \
-    const P::mine mine(d);                                          \
-    const P::theirs theirs(d);                                      \
-    EXPECT_EQ(TapaBits(mine.V), VendorBits(theirs.V))               \
-        << "from double " << d << " into " #W "," #I " " #Q " " #O; \
-    EXPECT_DOUBLE_EQ(mine.to_double(), theirs.to_double())          \
-        << "to double " << d;                                       \
+template <int W, int I, bool Signed, q_mode Q, o_mode O, typename T>
+void CheckFromNative(const T value) {
+  using P = fx<W, I, Signed, Q, O>;
+  SCOPED_TRACE(::testing::Message()
+               << __PRETTY_FUNCTION__ << " input " << value);
+  const typename P::mine mine(value);
+  const typename P::theirs theirs(value);
+  EXPECT_EQ(TapaBits(mine.V), VendorBits(theirs.V));
+  if constexpr (std::is_floating_point_v<T>) {
+    EXPECT_DOUBLE_EQ(mine.to_double(), theirs.to_double());
   }
-    TAPA_CHECK_FROM_DOUBLE(32, 16, true, trn, wrap)
-    TAPA_CHECK_FROM_DOUBLE(32, 16, true, rnd, sat)
-    TAPA_CHECK_FROM_DOUBLE(32, 8, false, rnd, sat)
-    TAPA_CHECK_FROM_DOUBLE(16, 8, true, rnd_conv, sat_sym)
-    TAPA_CHECK_FROM_DOUBLE(12, 20, true, rnd, wrap)
-    TAPA_CHECK_FROM_DOUBLE(12, -2, true, rnd, sat)
-    TAPA_CHECK_FROM_DOUBLE(64, 32, true, rnd, sat)
-#undef TAPA_CHECK_FROM_DOUBLE
-  }
+}
 
-  const int64_t ints[] = {0,    1,     -1,     7,       -7,        255,
-                          -256, 65535, -65536, 1 << 20, -(1 << 20)};
-  for (const int64_t n : ints) {
-#define TAPA_CHECK_FROM_INT(W, I, S, Q, O)                       \
-  {                                                              \
-    using P = fx<W, I, S, q_mode::Q, o_mode::O, 0>;              \
-    const P::mine mine(n);                                       \
-    const P::theirs theirs(n);                                   \
-    EXPECT_EQ(TapaBits(mine.V), VendorBits(theirs.V))            \
-        << "from int " << n << " into " #W "," #I " " #Q " " #O; \
+TEST(VendorParity, FixedFromAndToNative) {
+  for (const double d :
+       {0.0, 1.0, -1.0, 0.5, -0.5, 0.25, -0.25, 1.0 / 3, -7.75, 1023.5, -1023.5,
+        1e9, -1e9, 1e-9, -1e-9, 3.14159265358979, -2.718281828459045, 65535.999,
+        -65536.001}) {
+    CheckFromNative<32, 16, true, q_mode::trn, o_mode::wrap>(d);
+    CheckFromNative<32, 16, true, q_mode::rnd, o_mode::sat>(d);
+    CheckFromNative<32, 8, false, q_mode::rnd, o_mode::sat>(d);
+    CheckFromNative<16, 8, true, q_mode::rnd_conv, o_mode::sat_sym>(d);
+    CheckFromNative<12, 20, true, q_mode::rnd, o_mode::wrap>(d);
+    CheckFromNative<12, -2, true, q_mode::rnd, o_mode::sat>(d);
+    CheckFromNative<64, 32, true, q_mode::rnd, o_mode::sat>(d);
   }
-    TAPA_CHECK_FROM_INT(32, 16, true, trn, wrap)
-    TAPA_CHECK_FROM_INT(32, 16, true, rnd, sat)
-    TAPA_CHECK_FROM_INT(12, 6, false, rnd, sat)
-    TAPA_CHECK_FROM_INT(16, 24, true, trn, wrap)
-#undef TAPA_CHECK_FROM_INT
+  for (const int64_t n :
+       {0, 1, -1, 7, -7, 255, -256, 65535, -65536, 1 << 20, -(1 << 20)}) {
+    CheckFromNative<32, 16, true, q_mode::trn, o_mode::wrap>(n);
+    CheckFromNative<32, 16, true, q_mode::rnd, o_mode::sat>(n);
+    CheckFromNative<12, 6, false, q_mode::rnd, o_mode::sat>(n);
+    CheckFromNative<16, 24, true, q_mode::trn, o_mode::wrap>(n);
   }
 }
 
