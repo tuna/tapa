@@ -273,14 +273,13 @@ pub fn kernel_arg_index<'p>(args: &[(u32, &'p Port)]) -> impl Fn(&str) -> Option
     }
 }
 
-// As for the linear lookup, the first declaration wins.
-fn port_map<'g, T>(
-    ports: impl DoubleEndedIterator<Item = (T, &'g Port)>,
-) -> BTreeMap<&'g str, (T, &'g Port)> {
-    ports
-        .rev()
-        .map(|entry| (entry.1.name.as_str(), entry))
-        .collect()
+// Keep the first declaration, including in unchecked graphs.
+fn port_map<'g, T>(ports: impl Iterator<Item = (T, &'g Port)>) -> BTreeMap<&'g str, (T, &'g Port)> {
+    let mut by_name = BTreeMap::new();
+    for (pos, port) in ports {
+        by_name.entry(port.name.as_str()).or_insert((pos, port));
+    }
+    by_name
 }
 
 fn resolve_port<'g>(name: &str, find: impl Fn(&str) -> Option<&'g Port>) -> Option<&'g Port> {
