@@ -220,17 +220,24 @@ pub(super) fn run_status(
         if is_run_error(state) {
             return Ok(Some(state));
         }
-        if state == RUN_COMPLETED {
-            let mut delivered = true;
-            for ring in &*rings {
-                delivered &= ring.pump.delivered()?;
+        let mut done = state == RUN_COMPLETED;
+        let mut stalled = None;
+        for ring in &*rings {
+            if state == RUN_COMPLETED && ring.pump.delivered()? {
+                continue;
             }
-            if delivered {
-                return Ok(Some(state));
+            done = false;
+            // An earlier poll may have joined a failed pump. Waiting
+            // again cannot move any frames through this ring.
+            if !ring.has_worker() {
+                stalled.get_or_insert(&ring.pump.frames.name);
             }
         }
-        if !wait {
-            return Ok(None);
+        if let Some(name) = stalled {
+            return Err(FrtError::Xrt(format!("the ring of `{name}` stopped")));
+        }
+        if done || !wait {
+            return Ok(done.then_some(state));
         }
         std::thread::sleep(POLL);
     }
@@ -328,13 +335,18 @@ mod tests {
         ring.start().expect("start");
         let (delivered, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = delivered.send(run_status(&BLOCKED, fake.handle(), &mut [ring], true));
+            let mut rings = [ring];
+            let first = run_status(&BLOCKED, fake.handle(), &mut rings, true);
+            let retry = run_status(&BLOCKED, fake.handle(), &mut rings, false);
+            let completed = run_status(&API, fake.handle(), &mut rings, false);
+            let _ = delivered.send((first, retry, completed));
         });
-        let error = result
+        let (first, retry, completed) = result
             .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("delivery must end once the pump has failed")
-            .expect_err("the pump failed")
-            .to_string();
+            .expect("delivery must end once the pump has failed");
+        let error = first.expect_err("the pump failed").to_string();
         assert!(error.contains("too narrow"), "{error}");
+        retry.expect_err("the kernel still needs the failed pump");
+        completed.expect_err("the output still needs the failed pump");
     }
 }

@@ -141,8 +141,12 @@ impl<A: RingAccess> Ring<A> {
         self.pump.frames.bind(path);
     }
 
+    pub fn has_worker(&self) -> bool {
+        self.thread.is_some()
+    }
+
     pub fn start(&mut self) -> Result<()> {
-        if self.thread.is_none() {
+        if !self.has_worker() {
             let pump = Arc::clone(&self.pump);
             self.thread = Some(
                 std::thread::Builder::new()
