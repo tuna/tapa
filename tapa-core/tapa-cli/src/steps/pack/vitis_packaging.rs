@@ -686,8 +686,8 @@ impl VitisPackage<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{state_with_top, top_task};
-    use std::io::{Read as _, Write as _};
+    use crate::testutil::{state_with_top, top_task, zip_bytes};
+    use std::io::Read as _;
     use tapa_ir::{Target, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
@@ -716,19 +716,6 @@ mod tests {
         rtl_dir
     }
 
-    fn mock_xo_bytes(root: &Path, name: &str) -> Vec<u8> {
-        let path = root.join(name);
-        let file = fs_err::File::create(&path).expect("create mock XO");
-        let mut archive = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
-        archive
-            .start_file("ip/stub.txt", options)
-            .expect("start mock XO entry");
-        archive.write_all(b"stub").expect("write mock XO entry");
-        archive.finish().expect("finish mock XO");
-        fs_err::read(path).expect("read mock XO")
-    }
-
     fn xo_entry(path: &Path, name: &str) -> Option<Vec<u8>> {
         let bytes = fs_err::read(path).expect("read XO");
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open XO");
@@ -738,10 +725,10 @@ mod tests {
         Some(out)
     }
 
-    fn mock_pack_runner(root: &Path, seed: &str) -> MockToolRunner {
+    fn mock_pack_runner() -> MockToolRunner {
         let runner = MockToolRunner::new();
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_output(mock_xo_bytes(root, seed));
+        runner.attach_output(zip_bytes([("ip/stub.txt", b"stub".as_slice())]));
         runner
     }
 
@@ -952,7 +939,7 @@ mod tests {
         let rtl_dir = write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "candidate: report\n").expect("write report");
         let xo_path = dir.path().join("artifacts/candidate.xo");
-        let runner = mock_pack_runner(dir.path(), "candidate-seed.xo");
+        let runner = mock_pack_runner();
 
         let state = packaging_state();
         let output = package(dir.path(), &state, None)
@@ -988,7 +975,7 @@ mod tests {
         let state = packaging_state();
         crate::state::work::store(dir.path(), &state).unwrap();
         let xo_path = dir.path().join("normal.xo");
-        let runner = mock_pack_runner(dir.path(), "normal-seed.xo");
+        let runner = mock_pack_runner();
         let old_graph = xo_path.with_extension("libadf.a");
         fs_err::write(&old_graph, "old graph").unwrap();
         package(dir.path(), &state, None)
@@ -1019,7 +1006,7 @@ mod tests {
 
         let state = packaging_state();
         crate::state::work::store(work, &state).unwrap();
-        let runner = mock_pack_runner(work, "seed.xo");
+        let runner = mock_pack_runner();
         let xo = package(work, &state, None)
             .write(&runner, &write_prepared_rtl(work), &requested, true)
             .unwrap();

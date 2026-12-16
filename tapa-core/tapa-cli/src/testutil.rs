@@ -1,6 +1,6 @@
 //! Test-only fixture builders shared across the step test modules:
 //! the mock floorplan publication marker, a JSON [`WorkState`] parser,
-//! minimal typed task/port builders, and a minimal [`CliContext`].
+//! task, port and ZIP builders, and a minimal [`CliContext`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,6 +10,20 @@ use tapa_ir::{
 };
 
 use crate::context::CliContext;
+
+/// Build the ZIP bytes for a tool result or an on-disk input fixture.
+#[track_caller]
+pub fn zip_bytes<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    use std::io::{Cursor, Write as _};
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("start ZIP entry");
+        zip.write_all(bytes).expect("write ZIP entry");
+    }
+    zip.finish().expect("finish ZIP").into_inner()
+}
 
 /// A minimal lower-level HLS task: `{name}.cpp` as its only source, no
 /// ports or children. Call sites override fields with struct-update

@@ -796,10 +796,7 @@ ap_clk              0.400        0.000
         versal: bool,
     ) -> VitisLinkJob {
         runner.push_ok("vivado", ToolOutput::default());
-        let xo = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
-            .finish()
-            .unwrap();
-        runner.attach_output(xo.into_inner());
+        runner.attach_output(crate::testutil::zip_bytes([]));
         let paths = CandidatePaths::new(work_dir, index);
         let LinkPlan::Vitis(job) =
             prepare_candidate(work_dir, &paths, state, runner, &vitis_target(versal))

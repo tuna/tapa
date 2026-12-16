@@ -450,8 +450,7 @@ fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{state_with_top, top_task};
-    use std::io::Write as _;
+    use crate::testutil::{state_with_top, top_task, zip_bytes};
     use tapa_ir::{ClockPeriod, TaskLevel};
 
     fn args(package: &str, output: &str) -> LinkArgs {
@@ -741,16 +740,10 @@ mod tests {
     }
 
     fn write_package(package: &Path, state: &WorkState, entries: &[(&str, &[u8])]) {
-        let file = fs_err::File::create(package).expect("create package");
-        let mut zip = zip::ZipWriter::new(file);
         let state = crate::state::work::to_bytes(state).expect("state");
         let root = (crate::state::work::FILE_NAME, state.as_slice());
-        for (name, bytes) in std::iter::once(root).chain(entries.iter().copied()) {
-            zip.start_file(name, zip::write::FileOptions::<'_, '_, ()>::default())
-                .expect("package entry");
-            zip.write_all(bytes).expect("write package entry");
-        }
-        zip.finish().expect("finish package");
+        let archive = zip_bytes(std::iter::once(root).chain(entries.iter().copied()));
+        fs_err::write(package, archive).expect("write package");
     }
 
     #[test]
