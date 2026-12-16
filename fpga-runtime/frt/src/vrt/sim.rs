@@ -6,7 +6,7 @@ use super::zmq::{FrameTransport, ZmqTransport};
 use crate::device::BufferAccess;
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::mem::MaybeUninit;
@@ -235,39 +235,49 @@ fn endpoint(vbin: &Vbin) -> Result<String> {
     Ok(format!("ipc://{socket}"))
 }
 
+#[derive(Serialize)]
+#[serde(tag = "command", rename_all = "lowercase")]
+enum Request {
+    Start,
+    Exit,
+    Reg { addr: u64, val: u32 },
+    Populate { addr: u64, size: usize },
+    Fetch(FetchTarget),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum FetchTarget {
+    Scalar { addr: u64 },
+    Buffer { addr: u64, size: usize },
+}
+
+fn encode(request: &Request) -> Result<Vec<u8>> {
+    serde_json::to_vec(request)
+        .map_err(|error| FrtError::Vrt(format!("cannot encode ZMQ command: {error}")))
+}
+
 // Device buffers remain borrowed while the transport sends or receives.
 impl dyn FrameTransport + '_ {
-    fn command(&mut self, command: &Value, binary: Option<&[u8]>) -> Result<Vec<u8>> {
-        let json = serde_json::to_vec(command)
-            .map_err(|error| FrtError::Vrt(format!("cannot encode ZMQ command: {error}")))?;
-        match binary {
-            Some(binary) => self.request(&[&json, binary]),
-            None => self.request(&[&json]),
-        }
-    }
-
-    fn session(&mut self, command: &str) -> Result<()> {
-        let reply = self.command(&json!({"command": command}), None)?;
+    fn acknowledge(&mut self, request: &Request, command: &str) -> Result<()> {
+        let reply = self.request(&[&encode(request)?])?;
         expect_ok(&reply, command)
     }
 
-    fn populate(&mut self, address: u64, data: &[u8]) -> Result<()> {
-        let reply = self.command(
-            &json!({"command": "populate", "addr": address, "size": data.len()}),
-            Some(data),
-        )?;
+    fn populate(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        let size = data.len();
+        let command = encode(&Request::Populate { addr, size })?;
+        let reply = self.request(&[&command, data])?;
         expect_ok(&reply, "populate")
     }
 
-    fn fetch_buffer(&mut self, address: u64, size: usize) -> Result<Vec<u8>> {
-        let reply = self.command(
-            &json!({"command": "fetch", "type": "buffer", "addr": address, "size": size}),
-            None,
-        )?;
+    fn fetch_buffer(&mut self, addr: u64, size: usize) -> Result<Vec<u8>> {
+        let command = encode(&Request::Fetch(FetchTarget::Buffer { addr, size }))?;
+        let reply = self.request(&[&command])?;
         let data: Vec<u8> = json_reply(&reply, "buffer fetch")?;
         if data.len() != size {
             return Err(FrtError::Vrt(format!(
-                "SLASH simulation buffer fetch at {address:#x} returned {} bytes, expected {size}",
+                "SLASH simulation buffer fetch at {addr:#x} returned {} bytes, expected {size}",
                 data.len()
             )));
         }
@@ -298,7 +308,7 @@ impl SimDevice {
             windows: MemoryWindows::new(),
         };
         // Only an acknowledged session needs an exit command on close.
-        backend.transport.session("start")?;
+        backend.transport.acknowledge(&Request::Start, "start")?;
         Ok(Control::new(vbin.kernel, backend))
     }
 }
@@ -307,19 +317,14 @@ impl Backend for SimDevice {
     const LABEL: &'static str = "SLASH simulation";
     const CLOSE: &'static str = "closing the device exits vpp_sim";
 
-    fn ctrl_write(&mut self, address: u64, value: u32) -> Result<()> {
-        let reply = self.transport.command(
-            &json!({"command": "reg", "addr": address, "val": value}),
-            None,
-        )?;
-        expect_ok(&reply, "reg")
+    fn ctrl_write(&mut self, addr: u64, val: u32) -> Result<()> {
+        self.transport
+            .acknowledge(&Request::Reg { addr, val }, "reg")
     }
 
-    fn ctrl_read(&mut self, address: u64) -> Result<u32> {
-        let reply = self.transport.command(
-            &json!({"command": "fetch", "type": "scalar", "addr": address}),
-            None,
-        )?;
+    fn ctrl_read(&mut self, addr: u64) -> Result<u32> {
+        let command = encode(&Request::Fetch(FetchTarget::Scalar { addr }))?;
+        let reply = self.transport.request(&[&command])?;
         json_reply(&reply, "scalar fetch")
     }
 
@@ -369,7 +374,7 @@ impl Backend for SimDevice {
     }
 
     fn before_close(device: &mut Control<Self>) {
-        if let Err(error) = device.backend.transport.session("exit") {
+        if let Err(error) = device.backend.transport.acknowledge(&Request::Exit, "exit") {
             tracing::warn!(%error, "cannot stop the SLASH simulation session cleanly");
         }
     }
