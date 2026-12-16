@@ -198,15 +198,17 @@ cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
 HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
-for its AXI master and one for its address. Both can collide with
-scalars or other memories. An address candidate remains usable only
-if no scalar resolves to that pin. An upper HLS task fixes the bus name and
-passes its address to HLS as a scalar. Floorplanning, wiring and
-cosimulation use the declared master. The graph and host buffer keep
-the logical port name. Upper task ports and the top's AXI-Lite slave
-share the same ordered scalar and address inputs. The slave adds ring
-counters at the end. Each module can assign different aliases to those
-inputs. Resolve each against its own declarations before wiring the task.
+for its AXI master and one for its address. A declared master can be
+claimed only once, even when its physical name matches a later argument.
+An address candidate remains usable only if no scalar resolves to that pin.
+An upper HLS task fixes the bus name and passes its address to HLS as a
+scalar. Floorplanning, wiring and cosimulation use the declared master.
+The graph and host buffer keep the logical port name.
+
+Upper task ports and the top's AXI-Lite slave share the same ordered
+scalar and address inputs. The slave adds ring counters at the end.
+Each module can assign different aliases to those inputs.
+Resolve each against its own declarations before wiring the task.
 The slave drives internal address wires with their logical names.
 Packaging and cosimulation both resolve the full sequence of scalar,
 address and ring registers. This keeps a counter distinct from an earlier
@@ -226,8 +228,11 @@ name of a different argument. An earlier argument can claim `ap_done_r`
 for `ap_done`, moving the argument `ap_done_r` to `ap_done_r_r_r`. Preserve
 exact declarations that have no case collision. Match the remaining
 arguments with the same stem in declaration order only when the counts
-and all spellings agree.
-Every suffix must account for earlier uses of the same case-folded name.
+and all spellings agree. Every suffix must account for earlier uses of
+the same case-folded name. If a group includes direct memories, their
+address pins must already match those positions. Keep a complete binding
+when ordinary scalars and addresses have distinct inputs. An explicit
+`<bus>_offset` still takes precedence.
 If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with
 the FIFO base can number the entire interface.
