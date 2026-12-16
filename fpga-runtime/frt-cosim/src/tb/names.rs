@@ -31,10 +31,11 @@ impl Backend<'_> {
     }
 
     /// Testbench state needs a bare identifier, even for escaped Verilog pins.
-    pub(super) fn ident(self, name: &str) -> Cow<'_, str> {
+    pub(super) fn ident<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
         use std::fmt::Write;
-        if is_bare_verilog_identifier(name) {
-            return Cow::Borrowed(name);
+        let name = name.into();
+        if is_bare_verilog_identifier(&name) {
+            return name;
         }
         let mut out = String::with_capacity(name.len());
         for ch in name.chars() {
@@ -52,18 +53,19 @@ impl Backend<'_> {
         Cow::Owned(out)
     }
 
-    pub(super) fn port(self, name: &str) -> String {
+    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> String {
+        let name = name.into();
         match self {
             Self::Verilator(pins, _) => pins
-                .get(name)
+                .get(name.as_ref())
                 .map_or_else(|| self.ident(name).into_owned(), |pin| (*pin).to_owned()),
-            Self::Xsim if is_bare_verilog_identifier(name) => name.to_owned(),
+            Self::Xsim if is_bare_verilog_identifier(&name) => name.into_owned(),
             Self::Xsim => format!("\\{name} "),
         }
     }
 
     pub(super) fn signal(self, name: &str, suffix: &str) -> String {
-        self.port(&format!("{name}{suffix}"))
+        self.port([name, suffix].concat())
     }
 }
 

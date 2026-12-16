@@ -183,7 +183,7 @@ static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
 {% endfor %}
 static auto& axi_bus_{{ arg.ident }}() {
   static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
-      [](uint64_t{% if bus.regions.len() > 1 %} addr{% endif %}) -> MemRegion& { return {{ bus.cpp_memory() }}; },
+      [](uint64_t{% if bus.regions.len() > 1 %} addr{% endif %}) -> MemRegion& { return {{ bus.memory(backend) }}; },
 {% for pin in verilator::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
 {% endfor %}  );
   return bus;

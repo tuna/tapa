@@ -1,75 +1,57 @@
 use askama::Template;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, S_AXI_NAME};
+use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{Backend, Dut, MmapArg, MmapBus};
+use crate::tb::{Backend, Dut, MmapArg};
 
 /// The testbench drives the AXI-Lite master. It shares the catalog's
 /// direction and width rules with the memory master, with 32-bit data.
-pub(super) fn control_declaration(signal: &str, address: u32) -> String {
+pub(super) fn control_port(signal: &str, address: u32) -> (&'static AxiPort, Option<u32>) {
     let port = tapa_protocol::m_axi_ports()
         .find(|port| port.suffix.strip_prefix('_') == Some(signal))
         .expect("AXI-Lite is a subset of AXI");
-    let range = match port.width(32, address, 1) {
-        1 => String::new(),
-        width => format!("[{}:0] ", width - 1),
-    };
-    let (kind, init) = match port.direction {
-        PortDir::Output => ("reg", " = 0"),
-        PortDir::Input => ("wire", ""),
-    };
-    format!("{kind} {range}{S_AXI_NAME}_{signal}{init};")
+    let width = port.width(32, address, 1);
+    (port, (width != 1).then_some(width))
+}
+
+pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
+    match (port.direction == driven, port.suffix) {
+        (false, _) => ("wire", ""),
+        (true, "_AWREADY" | "_WREADY") => ("reg ", " = 1"),
+        (true, "_ARREADY") => ("reg ", " = 0"),
+        (true, _) => ("reg", " = 0"),
+    }
 }
 
 impl MmapArg<'_> {
-    pub(super) fn declaration(&self, port: &AxiPort, dut: &Dut) -> String {
+    pub(super) fn pin_width(&self, port: &AxiPort, dut: &Dut) -> Option<usize> {
         let pins = |suffixes: &[&str]| {
             suffixes
                 .iter()
-                .find_map(|suffix| dut.width(&format!("{}{suffix}", self.axi)))
+                .find_map(|suffix| dut.width(&[self.axi.as_ref(), suffix].concat()))
                 .unwrap_or(1)
         };
         // Keep a packed range for parameterized pins even at one bit.
         // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
-        let width = match port.width_rule() {
+        match port.width_rule() {
             AxiWidth::Fixed(1) if port.suffix.ends_with("LOCK") => {
                 Some(pins(&[port.suffix, "_ARLOCK"]))
             }
             AxiWidth::Fixed(1) => None,
-            AxiWidth::Fixed(n) => Some(n as usize),
-            AxiWidth::Address => Some(AXI_ADDR_WIDTH as usize),
             AxiWidth::Data => Some(self.data_width_bytes() * 8),
-            AxiWidth::Strobe => Some(self.data_width_bytes()),
             // Match each response to its request. If a symbolic range is
             // unresolved, prefer its partner over the opposite channel.
             AxiWidth::Id => Some(match port.suffix {
                 "_AWID" | "_BID" => pins(&["_AWID", "_BID", "_ARID", "_RID"]),
                 _ => pins(&["_ARID", "_RID", "_AWID", "_BID"]),
             }),
-        };
-        let range = width.map_or_else(String::new, |bits| format!("[{}:0] ", bits - 1));
-        let (kind, init) = match (port.direction, port.suffix) {
-            (PortDir::Output, _) => ("wire", ""),
-            (PortDir::Input, "_AWREADY" | "_WREADY") => ("reg ", " = 1"),
-            (PortDir::Input, "_ARREADY") => ("reg ", " = 0"),
-            (PortDir::Input, _) => ("reg", " = 0"),
-        };
-        format!("{kind} {range}m_axi_{}{}{init};", self.ident, port.suffix)
-    }
-}
-
-impl MmapBus<'_> {
-    pub(super) fn sv_memory(&self) -> String {
-        if self.regions.len() == 1 {
-            return Backend::Xsim.dpi_port(self.port.name).to_string();
+            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Strobe => {
+                Some(port.width(self.data_width, AXI_ADDR_WIDTH, 1) as usize)
+            }
         }
-        self.select(
-            |base| format!("64'h{base:016x}"),
-            |arg| format!("string'({})", Backend::Xsim.dpi_port(arg.name)),
-        )
     }
 }
 

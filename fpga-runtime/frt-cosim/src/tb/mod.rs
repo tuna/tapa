@@ -527,7 +527,7 @@ fn classify_args<'a>(
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: ident(arg),
-                    offset_port: backend.port(&pin),
+                    offset_port: backend.port(pin),
                     axi,
                     data_width,
                     addr_width: *addr_width,
@@ -603,11 +603,11 @@ fn classify_args<'a>(
                 let s = StreamArg {
                     name: &arg.name,
                     ident: ident(arg),
-                    data: backend.port(&data),
+                    data: backend.port(data),
                     valid: backend.signal(base, valid),
                     ready: backend.signal(base, ready),
                     last: backend.signal(base, "_TLAST"),
-                    peek: peek.map(|(data, valid)| (backend.port(&data), backend.port(&valid))),
+                    peek: peek.map(|(data, valid)| (backend.port(data), backend.port(valid))),
                     width_bytes,
                     payload_width_bits,
                     axis,
@@ -783,14 +783,23 @@ fn mmap_buses<'a>(args: &'a [MmapArg<'a>]) -> Result<Vec<MmapBus<'a>>> {
 impl MmapBus<'_> {
     /// Select the region with greatest base at or below the beat address.
     /// Each selected region checks the actual buffer bounds, including gaps.
-    fn select(&self, base: fn(u64) -> String, region: fn(&MmapArg) -> String) -> String {
+    fn memory(&self, backend: &Backend) -> String {
         use std::fmt::Write;
+        let region = |arg: &MmapArg| match backend {
+            Backend::Verilator(..) => format!("mem_{}", arg.ident),
+            Backend::Xsim if self.regions.len() == 1 => backend.dpi_port(arg.name).to_string(),
+            Backend::Xsim => format!("string'({})", backend.dpi_port(arg.name)),
+        };
         if self.regions.len() == 1 {
             return region(self.port);
         }
         let mut expr = String::from("(");
         for arg in self.regions[1..].iter().rev() {
-            write!(expr, "addr >= {} ? {} : ", base(arg.base_addr), region(arg)).unwrap();
+            let base = match backend {
+                Backend::Verilator(..) => format!("0x{:016x}ULL", arg.base_addr),
+                Backend::Xsim => format!("64'h{:016x}", arg.base_addr),
+            };
+            write!(expr, "addr >= {base} ? {} : ", region(arg)).unwrap();
         }
         write!(expr, "{})", region(self.regions[0])).unwrap();
         expr

@@ -4,22 +4,13 @@ use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::metadata::KernelSpec;
-use crate::tb::{Backend, MmapBus};
+use crate::tb::Backend;
 
 /// The memory model advances by the transfer size and retires writes on
 /// WLAST. Do not require burst-type pins or AWLEN on a custom master.
 pub(super) fn axi_signals() -> impl Iterator<Item = &'static tapa_protocol::AxiPort> {
     tapa_protocol::m_axi_compact_ports()
         .filter(|pin| !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST"))
-}
-
-impl MmapBus<'_> {
-    pub(super) fn cpp_memory(&self) -> String {
-        self.select(
-            |base| format!("0x{base:016x}ULL"),
-            |arg| format!("mem_{}", arg.ident),
-        )
-    }
 }
 
 pub struct VerilatorTbGenerator<'a> {

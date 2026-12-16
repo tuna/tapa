@@ -1,3 +1,7 @@
+{%- macro declare(port, width, name, driven) -%}
+{%- let (kind, init) = xsim::drive(port, *driven) -%}
+{{ kind }} {% if let Some(bits) = width %}[{{ bits - 1 }}:0] {% endif %}{{ name }}{{ port.suffix }}{{ init }};
+{%- endmacro -%}
 `timescale 1ns/1ps
 module tb_{{ top_name }};
 
@@ -25,7 +29,8 @@ wire ap_idle;
 
 {% if mode == "vitis" %}
 {% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS -%}
-{{ xsim::control_declaration(signal, control_addr_width|deref) }}
+{% let (port, width) = xsim::control_port(signal, control_addr_width|deref) -%}
+{{ declare(port, width, tapa_protocol::S_AXI_NAME, tapa_protocol::PortDir::Output) }}
 {% endfor -%}
 wire interrupt;
 {% endif %}
@@ -80,8 +85,9 @@ bit control_finished = 1'b0;
 {% endif %}
 
 {% for bus in buses %}{% let arg = bus.port %}
+{% let name %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.ident }}{% endlet -%}
 {% for port in tapa_protocol::m_axi_ports() -%}
-{{ arg.declaration(port, dut) }}
+{{ declare(port, arg.pin_width(port, dut), name, tapa_protocol::PortDir::Input) }}
 {% endfor -%}
 byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes() - 1 }}];
 
@@ -251,7 +257,7 @@ initial begin
 end
 
 always @(posedge ap_clk) begin
-{% for bus in buses %}{% let arg = bus.port %}{% let memory = bus.sv_memory() %}
+{% for bus in buses %}{% let arg = bus.port %}{% let memory = bus.memory(backend) %}
 {% for (channel, queue) in [("AR", "rd"), ("AW", "wr")] %}
 {% let pin %}m_axi_{{ arg.ident }}_{{ channel }}{% endlet %}
 {% let pending %}axi_{{ arg.ident }}_{{ queue }}_q{% endlet %}
