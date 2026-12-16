@@ -1317,7 +1317,7 @@ struct Leaves<'g> {
     aie: bool,
     memory: bool,
     kind: ScopeKind,
-    // A body with no work or local FIFOs may still forward these names.
+    // A body with no kernels or nets may still forward these names.
     // This is independent of whether the host inlines its calls.
     empty_inputs: Option<BTreeSet<&'g str>>,
     // Independent counts per invocation. One retained host call can
@@ -1371,7 +1371,14 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     memory: !upper && task.ports.iter().any(|p| p.cat == ArgCategory::AsyncMmap),
                     ..Leaves::default()
                 };
-                let mut empty = upper && task.fifos.is_empty();
+                // A retained AI Engine scope binds only FIFOs with an
+                // endpoint. Inlining a PL scope also lifts unused locals.
+                let mut empty = upper
+                    && task.fifos.values().all(|fifo| {
+                        (aie || fifo.depth.is_none())
+                            && fifo.produced_by.is_none()
+                            && fifo.consumed_by.is_none()
+                    });
                 let mut lifts_fifos = false;
                 if upper {
                     for (child, calls) in &task.tasks {

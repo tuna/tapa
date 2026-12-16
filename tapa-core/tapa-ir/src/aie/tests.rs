@@ -174,6 +174,15 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     let detached = derive(-1).unwrap();
     assert!(detached.run_forever);
 
+    // An unused local FIFO in a saved graph creates no AI Engine net.
+    let mut unused = g.clone();
+    unused.tasks.get_mut("H0").unwrap().fifos =
+        serde_json::from_value(json!({"unused": {"depth": 2}})).unwrap();
+    unused.validate().unwrap();
+    let plan = expansion(&unused).unwrap();
+    assert!(plan.live["H32"].empty_inputs.is_some());
+    assert_eq!(partition_of(&unused), detached);
+
     // Check the projected calls on a short mixed stretch so a regression
     // fails before the full hierarchy is visited.
     let mut mixed = g.clone();

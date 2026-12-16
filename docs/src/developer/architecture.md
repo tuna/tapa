@@ -784,7 +784,9 @@ expanding compact stream bindings copies only reachable tasks and their
 PL movers. The compiler checks tile pins and looks for PLIO annotations
 across the complete source graph. PLIO width requests follow the original
 stream bindings. When no crossing enters a subtree, the compiler visits it
-only if inlining lifts an internal FIFO from it.
+only if inlining lifts an internal FIFO from it. A retained AI Engine
+scope emits no net for a FIFO with neither endpoint. Inlining a mixed PL
+scope lifts even unused local FIFOs and checks their names.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding
