@@ -229,27 +229,20 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
         }
         add_state_entry(z, &stamp_cosim_port_metadata(state))?;
 
-        let rpt_files = collect_hls_reports(work_dir, |path| {
+        for (rpt, name) in collect_hls_reports(work_dir, |path| {
             path.file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(|n| n.ends_with("_csynth.rpt"))
-        })?;
-        for (rpt, name) in &rpt_files {
-            add_zip_entry(z, name, &redact_rpt(&fs_err::read(rpt)?))?;
+        })? {
+            // Preserve non-UTF-8 reports verbatim.
+            let bytes = match String::from_utf8(fs_err::read(rpt)?) {
+                Ok(text) => tapa_xilinx::normalize_hls_report_text(&text).into_bytes(),
+                Err(error) => error.into_bytes(),
+            };
+            add_zip_entry(z, &name, &bytes)?;
         }
-
         Ok(())
     })
-}
-
-/// Replace the per-HLS-run `Date:` line with a fixed 1980 stamp so
-/// the archive is reproducible. Non-UTF-8 bytes are returned
-/// unchanged; valid HLS reports are UTF-8.
-fn redact_rpt(bytes: &[u8]) -> Vec<u8> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => tapa_xilinx::normalize_hls_report_text(text).into_bytes(),
-        Err(_) => bytes.to_vec(),
-    }
 }
 
 #[cfg(test)]
