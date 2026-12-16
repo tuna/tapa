@@ -19,7 +19,7 @@ pub struct InstanceSignals<'a> {
     instance_name: String,
     wire_base: String,
     pub is_autorun: bool,
-    args: &'a BTreeMap<String, Arg>,
+    pub(crate) args: &'a BTreeMap<String, Arg>,
 }
 
 impl<'a> InstanceSignals<'a> {

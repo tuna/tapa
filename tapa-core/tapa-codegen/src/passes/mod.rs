@@ -17,8 +17,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::task::PortDeclarations;
-use tapa_ir::{Arg, ArgSource, Task};
+use tapa_ir::{ArgSource, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
@@ -383,71 +382,95 @@ const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
 #[derive(Clone, Copy)]
 enum ControlSource<'a, 'rtl> {
     Parent(Option<&'a ModulePorts<'rtl>>),
-    Scope(&'a InstanceSignals<'a>, &'a str, &'a PortDeclarations<'a>),
+    Scope(&'a InstanceSignals<'a>, &'a str),
+}
+
+/// Physical addresses always have the protocol width. For a scalar,
+/// keep both the declaration and the HLS pin. A local stage can preserve
+/// an RTL range while a Launch field needs a verified number of bits.
+struct ControlWidth<'a> {
+    name: &'a str,
+    declared: Option<u32>,
+    pin: Option<(&'a Port, Option<u32>)>,
 }
 
 impl ControlSource<'_, '_> {
-    /// The local FSM and distributed Launch bundle carry the same scalars
-    /// and base addresses. Streams have no control payload.
+    /// The flat datapath can have different bindings from this invocation.
     fn drive(
         self,
-        declaration: Option<&tapa_ir::Port>,
+        interfaces: &Interfaces<'_>,
+        child: &str,
         instance: &InstanceSignals,
-        port: &str,
-        arg: &Arg,
-        mut emit: impl FnMut(String, Expr) -> Result<(), CodegenError>,
+        mut emit: impl FnMut(String, Expr, ControlWidth<'_>) -> Result<(), CodegenError>,
     ) -> Result<(), CodegenError> {
-        if arg.cat.is_scalar() {
-            let driver = match &arg.arg {
-                ArgSource::Literal(value) => Expr::lit(value.to_string()),
-                ArgSource::Name(name) => {
-                    let name = sanitize_array_name(name);
-                    Expr::ident(match self {
-                        Self::Parent(ports) => ports
-                            .and_then(|p| p.scalar_name(&name))
-                            .map_or(name, str::to_owned),
-                        Self::Scope(owner, ..) => owner.scalar_name(&name),
-                    })
-                }
+        let pins = interfaces.get(child);
+        for (port, arg) in instance.args {
+            let declaration = interfaces.declarations.port(child, port);
+            if arg.cat.is_scalar() {
+                let driver = match &arg.arg {
+                    ArgSource::Literal(value) => Expr::lit(value.to_string()),
+                    ArgSource::Name(name) => {
+                        let name = sanitize_array_name(name);
+                        Expr::ident(match self {
+                            Self::Parent(ports) => ports
+                                .and_then(|p| p.scalar_name(&name))
+                                .map_or(name, str::to_owned),
+                            Self::Scope(owner, _) => owner.scalar_name(&name),
+                        })
+                    }
+                };
+                let width = ControlWidth {
+                    name: port,
+                    declared: declaration
+                        .filter(|p| p.cat.is_scalar() && p.width > 0)
+                        .map(|p| p.width),
+                    pin: pins.and_then(|p| p.scalar(port)),
+                };
+                emit(instance.scalar_name(port), driver, width)?;
+                continue;
+            }
+            let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
+                continue;
             };
-            return emit(instance.scalar_name(port), driver);
-        }
-        let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
-            return Ok(());
-        };
-        let count = declaration.and_then(|port| port.chan_count);
-        let mut send = |ch, value| emit(instance.offset(&child_memory_interface(port, ch)), value);
-        // Flattening retains control registers even when no leaf uses the
-        // memory. Project addresses from the original declarations.
-        let source = match self {
-            Self::Parent(ports) => ports.and_then(|p| p.declaration(parent)),
-            Self::Scope(_, task, ports) => ports.port(task, parent),
-        };
-        if count.is_none() && source.is_some_and(|p| p.chan_count.is_some()) {
-            // A plain mmap indexes the entire hmap from zero.
-            return send(None, Expr::lit("64'd0"));
-        }
-        let width = match (self, declaration) {
-            (Self::Parent(_), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
-                format_args!("hmap `{parent}`"),
-                port.width,
-                count,
-                port.chan_size,
-            )?
-            .channel_addr_width(),
-            _ => None,
-        };
-        for channel in crate::rtl_state::child_memory_channels(count) {
-            let base = match self {
-                Self::Scope(owner, ..) => {
-                    Expr::ident(owner.offset(&child_memory_interface(parent, channel)))
-                }
-                Self::Parent(ports) => match width {
-                    Some(bits) => m_axi::channel_base(channel.unwrap_or(0), bits),
-                    None => Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent))),
-                },
+            let count = declaration.and_then(|port| port.chan_count);
+            // Flattening retains control registers even when no leaf uses the
+            // memory. Project addresses from the original declarations.
+            let source = match self {
+                Self::Parent(ports) => ports.and_then(|p| p.declaration(parent)),
+                Self::Scope(_, task) => interfaces.declarations.port(task, parent),
             };
-            send(channel, base)?;
+            let width = match (self, declaration) {
+                (Self::Parent(_), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
+                    format_args!("hmap `{parent}`"),
+                    port.width,
+                    count,
+                    port.chan_size,
+                )?
+                .channel_addr_width(),
+                _ => None,
+            };
+            for channel in crate::rtl_state::child_memory_channels(count) {
+                let base = match (self, channel, width) {
+                    // A plain mmap indexes the entire hmap from zero.
+                    (_, None, _) if source.is_some_and(|p| p.chan_count.is_some()) => {
+                        Expr::lit("64'd0")
+                    }
+                    (Self::Scope(owner, _), _, _) => {
+                        Expr::ident(owner.offset(&child_memory_interface(parent, channel)))
+                    }
+                    (_, Some(i), Some(bits)) => m_axi::channel_base(i, bits),
+                    (Self::Parent(ports), _, _) => {
+                        Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent)))
+                    }
+                };
+                let name = instance.offset(&child_memory_interface(port, channel));
+                let address = ControlWidth {
+                    name: port,
+                    declared: Some(tapa_protocol::AXI_ADDR_WIDTH),
+                    pin: None,
+                };
+                emit(name, base, address)?;
+            }
         }
         Ok(())
     }

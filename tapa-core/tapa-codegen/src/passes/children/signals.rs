@@ -18,7 +18,7 @@ use crate::passes::{
     TaskControl,
 };
 use crate::rtl_state::MMapConnection;
-use crate::state::{Interfaces, ModulePorts};
+use crate::state::Interfaces;
 
 /// Wire the child instances and finish the local FSM when present.
 pub fn connect(
@@ -147,21 +147,13 @@ impl LocalControl<'_> {
         controller.params.push(ParamArg::int("DISTRIBUTED", false));
         self.fsm.add_instance(controller);
         // Register each control value for one cycle in the FSM module.
-        for (port, arg) in inst.args {
-            let declaration = interfaces.declarations.port(inst.child_name, port);
-            source.drive(declaration, inst.sig, port, arg, |output, driver| {
-                let width = if arg.cat.is_scalar() {
-                    Self::resolve_child_scalar_width(inst.ports, port, declaration)
-                } else {
-                    Width::bits(tapa_protocol::AXI_ADDR_WIDTH)
-                };
-                if let Some(module) = parent.as_deref_mut() {
-                    module.add_signal(Signal::new(&output, Wire, width.clone()))?;
-                }
-                self.add_pipeline_stage(sig, output, driver, width)
-            })?;
-        }
-        Ok(())
+        source.drive(interfaces, inst.child_name, sig, |output, driver, width| {
+            let width = width.local();
+            if let Some(module) = parent.as_deref_mut() {
+                module.add_signal(Signal::new(&output, Wire, width.clone()))?;
+            }
+            self.add_pipeline_stage(sig, output, driver, width)
+        })
     }
 
     /// The parent and all three FSM declarations use the same range.
@@ -183,22 +175,16 @@ impl LocalControl<'_> {
         self.fsm.drive(output, Expr::ident(storage));
         Ok(())
     }
+}
 
-    /// Resolve the scalar port width from the child module header or the design.
-    fn resolve_child_scalar_width(
-        ports: Option<&ModulePorts<'_>>,
-        port_name: &str,
-        declaration: Option<&tapa_ir::Port>,
-    ) -> Option<Width> {
-        let declared = declaration
-            .filter(|p| p.cat.is_scalar() && p.width > 0)
-            .map(|p| p.width);
-        let Some((pin, actual)) = ports.and_then(|p| p.scalar(port_name)) else {
-            return declared.and_then(Width::bits);
+impl crate::passes::ControlWidth<'_> {
+    fn local(self) -> Option<Width> {
+        let Some((pin, actual)) = self.pin else {
+            return self.declared.and_then(Width::bits);
         };
         // A named constant or function belongs to the child. Use the
         // graph's scalar width if the pin's expression is opaque.
-        match actual.or(declared) {
+        match actual.or(self.declared) {
             Some(bits) if pin.width.as_ref().is_some_and(references_name) => Width::bits(bits),
             _ => pin.width.clone(),
         }

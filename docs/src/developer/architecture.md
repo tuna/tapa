@@ -363,10 +363,12 @@ HLS cleanup recognizes escaped and ordinary spellings of the same signal.
 It clears old assignments to `ap_done`, `ap_idle` and `ap_ready` so the
 task controller can drive those nets.
 
-Scalar ranges that refer to a child's parameters or constant functions
-cannot be copied into the parent or its FSM. Both use the resolved pin
-width, falling back to the scalar width in the graph when the expression
-cannot be evaluated. Self-contained ranges keep their original spelling.
+Local FSMs and distributed Launch bundles take their scalars and base
+addresses from the original invocation, even after datapath flattening.
+Launch requires a positive declared scalar width that agrees with any
+resolved RTL width. A local FSM and its parent preserve self-contained
+ranges. For a range that refers to a child's parameters or constant
+functions, both use the resolved pin width or fall back to the graph width.
 
 Local and floorplanned control use the same two modules from
 `tapa_control.v`. Compile each generated `<task>_fsm.v` with the support

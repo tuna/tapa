@@ -21,7 +21,7 @@ use tapa_rtl::signal::{Signal, SignalKind};
 use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
-use crate::state::{Interfaces, ModulePorts};
+use crate::state::Interfaces;
 
 #[derive(Debug)]
 struct PayloadField {
@@ -198,11 +198,7 @@ impl<'a> DistributedControlPlan<'a> {
                         ))
                     })?;
                     (
-                        ControlSource::Scope(
-                            &scope.child.signals,
-                            definition(id),
-                            &interfaces.declarations,
-                        ),
+                        ControlSource::Scope(&scope.child.signals, definition(id)),
                         &mut scope.completion_signals,
                     )
                 }
@@ -648,32 +644,24 @@ fn build_child_plan<'a>(
     wire_prefix: &str,
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
-    let ports = interfaces.get(child_name);
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
     let mut next_lsb: u32 = if signals.is_autorun { 1 } else { 2 };
     let mut fields = Vec::new();
-    for (port_name, arg) in &invocation.args {
-        let declaration = interfaces.declarations.port(child_name, port_name);
-        source.drive(declaration, &signals, port_name, arg, |output, source| {
-            let width = if arg.cat.is_scalar() {
-                resolve_scalar_width(ports, child_name, declaration, port_name)?
-            } else {
-                tapa_protocol::AXI_ADDR_WIDTH
-            };
-            fields.push(PayloadField {
-                output,
-                source,
-                width,
-                lsb: next_lsb,
-            });
-            next_lsb = next_lsb.checked_add(width).ok_or_else(|| {
-                invalid_floorplan(format!(
-                    "the Launch width of child `{instance}` exceeds u32::MAX"
-                ))
-            })?;
-            Ok(())
+    source.drive(interfaces, child_name, &signals, |output, source, width| {
+        let width = width.launch(child_name)?;
+        fields.push(PayloadField {
+            output,
+            source,
+            width,
+            lsb: next_lsb,
+        });
+        next_lsb = next_lsb.checked_add(width).ok_or_else(|| {
+            invalid_floorplan(format!(
+                "the Launch width of child `{instance}` exceeds u32::MAX"
+            ))
         })?;
-    }
+        Ok(())
+    })?;
     Ok(ChildControlPlan {
         owner: OccurrenceId(0),
         signals,
@@ -685,28 +673,19 @@ fn build_child_plan<'a>(
     })
 }
 
-fn resolve_scalar_width(
-    ports: Option<&ModulePorts<'_>>,
-    child_name: &str,
-    declaration: Option<&tapa_ir::Port>,
-    port_name: &str,
-) -> Result<u32, CodegenError> {
-    let topology_width = declaration
-        .filter(|port| port.cat.is_scalar() && port.width > 0)
-        .map(|port| port.width)
-        .ok_or_else(|| {
-            invalid_floorplan(format!(
-                "cannot resolve topology scalar width for `{child_name}.{port_name}`",
-            ))
-        })?;
-    if let Some((_, Some(rtl_width))) = ports.and_then(|p| p.scalar(port_name)) {
-        if rtl_width != topology_width {
-            return Err(invalid_floorplan(format!(
-                "scalar width mismatch for `{child_name}.{port_name}`: topology is {topology_width} bits but RTL is {rtl_width} bits",
-            )));
+impl super::ControlWidth<'_> {
+    fn launch(self, child_name: &str) -> Result<u32, CodegenError> {
+        let port = self.name;
+        match (self.declared, self.pin) {
+            (None, _) => Err(invalid_floorplan(format!(
+                "cannot resolve topology scalar width for `{child_name}.{port}`",
+            ))),
+            (Some(bits), Some((_, Some(rtl)))) if bits != rtl => Err(invalid_floorplan(format!(
+                "scalar width mismatch for `{child_name}.{port}`: topology is {bits} bits but RTL is {rtl} bits",
+            ))),
+            (Some(bits), _) => Ok(bits),
         }
     }
-    Ok(topology_width)
 }
 
 impl ChildControlPlan<'_> {
