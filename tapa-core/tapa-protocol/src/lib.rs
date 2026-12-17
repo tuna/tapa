@@ -715,7 +715,9 @@ impl<'a> HlsPins<'a> {
         repeated: &BTreeMap<&'a str, usize>,
         spelling: &mut String,
     ) {
-        if self.renamed.is_empty() || self.scalars.values().all(Option::is_some) {
+        if self.memories.is_empty()
+            && (self.renamed.is_empty() || self.scalars.values().all(Option::is_some))
+        {
             return;
         }
         // Exact names survive unless an earlier argument already took
@@ -729,10 +731,10 @@ impl<'a> HlsPins<'a> {
         // exactly two entries.
         let mut groups = BTreeMap::new();
         // An explicit address takes precedence over any _r candidate.
-        let mut offsets = BTreeSet::new();
+        let mut offsets = BTreeMap::new();
         for (pin, _) in ports.filter(|(_, dir)| *dir == Some(PortDir::Input)) {
             if let Some(bus) = pin.strip_suffix("_offset").filter(|_| !self.is_scalar(pin)) {
-                offsets.insert(bus);
+                offsets.insert(bus, pin);
             }
             if let Some(stem) = alias_stem(pin).filter(|_| !fixed(pin)) {
                 let (count, entries, _) = groups
@@ -743,13 +745,14 @@ impl<'a> HlsPins<'a> {
             }
         }
         for (name, memory) in parameters {
+            if let Some(&pin) = offsets.get(self.memory(name)).filter(|_| memory) {
+                self.memories.get_mut(name).unwrap().1 = Some(pin);
+                continue;
+            }
             let stem = alias_stem(name).unwrap_or(name);
             if let Some((_, entries, mixed)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
                 *mixed |= memory;
-                // A separate _offset pin occupies no slot among _r aliases.
-                if !memory || !offsets.contains(self.memory(name)) {
-                    entries.push(name);
-                }
+                entries.push(name);
             }
         }
         for (count, entries, mixed) in groups.into_values() {
@@ -757,9 +760,21 @@ impl<'a> HlsPins<'a> {
             if names.len() != count {
                 continue;
             }
+            let pairs = names.iter().copied().zip(pins.iter().copied());
+            // A master's usual _r input can be another memory's address.
+            // Bind a complete group of addresses in declaration order.
+            if count > 1
+                && pairs.clone().all(|(name, pin)| {
+                    self.memories.contains_key(name) && pin != name && hls_input_matches(name, pin)
+                })
+            {
+                for (name, pin) in pairs {
+                    self.memories.get_mut(name).unwrap().1 = Some(pin);
+                }
+                continue;
+            }
             // Each address fixes its position. Scalar suffixes must
             // leave room for every earlier use of the same spelling.
-            let pairs = names.iter().copied().zip(pins.iter().copied());
             let fits = pairs.clone().all(|(name, pin)| {
                 if self.memories.contains_key(name) {
                     return self.memory_offset(name) == Some(pin);
@@ -1348,16 +1363,31 @@ mod tests {
             ("input", false),
             ("INPUT_r_r", true),
         ];
-        for buses in [["INPUT_r", "INPUT_r_r"], ["INPUT_r_r", "INPUT_r_r_r_r_r"]] {
+        let exact = ["INPUT_r", "INPUT_r_r"];
+        let shifted = ["INPUT_r_r_r", "INPUT_r_r_r_r_r_r"];
+        for (buses, addresses) in [
+            (exact, ["INPUT_r_offset", "INPUT_r_r_offset"]),
+            (exact, ["INPUT_r_r", "INPUT_r_r_r"]),
+            (exact, shifted),
+            (["INPUT_r_r", "INPUT_r_r_r_r_r"], shifted),
+        ] {
             let ports = buses.map(|bus| format!("m_axi_{bus}_ARADDR"));
             let pins = HlsPins::with_memories(
                 args.into_iter(),
                 ports
                     .iter()
-                    .map(|pin| (pin.as_str(), Some(PortDir::Output))),
+                    .map(|pin| (pin.as_str(), Some(PortDir::Output)))
+                    .chain(
+                        ["input_r", addresses[0], "input_r_r_r_r", addresses[1]]
+                            .map(|pin| (pin, Some(PortDir::Input))),
+                    ),
                 |_, _, _| None,
             );
-            assert_eq!([pins.memory("INPUT_r"), pins.memory("INPUT_r_r")], buses);
+            assert_eq!(exact.map(|name| pins.memory(name)), buses);
+            assert_eq!(
+                exact.map(|name| pins.memory_offset(name)),
+                addresses.map(Some)
+            );
         }
     }
 

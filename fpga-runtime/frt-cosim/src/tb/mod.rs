@@ -295,6 +295,9 @@ impl<'src> Dut<'src> {
     }
 
     fn direct_offset(&self, logical: &str, pins: &HlsPins<'_>) -> Result<String> {
+        if let Some(pin) = pins.memory_offset(logical) {
+            return Ok(pin.to_owned());
+        }
         let name = pins.memory(logical);
         let [conventional, renamed] = match tapa_protocol::direct_offset_port(name, |pin| {
             !pins.is_scalar(pin) && self.ports.contains_key(pin)
@@ -302,10 +305,7 @@ impl<'src> Dut<'src> {
             Ok(pin) => return Ok(pin),
             Err(candidates) => candidates,
         };
-        if let Some(alias) = pins
-            .memory_offset(logical)
-            .or_else(|| pins.renamed_input(name))
-        {
+        if let Some(alias) = pins.renamed_input(name) {
             return Ok(alias.to_owned());
         }
         if pins.scalar(&conventional).is_some() {

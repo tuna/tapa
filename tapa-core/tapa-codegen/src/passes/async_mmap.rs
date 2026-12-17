@@ -180,10 +180,7 @@ impl MmapPins {
     ) -> (&'a str, Self) {
         let port = child.map_or(logical, |child| child.pins.memory(logical));
         let direct = |pin| (port, Self::Direct(pin));
-        if let Some(pin) = child.and_then(|c| {
-            let (_, name) = c.module.leaf_ports.as_ref()?.memories.get(logical)?;
-            c.pin(name)
-        }) {
+        if let Some(pin) = child.and_then(|c| c.pin(c.pins.memory_offset(logical)?)) {
             return direct(pin.name.clone());
         }
         let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
@@ -196,11 +193,7 @@ impl MmapPins {
         if let Some(pin) = child.and_then(|child| child.address_pin(port)) {
             return direct(pin.name.clone());
         }
-        let alias = || {
-            let pins = &child?.pins;
-            pins.memory_offset(logical)
-                .or_else(|| pins.renamed_input(port))
-        };
+        let alias = || child?.pins.renamed_input(port);
         if category == ArgCategory::Mmap {
             return direct(alias().map_or(fallback, str::to_owned));
         }
