@@ -832,6 +832,9 @@ impl<'a> HlsPins<'a> {
             taken.insert(key, assigned + 1);
             assigned - start
         };
+        // HLS can keep every bundle name verbatim while renaming its
+        // inputs. Avoid taking a later master for an earlier argument.
+        let exact = self.memories.keys().eq(buses.iter());
         let mut buf = String::new();
         for (name, memory) in parameters {
             let count = claim(name);
@@ -842,6 +845,7 @@ impl<'a> HlsPins<'a> {
                 continue;
             }
             let mut address = claim(name);
+            let count = if exact { 0 } else { count };
             let bus = buses
                 .take(hls_spelling(&mut buf, name, count))
                 .or_else(|| buses.take(name))
@@ -1335,6 +1339,27 @@ mod control_register_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bundle_alias_can_name_the_next_memory() {
+        let args = [
+            ("input_r", false),
+            ("INPUT_r", true),
+            ("input", false),
+            ("INPUT_r_r", true),
+        ];
+        for buses in [["INPUT_r", "INPUT_r_r"], ["INPUT_r_r", "INPUT_r_r_r_r_r"]] {
+            let ports = buses.map(|bus| format!("m_axi_{bus}_ARADDR"));
+            let pins = HlsPins::with_memories(
+                args.into_iter(),
+                ports
+                    .iter()
+                    .map(|pin| (pin.as_str(), Some(PortDir::Output))),
+                |_, _, _| None,
+            );
+            assert_eq!([pins.memory("INPUT_r"), pins.memory("INPUT_r_r")], buses);
+        }
+    }
 
     /// Data, status and transfer have distinct direction and width rules.
     #[test]

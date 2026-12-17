@@ -198,8 +198,10 @@ cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
 HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
-for its AXI master and one for its address. A declared master can be
-claimed only once, even when its physical name matches a later argument.
+for its AXI master and one for its address. If the declared masters
+match the complete set of memory argument names, keep those names
+even when HLS renames the address inputs. Otherwise, claim each
+master only once, even when its name matches a later argument.
 An address candidate remains usable only if no scalar resolves to that pin.
 An upper HLS task fixes the bus name and passes its address to HLS as a
 scalar. Floorplanning, wiring and cosimulation use the declared master.
