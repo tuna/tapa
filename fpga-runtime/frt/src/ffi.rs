@@ -1,6 +1,6 @@
 use crate::device::{range_fits, BufferAccess, Device, HostBuffer, HostRing};
 use crate::env_bool;
-use crate::instance::{ExecutionMode, Simulator};
+use crate::instance::{open_with, Simulator};
 use std::cell::RefCell;
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -93,16 +93,18 @@ fn with_string<T>(
     use_string(Some(text))
 }
 
-fn parse_simulator(sim: Option<&str>) -> Result<Simulator, String> {
+fn parse_simulator(sim: Option<&str>) -> crate::Result<Simulator> {
     match sim.unwrap_or("xsim") {
         "verilator" => Ok(Simulator::Verilator),
         "xsim-legacy" | "xsim_legacy" | "legacy-xsim" => Ok(Simulator::Xsim { legacy: true }),
         "xsim" => Ok(Simulator::Xsim {
             legacy: env_bool(frt_shm::env::FRT_XSIM_LEGACY),
         }),
-        other => Err(format!(
-            "unknown simulator `{other}`; expected `xsim` or `verilator`"
-        )),
+        other => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown simulator `{other}`; expected `xsim` or `verilator`"),
+        )
+        .into()),
     }
 }
 
@@ -124,14 +126,7 @@ pub extern "C" fn frt_instance_open(path: *const c_char, simulator: *const c_cha
     with_string(path, "path", |path| {
         let path = Path::new(report(path.ok_or("path is null"))?);
         with_string(simulator, "simulator", |sim| {
-            let mode = report(ExecutionMode::of(path))?;
-            // Only cosim interprets the simulator flag.
-            let simulator = if mode == ExecutionMode::Cosim {
-                report(parse_simulator(sim))?
-            } else {
-                Simulator::Xsim { legacy: false }
-            };
-            report(mode.open(path, &simulator))
+            report(open_with(path, || parse_simulator(sim)))
         })
     })
     .map_or(std::ptr::null_mut(), into_handle)
@@ -406,12 +401,12 @@ mod tests {
     }
 
     #[test]
-    fn garbage_simulator_name_errors() {
-        let err = parse_simulator(Some("not-a-simulator")).expect_err("garbage must error");
-        assert_eq!(
-            err,
-            "unknown simulator `not-a-simulator`; expected `xsim` or `verilator`"
-        );
+    fn only_cosim_rejects_an_unknown_simulator_name() {
+        let bad = c"not-a-simulator".as_ptr();
+        assert!(frt_instance_open(c"kernel.zip".as_ptr(), bad).is_null());
+        assert_last_error("unknown simulator `not-a-simulator`; expected `xsim` or `verilator`");
+        assert!(frt_instance_open(c"kernel.bit".as_ptr(), bad).is_null());
+        assert_last_error("no device found for kernel.bit");
     }
 
     #[test]

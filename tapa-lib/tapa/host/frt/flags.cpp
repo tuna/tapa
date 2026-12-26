@@ -44,9 +44,8 @@ void SetEnvIf(const char* name, uint64_t value) {
 
 }  // namespace
 
-// Which backend runs a bitstream is decided once, in Rust
-// (`ExecutionMode::of`), from the same path this flag accompanies. Passing
-// the simulator name for a hardware bitstream is harmless: it is ignored.
+// Rust selects the backend from the bitstream path. Only cosimulation
+// interprets the simulator name.
 const char* SimulatorFlag() {
   return FLAGS_cosim_simulator.empty() ? nullptr
                                        : FLAGS_cosim_simulator.c_str();

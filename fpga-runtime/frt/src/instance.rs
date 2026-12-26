@@ -10,80 +10,55 @@ pub enum Simulator {
     Xsim { legacy: bool },
 }
 
-/// How a bitstream runs, as decided by what kind of file it is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionMode {
-    /// A SLASH `.vbin` on a V80 through VRT.
-    Vrt,
-    /// An `.xclbin` on real hardware or an XRT emulator.
-    Hardware,
-    /// An `.xo`/`.zip` package driven by a simulator.
-    Cosim,
-    /// A design's AI Engine graph in a simulator, from the package directory
-    /// `tapa compile --aie-sim` builds.
-    AieSim,
-}
-
-impl ExecutionMode {
-    pub fn of(path: &Path) -> Result<Self> {
-        if AieSimDevice::is_package(path) {
-            return Ok(Self::AieSim);
-        }
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("vbin") => Ok(Self::Vrt),
-            Some("xclbin") => Ok(Self::Hardware),
-            Some("xo" | "zip") => Ok(Self::Cosim),
-            _ => Err(FrtError::NoDevice {
-                path: path.to_owned(),
-            }),
-        }
+/// Check for an AI Engine package before interpreting the extension.
+/// Resolve the simulator only for cosim, even at the C boundary.
+pub fn open_with(
+    path: &Path,
+    simulator: impl FnOnce() -> Result<Simulator>,
+) -> Result<Box<dyn Device>> {
+    if AieSimDevice::is_package(path) {
+        return Ok(Box::new(AieSimDevice::open(path)?));
     }
-
-    pub fn open(self, path: &Path, sim: &Simulator) -> Result<Box<dyn Device>> {
-        match self {
-            Self::Vrt => crate::vrt::open(path),
-            Self::Hardware => crate::xrt::open(path),
-            Self::Cosim => Ok(Box::new(CosimDevice::open(path, sim)?)),
-            Self::AieSim => Ok(Box::new(AieSimDevice::open(path)?)),
-        }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("vbin") => crate::vrt::open(path),
+        Some("xclbin") => crate::xrt::open(path),
+        Some("xo" | "zip") => Ok(Box::new(CosimDevice::open(path, &simulator()?)?)),
+        _ => Err(FrtError::NoDevice {
+            path: path.to_owned(),
+        }),
     }
 }
 
 /// Open `path`, letting its kind decide the backend. `sim` is consulted
 /// only for a cosim package; hardware ignores it.
 pub fn open(path: impl AsRef<Path>, sim: &Simulator) -> Result<Box<dyn Device>> {
-    let path = path.as_ref();
-    ExecutionMode::of(path)?.open(path, sim)
+    open_with(path.as_ref(), || Ok(sim.clone()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ExecutionMode;
-    use std::path::Path;
+    use super::*;
 
     #[test]
     fn the_file_kind_decides_the_backend() {
-        assert_eq!(
-            ExecutionMode::of(Path::new("k.vbin")).expect("vbin"),
-            ExecutionMode::Vrt
-        );
-        assert_eq!(
-            ExecutionMode::of(Path::new("k.xclbin")).expect("xclbin"),
-            ExecutionMode::Hardware
-        );
-        assert_eq!(
-            ExecutionMode::of(Path::new("k.xo")).expect("xo"),
-            ExecutionMode::Cosim
-        );
-        assert_eq!(
-            ExecutionMode::of(Path::new("k.zip")).expect("zip"),
-            ExecutionMode::Cosim
-        );
+        let root = tempfile::tempdir().expect("empty dir");
+        let failure = |name: &str| {
+            open(root.path().join(name), &Simulator::Verilator)
+                .err()
+                .expect("missing file")
+        };
+        assert!(matches!(failure("k.vbin"), FrtError::Vrt(_)));
+        assert!(matches!(failure("k.xclbin"), FrtError::Io(_)));
+        for name in ["k.xo", "k.zip"] {
+            assert!(matches!(failure(name), FrtError::Cosim(_)), "{name}");
+        }
     }
 
     #[test]
     fn an_unrunnable_path_names_itself() {
-        let err = ExecutionMode::of(Path::new("kernel.bit")).expect_err("not runnable");
+        let err = open("kernel.bit", &Simulator::Verilator)
+            .err()
+            .expect("not runnable");
         assert!(err.to_string().contains("kernel.bit"), "{err}");
     }
 }
