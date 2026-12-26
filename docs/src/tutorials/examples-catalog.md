@@ -1,26 +1,42 @@
-# Examples Catalog
+# Examples catalog
 
-The TAPA repository includes two sets of example designs. Small self-contained examples live under `tests/apps/`. Larger benchmarks live under `tests/regression/`.
-
----
+Start with a [small design](#small-examples) to learn one interface. Use a
+[full-scale benchmark](#full-scale-benchmarks) to investigate hardware
+resource use, routing or timing. The [examples page](https://tapa.build/examples/)
+packages each small design with its host, headers and data.
 
 ## Small examples
 
-These are the complete contents of `tests/apps/`. Each one builds and runs
-under software simulation with no FPGA and no vendor tools.
+You can run every design in this table with [TAPA and g++](../start/installation.md).
+From the repository root, open the linked directory under `tests/apps/`.
+For example, the graph design includes its own input file.
 
-| Example | Problem type | Key TAPA feature | Location |
-|---------|-------------|-----------------|----------|
-| vadd | Vector addition | Basic streams + mmap | `tests/apps/vadd` |
-| bandwidth | Memory bandwidth benchmark | `async_mmap` over many HBM channels | `tests/apps/bandwidth` |
-| cannon | Cannon's matrix multiply | 2D stream arrays, systolic | `tests/apps/cannon` |
-| fft2d | 2-D FFT | Frame ports (`tapa::iframes`/`tapa::oframes`), optional AI Engine tasks | `tests/apps/fft2d` |
-| gemv | Matrix-vector multiply | `hmap` over HBM channels, replicated PEs | `tests/apps/gemv` |
-| graph | Graph traversal | Large per-task local buffers | `tests/apps/graph` |
-| jacobi | Stencil computation | End-of-transaction (`close()`) | `tests/apps/jacobi` |
-| network | Packet switching | `peek`, detached tasks, hierarchical tasks | `tests/apps/network` |
+```bash
+cd tests/apps/graph
+tapa g++ -- graph.cpp graph-host.cpp -o graph
+./graph graph.txt
+```
 
-```admonish tip
+For the other designs, replace `graph` in both source names and the executable
+name, then run the command in the last column. The host checks the result
+and prints `PASS!` on success.
+
+| Directory | Design | What to look for | Run |
+|---|---|---|---|
+| [vadd](https://github.com/tuna/tapa/tree/main/tests/apps/vadd) | Vector addition | Two memory readers feed an adder through typed streams. A fourth task stores the sums. | `./vadd 1000` |
+| [bandwidth](https://github.com/tuna/tapa/tree/main/tests/apps/bandwidth) | Memory bandwidth | Four copies of a task use `async_mmap` to overlap requests across memory banks. | `./bandwidth 1000` |
+| [cannon](https://github.com/tuna/tapa/tree/main/tests/apps/cannon) | Matrix multiplication | Cannon's algorithm passes blocks through a two-dimensional array of processing elements. | `./cannon` |
+| [fft2d](https://github.com/tuna/tapa/tree/main/tests/apps/fft2d) | Two-dimensional FFT | Frame ports carry 32 × 32 complex matrices. Explore the optional AI Engine path after simulation. | `./fft2d` |
+| [gemv](https://github.com/tuna/tapa/tree/main/tests/apps/gemv) | Matrix-vector multiplication | Replicated processing elements access high-bandwidth memory through `hmap`. | `./gemv` |
+| [graph](https://github.com/tuna/tapa/tree/main/tests/apps/graph) | Graph traversal | Partition the supplied edge list and process it with task-local buffers. | `./graph graph.txt` |
+| [jacobi](https://github.com/tuna/tapa/tree/main/tests/apps/jacobi) | Jacobi stencil | See how `close()` marks the end of a transaction between stencil stages. | `./jacobi` |
+| [network](https://github.com/tuna/tapa/tree/main/tests/apps/network) | Packet switching | Detached tasks inspect packets with `peek` before forwarding them through a switch. | `./network` |
+
+The `bandwidth` host prints a rate in software simulation. Measure on
+the target board for hardware bandwidth.
+
+### Find a single interface
+
 `tests/functional/` holds smaller single-feature designs used as regression
 tests — `async-mmap` (`async_mmap` request/response channels), `custom-rtl`
 (`[[tapa::target("ignore")]]`), `template-tasks` (templated leaf tasks),
@@ -33,9 +49,6 @@ If you copy `async-mmap`, `invoke-streams`, `mixed-task-func`, `mmaps-streams`,
 `tests/functional/eot/vadd-host.h` to `../eot/vadd-host.h` relative to the
 copied directory. From that directory, build with
 `tapa g++ -- vadd.cpp vadd-host.cpp -o vadd`.
-```
-
----
 
 ## Full-scale benchmarks
 

@@ -1,66 +1,69 @@
 # Summary
 
-# Getting Started
+# Get started
 
-- [Welcome](README.md)
-- [Installation](start/installation.md)
-- [Your First Run](start/first-run.md)
-- [Your First Debug Cycle](start/first-debug.md)
-- [Full FPGA Compilation](start/full-compilation.md)
+- [Overview](README.md)
+- [Install TAPA](start/installation.md)
+- [Run vector addition](start/first-run.md)
+- [Debug a simulation](start/first-debug.md)
+- [Compile for an FPGA](start/full-compilation.md)
 
-# How TAPA Works
+# Understand the model
 
-- [The Programming Model](concepts/programming-model.md)
-- [The Compile Pipeline](concepts/compile-pipeline.md)
+- [The programming model](concepts/programming-model.md)
 - [Tasks](concepts/tasks.md)
 - [Streams](concepts/streams.md)
-- [Memory Access: mmap](concepts/mmap.md)
-- [Memory Access: async_mmap](concepts/async-mmap.md)
+- [Memory maps](concepts/mmap.md)
+- [Asynchronous memory](concepts/async-mmap.md)
+- [Compilation stages](concepts/compile-pipeline.md)
 
-# How-To Guides
+# Learn by example
 
-- [Software Simulation](howto/software-simulation.md)
-- [Multi-File Designs](howto/multi-file.md)
-- [Fast Hardware Simulation](howto/fast-cosim.md)
-- [Parallel RTL Emulation](howto/parallel-rtl-emulation.md)
-- [Vitis Cosimulation](howto/vitis-cosim.md)
-- [Build & Run on Board](howto/build-and-run.md)
+- [Learning path](tutorials/learning-path.md)
+- [1. Vector addition](tutorials/lab-01-vadd.md)
+- [2. High-bandwidth memory](tutorials/lab-02-async-mmap.md)
+- [3. Migrate from Vitis HLS](tutorials/lab-03-vitis-hls.md)
+- [4. Integrate custom RTL](tutorials/lab-04-custom-rtl.md)
+- [5. Parallel RTL emulation](tutorials/lab-05-parallel-cosim.md)
+- [Example designs](tutorials/examples-catalog.md)
+
+# Build and simulate
+
+- [Software simulation](howto/software-simulation.md)
+- [Multi-file designs](howto/multi-file.md)
+- [Fast RTL cosimulation](howto/fast-cosim.md)
+- [Parallel RTL emulation](howto/parallel-rtl-emulation.md)
+- [Vitis hardware emulation](howto/vitis-cosim.md)
+- [Remote execution](howto/remote-execution.md)
+
+# Target hardware
+
+- [Run on an Alveo board](howto/build-and-run.md)
 - [Alveo V80 with SLASH](howto/v80.md)
-- [Remote Execution](howto/remote-execution.md)
-- [Floorplan for Timing Closure](howto/floorplan.md)
-- [Performance Tuning](howto/performance-tuning.md)
-- [AI Engine Tasks](howto/aie.md)
+- [AI Engine tasks](howto/aie.md)
+- [Floorplanning](howto/floorplan.md)
+- [Performance tuning](howto/performance-tuning.md)
 
-# Tutorials
+# Troubleshoot
 
-- [Learning Path](tutorials/learning-path.md)
-- [Lab 1: Vector Add](tutorials/lab-01-vadd.md)
-- [Lab 2: High-Bandwidth Memory](tutorials/lab-02-async-mmap.md)
-- [Lab 3: Migrating from Vitis HLS](tutorials/lab-03-vitis-hls.md)
-- [Lab 4: Custom RTL Modules](tutorials/lab-04-custom-rtl.md)
-- [Lab 5: Parallel RTL Emulation](tutorials/lab-05-parallel-cosim.md)
-- [Examples Catalog](tutorials/examples-catalog.md)
-
-# Troubleshooting
-
-- [Common Errors](troubleshoot/common-errors.md)
-- [Deadlocks & Hangs](troubleshoot/deadlocks-and-hangs.md)
-- [Cosimulation Issues](troubleshoot/cosim-issues.md)
+- [Common errors](troubleshoot/common-errors.md)
+- [Deadlocks and hangs](troubleshoot/deadlocks-and-hangs.md)
+- [Cosimulation issues](troubleshoot/cosim-issues.md)
 
 # Reference
 
-- [CLI Commands](reference/cli.md)
-- [Runtime Flags](reference/runtime-flags.md)
+- [CLI commands](reference/cli.md)
+- [Runtime flags](reference/runtime-flags.md)
 - [C++ API](reference/api.md)
-- [Output Files](reference/output-files.md)
-- [C++ Quick Reference](reference/cheatsheet.md)
-- [Publications](reference/publications.md)
+- [C++ quick reference](reference/cheatsheet.md)
+- [Output files](reference/output-files.md)
 - [Glossary](reference/glossary.md)
+- [Publications](reference/publications.md)
 
-# Developer Guide
+# Contribute
 
+- [Build from source](developer/build.md)
 - [Architecture](developer/architecture.md)
-- [Building from Source](developer/build.md)
-- [Development Workflow](developer/development.md)
+- [Development workflow](developer/development.md)
 - [Contributing](developer/contributing.md)
-- [Release Process](developer/release.md)
+- [Release process](developer/release.md)
