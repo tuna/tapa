@@ -83,7 +83,7 @@ impl HlsJob {
     /// tool can relocate only their typed paths. Upload source directories
     /// for sibling headers and every existing include directory.
     fn add_inputs(&self, inv: &mut ToolInvocation) {
-        let flags = kernel_flags(&self.cflags);
+        let flags = ToolValue::kernel_flags(&self.cflags);
         inv.env.insert(
             "TAPA_KERNEL_COUNT".into(),
             self.srcs.len().to_string().into(),
@@ -117,37 +117,6 @@ pub struct HlsOutput {
     pub report_paths: Vec<Utf8PathBuf>,
     pub stdout: String,
     pub stderr: String,
-}
-
-/// Vitis reads one Tcl string. Keep every literal byte and mark just
-/// the include path in each fused or split `-I` / `-isystem` argument.
-fn kernel_flags(cflags: &[String]) -> ToolValue {
-    let mut split = false;
-    let flags = cflags.iter().map(|text| {
-        let flag = text.trim();
-        let path = if std::mem::take(&mut split) {
-            flag
-        } else {
-            let Some(value) = flag
-                .strip_prefix("-isystem")
-                .or_else(|| flag.strip_prefix("-I"))
-            else {
-                return text.as_str().into();
-            };
-            split = value.is_empty();
-            value.trim()
-        };
-        if path.is_empty() {
-            return text.as_str().into();
-        }
-        let end = text.trim_end().len();
-        let prefix = &text[..end - path.len()];
-        ToolValue::join(
-            [ToolValue::prefixed_path(prefix, path), text[end..].into()],
-            "",
-        )
-    });
-    ToolValue::join(flags, " ")
 }
 
 /// Run a single Vitis HLS invocation inside `stage_dir`. The runner

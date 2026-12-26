@@ -18,6 +18,37 @@ enum Part {
 }
 
 impl ToolValue {
+    /// Vitis reads one Tcl string. Keep every literal byte and mark just
+    /// the include path in each fused or split `-I` / `-isystem` argument.
+    pub(crate) fn kernel_flags(cflags: &[String]) -> Self {
+        let mut split = false;
+        let mut parts = Vec::with_capacity(2 * cflags.len());
+        for text in cflags {
+            if !parts.is_empty() {
+                parts.push(Part::Literal(" ".into()));
+            }
+            let flag = text.trim();
+            let include = if std::mem::take(&mut split) {
+                Some(flag)
+            } else {
+                flag.strip_prefix("-I")
+                    .or_else(|| flag.strip_prefix("-isystem"))
+                    .inspect(|v| split = v.is_empty())
+            };
+            if let Some(path) = include.map(str::trim).filter(|s| !s.is_empty()) {
+                let end = text.trim_end().len();
+                parts.push(Part::Literal(text[..end - path.len()].into()));
+                parts.push(Part::Path(path.into()));
+                // Match the empty separator in join([prefixed_path, suffix], "").
+                parts.push(Part::Literal(String::new()));
+                parts.push(Part::Literal(text[end..].into()));
+            } else {
+                parts.push(Part::Literal(text.clone()));
+            }
+        }
+        Self(parts.into())
+    }
+
     pub fn path(path: impl Into<Utf8PathBuf>) -> Self {
         Self(Arc::new([Part::Path(path.into())]))
     }
