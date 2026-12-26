@@ -492,12 +492,16 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
             .map(|(_, pin, spelling)| (spelling.as_deref().unwrap_or(pin), Some(PortDir::Input))),
         |_, _, _| None,
     );
+    let mut lower = String::new();
     let bindings: Vec<_> = names
         .iter()
         .filter_map(|name| {
-            let pin = pins.scalar(name)?.to_ascii_lowercase();
-            let &offset = map.get(&pin)?;
-            (pin != *name).then(|| (name.clone(), offset))
+            pins.scalar(name)?.clone_into(&mut lower);
+            lower.make_ascii_lowercase();
+            if *name == lower {
+                return None;
+            }
+            map.get(&lower).map(|&offset| (name.clone(), offset))
         })
         .collect();
     map.extend(bindings);
