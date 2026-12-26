@@ -107,18 +107,6 @@ endmodule
 
 /////////////////////////////////////////////////////////////////
 
-// All three storage choices return backpressure early enough for the
-// relay pipeline. Only the SRL and BRAM wrappers select a memory style.
-`define TAPA_RELAY_STORAGE \
-    .DATA_WIDTH(DATA_WIDTH), .ADDR_WIDTH(ADDR_WIDTH), .DEPTH(DEPTH), \
-    .EARLY_BACKPRESSURE(1), .GRACE_PERIOD(GRACE_PERIOD)
-`define TAPA_RELAY_PINS \
-    .clk(clk), .reset(reset), \
-    .if_full_n(if_full_n), .if_write_ce(if_write_ce), \
-    .if_write(if_write), .if_din(if_din), \
-    .if_empty_n(if_empty_n), .if_read_ce(if_read_ce), \
-    .if_read(if_read), .if_dout(if_dout)
-
 // first-word fall-through (FWFT) FIFO
 module fifo_almost_full #(
   parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 32,
@@ -137,66 +125,17 @@ module fifo_almost_full #(
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
-  fifo #(`TAPA_RELAY_STORAGE) storage (`TAPA_RELAY_PINS);
+  fifo #(
+    .DATA_WIDTH(DATA_WIDTH), .ADDR_WIDTH(ADDR_WIDTH), .DEPTH(DEPTH),
+    .EARLY_BACKPRESSURE(1), .GRACE_PERIOD(GRACE_PERIOD)
+  ) storage (
+    .clk(clk), .reset(reset),
+    .if_full_n(if_full_n), .if_write_ce(if_write_ce),
+    .if_write(if_write), .if_din(if_din),
+    .if_empty_n(if_empty_n), .if_read_ce(if_read_ce),
+    .if_read(if_read), .if_dout(if_dout)
+  );
 
 endmodule  // fifo_almost_full
-
-
-/////////////////////////////////////////////////////////////////
-
-module fifo_srl_almost_full #(
-  parameter MEM_STYLE = "shiftreg",
-  parameter DATA_WIDTH = 32, ADDR_WIDTH = 4, DEPTH = 16,
-  parameter GRACE_PERIOD = 2
-) (
-  input wire clk, reset,
-
-  // write
-  output wire                  if_full_n,
-  input  wire                  if_write_ce, if_write,
-  input  wire [DATA_WIDTH-1:0] if_din,
-
-  // read
-  output wire                  if_empty_n,
-  input  wire                  if_read_ce, if_read,
-  output wire [DATA_WIDTH-1:0] if_dout
-);
-
-  fifo_srl #(
-    .MEM_STYLE(MEM_STYLE), `TAPA_RELAY_STORAGE
-  ) storage (`TAPA_RELAY_PINS);
-
-endmodule  // fifo_srl_almost_full
-
-///////////////////////////////////////////////////////////
-
-// first-word fall-through (FWFT) FIFO using block RAM
-// based on HLS generated code
-module fifo_bram_almost_full #(
-  parameter MEM_STYLE = "auto",
-  parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 32,
-  parameter GRACE_PERIOD = 2
-) (
-  input wire clk, reset,
-
-  // write
-  output wire                  if_full_n,
-  input  wire                  if_write_ce, if_write,
-  input  wire [DATA_WIDTH-1:0] if_din,
-
-  // read
-  output wire                  if_empty_n,
-  input  wire                  if_read_ce, if_read,
-  output wire [DATA_WIDTH-1:0] if_dout
-);
-
-  fifo_bram #(
-    .MEM_STYLE(MEM_STYLE), `TAPA_RELAY_STORAGE
-  ) storage (`TAPA_RELAY_PINS);
-
-endmodule  // fifo_bram_almost_full
-
-`undef TAPA_RELAY_STORAGE
-`undef TAPA_RELAY_PINS
 
 `default_nettype wire
