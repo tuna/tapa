@@ -46,14 +46,8 @@ namespace internal {
 template <typename T, uint64_t S, bool Reads>
 class stream_array;
 
-template <typename View, typename Arg>
-struct stream_accessor;
-
 template <typename T, uint64_t N, bool Writes>
 class frame_port;
-
-template <typename Param, typename Arg>
-struct accessor;
 
 struct stream_access;
 
@@ -356,6 +350,11 @@ template <typename T, uint64_t S, bool Reads>
 struct stream_port<stream_array<T, S, Reads>>
     : stream_direction<T, Reads, true, S> {};
 
+template <typename Param, typename Arg,
+          typename IsStream =
+              typename stream_port<std::remove_reference_t<Param>>::type>
+struct accessor;
+
 // A slice borrows the same channels as the original array. Keep its bounds
 // with the view, so a nested slice never copies a vector of channel handles.
 template <typename T>
@@ -381,8 +380,8 @@ class basic_streams {
 
  private:
   friend struct stream_access;
-  template <typename View, typename Arg>
-  friend struct stream_accessor;
+  template <typename, typename, typename>
+  friend struct accessor;
 
   template <typename View>
   View select(uint64_t& pos, bool slice) const {
@@ -673,7 +672,7 @@ class frame_port : virtual public basic_stream<T> {
   }
 
  private:
-  template <typename Param, typename Arg>
+  template <typename, typename, typename>
   friend struct accessor;
   explicit frame_port(const basic_stream<T>& base) : basic_stream<T>(base) {}
   bool live_ = false;
@@ -754,8 +753,8 @@ class stream_array : virtual public basic_streams<T> {
 
  private:
   friend class basic_streams<T>;
-  template <typename View, typename Arg>
-  friend struct stream_accessor;
+  template <typename, typename, typename>
+  friend struct accessor;
   // A concrete array inherits one cursor per direction. References to
   // that direction advance it too. A new slice starts at its first lane.
   uint64_t next_ = 0;
@@ -945,7 +944,7 @@ struct stream_factory {
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.
 template <typename View, typename Arg>
-struct stream_accessor {
+struct accessor<View&, Arg, std::true_type> {
   using Port = stream_port<View>;
   using T = typename Port::element_type;
 
@@ -976,17 +975,9 @@ struct stream_accessor {
   }
 };
 
-template <typename T, typename Arg>
-struct accessor<istream<T>&, Arg> : stream_accessor<istream<T>, Arg> {};
-template <typename T, typename Arg>
-struct accessor<ostream<T>&, Arg> : stream_accessor<ostream<T>, Arg> {};
-template <typename T, uint64_t S, bool Reads, typename Arg>
-struct accessor<stream_array<T, S, Reads>&, Arg>
-    : stream_accessor<stream_array<T, S, Reads>, Arg> {};
-
 // A frame view takes the same lane as its element port.
 template <typename T, uint64_t N, bool Writes, typename Arg>
-struct accessor<frame_port<T, N, Writes>&, Arg> {
+struct accessor<frame_port<T, N, Writes>&, Arg, std::true_type> {
   using View = frame_port<T, N, Writes>;
   using Element = std::conditional_t<Writes, ostream<T>, istream<T>>;
 

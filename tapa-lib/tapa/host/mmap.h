@@ -30,8 +30,6 @@ namespace tapa {
 
 namespace internal {
 
-template <typename Param, typename Arg>
-struct accessor;
 struct memory_crossing;
 
 // A wrapped byte count would describe a different allocation to the device.
@@ -370,7 +368,7 @@ class mmaps {
   friend class mmaps;
   mmaps() { mmaps_.reserve(S); }
 
-  template <typename Param, typename Arg>
+  template <typename, typename, typename>
   friend struct internal::accessor;
 
   uint64_t access_pos_ = 0;

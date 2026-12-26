@@ -52,7 +52,7 @@ decltype(auto) forward_scalar(Arg&& arg) {
   }
 }
 
-template <typename Param, typename Arg>
+template <typename Param, typename Arg, typename>
 struct accessor {
   static Param access(Arg&& arg) { return forward_scalar<Param>(arg); }
   static void access(frt::Instance& instance, int& idx, Arg&& arg) {
