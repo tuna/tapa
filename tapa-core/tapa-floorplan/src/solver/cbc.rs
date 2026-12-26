@@ -14,6 +14,7 @@ use crate::solver::model::{LpModel, LpVar};
 use crate::solver::solve::{
     scaled_tolerance, LpSolution, LpStatus, SolveOpts, Solver, SolverError,
 };
+use crate::solver::SolverError::BadOutput;
 
 /// Tuned CBC options for deterministic floorplanning solves.
 /// Keep CBC's default preprocessing. Forcing `aggregate` corrupts memory in
@@ -76,7 +77,7 @@ impl Solver for CbcSolver {
         }
 
         let sol_text = std::fs::read_to_string(&sol_path).map_err(|source| {
-            SolverError::BadOutput(format!(
+            BadOutput(format!(
                 "CBC did not produce a readable solution file: {source}"
             ))
         })?;
@@ -146,12 +147,10 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
     let mut lines = text.lines();
     let header = lines
         .next()
-        .ok_or_else(|| SolverError::BadOutput("empty solution file".to_string()))?;
+        .ok_or_else(|| BadOutput("empty solution file".into()))?;
 
     if header.trim().is_empty() {
-        return Err(SolverError::BadOutput(
-            "empty solution-file header".to_string(),
-        ));
+        return Err(BadOutput("empty solution-file header".into()));
     }
 
     let lower = header.to_ascii_lowercase();
@@ -169,88 +168,68 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
             LpStatus::Feasible
         }
     } else {
-        return Err(SolverError::BadOutput(format!(
-            "unrecognized CBC status header `{header}`",
+        return Err(BadOutput(format!(
+            "unrecognized CBC status header `{header}`"
         )));
     };
 
-    let mut solution = LpSolution {
-        status,
-        objective: 0.0,
-        values: HashMap::new(),
-    };
-    if let Some(value) =
-        reported.and_then(|(_, text)| text.split_whitespace().next()?.parse::<f64>().ok())
-    {
-        if !value.is_finite() {
-            return Err(SolverError::BadOutput(
-                "CBC reported a non-finite objective".to_string(),
-            ));
+    let parsed = reported.and_then(|(_, text)| text.split_whitespace().next()?.parse::<f64>().ok());
+    let objective = match parsed {
+        Some(value) if value.is_finite() => value,
+        Some(_) => return Err(BadOutput("CBC reported a non-finite objective".into())),
+        None if status.has_incumbent() => {
+            return Err(BadOutput(format!(
+                "CBC reported an incumbent without an objective: `{header}`",
+            )))
         }
-        solution.objective = value;
-    } else if solution.is_found() {
-        return Err(SolverError::BadOutput(format!(
-            "CBC reported an incumbent without an objective: `{header}`",
-        )));
-    }
+        None => 0.0,
+    };
+    Ok(LpSolution {
+        status,
+        objective,
+        values: parse_values(lines)?,
+    })
+}
 
-    for (line_index, line) in lines.enumerate() {
-        let Some((var, value)) = parse_value_line(line).map_err(|message| {
-            SolverError::BadOutput(format!(
-                "invalid CBC value on line {}: {message}",
-                line_index + 2,
-            ))
-        })?
-        else {
+/// Check all values in file order, including row activities. Only the
+/// `xN` columns belong to the assignment.
+fn parse_values(lines: std::str::Lines<'_>) -> Result<HashMap<LpVar, f64>, SolverError> {
+    let mut values = HashMap::new();
+    for (number, line) in (2_usize..).zip(lines) {
+        let invalid = |msg| BadOutput(format!("invalid CBC value on line {number}: {msg}"));
+        let mut tokens = line.split_whitespace();
+        let Some(first) = tokens.next() else { continue };
+        let mut field = |kind| {
+            tokens
+                .next()
+                .ok_or_else(|| invalid(format!("missing {kind}")))
+        };
+        let index = if first == "**" {
+            field("column index")?
+        } else {
+            first
+        };
+        index
+            .parse::<u32>()
+            .map_err(|_| invalid(format!("invalid column index `{index}`")))?;
+        let name = field("variable name")?;
+        let token = field("variable value")?;
+        let value = token
+            .parse::<f64>()
+            .map_err(|_| invalid(format!("invalid value `{token}` for `{name}`")))?;
+        if !value.is_finite() {
+            return Err(invalid(format!("non-finite value `{value}` for `{name}`")));
+        }
+        let Some(id) = name.strip_prefix('x').and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
-        if solution.values.insert(var, value).is_some() {
-            return Err(SolverError::BadOutput(format!(
-                "CBC listed variable x{} more than once",
-                var.0,
+        if values.insert(LpVar(id), value).is_some() {
+            return Err(BadOutput(format!(
+                "CBC listed variable x{id} more than once"
             )));
         }
     }
-
-    Ok(solution)
-}
-
-fn parse_value_line(line: &str) -> Result<Option<(LpVar, f64)>, String> {
-    let mut tokens = line.split_whitespace();
-    let Some(first) = tokens.next() else {
-        return Ok(None);
-    };
-    let index = if first == "**" {
-        tokens
-            .next()
-            .ok_or_else(|| "missing column index".to_string())?
-    } else {
-        first
-    };
-    index
-        .parse::<u32>()
-        .map_err(|_| format!("invalid column index `{index}`"))?;
-
-    let name = tokens
-        .next()
-        .ok_or_else(|| "missing variable name".to_string())?;
-    let value = tokens
-        .next()
-        .ok_or_else(|| "missing variable value".to_string())?;
-    // `printingOptions all` also emits row activities. Only xN column names
-    // belong to the variable assignment; all rows are validated independently
-    // against the parsed column values below.
-    let var = name
-        .strip_prefix('x')
-        .and_then(|suffix| suffix.parse::<u32>().ok())
-        .map(LpVar);
-    let value = value
-        .parse::<f64>()
-        .map_err(|_| format!("invalid value `{value}` for `{name}`"))?;
-    if !value.is_finite() {
-        return Err(format!("non-finite value `{value}` for `{name}`"));
-    }
-    Ok(var.map(|var| (var, value)))
+    Ok(values)
 }
 
 /// Fail a solver test when the CBC binary is not installed.

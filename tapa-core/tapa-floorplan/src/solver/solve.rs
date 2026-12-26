@@ -37,6 +37,12 @@ pub enum LpStatus {
     NotSolved,
 }
 
+impl LpStatus {
+    pub(super) fn has_incumbent(self) -> bool {
+        matches!(self, Self::Optimal | Self::Feasible)
+    }
+}
+
 /// A solved model's status, objective, and variable assignment.
 #[derive(Debug, Clone)]
 pub struct LpSolution {
@@ -62,7 +68,7 @@ impl LpSolution {
     /// Whether a usable solution was found.
     #[must_use]
     pub fn is_found(&self) -> bool {
-        matches!(self.status, LpStatus::Optimal | LpStatus::Feasible)
+        self.status.has_incumbent()
     }
 
     /// Verify the incumbent and return the model cost of its assignment.
