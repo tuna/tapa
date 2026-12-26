@@ -1,26 +1,16 @@
-//! Tests for the remote-config bootstrap.
-//!
-//! Loaded from `remote_config.rs` via `#[path = "remote_config/tests.rs"] mod tests`
-//! so the per-file LOC budget on `remote_config.rs` stays under 450.
+//! Exercise the CLI configuration loader in an isolated environment.
 
 use super::*;
 use camino::Utf8Path;
 use clap::Parser;
-use std::sync::{Mutex, MutexGuard};
-
-// Bootstrap mutates process-wide env (TAPA_RC_PATH, HOME, XILINX_*),
-// so all tests in this module must serialize.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn globals(flags: &[&str]) -> GlobalArgs {
     GlobalArgs::try_parse_from(std::iter::once("tapa").chain(flags.iter().copied()))
         .expect("parse global options")
 }
 
-fn write_taparc(td: &tempfile::TempDir, body: &str) -> PathBuf {
-    let p = td.path().join(".taparc");
-    std::fs::write(&p, body).expect("write taparc");
-    p
+fn write_taparc(path: &Path, body: &str) {
+    std::fs::write(path, body).expect("write taparc");
 }
 
 #[track_caller]
@@ -32,83 +22,68 @@ fn assert_error_path(err: &CliError, path: &Path, what: &str) {
     );
 }
 
-/// Scoped guard that sets env vars on construction and clears them
-/// (or restores the prior value) on drop. Avoids cross-test leakage.
-struct EnvGuard {
-    keys: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    dir: tempfile::TempDir,
-    _lock: MutexGuard<'static, ()>,
+// The loader, path expansion and login defaults read the real environment.
+// Run each case with its own file and environment. The marker verifies that
+// the exact filter ran the case, even if the module is renamed.
+fn isolated(name: &str, check: fn(&Path), env: &[(&str, &str)]) {
+    const CHILD: &str = "TAPA_TEST_CONFIG_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        check(&dir.join("config.yml"));
+        std::fs::File::create_new(dir.join("done")).unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("remote_config::tests::{name}"))
+        .env(CHILD, dir.path())
+        .env(TAPARC_PATH_ENV, dir.path().join("config.yml"))
+        .env("HOME", "/home/alice")
+        .env("USER", "ci")
+        .env_remove("REMOTE_HOST")
+        .env_remove("REMOTE_USER")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success() && dir.path().join("done").is_file(),
+        "{child:?}"
+    );
 }
 
-impl EnvGuard {
-    fn new() -> Self {
-        Self {
-            _lock: ENV_LOCK.lock().unwrap(),
-            keys: Vec::new(),
-            dir: tempfile::tempdir().unwrap(),
+macro_rules! config_test {
+    ($name:ident, $check:expr $(, $var:expr)* $(,)?) => {
+        #[test]
+        fn $name() {
+            isolated(stringify!($name), $check, &[$($var),*]);
         }
-    }
-
-    fn set(&mut self, k: &'static str, v: &str) {
-        self.keys.push((k, std::env::var_os(k)));
-        std::env::set_var(k, v);
-    }
-
-    fn taparc(&mut self, body: &str) -> PathBuf {
-        let p = write_taparc(&self.dir, body);
-        self.set(TAPARC_PATH_ENV, p.to_str().unwrap());
-        p
-    }
-
-    fn missing_taparc(&mut self) {
-        let p = self.dir.path().join(".taparc-missing");
-        self.set(TAPARC_PATH_ENV, p.to_str().unwrap());
-    }
+    };
 }
 
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, prev) in self.keys.drain(..).rev() {
-            match prev {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
-}
-
-#[test]
-fn missing_taparc_and_no_cli_returns_none() {
-    let mut env = EnvGuard::new();
-    env.missing_taparc();
+config_test!(missing_taparc_and_no_cli_returns_none, |_| {
     let cfg = build_remote_config(&globals(&[])).unwrap();
     assert!(cfg.is_none(), "no taparc + no --remote-host => None");
-}
+});
 
-#[test]
-fn taparc_without_host_returns_none() {
-    let mut env = EnvGuard::new();
-    env.taparc("remote:\n  user: alice\n");
+config_test!(taparc_without_host_returns_none, |path| {
+    write_taparc(path, "remote:\n  user: alice\n");
     let cfg = build_remote_config(&globals(&[])).unwrap();
     assert!(
         cfg.is_none(),
         "taparc without `host` must yield None to match current",
     );
-}
+});
 
-#[test]
-fn taparc_with_no_remote_section_returns_none() {
-    let mut env = EnvGuard::new();
-    env.taparc("unrelated: yes\n");
+config_test!(taparc_with_no_remote_section_returns_none, |path| {
+    write_taparc(path, "unrelated: yes\n");
     let cfg = build_remote_config(&globals(&[])).unwrap();
     assert!(cfg.is_none(), "no [remote] section => None");
-}
+});
 
-#[test]
-fn taparc_defaults_flow_through() {
-    let mut env = EnvGuard::new();
-    env.set("HOME", "/home/alice");
-    env.taparc(
+config_test!(taparc_defaults_flow_through, |path| {
+    write_taparc(
+        path,
         "remote:\n  host: fpga01.example.com\n  user: alice\n  port: 2222\n  \
          key_file: ~/.ssh/id_ed25519\n  \
          xilinx_settings: /opt/xilinx/settings64.sh\n",
@@ -129,13 +104,13 @@ fn taparc_defaults_flow_through() {
         Some("/opt/xilinx/settings64.sh"),
     );
     assert!(cfg.ssh_multiplex, "default ssh_multiplex must be true");
-}
+});
 
-#[test]
-fn cli_remote_host_overrides_taparc() {
-    let mut env = EnvGuard::new();
-    env.set("HOME", "/home/alice");
-    let p = env.taparc("remote:\n  host: from-file.example.com\n  user: file-user\n  port: 22\n");
+config_test!(cli_remote_host_overrides_taparc, |path| {
+    write_taparc(
+        path,
+        "remote:\n  host: from-file.example.com\n  user: file-user\n  port: 22\n",
+    );
     let args = globals(&["--remote-host=cli-user@cli-host.example.com:2200"]);
     let cfg = build_remote_config(&args).unwrap().unwrap();
     assert_eq!(cfg.host, "cli-host.example.com");
@@ -143,28 +118,25 @@ fn cli_remote_host_overrides_taparc() {
     assert_eq!(cfg.port, 2200);
 
     // Host overrides precede field validation, including invalid file values.
-    std::fs::write(&p, "remote:\n  host: []\n  user: null\n  port: invalid\n").unwrap();
+    std::fs::write(path, "remote:\n  host: []\n  user: null\n  port: invalid\n").unwrap();
     assert_eq!(build_remote_config(&args).unwrap().unwrap(), cfg);
-}
+});
 
-#[test]
-fn cli_remote_host_without_taparc_constructs_fresh_config() {
-    let mut env = EnvGuard::new();
-    env.set("USER", "ci");
-    env.set(TAPARC_PATH_ENV, "/path/that/cannot/exist/.taparc");
-    let args = globals(&["--remote-host=fpga.example.com"]);
-    let cfg = build_remote_config(&args).unwrap().unwrap();
-    assert_eq!(cfg.host, "fpga.example.com");
-    // No user/port in the CLI spec => fall back to defaults.
-    assert_eq!(cfg.port, 22);
-    assert_eq!(cfg.user, "ci");
-}
+config_test!(
+    cli_remote_host_without_taparc_constructs_fresh_config,
+    |_| {
+        let args = globals(&["--remote-host=fpga.example.com"]);
+        let cfg = build_remote_config(&args).unwrap().unwrap();
+        assert_eq!(cfg.host, "fpga.example.com");
+        // No user/port in the CLI spec => fall back to defaults.
+        assert_eq!(cfg.port, 22);
+        assert_eq!(cfg.user, "ci");
+    }
+);
 
-#[test]
-fn cli_overrides_take_precedence_for_individual_flags() {
-    let mut env = EnvGuard::new();
-    env.set("HOME", "/home/alice");
-    env.taparc(
+config_test!(cli_overrides_take_precedence_for_individual_flags, |path| {
+    write_taparc(
+        path,
         "remote:\n  host: h\n  user: u\n  \
          key_file: /from/file/key\n  \
          xilinx_settings: /from/file/settings.sh\n  \
@@ -199,7 +171,7 @@ fn cli_overrides_take_precedence_for_individual_flags() {
         !cfg.ssh_multiplex,
         "--remote-disable-ssh-mux must clobber file ssh_multiplex=true",
     );
-}
+});
 
 #[test]
 fn parse_remote_host_spec_variants() {
@@ -224,37 +196,35 @@ fn parse_remote_host_spec_variants() {
     );
 }
 
-#[test]
-fn malformed_taparc_errors_with_path() {
-    let mut env = EnvGuard::new();
-    let p = env.taparc("remote: : :\nkey: [unterminated\n");
+config_test!(malformed_taparc_errors_with_path, |path| {
+    write_taparc(path, "remote: : :\nkey: [unterminated\n");
     let err = build_remote_config(&globals(&[]))
         .expect_err("malformed taparc must error, never be silently dropped");
     assert!(
         matches!(err, CliError::RemoteConfigParse { .. }),
         "malformed taparc must surface as RemoteConfigParse: {err:?}",
     );
-    assert_error_path(&err, &p, "file");
-}
+    assert_error_path(&err, path, "file");
+});
 
-#[test]
-fn cli_does_not_read_remote_env_vars() {
-    let mut env = EnvGuard::new();
-    env.set("REMOTE_HOST", "env-host.example.com");
-    env.set("REMOTE_USER", "env-user");
-    env.missing_taparc();
-    let cfg = build_remote_config(&globals(&[])).unwrap();
-    assert!(
-        cfg.is_none(),
-        "CLI assembly must not consume REMOTE_* env vars"
+config_test!(
+    cli_does_not_read_remote_env_vars,
+    |_| {
+        let cfg = build_remote_config(&globals(&[])).unwrap();
+        assert!(
+            cfg.is_none(),
+            "CLI assembly must not consume REMOTE_* env vars"
+        );
+    },
+    ("REMOTE_HOST", "env-host.example.com"),
+    ("REMOTE_USER", "env-user")
+);
+
+config_test!(taparc_explicit_values_override_defaults, |path| {
+    write_taparc(
+        path,
+        "remote:\n  host: h\n  user: u\n  port: 2222\n  work_dir: /custom/work\n",
     );
-}
-
-#[test]
-fn taparc_explicit_values_override_defaults() {
-    let mut env = EnvGuard::new();
-    env.set("HOME", "/home/alice");
-    env.taparc("remote:\n  host: h\n  user: u\n  port: 2222\n  work_dir: /custom/work\n");
     let cfg = build_remote_config(&globals(&[])).unwrap().unwrap();
     assert_eq!(cfg.host, "h");
     assert_eq!(cfg.user, "u");
@@ -262,13 +232,11 @@ fn taparc_explicit_values_override_defaults() {
     assert_eq!(cfg.work_dir, "/custom/work");
     assert_eq!(cfg.ssh_control_persist, "30m");
     assert!(cfg.ssh_multiplex);
-}
+});
 
-#[test]
-fn precedence_taparc_then_cli_overrides() {
-    let mut env = EnvGuard::new();
-    env.set("HOME", "/home/alice");
-    env.taparc(
+config_test!(precedence_taparc_then_cli_overrides, |path| {
+    write_taparc(
+        path,
         "remote:\n  host: file-host\n  user: file-user\n  port: 2222\n  \
          key_file: /file/key\n  \
          xilinx_settings: /file/settings.sh\n  \
@@ -296,7 +264,7 @@ fn precedence_taparc_then_cli_overrides() {
     );
     assert_eq!(cfg.ssh_control_persist, "5m");
     assert!(!cfg.ssh_multiplex);
-}
+});
 
 #[test]
 fn unreadable_taparc_errors_with_path() {
@@ -309,15 +277,14 @@ fn unreadable_taparc_errors_with_path() {
 #[test]
 fn malformed_remote_section_errors_with_path() {
     let td = tempfile::tempdir().unwrap();
-    let p = write_taparc(&td, "remote: not-a-mapping\n");
+    let p = td.path().join(".taparc");
+    write_taparc(&p, "remote: not-a-mapping\n");
     let err = load_taparc_remote_section(&p).expect_err("remote must be a mapping");
     assert_error_path(&err, &p, "file");
 }
 
-#[test]
-fn invalid_remote_fields_error_with_taparc_path() {
-    let mut env = EnvGuard::new();
-    let p = env.taparc("remote:\n  host: example.com\n  port: invalid\n");
+config_test!(invalid_remote_fields_error_with_taparc_path, |path| {
+    write_taparc(path, "remote:\n  host: example.com\n  port: invalid\n");
     let err = build_remote_config(&globals(&[])).expect_err("invalid port type must error");
-    assert_error_path(&err, &p, "source file, not `<merged>`");
-}
+    assert_error_path(&err, path, "source file, not `<merged>`");
+});
