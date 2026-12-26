@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
@@ -45,16 +45,25 @@ impl TaskSources {
             .chain([TREE_MANIFEST_NAME])
     }
 
-    /// Read every dependency anew. Reuse one path buffer per check even
-    /// when thousands of headers share a long work directory prefix.
     pub fn dependencies_match(&self, check: impl Fn(SystemTime) -> bool) -> bool {
-        let mut path = Utf8PathBuf::new();
-        self.dependencies().all(|key| {
-            path.clear();
-            path.push(&self.tree);
-            path.push(key);
-            optional_mtime(&path).is_some_and(&check)
-        })
+        self.dependencies()
+            .all(in_tree(self.tree.as_std_path(), |path| {
+                optional_mtime(path).is_some_and(&check)
+            }))
+    }
+}
+
+/// Reuse path storage across the manifest. Both staging and freshness
+/// checks inspect the current file, even for a repeated source key.
+fn in_tree<'a>(
+    tree: &'a Path,
+    check: impl Fn(&Path) -> bool + 'a,
+) -> impl FnMut(&str) -> bool + 'a {
+    let mut path = PathBuf::new();
+    move |key| {
+        tree.clone_into(&mut path);
+        path.push(key);
+        check(&path)
     }
 }
 
@@ -86,7 +95,15 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
             manifest.display(),
         ))
     })?;
-    let owned = manifest_keys(&manifest, &contents)?;
+    let invalid = |reason: String| {
+        CliError::Codegen(format!(
+            "invalid rewritten-tree ownership manifest `{}`: {reason}; \
+             re-run `tapa analyze` to rebuild the rewritten tree",
+            manifest.display(),
+        ))
+    };
+    let owned = manifest_keys(&contents).map_err(invalid)?;
+    let mut present = in_tree(&tree, Path::is_file);
     for (task_name, task) in &design.tasks {
         if task.srcs.is_empty() {
             return Err(CliError::Codegen(format!(
@@ -125,7 +142,7 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
                      to rebuild the rewritten tree",
                 )));
             }
-            if !tree.join(src).is_file() {
+            if !present(src) {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` src `{src}` does not exist under {}; \
                      re-run `tapa analyze` to rebuild the rewritten tree",
@@ -135,54 +152,38 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
         }
     }
     for key in owned {
-        if !tree.join(key).is_file() {
-            return Err(invalid_tree_manifest(
-                &manifest,
-                format!("owned file `{key}` does not exist under {}", tree.display()),
-            ));
+        if !present(key) {
+            return Err(invalid(format!(
+                "owned file `{key}` does not exist under {}",
+                tree.display()
+            )));
         }
     }
     Ok(TaskSources {
-        tree: crate::util::utf8(tree),
+        tree: crate::util::utf8(&tree),
         manifest: contents,
     })
 }
 
-fn manifest_keys<'a>(manifest: &Path, contents: &'a str) -> Result<BTreeSet<&'a str>> {
+fn manifest_keys(contents: &str) -> std::result::Result<BTreeSet<&str>, String> {
     let entries = contents
         .strip_prefix(TREE_MANIFEST_HEADER)
-        .ok_or_else(|| invalid_tree_manifest(manifest, "unrecognized format"))?;
-    if !entries.is_empty() && !entries.ends_with('\n') {
-        return Err(invalid_tree_manifest(
-            manifest,
-            "the final entry is not newline-terminated",
-        ));
+        .ok_or("unrecognized format")?;
+    if !contents.ends_with('\n') {
+        return Err("the final entry is not newline-terminated".into());
     }
-
     let mut owned = BTreeSet::new();
     for key in entries.split_terminator('\n') {
         if !is_tree_relative(key) {
-            return Err(invalid_tree_manifest(
-                manifest,
-                format!("entry `{key}` is not a relative file key inside the tree"),
+            return Err(format!(
+                "entry `{key}` is not a relative file key inside the tree"
             ));
         }
         if !owned.insert(key) {
-            return Err(invalid_tree_manifest(
-                manifest,
-                format!("duplicate entry `{key}`"),
-            ));
+            return Err(format!("duplicate entry `{key}`"));
         }
     }
     Ok(owned)
-}
-
-fn invalid_tree_manifest(manifest: &Path, reason: impl std::fmt::Display) -> CliError {
-    CliError::Codegen(format!(
-        "invalid rewritten-tree ownership manifest `{}`: {reason}; \
-         re-run `tapa analyze` to rebuild the rewritten tree",
-        manifest.display(),
-    ))
 }
 
 fn is_tree_relative(path: &str) -> bool {
@@ -218,131 +219,25 @@ fn check_reserved_port_names(design: &Design) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
+    use crate::steps::synth::fixtures::{design, staged, write_manifest, write_sources};
+    use crate::testutil::task;
     use tapa_ir::port::ArgCategory;
 
-    use crate::steps::synth::fixtures::{self, design, write_sources};
-
-    fn task(srcs: &[&str]) -> Task {
-        task_with(srcs, &[], &[])
-    }
-
-    fn task_with(srcs: &[&str], include_dirs: &[&str], defines: &[&str]) -> Task {
-        Task {
-            srcs: srcs.iter().map(|s| (*s).to_string()).collect(),
-            include_dirs: include_dirs.iter().map(|s| (*s).to_string()).collect(),
-            defines: defines.iter().map(|s| (*s).to_string()).collect(),
-            ..crate::testutil::task("Add")
-        }
-    }
-
     #[test]
-    fn resolves_tree_relative_paths() {
+    fn only_translation_units_compile_but_all_owned_files_affect_freshness() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        let d = design([("Add", task(&["Add.cpp"]))]);
-        let sources = stage_hls_sources(dir.path(), &d).expect("stage");
-        assert_eq!(
-            sources.srcs(&d.tasks["Add"]),
-            [crate::util::utf8(
-                dir.path()
-                    .join(crate::tapacc::REWRITTEN_DIR)
-                    .join("Add.cpp")
-            )]
-        );
-    }
+        let work = dir.path();
+        let tree = work.join(crate::tapacc::REWRITTEN_DIR);
+        let design = design([("Add", task("Add"))]);
+        let add = &design.tasks["Add"];
+        let cpp = [crate::util::utf8(tree.join("Add.cpp"))];
+        write_sources(work, &["Add"]);
+        assert_eq!(staged(work, &design).srcs(add), cpp);
 
-    #[test]
-    fn missing_src_names_the_task_and_tree() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fixtures::write_manifest(dir.path(), &["Add.cpp"]);
-        let d = design([("Add", task(&["Add.cpp"]))]);
-        let err = stage_hls_sources(dir.path(), &d).expect_err("missing src must fail");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("`Add`") && msg.contains("Add.cpp"),
-            "got: {msg}"
-        );
-    }
-
-    #[test]
-    fn escaping_src_is_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        fs::write(dir.path().join("evil.cpp"), "x").expect("write decoy");
-        for bad in ["../evil.cpp", "/etc/passwd"] {
-            let d = design([("Add", task(&[bad]))]);
-            let err = stage_hls_sources(dir.path(), &d).expect_err("escaping src must fail");
-            assert!(
-                err.to_string().contains("inside the rewritten tree"),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
-    fn empty_srcs_manifest_is_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        let d = design([("Add", task(&[]))]);
-        let err = stage_hls_sources(dir.path(), &d).expect_err("empty must fail");
-        assert!(err.to_string().contains("empty `srcs` manifest"), "{err}");
-    }
-
-    /// Include dirs and guard defines reach the HLS TCL's
-    /// `add_files -cflags` string unquoted; the safe charset is
-    /// asserted, anything else is a clear staging error.
-    #[test]
-    fn tcl_unsafe_manifest_entries_are_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        for (include_dirs, defines, culprit) in [
-            (&["../escape"][..], &[][..], "../escape"),
-            (&["/abs"][..], &[][..], "/abs"),
-            (&["hyphen-dir"][..], &[][..], "hyphen-dir"),
-            (
-                &[""][..],
-                &["TAPA_TASK_DEF_Bad-Key"][..],
-                "TAPA_TASK_DEF_Bad-Key",
-            ),
-            (&[""][..], &[""][..], "must be an identifier"),
-        ] {
-            let d = design([("Add", task_with(&["Add.cpp"], include_dirs, defines))]);
-            let err = stage_hls_sources(dir.path(), &d).expect_err(&format!(
-                "include={include_dirs:?} defines={defines:?} must be rejected"
-            ));
-            assert!(
-                err.to_string().contains(culprit),
-                "expected `{culprit}` in: {err}"
-            );
-        }
-        // The empty include dir (tree root) and well-formed entries pass.
-        let d = design([(
-            "Add",
-            task_with(
-                &["Add.cpp"],
-                &["", "_external/ab12cd34"],
-                &["TAPA_TASK_DEF_Add"],
-            ),
-        )]);
-        stage_hls_sources(dir.path(), &d).expect("safe manifest must stage");
-    }
-
-    #[test]
-    fn freshness_deps_cover_owned_headers_and_manifest_but_srcs_stay_tus() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        let tree = dir.path().join(crate::tapacc::REWRITTEN_DIR);
         fs::write(tree.join("Add.h"), "#define VALUE 1\n").expect("write header");
-        fixtures::write_manifest(dir.path(), &["Add.h", "Add.cpp"]);
-
-        let d = design([("Add", task(&["Add.cpp"]))]);
-        let sources = stage_hls_sources(dir.path(), &d).expect("stage");
-        assert_eq!(
-            sources.srcs(&d.tasks["Add"]),
-            [crate::util::utf8(tree.join("Add.cpp"))]
-        );
+        write_manifest(work, &["Add.h", "Add.cpp"]);
+        let sources = staged(work, &design);
+        assert_eq!(sources.srcs(add), cpp);
         assert_eq!(
             sources.dependencies().collect::<Vec<_>>(),
             ["Add.h", "Add.cpp", TREE_MANIFEST_NAME]
@@ -350,19 +245,66 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_malformed_ownership_manifest_is_rejected() {
+    fn staging_checks_translation_units_and_unquoted_tcl_flags() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_sources(dir.path(), &["Add"]);
-        let d = design([("Add", task(&["Add.cpp"]))]);
-        let manifest = dir
-            .path()
+        fs::write(dir.path().join("evil.cpp"), "x").expect("write decoy");
+        let stage = |srcs: &[&str], dirs: &[&str], defines: &[&str]| {
+            let strings = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect();
+            let add = Task {
+                srcs: strings(srcs),
+                include_dirs: strings(dirs),
+                defines: strings(defines),
+                ..task("Add")
+            };
+            stage_hls_sources(dir.path(), &design([("Add", add)]))
+        };
+        let reject = |srcs: &[&str], dirs: &[&str], defines: &[&str], detail: &str| {
+            let err = stage(srcs, dirs, defines).expect_err(detail);
+            assert!(
+                err.to_string().contains(detail),
+                "expected {detail:?} in {err}"
+            );
+        };
+        reject(&[], &[], &[], "empty `srcs` manifest");
+        for bad in ["../evil.cpp", "/etc/passwd"] {
+            reject(&[bad], &[], &[], "inside the rewritten tree");
+        }
+        let src = &["Add.cpp"];
+        for bad in ["../escape", "/abs", "hyphen-dir"] {
+            reject(src, &[bad], &[], bad);
+        }
+        reject(
+            src,
+            &[""],
+            &["TAPA_TASK_DEF_Bad-Key"],
+            "TAPA_TASK_DEF_Bad-Key",
+        );
+        reject(src, &[""], &[""], "must be an identifier");
+        stage(src, &["", "_external/ab12cd34"], &["TAPA_TASK_DEF_Add"]).expect("safe manifest");
+    }
+
+    #[test]
+    fn staging_checks_manifest_syntax_ownership_and_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path();
+        let design = design([("Add", task("Add"))]);
+        let manifest = work
             .join(crate::tapacc::REWRITTEN_DIR)
             .join(TREE_MANIFEST_NAME);
+        let reject = |detail: &str| {
+            let err = stage_hls_sources(work, &design).expect_err(detail);
+            assert!(
+                err.to_string().contains(detail),
+                "expected {detail:?} in {err}"
+            );
+        };
 
+        write_manifest(work, &["Add.cpp"]);
+        reject("task `Add` src `Add.cpp` does not exist");
+        write_sources(work, &["Add"]);
         fs::remove_file(&manifest).expect("remove manifest");
-        let err = stage_hls_sources(dir.path(), &d).expect_err("missing manifest must fail");
-        assert!(err.to_string().contains("ownership manifest"), "{err}");
-
+        reject("ownership manifest");
         for malformed in [
             "not-a-tapa-manifest\n",
             "tapa-tree-ownership-v1\nAdd.cpp",
@@ -370,36 +312,23 @@ mod tests {
             "tapa-tree-ownership-v1\nAdd.cpp\nAdd.cpp\n",
         ] {
             fs::write(&manifest, malformed).expect("write malformed manifest");
-            let err = stage_hls_sources(dir.path(), &d).expect_err("malformed must fail");
-            assert!(
-                err.to_string()
-                    .contains("invalid rewritten-tree ownership manifest"),
-                "{err}"
-            );
+            reject("invalid rewritten-tree ownership manifest");
         }
-    }
-
-    #[test]
-    fn ownership_manifest_paths_and_src_membership_are_validated() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Add"]);
-        let d = design([("Add", task(&["Add.cpp"]))]);
         for bad in ["../outside.h", "/outside.h", ""] {
-            fixtures::write_manifest(dir.path(), &[bad]);
-            let err = stage_hls_sources(dir.path(), &d).expect_err("bad path must fail");
-            assert!(err.to_string().contains("relative file key"), "{err}");
+            write_manifest(work, &[bad]);
+            reject("relative file key");
         }
-
-        fixtures::write_manifest(dir.path(), &[]);
-        let err = stage_hls_sources(dir.path(), &d).expect_err("unlisted src must fail");
-        assert!(err.to_string().contains("not listed"), "{err}");
+        write_manifest(work, &[]);
+        reject("not listed");
+        write_manifest(work, &["Add.cpp", "missing.h"]);
+        reject("owned file `missing.h` does not exist");
     }
 
     #[test]
     fn rejects_reserved_upper_port_name() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_sources(dir.path(), &["Top"]);
-        let mut top = task(&["Top.cpp"]);
+        let mut top = task("Top");
         top.level = TaskLevel::Upper;
         top.ports = vec![crate::testutil::port("in", ArgCategory::Mmap, "int*", 32)];
         let d = design([("Top", top)]);
