@@ -22,35 +22,33 @@ load("//bazel:sh_utils.bzl", "sh_quote")
 load("//bazel:tool_constraints.bzl", "incompatible_unless_available")
 load("//bazel:xilinx_versions.bzl", "remote_xilinx_settings")
 
-def _remote_host_flag():
+def _tapa_args(ctx, work_dir):
+    args = [ctx.executable.tapa_cli.path, "--work-dir", work_dir.path]
     if not REMOTE_HOST:
-        return ""
-    host_part = REMOTE_HOST
-    if REMOTE_USER:
-        host_part = REMOTE_USER + "@" + host_part
+        return args
 
-    # Always include port so VARS.local.bzl port overrides any ~/.taparc port.
-    host_part = host_part + ":" + REMOTE_PORT
-    return host_part
+    # Always include the port so VARS.local.bzl overrides ~/.taparc.
+    host = REMOTE_USER + "@" + REMOTE_HOST if REMOTE_USER else REMOTE_HOST
+    args.extend(["--remote-host", host + ":" + REMOTE_PORT])
+    settings = remote_xilinx_settings(REMOTE_XILINX_SETTINGS, REMOTE_XILINX_TOOL_PATH, XILINX_TOOL_VERSION)
+    for flag, value in [
+        ("--remote-key-file", ctx.file.ssh_key.path if ctx.file.ssh_key else None),
+        ("--remote-xilinx-settings", settings),
+        ("--remote-ssh-control-dir", REMOTE_SSH_CONTROL_DIR),
+        ("--remote-ssh-control-persist", REMOTE_SSH_CONTROL_PERSIST),
+    ]:
+        if value:
+            args.extend([flag, value])
+    return args
 
-def _remote_tapa_args(ctx, remote_host):
-    remote_args = []
-    if remote_host:
-        remote_args.extend(["--remote-host", remote_host])
-        if ctx.file.ssh_key:
-            remote_args.extend(["--remote-key-file", ctx.file.ssh_key.path])
-        xilinx_settings = remote_xilinx_settings(
-            REMOTE_XILINX_SETTINGS,
-            REMOTE_XILINX_TOOL_PATH,
-            XILINX_TOOL_VERSION,
-        )
-        if xilinx_settings:
-            remote_args.extend(["--remote-xilinx-settings", xilinx_settings])
-        if REMOTE_SSH_CONTROL_DIR:
-            remote_args.extend(["--remote-ssh-control-dir", REMOTE_SSH_CONTROL_DIR])
-        if REMOTE_SSH_CONTROL_PERSIST:
-            remote_args.extend(["--remote-ssh-control-persist", REMOTE_SSH_CONTROL_PERSIST])
-    return remote_args
+def _file_flags(flag, files, prefix = ""):
+    return [arg for f in files for arg in (flag, prefix + f.path)]
+
+def _tapa_inputs(ctx, inputs):
+    return dict(
+        inputs = inputs + ctx.files.ssh_key,
+        tools = [ctx.executable.tapa_cli, ctx.executable.vitis_hls_env],
+    )
 
 # Peak RSS of one Vitis HLS process, in MB. Measured across the regression
 # designs; wide 512-bit sparse tasks sit at the top of that range.
@@ -70,44 +68,24 @@ _PACK_MB = 6144
 # requires the attribute.
 DEFAULT_CLOCK_PERIOD = "3.33"
 
-def _vendor_exec_requirements(jobs, remote_host):
-    """Local resource reservation for an action that forks `--jobs` Vitis HLS processes.
-
-    This covers the `tapa_xo` synth action and the reuse-work-dir action,
-    which additionally runs pack in the same step (pack's single Vivado is
-    why the memory reservation floors at `_PACK_MB`). Bazel's default
-    estimate for an unannotated action is one CPU and ~250 MB, so without
-    this the scheduler treats each one as a lightweight compile and runs as
-    many as there are cores -- which is how a full `bazel test //...` used
-    to exhaust host memory and take the server down with it.
-
-    This goes through `execution_requirements` rather than `resource_set`
-    because the latter must be a top-level function and so cannot see `jobs`.
-    A `cpu:N` tag on the target would replace the whole reservation, memory
-    included, so leave those tags off `tapa_xo` targets.
-    """
-    reqs = {
-        "resources:cpu:{}".format(jobs): "",
-        "resources:memory:{}".format(max(jobs * _HLS_JOB_MB, _PACK_MB)): "",
-    }
-    if remote_host:
-        # Vendor tools run on the remote host, so only the ssh client is local.
-        reqs = {"requires-network": "1"}
-    return reqs
-
-def _pack_exec_requirements(remote_host):
-    """Local resource reservation for one `tapa pack` action.
-
-    Pack spawns a single Vivado for IP packaging and takes no `--jobs`, so
-    unlike `_vendor_exec_requirements` the reservation is fixed.
-    """
-    if remote_host:
-        # Vendor tools run on the remote host, so only the ssh client is local.
+def _exec_requirements(cpus = None, memory_mb = None):
+    # Remote actions only run the SSH client locally. Local analysis uses
+    # Bazel's defaults. Vendor tools need explicit reservations to avoid OOM.
+    if REMOTE_HOST:
         return {"requires-network": "1"}
+    if cpus == None:
+        return {}
+
+    # resource_set must be a top-level function and cannot see jobs. A cpu:N
+    # tag would override the whole reservation, including memory.
     return {
-        "resources:cpu:2": "",
-        "resources:memory:{}".format(_PACK_MB): "",
+        "resources:cpu:{}".format(cpus): "",
+        "resources:memory:{}".format(memory_mb): "",
     }
+
+def _hls_requirements(jobs):
+    # The reuse action runs HLS and pack in sequence.
+    return _exec_requirements(jobs, max(jobs * _HLS_JOB_MB, _PACK_MB))
 
 def _with_tool_constraints(target, kwargs):
     # HLS fixtures impersonate the HLS step's output, so synth invokes no
@@ -203,53 +181,38 @@ def _tapa_xo_impl(ctx):
         fail("jobs must be >= 1, got {}".format(ctx.attr.jobs))
     if ctx.files.hls_fixtures and ctx.attr.enable_synth_util:
         fail("hls_fixtures is incompatible with enable_synth_util: post-synth utilization runs Vivado, which the fixture path exists to avoid")
-    tapa_cli = ctx.executable.tapa_cli
-    srcs = ctx.files.srcs
-    top_name = ctx.attr.top_name
     analysis_dir = ctx.actions.declare_directory(ctx.attr.name + ".analysis.tapa")
     synth_dir = ctx.actions.declare_directory(ctx.attr.name + ".synth.tapa")
     pack_input_dir = ctx.actions.declare_directory(ctx.attr.name + ".pack.tapa")
     work_dir = ctx.actions.declare_directory(ctx.attr.name + ".tapa")
 
-    output_file = ctx.outputs.output_file
-    if output_file == None and ctx.attr.target == "xilinx-vitis":
-        output_file = ctx.actions.declare_file(ctx.attr.name + ".xo")
-    if output_file == None and ctx.attr.target in ["xilinx-hls", "xilinx-slash"]:
-        output_file = ctx.actions.declare_file(ctx.attr.name + ".zip")
-    if ctx.attr.target not in ["xilinx-vitis", "xilinx-hls", "xilinx-slash"]:
+    extension = {"xilinx-vitis": ".xo", "xilinx-hls": ".zip", "xilinx-slash": ".zip"}.get(ctx.attr.target)
+    if not extension:
         fail("Unsupported target: {}".format(ctx.attr.target))
+    output_file = ctx.outputs.output_file or ctx.actions.declare_file(ctx.attr.name + extension)
     aie_output_dir = None
     if ctx.attr.target == "xilinx-vitis":
         aie_output_dir = ctx.actions.declare_directory(ctx.attr.name + ".aie-sidecars")
 
-    remote_host = _remote_host_flag()
-    remote_args = _remote_tapa_args(ctx, remote_host)
-
-    analyze_cmd = [tapa_cli.path, "--work-dir", analysis_dir.path] + remote_args + ["analyze"]
-    for src in srcs:
-        analyze_cmd.extend(["--input", src.path])
-    analyze_cmd.extend(["--top", top_name])
+    analyze_cmd = _tapa_args(ctx, analysis_dir) + ["analyze"]
+    analyze_cmd.extend(_file_flags("--input", ctx.files.srcs))
+    analyze_cmd.extend(["--top", ctx.attr.top_name])
     if ctx.attr.cflags:
         analyze_cmd.extend(["--cflags", ctx.attr.cflags])
-    for include in ctx.files.include:
-        analyze_cmd.extend(["--cflags", "-I" + include.path])
+    analyze_cmd.extend(_file_flags("--cflags", ctx.files.include, "-I"))
     analyze_cmd.extend(["--target", ctx.attr.target])
 
-    analyze_inputs = srcs + ctx.files.hdrs
-    if ctx.file.ssh_key:
-        analyze_inputs.append(ctx.file.ssh_key)
     ctx.actions.run(
         outputs = [analysis_dir],
-        inputs = analyze_inputs,
-        tools = [tapa_cli, ctx.executable.vitis_hls_env],
         executable = ctx.executable.vitis_hls_env,
         arguments = analyze_cmd,
         mnemonic = "TapaAnalyze",
         use_default_shell_env = True,
-        execution_requirements = {"requires-network": "1"} if remote_host else {},
+        execution_requirements = _exec_requirements(),
+        **_tapa_inputs(ctx, ctx.files.srcs + ctx.files.hdrs)
     )
 
-    synth_cmd = [tapa_cli.path, "--work-dir", synth_dir.path] + remote_args + [
+    synth_cmd = _tapa_args(ctx, synth_dir) + [
         "synth",
         "--override-report-schema-version",
         "redacted",
@@ -271,13 +234,8 @@ def _tapa_xo_impl(ctx):
     if ctx.files.hls_fixtures:
         synth_cmd.append("--hls-fixtures")
 
-    synth_inputs = [analysis_dir] + ctx.files.hls_fixtures
-    if ctx.file.ssh_key:
-        synth_inputs.append(ctx.file.ssh_key)
     ctx.actions.run_shell(
         outputs = [synth_dir, pack_input_dir],
-        inputs = synth_inputs,
-        tools = [tapa_cli, ctx.executable.vitis_hls_env],
         command = _staged_tapa_command(
             analysis_dir.path,
             synth_dir.path,
@@ -287,29 +245,20 @@ def _tapa_xo_impl(ctx):
         mnemonic = "TapaSynth",
         use_default_shell_env = True,
         # Fixtures spawn no vendor processes, so no vendor reservation.
-        execution_requirements = {} if ctx.files.hls_fixtures else _vendor_exec_requirements(ctx.attr.jobs, remote_host),
+        execution_requirements = {} if ctx.files.hls_fixtures else _hls_requirements(ctx.attr.jobs),
+        **_tapa_inputs(ctx, [analysis_dir] + ctx.files.hls_fixtures)
     )
 
-    pack_cmd = [tapa_cli.path, "--work-dir", work_dir.path] + remote_args + [
+    pack_cmd = _tapa_args(ctx, work_dir) + [
         "pack",
         "--output",
         output_file.path,
     ]
-    for rtl_file in ctx.files.custom_rtl_files:
-        pack_cmd.extend(["--custom-rtl", rtl_file.path])
+    pack_cmd.extend(_file_flags("--custom-rtl", ctx.files.custom_rtl_files))
 
-    pack_inputs = [pack_input_dir] + ctx.files.custom_rtl_files
-    if ctx.file.ssh_key:
-        pack_inputs.append(ctx.file.ssh_key)
-    pack_outputs = [output_file, work_dir]
-    sidecar_outputs = []
-    if aie_output_dir:
-        pack_outputs.append(aie_output_dir)
-        sidecar_outputs.append(aie_output_dir)
+    sidecar_outputs = [aie_output_dir] if aie_output_dir else []
     ctx.actions.run_shell(
-        outputs = pack_outputs,
-        inputs = pack_inputs,
-        tools = [tapa_cli, ctx.executable.vitis_hls_env],
+        outputs = [output_file, work_dir] + sidecar_outputs,
         command = _staged_tapa_command(
             pack_input_dir.path,
             work_dir.path,
@@ -317,7 +266,8 @@ def _tapa_xo_impl(ctx):
         ) + ("\n" + _stage_aie_sidecars(output_file, aie_output_dir) if aie_output_dir else ""),
         mnemonic = "TapaPack",
         use_default_shell_env = True,
-        execution_requirements = _pack_exec_requirements(remote_host),
+        execution_requirements = _exec_requirements(2, _PACK_MB),
+        **_tapa_inputs(ctx, [pack_input_dir] + ctx.files.custom_rtl_files)
     )
 
     return [
@@ -326,30 +276,12 @@ def _tapa_xo_impl(ctx):
     ]
 
 def _tapa_reuse_work_dir_xo_impl(ctx):
-    tapa_cli = ctx.executable.tapa_cli
-    srcs = ctx.files.srcs
-    top_name = ctx.attr.top_name
     output_file = ctx.actions.declare_file(ctx.attr.name + ".xo")
     work_dir = ctx.actions.declare_directory(ctx.attr.name + ".tapa")
 
-    tapa_prefix = [tapa_cli.path, "--work-dir", work_dir.path]
-    remote_host = _remote_host_flag()
-    tapa_prefix.extend(_remote_tapa_args(ctx, remote_host))
-
-    include_flags = []
-    for inc in ctx.files.include:
-        include_flags.extend(["--cflags", "-I" + inc.path])
-
-    env_path = ctx.executable.vitis_hls_env.path
-    prefix = " ".join([env_path] + tapa_prefix)
-    includes = " ".join(include_flags)
-    input_flags = " ".join(["--input " + src.path for src in srcs])
-    part_num = ctx.attr.part_num
-    clock_period = ctx.attr.clock_period
-
     # `tapa synth` defaults `--jobs` to the host's available parallelism, which
     # would fork that many Vitis HLS processes out of a single Bazel action.
-    # Pin it so the fan-out matches what `_vendor_exec_requirements` reserves.
+    # Pin it so the fan-out matches what `_hls_requirements` reserves.
     script = """
 set -ex
 {prefix} analyze {includes} {input_flags} --top {top} --target xilinx-vitis
@@ -357,25 +289,21 @@ set -ex
 {prefix} synth --jobs {jobs} --part-num {part} --clock-period {clock} --skip-hls-based-on-mtime --override-report-schema-version=redacted
 {prefix} pack --output {output}
 """.format(
-        prefix = prefix,
-        includes = includes,
-        input_flags = input_flags,
-        top = top_name,
+        prefix = " ".join([ctx.executable.vitis_hls_env.path] + _tapa_args(ctx, work_dir)),
+        includes = " ".join(_file_flags("--cflags", ctx.files.include, "-I")),
+        input_flags = " ".join(_file_flags("--input", ctx.files.srcs)),
+        top = ctx.attr.top_name,
         jobs = ctx.attr.jobs,
-        part = part_num,
-        clock = clock_period,
+        part = ctx.attr.part_num,
+        clock = ctx.attr.clock_period,
         output = output_file.path,
     )
 
-    inputs = srcs + ctx.files.hdrs
-    if ctx.file.ssh_key:
-        inputs.append(ctx.file.ssh_key)
     ctx.actions.run_shell(
         outputs = [output_file, work_dir],
-        inputs = inputs,
-        tools = [tapa_cli, ctx.executable.vitis_hls_env],
         command = script,
-        execution_requirements = _vendor_exec_requirements(ctx.attr.jobs, remote_host),
+        execution_requirements = _hls_requirements(ctx.attr.jobs),
+        **_tapa_inputs(ctx, ctx.files.srcs + ctx.files.hdrs)
     )
 
     return [DefaultInfo(files = depset([output_file]))]
@@ -405,13 +333,16 @@ _TAPA_EXEC_ATTRS = {
     ),
 }
 
+_TAPA_KERNEL_ATTRS = dict(_TAPA_EXEC_ATTRS, **{
+    "srcs": attr.label_list(allow_files = [".cpp"], mandatory = True),
+    "hdrs": attr.label_list(allow_files = True),
+    "include": attr.label_list(allow_files = True),
+    "top_name": attr.string(mandatory = True),
+})
+
 _tapa_reuse_work_dir_xo = rule(
     implementation = _tapa_reuse_work_dir_xo_impl,
-    attrs = dict(_TAPA_EXEC_ATTRS, **{
-        "srcs": attr.label_list(allow_files = [".cpp"], mandatory = True),
-        "hdrs": attr.label_list(allow_files = True),
-        "include": attr.label_list(allow_files = True),
-        "top_name": attr.string(mandatory = True),
+    attrs = dict(_TAPA_KERNEL_ATTRS, **{
         "part_num": attr.string(default = XILINX_PART_NUM),
         "clock_period": attr.string(default = DEFAULT_CLOCK_PERIOD),
     }),
@@ -419,11 +350,7 @@ _tapa_reuse_work_dir_xo = rule(
 
 _tapa_xo = rule(
     implementation = _tapa_xo_impl,
-    attrs = dict(_TAPA_EXEC_ATTRS, **{
-        "srcs": attr.label_list(allow_files = [".cpp"], mandatory = True),
-        "hdrs": attr.label_list(allow_files = True),
-        "include": attr.label_list(allow_files = True),
-        "top_name": attr.string(mandatory = True),
+    attrs = dict(_TAPA_KERNEL_ATTRS, **{
         "custom_rtl_files": attr.label_list(allow_files = True),
         "platform_name": attr.string(),
         "output_file": attr.output(),
@@ -458,14 +385,12 @@ def _tapa_slash_link_impl(ctx):
     if not ctx.attr.output_name.endswith(".vbin"):
         fail("output_name must end in .vbin")
 
-    tapa_cli = ctx.executable.tapa_cli
     package = ctx.file.package
     connectivity = ctx.file.connectivity
     work_dir = ctx.actions.declare_directory(ctx.attr.name + ".tapa")
     vbin = ctx.actions.declare_file(ctx.attr.output_name)
     metrics = ctx.actions.declare_file(ctx.attr.name + "/link-metrics.json")
-    remote_host = _remote_host_flag()
-    command = [tapa_cli.path, "--work-dir", work_dir.path] + _remote_tapa_args(ctx, remote_host) + [
+    command = _tapa_args(ctx, work_dir) + [
         "link",
         "--package",
         package.path,
@@ -479,13 +404,8 @@ def _tapa_slash_link_impl(ctx):
     if ctx.attr.sim:
         command.append("--sim")
 
-    inputs = [package, connectivity]
-    if ctx.file.ssh_key:
-        inputs.append(ctx.file.ssh_key)
     ctx.actions.run_shell(
         outputs = [work_dir, vbin, metrics],
-        inputs = inputs,
-        tools = [tapa_cli, ctx.executable.vitis_hls_env],
         command = "set -euo pipefail\n{}\nmkdir -p {}\ncp {} {}".format(
             " ".join([sh_quote(arg) for arg in [ctx.executable.vitis_hls_env.path] + command]),
             sh_quote(metrics.dirname),
@@ -494,10 +414,8 @@ def _tapa_slash_link_impl(ctx):
         ),
         mnemonic = "TapaSlashLink",
         use_default_shell_env = True,
-        execution_requirements = {"requires-network": "1"} if remote_host else {
-            "resources:cpu:{}".format(ctx.attr.jobs): "",
-            "resources:memory:{}".format(8192 if ctx.attr.sim else 24576): "",
-        },
+        execution_requirements = _exec_requirements(ctx.attr.jobs, 8192 if ctx.attr.sim else 24576),
+        **_tapa_inputs(ctx, [package, connectivity])
     )
     return [
         DefaultInfo(files = depset([vbin])),
