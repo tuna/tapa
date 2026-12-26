@@ -241,9 +241,9 @@ class async_mmap : public mmap<T> {
  private:
   friend struct internal::memory_crossing;
 
-  template <typename Beat>
+  template <typename Beat, typename Returned>
   void relay_reads(ostream<burst>& requests, istream<Beat>& data,
-                   const std::function<bool()>& returned) {
+                   const Returned& returned) {
     istream<burst> addresses(read_addr);
     ostream<T> results(read_data);
     int64_t requested = 0;
@@ -270,10 +270,9 @@ class async_mmap : public mmap<T> {
     }
   }
 
-  template <typename Wire>
+  template <typename Wire, typename Returned>
   void relay_writes(ostream<internal::write_beat<Wire>>& requests,
-                    istream<uint32_t>* responses,
-                    const std::function<bool()>& returned) {
+                    istream<uint32_t>* responses, const Returned& returned) {
     using Beat = internal::write_beat<Wire>;
     istream<burst> addresses(write_addr);
     istream<T> data(write_data);

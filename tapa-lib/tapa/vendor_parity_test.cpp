@@ -29,10 +29,12 @@
 #include <ap_int.h>
 #endif
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -212,8 +214,9 @@ TEST(VendorParity, SignedMemoryWrites) {
   mem.write_data.write(data);
 
   std::vector<internal::recorded_invoke> tasks;
+  const auto done = std::make_shared<std::atomic<bool> >(true);
   const internal::memory_crossing crossing{
-      {0, {}, {}, "writes", {}}, false, [] { return true; }, tasks};
+      {0, {}, {}, "writes", {}}, false, done, tasks};
   ASSERT_TRUE(crossing.bind(mem));
   ASSERT_EQ(tasks.size(), 1);
   tasks[0].functor();

@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -132,7 +133,7 @@ struct recorded_invoke {
 struct memory_crossing {
   const frt::MemoryCrossing& port;
   bool mover;
-  const std::function<bool()>& returned;
+  const std::shared_ptr<std::atomic<bool>>& done;
   std::vector<recorded_invoke>& out;
 
   template <typename T>
@@ -148,13 +149,6 @@ struct memory_crossing {
   }
 
  private:
-  template <typename U>
-  static auto channel(const std::string& name) {
-    auto queue = std::make_shared<stream<U, 64>>();
-    queue->set_name(name);
-    return queue;
-  }
-
   // Each direction sends requests to its mover. Read data or optional
   // write acknowledgements travel back over a second channel.
   template <bool Write, typename T>
@@ -164,38 +158,38 @@ struct memory_crossing {
     using Request =
         std::conditional_t<Write, write_beat<memory_beat<T>>, burst>;
     using Reply = std::conditional_t<Write, uint32_t, memory_beat<T>>;
-    auto requests = channel<Request>(name);
-    auto replies =
-        Write && port.write_responses.empty()
-            ? nullptr
-            : channel<Reply>(Write ? port.write_responses : port.read_data);
+    stream<Request, 64> requests;
+    requests.set_name(name);
+    std::optional<stream<Reply, 64>> replies;
+    if (!Write || !port.write_responses.empty())
+      replies.emplace().set_name(Write ? port.write_responses : port.read_data);
     auto add = [&](bool reads_requests, std::function<void()> run) {
       std::vector<stream_use> uses(replies ? 2 : 1);
-      uses[0] = stream_access::use(*requests, reads_requests);
+      uses[0] = stream_access::use(requests, reads_requests);
       if (replies) uses[1] = stream_access::use(*replies, !reads_requests);
       out.push_back({false, std::move(run), std::move(uses), {}});
     };
-    if (returned) {
-      add(false,
-          [task = mem, requests, replies, returned = returned]() mutable {
-            if constexpr (Write) {
-              task.template relay_writes<memory_beat<T>>(
-                  *requests, replies.get(), returned);
-            } else {
-              task.relay_reads(*requests, *replies, returned);
-            }
-          });
+    if (done) {
+      add(false, [task = mem, requests, replies, done = done]() mutable {
+        auto returned = [&] { return done->load(std::memory_order_acquire); };
+        if constexpr (Write) {
+          task.template relay_writes<memory_beat<T>>(
+              requests, replies ? &*replies : nullptr, returned);
+        } else {
+          task.relay_reads(requests, *replies, returned);
+        }
+      });
     }
     if (mover) {
-      add(true, [buffer = mmap<T>(mem), requests, replies] {
+      add(true, [buffer = mmap<T>(mem), requests, replies]() mutable {
         auto server = async_mmap<T>::unscheduled(buffer);
         server.serve_while([&](async_mmap<T>& memory) {
           if constexpr (!Write) {
-            serve_reads(memory, *requests, *replies);
+            serve_reads(memory, requests, *replies);
           } else if (replies) {
-            serve_writes(memory, *requests, *replies);
+            serve_writes(memory, requests, *replies);
           } else {
-            serve_writes(memory, *requests);
+            serve_writes(memory, requests);
           }
         });
       });

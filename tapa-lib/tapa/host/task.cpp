@@ -290,16 +290,15 @@ void cross_memories(recorded_invoke& invoke,
   if (ports.empty()) return;
   // All bridges of a task see the same return, irrespective of the number
   // of ports or the directions used on each port.
-  std::function<bool()> returned;
-  if (mode != frt::AieSimulation::kLive) {
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    returned = [done] { return done->load(std::memory_order_acquire); };
+  const auto done = mode == frt::AieSimulation::kLive
+                        ? nullptr
+                        : std::make_shared<std::atomic<bool>>(false);
+  if (done)
     invoke.on_return.push_back(
         [done] { done->store(true, std::memory_order_release); });
-  }
   for (const auto& port : ports) {
     const memory_crossing crossing{port, mode != frt::AieSimulation::kNone,
-                                   returned, added};
+                                   done, added};
     if (!invoke.memories || !invoke.memories->bind(crossing)) {
       LOG(FATAL) << "the compiler expects AI Engine async_mmap parameter "
                  << port.param << " here; rebuild the kernel from this source";
