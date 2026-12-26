@@ -102,7 +102,7 @@ struct ConstantArg {
   uint32_t width;
 };
 struct NamedArg {
-  // The port or indexed call owns the spelling. A scalar has no lane,
+  // The port or graph owns the spelling. A scalar has no lane,
   // a subscript selects one, and a slice wraps through the source array.
   const std::string& base;
   uint32_t first = 0, channels = 0;

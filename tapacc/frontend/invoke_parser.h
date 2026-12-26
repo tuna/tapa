@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -21,22 +22,25 @@ namespace tapa::cc {
 // shift the source positions between TUs. Only replay needs the original
 // expressions for type checks and diagnostics.
 struct InvokeArguments {
+  // The graph owns each local spelling once. The same name identifies
+  // its declaration or copied array cursor across translation units.
+  using Names = std::set<std::string>;
   using Positions = llvm::SmallDenseMap<const clang::VarDecl*, int64_t>;
   using Operands = llvm::SmallVector<const clang::Expr*>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
                   const clang::FunctionDecl* callee, Positions& positions,
-                  Operands* operands = nullptr);
+                  Names& names, Operands* operands = nullptr);
 
   // A parent parameter is identified by position, a local channel by its
   // declaration in the upper body. A fixed lane belongs to that endpoint.
   // Only a whole array handed out in order needs a cursor. References share
   // the original cursor, while a copied handle advances independently.
   struct Named {
-    using Declaration = std::variant<unsigned, std::string>;
+    using Declaration = std::variant<unsigned, const std::string*>;
     Declaration declaration;
     std::optional<uint32_t> lane;
-    std::string cursor;
+    const std::string* cursor = nullptr;
     std::optional<uint32_t>
         channels;  // Present for arrays, including empty ones.
     int64_t depth = 0;

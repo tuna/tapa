@@ -252,7 +252,8 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
           {Bind(callee),
            PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
            invoke->getNumArgs(),
-           InvokeArguments(invoke, func, callee, positions)});
+           InvokeArguments(invoke, func, callee, positions,
+                           builder_.argument_names_)});
       const auto& edge = invokes.back();
       if (single && edge.args.step < 0 && edge.args.Count())
         detached.insert(&edge.callee);

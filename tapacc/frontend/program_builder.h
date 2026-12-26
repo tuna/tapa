@@ -295,6 +295,7 @@ class ProgramBuilder {
   std::deque<TranslationUnit> units_;
   // Only ports renamed across declarations need a shared spelling.
   std::deque<Port::Prototype> prototypes_;
+  InvokeArguments::Names argument_names_;
 
   // A declaration-only TU can carry an annotation for a task defined elsewhere.
   template <typename T>

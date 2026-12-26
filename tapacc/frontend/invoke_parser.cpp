@@ -1,9 +1,9 @@
 #include "invoke_parser.h"
 
 #include <limits>
-#include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -161,8 +161,12 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
 // bad binding, after task discovery, arity and target selection.
 InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
                                         const clang::FunctionDecl* caller,
-                                        clang::QualType type) {
+                                        clang::QualType type,
+                                        InvokeArguments::Names& names) {
   auto& ctx = caller->getASTContext();
+  const auto name = [&](const clang::ValueDecl* decl) {
+    return &*names.insert(decl->getNameAsString()).first;
+  };
   InvokeArguments::Named binding;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> aliases;
   auto source = GetNamedSource(arg);
@@ -180,8 +184,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     if (!alias) break;
     if (!aliases.insert(var).second) return &kNoStream;
     if (!var->getType()->isReferenceType() && !binding.lane &&
-        binding.cursor.empty() && IsChannelArray(source->kind))
-      binding.cursor = var->getNameAsString();
+        !binding.cursor && IsChannelArray(source->kind) && var->getIdentifier())
+      binding.cursor = name(var);
     source = alias;
   }
   if (stream && !source) return &kUnbound;
@@ -198,7 +202,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
       return binding;
     }
     if (stream && !IsStreamInstance(kind)) return &kNoStream;
-    binding.declaration = decl->getNameAsString();
+    binding.declaration = name(decl);
     binding.depth = StreamDepth(decl, kind);
     // Only language constants may fold from a declaration. A scoped enum
     // cannot promote to an integer but can bind its own type directly.
@@ -224,7 +228,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
                                  const clang::FunctionDecl* callee,
-                                 Positions& positions, Operands* operands) {
+                                 Positions& positions, Names& names,
+                                 Operands* operands) {
   const unsigned arity = invoke->getNumArgs();
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
@@ -296,7 +301,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (type->isDependentType()) continue;
     const bool stream = IsStreamInterface(ClassifyTapaType(type));
     if (stream || kind != TapaKind::kSeq) {
-      binding = ResolveBinding(arg, stream, caller, type);
+      binding = ResolveBinding(arg, stream, caller, type, names);
       continue;
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
@@ -348,7 +353,7 @@ struct UpperTaskContext {
     uint64_t input = 0, output = 0, memory = 0;
     bool handed_on = false;
   };
-  std::map<InvokeArguments::Named::Declaration, Access> accesses{};
+  std::unordered_map<InvokeArguments::Named::Declaration, Access> accesses{};
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -543,7 +548,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const bool whole = IsMmapArray(kind);
   static const std::string unnamed;
   const auto& base = parent  ? uc.task.ports.at(*parent).name
-                     : named ? std::get<std::string>(named->declaration)
+                     : named ? *std::get<const std::string*>(named->declaration)
                              : unnamed;
   const bool indexed = named && named->lane;
   NamedArg bound = indexed ? NamedArg{base, *named->lane, 1} : NamedArg{base};
@@ -578,8 +583,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;
     if (!whole) {
-      auto& access = named->cursor.empty() ? uc.accesses[named->declaration]
-                                           : uc.accesses[named->cursor];
+      auto& access =
+          uc.accesses[named->cursor ? named->cursor : named->declaration];
       auto& cursor = !stream               ? access.memory
                      : IsInputStream(kind) ? access.input
                                            : access.output;
@@ -746,7 +751,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
     if (!call.callee) continue;
     InvokeArguments::Operands operands;
     InvokeArguments args(call.invoke, source.decl, call.callee, positions,
-                         &operands);
+                         argument_names_, &operands);
     if (next == edges.end() || &next->callee != tu.Lookup(call.callee) ||
         next->arity != call.invoke->getNumArgs() || !(next->args == args)) {
       complete = false;
