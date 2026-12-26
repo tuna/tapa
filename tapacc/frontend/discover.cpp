@@ -7,6 +7,7 @@
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #include "classify.h"
 
@@ -184,15 +185,11 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
 }
 
 const clang::Stmt* LoopBody(const clang::Stmt* stmt) {
-  if (const auto* s = llvm::dyn_cast<clang::DoStmt>(stmt)) return s->getBody();
-  if (const auto* s = llvm::dyn_cast<clang::ForStmt>(stmt)) return s->getBody();
-  if (const auto* s = llvm::dyn_cast<clang::WhileStmt>(stmt)) {
-    return s->getBody();
-  }
-  if (const auto* s = llvm::dyn_cast<clang::CXXForRangeStmt>(stmt)) {
-    return s->getBody();
-  }
-  return nullptr;
+  return llvm::TypeSwitch<const clang::Stmt*, const clang::Stmt*>(stmt)
+      .Case<clang::DoStmt, clang::ForStmt, clang::WhileStmt,
+            clang::CXXForRangeStmt>(
+          [](const auto* loop) { return loop->getBody(); })
+      .Default(nullptr);
 }
 
 }  // namespace tapa::cc
