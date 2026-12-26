@@ -7,6 +7,7 @@
 
 #include "tapa/host/fixed.h"
 
+#include <array>
 #include <limits>
 #include <sstream>
 #include <type_traits>
@@ -44,40 +45,23 @@ TEST(FixedTest, ShapeConstants) {
   EXPECT_EQ((fixed<8, -4>::fwidth), 12);
 }
 
-// Quantization discards fractional bits the target cannot hold. Each mode is
-// checked on the same two values: +0.5 ulp and -0.5 ulp of the target, which
-// is where the modes differ.
+// One ulp is 1/16. Sample +0.5 and -0.5 ulp, a tie above the odd
+// integer 1, and 0.8 ulp to distinguish rounding from truncation.
+template <q_mode Mode>
+auto QuantizedSamples() {
+  using T = fixed<8, 4, Mode>;
+  return std::array{T(0.03125).V, T(-0.03125).V, T(0.09375).V, T(0.05).V};
+}
+
 TEST(FixedTest, QuantizationModes) {
-  // Source: 1/32 and -1/32 exactly. Target ulp is 1/16, so both are ties.
-  const double up = 0.03125;
-  const double down = -0.03125;
-
-  EXPECT_EQ((fixed<8, 4, q_mode::trn>(up).V), i<8>(0));
-  EXPECT_EQ((fixed<8, 4, q_mode::trn>(down).V), i<8>(-1));  // toward -inf
-
-  EXPECT_EQ((fixed<8, 4, q_mode::trn_zero>(up).V), i<8>(0));
-  EXPECT_EQ((fixed<8, 4, q_mode::trn_zero>(down).V), i<8>(0));
-
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd>(up).V), i<8>(1));  // ties toward +inf
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd>(down).V), i<8>(0));
-
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_zero>(up).V), i<8>(0));
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_zero>(down).V), i<8>(0));
-
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_min_inf>(up).V), i<8>(0));
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_min_inf>(down).V), i<8>(-1));
-
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_inf>(up).V), i<8>(1));
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_inf>(down).V), i<8>(-1));
-
-  // Ties to even: 0.5 ulp above 0 goes to 0, above 1 goes to 2.
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_conv>(up).V), i<8>(0));
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_conv>(0.09375).V), i<8>(2));  // 1.5 ulp
-
-  // Away from a tie every rounding mode agrees.
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd>(0.05).V), i<8>(1));
-  EXPECT_EQ((fixed<8, 4, q_mode::rnd_conv>(0.05).V), i<8>(1));
-  EXPECT_EQ((fixed<8, 4, q_mode::trn>(0.05).V), i<8>(0));
+  using Raw = std::array<i<8>, 4>;
+  EXPECT_EQ(QuantizedSamples<q_mode::trn>(), (Raw{0, -1, 1, 0}));
+  EXPECT_EQ(QuantizedSamples<q_mode::trn_zero>(), (Raw{0, 0, 1, 0}));
+  EXPECT_EQ(QuantizedSamples<q_mode::rnd>(), (Raw{1, 0, 2, 1}));
+  EXPECT_EQ(QuantizedSamples<q_mode::rnd_zero>(), (Raw{0, 0, 1, 1}));
+  EXPECT_EQ(QuantizedSamples<q_mode::rnd_min_inf>(), (Raw{0, -1, 1, 1}));
+  EXPECT_EQ(QuantizedSamples<q_mode::rnd_inf>(), (Raw{1, -1, 2, 1}));
+  EXPECT_EQ(QuantizedSamples<q_mode::rnd_conv>(), (Raw{0, 0, 2, 1}));
 }
 
 TEST(FixedTest, OverflowModes) {
