@@ -169,6 +169,14 @@ from proving a tie-off. Missing activity pins keep the channel live.
 Editing a local copy of each upper task keeps wiring independent of
 emission order and repeated generation.
 
+A bridge normally connects to its user through wires such as
+`mem_read_addr__din`. A scalar, child instance or local stream can
+already own those names. In that case the compiler moves the whole
+FIFO bundle to a private prefix shared by both ends. A ring mover also
+gets separate FIFO wires when an ordinary memory has the same name
+as the mover, such as `out_ring` for a ring on `out`. The public AXI
+interfaces and bridge instance names stay unchanged.
+
 The `async_mmap` bridge transfers one element per AXI beat. The three-bit
 `ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
 count, so graph validation caps an element at 128 bytes (1024 bits).

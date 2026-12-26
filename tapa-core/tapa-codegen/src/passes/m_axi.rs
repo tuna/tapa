@@ -95,8 +95,8 @@ pub(crate) fn wire_prefix(name: &str) -> String {
 }
 
 /// Public masters, existing AXI pins and user instances take precedence
-/// over private crossbar slaves and their bridges. Numbered masters end
-/// in `_<index>`, never `_s<index>`.
+/// over private crossbar slaves and ring movers. Numbered masters end
+/// in `_<index>`, never `_s<index>` or `_ring`.
 pub(super) fn reserved_names<'a>(
     task: &tapa_ir::Task,
     fixed: impl Iterator<Item = &'a str>,
@@ -105,7 +105,7 @@ pub(super) fn reserved_names<'a>(
         .ports
         .iter()
         .filter(|p| {
-            p.name.contains("_s")
+            (p.name.contains("_s") || p.name.ends_with("_ring"))
                 && (p.ring.is_some() || p.cat.is_mmap_like() && p.chan_count.is_none())
         })
         .map(|p| wire_prefix(&p.name));

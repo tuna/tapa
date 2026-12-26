@@ -33,7 +33,7 @@ fn check_instance(
     let ports = child_rtl
         .as_ref()
         .map(|module| ModulePorts::new(module, None, None));
-    let reserved = HashSet::new();
+    let wires = WirePrefixes::default();
     let text = ChildInstance {
         child_name,
         ports: ports.as_ref(),
@@ -46,7 +46,7 @@ fn check_instance(
         |port, parent| {
             [ChildMmap {
                 parent,
-                reserved: &reserved,
+                wires: &wires,
                 interface: child_memory_interface(None, port, None),
                 prefix: m_axi::wire_prefix(parent),
                 data_width: 64,

@@ -4,6 +4,7 @@
 //! (`mem_read_addr_s_din`, `mem_read_data_s_dout`, etc.).  Parent tasks
 //! connect those channels to the shared AXI fabric through `async_mmap`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::ArgCategory;
@@ -134,6 +135,25 @@ impl EnabledAxiDirections {
             self.read
         } else {
             self.write
+        }
+    }
+}
+
+pub(super) fn bridge_owner(name: &str) -> Option<&str> {
+    fifo_channels().find_map(|ch| name.strip_suffix(channel_info(ch).fifo)?.strip_suffix('_'))
+}
+
+// The routed AXI prefix is already private. Its routed FIFO bases end in
+// `_child`, so the other two suffixes cannot collide with those or each other.
+impl super::WirePrefixes {
+    pub(super) fn bridge_base<'a>(&self, base: &'a str, ring: bool) -> Cow<'a, str> {
+        if self.reserved_bridges.contains(base)
+            || ring && self.reserved_axi.contains(&super::m_axi::wire_prefix(base))
+        {
+            let owner = if ring { "ring" } else { "async" };
+            Cow::Owned(format!("{}{base}_{owner}", self.axi))
+        } else {
+            Cow::Borrowed(base)
         }
     }
 }
@@ -392,7 +412,8 @@ impl Bridge {
         module: &mut Declarations<'_>,
         bridge_base: &str,
         bus: &str,
-        child: Option<(&str, u32, String)>,
+        child: Option<(&str, u32)>,
+        instance_name: String,
         reset: Expr,
     ) -> Result<(), tapa_rtl::BuilderError> {
         for (wire, bits) in self.signals(bridge_base) {
@@ -400,8 +421,7 @@ impl Bridge {
         }
         let direct = super::m_axi::wire_prefix(bus);
         let ring = child.is_none();
-        let (active, wire_id_width, instance_name) =
-            child.unwrap_or_else(|| (&direct, AXI_ID_WIDTH, format!("{bridge_base}_mmap")));
+        let (active, wire_id_width) = child.unwrap_or((&direct, AXI_ID_WIDTH));
         let data_width = self.data_width;
         let request_width = self.request_width;
         let max_burst_len = 8192_u32
@@ -685,7 +705,8 @@ mod tests {
                 &mut mm.declarations(),
                 "chan",
                 "chan",
-                Some((prefix, AXI_ID_WIDTH, "chan__m_axi".into())),
+                Some((prefix, AXI_ID_WIDTH)),
+                "chan__m_axi".into(),
                 Expr::ident("bridge_reset"),
             )
             .unwrap();

@@ -1,7 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
 use tapa_ir::Arg;
@@ -15,7 +15,9 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, unused_peek};
+use crate::passes::{
+    async_mmap, child_memory_interface, m_axi, passthrough, unused_peek, WirePrefixes,
+};
 use crate::rtl_state::{MMapConnection, MMapSlave};
 use crate::state::ModulePorts;
 
@@ -23,7 +25,7 @@ use crate::state::ModulePorts;
 /// validated M-AXI connection. Only shared buses need ID adaptation.
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
-    reserved: &'a HashSet<String>,
+    wires: &'a WirePrefixes,
     interface: String,
     prefix: String,
     data_width: u32,
@@ -33,7 +35,7 @@ pub(super) struct ChildMmap<'a> {
 pub(super) fn child_memory_lanes<'a, 'rtl>(
     (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
-    reserved: &'a HashSet<String>,
+    wires: &'a WirePrefixes,
     child: Option<&'a ModulePorts<'rtl>>,
 ) -> impl Iterator<Item = ChildMmap<'a>> + use<'a, 'rtl> {
     let parent = conn.arg_name.as_str();
@@ -44,10 +46,10 @@ pub(super) fn child_memory_lanes<'a, 'rtl>(
         .zip(crate::rtl_state::child_memory_channels(slave.channels))
         .map(move |(index, channel)| ChildMmap {
             parent,
-            reserved,
+            wires,
             interface: child_memory_interface(child, &slave.port, channel),
             prefix: if shared_ids.is_some() {
-                m_axi::crossbar_slave_prefix(parent, index, reserved)
+                m_axi::crossbar_slave_prefix(parent, index, &wires.reserved_axi)
             } else {
                 direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
             },
@@ -212,10 +214,11 @@ impl ChildMmap<'_> {
                     return Ok(());
                 };
                 let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
+                let wires = self.wires.bridge_base(base, false);
                 if let Some(bridge) = async_mmap::connect_child(
                     module,
                     child_port,
-                    base,
+                    &wires,
                     &offset_sig,
                     self.data_width,
                     port_args,
@@ -229,13 +232,14 @@ impl ChildMmap<'_> {
                         });
                     let mut name = tapa_ir::async_mmap_bridge_instance_name(bus);
                     if self.shared_ids.is_some() {
-                        name = m_axi::private_name(name, self.reserved);
+                        name = m_axi::private_name(name, &self.wires.reserved_axi);
                     }
                     bridge.instantiate(
                         parent,
-                        base,
+                        &wires,
                         bus,
-                        Some((&self.prefix, width, name)),
+                        Some((&self.prefix, width)),
+                        name,
                         reset.clone(),
                     )?;
                 }

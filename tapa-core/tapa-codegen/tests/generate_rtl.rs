@@ -2604,6 +2604,49 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
     );
 }
 
+/// A memory named `out_ring` and a ring on `out` share a default FIFO
+/// prefix. A scalar can also claim one of their 64-bit request wires.
+#[test]
+fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
+    let output = stream_output("o_s", 32, WritePin::Wire);
+    let leaf =
+        ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!("{output}, input wire ap_clk"));
+    for pin in ["count", "out_ring_read_addr__din"] {
+        let [mut top, mut copy] = async_copy_tasks("out_ring", "mem", 1);
+        top.1["ports"] = json!([
+            top.1["ports"][0],
+            {"cat": "scalar", "name": pin, "type": "uint64_t", "width": 64},
+            {"cat": "ostream", "name": "out", "type": "int", "width": 32, "ring": 4}
+        ]);
+        top.1["fifos"]["out"] = json!({"produced_by": ["copy", 0]});
+        top.1["tasks"]["copy"][0]["args"]["o"] = json!({"arg": "out", "cat": "ostream"});
+        copy.1["ports"].as_array_mut().unwrap().push(json!({
+            "cat": "ostream", "name": "o", "type": "int", "width": 32, "frame": 4
+        }));
+        let source = module_src("top", &[HANDSHAKE, &format!("input wire [63:0] {pin}")]);
+        let graph = design("top", "xilinx-vitis", [top, copy]);
+        let manifest = run_manifest(graph, &[&source, &leaf]);
+        let rtl = rtl_file(&manifest, "top.v");
+        let address = |port: &str| rtl.rsplit_once(port).unwrap().1.split_once(')').unwrap().0;
+        let read = address(".mem_read_addr_s_din(");
+        let write = address(".write_addr_din(");
+        assert_ne!(read, pin);
+        assert_eq!(rtl.matches(&format!(".write_addr_din({write})")).count(), 2);
+        check(
+            rtl,
+            &[
+                &format!("input wire [63:0] {pin}"),
+                &format!("wire [63:0] {read};"),
+                &format!("wire [95:0] {write};"),
+                &format!(".read_addr_din({read})"),
+                ") out_ring__m_axi (",
+                ") out_ring_mmap (",
+            ],
+            &[&format!(".read_addr_din({pin})")],
+        );
+    }
+}
+
 #[test]
 fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge() {
     let prog = design("top", "xilinx-hls", async_copy_tasks("mem", "mem", 2));

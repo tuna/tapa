@@ -98,11 +98,13 @@ fn checked_children(
 
 /// Private nets can move. Task ports, retained declarations and physical
 /// instance names must keep their spelling for RTL users and the floorplan.
+#[derive(Default)]
 struct WirePrefixes {
     child: String,
     control: String,
     axi: String,
     reserved_axi: HashSet<String>,
+    reserved_bridges: HashSet<String>,
     plios: BTreeMap<String, PrivatePlio>,
 }
 
@@ -138,6 +140,17 @@ fn wire_prefixes(
     let control = fresh("__tapa_control_");
     let axi = fresh("__tapa_axi_");
     let child = fresh("__tapa_child_");
+    // A private FIFO uses `<memory>_<channel>__<pin>`. A declaration
+    // can claim a pin, a child can own the double-underscore prefix and
+    // a local stream ending in an underscore can claim the whole bundle.
+    let reserved_bridges = names
+        .clone()
+        .filter_map(|name| name.rsplit_once("__").map(|(base, _)| base))
+        .chain(bases.iter().map(String::as_str))
+        .chain(task.fifos.keys().filter_map(|name| name.strip_suffix('_')))
+        .filter_map(async_mmap::bridge_owner)
+        .map(sanitize_array_name)
+        .collect();
     // Keep public AXIS pins, child instances and local FIFO names fixed.
     // Only the adapter and its element stream belong to codegen.
     let mut plios = BTreeMap::new();
@@ -204,6 +217,7 @@ fn wire_prefixes(
         control,
         axi,
         reserved_axi,
+        reserved_bridges,
         plios,
     }
 }
@@ -307,6 +321,7 @@ pub fn instrument_task(
         &rings,
         pins.as_mut().zip(source),
         &ring_channels,
+        &wires,
     )?;
     if let Some(mut pins) = pins {
         m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires.reserved_axi)?;

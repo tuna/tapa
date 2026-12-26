@@ -65,6 +65,7 @@ pub(super) fn instantiate_rings(
     rings: &[Ring],
     mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     channels: &BTreeMap<&str, RingChannel>,
+    wires: &super::WirePrefixes,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.graph;
     for ring in rings {
@@ -96,9 +97,17 @@ pub(super) fn instantiate_rings(
         for pin in super::m_axi::build_m_axi_ports(&memory, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH) {
             mm.require_port(pin)?;
         }
-        let bridge = format!("{name}_ring");
+        let mover = format!("{name}_ring");
+        let bridge = wires.bridge_base(&mover, true);
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
-        interface.instantiate(mm, &bridge, &memory, None, Expr::ident(HANDSHAKE_RST))?;
+        interface.instantiate(
+            mm,
+            &bridge,
+            &memory,
+            None,
+            format!("{mover}_mmap"),
+            Expr::ident(HANDSHAKE_RST),
+        )?;
         let drained = drained_name(&ring.port);
         if !ring.input {
             mm.require_wire(&drained, 1)?;
@@ -141,7 +150,7 @@ pub(super) fn instantiate_rings(
         ports.push(PortArg::new("drained", done));
         ports.extend(interface.user_portargs(&bridge));
         mm.add_instance(
-            ModuleInstance::new("frame_ring", format!("{name}_ring"))
+            ModuleInstance::new("frame_ring", mover)
                 .with_params(ring_params(ring, width, plain))
                 .with_ports(ports),
         );
