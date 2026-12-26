@@ -320,28 +320,27 @@ struct UpperTaskContext {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
   }
 
-  void MarkEndpoint(std::string name, const unsigned* port,
+  void MarkEndpoint(const Arg& binding, const unsigned* port,
                     std::optional<uint32_t> lane, const Endpoint& endpoint,
                     clang::SourceLocation loc) {
+    const auto channel = endpoint.port.second.value_or(0);
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
-      if (!body.forwarded.emplace(PortIndex{*port, lane}, endpoint).second) {
-        ErrorAt(ctx, loc,
-                "stream port '%0' is passed to more than one task; a "
-                "stream has exactly one reader and one writer")
-            << name;
-      }
-      return;
+      const PortIndex key{*port, lane ? lane : binding.IndexAt(channel)};
+      if (body.forwarded.try_emplace(key, endpoint).second) return;
+      return ErrorAt(ctx, loc,
+                     "stream port '%0' is passed to more than one task; a "
+                     "stream has exactly one reader and one writer")
+          .AddString(binding.NameAt(channel));
     }
+    auto name = binding.NameAt(channel);
     const auto it = port ? body.streams.try_emplace(std::move(name)).first
                          : body.streams.find(name);
-    if (it == body.streams.end()) {
-      ErrorAt(ctx, loc, "stream '%0' has no channel in the parent task")
-          << name;
-      return;
-    }
-    const bool input = IsInputStream(endpoint.Formal().kind);
+    if (it == body.streams.end())
+      return ErrorAt(ctx, loc, "stream '%0' has no channel in the parent task")
+          .AddString(name);
+    const bool input = IsInputStream(binding.formal.kind);
     auto& side = input ? it->second.consumed_by : it->second.produced_by;
     if (side) {
       ErrorAt(ctx, loc, "tapa::stream '%0' %1 more than once")
@@ -560,8 +559,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (stream) {
     for (uint32_t channel = 0; channel < param.channels; ++channel) {
       if (IsStreamArrayPort(kind)) endpoint.port.second = channel;
-      const auto index = source_lane ? source_lane : bound.IndexAt(channel);
-      uc.MarkEndpoint(bound.NameAt(channel), parent, index, endpoint, loc);
+      uc.MarkEndpoint(bound, parent, source_lane, endpoint, loc);
       if (uc.HasFatalError()) return;
     }
   }
