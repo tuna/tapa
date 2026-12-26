@@ -1,29 +1,58 @@
-# Welcome
+<a id="welcome"></a>
 
-TAPA is a task-parallel HLS framework that compiles C++ dataflow programs to Verilog RTL for Xilinx FPGAs, with software simulation requiring no FPGA hardware.
+# TAPA documentation
 
-*C++ source → `tapa compile` → RTL (.xo) → Vitis v++ → FPGA bitstream*
+TAPA is a high-level synthesis (HLS) framework for AMD Xilinx FPGAs.
+You write C++ functions, launch them as concurrent tasks, and connect them
+with typed streams and memory interfaces. Test the graph on a CPU, then
+synthesize the same kernel into Verilog RTL.
 
-## Sponsors
+## Start with a CPU
 
-| | Sponsor | Contribution |
-| :---: | --- | --- |
-| <img src="https://tuna.moe/assets/img/logo-small-dark@2x.png" alt="TUNA" width="96"> | [Tsinghua University TUNA Association](https://tuna.moe/) | Compute infrastructure and community maintenance |
-| <img src="https://upload.wikimedia.org/wikipedia/en/8/87/Kimi-logo-2025.png" alt="Moonshot Kimi" width="96"> | [Moonshot AI — Kimi](https://www.moonshot.ai/) | AI model tokens for development |
+A Linux machine and `g++` are enough for the first run. Leave the FPGA and
+vendor tools for the hardware steps.
+
+1. [Install TAPA](start/installation.md) and check the version.
+2. [Run vector addition](start/first-run.md). Build the host and kernel,
+   check for `PASS!` and inspect the four tasks the compiler found.
+3. [Trace four values](start/first-debug.md) through the streams.
+4. [Change the design in Lab 1](tutorials/lab-01-vadd.md) or
+   [build the RTL](start/full-compilation.md).
 
 ## Choose your path
 
-- **New to FPGA?** → [Your First Run](start/first-run.md)
-- **Migrating from Vitis HLS?** → [Lab 3: Migrating from Vitis HLS](tutorials/lab-03-vitis-hls.md)
-- **Already know FPGA?** → [How-To Guides](howto/software-simulation.md) (start with software simulation)
+| If you want to… | Start here |
+|---|---|
+| Understand how C++ becomes hardware | [Programming model](concepts/programming-model.md) · [Compilation stages](concepts/compile-pipeline.md) |
+| Port an existing kernel | [Migrate from Vitis HLS](tutorials/lab-03-vitis-hls.md) · [Custom RTL](tutorials/lab-04-custom-rtl.md) |
+| Learn from working designs | [Five labs](tutorials/learning-path.md) · [Examples and benchmarks](tutorials/examples-catalog.md) |
+| Verify a kernel before linking | [Fast RTL cosimulation](howto/fast-cosim.md) · [Vitis hardware emulation](howto/vitis-cosim.md) |
+| Target a board | [Alveo U-series](howto/build-and-run.md) · [V80](howto/v80.md) · [AI Engine](howto/aie.md) |
+| Improve throughput or timing | [Performance tuning](howto/performance-tuning.md) · [Floorplanning](howto/floorplan.md) |
+| Work on the compiler | [Build from source](developer/build.md) · [Architecture](developer/architecture.md) · [Contribute](developer/contributing.md) |
 
 ## Most common tasks
 
-- [Installation](start/installation.md)
-- [Your First Run](start/first-run.md)
-- [Fast Hardware Simulation](howto/fast-cosim.md)
-- [Floorplan for Timing Closure](howto/floorplan.md)
-- [Build & Deploy xclbin](howto/build-and-run.md)
-- [Debug a Deadlock](troubleshoot/deadlocks-and-hangs.md)
+- **Look up a symbol** in the [C++ quick reference](reference/cheatsheet.md)
+  or the [full C++ API](reference/api.md).
+- **Find a flag or report** in the [CLI](reference/cli.md),
+  [runtime flags](reference/runtime-flags.md) or [output files](reference/output-files.md).
+- **Unblock a run** with [common errors](troubleshoot/common-errors.md),
+  [deadlocks](troubleshoot/deadlocks-and-hangs.md) or
+  [cosimulation issues](troubleshoot/cosim-issues.md).
 
-**Next step:** [Installation](start/installation.md)
+## Match the manual to your build
+
+This manual follows the [main branch](https://github.com/tuna/tapa).
+The installer uses [published releases](https://tapa.build/releases/).
+Check `tapa --version` and `tapa <command> --help` if your installation
+differs. The `docs` folder under each Git tag records that release's
+manual. For help, [report a reproducible issue](developer/contributing.md#reporting-issues).
+
+## Sponsors
+
+[UCLA VAST](https://vast.cs.ucla.edu/) led the original research and
+provided FPGA access. [Tsinghua University TUNA Association](https://tuna.moe/)
+provides infrastructure and community maintenance.
+[Moonshot AI](https://www.moonshot.ai/) provides Kimi model tokens for development.
+See the [papers and application designs](reference/publications.md).

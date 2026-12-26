@@ -1,180 +1,179 @@
 # Installation
 
-**Purpose:** Install TAPA on your development machine.
-
-**When to use this:** Setting up TAPA for the first time.
+Install the published Linux x86-64 release as your normal user. You can
+run the first example without a board, a Vitis installation or a license
+server.
 
 ## What you need
 
-| Dependency | Version | Notes |
-|------------|---------|-------|
-| GNU C++ Compiler (`g++`) | 7.5.0 or newer | Required for software simulation and host builds |
-| Xilinx Vitis | 2022.2 or newer | Required for RTL synthesis and bitstream generation, not software simulation |
-| CBC | Any compatible release | Required only for floorplanning; install the `cbc` binary on `PATH` |
-| XRT | Match your Vitis platform | Runs a Vitis `.xclbin` in hardware emulation or on the board |
-| SLASH runtime | See [V80 prerequisites](../howto/v80.md#prerequisites) | A hardware `.vbin` uses the SLASH driver, `vrtd`, and `libvrtd`. A simulation `.vbin` uses `libzmq.so.5`. |
-| Verilator | 5.044 or newer | Optional fast-cosimulation backend; xsim is the default |
-
-TAPA has been tested on the following operating systems:
-
-| OS | Minimum version | Notes |
-|----|-----------------|-------|
-| Ubuntu | 18.04 | |
-| Debian | 10 | |
-| Red Hat Enterprise Linux | 9 | Derivatives (AlmaLinux 9+, Rocky Linux 9+) also supported |
-| Amazon Linux | 2023 | |
-| Fedora | 34 | Fedora 39+ may have minor issues due to C library changes and Vitis HLS incompatibility |
+For CPU simulation, check `uname -m` and `g++ --version`. The release
+requires **x86-64 Linux** and **GCC 7.5.0 or newer**. The commands here use
+`curl`, `tar` and `gzip`. [Install missing tools](#install-g) first.
 
 ## Install from release
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuna/tapa/main/install.sh | sh -s -- -q
+curl -fsSL https://tapa.sh | sh -s -- -q
 ```
 
-This installs the latest release. With root privileges, TAPA installs to
-`/opt/tapa` with symlinks in `/usr/local/bin`. Otherwise it installs to
-`~/.tapa` and adds itself to your `PATH` via your shell profile. To update to
-the latest release, run `tapa update` (with `sudo` for a root installation),
-or run the script again. The script extracts the archive beside the
-installation and checks for the executable and its resource directory.
-If extraction or either check fails, you can keep using the installed release.
+This runs the [installer](https://tapa.sh/) and downloads `tapa.tar.gz`
+from [GitHub Releases](https://github.com/tuna/tapa/releases).
+`-q` skips confirmation, including the prompt to replace an existing install.
+Keep personal files outside the installation directory.
 
-To install a specific version:
+| Run as | Installation | Shell changes |
+|---|---|---|
+| Your user | `~/.tapa` | Adds `PATH` and `TAPA_HOME` to existing Bash, Zsh and login profiles |
+| Root | `/opt/tapa` | Creates links in `/usr/local/bin` and sets `TAPA_HOME` in `/etc/profile.d/tapa.sh` when available |
+
+### Inspect the script first
+
+Download a copy, compare it to the [repository source](https://github.com/tuna/tapa/blob/main/install.sh)
+and read it before running it. The interactive form asks you to confirm
+the destination.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuna/tapa/main/install.sh \
-  | TAPA_VERSION=0.1.20261115 sh -s -- -q
+curl -fsSL https://tapa.sh -o install.sh
+less install.sh
+sh install.sh --help
 ```
 
-Releases are available at [github.com/tuna/tapa/releases](https://github.com/tuna/tapa/releases).
+```bash
+sh install.sh
+```
 
-For the default user-local installation, restart your shell after installation so the
-updated `PATH` and `TAPA_HOME` take effect. You can also apply them to the
-current shell with `export PATH="$PATH:$HOME/.tapa/usr/bin"` and
-`export TAPA_HOME="$HOME/.tapa"`.
+To keep your profiles unchanged, use `sh install.sh --no-modify-path`.
+For a separate installation, pass `--target "$HOME/tools/tapa"` as well.
+Use that directory in place of `$HOME/.tapa` in the exports below.
+
+## Verify installation
+
+Open a new terminal. For an immediate check of the default user install in
+the current shell, run these commands.
+
+```bash
+export TAPA_HOME="$HOME/.tapa"
+export PATH="$TAPA_HOME/usr/bin:$PATH"
+tapa --version
+```
+
+Expect `tapa` followed by a version number. If you see an older copy, use
+`command -v tapa` to check which binary your shell found. For a system
+install, just run `tapa --version` in the new terminal.
+
+**Ready to try it?** [Build and run vector addition](first-run.md).
+
+## Pin or update a release
+
+Use the version number from a [published release](https://tapa.build/releases/).
+A nightly `VERSION` on `main` may have no downloadable archive.
+
+```bash
+curl -fsSL https://tapa.sh | TAPA_VERSION=0.1.20261212 sh -s -- -q
+```
+
+For an offline install, download the script and release archive on a
+connected machine. Compare `sha256sum tapa.tar.gz` to the digest for that
+exact version on the [releases page](https://tapa.build/releases/).
+The installer checks the extracted layout. You perform the checksum check
+separately.
+
+```bash
+TAPA_LOCAL_PACKAGE=./tapa.tar.gz sh install.sh
+```
+
+Run `tapa update` to install the latest release, or rerun the one-line
+installer. A system installation may need `sudo tapa update`. Check the
+version again after updating.
 
 ### Recover an interrupted upgrade
 
-If the installer process is killed between moving the old release aside and
-moving the new one into place, the installation path can be missing on restart.
-Once the process has stopped, look in the installation's parent directory
-for `.tapa-install.*/old` (shell installer) or `.tapa-update-*/old`
-(`tapa update`). If the installation path is still missing, move the matching
-`old` directory back to that path. Then retry the upgrade.
+The installer extracts beside the previous installation and checks for
+the executable and resource directory before replacing it. If the process
+was killed during replacement, first confirm it has stopped. When the
+installation path is missing, look in its parent directory for
+`.tapa-install.*/old` (shell installer) or `.tapa-update-*/old`
+(`tapa update`). Move the matching `old` directory back to the missing
+path, then retry the upgrade.
 
 ## Install g++
 
-Install `g++` using the package manager for your OS.
+The release has been tested on the following distributions.
 
 ### Ubuntu / Debian
 
-For Ubuntu 18.04 and newer, or Debian 10 and newer:
+Use Ubuntu 18.04+ or Debian 10+.
 
 ```bash
-sudo apt-get install g++
+sudo apt-get update
+sudo apt-get install g++ curl tar gzip
 ```
 
 ### RHEL / Amazon Linux
 
-For Red Hat Enterprise Linux 9 and newer, derivatives like AlmaLinux 9 and newer
-and Rocky Linux 9 and newer, or Amazon Linux 2023:
+Use RHEL 9+, AlmaLinux 9+, Rocky Linux 9+ or Amazon Linux 2023.
 
 ```bash
-sudo yum install gcc-c++ libxcrypt-compat
+sudo yum install gcc-c++ libxcrypt-compat curl tar gzip
 ```
 
 ### Fedora
 
-For Fedora 34 and newer (see the caveats for Fedora 39+ in the table above):
+Use the same `yum` command on Fedora 34+. Fedora 39 and later may have
+C library compatibility issues with Vitis HLS.
 
-```bash
-sudo yum install gcc-c++ libxcrypt-compat
-```
+## Add tools for hardware workflows
 
-## Install CBC
+| To do this | Add these tools |
+|---|---|
+| [Analyze the C++ graph](../concepts/compile-pipeline.md) | TAPA alone for portable kernels |
+| [Synthesize RTL and build a Vitis bitstream](full-compilation.md) | Vitis 2022.2+ with HLS and Vivado, plus a matching platform for linking |
+| [Check the RTL](../howto/fast-cosim.md) | Vivado xsim (default) or Verilator 5.044+ |
+| [Floorplan a supported device](../howto/floorplan.md) | CBC solver |
+| [Run a Vitis `.xclbin`](../howto/build-and-run.md) | XRT for your platform, including hardware emulation |
+| [Run a V80 `.vbin`](../howto/v80.md#prerequisites) | SLASH driver, `vrtd` and `libvrtd` for hardware, or `libzmq.so.5` for simulation |
 
-Floorplanning (`tapa floorplan`) solves its ILPs with the external
-[CBC](https://github.com/coin-or/Cbc) solver binary, `cbc` on `PATH`; set
-`TAPA_CBC` to the path of a `cbc` elsewhere. Software simulation does not
-need it.
+<a id="ubuntu--debian-1"></a>
+<a id="rhel--fedora"></a>
 
-### Ubuntu / Debian
+### Install CBC
 
-```bash
-sudo apt-get install coinor-cbc
-```
-
-### RHEL / Fedora
-
-```bash
-sudo yum install coin-or-Cbc
-```
-
-On RHEL and its derivatives, enable the repository that provides CBC for your
-distribution (commonly EPEL) if this package is not found.
+On Ubuntu and Debian use `sudo apt-get install coinor-cbc`. On Fedora
+and RHEL use `sudo yum install coin-or-Cbc`. RHEL may require EPEL.
+Check `command -v cbc` or set `TAPA_CBC` to the binary's full path.
 
 ## Running in a container
 
-A minimal base image (for example `ubuntu:24.04`) lacks two things the Xilinx
-tools need. Neither is a TAPA dependency — software simulation works without
-them — but `tapa synth` and cosimulation shell out to Vitis HLS and Vivado,
-and both fail with obscure errors when they are missing.
-
-**A UTF-8 locale.** Vitis HLS aborts with
-`locale::facet::_S_create_c_locale name not valid`:
-
-```bash
-apt-get install -y locales && locale-gen en_US.UTF-8
-export LANG=en_US.UTF-8
-```
-
-**Vivado's runtime libraries.** Vivado fails to start with
-`couldn't load file "libxv_tcltasks.so": libpixman-1.so.0: cannot open shared
-object file`:
-
-```bash
-apt-get install -y libpixman-1-0 libtinfo6 libncurses6 libx11-6 libxext6 \
-  libxrender1 libfontconfig1 libfreetype6
-```
-
-**Versal platforms additionally need `libyaml-0-2`.** Linking against a
-Versal platform rebuilds the PLM firmware, and Vivado's `dtc` fails with
-`libyaml-0.so.2: cannot open shared object file` when the library is
-missing:
-
-```bash
-apt-get install -y libyaml-0-2
-```
-
-Mount the Xilinx installation and the platform repository into the container
-and source the tool settings as usual:
+For vendor tools in a minimal Ubuntu container, mount the tool and platform
+directories when starting the container. Adjust paths to your host.
 
 ```bash
 docker run -it \
   -v /opt/Xilinx:/opt/Xilinx:ro \
   -v /opt/xilinx/platforms:/opt/xilinx/platforms:ro \
   ubuntu:24.04
-source /opt/Xilinx/Vitis/<version>/settings64.sh
 ```
 
-To run a Vitis `.xclbin` on hardware or in hardware emulation, install XRT
-inside the container. Download the XRT `.deb`/`.rpm` for your distribution from the
-[Xilinx download center](https://www.xilinx.com/support/download.html)
-(bundled with the Vitis/XRT unified installer downloads) and install it with
-your package manager, for example `apt-get install ./xrt_*-xrt.deb`.
-
-## Verify installation
+Inside the container, install TAPA and `g++` as above. Add the UTF-8 locale
+for Vitis HLS and the runtime libraries for Vivado. Versal firmware builds
+also need `libyaml-0-2` for `dtc`.
 
 ```bash
-tapa --version
+apt-get update
+apt-get install -y locales libpixman-1-0 libtinfo6 libncurses6 \
+  libx11-6 libxext6 libxrender1 libfontconfig1 libfreetype6 libyaml-0-2
+locale-gen en_US.UTF-8
+export LANG=en_US.UTF-8
 ```
+
+Source the installed Vitis `settings64.sh`, for example
+`source /opt/Xilinx/Vitis/2024.2/settings64.sh`. For `.xclbin` execution
+install the matching XRT package from the
+[AMD download center](https://www.xilinx.com/support/download.html)
+inside the container as well.
 
 ## Building from source
 
-For source builds (full toolchain requirements and build commands), see [Building from Source](../developer/build.md).
-
-```admonish warning
-If installation fails, see [Common Errors](../troubleshoot/common-errors.md) for known issues.
-```
-
-**Next step:** [Your First Run](first-run.md)
+For an unreleased feature or a compiler change, follow the
+[source build guide](../developer/build.md). For installation errors, check
+[common errors](../troubleshoot/common-errors.md).
