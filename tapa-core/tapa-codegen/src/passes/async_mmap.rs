@@ -378,11 +378,7 @@ impl Bridge {
         };
         let signal = Expr::ident(signal_name(base, channel, pin.suffix));
         match (channel, pin.is_data) {
-            (WriteData, true) => Expr::range(
-                signal,
-                Expr::int(u64::from(self.data_width.saturating_sub(1))),
-                Expr::int(0),
-            ),
+            (WriteData, true) => super::bit_range(signal, self.data_width.saturating_sub(1), 0),
             (ReadAddress | WriteAddress, true) if width < self.request_width => {
                 // A bare address requests one element. Zero-extend an
                 // explicit count so that even a count of zero survives.

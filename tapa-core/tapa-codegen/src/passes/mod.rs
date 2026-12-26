@@ -657,6 +657,11 @@ fn invalid_floorplan(detail: impl Into<String>) -> CodegenError {
     CodegenError::InvalidFloorplan(detail.into())
 }
 
+/// A packed part-select keeps both bounds even for a one-bit field.
+fn bit_range(value: Expr, high: u32, low: u32) -> Expr {
+    Expr::range(value, Expr::int(high.into()), Expr::int(low.into()))
+}
+
 fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
     if fields.len() == 1 {
         fields.pop().expect("one field")

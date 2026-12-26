@@ -253,7 +253,7 @@ fn add_crossbar(
         super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
         let wire = Expr::ident(&raw);
         let local = if width < AXI_ADDR_WIDTH {
-            Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
+            super::bit_range(wire, width - 1, 0)
         } else {
             wire
         };
@@ -351,7 +351,7 @@ pub(super) fn slave_signal(prefix: &str, port: &AxiPort, widths: Option<(u32, u3
     let wire = Expr::ident([prefix, port.suffix].concat());
     match (port.width_rule(), widths) {
         (AxiWidth::Id, Some((target, child))) if child > 0 && child < target => {
-            Expr::range(wire, Expr::int(u64::from(child - 1)), Expr::int(0))
+            super::bit_range(wire, child - 1, 0)
         }
         _ => wire,
     }
@@ -371,10 +371,10 @@ pub(super) fn pad_slave_ids(
         .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
     {
         module.add_assign(ContinuousAssign::new(
-            Expr::range(
+            super::bit_range(
                 Expr::ident([wire_prefix, port.suffix].concat()),
-                Expr::int(u64::from(target_width - 1)),
-                Expr::int(u64::from(child_width)),
+                target_width - 1,
+                child_width,
             ),
             Expr::int_const(target_width - child_width, 0),
         ));

@@ -724,11 +724,7 @@ fn select_bits(signal: &str, lsb: u32, width: u32) -> Expr {
     if width == 1 {
         Expr::index(Expr::ident(signal), Expr::int(u64::from(lsb)))
     } else {
-        Expr::range(
-            Expr::ident(signal),
-            Expr::int(u64::from(lsb + width - 1)),
-            Expr::int(u64::from(lsb)),
-        )
+        super::bit_range(Expr::ident(signal), lsb + width - 1, lsb)
     }
 }
 

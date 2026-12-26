@@ -193,7 +193,7 @@ fn axis_adapter(
         // Mark every outgoing PLIO element in the adapter FIFO so TLAST
         // fires on its final beat. Earlier TLAST halts a 128-bit core read.
         let value = if plio && !input && pin.is_data {
-            let data = Expr::range(signal, Expr::int(u64::from(width - 1)), Expr::int(0));
+            let data = super::bit_range(signal, width - 1, 0);
             Expr::concat(vec![Expr::lit("1'b1"), data])
         } else {
             signal
