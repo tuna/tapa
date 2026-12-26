@@ -49,19 +49,15 @@ pub fn load(work_dir: &Path) -> Result<WorkState> {
         });
     }
     let text = fs_err::read_to_string(&path)?;
-    WorkState::from_json(&text).map_err(|error| match error {
-        tapa_ir::ParseError::WorkStateVersion { found, supported } => CliError::StaleWorkState {
+    let state = WorkState::from_json(&text);
+    if let Err(tapa_ir::ParseError::WorkStateVersion { found, supported }) = state {
+        return Err(CliError::StaleWorkState {
             path,
             found: found.map_or_else(|| "unversioned".to_string(), |v| format!("v{v}")),
             expected: supported,
-        },
-        other @ (tapa_ir::ParseError::Schema { .. }
-        | tapa_ir::ParseError::Json(_)
-        | tapa_ir::ParseError::UnsupportedSchemaVersion { .. }
-        | tapa_ir::ParseError::OutdatedSchemaVersion { .. }
-        | tapa_ir::ParseError::FrameDepth { .. }
-        | tapa_ir::ParseError::FrameChannel { .. }) => other.into(),
-    })
+        });
+    }
+    Ok(state?)
 }
 
 /// Serialize `state` to the exact bytes [`store`] writes.
@@ -112,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_state_is_pretty_printed() {
+    fn stored_state_is_pretty_and_omits_absent_flow_settings() {
         let dir = tempfile::tempdir().expect("tempdir");
         store(dir.path(), &sample_state()).expect("store");
         let raw = fs_err::read_to_string(path_in(dir.path())).expect("read");
@@ -121,6 +117,10 @@ mod tests {
             "state file must be pretty-printed for human diffing; got {raw}",
         );
         assert!(raw.ends_with("}\n"), "state file must end with a newline");
+        assert!(
+            raw.contains("\"flow\": {\n    \"synthed\": false\n  }"),
+            "unresolved flow settings must be omitted, got {raw}",
+        );
     }
 
     #[test]
@@ -147,84 +147,42 @@ mod tests {
     }
 
     #[test]
-    fn foreign_version_is_typed_error_not_serde_noise() {
+    fn stale_stamps_take_precedence_over_incompatible_fields() {
         let dir = tempfile::tempdir().expect("tempdir");
-        store(dir.path(), &sample_state()).expect("store");
-        // Restamp with a future version and drop the graph the way a
-        // schema change would, so a plain parse would fail on a field
-        // long before it noticed the version.
         let future = VERSION + 1;
-        fs_err::write(
-            path_in(dir.path()),
-            format!(r#"{{"version": {future}, "graph": {{"whatever": true}}}}"#),
-        )
-        .expect("write a future-version state");
-        let err = load(dir.path()).expect_err("foreign version must fail");
-        let CliError::StaleWorkState {
-            found, expected, ..
-        } = &err
-        else {
-            panic!("expected StaleWorkState, got {err}");
-        };
-        assert_eq!(found, &format!("v{future}"), "reported version");
-        assert_eq!(*expected, VERSION, "expected version");
-        assert!(
-            err.to_string().contains("tapa analyze"),
-            "error must tell the user how to recover; got {err}",
-        );
+        let newer = format!(r#"{{"version": {future}, "graph": {{"whatever": true}}}}"#);
+        for (json, stamp) in [
+            (newer.as_str(), format!("v{future}")),
+            (r#"{"graph": {}, "flow": {}}"#, "unversioned".into()),
+        ] {
+            fs_err::write(path_in(dir.path()), json).expect("write");
+            let err = load(dir.path()).expect_err("foreign version must fail");
+            assert!(
+                matches!(&err, CliError::StaleWorkState {found, expected: VERSION, ..} if *found == stamp),
+                "expected stale version {stamp}, got {err}",
+            );
+            assert!(
+                err.to_string().contains("tapa analyze"),
+                "missing recovery hint in {err}"
+            );
+        }
     }
 
     #[test]
-    fn unversioned_state_is_rejected() {
-        // Pre-`version` work dirs (and hand-written files that forget the
-        // stamp) must get the same clear message, not `missing field`.
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs_err::write(path_in(dir.path()), br#"{"graph": {}, "flow": {}}"#).expect("write");
-        let err = load(dir.path()).expect_err("unversioned state must fail");
-        assert!(
-            matches!(err, CliError::StaleWorkState { ref found, .. } if found == "unversioned"),
-            "got {err}",
-        );
-    }
-
-    #[test]
-    fn malformed_json_reports_the_syntax_error() {
-        // The version probe must not swallow a real syntax error.
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs_err::write(path_in(dir.path()), b"not json at all").expect("write");
-        let err = load(dir.path()).expect_err("malformed state must fail");
-        assert!(
-            matches!(err, CliError::Schema(..)),
-            "malformed JSON must surface as a schema error; got {err}",
-        );
-    }
-
-    #[test]
-    fn unknown_field_is_rejected() {
-        // `deny_unknown_fields` is what keeps the state schema honest; pin it.
+    fn syntax_and_unknown_fields_remain_schema_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
         store(dir.path(), &sample_state()).expect("store");
-        let text = fs_err::read_to_string(path_in(dir.path())).expect("read");
+        let path = path_in(dir.path());
+        let text = fs_err::read_to_string(&path).expect("read");
         let stamp = format!("\"version\": {VERSION},");
-        let patched = text.replace(&stamp, &format!("{stamp}\n  \"bogus\": 1,"));
-        fs_err::write(path_in(dir.path()), patched).expect("write");
-        let err = load(dir.path()).expect_err("unknown field must fail");
-        assert!(
-            matches!(err, CliError::Schema(..)),
-            "unknown state field must be rejected; got {err}",
-        );
-    }
-
-    #[test]
-    fn flow_settings_omit_absent_values() {
-        // Absent optional settings must not materialize as `null`s that a
-        // reader could mistake for "resolved to nothing".
-        let dir = tempfile::tempdir().expect("tempdir");
-        store(dir.path(), &sample_state()).expect("store");
-        let raw = fs_err::read_to_string(path_in(dir.path())).expect("read");
-        assert!(
-            raw.contains("\"flow\": {\n    \"synthed\": false\n  }"),
-            "unresolved flow settings must be omitted, not null; got {raw}",
-        );
+        let unknown = text.replace(&stamp, &format!("{stamp}\n  \"bogus\": 1,"));
+        for json in ["not json at all", &unknown] {
+            fs_err::write(&path, json).expect("write");
+            let err = load(dir.path()).expect_err("malformed state must fail");
+            assert!(
+                matches!(err, CliError::Schema(..)),
+                "expected schema error for {json}, got {err}"
+            );
+        }
     }
 }
