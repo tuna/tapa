@@ -272,9 +272,8 @@ cc_test(
     ],
 )
 
-# `stall_warn_threshold_ns` caches the env var the first time any blocked poll
-# reads it, so the threshold has to be in place before the process starts
-# rather than set from inside a test.
+# The first blocked poll caches the threshold for this process.
+# Install it before any test can trigger a poll.
 cc_test(
     name = "stall-test",
     size = "small",

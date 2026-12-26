@@ -21,7 +21,9 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <queue>
+#include <ratio>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -148,8 +150,6 @@ std::string binding_log_prefix() {
   return slot ? slot_path(*slot) + "." + std::to_string(param) : "";
 }
 
-}  // namespace internal
-
 namespace {
 
 // Back off a thread that cannot proceed yet.
@@ -167,9 +167,9 @@ void reschedule_this_thread() {
 
   // Capped at the slowest rung: every streak past it already sleeps 1 ms,
   // and an unbounded increment is signed-overflow UB after ~25 days.
-  const int streak = internal::blocked_poll_streak;
+  const int streak = blocked_poll_streak;
   if (streak < kYieldRounds + kShortSleepRounds) {
-    ++internal::blocked_poll_streak;
+    ++blocked_poll_streak;
   }
   if (streak < kYieldRounds) {
     std::this_thread::yield();
@@ -179,12 +179,6 @@ void reschedule_this_thread() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
-
-}  // namespace
-
-namespace internal {
-
-namespace {
 
 std::atomic<int> frt_instances_in_flight{0};
 
@@ -218,73 +212,58 @@ uint64_t parse_stall_warn_seconds(const char* text) {
   return kDefaultNs;
 }
 
-namespace {
-
-// Blocked polls between clock reads. A deadlocked task polls in a tight
-// scheduler loop, so this is reached in well under a second while keeping
-// `clock_gettime` off all but a sliver of the blocked path.
-constexpr uint64_t kStallSampleInterval = 512;
-
-// A deadlock blocks every task at once, and one line per stuck channel is the
-// useful part; past that it is repetition.
-constexpr int kMaxStallWarnings = 8;
-
-std::atomic<int> stall_warnings_emitted{0};
-
-uint64_t stall_warn_threshold_ns() {
-  static const uint64_t threshold =
-      parse_stall_warn_seconds(std::getenv("TAPA_STALL_WARN_SECONDS"));
-  return threshold;
-}
-
-uint64_t monotonic_ns() {
-  return static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-}
-
-}  // namespace
-
 void note_blocked_poll(const std::string& channel_name, const char* state) {
-  const uint64_t threshold_ns = stall_warn_threshold_ns();
-  if (threshold_ns == 0) return;
+  // The full threshold range needs unsigned elapsed nanoseconds.
+  using Nanoseconds = std::chrono::duration<uint64_t, std::nano>;
+  using Sample =
+      std::chrono::time_point<std::chrono::steady_clock, Nanoseconds>;
+  static const Nanoseconds threshold(
+      parse_stall_warn_seconds(std::getenv("TAPA_STALL_WARN_SECONDS")));
+  if (threshold == Nanoseconds::zero()) return;
+
+  // A deadlocked task polls in a tight loop. Sample only a fraction of
+  // blocked calls and stop reading the clock once the warnings run out.
+  constexpr uint64_t kStallSampleInterval = 512;
+  constexpr int kMaxWarnings = 8;
+  static std::atomic<int> warnings{0};
 
   // Zeroed by `note_poll_progress`, so this only climbs while nothing this
   // thread polls is clearing.
   const uint64_t polls = ++blocked_poll_count;
   if (polls % kStallSampleInterval != 0) return;
+  int emitted = warnings.load(std::memory_order_relaxed);
+  if (emitted >= kMaxWarnings) return;
 
-  thread_local uint64_t stall_since_ns = 0;
-  thread_local bool warned = false;
+  thread_local std::optional<Sample> since;
   if (polls == kStallSampleInterval) {
-    // First sample of this stall: start the clock rather than measure from a
-    // previous one. Also re-arms the warning after progress resumed.
-    stall_since_ns = monotonic_ns();
-    warned = false;
+    // The first sample after progress arms a new warning.
+    since = Sample::clock::now();
     return;
   }
-  if (warned) return;
 
-  // A kernel instance may legitimately run for hours, and a host stream bound
-  // to one is waiting on hardware or RTL rather than on a deadlocked peer.
-  if (frt_instances_in_flight.load(std::memory_order_relaxed) > 0) return;
+  // Once warned, wait for progress. A kernel instance may legitimately
+  // run for hours while a host stream waits on hardware or RTL.
+  if (!since || frt_instances_in_flight.load(std::memory_order_relaxed) > 0)
+    return;
+  const auto elapsed = Sample::clock::now() - *since;
+  if (elapsed < threshold) return;
+  since.reset();
 
-  const uint64_t elapsed_ns = monotonic_ns() - stall_since_ns;
-  if (elapsed_ns < threshold_ns) return;
-  warned = true;
-
-  const int emitted =
-      stall_warnings_emitted.fetch_add(1, std::memory_order_relaxed);
-  if (emitted >= kMaxStallWarnings) return;
-  LOG(WARNING) << "no stream progress for " << elapsed_ns / 1000000000
+  // More than one worker can reach the threshold in the same sample.
+  while (!warnings.compare_exchange_weak(emitted, emitted + 1,
+                                         std::memory_order_relaxed)) {
+    if (emitted >= kMaxWarnings) return;
+  }
+  const auto seconds =
+      std::chrono::duration_cast<std::chrono::seconds>(elapsed);
+  LOG(WARNING) << "no stream progress for " << seconds.count()
                << "s; blocked on channel '" << channel_name << "' (" << state
                << "). A consumer stuck on an empty channel or a producer stuck "
                   "on a full one usually means the two disagree on how many "
                   "elements the transaction carries. Set "
                   "TAPA_STALL_WARN_SECONDS to change the threshold, or 0 to "
                   "silence this.";
-  if (emitted + 1 == kMaxStallWarnings) {
+  if (emitted + 1 == kMaxWarnings) {
     LOG(WARNING) << "further channel stall warnings suppressed";
   }
 }
