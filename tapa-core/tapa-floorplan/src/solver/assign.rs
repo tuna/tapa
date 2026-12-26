@@ -17,10 +17,10 @@ impl ChoiceRow {
     pub fn add(
         lp: &mut LpModel,
         name: impl Into<String>,
-        labels: impl IntoIterator<Item = impl Into<String>>,
+        labels: impl IntoIterator<Item = impl std::fmt::Display>,
     ) -> Self {
         let start = lp.num_vars();
-        let row = LinExpr::sum(labels.into_iter().map(|label| (1.0, lp.add_binary(label))));
+        let row = LinExpr::sum(labels.into_iter().map(|label| (1.0, lp.add_column(label))));
         lp.add_constraint(name, row, Comparison::Eq, 1.0);
         Self((start..lp.num_vars()).into())
     }
@@ -91,8 +91,8 @@ mod tests {
 
         let text = crate::solver::write_cplex_lp(&model).expect("render");
         assert!(text.contains("chooser: 1 x0 + 1 x1 + 1 x2 = 1"), "{text}");
-        for var in &model.vars {
-            assert_eq!(var.kind, VarKind::Binary);
+        for (kind, ..) in model.domains() {
+            assert_eq!(kind, VarKind::Binary);
         }
     }
 

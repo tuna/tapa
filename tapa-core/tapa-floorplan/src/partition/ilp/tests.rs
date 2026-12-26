@@ -52,14 +52,12 @@ fn place(
 }
 
 fn labels(model: &LpModel) -> Vec<&str> {
-    model.vars.iter().map(|var| var.label.as_str()).collect()
+    (0..model.num_vars()).map(|i| model.label(i)).collect()
 }
 
 fn count_vars(model: &LpModel, prefix: &str) -> usize {
-    model
-        .vars
-        .iter()
-        .filter(|var| var.label.starts_with(prefix))
+    (0..model.num_vars())
+        .filter(|&i| model.label(i).starts_with(prefix))
         .count()
 }
 
@@ -76,7 +74,7 @@ fn row<'a>(model: &'a LpModel, name: &str) -> &'a ConstraintDef {
 fn named_terms<'a>(model: &'a LpModel, expr: &LinExpr) -> Vec<(f64, &'a str)> {
     expr.terms
         .iter()
-        .map(|&(coefficient, var)| (coefficient, model.vars[var.0 as usize].label.as_str()))
+        .map(|&(coefficient, var)| (coefficient, model.label(var.0 as usize)))
         .collect()
 }
 
@@ -130,7 +128,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
             let &(_, chosen) = candidates
                 .iter()
                 .find(|(_, x)| {
-                    let name = &model.vars[x.0 as usize].label;
+                    let name = model.label(x.0 as usize);
                     self.preferred.iter().any(|suffix| name.ends_with(suffix))
                 })
                 .unwrap_or(&candidates[0]);
@@ -312,9 +310,11 @@ fn canonical_placement_model_matches_expected_formulation() {
     let [a0, a1, b0, b1] = VADD_CHOICES;
     let [y00, y01, y10, y11] = EDGE_CHOICES;
     assert_eq!(lp.num_vars(), 8, "four sparse x plus four sparse y");
-    assert!(lp.vars.iter().all(|var| var.kind == VarKind::Binary
-        && var.lower.to_bits() == 0.0_f64.to_bits()
-        && var.upper.to_bits() == 1.0_f64.to_bits()));
+    assert!(lp
+        .domains()
+        .all(|(kind, lower, upper)| kind == VarKind::Binary
+            && lower.to_bits() == 0.0_f64.to_bits()
+            && upper.to_bits() == 1.0_f64.to_bits()));
     assert_eq!(labels(lp), [a0, a1, b0, b1, y00, y01, y10, y11]);
 
     assert_eq!(lp.num_constraints(), 18);

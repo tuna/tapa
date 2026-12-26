@@ -116,7 +116,7 @@ impl ModelFingerprint {
             fnv1a64(state, &text.as_bytes()[row])
         });
         Ok(Self {
-            vars: model.vars.len(),
+            vars: model.num_vars(),
             constraints: model.constraints.len(),
             nonzeros,
             var_domains: var_domains_hash(model),
@@ -141,14 +141,14 @@ fn status_str(status: LpStatus) -> &'static str {
 /// order (order-sensitive on purpose: variable order is solution identity).
 fn var_domains_hash(model: &LpModel) -> u64 {
     let mut state = FNV_OFFSET;
-    for var in &model.vars {
-        let kind = match var.kind {
+    for (kind, lower, upper) in model.domains() {
+        let kind = match kind {
             VarKind::Binary => "bin",
             VarKind::Continuous => "con",
         };
         state = fnv1a64(state, kind.as_bytes());
-        state = fnv1a64(state, &var.lower.to_bits().to_be_bytes());
-        state = fnv1a64(state, &var.upper.to_bits().to_be_bytes());
+        state = fnv1a64(state, &lower.to_bits().to_be_bytes());
+        state = fnv1a64(state, &upper.to_bits().to_be_bytes());
     }
     state
 }
@@ -309,7 +309,7 @@ mod tests {
         assert_ne!(baseline.rows, drifted.rows);
 
         let mut changed = two_row_model();
-        changed.vars[1].kind = VarKind::Continuous;
+        changed.bounds.push((LpVar(1), 0.0, 1.0));
         assert_ne!(
             baseline.var_domains,
             fingerprint(&changed).var_domains,

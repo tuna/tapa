@@ -624,7 +624,7 @@ impl FloorplanModel {
         for (vertex, regions) in graph.vertices().iter().zip(&domains) {
             let labels = regions
                 .iter()
-                .map(|region| format!("x_{}_{region}", vertex.name));
+                .map(|region| std::fmt::from_fn(move |f| write!(f, "x_{}_{region}", vertex.name)));
             let choices = ChoiceRow::add(&mut lp, format!("vertex_{}", vertex.name), labels);
             for (&region, var) in regions.iter().zip(choices.vars()) {
                 loads.place(vertex, region, var);
@@ -653,8 +653,9 @@ impl FloorplanModel {
         for (ei, edge) in edges.iter().enumerate() {
             let src = &domains[edge.src];
             let dst = &domains[edge.dst];
-            let labels = (0..src.len() * dst.len())
-                .map(|k| format!("y_{ei}_{}_{}", k / dst.len(), k % dst.len()));
+            let labels = (0..src.len() * dst.len()).map(|k| {
+                std::fmt::from_fn(move |f| write!(f, "y_{ei}_{}_{}", k / dst.len(), k % dst.len()))
+            });
             let choices = ChoiceRow::add(&mut lp, format!("route_{ei}"), labels);
             let mut vars = choices.vars();
             for a in src {

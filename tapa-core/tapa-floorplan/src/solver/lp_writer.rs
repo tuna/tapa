@@ -45,8 +45,8 @@ pub enum LpWriteError {
 /// unsatisfiable ones are a hard error rather than a silent model change.
 pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
     let mut out = String::new();
-    for (index, var) in model.vars.iter().enumerate() {
-        write_comment(&mut out, format_args!("x{index}"), &var.label);
+    for index in 0..model.num_vars() {
+        write_comment(&mut out, format_args!("x{index}"), model.label(index));
     }
 
     out.push_str("Minimize\n obj: ");
@@ -80,28 +80,22 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
     }
 
     // Omit empty sections and the implicit [0, +∞) continuous domain.
-    for (kind, mut heading) in [
-        (VarKind::Continuous, "Bounds\n"),
-        (VarKind::Binary, "Binaries\n"),
-    ] {
-        for (index, var) in model
-            .vars
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| v.kind == kind)
-        {
-            let (lower, upper) = (var.lower, var.upper);
-            if kind == VarKind::Continuous && !(upper.is_finite() || lower.abs() > 0.0) {
-                continue;
-            }
+    let mut heading = "Bounds\n";
+    for &(var, lower, upper) in &model.bounds {
+        if upper.is_finite() || lower.abs() > 0.0 {
             out.push_str(std::mem::take(&mut heading));
-            let _ = match kind {
-                VarKind::Binary => writeln!(out, " x{index}"),
-                VarKind::Continuous if upper.is_finite() => {
-                    writeln!(out, " {lower} <= x{index} <= {upper}")
-                }
-                VarKind::Continuous => writeln!(out, " x{index} >= {lower}"),
+            let _ = if upper.is_finite() {
+                writeln!(out, " {lower} <= x{} <= {upper}", var.0)
+            } else {
+                writeln!(out, " x{} >= {lower}", var.0)
             };
+        }
+    }
+    let mut heading = "Binaries\n";
+    for (index, (kind, ..)) in model.domains().enumerate() {
+        if kind == VarKind::Binary {
+            out.push_str(std::mem::take(&mut heading));
+            let _ = writeln!(out, " x{index}");
         }
     }
     out.push_str("End\n");

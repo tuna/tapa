@@ -96,16 +96,16 @@ impl LpSolution {
     /// Verify and normalize each column once. Index the resulting values
     /// by model order for every constraint and objective term.
     fn normalized_values(&mut self, model: &LpModel) -> Result<Vec<f64>, SolverError> {
-        if self.values.len() != model.vars.len() {
+        if self.values.len() != model.num_vars() {
             return Err(SolverError::InvalidSolution(format!(
                 "the incumbent contains {} values for a {}-variable model",
                 self.values.len(),
-                model.vars.len(),
+                model.num_vars(),
             )));
         }
 
-        let mut values = Vec::with_capacity(model.vars.len());
-        for (index, definition) in model.vars.iter().enumerate() {
+        let mut values = Vec::with_capacity(model.num_vars());
+        for (index, (kind, lower, upper)) in model.domains().enumerate() {
             let var = LpVar::at(index);
             let value = self.values.get_mut(&var).ok_or_else(|| {
                 SolverError::InvalidSolution(format!("the incumbent omitted variable x{index}"))
@@ -116,7 +116,7 @@ impl LpSolution {
                 )));
             }
 
-            if definition.kind == VarKind::Binary {
+            if kind == VarKind::Binary {
                 let selected = binary(*value).ok_or_else(|| {
                     SolverError::InvalidSolution(format!(
                         "binary variable x{index} has value {value}"
@@ -124,11 +124,10 @@ impl LpSolution {
                 })?;
                 *value = f64::from(selected);
             } else {
-                let tolerance = scaled_tolerance([*value, definition.lower, definition.upper]);
-                if *value < definition.lower - tolerance || *value > definition.upper + tolerance {
+                let tolerance = scaled_tolerance([*value, lower, upper]);
+                if *value < lower - tolerance || *value > upper + tolerance {
                     return Err(SolverError::InvalidSolution(format!(
-                        "variable x{index} = {value} is outside [{}, {}]",
-                        definition.lower, definition.upper,
+                        "variable x{index} = {value} is outside [{lower}, {upper}]",
                     )));
                 }
             }

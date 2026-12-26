@@ -259,7 +259,7 @@ fn add_paths(
 }
 
 fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> ChoiceRow {
-    let labels = (0..count).map(|path| format!("p_{net}_{path}"));
+    let labels = (0..count).map(|path| std::fmt::from_fn(move |f| write!(f, "p_{net}_{path}")));
     ChoiceRow::add(lp, format!("net_{net}"), labels)
 }
 

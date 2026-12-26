@@ -3,6 +3,7 @@
 //! writes it to CPLEX-LP text and a backend solves it.
 
 use std::collections::HashMap;
+use std::fmt::{Display, Write as _};
 
 /// A handle to a variable in an [`LpModel`]; its `u32` is the variable's
 /// index, which is also its LP name `x{index}`.
@@ -116,16 +117,6 @@ impl LinExpr {
     }
 }
 
-/// Internal variable record.
-#[derive(Debug, Clone)]
-pub(crate) struct VarDef {
-    /// Optional human-readable label, emitted as an LP comment for debugging.
-    pub label: String,
-    pub kind: VarKind,
-    pub lower: f64,
-    pub upper: f64,
-}
-
 /// Internal constraint record.
 #[derive(Debug, Clone)]
 pub(crate) struct ConstraintDef {
@@ -144,7 +135,11 @@ pub(crate) struct ConstraintDef {
 #[derive(Debug, Clone, Default)]
 pub struct LpModel {
     pub(crate) objective: LinExpr,
-    pub(crate) vars: Vec<VarDef>,
+    // One end offset per variable in the shared label buffer. Only a
+    // continuous variable needs explicit bounds, stored in column order.
+    labels: String,
+    label_ends: Vec<usize>,
+    pub(super) bounds: Vec<(LpVar, f64, f64)>,
     pub(crate) constraints: Vec<ConstraintDef>,
 }
 
@@ -155,39 +150,50 @@ impl LpModel {
         Self::default()
     }
 
-    fn add_var(
-        &mut self,
-        label: impl Into<String>,
-        kind: VarKind,
-        lower: f64,
-        upper: f64,
-    ) -> LpVar {
-        let var = LpVar::at(self.vars.len());
-        self.vars.push(VarDef {
-            label: label.into(),
-            kind,
-            lower,
-            upper,
-        });
+    pub(crate) fn label(&self, index: usize) -> &str {
+        let start = self.label_ends[..index].last().copied().unwrap_or(0);
+        &self.labels[start..self.label_ends[index]]
+    }
+
+    /// Report the domain of each column in solution and fingerprint order.
+    pub(crate) fn domains(&self) -> impl Iterator<Item = (VarKind, f64, f64)> + '_ {
+        let mut bounds = self.bounds.iter().peekable();
+        (0..self.num_vars()).map(
+            move |i| match bounds.next_if(|(var, ..)| var.0 as usize == i) {
+                Some(&(_, lower, upper)) => (VarKind::Continuous, lower, upper),
+                None => (VarKind::Binary, 0.0, 1.0),
+            },
+        )
+    }
+
+    /// A column is binary unless the caller supplies continuous bounds.
+    pub(super) fn add_column(&mut self, label: impl Display) -> LpVar {
+        let var = LpVar::at(self.num_vars());
+        write!(self.labels, "{label}").expect("write to a String");
+        self.label_ends.push(self.labels.len());
         var
     }
 
     /// Add a `{0, 1}` variable.
     pub fn add_binary(&mut self, label: impl Into<String>) -> LpVar {
-        self.add_var(label, VarKind::Binary, 0.0, 1.0)
+        self.add_column(label.into())
     }
 
     /// Add a continuous variable bounded by `[lower, upper]` (use
     /// [`f64::INFINITY`] for an open upper bound).
     pub fn add_continuous(&mut self, label: impl Into<String>, lower: f64, upper: f64) -> LpVar {
-        self.add_var(label, VarKind::Continuous, lower, upper)
+        let var = self.add_column(label.into());
+        self.bounds.push((var, lower, upper));
+        var
     }
 
     /// Only continuous columns can introduce decimal output residuals
     /// after the binary choices have been read back.
     pub(crate) fn has_continuous(&self, expr: &LinExpr) -> bool {
-        expr.nonzero_terms()
-            .any(|(_, var)| self.vars[var.0 as usize].kind == VarKind::Continuous)
+        !self.bounds.is_empty()
+            && expr
+                .nonzero_terms()
+                .any(|(_, var)| self.bounds.binary_search_by_key(&var, |b| b.0).is_ok())
     }
 
     /// Replace the objective expression.
@@ -214,7 +220,7 @@ impl LpModel {
     /// The number of variables.
     #[must_use]
     pub fn num_vars(&self) -> usize {
-        self.vars.len()
+        self.label_ends.len()
     }
 
     /// The number of constraints.
