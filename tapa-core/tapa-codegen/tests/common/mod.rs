@@ -101,36 +101,6 @@ pub fn module_src(name: &str, ports: &[&str]) -> String {
     format!("module {name}(\n{declarations}\n);\nendmodule")
 }
 
-/// A child with 1-bit AXI IDs on its `mmap` port
-/// (`m_axi_mmap_{AR,AW,B,R}ID`): the narrow side of a parent-crossbar ID
-/// width test.
-pub fn narrow_axi_id_module_src(name: &str) -> String {
-    module_src(
-        name,
-        &[
-            "output wire m_axi_mmap_ARID",
-            "output wire m_axi_mmap_AWID",
-            "input wire m_axi_mmap_BID",
-            "input wire m_axi_mmap_RID",
-        ],
-    )
-}
-
-/// A child with 2-bit AXI IDs on its `data` port
-/// (`m_axi_data_{AR,AW,B,R}ID`): the wide side of a parent-crossbar ID
-/// width test.
-pub fn wide_axi_id_module_src(name: &str) -> String {
-    module_src(
-        name,
-        &[
-            "output wire [1:0] m_axi_data_ARID",
-            "output wire [1:0] m_axi_data_AWID",
-            "input wire [1:0] m_axi_data_BID",
-            "input wire [1:0] m_axi_data_RID",
-        ],
-    )
-}
-
 /// Use the physical data pin's upper bound. Some stream fixtures
 /// include the EOT bit while others carry only the payload.
 pub fn stream_input(name: &str, msb: u32) -> String {

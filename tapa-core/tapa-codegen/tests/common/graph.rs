@@ -100,3 +100,31 @@ pub fn memory_tasks(child: &str, memory: Value, port: Value, count: usize) -> [(
     let leaf = task(child, "lower", |t| t["ports"] = Value::Array(vec![port]));
     [top, leaf]
 }
+
+pub fn axi_range(bits: u32) -> String {
+    if bits > 1 {
+        format!(" [{}:0]", bits - 1)
+    } else {
+        String::new()
+    }
+}
+
+/// Compact AXI pins for ANSI and non-ANSI HLS modules. The ID range can
+/// use a literal upper bound or a parameter from the child.
+pub fn compact_axi_declarations(bus: &str, data_width: u32, id_msb: &str) -> Vec<String> {
+    use tapa_protocol::{m_axi_compact_ports, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
+    m_axi_compact_ports()
+        .map(|pin| {
+            let direction = match pin.direction {
+                PortDir::Input => "input",
+                PortDir::Output => "output",
+            };
+            let width = if matches!(pin.width_rule(), AxiWidth::Id) {
+                format!(" [{id_msb}:0]")
+            } else {
+                axi_range(pin.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH))
+            };
+            format!("{direction} wire{width} m_axi_{bus}{}", pin.suffix)
+        })
+        .collect()
+}

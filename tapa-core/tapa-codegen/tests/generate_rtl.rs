@@ -3,16 +3,13 @@
 mod common;
 
 use common::graph::{
-    channelized, design, hmap_port, memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port,
-    nested_shared_mmap, plain, task, typed_mmap_port,
+    axi_range, channelized, compact_axi_declarations, design, hmap_port, memory_parent,
+    memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, task, typed_mmap_port,
 };
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
 };
-use common::{
-    module_src, narrow_axi_id_module_src, parse_module, stream_input, stream_output, stub,
-    wide_axi_id_module_src, WritePin, HANDSHAKE,
-};
+use common::{module_src, parse_module, stream_input, stream_output, stub, WritePin, HANDSHAKE};
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{generate_rtl, render_rtl};
@@ -1380,27 +1377,12 @@ fn direct_axi_routes() -> Vec<PipelineRoute> {
 }
 
 fn compact_axi_module(name: &str, bus: &str, data_width: u32, offset_ports: &str) -> String {
-    use tapa_protocol::{m_axi_compact_ports, PortDir, AXI_ADDR_WIDTH};
-    let mut ports = Vec::new();
-    for pin in m_axi_compact_ports() {
-        let direction = match pin.direction {
-            PortDir::Input => "input",
-            PortDir::Output => "output",
-        };
-        let width = pin.width(data_width, AXI_ADDR_WIDTH, 3);
-        let width = if width == 1 {
-            String::new()
-        } else {
-            format!(" [{}:0]", width - 1)
-        };
-        ports.push(format!("{direction} wire{width} m_axi_{bus}{}", pin.suffix));
-    }
     module_src(
         name,
         &[
             HANDSHAKE,
             &format!("input wire [63:0] {offset_ports}"),
-            &ports.join(",\n  "),
+            &compact_axi_declarations(bus, data_width, "2").join(",\n  "),
         ],
     )
 }
@@ -1933,13 +1915,27 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
     );
 }
 
+/// Only the four ID pins are needed to size the shared crossbar.
+fn axi_id_module(name: &str, bus: &str, bits: u32) -> String {
+    let width = axi_range(bits);
+    module_src(
+        name,
+        &[
+            &format!("output wire{width} m_axi_{bus}_ARID"),
+            &format!("output wire{width} m_axi_{bus}_AWID"),
+            &format!("input wire{width} m_axi_{bus}_BID"),
+            &format!("input wire{width} m_axi_{bus}_RID"),
+        ],
+    )
+}
+
 #[test]
 fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
     let mid = memory_parent("mid", mmap_port("data"), &[]);
     let top = memory_parent("top", mmap_port("elems"), &[("mid", "data")]);
     let prog = design("top", "xilinx-hls", [mid, top]);
 
-    let manifest = run_manifest(prog, &[&stub("top"), &wide_axi_id_module_src("mid")]);
+    let manifest = run_manifest(prog, &[&stub("top"), &axi_id_module("mid", "data", 2)]);
 
     let top_v = rtl_file(&manifest, "top.v");
     check(
@@ -1992,8 +1988,8 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
         prog,
         &[
             &stub("top"),
-            &narrow_axi_id_module_src("leaf"),
-            &wide_axi_id_module_src("mid"),
+            &axi_id_module("leaf", "mmap", 1),
+            &axi_id_module("mid", "data", 2),
         ],
     );
 
@@ -2017,7 +2013,7 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
         &[
             &module_src("top", &[HANDSHAKE]),
             ASYNC_COPY_MODULE_SRC,
-            &wide_axi_id_module_src("mid"),
+            &axi_id_module("mid", "data", 2),
         ],
     );
 
@@ -2042,8 +2038,8 @@ fn test_generate_rtl_parent_crossbar_slices_generated_narrow_upper_child_ids() {
         &[
             &stub("Store"),
             &stub("VecTop"),
-            &wide_axi_id_module_src("Awide"),
-            &narrow_axi_id_module_src("Leaf"),
+            &axi_id_module("Awide", "data", 2),
+            &axi_id_module("Leaf", "mmap", 1),
         ],
     );
 

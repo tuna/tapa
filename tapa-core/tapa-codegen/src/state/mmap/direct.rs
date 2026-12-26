@@ -281,9 +281,11 @@ fn validate_compact_m_axi_ports(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{channelized, design, memory_tasks, typed_mmap_port};
+    use crate::fixture::{
+        channelized, compact_axi_declarations, design, memory_tasks, typed_mmap_port,
+    };
     use crate::state::mmap::check_mmap_error;
-    use tapa_protocol::{m_axi_compact_ports, PortDir};
+    use tapa_protocol::m_axi_compact_ports;
     use tapa_rtl::VerilogModule;
 
     fn direct_mmap_program(
@@ -316,29 +318,12 @@ mod tests {
             .map(|port| format!("  m_axi_data{}", port.suffix))
             .collect::<Vec<_>>()
             .join(",\n");
-        let declarations = m_axi_compact_ports()
-            .map(|port| {
-                let suffix = port.suffix;
-                let direction = match port.direction {
-                    PortDir::Input => "input",
-                    PortDir::Output => "output",
-                };
-                let width = port.width(data_width, AXI_ADDR_WIDTH, id_width);
-                let width_decl = if matches!(port.width_rule(), tapa_protocol::AxiWidth::Id) {
-                    "[C_M_AXI_DATA_ID_WIDTH - 1:0] ".to_owned()
-                } else if width > 1 {
-                    format!("[{}:0] ", width - 1)
-                } else {
-                    String::new()
-                };
-                format!("{direction} wire {width_decl}m_axi_data{suffix};")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let declarations =
+            compact_axi_declarations("data", data_width, "C_M_AXI_DATA_ID_WIDTH - 1").join(";\n");
         VerilogModule::parse(&format!(
             "module leaf(\n{names}\n);\n\
              parameter C_M_AXI_DATA_ID_WIDTH = {id_width};\n\
-             {declarations}\n\
+             {declarations};\n\
              endmodule"
         ))
         .expect("valid compact M-AXI fixture")
