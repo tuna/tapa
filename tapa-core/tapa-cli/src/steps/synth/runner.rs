@@ -290,11 +290,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use tapa_ir::{Area, ArgCategory, FloorplanResult, SynthTarget, Target, Task, TaskLevel};
-    use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
     use tapa_xilinx::{CsynthReport, MockToolRunner, ToolInvocation, ToolOutput};
 
     use crate::steps::synth::{
-        fixtures::{self, parse_synth},
+        fixtures::{self, area, parse_synth},
         hls_run::apply_hls_report,
     };
     use crate::testutil::{aie_compiler_report, aie_reports, ctx_at};
@@ -309,26 +308,25 @@ mod tests {
 
     const AIE_PART: &str = "xcvc1902-vsva2197-2MP-e-S";
 
-    fn task(name: &str, level: TaskLevel, synth: SynthTarget) -> Task {
+    fn leaf(name: &str, synth: SynthTarget) -> Task {
         Task {
-            level,
             readable_name: name.to_string(),
             synth,
             ..crate::testutil::task(name)
         }
     }
 
-    /// Smallest valid hybrid graph: one AIE leaf and a scalar PL control
-    /// argument. It needs no FIFO fixture to exercise the AIE-only boundary.
+    /// One AIE leaf and a scalar PL control argument, without FIFOs.
     fn aie_work_state() -> WorkState {
-        let mut top = task("Top", TaskLevel::Upper, SynthTarget::Hls);
-        top.ports
-            .push(crate::testutil::port("n", ArgCategory::Scalar, "int", 32));
-        top.tasks.insert("Add".to_string(), fixtures::instances(1));
-        let add = task("Add", TaskLevel::Lower, SynthTarget::Aie);
-        let mut graph = fixtures::design([("Top", top), ("Add", add)]);
-        graph.target = Target::XilinxVitis;
-        WorkState::new(graph)
+        let mut state = crate::testutil::scalar_top();
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.level = TaskLevel::Upper;
+        top.tasks.insert("Add".into(), fixtures::instances(1));
+        state
+            .graph
+            .tasks
+            .insert("Add".into(), leaf("Add", SynthTarget::Aie));
+        state
     }
 
     fn prepare_aie_work(work: &Path, state: &WorkState) {
@@ -361,32 +359,26 @@ mod tests {
         state.floorplan = Some(crate::testutil::mock_floorplan_result("vck190", (1, 1)));
         let top = state.graph.tasks.get_mut("Top").expect("top");
         top.clock_period = Some(ClockPeriod::from_picoseconds(2000));
-        top.self_area = Some(Area {
-            lut: 7,
-            ..Area::default()
-        });
+        top.self_area = Some(area(7, 0));
         state
     }
 
-    fn write_current_report(work: &Path, state: &WorkState, program_bytes: u64) {
+    /// Refresh a previous report with a different program size, then
+    /// inspect the checkpoint a subsequent pack would see.
+    fn refresh_aie(work: &Path, state: &WorkState, part: &str, clock: &str) -> WorkState {
+        prepare_aie_work(work, state);
         let (partition, projected) =
             tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Gmio)
                 .expect("kernel graph");
         let partition = partition.expect("AIE partition");
         let kernel = projected.as_ref().unwrap_or(&state.graph);
-        let aie = AieReport {
-            tiles_used: 1,
-            plio_map: BTreeMap::new(),
-            per_kernel: BTreeMap::from([(
-                "tapa_aie_Add_0".to_string(),
-                AieKernelReport {
-                    tile: AieTile { column: 1, row: 0 },
-                    program_bytes,
-                },
-            )]),
-        };
+        let aie = fixtures::add_mapping(1, 0, 1);
         let section = build_aie_section(aie, &partition, false).expect("check mapping");
         write_top_report(work, kernel, "", Some(&section)).expect("write report");
+
+        let runner = mock_aie_compile(work, 4096);
+        synthesize(&aie_only_args(part, clock), &ctx_at(work), &runner).expect("AIE-only synth");
+        work_io::load(work).expect("load state")
     }
 
     #[test]
@@ -473,14 +465,7 @@ mod tests {
         let work = dir.path();
         let mut state = synthesized_aie_state();
         state.flow.skip_aie = true;
-        prepare_aie_work(work, &state);
-        write_current_report(work, &state, 1);
-        let runner = mock_aie_compile(work, 4096);
-
-        synthesize(&aie_only_args(AIE_PART, "3.33"), &ctx_at(work), &runner)
-            .expect("AIE-only synth");
-
-        let persisted = work_io::load(work).expect("load state");
+        let persisted = refresh_aie(work, &state, AIE_PART, "3.33");
         assert!(persisted.flow.synthed);
         assert!(!persisted.flow.skip_aie, "pack expects the new AIE sidecar");
         assert_eq!(persisted.floorplan, state.floorplan);
@@ -514,10 +499,10 @@ mod tests {
             .insert("src".into(), tapa_ir::Arg::named("src", input.cat));
         input.frame = Some(16);
         state.graph.tasks.get_mut("Add").unwrap().ports.push(input);
-        state.graph.tasks.insert(
-            "Old".into(),
-            task("Old", TaskLevel::Lower, SynthTarget::Ignore),
-        );
+        state
+            .graph
+            .tasks
+            .insert("Old".into(), leaf("Old", SynthTarget::Ignore));
         let original = state.graph.clone();
         fixtures::write_sources(work, &["Top", "Add", "Old"]);
         let platform = versal_platform(work, "vck5000");
@@ -582,14 +567,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = dir.path();
             let state = synthesized_aie_state();
-            prepare_aie_work(work, &state);
-            write_current_report(work, &state, 1);
-            let runner = mock_aie_compile(work, 4096);
-
-            synthesize(&aie_only_args(part, clock), &ctx_at(work), &runner)
-                .expect("AIE-only synth");
-
-            let persisted = work_io::load(work).expect("load state");
+            let persisted = refresh_aie(work, &state, part, clock);
             assert!(!persisted.flow.synthed, "changed inputs: {part} at {clock}");
             assert!(persisted.floorplan.is_none());
             assert_eq!(
@@ -643,8 +621,7 @@ mod tests {
 
     #[test]
     fn aie_only_checks_the_mapping_even_without_a_top_report() {
-        let mut misnamed = aie_compiler_report("Add_0");
-        misnamed["blockTypes"]["kernel"]["function"] = "tapa_aie_Other_0".into();
+        let misnamed = aie_compiler_report("Other_0");
         let mut extra = aie_compiler_report("Add_0");
         extra["blockTypes"]["in"] = serde_json::json!({"type": "plio"});
         extra["blockInstances"]["p"] =
@@ -751,14 +728,8 @@ mod tests {
     #[test]
     fn hls_metrics_use_estimated_clock_and_clear_stale_total() {
         let mut task = Task {
-            self_area: Some(Area {
-                lut: 999,
-                ..Area::default()
-            }),
-            total_area: Some(Area {
-                lut: 999,
-                ..Area::default()
-            }),
+            self_area: Some(area(999, 0)),
+            total_area: Some(area(999, 0)),
             clock_period: Some(ClockPeriod::from_picoseconds(9990)),
             ..crate::testutil::task("Add")
         };
@@ -767,11 +738,7 @@ mod tests {
             part: "xcvu37p".to_string(),
             target_clock_period_ns: "3.33".to_string(),
             estimated_clock_period_ns: "1.25".to_string(),
-            area: Area {
-                lut: 42,
-                ff: 21,
-                ..Area::default()
-            },
+            area: area(42, 21),
         };
 
         apply_hls_report(&mut task, "Add", &report).expect("read metrics");

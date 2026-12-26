@@ -366,17 +366,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use tapa_ir::{AieStream, SynthTarget, Task, TaskLevel};
-    use tapa_xilinx::tools::aie::report::{AieKernelReport, AiePlioReport, AieTile};
+    use tapa_xilinx::tools::aie::report::AiePlioReport;
+    use PlioDirection::{Input, Output};
 
-    use crate::steps::synth::fixtures::{self, design, timed_task};
+    use crate::steps::synth::fixtures::{self, area, design, timed_task};
     use crate::testutil::task;
 
-    fn area(lut: u64, ff: u64) -> Area {
-        Area {
-            lut,
-            ff,
-            ..Area::default()
-        }
+    fn plio(column: u32, direction: PlioDirection) -> AiePlioReport {
+        AiePlioReport { column, direction }
     }
 
     fn plio_stream(name: &str, input: bool, width: u32) -> AieStream {
@@ -393,39 +390,12 @@ mod tests {
     /// Three PLIOs share a column with both directions and all channel
     /// counts: 32-bit input (1), 128-bit input (2), and 64-bit output (1).
     fn aie_fixture() -> (AieReport, AiePartition) {
-        let report = AieReport {
-            tiles_used: 1,
-            plio_map: BTreeMap::from([
-                (
-                    "a_q".to_string(),
-                    AiePlioReport {
-                        column: 7,
-                        direction: PlioDirection::Input,
-                    },
-                ),
-                (
-                    "b_q".to_string(),
-                    AiePlioReport {
-                        column: 7,
-                        direction: PlioDirection::Input,
-                    },
-                ),
-                (
-                    "c_q".to_string(),
-                    AiePlioReport {
-                        column: 7,
-                        direction: PlioDirection::Output,
-                    },
-                ),
-            ]),
-            per_kernel: BTreeMap::from([(
-                "tapa_aie_Add_0".to_string(),
-                AieKernelReport {
-                    tile: AieTile { column: 23, row: 2 },
-                    program_bytes: 4096,
-                },
-            )]),
-        };
+        let mut report = fixtures::add_mapping(23, 2, 4096);
+        report.plio_map.extend([
+            ("a_q".into(), plio(7, Input)),
+            ("b_q".into(), plio(7, Input)),
+            ("c_q".into(), plio(7, Output)),
+        ]);
         let partition = AiePartition {
             kernels: Vec::new(),
             streams: vec![
@@ -547,20 +517,10 @@ mod tests {
             partition.streams.push(plio_stream(&name, false, 64));
             report.plio_map.insert(name, report.plio_map["c_q"]);
         }
-        report.plio_map.insert(
-            INPUT_PLIO.to_string(),
-            AiePlioReport {
-                column: 6,
-                direction: PlioDirection::Input,
-            },
-        );
-        report.plio_map.insert(
-            OUTPUT_PLIO.to_string(),
-            AiePlioReport {
-                column: 44,
-                direction: PlioDirection::Output,
-            },
-        );
+        report.plio_map.extend([
+            (INPUT_PLIO.into(), plio(6, Input)),
+            (OUTPUT_PLIO.into(), plio(44, Output)),
+        ]);
         let section =
             build_aie_section(report.clone(), &partition, true).expect("separate columns");
         assert_eq!(section.plio_map.len(), partition.streams.len());

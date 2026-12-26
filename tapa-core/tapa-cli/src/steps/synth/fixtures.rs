@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use tapa_ir::{ClockPeriod, Design, Task, TaskInstance, TaskLevel};
+use tapa_ir::{Area, ClockPeriod, Design, Task, TaskInstance, TaskLevel};
+use tapa_xilinx::tools::aie::report::{AieKernelReport, AieReport, AieTile};
 
 use crate::testutil::task;
 
@@ -78,6 +79,14 @@ pub fn design<const N: usize>(tasks: [(&str, Task); N]) -> Design {
     crate::testutil::graph(tasks[0].0, tapa_ir::Target::XilinxHls, tasks)
 }
 
+pub fn area(lut: u64, ff: u64) -> Area {
+    Area {
+        lut,
+        ff,
+        ..Area::default()
+    }
+}
+
 pub fn timed_task(name: &str, period_ps: u64, calls: &[(&str, usize)]) -> Task {
     Task {
         level: if calls.is_empty() {
@@ -111,6 +120,21 @@ pub fn write_sources(work: &Path, names: &[&str]) {
         files.push(src);
     }
     write_manifest(work, &files.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// One mapped Add kernel. Tests supply the PLIO placements separately.
+pub fn add_mapping(column: u32, row: u32, program_bytes: u64) -> AieReport {
+    AieReport {
+        tiles_used: 1,
+        plio_map: BTreeMap::new(),
+        per_kernel: BTreeMap::from([(
+            "tapa_aie_Add_0".into(),
+            AieKernelReport {
+                tile: AieTile { column, row },
+                program_bytes,
+            },
+        )]),
+    }
 }
 
 pub fn read_report(work: &Path) -> serde_json::Value {
