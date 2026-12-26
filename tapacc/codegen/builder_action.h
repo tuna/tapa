@@ -14,7 +14,6 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "frontend/program_builder.h"
-#include "frontend/vendor_scan.h"
 #include "tree_writer.h"
 
 namespace tapa::cc {
@@ -45,7 +44,7 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
   bool handleBeginSource(clang::CompilerInstance& ci) override {
     if (diags_) ci.getDiagnostics().setClient(diags_, /*OwnsClient=*/false);
     consumer_ = std::make_unique<Consumer>(
-        *this, SourceRecorder::Attach(ci.getPreprocessor(), phase_));
+        builder_, SourceRecorder::Attach(ci.getPreprocessor(), phase_));
     return true;
   }
 
@@ -55,18 +54,16 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
 
  private:
   struct Consumer : clang::ASTConsumer {
-    Consumer(BuilderAction& pass, SourceRecorder& source)
-        : pass(pass), source(source) {}
+    Consumer(ProgramBuilder& builder, SourceRecorder& source)
+        : builder(builder), source(source) {}
     void HandleTranslationUnit(clang::ASTContext& ctx) override {
       if (const auto* recording = source.Consume())
-        pass.builder_.RewriteTreeTu(ctx, source.includes(), recording);
+        builder.RewriteTreeTu(ctx, source.includes(), recording);
       else
-        pass.builder_.IndexTu(
-            ctx, source.includes(),
-            pass.phase_ == SourcePass::kVendorIndex ? ScanVendorCall : nullptr);
+        builder.IndexTu(ctx, source.includes(), source.call_check());
     }
 
-    BuilderAction& pass;
+    ProgramBuilder& builder;
     SourceRecorder& source;
   };
   ProgramBuilder& builder_;

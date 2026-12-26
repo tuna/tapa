@@ -13,6 +13,7 @@
 #include "clang/Lex/PPCallbacks.h"
 
 #include "edit_sink.h"
+#include "frontend/vendor_scan.h"
 #include "macro_splice.h"
 
 namespace clang {
@@ -68,6 +69,7 @@ class SourceRecorder : public clang::PPCallbacks {
  public:
   SourceRecorder(const SourceRecorder&) = delete;
   static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass);
+  auto call_check() const { return vendor_scan_ ? ScanVendorCall : nullptr; }
   const auto& includes() const { return log_; }
   // Called from HandleTranslationUnit after preprocessing is complete.
   const TokenRecording* Consume();

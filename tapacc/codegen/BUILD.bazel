@@ -138,7 +138,6 @@ cc_library(
     deps = [
         ":tree_writer",
         "//tapacc/frontend:program_builder",
-        "//tapacc/frontend:vendor_scan",
         CLANG_TOOLING,
     ],
 )
