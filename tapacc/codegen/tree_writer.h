@@ -167,7 +167,7 @@ class TreeLayout {
 // Write() then works on plain bytes only.
 class TreeWriter {
  public:
-  // `main_files` are the `-f` inputs as canonical absolute paths;
+  // `main_files` are the input paths, canonicalized here before layout;
   // `out_root` is the directory the tree materializes under.
   TreeWriter(std::string out_root, std::vector<std::string> main_files);
 

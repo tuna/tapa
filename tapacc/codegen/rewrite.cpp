@@ -312,7 +312,7 @@ std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
 
 void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
                                        clang::ASTContext& ctx) {
-  const auto& code = tree_writer_->Rendered(file);
+  const auto& code = tree_writer_.Rendered(file);
   // Clang can drop an attribute on an unsupported subject. The vendor
   // would then silently ignore a directive the user expects to take effect.
   // The target attribute is consumed by discovery and has no pragma form.

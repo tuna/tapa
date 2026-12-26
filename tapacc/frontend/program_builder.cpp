@@ -15,7 +15,6 @@
 #include "llvm/Support/raw_ostream.h"
 #include "nlohmann/json.hpp"
 
-#include "aie_check.h"
 #include "build_program.h"
 #include "classify.h"
 #include "codegen/conventions.h"
@@ -90,18 +89,6 @@ std::string MoverName(const std::string& task, const std::string& port,
 }
 
 }  // namespace
-
-ProgramBuilder::ProgramBuilder(std::string top, FlowTarget flow,
-                               TreeConfig tree)
-    : top_(std::move(top)), flow_(flow) {
-  for (auto& file : tree.main_files) file = CanonicalPath(file);
-  tree_writer_ = std::make_unique<TreeWriter>(std::move(tree.out_root),
-                                              std::move(tree.main_files));
-}
-
-ProgramBuilder::~ProgramBuilder() = default;
-ProgramBuilder::ProgramBuilder(ProgramBuilder&&) noexcept = default;
-ProgramBuilder& ProgramBuilder::operator=(ProgramBuilder&&) noexcept = default;
 
 ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
     : plain_name(decl->getNameAsString()),
@@ -229,7 +216,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   file_funcs = CollectSourceFunctions(
       ctx, files, !index && builder.stream_closes_ ? &instantiated : nullptr,
       check);
-  const bool single = builder.tree_writer_->main_files().size() == 1;
+  const bool single = builder.tree_writer_.main_files().size() == 1;
   llvm::SmallPtrSet<const Function*, 8> detached;
   const auto written = file_funcs.size();
   for (size_t i = 0; i < file_funcs.size(); ++i) {
@@ -304,8 +291,8 @@ bool ProgramBuilder::Fail(std::string message) {
 void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
                              const std::vector<IncludeDirective>& log,
                              CallCheck check) {
-  const auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  TuIndex(*this, ctx, tree_writer_->Index(files), /*index=*/true, check);
+  const auto files = MirrorFiles(ctx, tree_writer_.main_files(), log);
+  TuIndex(*this, ctx, tree_writer_.Index(files), /*index=*/true, check);
 }
 
 void ProgramBuilder::ApplyTaskAnnotations() {
@@ -889,8 +876,8 @@ bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
 void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
                                    const std::vector<IncludeDirective>& log,
                                    const TokenRecording* recording) {
-  auto files = MirrorFiles(ctx, tree_writer_->main_files(), log);
-  TuIndex tu(*this, ctx, tree_writer_->Index(files), /*index=*/false);
+  auto files = MirrorFiles(ctx, tree_writer_.main_files(), log);
+  TuIndex tu(*this, ctx, tree_writer_.Index(files), /*index=*/false);
   BindTasks(tu);
   if (!FillOwnedTasks(tu)) return;
 
@@ -898,7 +885,7 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
   RewriteTreeFiles(tu, edits);
 
   std::string error;
-  if (!tree_writer_->AddTu(edits, log, &error)) {
+  if (!tree_writer_.AddTu(edits, log, &error)) {
     ErrorAt(ctx,
             ctx.getSourceManager().getLocForStartOfFile(
                 ctx.getSourceManager().getMainFileID()),
@@ -964,9 +951,9 @@ std::optional<std::string> ProgramBuilder::Emit() {
     return std::nullopt;
   }
   std::string error;
-  if (!tree_writer_->Write(&error)) {
+  if (!tree_writer_.Write(&error)) {
     Fail("cannot write the rewritten source tree to -emit-dir " +
-         tree_writer_->out_root() + ": " + error);
+         tree_writer_.out_root() + ": " + error);
     return std::nullopt;
   }
   return graph;
@@ -1032,10 +1019,10 @@ static void to_json(json& j, const StreamDecl& stream) {
 
 std::string ProgramBuilder::EmitJson() const {
   json tree_srcs = json::array();
-  for (const std::string& src : tree_writer_->main_files()) {
-    tree_srcs.push_back(tree_writer_->MainFileKey(src));
+  for (const std::string& src : tree_writer_.main_files()) {
+    tree_srcs.push_back(tree_writer_.MainFileKey(src));
   }
-  auto dirs = tree_writer_->ExternalBuckets();
+  auto dirs = tree_writer_.ExternalBuckets();
   dirs.insert(dirs.begin(), "");
   const json tree_include_dirs = dirs;
 
@@ -1052,7 +1039,7 @@ std::string ProgramBuilder::EmitJson() const {
     // invoker's template wrapper. An explicit specialization owns its body.
     if (entry.tu) {
       const auto& file = entry.tu->file;
-      t["srcs"] = json::array({tree_writer_->MainFileKey(CanonicalPath(file))});
+      t["srcs"] = json::array({tree_writer_.MainFileKey(CanonicalPath(file))});
     } else {
       t["srcs"] = tree_srcs;
     }

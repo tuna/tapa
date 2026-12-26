@@ -100,7 +100,7 @@ TreePipelineRun RunTreePipeline(
   for (const VirtualTu& tu : tus) main_files.push_back(tu.path);
   CollectingDiagConsumer diags;
   const auto root = TempRoot(out_root);
-  ProgramBuilder builder(top, flow, TreeConfig{root, std::move(main_files)});
+  ProgramBuilder builder(top, flow, {root, std::move(main_files)});
 
   // The stub declarations ride in front of each TU's own text; virtual
   // header files stand alone so several TUs can sight one shared header.

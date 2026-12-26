@@ -19,16 +19,12 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include "build_program.h"
+#include "codegen/tree_writer.h"
 #include "discover.h"
 #include "invoke_parser.h"
 #include "program.h"
 
 namespace tapa::cc {
-
-struct IncludeDirective;
-struct TokenRecording;
-class EditSink;
-class TreeWriter;
 
 using TaskTargets = std::map<std::string, SynthTarget>;
 
@@ -69,17 +65,12 @@ using TaskTargets = std::map<std::string, SynthTarget>;
 //      error whether it is task-shaped or referenced by an invoke;
 //   5. the top must resolve to exactly one merged definition; "top not
 //      found" lists every TU scanned.
-struct TreeConfig {
-  std::string out_root;
-  std::vector<std::string> main_files;
-};
-
 class ProgramBuilder {
  public:
-  ProgramBuilder(std::string top, FlowTarget flow, TreeConfig tree);
-  ~ProgramBuilder();
-  ProgramBuilder(ProgramBuilder&&) noexcept;
-  ProgramBuilder& operator=(ProgramBuilder&&) noexcept;
+  ProgramBuilder(std::string top, FlowTarget flow, TreeWriter tree)
+      : top_(std::move(top)), flow_(flow), tree_writer_(std::move(tree)) {}
+  ProgramBuilder(ProgramBuilder&&) noexcept = default;
+  ProgramBuilder& operator=(ProgramBuilder&&) noexcept = default;
 
   // Pass 1. Registers the TU (by main-file path, in first-seen order) and
   // folds its sightings and invoke edges into the shared index. `log` is
@@ -279,6 +270,9 @@ class ProgramBuilder {
   bool ParseTaskBody(const SourceFunction& source, Function& task, TuIndex& tu);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
+  // Can this definition use the owning TU's mover splices?
+  static bool CanShareAieMovers(const clang::FunctionDecl* def,
+                                const TaskModel& task);
   TranslationUnit& UnitFor(const clang::ASTContext& ctx, bool index);
   bool Fail(std::string message);
   void ApplyTaskAnnotations();
@@ -290,7 +284,7 @@ class ProgramBuilder {
 
   std::string top_;
   FlowTarget flow_;
-  std::unique_ptr<TreeWriter> tree_writer_;
+  TreeWriter tree_writer_;
   // A definition keeps its owner as more files are indexed.
   std::deque<TranslationUnit> units_;
   // Only ports renamed across declarations need a shared spelling.
@@ -324,7 +318,27 @@ class ProgramBuilder {
   TargetGuards helper_guards_;
   // Children before parents for frame and end-marker routing.
   std::vector<TaskBody*> uppers_;
-  class StreamCloses;
+  // Follow closes to PL leaf outputs, including calls whose definitions
+  // live in other translation units. No AST pointers survive Collect.
+  class StreamCloses {
+   public:
+    void Collect(const TuIndex& tu);
+    void Resolve();
+    bool Closed(const Endpoint& producer) const;
+
+   private:
+    struct Parameters;
+    // A formal uses the same position and optional lane as a task endpoint.
+    using Selection = std::pair<Parameters*, PortIndex>;
+    struct Parameters {
+      std::vector<std::vector<Selection>> callers;
+      std::set<PortIndex> closed;
+    };
+    std::map<std::string, Parameters> symbols_;
+    std::deque<Parameters> locals_;
+    std::map<const TaskModel*, Parameters*> leaves_;
+    std::vector<Selection> pending_;
+  };
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
   // Leaked-attribute spellings already reported this run ("file:name"), so a

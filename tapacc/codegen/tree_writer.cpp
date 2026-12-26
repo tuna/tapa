@@ -301,10 +301,15 @@ std::string TreeLayout::IncludeReplacement(
 
 // ── The writer ────────────────────────────────────────────────────────────
 
+static std::vector<std::string> CanonicalPaths(std::vector<std::string> paths) {
+  for (auto& path : paths) path = CanonicalPath(path);
+  return paths;
+}
+
 TreeWriter::TreeWriter(std::string out_root,
                        std::vector<std::string> main_files)
     : out_root_(std::move(out_root)),
-      main_files_(std::move(main_files)),
+      main_files_(CanonicalPaths(std::move(main_files))),
       layout_(TreeLayout::SrcRoot(main_files_)) {}
 
 std::set<clang::FileID> TreeWriter::Index(const MirroredFiles& files) {

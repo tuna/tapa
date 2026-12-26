@@ -1,4 +1,4 @@
-#include "aie_check.h"
+#include "program_builder.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -21,7 +21,6 @@
 
 #include "classify.h"
 #include "diag.h"
-#include "program_builder.h"
 
 namespace tapa::cc {
 
@@ -241,7 +240,8 @@ void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
 
 }  // namespace
 
-bool CanShareAieMovers(const clang::FunctionDecl* def, const TaskModel& task) {
+bool ProgramBuilder::CanShareAieMovers(const clang::FunctionDecl* def,
+                                       const TaskModel& task) {
   // No splice is needed unless the owner actually generated a mover.
   return std::any_of(task.ports.begin(), task.ports.end(),
                      [](const Port& p) {

@@ -142,7 +142,6 @@ tapacc_library(
         "//tapacc/codegen:rewrite.cpp",
     ],
     hdrs = [
-        "aie_check.h",
         "invoke_parser.h",
         "program_builder.h",
     ],
