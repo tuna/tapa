@@ -514,7 +514,9 @@ class int_base {
   template <int W2, bool S2>
   int compare_values(const int_base<W2, S2>& x) const {
     using C = typename rtype<W, S, W2, S2>::common;
-    return C(*this).raw().compare(C(x).raw());
+    const int_base<C::width, C::sign_flag>& a = *this;
+    const int_base<C::width, C::sign_flag>& b = x;
+    return a.raw().compare(b.raw());
   }
 
 #define TAPA_INT_COMPARE(op)                          \
@@ -1119,12 +1121,12 @@ TAPA_INT_LIMB_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
 // HLS converts to the declared result type after the operation.
 TAPA_INT_BIN_OP(/, div, dividend) {
   using C = typename rtype<W1, S1, W2, S2>::common;
-  return internal::divmod(C(a), C(b)).first;
+  return internal::divmod<C::width, C::sign_flag>(a, b).first;
 }
 
 TAPA_INT_BIN_OP(%, mod, dividend) {
   using C = typename rtype<W1, S1, W2, S2>::common;
-  return internal::divmod(C(a), C(b)).second;
+  return internal::divmod<C::width, C::sign_flag>(a, b).second;
 }
 
 // Shifts keep the left operand's width; a negative count shifts the other way.
