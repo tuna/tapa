@@ -1,6 +1,6 @@
 //! RTL simulation of one SLASH VBIN through its `vpp_sim` process.
 
-use super::ctrl::{Backend, Control};
+use super::ctrl::{Backend, Control, Transfer};
 use super::vbin::{MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
 use crate::device::BufferAccess;
@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -339,29 +338,22 @@ impl<T: FrameTransport> Backend for SimDevice<T> {
         self.windows.allocate(target, size, old)
     }
 
-    fn upload(&mut self, index: u32, buffer: &Self::Buffer, bytes: &[u8]) -> Result<()> {
-        self.populate(buffer.start, bytes).map_err(|error| {
+    fn transfer(&mut self, index: u32, buffer: &Self::Buffer, data: Transfer<'_>) -> Result<()> {
+        let addr = buffer.start;
+        let (action, result) = match data {
+            Transfer::Upload(bytes) => ("upload", self.populate(addr, bytes)),
+            Transfer::Download(bytes) => (
+                "download",
+                self.fetch_buffer(addr, bytes.len()).map(|data| {
+                    bytes.write_copy_of_slice(&data);
+                }),
+            ),
+        };
+        result.map_err(|error| {
             FrtError::Vrt(format!(
-                "cannot upload simulation buffer argument {index}: {error}"
+                "cannot {action} simulation buffer argument {index}: {error}"
             ))
         })
-    }
-
-    fn download(
-        &mut self,
-        index: u32,
-        buffer: &Self::Buffer,
-        bytes: &mut [MaybeUninit<u8>],
-    ) -> Result<()> {
-        let data = self
-            .fetch_buffer(buffer.start, bytes.len())
-            .map_err(|error| {
-                FrtError::Vrt(format!(
-                    "cannot download simulation buffer argument {index}: {error}"
-                ))
-            })?;
-        bytes.write_copy_of_slice(&data);
-        Ok(())
     }
 
     fn before_close(device: &mut Control<Self>) {

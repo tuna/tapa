@@ -10,12 +10,11 @@ use crate::device::{range_fits, BufferAccess, Device};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
 use std::ffi::{c_int, CString};
-use std::mem::MaybeUninit;
 use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
-use super::ctrl::{Backend, Control};
+use super::ctrl::{Backend, Control, Transfer};
 
 const VRTD_SOCKET: &str = "/run/vrtd.sock";
 const PROGRAM_SETTLE: Duration = Duration::from_secs(1);
@@ -399,44 +398,32 @@ impl Backend for VrtDevice {
         Ok(buffer)
     }
 
-    fn upload(&mut self, index: u32, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
-        let staging = buffer.info().buf.cast::<u8>();
-        // SAFETY: allocate verified a separate staging region covering these
-        // bytes. The binding and its connection outlive the synchronous copy.
-        unsafe { staging.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
-        // SAFETY: this allocation covers the entire copied range.
-        let rc = unsafe {
-            (self.api.buffer_sync_to_device)(buffer.handle.as_ptr(), 0, bytes.len() as u64)
-        };
-        check(
-            rc,
-            format_args!("write buffer argument {index} to the device"),
-        )
-    }
-
-    fn download(
-        &mut self,
-        index: u32,
-        buffer: &Buffer,
-        bytes: &mut [MaybeUninit<u8>],
-    ) -> Result<()> {
-        // SAFETY: allocation checked the buffer size for this binding.
-        let rc = unsafe {
-            (self.api.buffer_sync_from_device)(buffer.handle.as_ptr(), 0, bytes.len() as u64)
-        };
-        check(
-            rc,
-            format_args!("read buffer argument {index} from the device"),
-        )?;
-        let staging = buffer.info().buf.cast::<MaybeUninit<u8>>();
-        // SAFETY: the host has exclusive write access to the destination
-        // and the synchronized map is disjoint and at least as long.
-        unsafe {
-            bytes
-                .as_mut_ptr()
-                .copy_from_nonoverlapping(staging, bytes.len());
-        };
-        Ok(())
+    fn transfer(&mut self, index: u32, buffer: &Buffer, data: Transfer<'_>) -> Result<()> {
+        let handle = buffer.handle.as_ptr();
+        match data {
+            Transfer::Upload(bytes) => {
+                let dst = buffer.info().buf.cast();
+                let len = bytes.len();
+                // SAFETY: the dedicated staging map covers the host input.
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), dst, len) };
+                // SAFETY: the binding stays live through the synchronous upload.
+                let rc = unsafe { (self.api.buffer_sync_to_device)(handle, 0, len as u64) };
+                let action = format_args!("write buffer argument {index} to the device");
+                check(rc, action)
+            }
+            Transfer::Download(bytes) => {
+                let len = bytes.len();
+                // SAFETY: allocate verified this range for the binding.
+                let rc = unsafe { (self.api.buffer_sync_from_device)(handle, 0, len as u64) };
+                let action = format_args!("read buffer argument {index} from the device");
+                check(rc, action)?;
+                let src = buffer.info().buf.cast();
+                // SAFETY: the host destination is exclusive, disjoint from
+                // the synchronized map and valid for this many bytes.
+                unsafe { ptr::copy_nonoverlapping(src, bytes.as_mut_ptr(), len) };
+                Ok(())
+            }
+        }
     }
 
     fn before_close(device: &mut Control<Self>) {

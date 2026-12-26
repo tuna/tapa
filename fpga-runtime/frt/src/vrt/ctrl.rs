@@ -16,6 +16,13 @@ const CTRL_DONE: u32 = 1 << 1;
 const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
 const FINISH_POLL: Duration = Duration::from_millis(1);
 
+/// A host upload supplies initialized bytes. A download can be the
+/// first write to its destination.
+pub(super) enum Transfer<'a> {
+    Upload(&'a [u8]),
+    Download(&'a mut [MaybeUninit<u8>]),
+}
+
 /// Register bindings and the lifecycle shared by the board and simulator.
 pub(super) struct Control<B: Backend> {
     kernel: Kernel,
@@ -33,6 +40,15 @@ impl<B: Backend> Control<B> {
             buffers: BTreeMap::new(),
             backend,
         }
+    }
+
+    fn transfer(&mut self, select: impl Fn(&mut HostBuffer) -> Option<Transfer<'_>>) -> Result<()> {
+        for (&index, (host, buffer)) in &mut self.buffers {
+            if let Some(data) = select(host) {
+                self.backend.transfer(index, buffer, data)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -55,13 +71,7 @@ pub(super) trait Backend: Send + Sized {
         size: u64,
         previous: Option<&Self::Buffer>,
     ) -> Result<Self::Buffer>;
-    fn upload(&mut self, index: u32, buffer: &Self::Buffer, bytes: &[u8]) -> Result<()>;
-    fn download(
-        &mut self,
-        index: u32,
-        buffer: &Self::Buffer,
-        bytes: &mut [MaybeUninit<u8>],
-    ) -> Result<()>;
+    fn transfer(&mut self, index: u32, buffer: &Self::Buffer, data: Transfer<'_>) -> Result<()>;
     fn before_close(_device: &mut Control<Self>) {}
 }
 
@@ -101,22 +111,12 @@ impl<B: Backend> Device for Control<B> {
 
     fn write_to_device(&mut self) -> Result<()> {
         self.state.ensure_not_running("upload buffers", B::LABEL)?;
-        for (&i, (host, buffer)) in &self.buffers {
-            if let Some(data) = host.input() {
-                self.backend.upload(i, buffer, data)?;
-            }
-        }
-        Ok(())
+        self.transfer(|host| host.input().map(Transfer::Upload))
     }
 
     fn read_from_device(&mut self) -> Result<()> {
         self.finish()?;
-        for (&i, (host, buffer)) in &mut self.buffers {
-            if let Some(data) = host.output() {
-                self.backend.download(i, buffer, data)?;
-            }
-        }
-        Ok(())
+        self.transfer(|host| host.output().map(Transfer::Download))
     }
 
     /// Write every writable argument's register image and pulse START.
