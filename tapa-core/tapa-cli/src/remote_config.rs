@@ -27,32 +27,36 @@ fn taparc_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".taparc"))
 }
 
-/// Parse `user@host[:port]` with the user and port both optional.
-fn parse_remote_host_spec(spec: &str) -> std::result::Result<RemoteHostSpec<'_>, String> {
-    let (user, rest) = match spec.split_once('@') {
-        Some((u, r)) => (Some(u), r),
-        None => (None, spec),
-    };
+/// Parse `user@host[:port]` before reading the file and override only the supplied fields.
+fn remote_section(path: Option<&Path>, spec: Option<&str>) -> Result<Mapping> {
+    let load = || path.map_or_else(|| Ok(Mapping::new()), load_taparc_remote_section);
+    let Some(spec) = spec else { return load() };
+    let (user, rest) = spec
+        .split_once('@')
+        .map_or((None, spec), |(user, rest)| (Some(user), rest));
     let (host, port) = match rest.rsplit_once(':') {
         Some((h, p)) => {
-            let port: u16 = p
-                .parse()
-                .map_err(|e| format!("invalid port `{p}` in `--remote-host`: {e}"))?;
+            let port: u16 = p.parse().map_err(|e| {
+                CliError::InvalidArg(format!("invalid port `{p}` in `--remote-host`: {e}"))
+            })?;
             (h, Some(port))
         }
         None => (rest, None),
     };
     if host.is_empty() {
-        return Err(format!("`--remote-host` is missing a host: `{spec}`"));
+        return Err(CliError::InvalidArg(format!(
+            "`--remote-host` is missing a host: `{spec}`"
+        )));
     }
-    Ok(RemoteHostSpec { user, host, port })
-}
-
-#[derive(Debug)]
-struct RemoteHostSpec<'a> {
-    user: Option<&'a str>,
-    host: &'a str,
-    port: Option<u16>,
+    let mut map = load()?;
+    map.insert("host".into(), host.into());
+    if let Some(user) = user {
+        map.insert("user".into(), user.into());
+    }
+    if let Some(port) = port {
+        map.insert("port".into(), port.into());
+    }
+    Ok(map)
 }
 
 /// Missing files, empty documents and absent or null remote sections
@@ -107,27 +111,9 @@ fn apply_cli_overrides(cfg: &mut RemoteConfig, globals: &GlobalArgs) {
 /// Build the active `RemoteConfig` (or `None`) from `~/.taparc` plus
 /// the CLI override flags, without connecting to the tool host.
 pub fn build_remote_config(globals: &GlobalArgs) -> Result<Option<RemoteConfig>> {
-    let host = globals
-        .remote_host
-        .as_deref()
-        .map(parse_remote_host_spec)
-        .transpose()
-        .map_err(CliError::InvalidArg)?;
     let taparc = taparc_path();
-    let mut map = taparc
-        .as_deref()
-        .map(load_taparc_remote_section)
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(spec) = host {
-        map.insert("host".into(), spec.host.into());
-        if let Some(user) = spec.user {
-            map.insert("user".into(), user.into());
-        }
-        if let Some(port) = spec.port {
-            map.insert("port".into(), port.into());
-        }
-    } else if !map.contains_key("host") {
+    let map = remote_section(taparc.as_deref(), globals.remote_host.as_deref())?;
+    if !map.contains_key("host") {
         return Ok(None);
     }
 

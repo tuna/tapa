@@ -175,23 +175,24 @@ config_test!(cli_overrides_take_precedence_for_individual_flags, |path| {
 
 #[test]
 fn parse_remote_host_spec_variants() {
-    let only_host = parse_remote_host_spec("h.example").unwrap();
-    assert_eq!(only_host.host, "h.example");
-    assert_eq!(only_host.user, None);
-    assert_eq!(only_host.port, None);
+    let parse = |spec| remote_section(None, Some(spec));
+    let only_host = parse("h.example").unwrap();
+    assert_eq!(only_host["host"], "h.example");
+    assert!(!only_host.contains_key("user"));
+    assert!(!only_host.contains_key("port"));
 
-    let with_port = parse_remote_host_spec("h.example:2222").unwrap();
-    assert_eq!(with_port.host, "h.example");
-    assert_eq!(with_port.port, Some(2222));
+    let with_port = parse("h.example:2222").unwrap();
+    assert_eq!(with_port["host"], "h.example");
+    assert_eq!(with_port["port"], 2222);
 
-    let full = parse_remote_host_spec("alice@h.example:2222").unwrap();
-    assert_eq!(full.user, Some("alice"));
-    assert_eq!(full.host, "h.example");
-    assert_eq!(full.port, Some(2222));
+    let full = parse("alice@h.example:2222").unwrap();
+    assert_eq!(full["user"], "alice");
+    assert_eq!(full["host"], "h.example");
+    assert_eq!(full["port"], 2222);
 
-    let bad_port = parse_remote_host_spec("h:notaport").expect_err("bad port must fail");
+    let bad_port = parse("h:notaport").expect_err("bad port must fail");
     assert!(
-        bad_port.contains("invalid port"),
+        matches!(&bad_port, CliError::InvalidArg(msg) if msg.contains("invalid port")),
         "error must point at port: `{bad_port}`",
     );
 }
