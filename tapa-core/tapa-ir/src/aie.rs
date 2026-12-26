@@ -470,14 +470,15 @@ impl AiePartition {
         {
             return Ok((None, None));
         }
-        let graph = &*stream_bindings(source)?;
-        let expanded = expansion(graph)?;
+        let graph = stream_bindings(source)?;
+        let expanded = expansion(&graph)?;
         let kernels = instance_list(expanded.live[graph.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
-        let projected = by_fabric(graph, &expanded, source.tasks.len())?;
-        let top = task(&projected, &graph.top)?;
+        let inlined = by_fabric(&graph, &expanded, source.tasks.len())?;
+        let projected = inlined.as_ref().unwrap_or(&graph);
+        let top = task(projected, &graph.top)?;
         let mut builder = Builder {
-            graph: &projected,
+            graph: projected,
             top,
             declarations: PortDeclarations::default(),
             expanded: &expanded.live,
@@ -506,12 +507,12 @@ impl AiePartition {
         };
         partition.assign_locations(source)?;
         if check_widths {
-            partition.assign_plio_widths(graph, &expanded, &builder.declarations)?;
+            partition.assign_plio_widths(&graph, &expanded, &builder.declarations)?;
         }
         partition.check_top_frames(&graph.top)?;
-        partition.mark_cycles(&projected, top);
+        partition.mark_cycles(projected, top);
         let pl = (project_pl && !partition.graph_only())
-            .then(|| partition.project(projected))
+            .then(|| partition.project(source, graph, inlined))
             .transpose()?;
         // A zero-repeat invoke retains a definition, but instantiates no
         // kernel. Still validate explicit pin requests and project the PL.
@@ -651,19 +652,29 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let wired = &*stream_bindings(graph)?;
-        self.project(by_fabric(wired, &expansion(wired)?, graph.tasks.len())?)
+        let wired = stream_bindings(graph)?;
+        let inlined = by_fabric(&wired, &expansion(&wired)?, graph.tasks.len())?;
+        self.project(graph, wired, inlined)
     }
 
-    fn project(&self, mut pl: Cow<'_, TaskGraph>) -> Result<TaskGraph, AieError> {
+    fn project(
+        &self,
+        source: &TaskGraph,
+        wired: Cow<'_, TaskGraph>,
+        inlined: Option<TaskGraph>,
+    ) -> Result<TaskGraph, AieError> {
+        // Wiring changes arguments only, so source declarations stay visible
+        // while moving the wired top. Inlining changes the set of definitions.
+        let definitions = inlined.is_none().then_some(source);
+        let mut pl = inlined.map_or(wired, Cow::Owned);
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
         let on_pl = |task: &Task| task.synth != SynthTarget::Aie;
-        // Reuse an inlined graph. Otherwise copy only surviving PL calls and
-        // nets. Both fabrics stay visible until all crossings are resolved.
+        // From a borrowed graph, copy only surviving PL calls and nets.
         let mut top = match &mut pl {
             Cow::Owned(graph) => graph.tasks.remove(&graph.top).map(|mut top| {
+                let graph = definitions.unwrap_or(graph);
                 top.tasks
                     .retain(|child, _| graph.tasks.get(child).is_some_and(on_pl));
                 top.fifos.retain(|_, fifo| pl_end(graph, fifo).is_some());
@@ -686,7 +697,7 @@ impl AiePartition {
         }
         .filter(|top| rings || on_pl(top))
         .ok_or_else(|| AieError(format!("the task graph has no task `{}`", pl.top)))?;
-        self.project_top(&pl, &mut top, rings)?;
+        self.project_top(definitions.unwrap_or(&pl), &mut top, rings)?;
         let mut pl = match pl {
             Cow::Owned(mut graph) => {
                 graph.tasks.retain(|_, task| on_pl(task));
@@ -1461,15 +1472,15 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
 /// fabric inlined into its parent, so each remaining upper task below the
 /// top is purely PL or purely AI Engine. An upper task's tag is only the
 /// default its leaves inherit; the leaves decide where the work runs.
-fn by_fabric<'g>(
-    graph: &'g TaskGraph,
+fn by_fabric(
+    graph: &TaskGraph,
     expanded: &Expansion<'_>,
     declarations: usize,
-) -> Result<Cow<'g, TaskGraph>, AieError> {
+) -> Result<Option<TaskGraph>, AieError> {
     // A compact wiring view can already omit inactive definitions.
     // Pruning the source also clears empty call groups on PL movers.
     if !expanded.rewrite && expanded.live.len() == declarations {
-        return Ok(Cow::Borrowed(graph));
+        return Ok(None);
     }
     inline_uppers(
         graph,
@@ -1479,7 +1490,7 @@ fn by_fabric<'g>(
         // the enclosing scope. A name might still create a crossing.
         |s| matches!(s.empty_inputs.as_deref(), Some([])),
     )
-    .map(Cow::Owned)
+    .map(Some)
     .map_err(|error| {
         AieError(format!(
             "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
