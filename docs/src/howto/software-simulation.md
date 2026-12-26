@@ -122,6 +122,12 @@ process may run on) can
 also run tasks in parallel. With `tapa::stream<T, Depth>`, the same depth
 limits apply, so producers experience backpressure when a FIFO fills.
 
+When several host threads submit work, keep the first host `tapa::task`
+alive until the other threads finish submitting work and destroy their own
+`tapa::task` objects. For example, join those threads inside the first
+task's scope. The coroutine scheduler can shut down when that scope ends
+even if another host thread still holds a task.
+
 An invocation waits for all joined tasks, including descendants scheduled by
 upper tasks on other workers. Detached tasks do not hold up completion, nor do
 the tasks a detached upper task invokes, as in hardware. They end with the

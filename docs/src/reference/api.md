@@ -36,7 +36,10 @@ Any other path is an error.
 
 ### `tapa::task`
 
-The task hierarchy builder. An upper-level task constructs a `tapa::task` and chains `.invoke()` calls on it. The `tapa::task` destructor waits for all joined child instances to finish before returning.
+An upper-level task builds the hierarchy by chaining `.invoke()` calls on
+a `tapa::task`. In [software simulation](../howto/software-simulation.md),
+the outermost host `tapa::task` waits for all joined descendants on
+destruction.
 
 ```cpp
 struct task {
