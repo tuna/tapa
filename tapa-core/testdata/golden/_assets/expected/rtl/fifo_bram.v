@@ -37,7 +37,7 @@ reg                   show_ahead;
 reg  [DATA_WIDTH-1:0] dout_buf;
 reg                   dout_valid;
 
-localparam DepthM1 = DEPTH[ADDR_WIDTH-1:0] - 1'd1;
+localparam [ADDR_WIDTH-1:0] DepthM1 = DEPTH[ADDR_WIDTH-1:0] - 1'd1;
 
 // A relay must still accept the writes already in flight when it reports
 // almost full. Only the upstream ready signal uses the earlier threshold.

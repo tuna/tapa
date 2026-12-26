@@ -21,6 +21,30 @@ pub mod verilator;
 
 use tapa_rtl::VerilogModule;
 
+/// Run an Icarus testbench against the shipped support RTL when installed.
+pub fn run_iverilog(name: &str, bench: &str) {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tb.sv"), bench).unwrap();
+    let build = Command::new("iverilog")
+        .current_dir(dir.path())
+        .args(["-g2012", "-s", "tb", "-o", "sim", "tb.sv"])
+        .args(verilator::stage_assets(dir.path()))
+        .status();
+    if matches!(&build, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        eprintln!("skipping four-state {name} test, iverilog not found on PATH");
+        return;
+    }
+    assert!(build.unwrap().success(), "{name} compilation failed");
+    let run = Command::new("vvp")
+        .current_dir(dir.path())
+        .arg("sim")
+        .status()
+        .expect("run vvp");
+    assert!(run.success(), "{name} simulation failed");
+}
+
 /// Helper: parse a minimal Verilog module source.
 pub fn parse_module(src: &str) -> VerilogModule {
     VerilogModule::parse(src).expect("valid Verilog")

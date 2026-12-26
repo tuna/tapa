@@ -15,17 +15,13 @@ mod common;
 use common::graph::{channelized, design, memory_parent, task, typed_mmap_port};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, prepare, rtl_file};
-use common::verilator::{run_cosim, run_seeded_cosim, stage_assets};
+use common::verilator::{run_cosim, run_seeded_cosim};
 
 /// An inner crossbar can see neither a request nor downstream readiness
 /// throughout reset. Use declaration initializers to leave the combinational
 /// inputs stable from time zero. Check routing and the first buffered beat.
 #[test]
 fn idle_crossbar_routes_the_first_write_after_reset() {
-    use std::process::Command;
-
-    let dir = tempfile::tempdir().unwrap();
-    let sources = stage_assets(dir.path());
     let bench = r#"
 `timescale 1ns / 1ps
 module tb;
@@ -66,23 +62,7 @@ module tb;
   end
 endmodule
 "#;
-    std::fs::write(dir.path().join("tb.sv"), bench).unwrap();
-    let build = Command::new("iverilog")
-        .current_dir(dir.path())
-        .args(["-g2012", "-s", "tb", "-o", "sim", "tb.sv"])
-        .args(sources)
-        .status();
-    if matches!(&build, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        eprintln!("skipping four-state AXI reset test, iverilog not found on PATH");
-        return;
-    }
-    assert!(build.unwrap().success(), "crossbar compilation failed");
-    let run = Command::new("vvp")
-        .current_dir(dir.path())
-        .arg("sim")
-        .status()
-        .expect("run vvp");
-    assert!(run.success(), "crossbar failed the idle reset test");
+    common::run_iverilog("AXI reset", bench);
 }
 
 /// A task that writes 60 bursts of 1 to 16 words into its region (`REGION`

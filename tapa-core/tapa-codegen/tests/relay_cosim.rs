@@ -2,8 +2,8 @@
 //! equivalent to a plain FIFO — it may add latency, but under heavy
 //! backpressure (delayed `full_n`) it must neither drop nor reorder data.
 //!
-//! This is the P3 correctness gate for relay insertion. The test skips cleanly
-//! when `verilator` is not on `PATH`.
+//! The RAM wrap test uses Icarus with its default expression sizing.
+//! Simulator tests skip when their tool is missing from `PATH`.
 
 mod common;
 
@@ -97,4 +97,40 @@ fn relay_station_is_functionally_a_fifo() {
             SCENARIO,
         );
     }
+}
+
+/// Unsized parameter arithmetic can widen the subtraction at a power
+/// of two. A producer must stall before overwriting any unread word.
+#[test]
+fn power_of_two_ram_fifo_stalls_and_drains_in_order() {
+    let bench = r#"
+module tb;
+  reg clk = 0, reset = 1, fill = 1;
+  reg [15:0] sent = 0, got = 0;
+  wire ready, valid;
+  wire [15:0] data;
+  fifo #(.DATA_WIDTH(16), .ADDR_WIDTH(7), .DEPTH(128)) dut (
+    clk, reset, ready, 1'b1, fill && ready, sent, valid, 1'b1, !fill && valid, data
+  );
+  always #1 clk = !clk;
+  always @(posedge clk) if (!reset) begin
+    if (fill && ready) sent <= sent + 1;
+    if (!fill && valid) begin
+      if (data !== got) $fatal(1, "expected %d, read %d", got, data);
+      got <= got + 1;
+    end
+  end
+  initial begin
+    repeat (2) @(negedge clk);
+    reset = 0;
+    repeat (160) @(negedge clk);
+    if (ready !== 0 || sent < 128) $fatal(1, "wrong fill count %d", sent);
+    fill = 0;
+    repeat (160) @(negedge clk);
+    if (valid !== 0 || got !== sent) $fatal(1, "read %d of %d", got, sent);
+    $finish;
+  end
+endmodule
+"#;
+    common::run_iverilog("RAM wrap", bench);
 }
