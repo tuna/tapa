@@ -133,6 +133,10 @@ struct vec_t<T, N, true> {
   template <typename Left = vector_type>
   using product = internal::native_product<lane_type, N, Left>;
 
+#define TAPA_AIE_ADD_SUB(op, instr, type, reg, lane)                 \
+  friend TAPA_AIE_INLINE vec_t operator op(const vec_t& a, type b) { \
+    return ::aie::instr(a.v, reg);                                   \
+  }
 #include "tapa/aie/vec_ops.inc"
 
   TAPA_AIE_INLINE auto operator[](int pos) {
@@ -155,18 +159,6 @@ struct vec_t<T, N, true> {
     v = ::aie::shuffle_down_fill(v, broadcast(value), 1);
   }
 
-  friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
-    return ::aie::add(a.v, b.v);
-  }
-  friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, const vec_t& b) {
-    return ::aie::sub(a.v, b.v);
-  }
-  friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, T b) {
-    return ::aie::add(a.v, static_cast<lane_type>(b));
-  }
-  friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, T b) {
-    return ::aie::sub(a.v, static_cast<lane_type>(b));
-  }
   template <unsigned M>
   friend TAPA_AIE_INLINE auto operator*(::aie::vector_elem_ref<lane_type, M> a,
                                         const vec_t& b) {
@@ -203,6 +195,13 @@ struct vec_t<T, N, false> {
   template <typename = vector_type>
   using product = internal::vec_product<T, N>;
 
+#define TAPA_AIE_ADD_SUB(op, instr, type, reg, lane)                 \
+  friend TAPA_AIE_INLINE vec_t operator op(const vec_t& a, type b) { \
+    vec_t out;                                                       \
+    for (int i = 0; i < N; ++i)                                      \
+      out.v[i] = internal::lane_bits(a.v[i], lane) op lane;          \
+    return out;                                                      \
+  }
 #include "tapa/aie/vec_ops.inc"
 
   TAPA_AIE_INLINE T& operator[](int pos) { return v[pos]; }
@@ -221,28 +220,6 @@ struct vec_t<T, N, false> {
     v[N - 1] = value;
   }
 
-  friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, const vec_t& b) {
-    vec_t out;
-    for (int i = 0; i < N; ++i)
-      out.v[i] = internal::lane_bits(a.v[i], b.v[i]) + b.v[i];
-    return out;
-  }
-  friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, const vec_t& b) {
-    vec_t out;
-    for (int i = 0; i < N; ++i)
-      out.v[i] = internal::lane_bits(a.v[i], b.v[i]) - b.v[i];
-    return out;
-  }
-  friend TAPA_AIE_INLINE vec_t operator+(const vec_t& a, T b) {
-    vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = internal::lane_bits(a.v[i], b) + b;
-    return out;
-  }
-  friend TAPA_AIE_INLINE vec_t operator-(const vec_t& a, T b) {
-    vec_t out;
-    for (int i = 0; i < N; ++i) out.v[i] = internal::lane_bits(a.v[i], b) - b;
-    return out;
-  }
   TAPA_AIE_INLINE vec_t operator-() const {
     vec_t out;
     for (int i = 0; i < N; ++i) out.v[i] = -internal::lane_bits(v[i], v[i]);

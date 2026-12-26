@@ -18,6 +18,14 @@ TAPA_AIE_INLINE vec_t& operator=(T value) {
   return *this;
 }
 
+// Each signature names both the native instruction operand and the
+// corresponding lane of the array representation.
+TAPA_AIE_ADD_SUB(+, add, const vec_t&, b.v, b.v[i])
+TAPA_AIE_ADD_SUB(-, sub, const vec_t&, b.v, b.v[i])
+TAPA_AIE_ADD_SUB(+, add, T, static_cast<lane_type>(b), b)
+TAPA_AIE_ADD_SUB(-, sub, T, static_cast<lane_type>(b), b)
+#undef TAPA_AIE_ADD_SUB
+
 friend TAPA_AIE_INLINE product<> operator*(const vec_t& a, const vec_t& b) {
   return {a.v, b.v};
 }
