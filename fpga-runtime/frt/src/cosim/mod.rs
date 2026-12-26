@@ -720,6 +720,17 @@ mod tests {
         device(kernel(vec![]), sleep_seconds)
     }
 
+    impl CosimDevice {
+        pub(crate) fn finished_for_test(elapsed: u64) -> Self {
+            let mut device = make_test_device(0.0);
+            device.simulation_state = SimulationState::Finished {
+                elapsed,
+                error: None,
+            };
+            device
+        }
+    }
+
     fn fifo(id: u32, name: &str, depth: u32, dir: StreamDir) -> ArgSpec {
         ArgSpec::new(
             id,

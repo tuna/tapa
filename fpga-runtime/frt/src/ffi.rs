@@ -367,49 +367,15 @@ pub extern "C" fn frt_instance_compute_ns(handle: *mut c_void) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cosim::CosimDevice;
 
-    struct ComputeDevice;
-
-    impl Device for ComputeDevice {
-        fn set_scalar_arg(&mut self, _: u32, _: &[u8]) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn set_buffer_arg(&mut self, _: u32, _: HostBuffer) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn set_stream_arg(&mut self, _: u32, _: &str) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn write_to_device(&mut self) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn read_from_device(&mut self) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn exec(&mut self) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn finish(&mut self) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn kill(&mut self) -> crate::error::Result<()> {
-            unreachable!()
-        }
-
-        fn is_finished(&mut self) -> crate::error::Result<bool> {
-            Ok(true)
-        }
-
-        fn compute_ns(&self) -> u64 {
-            17
-        }
+    fn assert_last_error(expected: &str) {
+        let error = frt_last_error_message();
+        assert!(!error.is_null());
+        // SAFETY: the FFI error slot owns a NUL-terminated string until the
+        // next FRT call on this thread.
+        let error = unsafe { CStr::from_ptr(error) };
+        assert_eq!(error.to_str(), Ok(expected));
     }
 
     #[test]
@@ -454,14 +420,18 @@ mod tests {
 
     #[test]
     fn impossible_host_ranges_never_reach_the_device() {
-        let handle = into_handle(Box::new(ComputeDevice));
+        let handle = into_handle(Box::new(CosimDevice::finished_for_test(17)));
         for (ptr, bytes) in [
             (std::ptr::null(), 1),
             (std::ptr::from_ref(&0_u8), usize::MAX),
             (std::ptr::without_provenance(usize::MAX), 2),
         ] {
             assert_eq!(frt_instance_set_scalar_bytes(handle, 0, ptr, bytes), -1);
-            assert!(!frt_last_error_message().is_null());
+            assert_last_error(if ptr.is_null() {
+                "value is null"
+            } else {
+                "scalar byte range is too large"
+            });
             assert_eq!(
                 frt_instance_set_buffer_arg_typed(
                     handle,
@@ -472,7 +442,11 @@ mod tests {
                 ),
                 -1
             );
-            assert!(!frt_last_error_message().is_null());
+            assert_last_error(if ptr.is_null() {
+                "the buffer pointer is null"
+            } else {
+                "buffer byte range is too large"
+            });
         }
         frt_instance_close(handle);
     }
@@ -480,12 +454,7 @@ mod tests {
     #[test]
     fn is_finished_rejects_a_null_handle() {
         assert_eq!(frt_instance_is_finished(std::ptr::null_mut()), -1);
-        let error = frt_last_error_message();
-        assert!(!error.is_null());
-        // SAFETY: the FFI error slot owns a NUL-terminated string until the
-        // next FRT call on this thread.
-        let error = unsafe { CStr::from_ptr(error) };
-        assert_eq!(error.to_str(), Ok("handle is null"));
+        assert_last_error("handle is null");
     }
 
     #[test]
@@ -494,7 +463,7 @@ mod tests {
         frt_instance_close(std::ptr::null_mut());
         assert!(frt_last_error_message().is_null());
 
-        let handle = into_handle(Box::new(ComputeDevice));
+        let handle = into_handle(Box::new(CosimDevice::finished_for_test(17)));
         set_last_error("stale");
         assert_eq!(frt_instance_compute_ns(handle), 17);
         assert!(frt_last_error_message().is_null());
