@@ -5,7 +5,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -16,7 +15,6 @@
 
 #include "frontend/program_builder.h"
 #include "frontend/vendor_scan.h"
-#include "macro_splice.h"
 #include "tree_writer.h"
 
 namespace tapa::cc {
@@ -44,12 +42,10 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
   // consumer when it creates the AST context.
   bool handleBeginSource(clang::CompilerInstance& ci) override {
     if (diags_) ci.getDiagnostics().setClient(diags_, /*OwnsClient=*/false);
-    consumer_ = std::make_unique<Consumer>(*this);
     auto& pp = ci.getPreprocessor();
     if (phase_ == kVendorIndex) AttachVendorScan(pp);
-    pp.addPPCallbacks(std::make_unique<IncludeRecorder>(ci.getSourceManager(),
-                                                        &consumer_->log));
-    if (phase_ == kRewrite) consumer_->recorder.emplace(pp);
+    consumer_ = std::make_unique<Consumer>(
+        *this, SourceRecorder::Attach(pp, phase_ == kRewrite));
     return true;
   }
 
@@ -59,18 +55,19 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
 
  private:
   struct Consumer : clang::ASTConsumer {
-    explicit Consumer(BuilderAction& owner) : pass(owner) {}
+    Consumer(BuilderAction& pass, SourceRecorder& source)
+        : pass(pass), source(source) {}
     void HandleTranslationUnit(clang::ASTContext& ctx) override {
-      if (recorder)
-        pass.builder_.RewriteTreeTu(ctx, log, &recorder->Consume());
+      if (const auto* recording = source.Consume())
+        pass.builder_.RewriteTreeTu(ctx, source.includes(), recording);
       else
         pass.builder_.IndexTu(
-            ctx, log, pass.phase_ == kVendorIndex ? ScanVendorCall : nullptr);
+            ctx, source.includes(),
+            pass.phase_ == kVendorIndex ? ScanVendorCall : nullptr);
     }
 
     BuilderAction& pass;
-    std::vector<IncludeDirective> log;
-    std::optional<TokenRecorder> recorder;
+    SourceRecorder& source;
   };
   ProgramBuilder& builder_;
   enum { kIndex, kVendorIndex, kRewrite } phase_;

@@ -1,11 +1,14 @@
 #include "tree_writer.h"
 
 #include <cassert>
+#include <optional>
 #include <set>
 #include <utility>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Pragma.h"
+#include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
@@ -23,28 +26,86 @@ std::string CanonicalPath(llvm::StringRef name) {
   return name.str();
 }
 
-// ── Include recording ─────────────────────────────────────────────────────
+// ── Source recording ──────────────────────────────────────────────────────
 
-IncludeRecorder::IncludeRecorder(clang::SourceManager& sm,
-                                 std::vector<IncludeDirective>* log)
-    : sites_(ByResolution{*log}), pending_(log->size()), sm_(sm), log_(log) {
-  for (size_t i = 0; i < log_->size(); ++i) sites_.insert(i);
+// Clang owns the callback and pragma handler separately. They share the
+// recording until both are done. A multimap keeps each invocation's pragmas
+// in encounter order and its entries stable as preprocessing continues.
+struct SourceRecorder::Rewrite : TokenRecording {
+  explicit Rewrite(clang::Preprocessor& pp)
+      : TokenRecording{pp.getSourceManager(), {}, {}},
+        collector(std::in_place, pp) {}
+  std::optional<clang::syntax::TokenCollector> collector;
+  ExpansionPragma* pending = nullptr;
+};
+
+SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp, bool rewrite) {
+  // Only pragmas unclaimed by a dedicated handler can be reproduced.
+  struct PragmaTexts : clang::PragmaHandler {
+    explicit PragmaTexts(std::shared_ptr<Rewrite> input)
+        : PragmaHandler(""), input(std::move(input)) {}
+    std::shared_ptr<Rewrite> input;
+    void HandlePragma(clang::Preprocessor& pp,
+                      clang::PragmaIntroducer introducer,
+                      clang::Token& first) override {
+      std::string text;
+      for (clang::Token token = first;
+           !token.isOneOf(clang::tok::eod, clang::tok::eof);
+           pp.LexUnexpandedToken(token)) {
+        if (!text.empty() && token.hasLeadingSpace()) text += ' ';
+        text += pp.getSpelling(token);
+      }
+      if (auto* site = input->pending; site && site->loc == introducer.Loc)
+        site->text = std::move(text);
+    }
+  };
+  auto* source = new SourceRecorder(pp.getSourceManager());
+  pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
+  if (rewrite) {
+    source->rewrite_ = std::make_shared<Rewrite>(pp);
+    pp.AddPragmaHandler(new PragmaTexts(source->rewrite_));
+  }
+  return *source;
 }
 
-void IncludeRecorder::LexedFileChanged(clang::FileID file,
-                                       LexedFileChangeReason reason,
-                                       clang::SrcMgr::CharacteristicKind,
-                                       clang::FileID, clang::SourceLocation) {
-  if (reason != LexedFileChangeReason::EnterFile || pending_ >= log_->size())
+void SourceRecorder::SourceRangeSkipped(clang::SourceRange range,
+                                        clang::SourceLocation) {
+  if (rewrite_ && rewrite_->collector) rewrite_->skipped.push_back(range);
+}
+
+void SourceRecorder::PragmaDirective(clang::SourceLocation loc,
+                                     clang::PragmaIntroducerKind kind) {
+  if (!rewrite_ || !rewrite_->collector || kind != clang::PIK__Pragma ||
+      !loc.isMacroID())
     return;
-  auto& record = (*log_)[pending_];
-  pending_ = log_->size();
+  const auto site = rewrite_->pragmas.emplace(
+      sm_.getExpansionLoc(loc), ExpansionPragma{loc, std::nullopt});
+  rewrite_->pending = &site->second;
+}
+
+const TokenRecording* SourceRecorder::Consume() {
+  if (rewrite_ && rewrite_->collector) {
+    rewrite_->tokens = std::move(*rewrite_->collector).consume();
+    rewrite_->collector.reset();
+    rewrite_->pending = nullptr;
+  }
+  return rewrite_.get();
+}
+
+void SourceRecorder::LexedFileChanged(clang::FileID file,
+                                      LexedFileChangeReason reason,
+                                      clang::SrcMgr::CharacteristicKind,
+                                      clang::FileID, clang::SourceLocation) {
+  if (reason != LexedFileChangeReason::EnterFile || pending_ >= log_.size())
+    return;
+  auto& record = log_[pending_];
+  pending_ = log_.size();
   if (record.resolved_entry &&
       record.resolved_entry == sm_.getFileEntryRefForID(file))
     record.entries.push_back(file);
 }
 
-void IncludeRecorder::InclusionDirective(
+void SourceRecorder::InclusionDirective(
     clang::SourceLocation hash_loc, const clang::Token& include_tok,
     llvm::StringRef file_name, bool is_angled,
     clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
@@ -52,7 +113,7 @@ void IncludeRecorder::InclusionDirective(
     clang::SrcMgr::CharacteristicKind file_type) {
   clang::OptionalFileEntryRef writing =
       sm_.getFileEntryRefForID(sm_.getFileID(hash_loc));
-  pending_ = log_->size();
+  pending_ = log_.size();
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
   const auto path = [&](llvm::StringRef name) -> const std::string& {
@@ -60,7 +121,7 @@ void IncludeRecorder::InclusionDirective(
     if (fresh) it->second = CanonicalPath(name);
     return it->second;
   };
-  auto& record = log_->emplace_back();
+  auto& record = log_.emplace_back();
   record.writing_file = path(writing->getName());
   record.offset = sm_.getFileOffset(hash_loc);
   record.spelling = file_name.str();
@@ -79,8 +140,8 @@ void IncludeRecorder::InclusionDirective(
     record.resolved = path(file->getName());
     record.resolved_entry = file;
   }
-  const auto [it, fresh] = sites_.insert(log_->size() - 1);
-  if (!fresh) log_->pop_back();
+  const auto [it, fresh] = sites_.insert(log_.size() - 1);
+  if (!fresh) log_.pop_back();
   pending_ = *it;
 }
 

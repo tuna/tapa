@@ -11,7 +11,6 @@
 // the line-sensitive assertions cannot tolerate. No language is mapped to
 // `tapa`, so the fixtures stay byte-stable under formatting.
 
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,12 +41,13 @@ using Check = llvm::function_ref<void(
     const clang::FunctionDecl&, const clang::Stmt&, const TokenRecording&)>;
 bool RunRecorded(const std::string& code, const char* name, Check check,
                  const std::vector<std::string>& args = {"-std=c++17"}) {
-  std::optional<TokenRecorder> recorder;
+  SourceRecorder* recorder = nullptr;
   bool visited = false;
   const bool parsed = test_support::RunClang(
       code, args, "input.cc", "expansion-splice-test", {},
       [&](clang::CompilerInstance& ci) {
-        recorder.emplace(ci.getPreprocessor());
+        recorder =
+            &SourceRecorder::Attach(ci.getPreprocessor(), /*rewrite=*/true);
       },
       [&](clang::ASTContext& ctx) {
         const auto* task = ctx.getTranslationUnitDecl()
@@ -58,7 +58,7 @@ bool RunRecorded(const std::string& code, const char* name, Check check,
             llvm::dyn_cast_or_null<clang::CompoundStmt>(task->getBody());
         ASSERT_NE(body, nullptr);
         ASSERT_FALSE(body->body_empty());
-        check(*task, *body->body_back(), recorder->Consume());
+        check(*task, *body->body_back(), *recorder->Consume());
         visited = true;
       });
   return parsed && visited;

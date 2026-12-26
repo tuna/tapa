@@ -51,13 +51,15 @@ RunResult ParseInto(
     const std::vector<std::string>& args, const FileContentMappings& files,
     llvm::function_ref<void(EditSink&)> edit = [](auto&) {}) {
   RunResult result;
+  SourceRecorder* recorder = nullptr;
   const bool parsed = test_support::RunClang(
       code, args, writer.main_files().at(tu), "tree_writer_test", files,
       [&](clang::CompilerInstance& ci) {
-        ci.getPreprocessor().addPPCallbacks(std::make_unique<IncludeRecorder>(
-            ci.getSourceManager(), &result.log));
+        recorder =
+            &SourceRecorder::Attach(ci.getPreprocessor(), /*rewrite=*/false);
       },
       [&](clang::ASTContext& ctx) {
+        result.log = recorder->includes();
         EditSink edits(ctx, MirrorFiles(ctx, writer.main_files(), result.log));
         edit(edits);
         result.ok = writer.AddTu(edits, result.log, &result.error);

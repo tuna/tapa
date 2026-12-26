@@ -1,95 +1,10 @@
 #include "macro_splice.h"
 
-#include <utility>
-
 #include "clang/Basic/SourceManager.h"
-#include "clang/Lex/PPCallbacks.h"
-#include "clang/Lex/Pragma.h"
-#include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/iterator_range.h"
 
 namespace tapa::cc {
-
-// ── Recording ─────────────────────────────────────────────────────────────
-
-// Clang owns both hooks and may keep them beyond the recording.
-struct RecordedDirectives {
-  std::vector<clang::SourceRange> skipped;
-  std::vector<ExpansionPragma> pragmas;
-};
-
-namespace {
-
-class DirectiveRecorder : public clang::PPCallbacks {
- public:
-  explicit DirectiveRecorder(std::shared_ptr<RecordedDirectives> out)
-      : out_(std::move(out)) {}
-
-  void SourceRangeSkipped(clang::SourceRange range,
-                          clang::SourceLocation) override {
-    out_->skipped.push_back(range);
-  }
-
-  // A handler that claims a pragma leaves no tokens for a splice.
-  void PragmaDirective(clang::SourceLocation loc,
-                       clang::PragmaIntroducerKind kind) override {
-    if (kind == clang::PIK__Pragma && loc.isMacroID()) {
-      out_->pragmas.push_back({loc, std::nullopt});
-    }
-  }
-
- private:
-  std::shared_ptr<RecordedDirectives> out_;
-};
-
-// The handler of every pragma no other handler claims, the vendor's
-// (`HLS ...`) among them: reads its text for the site DirectiveRecorder noted.
-class PragmaTexts : public clang::PragmaHandler {
- public:
-  explicit PragmaTexts(std::shared_ptr<RecordedDirectives> out)
-      : PragmaHandler(""), out_(std::move(out)) {}
-
-  void HandlePragma(clang::Preprocessor& pp, clang::PragmaIntroducer introducer,
-                    clang::Token& first) override {
-    std::string text;
-    for (clang::Token token = first;
-         !token.isOneOf(clang::tok::eod, clang::tok::eof);
-         pp.LexUnexpandedToken(token)) {
-      if (!text.empty() && token.hasLeadingSpace()) text += ' ';
-      text += pp.getSpelling(token);
-    }
-    auto& pragmas = out_->pragmas;
-    if (!pragmas.empty() && pragmas.back().loc == introducer.Loc)
-      pragmas.back().text = std::move(text);
-  }
-
- private:
-  std::shared_ptr<RecordedDirectives> out_;
-};
-
-}  // namespace
-
-TokenRecorder::TokenRecorder(clang::Preprocessor& pp)
-    : collector_(std::make_unique<clang::syntax::TokenCollector>(pp)),
-      directives_(std::make_shared<RecordedDirectives>()) {
-  pp.addPPCallbacks(std::make_unique<DirectiveRecorder>(directives_));
-  pp.AddPragmaHandler(new PragmaTexts(directives_));
-}
-
-const TokenRecording& TokenRecorder::Consume() {
-  if (!recording_) {
-    auto& input = recording_.emplace(TokenRecording{
-        std::move(*collector_).consume(), std::move(directives_->skipped), {}});
-    collector_.reset();
-    const auto& sm = input.tokens.sourceManager();
-    for (auto& pragma : directives_->pragmas) {
-      input.pragmas.emplace(sm.getExpansionLoc(pragma.loc), std::move(pragma));
-    }
-    directives_->pragmas.clear();
-  }
-  return *recording_;
-}
 
 // ── One invocation's splice ───────────────────────────────────────────────
 

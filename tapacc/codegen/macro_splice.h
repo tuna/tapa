@@ -2,7 +2,6 @@
 #define TAPA_CODEGEN_MACRO_SPLICE_H_
 
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -14,10 +13,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-
-namespace clang {
-class Preprocessor;
-}  // namespace clang
 
 namespace tapa::cc {
 
@@ -58,21 +53,6 @@ struct TokenRecording {
   // Start a fresh splice of the outermost invocation containing loc.
   std::optional<ExpansionSplice> SpliceFor(clang::SourceLocation loc,
                                            std::string* why) const;
-};
-
-struct RecordedDirectives;
-
-// Install before preprocessing. The expanded tokens are complete only
-// once ParseAST calls HandleTranslationUnit.
-class TokenRecorder {
- public:
-  explicit TokenRecorder(clang::Preprocessor& pp);
-  const TokenRecording& Consume();
-
- private:
-  std::unique_ptr<clang::syntax::TokenCollector> collector_;
-  std::shared_ptr<RecordedDirectives> directives_;
-  std::optional<TokenRecording> recording_;
 };
 
 // Token order belongs to a translation unit, including in macro expansions.

@@ -2,6 +2,7 @@
 #define TAPA_CODEGEN_TREE_WRITER_H_
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <tuple>
@@ -12,9 +13,11 @@
 #include "clang/Lex/PPCallbacks.h"
 
 #include "edit_sink.h"
+#include "macro_splice.h"
 
 namespace clang {
 class ASTContext;
+class Preprocessor;
 class SourceManager;
 }  // namespace clang
 
@@ -56,13 +59,22 @@ struct IncludeDirective {
   std::vector<clang::FileID> entries;
 };
 
-// Records every inclusion directive resolution of one TU into the log, in
-// preprocess order, deduplicated. Attach from BeginSourceFileAction:
-//   pp.addPPCallbacks(std::make_unique<IncludeRecorder>(pp.getSourceManager(),
-//   &log));
-class IncludeRecorder : public clang::PPCallbacks {
+// One preprocessor owns the include log and, on the rewrite pass, the
+// expanded tokens, skipped regions and macro pragmas for its translation unit.
+class SourceRecorder : public clang::PPCallbacks {
  public:
-  IncludeRecorder(clang::SourceManager& sm, std::vector<IncludeDirective>* log);
+  SourceRecorder(const SourceRecorder&) = delete;
+  static SourceRecorder& Attach(clang::Preprocessor& pp, bool rewrite);
+  const auto& includes() const { return log_; }
+  // Called from HandleTranslationUnit after preprocessing is complete.
+  const TokenRecording* Consume();
+
+ private:
+  explicit SourceRecorder(clang::SourceManager& sm) : sm_(sm) {}
+  void SourceRangeSkipped(clang::SourceRange range,
+                          clang::SourceLocation) override;
+  void PragmaDirective(clang::SourceLocation loc,
+                       clang::PragmaIntroducerKind kind) override;
 
   void InclusionDirective(
       clang::SourceLocation hash_loc, const clang::Token& include_tok,
@@ -76,7 +88,11 @@ class IncludeRecorder : public clang::PPCallbacks {
                         clang::SrcMgr::CharacteristicKind, clang::FileID,
                         clang::SourceLocation) override;
 
- private:
+  struct Rewrite;
+  std::shared_ptr<Rewrite> rewrite_;
+  clang::SourceManager& sm_;
+  std::vector<IncludeDirective> log_;
+
   // A repeated header can resolve the same macro include differently.
   // Indices survive log growth. Only entries change after indexing.
   struct ByResolution {
@@ -88,11 +104,9 @@ class IncludeRecorder : public clang::PPCallbacks {
     }
     bool operator()(size_t a, size_t b) const { return Key(a) < Key(b); }
   };
-  std::set<size_t, ByResolution> sites_;
-  size_t pending_;
+  std::set<size_t, ByResolution> sites_{ByResolution{log_}};
+  size_t pending_ = 0;
   std::map<llvm::StringRef, std::string> paths_;  // FileManager owns the keys.
-  clang::SourceManager& sm_;
-  std::vector<IncludeDirective>* log_;
 };
 
 // Where each mirrored file lands in the tree. In-root files mirror their
