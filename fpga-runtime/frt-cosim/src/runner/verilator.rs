@@ -44,23 +44,20 @@ fn resolve_verilator_bin(
     verilator_bin: Option<PathBuf>,
     runfiles_root: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    if let Some(bin) = verilator_bin {
-        if bin.is_absolute() {
-            return Ok(bin);
-        }
-        if let Some(root) = runfiles_root {
-            let candidate = root.join(&bin);
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-        let candidate = std::env::current_dir()?.join(&bin);
-        if candidate.exists() {
-            return Ok(candidate);
-        }
+    let Some(bin) = verilator_bin else {
+        return which("verilator").map_err(|_e| CosimError::ToolNotFound("verilator".into()));
+    };
+    if bin.is_absolute() {
         return Ok(bin);
     }
-    which("verilator").map_err(|_e| CosimError::ToolNotFound("verilator".into()))
+    if let Some(path) = runfiles_root
+        .map(|root| root.join(&bin))
+        .filter(|p| p.exists())
+    {
+        return Ok(path);
+    }
+    let path = std::env::current_dir()?.join(&bin);
+    Ok(if path.exists() { path } else { bin })
 }
 
 fn verilator_root_env(verilator_bin: &Path) -> Option<PathBuf> {
@@ -72,26 +69,17 @@ fn verilator_root_env(verilator_bin: &Path) -> Option<PathBuf> {
 /// The root implied by the binary's install layout: the candidate holding
 /// `include/verilated.h`, the layout Verilator expects under `VERILATOR_ROOT`.
 fn verilator_root_from_layout(verilator_bin: &Path) -> Option<PathBuf> {
-    [
-        // Standard layout: bin is at $ROOT/bin/verilator
-        verilator_bin
-            .parent()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from),
-        // Bazel runfiles: bin.runfiles/verilator+/
-        verilator_bin.parent().map(|p| {
-            p.join(format!(
-                "{}.runfiles/verilator+",
-                verilator_bin
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ))
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|c| c.join("include/verilated.h").exists())
+    let dir = verilator_bin.parent()?;
+    let installed = |root: &Path| root.join("include/verilated.h").exists();
+    if let Some(root) = dir.parent().filter(|root| installed(root)) {
+        return Some(root.to_owned());
+    }
+    let name = verilator_bin
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let root = dir.join(format!("{name}.runfiles/verilator+"));
+    installed(&root).then_some(root)
 }
 
 impl SimRunner for VerilatorRunner {
@@ -624,47 +612,30 @@ end
     }
 
     #[test]
-    fn resolve_verilator_bin_anchors_relative_runfiles_path() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runfiles_root = tmp.path().join("bandwidth-verilator-zipsim.runfiles");
-        let rel_bin = PathBuf::from("verilator+/bin/verilator");
-        let abs_bin = runfiles_root.join(&rel_bin);
-        std::fs::create_dir_all(abs_bin.parent().expect("bin parent")).expect("mkdir");
-        std::fs::write(&abs_bin, []).expect("write bin");
-
-        assert_eq!(
-            resolve_verilator_bin(Some(rel_bin), Some(runfiles_root)).expect("resolve bin"),
-            abs_bin
-        );
-    }
-
-    #[test]
-    fn verilator_root_from_layout_uses_bin_parent_parent_when_valid() {
+    fn verilator_runfiles_prefer_direct_headers_then_wrapper_headers() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().join("verilator+");
-        let bin = root.join("bin/verilator");
-        // Create the layout Verilator expects: $ROOT/include/verilated.h
-        std::fs::create_dir_all(root.join("include")).expect("mkdir include");
-        std::fs::write(root.join("include/verilated.h"), []).expect("write verilated.h");
-        std::fs::create_dir_all(bin.parent().expect("bin parent")).expect("mkdir bin");
-        std::fs::write(&bin, []).expect("write bin");
-        assert_eq!(verilator_root_from_layout(&bin).expect("root"), root);
-    }
+        let relative = PathBuf::from("verilator+/bin/verilator");
+        let bin = tmp.path().join(&relative);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, []).unwrap();
+        assert_eq!(
+            resolve_verilator_bin(Some(relative), Some(tmp.path().into())).unwrap(),
+            bin
+        );
 
-    #[test]
-    fn verilator_root_from_layout_skips_system_install() {
-        // System installs (Homebrew, apt) have include/verilated.h under
-        // share/verilator/, not directly under the prefix. Verilator knows
-        // its own root in this case, so we should not override it.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().join("homebrew_prefix");
-        let bin = root.join("bin/verilator");
-        // Homebrew layout: share/verilator/include/verilated.h, NOT include/verilated.h
-        std::fs::create_dir_all(root.join("share/verilator/include")).expect("mkdir");
-        std::fs::write(root.join("share/verilator/include/verilated.h"), []).expect("write");
-        std::fs::create_dir_all(bin.parent().expect("bin parent")).expect("mkdir bin");
-        std::fs::write(&bin, []).expect("write bin");
-        assert!(verilator_root_from_layout(&bin).is_none());
+        let headers = |dir: &Path| {
+            std::fs::create_dir_all(dir.join("include")).unwrap();
+            std::fs::write(dir.join("include/verilated.h"), []).unwrap();
+        };
+        // A system installation with its own share directory supplies its own root.
+        headers(&root.join("share/verilator"));
+        assert_eq!(verilator_root_from_layout(&bin), None);
+        let wrapper = root.join("bin/verilator.runfiles/verilator+");
+        headers(&wrapper);
+        assert_eq!(verilator_root_from_layout(&bin), Some(wrapper));
+        headers(&root);
+        assert_eq!(verilator_root_from_layout(&bin), Some(root));
     }
 
     fn render_ip(module: &str, tcl: &str) -> String {
