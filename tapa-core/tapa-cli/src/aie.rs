@@ -77,28 +77,29 @@ fn kernel_sources(
     partition: &AiePartition,
 ) -> Result<BTreeMap<String, KernelSource>> {
     let mut sources = BTreeMap::new();
-    for kernel in &partition.kernels {
-        let std::collections::btree_map::Entry::Vacant(source) = sources.entry(kernel.task.clone())
-        else {
+    let mut path = std::path::PathBuf::new();
+    for name in partition.kernels.iter().map(|kernel| &kernel.task) {
+        if sources.contains_key(name) {
             continue;
-        };
-        let task = &graph.tasks[&kernel.task];
+        }
+        let task = &graph.tasks[name];
         let [tu] = task.srcs.as_slice() else {
             return Err(CliError::Codegen(format!(
-                "AI Engine kernel `{}` needs one source in `srcs`, rerun `tapa analyze`",
-                kernel.task
+                "AI Engine kernel `{name}` needs one source in `srcs`, rerun `tapa analyze`"
             )));
         };
-        if !tree.join(tu).is_file() {
+        if !crate::util::source_path(tree.as_std_path(), tu, &mut path).is_file() {
             return Err(CliError::Codegen(format!(
-                "missing rewritten source `{tu}` for AI Engine kernel `{}`",
-                kernel.task
+                "missing rewritten source `{tu}` for AI Engine kernel `{name}`"
             )));
         }
-        source.insert(KernelSource {
-            tu: tu.clone(),
-            defines: task.defines.clone(),
-        });
+        sources.insert(
+            name.clone(),
+            KernelSource {
+                tu: tu.clone(),
+                defines: task.defines.clone(),
+            },
+        );
     }
     Ok(sources)
 }

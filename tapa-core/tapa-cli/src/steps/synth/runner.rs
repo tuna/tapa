@@ -43,6 +43,9 @@ pub(super) fn run_native(
         })?;
         tapa_floorplan::aie::place(p, &device.part_num)?;
     }
+    // Decide whether a PL kernel exists before releasing any skipped partition.
+    let has_pl = partition.is_none() || projected.is_some();
+    let aie = partition.filter(|_| !args.skip_aie || args.aie_only);
     let clock_period = device.clock_period;
     // Persist invalidation before either build. A graph-only rebuild may
     // reuse PL results only for the exact same device and requested clock.
@@ -64,26 +67,18 @@ pub(super) fn run_native(
     }
     work_io::store(&ctx.work_dir, &state)?;
 
-    let build = partition
-        .as_ref()
-        .filter(|_| !args.skip_aie || args.aie_only);
     let graph_dir = crate::aie::dir(&ctx.work_dir, "hw");
-    if build.is_none() && graph_dir.exists() {
+    if aie.is_none() && graph_dir.exists() {
         // A graph left from an earlier run must not be packed with this one.
         fs_err::remove_dir_all(&graph_dir)?;
     }
     let kernel = projected.as_ref().unwrap_or(&state.graph);
-    let aie_report = build
-        .map(|p| build_aie(args, ctx, runner, &state.graph, kernel, p, clock_period))
+    let aie_report = aie
+        .map(|p| build_aie(args, ctx, runner, &state.graph, kernel, &p, clock_period))
         .transpose()?;
-    let report = |kernel: &Graph| {
-        write_top_report(
-            &ctx.work_dir,
-            kernel,
-            &args.override_report_schema_version,
-            aie_report.as_ref(),
-        )
-    };
+    let schema = &args.override_report_schema_version;
+    let report =
+        |kernel: &Graph| write_top_report(&ctx.work_dir, kernel, schema, aie_report.as_ref());
     if args.aie_only {
         state.flow.skip_aie = false;
         work_io::store(&ctx.work_dir, &state)?;
@@ -97,7 +92,6 @@ pub(super) fn run_native(
         }
         return Ok(state);
     }
-    let has_pl = partition.is_none() || projected.is_some();
     if has_pl {
         let flatten = state.flow.flatten_hierarchy;
         let build = |kernel| build_pl(args, ctx, runner, kernel, &device, flatten);
@@ -121,7 +115,7 @@ pub(super) fn run_native(
         publish_rtl_tree(&ctx.work_dir, None)?;
     }
     write_templates_info(&ctx.work_dir, has_pl.then_some(kernel))?;
-    if let Some(projected) = &projected {
+    if let Some(projected) = projected {
         // Persist measurements, never the physical projection.
         for (name, task) in &projected.tasks {
             if let Some(original) = state.graph.tasks.get_mut(name) {
