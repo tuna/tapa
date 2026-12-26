@@ -27,48 +27,43 @@ pub struct Cli {
 #[derive(Debug, Parser)]
 pub struct GlobalArgs {
     /// Increase logging verbosity.
-    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    #[arg(short, long, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
     /// Decrease logging verbosity.
-    #[arg(short = 'q', long = "quiet", action = clap::ArgAction::Count)]
+    #[arg(short, long, action = clap::ArgAction::Count)]
     pub quiet: u8,
 
     /// Specify working directory.
-    #[arg(
-        short = 'w',
-        long = "work-dir",
-        value_name = "DIR",
-        default_value = "./work.out/"
-    )]
+    #[arg(short, long, value_name = "DIR", default_value = "./work.out/")]
     pub work_dir: PathBuf,
 
     /// Specify the temporary directory exported through `TMPDIR`.
-    #[arg(long = "temp-dir", value_name = "DIR")]
+    #[arg(long, value_name = "DIR")]
     pub temp_dir: Option<PathBuf>,
 
     /// Remote Linux host for vendor tools (`user@host[:port]`).
-    #[arg(long = "remote-host")]
+    #[arg(long)]
     pub remote_host: Option<String>,
 
     /// Path to SSH private key for remote host authentication.
-    #[arg(long = "remote-key-file")]
+    #[arg(long)]
     pub remote_key_file: Option<String>,
 
     /// Path to Xilinx `settings64.sh` on the remote host.
-    #[arg(long = "remote-xilinx-settings")]
+    #[arg(long)]
     pub remote_xilinx_settings: Option<String>,
 
     /// Directory for OpenSSH multiplex control sockets.
-    #[arg(long = "remote-ssh-control-dir")]
+    #[arg(long)]
     pub remote_ssh_control_dir: Option<String>,
 
     /// OpenSSH `ControlPersist` duration (e.g. `30m`, `4h`).
-    #[arg(long = "remote-ssh-control-persist")]
+    #[arg(long)]
     pub remote_ssh_control_persist: Option<String>,
 
     /// Disable OpenSSH multiplexing for remote execution.
-    #[arg(long = "remote-disable-ssh-mux")]
+    #[arg(long)]
     pub remote_disable_ssh_mux: bool,
 }
 

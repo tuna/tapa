@@ -96,21 +96,21 @@ pub struct AnalyzeArgs {
     pub input_files: Vec<PathBuf>,
 
     /// Name of the top-level task.
-    #[arg(short = 't', long = "top", value_name = "TASK", required = true)]
+    #[arg(short, long, value_name = "TASK")]
     pub top: String,
 
     /// Compiler flags for the kernel; may appear many times.
-    #[arg(short = 'c', long = "cflags", value_name = "FLAG")]
+    #[arg(short, long, value_name = "FLAG")]
     pub cflags: Vec<String>,
 
     /// Emit flat RTL with every leaf at top and original controller ownership.
-    #[arg(long = "flatten-hierarchy", default_value_t = false)]
+    #[arg(long)]
     pub flatten_hierarchy: bool,
 
     /// Counterpart to `--flatten-hierarchy`; inert by design: keeping the
     /// hierarchy is the default, so the flag only exists to let scripts say
     /// so explicitly (and to conflict with `--flatten-hierarchy`).
-    #[arg(long = "keep-hierarchy", conflicts_with = "flatten_hierarchy")]
+    #[arg(long, conflicts_with = "flatten_hierarchy")]
     pub keep_hierarchy: bool,
 
     /// Target flow (`xilinx-vitis`, the default, `xilinx-slash`, or `xilinx-hls`), or a
@@ -146,7 +146,7 @@ pub struct AnalyzeArgs {
     /// Bazel driver rules (`bazel/tapa_rules.bzl::_tapa_xo_impl`)
     /// that locate the toolchain inputs through their own dep graph
     /// and pass them down explicitly.
-    #[arg(long = "tapacc", value_name = "FILE")]
+    #[arg(long, value_name = "FILE")]
     pub tapacc: Option<PathBuf>,
 }
 

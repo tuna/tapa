@@ -17,7 +17,7 @@ use crate::util::shell_quote;
 )]
 pub struct GccArgs {
     /// Run the specified executable instead of `g++`.
-    #[arg(long = "executable", default_value = "g++")]
+    #[arg(long, default_value = "g++")]
     pub executable: PathBuf,
 
     /// Pass-through arguments forwarded to `g++` verbatim.

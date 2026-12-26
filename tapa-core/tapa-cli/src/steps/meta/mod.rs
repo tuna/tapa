@@ -32,7 +32,7 @@ pub struct CompileArgs {
     /// Build only the AI Engine graph, as a package at `--output` for this
     /// simulator: the host program runs it with `--bitstream=<package>`,
     /// running its PL tasks in software beside it.
-    #[arg(long = "aie-sim", value_enum, value_name = "SIMULATOR")]
+    #[arg(long, value_enum, value_name = "SIMULATOR")]
     pub aie_sim: Option<aie_sim::AieSim>,
 }
 

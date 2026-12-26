@@ -237,7 +237,7 @@ impl From<PartitionMode> for PartitionStrategy {
 pub struct FloorplanArgs {
     /// Per-slot resource utilization target for a non-DSE plan; raised on infeasibility.
     #[arg(
-        long = "usage-limit",
+        long,
         default_value_t = PlanOptions::default().usage_limit,
         value_parser = parse_usage_limit,
         conflicts_with = "dse"
@@ -245,40 +245,36 @@ pub struct FloorplanArgs {
     pub usage_limit: f64,
 
     /// Placement subdivision schedule.
-    #[arg(
-        long = "partition-strategy",
-        value_enum,
-        default_value_t = PartitionMode::Auto
-    )]
+    #[arg(long, value_enum, default_value_t = PartitionMode::Auto)]
     pub partition_strategy: PartitionMode,
 
     /// How pipeline registers are distributed across a crossing's route.
-    #[arg(long = "pp-scheme", value_enum, default_value_t = PpScheme::Double)]
+    #[arg(long, value_enum, default_value_t = PpScheme::Double)]
     pub pp_scheme: PpScheme,
 
     /// Time limit for a single ILP solve, in seconds. A plan runs several.
     #[arg(
-        long = "max-seconds",
+        long,
         default_value_t = PlanOptions::default().max_seconds,
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub max_seconds: u64,
 
     /// Vitis link configuration containing memory `sp=` assignments.
-    #[arg(long = "connectivity", value_name = "FILE")]
+    #[arg(long, value_name = "FILE")]
     pub connectivity: Option<PathBuf>,
 
     /// Run hardware implementation and report the achieved kernel frequency.
-    #[arg(long = "run-impl")]
+    #[arg(long)]
     pub run_impl: bool,
 
     /// Explore exact logic-utilization caps and keep the highest-frequency implementation.
-    #[arg(long = "dse")]
+    #[arg(long)]
     pub dse: bool,
 
     /// Lowest exact logic-utilization cap explored by `--dse`.
     #[arg(
-        long = "dse-min",
+        long,
         default_value_t = DseOptions::default().min,
         value_parser = parse_usage_limit,
         requires = "dse"
@@ -287,7 +283,7 @@ pub struct FloorplanArgs {
 
     /// Highest and first exact logic-utilization cap explored by `--dse`.
     #[arg(
-        long = "dse-max",
+        long,
         default_value_t = DseOptions::default().max,
         value_parser = parse_usage_limit,
         requires = "dse"
@@ -296,7 +292,7 @@ pub struct FloorplanArgs {
 
     /// Nominal utilization-cap decrease between DSE attempts.
     #[arg(
-        long = "dse-step",
+        long,
         default_value_t = DseOptions::default().step,
         value_parser = parse_usage_limit,
         requires = "dse"
@@ -305,7 +301,7 @@ pub struct FloorplanArgs {
 
     /// Maximum number of candidate package/link jobs run concurrently.
     #[arg(
-        long = "dse-jobs",
+        long,
         default_value_t = 1,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
         requires = "dse"
@@ -315,7 +311,7 @@ pub struct FloorplanArgs {
     /// Parallel Vivado synthesis jobs (`--vivado.synth.jobs`) for each
     /// implementation link. The default of 2 trades host memory for faster
     /// multi-kernel synthesis; lower it on memory-constrained hosts.
-    #[arg(long = "vivado-threads", default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
     pub vivado_threads: u32,
 
     #[command(flatten)]

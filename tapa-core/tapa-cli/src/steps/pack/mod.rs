@@ -40,11 +40,11 @@ use vitis_packaging::{pack_slash, pack_vitis};
 )]
 pub struct PackArgs {
     /// Output `.xo` (Vitis target) or `.zip` (HLS and SLASH targets).
-    #[arg(short = 'o', long = "output", value_name = "FILE")]
+    #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 
     /// Custom RTL files / folders (may repeat; unavailable after floorplan).
-    #[arg(long = "custom-rtl", value_name = "PATH")]
+    #[arg(long, value_name = "PATH")]
     pub custom_rtl: Vec<PathBuf>,
 }
 
