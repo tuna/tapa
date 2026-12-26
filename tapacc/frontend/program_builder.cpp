@@ -514,12 +514,13 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
 }
 
 bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
-  // Generated wrappers and movers share the source functions' namespace.
-  // Reserve their guards in canonical order, before choosing any TU owner.
+  // Only generated names need to reserve every source guard.
   TaskGuards guards;
-  for (const auto& [key, def] : functions_)
-    if (def.tu) guards.try_emplace(TaskGuardDefine(def.plain_name));
   const auto generated = [&](std::string name) {
+    if (guards.empty()) {
+      for (const auto& [key, def] : functions_)
+        if (def.tu) guards.try_emplace(TaskGuardDefine(def.plain_name));
+    }
     while (!guards.try_emplace(TaskGuardDefine(name)).second)
       name.insert(0, "tapa_");
     return name;
@@ -582,7 +583,11 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must
   // resolve to one external function, and ordinary tasks need unique names.
   const Function* template_top = nullptr;
-  std::map<std::string_view, llvm::SmallVector<Function*, 2>> by_plain_name;
+  struct Candidates {
+    Function* first = nullptr;
+    Function* duplicate = nullptr;
+  };
+  std::map<std::string_view, Candidates> by_plain_name;
   for (auto& [key, def] : functions_) {
     if (!def.tu) continue;
     if (def.internal) {
@@ -596,24 +601,27 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     if (def.is_template_spec || def.pattern) {
       if (def.plain_name == top_ && !template_top) template_top = &def;
     } else {
-      by_plain_name[def.plain_name].push_back(&def);
+      auto& [first, second] = by_plain_name[def.plain_name];
+      if (!first)
+        first = &def;
+      else if (!second)
+        second = &def;
     }
   }
-  const auto& top_candidates = by_plain_name[top_];
-  if (top_candidates.empty() && template_top)
+  const auto [found, duplicate] = by_plain_name[top_];
+  if (!found && template_top)
     return Fail("top-level task '" + top_ + "' (defined at " +
                 template_top->loc +
                 ") is a template; the top must be an ordinary function");
-  if (top_candidates.empty())
+  if (!found)
     return Fail("top-level task '" + top_ +
                 "' not found (scanned translation "
                 "units: " +
                 ScannedTus() + ")");
-  if (top_candidates.size() > 1)
-    return Fail("top-level task '" + top_ +
-                "' has multiple definitions: " + top_candidates[0]->Where() +
-                " and " + top_candidates[1]->Where());
-  auto& top = *top_candidates[0];
+  if (duplicate)
+    return Fail("top-level task '" + top_ + "' has multiple definitions: " +
+                found->Where() + " and " + duplicate->Where());
+  auto& top = *found;
   if (top.target == SynthTarget::Ignore)
     return Fail("tapa top-level task function cannot be ignored (defined at " +
                 top.loc + ")");
@@ -734,18 +742,16 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
 
   // A specialization goes by its mangled name. A plain task and a
   // specialization may therefore share a name, but never a guard.
-  std::optional<std::string> collision;
   for (Function& task : tasks_) {
     const auto& name = task.plain_name;
     const auto it = by_plain_name.find(name);
-    if (it != by_plain_name.end() && it->second.size() > 1) {
-      const auto& defs = it->second;
-      return Fail("task '" + name + "' re-defined: " + defs[1]->Where() +
-                  " and " + defs[0]->Where() +
+    if (it != by_plain_name.end() && it->second.duplicate) {
+      const auto [first, second] = it->second;
+      return Fail("task '" + name + "' re-defined: " + second->Where() +
+                  " and " + first->Where() +
                   "; task names must be unique across the program");
     }
     task.tu->owned.push_back(&task);
-    if (!collision) collision = TaskGuardCollision(guards, task.name);
     const auto* entry = task.IsAieKernel() ? task.EntryOwner() : nullptr;
     by_name_.emplace(task.name, Entry{task, entry ? entry->tu : nullptr});
     if (entry && task.is_template_spec && task.HasFrame())
@@ -763,7 +769,9 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     }
   }
   // A duplicate source name takes precedence over a sanitized-key collision.
-  if (collision) return Fail(std::move(*collision));
+  for (const Function& task : tasks_)
+    if (auto conflict = TaskGuardCollision(guards, task.name))
+      return Fail(std::move(*conflict));
   return true;
 }
 
