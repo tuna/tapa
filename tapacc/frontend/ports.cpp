@@ -103,8 +103,7 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       DeclError(param,
                 "parameter %0 of task '%1' has no name; every task "
                 "parameter is a port, which its name identifies")
-          << std::to_string(param->getFunctionScopeIndex() + 1)
-          << def->getNameAsString();
+          << param->getFunctionScopeIndex() + 1 << def->getNameAsString();
     }
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) break;
     const bool stream = IsStreamInterface(kind);

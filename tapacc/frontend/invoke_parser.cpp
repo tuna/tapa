@@ -436,7 +436,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
       DeclError(var,
                 "stream '%0' has depth %1; a stream holds 1 to "
                 "2^32 - 1 elements")
-          << name << std::to_string(static_cast<uint64_t>(depth));
+          << name << static_cast<uint64_t>(depth);
     }
     const uint32_t n =
         array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
@@ -464,7 +464,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
               "integer constant bound to the %0-bit task "
               "port '%1' does not fit the task graph's "
               "64-bit constant form")
-          << std::to_string(width) << port;
+          << width << port;
       return;
     }
     auto bits = value->bits;
@@ -475,7 +475,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         ErrorAt(ctx, loc,
                 "shared invoke supplies different sequence values "
                 "for task port '%0' in replica %1")
-            << port << std::to_string(lane);
+            << port << lane;
         return;
       }
       bits = next;
@@ -587,8 +587,8 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
     ErrorAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
             "invoke binds %0 port arguments to task '%1', which "
             "has %2 parameters; bind every parameter once")
-        << std::to_string(args.ports.size()) << task_fn->getNameAsString()
-        << std::to_string(task_fn->getNumParams());
+        << args.ports.size() << task_fn->getNameAsString()
+        << task_fn->getNumParams();
     return;
   }
   const int64_t count = args.Count();

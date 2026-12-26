@@ -825,8 +825,7 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
         DeclError(param,
                   "stream parameter '%0' of task '%1' has width %2 "
                   "bits, but its definition at %3 has width %4 bits")
-            << formal.name << task.name << std::to_string(bits) << task.loc
-            << std::to_string(formal.width);
+            << formal.name << task.name << bits << task.loc << formal.width;
     }
     // Reuse the owner's mover splices wherever their definition is visible.
     // A macro changing them still fails the shared header byte comparison.
