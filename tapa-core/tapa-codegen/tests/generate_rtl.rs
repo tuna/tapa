@@ -691,11 +691,13 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
         "worker",
         json!([
             {"cat": "istream", "name": "a", "type": "uint48_t", "width": 48},
-            {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64}
+            {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64},
+            {"cat": "scalar", "name": "c_write", "type": "bool", "width": 1}
         ]),
         &json!({
             "a": {"arg": "a", "cat": "istream"},
-            "c": {"arg": "c", "cat": "ostream"}
+            "c": {"arg": "c", "cat": "ostream"},
+            "c_write": {"arg": "c_write", "cat": "scalar"}
         }),
         json!({
             "a": {"consumed_by": ["worker", 0]},
@@ -709,6 +711,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             "module top(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
+                 input wire c_write,\n\
                  input wire [47:0] a_TDATA,\n\
                  input wire a_TVALID,\n\
                  output wire a_TREADY,\n\
@@ -726,6 +729,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             &module_src(
                 "worker",
                 &[
+                    "input wire c_write",
                     &stream_input("a_s", 48),
                     &stream_output("c_s", 64, WritePin::Wire),
                 ],
@@ -743,15 +747,19 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             ".s_axis_tdata(a_TDATA)",
             ".m_stream_dout(a_dout)",
             "stream_to_axis_adapter #(",
+            "input wire c_write",
+            ".c_s_write(__tapa_plio_c_write)",
+            ".s_stream_write(__tapa_plio_c_write)",
             ".DATA_WIDTH(64)",
-            ".s_stream_din(c_din)",
+            ".s_stream_din(__tapa_plio_c_din)",
+            ".worker_0__c_write_in(c_write)",
             ".m_axis_tlast(c_TLAST)",
             "assign c_TKEEP = 8'b11111111;",
             "wire ap_done;",
             "wire ap_idle;",
             "wire ap_ready;",
         ],
-        &[],
+        &[".s_stream_write(c_write)"],
     );
 }
 
@@ -961,8 +969,9 @@ fn frame_channel_resolves_the_producer_address_parameter() {
     );
     // A crossing adds a copy stream, with its own read strobe. Keep
     // the storage names used by the floorplan while moving that net.
-    add_top_pin(&mut routed, "input wire fifo_0_send_read");
     routed.floorplan = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new()).floorplan;
+    let mut kernel = routed.clone();
+    add_top_pin(&mut routed, "input wire fifo_0_send_read");
     let manifest = generate_manifest(&mut routed);
     check(
         rtl_file(&manifest, "top.v"),
@@ -977,6 +986,30 @@ fn frame_channel_resolves_the_producer_address_parameter() {
             ".if_read(__tapa_channel_1_fifo_0_send_read)",
         ],
         &[".if_read(fifo_0_send_read)"],
+    );
+    // A top-level HLS stream can have the same issue even when the
+    // synthesis header spells the public pins with an extra _s.
+    let mut port = kernel.design.tasks["consumer"].ports[2].clone();
+    port.name = "fifo_0_send".into();
+    let top = kernel.design.tasks.get_mut("top").unwrap();
+    top.ports.push(port);
+    top.tasks.get_mut("producer").unwrap()[0]
+        .args
+        .remove("peer");
+    let peer = top.fifos.get_mut("fifo_0_send").unwrap();
+    peer.depth = None;
+    peer.produced_by = None;
+    add_top_pin(&mut kernel, &stream_input("fifo_0_send_s", 32));
+    let manifest = generate_manifest(&mut kernel);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            ") fifo_0_send (",
+            ".if_read(fifo_0_send_read)",
+            ".drain_read(__tapa_channel_1_fifo_0_send_read)",
+            "assign fifo_0_send_s_read = __tapa_channel_1_fifo_0_send_read;",
+        ],
+        &[".drain_read(fifo_0_send_read)"],
     );
 }
 

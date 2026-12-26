@@ -207,7 +207,7 @@ fn axis_adapter(
     }
     let adapter = private
         .and_then(|p| p.adapter.clone())
-        .unwrap_or_else(|| format!("tapa_axis_{name}"));
+        .unwrap_or_else(|| format!("{}{name}", super::AXIS_ADAPTER));
     let mut adapter = super::clocked(module, adapter, "reset").with_params(params);
     if input {
         adapter.ports.extend(axis);
@@ -229,7 +229,6 @@ pub(super) fn instantiate_fifos<'a>(
     streams: super::Streams<'a>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
-    let graph = modules.graph;
     let floorplanned = modules.floorplan.is_some();
     let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
@@ -243,9 +242,7 @@ pub(super) fn instantiate_fifos<'a>(
             continue;
         }
         let level = crossings.get(name).copied();
-        let ring = fifo
-            .port
-            .filter(|p| task_name == graph.top && p.ring.is_some());
+        let ring = fifo.port.filter(|p| streams.top && p.ring.is_some());
         let frame = frame_channel(modules, name, &fifo)?;
         let storage = if let Some(channel) = &frame {
             if ring.is_some() {

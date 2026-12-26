@@ -309,7 +309,9 @@ banks. A separate FIFO such as `q_w_acquire` cannot share the writer's
 bank tokens. A FIFO named `q_send` keeps its own data and handshake even
 when `q` uses a routed copy. These groups remain distinct when both
 already need private wires. The placement targets `q_send`, `q_recv`
-and `q_send_fifo` keep their names.
+and `q_send_fifo` keep their names. A top-level stream named `q_send`
+also keeps a separate data path, even when HLS spells its pins
+`q_send_s_*`.
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and
@@ -911,10 +913,11 @@ A lifted PLIO and a local queue can have distinct graph names but the
 same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become
 `x_0_mid`. Keep the AXIS interface and local queue names. In that case
 the adapter uses a private set of data and handshake wires shared with
-its child port or frame channel. A child instance can also claim a data
-wire, a frame signal or the adapter instance name. The compiler resolves
-the FIFO bindings once to identify those signals, then chooses private
-names for the adapter as needed. Child instances keep their graph names.
+its child port or frame channel. For both ordinary AXIS ports and lifted
+PLIOs, a scalar or child instance can claim a data wire, a frame signal
+or the adapter instance name. The compiler resolves the FIFO bindings
+once to identify those signals and chooses private names for the adapter
+as needed. Child instances keep their graph names.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

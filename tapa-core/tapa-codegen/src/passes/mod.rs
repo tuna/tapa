@@ -41,6 +41,7 @@ use crate::state::{Interfaces, ModulePorts};
 struct Streams<'a> {
     bindings: BTreeMap<&'a str, FifoBindings<'a>>,
     crossings: Result<BTreeMap<&'a str, u32>, CodegenError>,
+    top: bool,
     axis: bool,
 }
 
@@ -60,6 +61,7 @@ fn plan_children<'a>(
             views(b.invocation.0, b.port_name)
         });
     let streams = Streams {
+        top,
         axis: crate::uses_axis(graph, task_name),
         crossings: fifos::stream_crossings(&bindings, interfaces.floorplan.filter(|_| top)),
         bindings,
@@ -127,6 +129,8 @@ struct WirePrefixes {
     streams: BTreeMap<String, PrivateStream>,
 }
 
+const AXIS_ADAPTER: &str = "tapa_axis_";
+
 struct PrivateStream {
     stream: String,
     adapter: Option<String>,
@@ -144,14 +148,15 @@ fn child_overlap(mut base: Cow<'_, str>) -> Option<Cow<'_, str>> {
 }
 
 // Keep claims sparse on modules with thousands of unrelated AXI pins.
-fn is_stream_pin(name: &str, frames: bool) -> bool {
-    [false, true].into_iter().any(|out| {
-        stream_ports(out).iter().any(|p| name.ends_with(p.suffix))
-            || frames
-                && frame_signals(out)
-                    .iter()
-                    .any(|(suffix, ..)| name.ends_with(suffix))
-    })
+fn stream_claim(name: &str, frames: bool, axis: bool) -> bool {
+    axis && name.starts_with(AXIS_ADAPTER)
+        || [false, true].into_iter().any(|out| {
+            stream_ports(out).iter().any(|p| name.ends_with(p.suffix))
+                || frames
+                    && frame_signals(out)
+                        .iter()
+                        .any(|(suffix, ..)| name.ends_with(suffix))
+        })
 }
 
 impl WirePrefixes {
@@ -237,18 +242,18 @@ fn channel_wires(
     base: &str,
     shape: Option<tapa_ir::FrameChannel>,
     split: bool,
-    plio: Option<bool>,
+    external: Option<bool>,
 ) -> Vec<String> {
     let mut pins = Vec::new();
     let halves = LazyCell::new(|| tapa_ir::frame_channel_half_instance_names(base));
     let elements = |pin: &str, out| stream_ports(out).map(|p| [pin, p.suffix].concat());
     let views = shape.map_or([false; 2], |f| [f.producer_view, f.consumer_view]);
-    if shape.is_some() && plio.is_some() {
+    if shape.is_some() && external.is_some() {
         pins.push(format!("{base}_fifo"));
     }
     for (view, writes) in views.into_iter().zip([true, false]) {
         // A PLIO always has pins for its adapter, including on a view.
-        if plio.map_or(!view || split, |out| out == writes || shape.is_some()) {
+        if external.map_or(!view || split, |out| out == writes || shape.is_some()) {
             pins.extend(elements(base, writes));
         }
         if view {
@@ -279,8 +284,9 @@ fn wire_prefixes(
         .filter(|(_, f)| f.frame.is_some())
         .peekable();
     let frames = with_views.peek().is_some();
-    let local = task.fifos.values().any(|f| f.depth.is_some());
-    let stream_pin = |name: &str| local && is_stream_pin(name, frames);
+    let generated = !streams.bindings.is_empty()
+        && (streams.axis || task.fifos.values().any(|f| f.depth.is_some()));
+    let stream_pin = |name: &str| generated && stream_claim(name, frames, streams.axis);
     let mut fixed = wires.fixed_names(task, module, connections, &bases, stream_pin);
     let children = bases.iter().map(String::as_str);
     let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
@@ -305,7 +311,7 @@ fn wire_prefixes(
     let declarations = LazyCell::new(|| pins.collect::<HashSet<_>>());
     let instances = LazyCell::new(|| children.collect::<HashSet<_>>());
     let internal = LazyCell::new(|| fresh("__tapa_fifo_"));
-    let external = LazyCell::new(|| fresh("__tapa_plio_"));
+    let projected = LazyCell::new(|| fresh("__tapa_plio_"));
     let crossings = streams.crossings.as_ref().ok();
     // Frame token and copy streams can own another queue's ordinary
     // element pins. Process frame groups first to index only those groups.
@@ -314,25 +320,28 @@ fn wire_prefixes(
     let plain = bindings.filter(|(_, f)| f.frame.is_none());
     for (index, (&name, fifo)) in with_views.chain(plain).enumerate() {
         let local = fifo.definition.depth.is_some();
-        let plio = fifo
+        let external = fifo
             .port
-            .filter(|p| !local && streams.axis && p.aie_plio.is_some())
+            .filter(|p| !local && streams.top && p.ring.is_none())
             .map(|p| p.cat.is_output_stream());
-        if (local && !frames && declarations.is_empty()) || (!local && plio.is_none()) {
+        if (local && !frames && declarations.is_empty()) || (!local && external.is_none()) {
             continue;
         }
         let pin = &*rtl_array_name(name);
-        let taken: &HashSet<_> = if local { &declarations } else { &instances };
-        let mut adapter = plio.map(|_| format!("tapa_axis_{pin}"));
-        let occupied = adapter.as_deref().is_some_and(|a| taken.contains(a));
+        // Direct HLS pins belong to the stream itself. AXIS adapters
+        // and local storage generate their own internal FIFO signals.
+        let direct = !local && !streams.axis;
+        let taken: &HashSet<_> = if direct { &instances } else { &declarations };
+        let mut adapter = (!local && streams.axis).then(|| format!("{AXIS_ADAPTER}{pin}"));
+        let occupied = adapter.as_deref().is_some_and(|a| declarations.contains(a));
         let split = crossings.is_some_and(|c| c.contains_key(name));
-        let project = |base: &str| channel_wires(base, fifo.frame, split, plio);
+        let project = |base: &str| channel_wires(base, fifo.frame, split, external);
         let mut group = project(pin);
         let mut private = if occupied
             || !local && queued.contains(pin)
             || group.iter().any(|wire| taken.contains(wire.as_str()))
         {
-            let prefix = if local { &*internal } else { &*external };
+            let prefix = if local { &*internal } else { &*projected };
             let stream = format!("{prefix}{pin}");
             if frames {
                 group = project(&stream);
