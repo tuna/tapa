@@ -2,7 +2,7 @@
 //! hardware or in hardware emulation. Neither libfrt nor the host program
 //! links XRT, so software simulation and cosimulation need no XRT install.
 
-use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::sync::Arc;
 
 use crate::dl::{dl_api, Library};
@@ -130,12 +130,54 @@ dl_api! {
     }
 }
 
-/// Both PL kernels keep their parent device open. A ring worker shares
-/// this same owner with the top while the host is polling its run.
-pub(super) struct Kernel {
-    pub api: &'static Api,
-    pub handle: Owned,
-    pub device: Arc<Owned>,
+/// Every kernel or graph must close before its parent device, even if a
+/// ring worker or graph thread outlives the host's instance.
+pub(super) struct Program<R> {
+    api: &'static Api,
+    handle: Owned<R>,
+    device: Arc<Owned>,
+}
+
+impl<R> Program<R> {
+    pub fn api(&self) -> &'static Api {
+        self.api
+    }
+
+    pub fn raw(&self) -> Handle {
+        self.handle.raw()
+    }
+
+    pub fn device(&self) -> &Arc<Owned> {
+        &self.device
+    }
+}
+
+pub(super) type Kernel = Program<c_int>;
+pub(super) type NativeGraph = Program<()>;
+
+impl NativeGraph {
+    pub fn reset(&self) -> c_int {
+        // SAFETY: the graph and its device are live.
+        unsafe { (self.api.graph_reset)(self.raw()) }
+    }
+
+    pub fn run(&self, iterations: c_int) -> c_int {
+        // SAFETY: the graph and its device are live.
+        unsafe { (self.api.graph_run)(self.raw(), iterations) }
+    }
+
+    pub fn wait(&self, cycles: u64) -> c_int {
+        // SAFETY: the graph and its device are live.
+        unsafe { (self.api.graph_wait)(self.raw(), cycles) }
+    }
+
+    pub fn update(&self, alias: &CStr, value: &[u8]) -> c_int {
+        let graph = self.raw();
+        // SAFETY: live graph, a C string and exactly value.len() bytes.
+        unsafe {
+            (self.api.graph_update_rtp)(graph, alias.as_ptr(), value.as_ptr().cast(), value.len())
+        }
+    }
 }
 
 /// XRT reads exactly one variadic argument, chosen from the type in the
@@ -166,7 +208,7 @@ impl Kernel {
 
     pub fn group(&self, index: c_int, missing: impl std::fmt::Display) -> Result<u32> {
         // SAFETY: live kernel handle, checked argument index.
-        let group = unsafe { (self.api.kernel_arg_group_id)(self.handle.raw(), index) };
+        let group = unsafe { (self.api.kernel_arg_group_id)(self.raw(), index) };
         u32::try_from(group).map_err(|e| FrtError::Xrt(format!("{missing}: {e}")))
     }
 }
@@ -209,22 +251,22 @@ impl Api {
     }
 
     pub(super) fn open_graph(
-        &self,
-        device: &Owned,
+        &'static self,
+        device: Arc<Owned>,
         uuid: &[u8; 16],
         name: &str,
-    ) -> Result<Owned<()>> {
+    ) -> Result<NativeGraph> {
         let c_name = CString::new(name).map_err(|e| FrtError::Xrt(format!("graph name: {e}")))?;
         // SAFETY: live device, loaded UUID and valid C string.
         let graph = unsafe { (self.graph_open)(device.raw(), uuid.as_ptr(), c_name.as_ptr()) };
-        // SAFETY: fresh graph. The caller keeps the device open until it closes.
-        unsafe {
-            Owned::new(
-                graph,
-                self.graph_close,
-                format_args!("open AI Engine graph `{name}`"),
-            )
-        }
+        let action = format_args!("open AI Engine graph `{name}`");
+        // SAFETY: fresh graph, closed before its parent device.
+        let handle = unsafe { Owned::new(graph, self.graph_close, action) }?;
+        Ok(NativeGraph {
+            api: self,
+            handle,
+            device,
+        })
     }
 
     /// A frame buffer and its host mapping. XRT unmaps the storage when

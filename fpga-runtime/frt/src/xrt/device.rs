@@ -1,5 +1,5 @@
 use super::api::{
-    api, arg_index, check, Api, Handle, Kernel, Owned, VaArg, RUN_COMPLETED, SYNC_FROM_DEVICE,
+    api, arg_index, check, Api, Kernel, NativeGraph, Owned, VaArg, RUN_COMPLETED, SYNC_FROM_DEVICE,
     SYNC_TO_DEVICE,
 };
 use super::metadata::{
@@ -34,7 +34,7 @@ struct BufferBinding {
 /// The PL controller restarts its kernels on every start. A native
 /// run-forever graph needs a reset after its first invocation.
 enum Control {
-    Native { handle: Owned<()>, has_run: bool },
+    Native { handle: NativeGraph, has_run: bool },
     Pl(PlControl),
 }
 
@@ -69,20 +69,12 @@ pub struct XrtDevice {
 
 /// Sets each runtime parameter of the graph to the low bytes of the scalar
 /// argument it carries (`values`, by argument index).
-pub(super) fn update_rtps(
-    api: &Api,
-    graph: Handle,
-    rtps: &[AieRtp],
-    values: &Scalars,
-) -> Result<()> {
+pub(super) fn update_rtps(graph: &NativeGraph, rtps: &[AieRtp], values: &Scalars) -> Result<()> {
     for rtp in rtps {
         let value = rtp.scalar_value(values)?;
         let alias = CString::new(rtp.alias.as_str())
             .map_err(|e| FrtError::Xrt(format!("runtime parameter name: {e}")))?;
-        // SAFETY: live graph handle; `value` holds `value.len()` bytes.
-        let rc = unsafe {
-            (api.graph_update_rtp)(graph, alias.as_ptr(), value.as_ptr().cast(), value.len())
-        };
+        let rc = graph.update(&alias, value);
         check(rc, format_args!("update runtime parameter `{}`", rtp.alias))?;
     }
     Ok(())
@@ -192,7 +184,7 @@ impl XrtDevice {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)
             } else {
                 Control::Native {
-                    handle: api.open_graph(&device, &uuid, graph.name())?,
+                    handle: api.open_graph(device, &uuid, graph.name())?,
                     has_run: false,
                 }
             };
@@ -218,24 +210,18 @@ impl XrtDevice {
             return Ok(());
         };
         let (handle, has_run) = match &mut graph.control {
+            Control::Native { handle, has_run } => (handle, has_run),
             Control::Pl(control) => {
-                return control.execute(
-                    &pl_control::start(&graph.meta, &self.scalars)?,
-                    graph.meta.run_forever,
-                )
+                let start = pl_control::start(&graph.meta, &self.scalars)?;
+                return control.execute(&start, graph.meta.run_forever);
             }
-            Control::Native { handle, has_run } => (handle.raw(), has_run),
         };
         if graph.meta.run_forever && *has_run {
-            // SAFETY: live graph handle.
-            let rc = unsafe { (self.kernel.api.graph_reset)(handle) };
-            check(rc, "reset the AI Engine graph")?;
+            check(handle.reset(), "reset the AI Engine graph")?;
         }
-        update_rtps(self.kernel.api, handle, &graph.meta.rtps, &self.scalars)?;
+        update_rtps(handle, &graph.meta.rtps, &self.scalars)?;
         let iterations = if graph.meta.run_forever { -1 } else { 1 };
-        // SAFETY: live graph handle.
-        let rc = unsafe { (self.kernel.api.graph_run)(handle, iterations) };
-        check(rc, "run the AI Engine graph")?;
+        check(handle.run(iterations), "run the AI Engine graph")?;
         *has_run = true;
         Ok(())
     }
@@ -252,15 +238,12 @@ impl XrtDevice {
             Control::Pl(control) => control.execute(&pl_control::stop(&graph.meta)?, false),
             Control::Native { handle, .. } if completed => {
                 let cycles = u64::from(graph.meta.run_forever);
-                // SAFETY: live graph handle.
-                let rc = unsafe { (self.kernel.api.graph_wait)(handle.raw(), cycles) };
-                check(rc, "wait for the AI Engine graph")
+                check(handle.wait(cycles), "wait for the AI Engine graph")
             }
-            Control::Native { handle, .. } => {
-                // SAFETY: live graph handle.
-                let rc = unsafe { (self.kernel.api.graph_reset)(handle.raw()) };
-                check(rc, "reset the AI Engine graph after a kernel failure")
-            }
+            Control::Native { handle, .. } => check(
+                handle.reset(),
+                "reset the AI Engine graph after a kernel failure",
+            ),
         }
     }
 
@@ -271,7 +254,7 @@ impl XrtDevice {
             return Ok(matches!(self.execution_state, ExecutionState::Finished(_)));
         };
         let Some(state) =
-            rings::run_status(self.kernel.api, self.run.raw(), &mut self.rings, wait)?
+            rings::run_status(self.kernel.api(), self.run.raw(), &mut self.rings, wait)?
         else {
             return Ok(false);
         };
@@ -288,7 +271,7 @@ impl XrtDevice {
 
     /// Copies every buffer the kernel writes back to the host.
     fn copy_back(&self) -> Result<()> {
-        let api = self.kernel.api;
+        let api = self.kernel.api();
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
@@ -457,8 +440,8 @@ impl Device for XrtDevice {
         mmap_name(&self.args, index, self.ring(index).is_some())?;
         let (ptr, bytes) = host.raw_parts();
         let kernel = &self.kernel;
-        let api = kernel.api;
-        let device = kernel.device.raw();
+        let api = kernel.api();
+        let device = kernel.device().raw();
         let arg = arg_index(index)?;
         let group = kernel.group(arg, format_args!("argument {index} has no memory bank"))?;
         // The embedded ZOCL driver needs one physically contiguous range.
@@ -498,7 +481,7 @@ impl Device for XrtDevice {
     fn write_to_device(&mut self) -> Result<()> {
         self.execution_state
             .ensure_not_running("upload buffers", "XRT")?;
-        let api = self.kernel.api;
+        let api = self.kernel.api();
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;

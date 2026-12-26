@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::api::{
-    api, check, gmio_api, Api, GmioApi, Owned, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
+    api, check, gmio_api, Api, GmioApi, NativeGraph, Owned, SYNC_AIE_TO_GMIO, SYNC_FROM_DEVICE,
     SYNC_GMIO_TO_AIE, SYNC_TO_DEVICE,
 };
 use super::device::{bootstrap_emulation_env_once, load_xclbin, update_rtps};
@@ -38,8 +38,7 @@ use tapa_ir::aie::package::{HostStream, TopArguments};
 /// The run thread owns the graph until its final XRT call. A GMIO
 /// transfer can outlive even that thread and keeps only the device open.
 struct Graph {
-    handle: Owned<()>,
-    device: Arc<Owned>,
+    native: NativeGraph,
     /// Each output pump with its frame-count parameter, in GMIO order.
     outputs: Vec<(Arc<Pump>, CString)>,
     /// Report a malformed drain name at launch, after pump startup.
@@ -60,7 +59,6 @@ struct Pump {
 }
 
 pub struct XrtAieTopDevice {
-    api: &'static Api,
     gmio: &'static GmioApi,
     graph: Arc<Graph>,
     rtps: Vec<AieRtp>,
@@ -90,22 +88,19 @@ impl XrtAieTopDevice {
         let api = api()?;
         let gmio = gmio_api()?;
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
-        let handle = api.open_graph(&device, &uuid, meta.name())?;
-        Self::from_graph(api, gmio, device, handle, meta, arguments.gmios)
+        let handle = api.open_graph(device, &uuid, meta.name())?;
+        Self::from_graph(gmio, handle, meta, arguments.gmios)
     }
 
     fn from_graph(
-        api: &'static Api,
         gmio: &'static GmioApi,
-        device: Arc<Owned>,
-        handle: Owned<()>,
+        native: NativeGraph,
         meta: AieGraph,
         gmios: Vec<HostStream>,
     ) -> Result<Self> {
         let graph_name = meta.name();
         let mut graph = Graph {
-            handle,
-            device,
+            native,
             outputs: Vec::new(),
             drains: meta.drains.into_iter().map(CString::new).collect(),
         };
@@ -132,7 +127,6 @@ impl XrtAieTopDevice {
             pumps.push(pump);
         }
         Ok(Self {
-            api,
             gmio,
             graph: Arc::new(graph),
             rtps: meta.rtps,
@@ -157,7 +151,8 @@ impl XrtAieTopDevice {
             }
         }
         for pump in pending {
-            let (api, gmio, device) = (self.api, self.gmio, Arc::clone(&self.graph.device));
+            let native = &self.graph.native;
+            let (api, gmio, device) = (native.api(), self.gmio, Arc::clone(native.device()));
             let pump = Arc::clone(pump);
             let thread = std::thread::Builder::new()
                 .name(format!("gmio-{}", pump.gmio.name))
@@ -235,8 +230,8 @@ impl Device for XrtAieTopDevice {
         self.state = ExecutionState::Idle;
         self.start_pumps()?;
         let graph = Arc::clone(&self.graph);
-        graph.set_drains(self.api, false)?;
-        update_rtps(self.api, graph.handle.raw(), &self.rtps, &self.scalars)?;
+        graph.set_drains(false)?;
+        update_rtps(&graph.native, &self.rtps, &self.scalars)?;
         // Snapshot every output before waking any of them.
         let before: Vec<_> = graph
             .outputs
@@ -247,22 +242,18 @@ impl Device for XrtAieTopDevice {
             pump.idle.store(false, Ordering::Release);
         }
         let started = Instant::now();
-        // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_run)(graph.handle.raw(), 1) };
-        check(rc, "run the AI Engine graph")?;
-        let (api, gmio) = (self.api, self.gmio);
+        check(graph.native.run(1), "run the AI Engine graph")?;
+        let gmio = self.gmio;
         let wait = move || {
-            let handle = graph.handle.raw();
-            // SAFETY: live graph handle; 0 waits for the graph to finish.
-            let rc = unsafe { (api.graph_wait)(handle, 0) };
-            check(rc, "wait for the AI Engine graph")?;
+            let native = &graph.native;
+            check(native.wait(0), "wait for the AI Engine graph")?;
             let outputs = &graph.outputs;
             for ((pump, alias), before) in outputs.iter().zip(before) {
                 let mut frames = [0u8; 4];
                 // SAFETY: live graph handle; the buffer holds 4 bytes.
                 let rc = unsafe {
                     (gmio.graph_read_rtp)(
-                        handle,
+                        native.raw(),
                         alias.as_ptr(),
                         frames.as_mut_ptr().cast::<c_char>(),
                         frames.len(),
@@ -285,12 +276,9 @@ impl Device for XrtAieTopDevice {
             for (pump, _) in outputs {
                 pump.drain.store(true, Ordering::Release);
             }
-            graph.set_drains(api, true)?;
-            // SAFETY: live graph handle.
-            check(unsafe { (api.graph_run)(handle, 1) }, "run the drain run")?;
-            // SAFETY: live graph handle; 0 waits for the graph to finish.
-            let rc = unsafe { (api.graph_wait)(handle, 0) };
-            check(rc, "wait for the drain run")?;
+            graph.set_drains(true)?;
+            check(native.run(1), "run the drain run")?;
+            check(native.wait(0), "wait for the drain run")?;
             for (pump, _) in outputs {
                 pump.frames
                     .wait_for(|| Ok(pump.idle.load(Ordering::Acquire)))?;
@@ -320,9 +308,7 @@ impl Device for XrtAieTopDevice {
     fn kill(&mut self) -> Result<()> {
         self.stop_pumps();
         self.state = ExecutionState::Finished(self.compute_ns());
-        // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_reset)(self.graph.handle.raw()) };
-        check(rc, "reset the AI Engine graph")
+        check(self.graph.native.reset(), "reset the AI Engine graph")
     }
 
     fn is_finished(&mut self) -> Result<bool> {
@@ -361,18 +347,14 @@ impl Drop for XrtAieTopDevice {
 
 impl Graph {
     /// Sets every kernel's drain flag.
-    fn set_drains(&self, api: &Api, on: bool) -> Result<()> {
+    fn set_drains(&self, on: bool) -> Result<()> {
         let drains = self
             .drains
             .as_ref()
             .map_err(|e| FrtError::Xrt(format!("drain flag name: {e}")))?;
-        let handle = self.handle.raw();
         let value = i32::from(on).to_le_bytes();
         for alias in drains {
-            // SAFETY: live graph handle; `value` holds 4 bytes.
-            let rc = unsafe {
-                (api.graph_update_rtp)(handle, alias.as_ptr(), value.as_ptr().cast(), value.len())
-            };
+            let rc = self.native.update(alias, &value);
             check(rc, "set a kernel's drain flag")?;
         }
         Ok(())
@@ -457,7 +439,7 @@ mod tests {
     use frt_shm::SharedMemoryQueue;
 
     /// A top on the AI Engine with the given GMIOs, over `fake`.
-    fn device(fake: &'static Fake, gmios: Vec<HostStream>) -> XrtAieTopDevice {
+    fn device(api: &'static Api, fake: &'static Fake, gmios: Vec<HostStream>) -> XrtAieTopDevice {
         let drains = gmios
             .iter()
             .any(|gmio| !gmio.input)
@@ -472,10 +454,8 @@ mod tests {
             rtps: Vec::new(),
             drains,
         };
-        let handle = API
-            .open_graph(&device, &[0; 16], meta.name())
-            .expect("open");
-        XrtAieTopDevice::from_graph(&API, &GMIO, device, handle, meta, gmios).expect("device")
+        let handle = api.open_graph(device, &[0; 16], meta.name()).expect("open");
+        XrtAieTopDevice::from_graph(&GMIO, handle, meta, gmios).expect("device")
     }
 
     #[test]
@@ -491,8 +471,7 @@ mod tests {
             ..API
         };
         let fake = Fake::leak();
-        let mut top = device(fake, vec![]);
-        top.api = &BLOCKED;
+        let mut top = device(&BLOCKED, fake, vec![]);
         top.exec().expect("exec");
         WAIT.wait();
         top.exec().expect_err("already running");
@@ -533,7 +512,7 @@ mod tests {
             name: "second".into(),
             ..port(true)
         };
-        let mut top = device(fake, vec![port(true), second]);
+        let mut top = device(&API, fake, vec![port(true), second]);
         let inputs = [0, 1].map(|index| {
             let queue = SharedMemoryQueue::create("aie_retry", 4, 5).expect("queue");
             top.set_stream_arg(index, &queue.path().to_string_lossy())
@@ -558,11 +537,11 @@ mod tests {
     #[test]
     fn a_stopped_output_posts_no_more_transfers() {
         let fake = Fake::leak();
-        let top = device(fake, vec![port(false)]);
+        let top = device(&API, fake, vec![port(false)]);
         let pump = &top.pumps[0];
         pump.idle.store(false, Ordering::Release);
         pump.frames.stop();
-        run_pump(&API, &GMIO, &top.graph.device, pump).expect("stopped");
+        run_pump(&API, &GMIO, top.graph.native.device(), pump).expect("stopped");
         assert_eq!(fake.count("sync_bo_nb"), 0);
     }
 
@@ -583,7 +562,7 @@ mod tests {
             ..GMIO
         };
         let fake = Fake::leak();
-        let mut top = device(fake, vec![port(false)]);
+        let mut top = device(&API, fake, vec![port(false)]);
         top.gmio = &ONE_FRAME;
         let queue = SharedMemoryQueue::create("aie_top_narrow", 4, 1).expect("queue");
         top.set_stream_arg(0, &queue.path().to_string_lossy())
@@ -610,7 +589,7 @@ mod tests {
     fn a_graph_writing_no_gmio_runs_once_per_invoke() {
         let fake = Fake::leak();
         let queue = SharedMemoryQueue::create("aie_top_input", 4, 5).expect("queue");
-        let mut top = device(fake, vec![port(true)]);
+        let mut top = device(&API, fake, vec![port(true)]);
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         top.exec().expect("exec");

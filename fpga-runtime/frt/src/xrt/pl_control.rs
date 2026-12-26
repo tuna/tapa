@@ -32,12 +32,12 @@ impl PlControl {
         if commands.is_empty() {
             return Err(FrtError::Xrt("empty AIE PL control command".into()));
         }
-        let api = self.kernel.api;
+        let api = self.kernel.api();
         let group = self
             .kernel
             .group(1, "PL command buffer has no memory bank")?;
         // SAFETY: live device handle.
-        let bo = unsafe { (api.bo_alloc)(self.kernel.device.raw(), commands.len(), 0, group) };
+        let bo = unsafe { (api.bo_alloc)(self.kernel.device().raw(), commands.len(), 0, group) };
         // SAFETY: fresh command buffer, used only during this call.
         let bo = unsafe { Owned::new(bo, api.bo_free, "allocate the AIE PL command buffer") }?;
         // SAFETY: `commands` holds `commands.len()` readable bytes.

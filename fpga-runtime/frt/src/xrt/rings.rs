@@ -42,8 +42,7 @@ pub(super) struct Access {
 fn read_register(kernel: &Kernel, offset: u32) -> Result<u32> {
     let mut value = 0;
     // SAFETY: live kernel opened for exclusive access. XRT writes one word.
-    let rc =
-        unsafe { (kernel.api.kernel_read_register)(kernel.handle.raw(), offset, &raw mut value) };
+    let rc = unsafe { (kernel.api().kernel_read_register)(kernel.raw(), offset, &raw mut value) };
     check(rc, format_args!("read the kernel register at {offset:#x}"))?;
     Ok(value)
 }
@@ -72,9 +71,8 @@ impl RingAccess for Access {
 
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
         // SAFETY: live kernel opened for exclusive access.
-        let rc = unsafe {
-            (self.kernel.api.kernel_write_register)(self.kernel.handle.raw(), offset, value)
-        };
+        let rc =
+            unsafe { (self.kernel.api().kernel_write_register)(self.kernel.raw(), offset, value) };
         check(rc, format_args!("write the kernel register at {offset:#x}"))
     }
 
@@ -84,7 +82,7 @@ impl RingAccess for Access {
         unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         // SAFETY: live buffer handle; the range is in the buffer.
         let rc =
-            unsafe { (self.kernel.api.bo_sync)(self.bo.raw(), SYNC_TO_DEVICE, data.len(), at) };
+            unsafe { (self.kernel.api().bo_sync)(self.bo.raw(), SYNC_TO_DEVICE, data.len(), at) };
         check(rc, "write a frame to its ring")
     }
 
@@ -92,7 +90,7 @@ impl RingAccess for Access {
         let src = self.memory.frame(at, data.len());
         // SAFETY: live buffer handle; the range is in the buffer.
         let rc =
-            unsafe { (self.kernel.api.bo_sync)(self.bo.raw(), SYNC_FROM_DEVICE, data.len(), at) };
+            unsafe { (self.kernel.api().bo_sync)(self.bo.raw(), SYNC_FROM_DEVICE, data.len(), at) };
         check(rc, "read a frame from its ring")?;
         // SAFETY: the kernel released this initialized slot to the pump.
         unsafe { src.copy_to_nonoverlapping(data.as_mut_ptr(), data.len()) };
@@ -111,10 +109,10 @@ impl XrtRing {
         arg: &ArgSpec,
         registers: [&ArgSpec; 3],
     ) -> Result<Self> {
-        let api = kernel.api;
+        let api = kernel.api();
         let offset = |index| {
             // SAFETY: live kernel handle and a checked argument index.
-            unsafe { (api.kernel_arg_offset)(kernel.handle.raw(), index) }
+            unsafe { (api.kernel_arg_offset)(kernel.raw(), index) }
         };
         let register_pair = |spec: &ArgSpec| {
             let index = arg_index(spec.id)?;
@@ -143,7 +141,7 @@ impl XrtRing {
         let bytes = layout.ring_bytes();
         let name = format_args!("the ring of `{}`", arg.name);
         let group = kernel.group(index, format_args!("{name} has no bank"))?;
-        let (bo, map) = api.mapped_buffer(&kernel.device, bytes, group, name)?;
+        let (bo, map) = api.mapped_buffer(kernel.device(), bytes, group, name)?;
         let rc = kernel.bind(run, index, VaArg::Buffer(&bo));
         check(rc, format_args!("bind {name}"))?;
         let access = Access {
@@ -168,7 +166,7 @@ pub(super) fn start_run(kernel: &Kernel, run: &Owned, rings: &[XrtRing]) -> Resu
         check(rc, "set a ring's host count")?;
     }
     // SAFETY: live run handle with every argument set.
-    let rc = unsafe { (kernel.api.run_start)(run.raw()) };
+    let rc = unsafe { (kernel.api().run_start)(run.raw()) };
     check(rc, "start the kernel")
 }
 
