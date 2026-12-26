@@ -11,11 +11,13 @@
 #include "tapa/base/logging_dummy.h"
 #include "tapa/base/stream.h"
 #include "tapa/base/task.h"
-#include "tapa/base/util.h"
 
 #include "tapa/aie/mmap.h"
 #include "tapa/aie/stream.h"
 #include "tapa/aie/vec.h"
+
+// The core shares the host's wait and reg semantics without a PL clock.
+#include "tapa/host/util.h"
 
 namespace tapa {
 
@@ -31,15 +33,5 @@ class stream;
 template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
 class streams;
-
-// The core has no PL clock cycle to yield and no pipeline register to add,
-// so these keep only their software-simulation meaning.
-inline void wait() noexcept {}
-inline void wait(int) noexcept {}
-
-template <typename T, size_t Depth = 1>
-T reg(T x) {
-  return x;
-}
 
 }  // namespace tapa
