@@ -166,7 +166,7 @@ This stage can run on a remote host via `--remote-host`.
 | `--keep-hls-work-dir` | Keep each task's Vitis HLS project under `hls/<task>/project` for debugging. Retries share this directory. A fresh HLS run clears it first and stops if cleanup fails. |
 | `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. A cached report with an invalid achieved clock period triggers a new HLS run. Output from versions without recorded settings must be regenerated. |
 | `--require-hls-cache` | With `--skip-hls-based-on-mtime`, fail on a cache miss or an unusable or incompatible cached csynth report instead of running HLS. |
-| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output and reports matching the requested part and clock; fails rather than running HLS. Does not certify fixtures for normal cache reuse. Conflicts with `--skip-hls-based-on-mtime`. |
+| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output and reports matching the requested part and clock; fails rather than running HLS. Clears prior HLS cache settings for each fixture so normal cache reuse requires fresh synthesis. Conflicts with `--skip-hls-based-on-mtime`. |
 | `--other-hls-configs TCL` | Extra Tcl appended verbatim to every generated HLS script. |
 | `--override-report-schema-version VERSION` | Stamp `report.json` and `report.yaml` with this schema version instead of the built-in one. For testing report consumers. |
 

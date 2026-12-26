@@ -107,10 +107,14 @@ pub fn run_hls_for_tasks(
             .build();
         let cache_key = job.cache_key()?;
         let settings = dir.join(SETTINGS);
-        if args.hls_fixtures
-            || (check_settings
-                && fs::read(&settings).is_ok_and(|saved| saved == cache_key.as_bytes()))
-        {
+        let cached = if args.hls_fixtures {
+            // Hand-authored files can replace the output of a matching run.
+            tapa_xilinx::tools::remove_stale_output(&settings)?;
+            true
+        } else {
+            check_settings && fs::read(&settings).is_ok_and(|saved| saved == cache_key.as_bytes())
+        };
+        if cached {
             let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
             if hdl_files.iter().any(|path| path.extension() == Some("v"))
                 && hdl_files_are_newer_than(&hdl_files, sources)
@@ -637,9 +641,13 @@ mod tests {
         assert!(!work.join("hls/Add/settings").exists());
         run(&[SKIP, REQUIRE]).expect_err("must reject incompatible output");
 
-        // Explicit fixtures do not silently become a certified cache entry.
+        // A fixture can replace the output of a matching HLS run.
+        queue("2.431");
+        run(&[]).expect("certified output");
+        fs::write(work.join("hls/Add/verilog/Add.v"), "module Add; endmodule").unwrap();
         run(&["--hls-fixtures"]).unwrap();
         assert!(!work.join("hls/Add/settings").exists());
+        run(&[SKIP, REQUIRE]).expect_err("fixtures must not inherit the prior HLS settings");
         run(&["--hls-fixtures", "--part-num", "xcu250"])
             .expect_err("must reject incompatible output");
     }
