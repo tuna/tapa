@@ -728,8 +728,7 @@ RunResult RenameShared(TreeWriter& writer, size_t tu, llvm::StringRef name) {
                                  .find_first<clang::FunctionDecl>();
         ASSERT_NE(helper, nullptr) << "shared.h must define 'shared'";
         edits.Describe("helper 'shared'");
-        ASSERT_FALSE(edits.ReplaceText(helper->getLocation(),
-                                       helper->getName().size(), name))
+        ASSERT_FALSE(edits.ReplaceText(helper->getLocation(), name))
             << "the test edit was rejected";
       });
 }

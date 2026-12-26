@@ -13,6 +13,7 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Rewrite/Core/Rewriter.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "macro_splice.h"
@@ -92,9 +93,11 @@ class EditSink {
  public:
   EditSink(clang::ASTContext& ctx, MirroredFiles files,
            const TokenRecording* recording = nullptr);
-  // A backend variant shares the recording but has independent edits.
+  using Replacement = std::pair<clang::CharSourceRange, std::string>;
+  // A variant inherits skipped-source edits inside its definition.
   // The final replacement supplies its line markers.
-  EditSink(const EditSink& original, clang::FileID file);
+  EditSink(const EditSink& original, clang::CharSourceRange definition,
+           llvm::ArrayRef<Replacement> inherited);
   EditSink(const EditSink&) = delete;
   EditSink& operator=(const EditSink&) = delete;
 
@@ -111,14 +114,9 @@ class EditSink {
   bool CanRewrite(clang::SourceRange range);
 
   bool ReplaceText(clang::SourceRange range, llvm::StringRef text) {
-    return Replace(clang::CharSourceRange::getTokenRange(range), text);
+    return ReplaceText(clang::CharSourceRange::getTokenRange(range), text);
   }
-  bool ReplaceText(clang::SourceLocation start, unsigned length,
-                   llvm::StringRef text) {
-    return Replace(clang::CharSourceRange::getCharRange(
-                       start, start.getLocWithOffset(length)),
-                   text);
-  }
+  bool ReplaceText(clang::CharSourceRange range, llvm::StringRef text);
   bool InsertTextBefore(clang::SourceLocation loc, llvm::StringRef text) {
     return Insert(loc, text, /*after=*/false);
   }
@@ -126,9 +124,6 @@ class EditSink {
     return Insert(loc, text, /*after=*/true);
   }
   bool InsertTextAfterToken(clang::SourceLocation loc, llvm::StringRef text);
-  bool RemoveText(clang::SourceLocation start, unsigned length) {
-    return ReplaceText(start, length, {});
-  }
   bool RemoveText(clang::SourceRange range) { return ReplaceText(range, {}); }
 
   // Neighbors in the same editable source: the spelled file or the
@@ -138,7 +133,6 @@ class EditSink {
 
   clang::ASTContext& getASTContext() const { return ctx_; }
   clang::CharSourceRange SpelledRange(clang::SourceRange range) const;
-  std::string getRewrittenText(clang::SourceRange range) const;
   std::string getRewrittenText(clang::CharSourceRange range) const;
   clang::SourceManager& getSourceMgr() const;
   const clang::LangOptions& getLangOpts() const;
@@ -151,7 +145,6 @@ class EditSink {
   ExpansionSplice* MacroSide(clang::SourceLocation loc);
   auto EditedMacros(clang::SourceRange range = {}) const;
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
-  bool Replace(clang::CharSourceRange range, llvm::StringRef text);
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
   bool ViaSplice(SpliceEdit edit, clang::SourceRange range,
                  llvm::StringRef text);

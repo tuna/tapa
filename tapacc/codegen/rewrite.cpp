@@ -253,19 +253,9 @@ void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
 // Apply skipped attributes before a body can be replaced. Each guarded
 // copy of a definition starts with the same edits, without repeating the
 // diagnostic or scanning the skipped source again.
-struct SkippedAttr {
-  clang::SourceLocation begin;
-  unsigned length;
-  std::string replacement;
-
-  void Apply(EditSink& edits) const {
-    edits.ReplaceText(begin, length, replacement);
-  }
-};
-
-std::vector<SkippedAttr> StripSkippedAttrs(EditSink& edits) {
+std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
+  std::vector<EditSink::Replacement> attrs;
   const auto skipped = edits.SkippedRanges();
-  std::vector<SkippedAttr> attrs;
   auto& ctx = edits.getASTContext();
   const clang::SourceManager& sm = ctx.getSourceManager();
   for (const auto& range : skipped) {
@@ -310,8 +300,10 @@ std::vector<SkippedAttr> StripSkippedAttrs(EditSink& edits) {
                     code.slice(entries.back().end, end))
                        .str();
           }
-          attrs.push_back({at, end - open, std::move(kept)});
-          attrs.back().Apply(edits);
+          const auto span = clang::CharSourceRange::getCharRange(
+              at, begin.getLocWithOffset(end));
+          edits.ReplaceText(span, kept);
+          attrs.emplace_back(span, std::move(kept));
         });
   }
   return attrs;
@@ -404,34 +396,23 @@ std::string GuardClosing(const std::string& fallback) {
 }
 
 template <typename Variants, typename Rewrite>
-void GuardVariants(EditSink& edits, const std::vector<SkippedAttr>& attrs,
+void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
                    clang::SourceRange definition, const Variants& variants,
                    const Rewrite& rewrite, const TaskDecl* task = nullptr) {
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
-  const auto& sm = edits.getSourceMgr();
   const auto source = edits.SpelledRange(definition);
-  const auto render = [&](const auto& apply) {
-    EditSink sink(edits, sm.getFileID(source.getBegin()));
-    for (const auto& attr : attrs) {
-      if (source.getAsRange().fullyContains(attr.begin)) attr.Apply(sink);
-    }
-    return apply(sink);
-  };
-  // Inactive tasks need a declaration. A helper is available to every
-  // task, so its fallback is a full definition for the default backend.
   std::string guarded, fallback;
-  if (task != nullptr) {
-    fallback = render([&](EditSink& sink) {
-      return CaptureStub(*task, source.getBegin(), sink);
-    });
+  // Inactive tasks need a declaration. A helper's fallback is its full
+  // definition for the default backend.
+  if (task) {
+    EditSink sink(edits, source, attrs);
+    fallback = CaptureStub(*task, source.getBegin(), sink);
   }
-  for (const auto& entry : variants) {
-    auto text = render([&](EditSink& sink) {
-      rewrite(entry.first, sink);
-      return sink.getRewrittenText(source);
-    });
-    const auto& defines = entry.second;
+  for (const auto& [target, defines] : variants) {
+    EditSink sink(edits, source, attrs);
+    rewrite(target, sink);
+    auto text = sink.getRewrittenText(source);
     if (defines.empty()) {
       fallback = std::move(text);
       continue;

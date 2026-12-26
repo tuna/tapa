@@ -199,11 +199,17 @@ EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
   }
 }
 
-EditSink::EditSink(const EditSink& original, clang::FileID file)
+EditSink::EditSink(const EditSink& original, clang::CharSourceRange definition,
+                   llvm::ArrayRef<Replacement> inherited)
     : ctx_(original.ctx_),
       rewriter_(ctx_.getSourceManager(), ctx_.getLangOpts()),
       recording_(original.recording_),
-      buffers_by_file_{{file, nullptr}} {}
+      buffers_by_file_{
+          {getSourceMgr().getFileID(definition.getBegin()), nullptr}} {
+  for (const auto& [range, text] : inherited)
+    if (definition.getAsRange().fullyContains(range.getBegin()))
+      ReplaceText(range, text);
+}
 
 TreeFileBuffer* EditSink::BufferForPath(const std::string& path) {
   const auto it = buffers_.find(path);
@@ -336,7 +342,7 @@ bool EditSink::Finish(clang::SourceLocation begin, unsigned length,
   return true;
 }
 
-bool EditSink::Replace(clang::CharSourceRange range, llvm::StringRef text) {
+bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
   const auto begin = range.getBegin();
   auto end = range.getEnd();
   // The splice takes inclusive token anchors.
@@ -373,10 +379,6 @@ bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
   return InsertTextAfter(
       clang::Lexer::getLocForEndOfToken(loc, 0, getSourceMgr(), getLangOpts()),
       text);
-}
-
-std::string EditSink::getRewrittenText(clang::SourceRange range) const {
-  return getRewrittenText(clang::CharSourceRange::getTokenRange(range));
 }
 
 std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
