@@ -34,32 +34,6 @@ impl<B: Backend> Control<B> {
             backend,
         }
     }
-
-    /// Resolve all writable arguments before touching a single register.
-    fn image(&self) -> Result<Vec<(u64, u32)>> {
-        let mut words = Vec::with_capacity(self.kernel.args.len());
-        for arg in self.kernel.args.iter().filter(|arg| arg.writable) {
-            let (kind, value) = match arg.kind {
-                ArgKind::Scalar(value) => ("scalar", value),
-                ArgKind::UnconnectedBuffer(_) => ("buffer", None),
-                ArgKind::Buffer(_) => (
-                    "buffer",
-                    self.buffers.get(&arg.index).map(|(_, b)| B::address(b)),
-                ),
-            };
-            let value = value.ok_or_else(|| {
-                FrtError::Vrt(format!(
-                    "unbound {kind} argument {} (`{}`)",
-                    arg.index, arg.name
-                ))
-            })?;
-            words.push((arg.address, value as u32));
-            if arg.bits > 32 {
-                words.push((arg.address + 4, (value >> 32) as u32));
-            }
-        }
-        Ok(words)
-    }
 }
 
 /// Backends supply register access (absolute byte addresses, 32-bit
@@ -147,8 +121,34 @@ impl<B: Backend> Device for Control<B> {
     fn exec(&mut self) -> Result<()> {
         self.state
             .ensure_not_running("start the kernel again", B::LABEL)?;
-        for (address, word) in self.image()? {
-            self.backend.ctrl_write(address, word)?;
+        // Both lists follow argument ID order. Advance the buffer cursor
+        // even for read-only registers, whose buffers still transfer.
+        let mut buffers = self.buffers.iter().peekable();
+        let values = self.kernel.args.iter().filter_map(move |arg| {
+            let (kind, value) = match arg.kind {
+                ArgKind::Scalar(value) => ("scalar", value),
+                ArgKind::UnconnectedBuffer(_) => ("buffer", None),
+                ArgKind::Buffer(_) => {
+                    let buffer = buffers.next_if(|(id, _)| **id == arg.index);
+                    ("buffer", buffer.map(|(_, (_, b))| B::address(b)))
+                }
+            };
+            arg.writable.then_some((arg, kind, value))
+        });
+        // Validate the whole image before issuing the first write.
+        if let Some((arg, kind, _)) = values.clone().find(|(_, _, v)| v.is_none()) {
+            return Err(FrtError::Vrt(format!(
+                "unbound {kind} argument {} (`{}`)",
+                arg.index, arg.name
+            )));
+        }
+        for (arg, _, value) in values {
+            let value = value.expect("validated register");
+            self.backend.ctrl_write(arg.address, value as u32)?;
+            if arg.bits > 32 {
+                self.backend
+                    .ctrl_write(arg.address + 4, (value >> 32) as u32)?;
+            }
         }
         // START can reach the kernel before a BAR sync or a simulator
         // reply fails. Keep the bindings live until DONE in either case.
