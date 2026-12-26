@@ -564,35 +564,24 @@ TEST(StreamBulkTest, ValuesLineUpWithElementsByteForByte) {
 }
 
 TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
-  EXPECT_EXIT(
-      {
-        internal::frt_queue<int> queue(1, "completed_output");
-        fs::remove(queue.frt_path());
-        queue.set_kernel_bound(true);
-        // The blocked poll yielded before the final output arrived and the
-        // kernel finished. The guard must recheck current readiness.
-        queue.push({42, false});
-        queue.mark_peer_done();
-        queue.check_read_wait();
-        std::exit(queue.pop().val == 42 ? 0 : 1);
-      },
-      testing::ExitedWithCode(0), "");
-
-  EXPECT_EXIT(
-      {
-        internal::frt_queue<int> queue(1, "completed_input");
-        fs::remove(queue.frt_path());
-        queue.set_kernel_bound(true);
-        queue.push({41, false});
-        // The formerly full queue has room after the kernel consumed its
-        // last input while the producer was yielded.
-        queue.pop();
-        queue.mark_peer_done();
-        queue.check_write_wait();
-        queue.push({42, false});
-        std::exit(queue.pop().val == 42 ? 0 : 1);
-      },
-      testing::ExitedWithCode(0), "");
+  for (bool reads : {true, false}) {
+    EXPECT_EXIT(
+        {
+          internal::frt_queue<int> queue(
+              1, reads ? "completed_output" : "completed_input");
+          fs::remove(queue.frt_path());
+          queue.set_kernel_bound(true);
+          // The peer either published a final output or consumed a final
+          // input while the blocked poll was yielded.
+          queue.push({reads ? 42 : 41, false});
+          if (!reads) queue.pop();
+          queue.mark_peer_done();
+          queue.check_wait(reads);
+          if (!reads) queue.push({42, false});
+          std::exit(queue.pop().val == 42 ? 0 : 1);
+        },
+        testing::ExitedWithCode(0), "");
+  }
 }
 
 TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
@@ -601,7 +590,7 @@ TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
   // Another kernel runs to completion before this one starts.
   internal::note_frt_instance_scheduled();
   internal::note_frt_instance_finished();
-  queue.check_read_wait();
+  queue.check_wait(/*reads=*/true);
   queue.mark_peer_done();
   EXPECT_TRUE(queue.peer_done());
   queue.set_kernel_bound(true);
@@ -711,7 +700,7 @@ TEST(StreamCompletionDeathTest, StillBlockedAfterCompletionAborts) {
         fs::remove(queue.frt_path());
         queue.set_kernel_bound(true);
         queue.mark_peer_done();
-        queue.check_read_wait();
+        queue.check_wait(/*reads=*/true);
       },
       "still empty after its peer finished");
 

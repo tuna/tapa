@@ -83,27 +83,27 @@ class type_erased_queue {
   // A nonblocking stream operation yields on a miss but returns the
   // readiness sampled before yielding, even if the peer ran meanwhile.
   bool poll_blocked(bool reads) const {
-    const bool blocked = reads ? empty() : full();
-    if (blocked) {
-      yield(get_name(), reads ? "empty" : "full");
-    } else {
-      note_poll_progress();
+    if (const auto* reason = blocking_reason(reads)) {
+      yield(get_name(), reason);
+      return true;
     }
-    return blocked;
+    note_poll_progress();
+    return false;
   }
 
   // A blocked poll may have yielded during the peer's final transfer.
   // Recheck readiness after acquiring its completion.
-  void check_read_wait() const {
-    if (peer_done() && empty()) stalled("empty");
-  }
-  void check_write_wait() const {
-    if (peer_done() && full()) stalled("full");
+  void check_wait(bool reads) const {
+    if (!peer_done()) return;
+    if (const auto* reason = blocking_reason(reads)) {
+      LOG(FATAL) << "channel '" << get_name() << "' is still " << reason
+                 << " after its peer finished the transaction";
+    }
   }
   void wait_for_space() const {
-    while (full()) {
-      check_write_wait();
-      yield(get_name(), "full");
+    while (const auto* reason = blocking_reason(/*reads=*/false)) {
+      check_wait(/*reads=*/false);
+      yield(get_name(), reason);
     }
     note_poll_progress();
   }
@@ -131,9 +131,9 @@ class type_erased_queue {
   }
 
  protected:
-  void stalled(const char* state) const {
-    LOG(FATAL) << "channel '" << get_name() << "' is still " << state
-               << " after its peer finished the transaction";
+  const char* blocking_reason(bool reads) const {
+    if (reads) return empty() ? "empty" : nullptr;
+    return full() ? "full" : nullptr;
   }
 
   // Pops up to `n` elements and logs them as leftovers.
@@ -484,11 +484,7 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Sets @p value to the next non-EoT token and returns true if available
   /// (non-blocking).
-  bool try_peek(T& value) const {
-    if (empty()) return false;
-    assign_data(value, this->get_queue().front(), "peeked");
-    return true;
-  }
+  bool try_peek(T& value) const { return try_data(value, /*consume=*/false); }
 
   /// Returns next token and sets @p is_success and @p is_eot (non-blocking).
   T peek(bool& is_success, bool& is_eot) const {
@@ -504,16 +500,12 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Sets @p value and returns true if a non-EoT token was popped
   /// (non-blocking).
-  bool try_read(T& value) {
-    if (empty()) return false;
-    assign_data(value, this->get_queue().pop(), "read");
-    return true;
-  }
+  bool try_read(T& value) { return try_data(value, /*consume=*/true); }
 
   /// Blocking read; returns the next non-EoT token value.
   T read() {
     T val;
-    while (!try_read(val)) this->get_queue().check_read_wait();
+    while (!try_read(val)) this->get_queue().check_wait(/*reads=*/true);
     return val;
   }
 
@@ -532,20 +524,23 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Blocking consume of an EoT token.
   void open() {
-    while (!try_open()) this->get_queue().check_read_wait();
+    while (!try_open()) this->get_queue().check_wait(/*reads=*/true);
   }
 
  protected:
   istream() : internal::basic_stream<T>() {}
 
  private:
-  void assign_data(T& value, internal::elem_t<T> elem,
-                   const char* action) const {
+  bool try_data(T& value, bool consume) const {
+    if (empty()) return false;
+    auto& queue = this->get_queue();
+    auto elem = consume ? queue.pop() : queue.front();
     if (elem.eot) {
-      LOG(FATAL) << "channel '" << this->get_name() << "' " << action
-                 << " when closed";
+      LOG(FATAL) << "channel '" << this->get_name() << "' "
+                 << (consume ? "read" : "peeked") << " when closed";
     }
     value = elem.val;
+    return true;
   }
 
   friend class internal::basic_streams<T>;
@@ -821,7 +816,7 @@ class stream_copy final : public frt_queue<T> {
     if (closed_) return;
     // The simulator drains the copy on its own thread.
     while (this->full()) {
-      this->check_write_wait();
+      this->check_wait(/*reads=*/false);
       std::this_thread::yield();
     }
     frt_queue<T>::push(elem);
