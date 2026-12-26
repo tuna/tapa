@@ -263,44 +263,38 @@ impl ToolRunner for LocalToolRunner {
 /// Mock tool runner for unit tests. Responses are matched on `program`
 /// (FIFO). Attached download payloads are written to the file-system
 /// before `run` returns.
+#[derive(Default)]
 pub struct MockToolRunner {
     responses: Mutex<Vec<Response>>,
     calls: Mutex<Vec<ToolInvocation>>,
 }
 
+type QueuedResult = std::result::Result<ToolOutput, (i32, String)>;
+
 struct Response {
     program: String,
-    result: Result<ToolOutput>,
+    result: QueuedResult,
     downloads: HashMap<Option<Utf8PathBuf>, Vec<u8>>,
 }
 
 impl MockToolRunner {
     pub fn new() -> Self {
-        Self {
-            responses: Mutex::new(Vec::new()),
-            calls: Mutex::new(Vec::new()),
-        }
+        Self::default()
     }
 
     /// Queue a canned successful response for any next call to `program`.
     pub fn push_ok(&self, program: impl Into<String>, output: ToolOutput) {
-        self.responses.lock().unwrap().push(Response {
-            program: program.into(),
-            result: Ok(output),
-            downloads: HashMap::new(),
-        });
+        self.queue(program.into(), Ok(output));
     }
 
     pub fn push_failure(&self, program: impl Into<String>, code: i32, stderr: impl Into<String>) {
-        let program = program.into();
-        let stderr = stderr.into();
+        self.queue(program.into(), Err((code, stderr.into())));
+    }
+
+    fn queue(&self, program: String, result: QueuedResult) {
         self.responses.lock().unwrap().push(Response {
-            program: program.clone(),
-            result: Err(XilinxError::ToolFailure {
-                program,
-                code,
-                stderr,
-            }),
+            program,
+            result,
             downloads: HashMap::new(),
         });
     }
@@ -327,12 +321,6 @@ impl MockToolRunner {
 
     pub fn calls(&self) -> Vec<ToolInvocation> {
         self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Default for MockToolRunner {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -365,6 +353,11 @@ impl ToolRunner for MockToolRunner {
             std::fs::write(path, bytes)?;
         }
         resp.result
+            .map_err(|(code, stderr)| XilinxError::ToolFailure {
+                program: resp.program,
+                code,
+                stderr,
+            })
     }
 }
 
@@ -449,33 +442,42 @@ mod tests {
         assert!(!hls_needs_unified_rewrite(root));
     }
 
-    /// End-to-end: a tool root that only ships `vitis-run` (Vitis
-    /// 2025.1+) must receive `--mode hls --tcl <file>` even though the
-    /// invocation asks for classic `vitis_hls -f <file>`.
+    // Exercise the installed entry point and settings script together.
+    // Some CI hosts mount their temp directories with noexec.
     #[cfg(unix)]
-    #[test]
-    fn local_runner_rewrites_hls_to_vitis_run_when_classic_is_gone() {
+    fn install_tool(root: &Path, program: &str, body: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("Vitis");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(
             root.join("settings64.sh"),
-            format!("export PATH='{}':\"$PATH\"\n", bin.display()),
+            format!(
+                "export TAPA_SETTINGS_MARKER=activated\nexport PATH='{}':\"$PATH\"\n",
+                bin.display()
+            ),
         )
         .unwrap();
-        let vitis_run = bin.join("vitis-run");
-        std::fs::write(&vitis_run, "#!/bin/sh\nprintf '%s' \"$*\"\n").unwrap();
-        let mut perms = std::fs::metadata(&vitis_run).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&vitis_run, perms).unwrap();
-        if !std::process::Command::new(&vitis_run)
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            eprintln!("skipping: temp dir does not allow executing scripts");
+        let tool = bin.join(program);
+        std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        match std::process::Command::new(&tool).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping: temp dir does not allow executing scripts");
+                false
+            }
+            result => {
+                assert!(result.unwrap().status.success());
+                true
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_runner_rewrites_hls_to_vitis_run_when_classic_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Vitis");
+        if !install_tool(&root, "vitis-run", r#"printf '%s' "$*""#) {
             return;
         }
 
@@ -525,25 +527,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_runner_activates_xilinx_settings_for_local_tools() {
-        use std::os::unix::fs::PermissionsExt;
-
-        // Some CI hosts mount the default temp dir noexec; the fake tools
-        // below must be executable, so skip when the probe cannot run.
-        let probe = tempfile::tempdir().unwrap();
-        let probe_script = probe.path().join("probe.sh");
-        std::fs::write(&probe_script, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(&probe_script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&probe_script, perms).unwrap();
-        let can_exec = std::process::Command::new(&probe_script)
-            .status()
-            .is_ok_and(|status| status.success());
-        drop(probe);
-        if !can_exec {
-            eprintln!("skipping: temp dir does not allow executing scripts");
-            return;
-        }
-
         for (tool, root_env) in [
             ("vitis_hls", "XILINX_HLS"),
             ("vitis_hls", "XILINX_VITIS"),
@@ -553,26 +536,13 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().join("Xilinx Tools");
-            let bin = root.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            std::fs::write(
-                root.join("settings64.sh"),
-                format!(
-                    "export TAPA_SETTINGS_MARKER=activated\nexport PATH='{}':\"$PATH\"\n",
-                    bin.display()
-                ),
-            )
-            .unwrap();
-            let executable = bin.join(tool);
-            std::fs::write(
-                &executable,
-                "#!/bin/sh\nprintf '%s|%s' \"$TAPA_SETTINGS_MARKER\" \"$1\"\n",
-            )
-            .unwrap();
-            let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-            permissions.set_mode(0o755);
-            std::fs::set_permissions(&executable, permissions).unwrap();
-
+            if !install_tool(
+                &root,
+                tool,
+                r#"printf '%s|%s' "$TAPA_SETTINGS_MARKER" "$1""#,
+            ) {
+                return;
+            }
             let mut inv = ToolInvocation::new(tool)
                 .arg("argument with spaces")
                 .env("XILINX_HLS", "")
@@ -660,16 +630,17 @@ mod tests {
     }
 
     #[test]
-    fn local_runner_preserves_args_with_spaces() {
-        let runner = LocalToolRunner::new();
-        let inv = ToolInvocation::new("/bin/sh")
-            .arg("-c")
-            .arg("printf '%s' \"$1\"")
-            .arg("dummy")
-            .arg("hello world");
-        let out = runner.run(&inv).unwrap();
-        assert_eq!(out.exit_code, 0);
-        assert_eq!(out.stdout, "hello world");
+    fn local_runner_preserves_spaces_and_single_quotes_in_arguments() {
+        for arg in ["hello world", "it's working"] {
+            let inv = ToolInvocation::new("/bin/sh")
+                .arg("-c")
+                .arg("printf '%s' \"$1\"")
+                .arg("dummy")
+                .arg(arg);
+            let out = LocalToolRunner::new().run(&inv).unwrap();
+            assert_eq!(out.exit_code, 0);
+            assert_eq!(out.stdout, arg);
+        }
     }
 
     /// A relative typed path names a file relative to the caller, as the
@@ -712,18 +683,5 @@ mod tests {
             groups[0], groups[1],
             "the tool must share the caller's process group"
         );
-    }
-
-    #[test]
-    fn local_runner_preserves_args_with_single_quotes() {
-        let runner = LocalToolRunner::new();
-        let inv = ToolInvocation::new("/bin/sh")
-            .arg("-c")
-            .arg("printf '%s' \"$1\"")
-            .arg("dummy")
-            .arg("it's working");
-        let out = runner.run(&inv).unwrap();
-        assert_eq!(out.exit_code, 0);
-        assert_eq!(out.stdout, "it's working");
     }
 }
