@@ -31,46 +31,44 @@ enum class InterfaceLevel { kTop, kMiddle, kLower };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
 
-// One task's synthesis target and the enclosing flow select its shell,
-// signature and pragma rules. A shared template body gets one per variant.
+// A task's signature, wrapper and shell use one declaration and layout.
+// A shared template body gets one backend per variant.
 class Backend {
  public:
-  explicit Backend(SynthTarget target)
-      : target_(target), level_(InterfaceLevel::kLower) {}
   Backend(const TaskDecl& task, bool vitis_kernel);
+  const TaskDecl& task() const { return task_; }
 
   void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
-  std::string GenerateWrapper(const TaskDecl& task) const;
+  std::string GenerateWrapper() const;
 
   // PL shells rewrite every declaration. The PL variant of an AI Engine
   // top changes only its definition, keeping portable declarations.
-  void RewriteSignature(const TaskDecl& task, EditSink& edits) const;
-  void RewritePlKernel(const TaskDecl& top, EditSink& edits) const;
-  // Only retained bodies receive further edits.
-  bool RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const;
-  bool RewriteHelperFunc(const clang::FunctionDecl* func,
-                         EditSink& edits) const;
-
-  void LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
-                       PragmaRegion region, EditSink& edits) const;
-  void LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const;
-  void LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
-                    const clang::Stmt& site, EditSink& edits) const;
+  void RewriteSignature(EditSink& edits) const;
+  void RewritePlKernel(EditSink& edits) const;
+  bool RewriteTaskFunc(EditSink& edits) const;
 
  private:
-  void RewriteDeclSignature(const TaskDecl& task,
-                            const clang::FunctionDecl* decl,
+  void RewriteDeclSignature(const clang::FunctionDecl* decl,
                             EditSink& edits) const;
-  void EmitShellPragmas(const TaskDecl& task, CodeSink& out) const;
-  static void RewriteAieTask(const TaskDecl& task, EditSink& edits);
-  static void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
-                             PragmaRegion region, EditSink& edits);
-  static void LowerAieVar(const clang::Attr& attr, EditSink& edits);
+  void EmitShellPragmas(CodeSink& out) const;
+  void RewriteAieTask(EditSink& edits) const;
 
-  const SynthTarget target_;
+  const TaskDecl task_;
   const InterfaceLevel level_;
   const std::vector<PortContext> ports_;
 };
+
+// Only PL helpers need an inlining policy. Attribute lowering uses the
+// selected target for both helpers and tasks.
+void ApplyInlinePolicy(const clang::FunctionDecl* func, EditSink& edits);
+void LowerRegionAttr(SynthTarget target, const clang::Attr& attr,
+                     const clang::Stmt& body, PragmaRegion region,
+                     EditSink& edits);
+void LowerDecl(SynthTarget target, const clang::DeclStmt& decl,
+               EditSink& edits);
+void LowerVarAttr(SynthTarget target, const clang::Attr& attr,
+                  const clang::VarDecl& var, const clang::Stmt& site,
+                  EditSink& edits);
 
 }  // namespace tapa::cc
 

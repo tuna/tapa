@@ -139,8 +139,8 @@ std::string Wrapper(const TaskSignature& task,
 
 void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   const auto& port = p.formal;
-  if (target_ == SynthTarget::Aie) return;
-  if (target_ == SynthTarget::Ignore) {
+  if (task_.target == SynthTarget::Aie) return;
+  if (task_.target == SynthTarget::Ignore) {
     // The black box keeps its portable signature, including memory ports.
     if (IsStreamInterface(port.kind))
       EmitDummyStreamRW(p, out, /*qdma=*/false);
@@ -180,14 +180,14 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
   }
 }
 
-std::string Backend::GenerateWrapper(const TaskDecl& binding) const {
-  const auto& task = binding.signature;
+std::string Backend::GenerateWrapper() const {
+  const auto& task = task_.signature;
   // The concrete signature, call and interface pragmas follow the same
   // parameter order. An upper task's wrapper is just its interface shell.
   const bool upper = task.level == TaskLevel::kUpper;
   std::vector<std::string> params;
   CodeSink sink(/*indent=*/true);
-  EmitShellPragmas(binding, sink);
+  EmitShellPragmas(sink);
   for (const auto& port : ports_) {
     EmitPortPreamble(port, sink);
     const auto& formal = port.formal;
@@ -229,8 +229,7 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
       writes ? "tapa::internal::serve_writes" : "tapa::internal::serve_reads");
 }
 
-void Backend::RewriteDeclSignature(const TaskDecl& task,
-                                   const clang::FunctionDecl* decl,
+void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
                                    EditSink& edits) const {
   // Matching declarations share the control layout. Each edit still
   // uses that declaration's own source locations.
@@ -239,7 +238,7 @@ void Backend::RewriteDeclSignature(const TaskDecl& task,
   if (!llvm::equal(params, ports_, [](const auto* param, const auto& p) {
         return param->getName() == p.formal.name;
       }))
-    local = ProjectPorts(task, decl);
+    local = ProjectPorts(task_, decl);
   bool rewrote_axis_stream = false;
   std::string counters;
   const auto named = [](const std::string& name) {
@@ -338,16 +337,17 @@ void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
 
 }  // namespace
 
-void Backend::RewriteSignature(const TaskDecl& task, EditSink& edits) const {
-  if (target_ != SynthTarget::HLS || level_ == InterfaceLevel::kLower) return;
+void Backend::RewriteSignature(EditSink& edits) const {
+  if (task_.target != SynthTarget::HLS || level_ == InterfaceLevel::kLower)
+    return;
 
   // Middle/top: replace mmap parameters with 64-bit base addresses, on every
   // declaration of the function (the forward declaration and the definition),
   // so the emitted signatures agree. Walk backwards from the last one:
   // adjacent declarations share line-marker anchors, so the relative edit
   // order in a header must be independent of which declaration this TU owns.
-  for (const auto* decl : task.def->getMostRecentDecl()->redecls()) {
-    RewriteDeclSignature(task, decl, edits);
+  for (const auto* decl : task_.def->getMostRecentDecl()->redecls()) {
+    RewriteDeclSignature(decl, edits);
     if (level_ == InterfaceLevel::kTop &&
         !decl->isThisDeclarationADefinition()) {
       WrapExternC(decl, edits);
@@ -355,19 +355,19 @@ void Backend::RewriteSignature(const TaskDecl& task, EditSink& edits) const {
   }
 }
 
-bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
-  const auto* func = task.def;
+bool Backend::RewriteTaskFunc(EditSink& edits) const {
+  const auto* func = task_.def;
   const auto* body = func->getBody();
   if (!body || !func->isThisDeclarationADefinition()) return false;
-  if (target_ == SynthTarget::Aie) {
-    RewriteAieTask(task, edits);
+  if (task_.target == SynthTarget::Aie) {
+    RewriteAieTask(edits);
     return true;
   }
   const bool keep =
-      target_ == SynthTarget::HLS && level_ == InterfaceLevel::kLower;
+      task_.target == SynthTarget::HLS && level_ == InterfaceLevel::kLower;
   CodeSink sink;
   sink.Append(keep ? "\n" : "{\n");
-  EmitShellPragmas(task, sink);
+  EmitShellPragmas(sink);
   for (const auto& port : ports_) {
     EmitPortPreamble(port, sink);
     sink.Line("");
@@ -385,33 +385,18 @@ bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
     edits.ReplaceText(body->getSourceRange(), sink.Str());
     if (level_ == InterfaceLevel::kTop) WrapExternC(func, edits);
   }
-  if (target_ == SynthTarget::HLS) RemoveInline(func, edits);
+  if (task_.target == SynthTarget::HLS) RemoveInline(func, edits);
   return keep;
 }
 
-void Backend::RewritePlKernel(const TaskDecl& top, EditSink& edits) const {
-  RewriteDeclSignature(top, top.def, edits);
-  RewriteTaskFunc(top, edits);
+void Backend::RewritePlKernel(EditSink& edits) const {
+  RewriteDeclSignature(task_.def, edits);
+  RewriteTaskFunc(edits);
 }
 
-bool Backend::RewriteHelperFunc(const clang::FunctionDecl* func,
-                                EditSink& edits) const {
-  if (target_ == SynthTarget::Aie) return true;
-  if (target_ == SynthTarget::Ignore) {
-    if (const auto* body = func->getBody())
-      edits.ReplaceText(body->getSourceRange(), "{}\n");
-    return false;
-  }
-  if (!func->isThisDeclarationADefinition()) return false;
-  // The C++ inline keyword is the portable inlining control: `inline` means
-  // always inline, no keyword means never inline. Emit the vendor pragma AND
-  // the standard clang attribute as a consistent pair — the pragma is what
-  // the tool consumes today, the attribute pins the decision in the front
-  // end so a vendor silently dropping the pragma cannot flip hierarchy.
-  // (always_inline legally requires the inline keyword; both branches
-  // satisfy their precondition by construction.)
-  // Policy spans the whole redeclaration chain (`inline` on any declaration
-  // makes the function inline).
+void ApplyInlinePolicy(const clang::FunctionDecl* func, EditSink& edits) {
+  // Any inline declaration selects inlining. Set both the vendor pragma
+  // and Clang attribute so the frontend preserves the same hierarchy.
   clang::SourceLocation insert = func->getBeginLoc();
   if (const auto* tp = func->getDescribedFunctionTemplate()) {
     // The attribute must follow the template header, not precede it.
@@ -429,17 +414,14 @@ bool Backend::RewriteHelperFunc(const clang::FunctionDecl* func,
   }
   edits.InsertTextBefore(insert, is_inline ? " __attribute__((always_inline)) "
                                            : " __attribute__((noinline)) ");
-  // A body written in a macro cannot be rewritten (the pragma would land in
-  // the expansion); the attribute pair still applies.
-  const clang::SourceManager& sm = edits.getSourceMgr();
-  const clang::Stmt* body = func->getBody();
-  if (sm.isMacroBodyExpansion(body->getBeginLoc())) {
+  // Keep the attribute even when a macro owns the pragma's insertion point.
+  const auto* body = func->getBody();
+  if (edits.getSourceMgr().isMacroBodyExpansion(body->getBeginLoc())) {
     llvm::errs() << "Warning: helper " << func->getNameAsString()
                  << " has a macro body; inline pragma not emitted\n";
-    return true;
+    return;
   }
   AddPragmaToBody(edits, body, is_inline ? "HLS inline" : "HLS inline off");
-  return true;
 }
 
 namespace {
@@ -546,8 +528,9 @@ std::string FormatDeclPragma(const clang::Attr& attr, const std::string& name) {
 
 }  // namespace
 
-void Backend::EmitShellPragmas(const TaskDecl& task, CodeSink& out) const {
-  if (target_ != SynthTarget::HLS || level_ == InterfaceLevel::kLower) return;
+void Backend::EmitShellPragmas(CodeSink& out) const {
+  if (task_.target != SynthTarget::HLS || level_ == InterfaceLevel::kLower)
+    return;
   for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
       for (const auto& control : port.controls) {
@@ -556,22 +539,24 @@ void Backend::EmitShellPragmas(const TaskDecl& task, CodeSink& out) const {
       }
     }
   }
-  for (const auto* attr : task.def->specific_attrs<clang::TapaPipelineAttr>())
+  for (const auto* attr : task_.def->specific_attrs<clang::TapaPipelineAttr>())
     out.Pragma({FormatPipeline(*attr)});
   if (out.HasLines()) out.Line("");
 }
 
-void Backend::LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,
-                              PragmaRegion region, EditSink& edits) const {
-  if (target_ == SynthTarget::Aie)
+void LowerRegionAttr(SynthTarget target, const clang::Attr& attr,
+                     const clang::Stmt& body, PragmaRegion region,
+                     EditSink& edits) {
+  if (target == SynthTarget::Aie)
     return LowerAieRegion(attr, body, region, edits);
   const std::string pragma = FormatRegionPragma(attr, edits);
   if (!pragma.empty()) AddPragmaToBody(edits, &body, pragma);
 }
 
 // A shared declaration can introduce several independent FIFOs.
-void Backend::LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const {
-  if (target_ != SynthTarget::HLS) return;
+void LowerDecl(SynthTarget target, const clang::DeclStmt& decl,
+               EditSink& edits) {
+  if (target != SynthTarget::HLS) return;
   for (const auto* d : decl.decls()) {
     const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
     if (!var || ClassifyTapaType(var->getType()) != TapaKind::kStream) continue;
@@ -582,9 +567,10 @@ void Backend::LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const {
   }
 }
 
-void Backend::LowerVarAttr(const clang::Attr& attr, const clang::VarDecl& var,
-                           const clang::Stmt& site, EditSink& edits) const {
-  if (target_ == SynthTarget::Aie) return LowerAieVar(attr, edits);
+void LowerVarAttr(SynthTarget target, const clang::Attr& attr,
+                  const clang::VarDecl& var, const clang::Stmt& site,
+                  EditSink& edits) {
+  if (target == SynthTarget::Aie) return LowerAieVar(attr, edits);
   auto pragma = FormatDeclPragma(attr, var.getNameAsString());
   if (llvm::isa<clang::DeclStmt>(site)) {
     // Region attributes before a declaration attach to its variables.

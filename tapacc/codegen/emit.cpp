@@ -191,11 +191,11 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
 // A wrapper and an ordinary PL body each need one layout. Portable
 // AI Engine definitions change only the types of frame parameters.
 Backend::Backend(const TaskDecl& task, bool vitis_kernel)
-    : target_(task.target),
+    : task_(task),
       level_(task.signature.level == TaskLevel::kLower ? InterfaceLevel::kLower
              : vitis_kernel ? InterfaceLevel::kTop
                             : InterfaceLevel::kMiddle),
-      ports_(task.invoker || (target_ != SynthTarget::Aie &&
+      ports_(task.invoker || (task.target != SynthTarget::Aie &&
                               task.def->isThisDeclarationADefinition())
                  ? ProjectPorts(task)
                  : std::vector<PortContext>{}) {}

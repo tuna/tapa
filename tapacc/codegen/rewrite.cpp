@@ -90,20 +90,19 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
 
 // Only retained bodies still have an insertion point at their opening brace.
 // Preserve pragma order when function and parameter attributes share it.
-void LowerSignaturePragmas(const clang::FunctionDecl* func,
-                           const Backend& backend, EditSink& edits,
-                           bool params_first = true) {
+void LowerSignaturePragmas(const clang::FunctionDecl* func, SynthTarget target,
+                           EditSink& edits, bool params_first = true) {
   const auto* body = func->getBody();
   if (!body) return;
   const auto pipeline = [&] {
     for (const auto* attr : func->specific_attrs<clang::TapaPipelineAttr>())
-      backend.LowerRegionAttr(*attr, *body, PragmaRegion::kFunction, edits);
+      LowerRegionAttr(target, *attr, *body, PragmaRegion::kFunction, edits);
   };
   if (!params_first) pipeline();
   for (const auto* param : func->parameters()) {
     for (const auto* attr : param->attrs()) {
       if (IsTapaDeclAttr(attr))
-        backend.LowerVarAttr(*attr, *param, *body, edits);
+        LowerVarAttr(target, *attr, *param, *body, edits);
     }
   }
   if (params_first) pipeline();
@@ -112,7 +111,7 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func,
 // A shell replaces the body wholesale. Keep diagnostics on its original
 // statements, but never edit a source range the backend already replaced.
 void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
-                    const Backend& backend, EditSink& edits, bool keep_body) {
+                    SynthTarget target, EditSink& edits, bool keep_body) {
   const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt);
   const auto* annotated = llvm::dyn_cast<clang::AttributedStmt>(stmt);
   if (!decls && !annotated) return;
@@ -125,7 +124,7 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
   };
 
   if (decls) {
-    if (keep_body) backend.LowerDecl(*decls, edits);
+    if (keep_body) LowerDecl(target, *decls, edits);
     // A pragma following a for-init or condition would land inside the
     // parentheses. In a block each declarator receives its own pragma,
     // even when several declarators share the same source attribute.
@@ -140,7 +139,7 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
       if (!var) continue;
       for (const auto* attr : var->attrs())
         if (IsTapaDeclAttr(attr) && lower(*attr, problem))
-          backend.LowerVarAttr(*attr, *var, *decls, edits);
+          LowerVarAttr(target, *attr, *var, *decls, edits);
     }
   } else {
     // A loop owns its body. A conditional owns a region only when the
@@ -162,15 +161,15 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
     const auto kind = loop ? PragmaRegion::kLoop : PragmaRegion::kStatement;
     for (const auto* attr : annotated->getAttrs())
       if (IsTapaAttr(attr) && lower(*attr, problem))
-        backend.LowerRegionAttr(*attr, loop ? *loop : *region, kind, edits);
+        LowerRegionAttr(target, *attr, loop ? *loop : *region, kind, edits);
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
-void LowerAttrs(const clang::Stmt* body, const Backend& backend,
-                EditSink& edits, bool keep_body) {
+void LowerAttrs(const clang::Stmt* body, SynthTarget target, EditSink& edits,
+                bool keep_body) {
   VisitStatements(body, [&](const auto* stmt, const auto* parent) {
-    LowerStmtAttrs(stmt, parent, backend, edits, keep_body);
+    LowerStmtAttrs(stmt, parent, target, edits, keep_body);
   });
 }
 
@@ -447,13 +446,18 @@ void GuardVariants(EditSink& edits, const std::vector<SkippedAttr>& attrs,
   }
 }
 
-void RewriteHelper(const clang::FunctionDecl* func, const Backend& backend,
+void RewriteHelper(const clang::FunctionDecl* func, SynthTarget target,
                    EditSink& sink, bool params_first = false) {
   sink.Describe("helper function '" + func->getNameAsString() + "'");
-  const bool keep_body = backend.RewriteHelperFunc(func, sink);
-  if (keep_body) LowerSignaturePragmas(func, backend, sink, params_first);
+  const auto* body = func->getBody();
+  if (target == SynthTarget::Ignore) {
+    if (body) sink.ReplaceText(body->getSourceRange(), "{}\n");
+  } else {
+    if (target == SynthTarget::HLS) ApplyInlinePolicy(func, sink);
+    LowerSignaturePragmas(func, target, sink, params_first);
+  }
   CleanSignature(func, sink);
-  LowerAttrs(func->getBody(), backend, sink, keep_body);
+  LowerAttrs(body, target, sink, target != SynthTarget::Ignore);
 }
 
 }  // namespace
@@ -476,7 +480,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
       mixed_helpers;
 
-  const auto guard_task = [&](TaskDecl model, const auto& variants) {
+  const auto guard_task = [&](const TaskDecl& model, const auto& variants) {
     const auto& name = model.signature.name;
     const auto definition = DefinitionRange(model.def, edits);
     // A macro may spell the body, but a macro spelling the whole definition
@@ -492,10 +496,11 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       return;
     }
 
-    const auto rewrite = [&](const Backend& backend, EditSink& sink) {
-      const bool keep_body = backend.RewriteTaskFunc(model, sink);
-      if (keep_body) LowerSignaturePragmas(model.def, backend, sink);
-      LowerAttrs(model.def->getBody(), backend, sink, keep_body);
+    const auto rewrite = [](const Backend& backend, EditSink& sink) {
+      const auto& task = backend.task();
+      const bool keep_body = backend.RewriteTaskFunc(sink);
+      if (keep_body) LowerSignaturePragmas(task.def, task.target, sink);
+      LowerAttrs(task.def->getBody(), task.target, sink, keep_body);
     };
     // Multiple backends need independent edits. A single backend can
     // preserve the original line mapping by guarding the source in place.
@@ -503,11 +508,11 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       GuardVariants(
           edits, attrs, definition, variants,
           [&](SynthTarget target, EditSink& sink) {
-            model.target = target;
-            const auto backend = backend_for(model);
-            CleanSignature(model.def, sink, &model);
+            const auto backend = backend_for(
+                {model.signature, model.def, model.invoker, target});
+            CleanSignature(model.def, sink, &backend.task());
             if (name == top_ && target == SynthTarget::HLS)
-              backend.RewritePlKernel(model, sink);
+              backend.RewritePlKernel(sink);
             else
               rewrite(backend, sink);
           },
@@ -520,11 +525,10 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     // A template keeps its portable signature. Its mangled wrapper carries
     // the interface specific to each instantiation.
     if (!model.signature.is_template_spec) {
-      backend.RewriteSignature(model, edits);
+      backend.RewriteSignature(edits);
     }
     const auto stub = CaptureStub(model, definition.getBegin(), edits);
-    const std::string construct = "definition of task '" + name + "'";
-    edits.Describe(construct);
+    edits.Describe("definition of task '" + name + "'");
     if (!edits.CanRewrite(definition) ||
         edits.InsertTextAfter(definition.getBegin(), GuardOpening(defines)))
       return;
@@ -546,7 +550,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
                                GuardOpening({TaskGuardDefine(name)}));
     }
     if (!model.def->isThisDeclarationADefinition()) {
-      backend_for(model).RewriteSignature(model, edits);
+      backend_for(model).RewriteSignature(edits);
       continue;
     }
     using Variant = std::pair<SynthTarget, std::vector<std::string>>;
@@ -581,7 +585,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       // wrapper is the entire shell.
       if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        Backend(model, /*vitis_kernel=*/false).RewriteSignature(model, edits);
+        Backend(model, /*vitis_kernel=*/false).RewriteSignature(edits);
       } else if (variants && defined) {
         edits.Describe("upper task '" + signature.name + "'");
       }
@@ -601,10 +605,9 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
       mixed_helpers[begin].push_back(func);
     } else {
-      RewriteHelper(
-          func,
-          Backend(guards.empty() ? SynthTarget::HLS : guards.begin()->first),
-          edits, /*params_first=*/!IsExternalFreeFunction(func));
+      RewriteHelper(func,
+                    guards.empty() ? SynthTarget::HLS : guards.begin()->first,
+                    edits, /*params_first=*/!IsExternalFreeFunction(func));
     }
   }
 
@@ -612,10 +615,8 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     const auto& funcs = group.second;
     GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
-                    const Backend backend(target);
-                    for (const auto* func : funcs) {
-                      RewriteHelper(func, backend, sink);
-                    }
+                    for (const auto* func : funcs)
+                      RewriteHelper(func, target, sink);
                   });
   }
 
@@ -632,7 +633,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   };
   for (const auto& model : tu.wrappers) {
     emit_after(model.invoker, "wrapper for template task", model.signature.name,
-               backend_for(model).GenerateWrapper(model));
+               backend_for(model).GenerateWrapper());
   }
   for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})

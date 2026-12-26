@@ -17,6 +17,10 @@
 
 namespace tapa::cc {
 
+void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
+                    PragmaRegion region, EditSink& edits);
+void LowerAieVar(const clang::Attr& attr, EditSink& edits);
+
 // A concrete wrapper or mover can appear in its caller's namespace.
 std::string ElementTypeAtSite(const PortDecl& port);
 

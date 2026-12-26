@@ -66,25 +66,25 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 
 }  // namespace
 
-void Backend::RewriteAieTask(const TaskDecl& task, EditSink& edits) {
-  if (!task.signature.aie_entry.empty() &&
-      task.def->getTemplateSpecializationKind() ==
+void Backend::RewriteAieTask(EditSink& edits) const {
+  if (!task_.signature.aie_entry.empty() &&
+      task_.def->getTemplateSpecializationKind() ==
           clang::TSK_ExplicitSpecialization)
-    DefineFrameEntry(task, edits);
+    DefineFrameEntry(task_, edits);
   // chess keeps a large body out of line, and the kernel wrapper then hands
   // it references to its port objects, so every stream or frame access
   // reloads their state from memory. Inlined, that state stays in registers.
   // With nothing spelled before the return type, the task's guard opens at
   // the same offset; appending keeps the marker inside the guard.
-  edits.InsertTextAfter(task.def->getTypeSpecStartLoc(), "TAPA_AIE_INLINE ");
+  edits.InsertTextAfter(task_.def->getTypeSpecStartLoc(), "TAPA_AIE_INLINE ");
   // The signature stub was captured before this runs, so the frame type
   // lands in the task's own variant only; every other variant keeps the
   // portable `tapa::istream<T>&` spelling.
-  RewriteFrameParameters(task, task.def, edits);
+  RewriteFrameParameters(task_, task_.def, edits);
 }
 
-void Backend::LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
-                             PragmaRegion region, EditSink& edits) {
+void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
+                    PragmaRegion region, EditSink& edits) {
   if (const auto* pipeline = llvm::dyn_cast<clang::TapaPipelineAttr>(&attr)) {
     if (region == PragmaRegion::kFunction) {
       ReportCustomDiag(
@@ -146,7 +146,7 @@ void Backend::LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
   ReportUnsupportedAttr(attr, edits);
 }
 
-void Backend::LowerAieVar(const clang::Attr& attr, EditSink& edits) {
+void LowerAieVar(const clang::Attr& attr, EditSink& edits) {
   // Frame and ring annotations are consumed during graph construction.
   if (!llvm::isa<clang::TapaFrameAttr, clang::TapaRingAttr>(attr))
     ReportUnsupportedAttr(attr, edits);
