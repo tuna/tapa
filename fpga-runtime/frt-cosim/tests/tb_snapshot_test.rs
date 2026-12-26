@@ -346,8 +346,11 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let sv = render_sv(&spec);
     assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
     assert_eq!(cpp.matches("dut->m_axi_gmem_ARADDR").count(), 1);
-    cpp.require("addr >= 0x0000000000002000ULL ? mem_a : mem_result");
-    sv.require(r#"addr >= 64'h0000000000002000 ? string'("a") : string'("result")"#);
+    cpp.require("static MemRegion mem_a(0x0000000000002000ULL);");
+    cpp.require("static MemRegion mem_result(0x0000000000001000ULL);");
+    cpp.require("static MemRegion* const regions[] = {\n    &mem_result,\n    &mem_a,");
+    cpp.require("return MemRegion::lookup(regions, addr);");
+    sv.require("if (addr >= 64'h0000000000002000) return \"a\";\n  return \"result\";");
     sv.require("ctrl_write(8'h10, 32'h00002000)");
     sv.require("ctrl_write(8'h1c, 32'h00001000)");
 

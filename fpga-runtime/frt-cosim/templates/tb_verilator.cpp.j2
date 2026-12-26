@@ -37,7 +37,16 @@ static V{{ spec.top_name }}* dut;
 // writes there are dropped.
 class MemRegion {
  public:
-  explicit MemRegion(uint64_t base) : base_(base) {}
+  explicit constexpr MemRegion(uint64_t base) : base_(base) {}
+
+  template <size_t N>
+  static MemRegion& lookup(MemRegion* const (&regions)[N], uint64_t addr) {
+    // Search the boundaries between regions. The first is the fallback.
+    auto upper = std::upper_bound(
+        regions + 1, regions + N, addr,
+        [](uint64_t a, const MemRegion* r) { return a < r->base_; });
+    return **(upper - 1);
+  }
 
   void attach(const char* port) {
     uint64_t size = 0;
@@ -182,8 +191,11 @@ static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
 {% endfor %}
 static auto& axi_bus_{{ arg.ident }}() {
+  static MemRegion* const regions[] = {
+{% for region in bus.regions %}    &mem_{{ region.ident }},
+{% endfor %}  };
   static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
-      [](uint64_t{% if bus.regions.len() > 1 %} addr{% endif %}) -> MemRegion& { return {{ bus.memory(backend) }}; },
+      [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
 {% for pin in verilator::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
 {% endfor %}  );
   return bus;

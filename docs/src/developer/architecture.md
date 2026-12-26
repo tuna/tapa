@@ -832,6 +832,10 @@ use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host
 assigns disjoint ranges after binding the segments.
 A resumed configuration must already have disjoint ranges on each bus.
+Both backends select the greatest base at or below the beat address,
+falling back to the first buffer below its base. Each checks the selected
+buffer's bounds. Verilator searches a sorted table. XSim tests bases in
+descending order and selects once for both halves of a masked write.
 Both generators use the M-AXI pin catalog and crossbar queue limit from
 `tapa-protocol`. At reset, Verilator binds one `AxiBus` to each master's
 DUT pins. The read queue returns `ARID` on `RID` and the write queue

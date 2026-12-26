@@ -780,6 +780,8 @@ impl MmapArg<'_> {
 /// own registers and buffers in host order, independent of bus grouping.
 struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
+    // Ascending by base. Both simulators fall back to the first region
+    // below its base, then check the selected buffer's bounds.
     regions: Vec<&'a MmapArg<'a>>,
     // XSim declares a separate packed width for each ID and LOCK channel.
     read_id_width: usize,
@@ -820,32 +822,6 @@ fn mmap_buses<'a>(args: &'a [MmapArg<'a>], xsim: Option<&Dut>) -> Result<Vec<Mma
         });
     }
     Ok(buses)
-}
-
-impl MmapBus<'_> {
-    /// Select the region with greatest base at or below the beat address.
-    /// Each selected region checks the actual buffer bounds, including gaps.
-    fn memory(&self, backend: &Backend) -> String {
-        use std::fmt::Write;
-        let region = |arg: &MmapArg| match backend {
-            Backend::Verilator(..) => format!("mem_{}", arg.ident),
-            Backend::Xsim if self.regions.len() == 1 => backend.dpi_port(arg.name).to_string(),
-            Backend::Xsim => format!("string'({})", backend.dpi_port(arg.name)),
-        };
-        if self.regions.len() == 1 {
-            return region(self.port);
-        }
-        let mut expr = String::from("(");
-        for arg in self.regions[1..].iter().rev() {
-            let base = match backend {
-                Backend::Verilator(..) => format!("0x{:016x}ULL", arg.base_addr),
-                Backend::Xsim => format!("64'h{:016x}", arg.base_addr),
-            };
-            write!(expr, "addr >= {base} ? {} : ", region(arg)).unwrap();
-        }
-        write!(expr, "{})", region(self.regions[0])).unwrap();
-        expr
-    }
 }
 
 /// One scalar argument as both testbench templates see it.
