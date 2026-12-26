@@ -62,24 +62,6 @@ fn register_lookup(map: &HashMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Opt
     }
 }
 
-/// Vitis programs scalars and addresses through `s_axi_control`. A missing
-/// offset would overwrite control registers. Direct HLS pins need no map.
-fn required_registers(
-    spec: &KernelSpec,
-) -> impl Fn(&ArgSpec, &str) -> Result<RangeInclusive<u32>> + '_ {
-    let lookup = register_lookup(&spec.scalar_register_map);
-    move |arg, control| match lookup(arg, control) {
-        Some(offset) => arg.register_span(offset),
-        None if spec.mode == Mode::Hls => arg.register_span(0),
-        None => Err(CosimError::Metadata(format!(
-            "no control register offset for arg {:?}: the s_axi control register map is \
-             missing or incomplete (the map is read from packaged Verilog named \
-             *_control_s_axi.v or s_axi_control.v)",
-            arg.name
-        ))),
-    }
-}
-
 /// Inspect only the DUT, once, for both simulation backends. HLS writes
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
@@ -507,6 +489,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
 
 #[derive(Default)]
 struct Arguments<'a> {
+    highest_register: u32,
     mmaps: Vec<MmapArg<'a>>,
     scalars: Vec<ScalarArg>,
     inputs: Vec<StreamArg<'a>>,
@@ -538,13 +521,29 @@ fn classify_args<'a>(
 ) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
 
-    let required = required_registers(spec);
     let controls: Vec<_> = spec.control_args().collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
     let mut alias = dut.fifo_aliases(&pins, primaries);
     let mut args = Arguments::default();
     let hls = spec.mode == Mode::Hls;
+    // A missing register would overwrite Vitis control state. Direct HLS
+    // pins need no map. Size the address port as we validate each span.
+    let lookup = register_lookup(&spec.scalar_register_map);
+    let default_offset = hls.then_some(0);
+    let mut required = |arg: &ArgSpec, control: &str| -> Result<_> {
+        let offset = lookup(arg, control).or(default_offset).ok_or_else(|| {
+            CosimError::Metadata(format!(
+                "no control register offset for arg {:?}: the s_axi control register map is \
+                 missing or incomplete (the map is read from packaged Verilog named \
+                 *_control_s_axi.v or s_axi_control.v)",
+                arg.name
+            ))
+        })?;
+        let span = arg.register_span(offset)?;
+        args.highest_register = args.highest_register.max(*span.end());
+        Ok(span)
+    };
     // Distinct host names can escape to the same local variable. State
     // always has a fixed prefix. A numeric suffix cannot be a bare name.
     let mut used = HashSet::new();
@@ -735,14 +734,7 @@ impl Backend<'_> {
                 }
             };
             args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
-            let required_control_width = args
-                .mmaps
-                .iter()
-                .map(|a| a.registers.end())
-                .chain(args.scalars.iter().map(|a| a.registers.end()))
-                .copied()
-                .fold(0x0c, u32::max)
-                .bit_width();
+            let required_control_width = args.highest_register.max(0x0c).bit_width();
             let width = control_width.unwrap_or_else(|| required_control_width.max(8));
             if width < required_control_width {
                 let message = format!(
