@@ -228,31 +228,26 @@ mod tests {
 
     #[test]
     fn term_reordering_fingerprints_equal() {
-        let model = two_row_model();
-
-        let mut reordered = LpModel::new();
-        let a = reordered.add_binary("a");
-        let b = reordered.add_binary("b");
-        // Same rows with terms inserted in the other order.
-        reordered.set_objective(LinExpr::sum([(2.0, b), (1.0, a)]).plus_constant(1.0));
-        reordered.add_constraint("row_b", LinExpr::sum([(2.0, a)]), Comparison::Le, 1.0);
-        reordered.add_constraint(
-            "row_a",
-            LinExpr::sum([(3.0, b), (1.0, a)]),
-            Comparison::Le,
-            4.0,
-        );
-
+        let mut model = two_row_model();
         let first = fingerprint(&model);
-        let second = fingerprint(&reordered);
-        assert_eq!(first.objective, second.objective, "canonical objective");
-        assert_eq!(first.rows, second.rows, "canonical rows");
-        assert_eq!(first.nonzeros, second.nonzeros);
-        assert_eq!(first.var_domains, second.var_domains);
-        assert_ne!(
-            first.exact_lp_text, second.exact_lp_text,
-            "the exact LP text remains order-sensitive by design",
-        );
+        // Reorder each component independently. A change to the row order
+        // alone must not mask a writer that sorts the terms of an expression.
+        let mut exact = first.exact_lp_text;
+        let mut check = |model: &LpModel| {
+            let next = fingerprint(model);
+            assert_eq!(first.objective, next.objective, "canonical objective");
+            assert_eq!(first.rows, next.rows, "canonical rows");
+            assert_eq!(first.nonzeros, next.nonzeros);
+            assert_eq!(first.var_domains, next.var_domains);
+            assert_ne!(exact, next.exact_lp_text, "the LP preserves input order");
+            exact = next.exact_lp_text;
+        };
+        model.objective.terms.reverse();
+        check(&model);
+        model.constraints[0].expr.terms.reverse();
+        check(&model);
+        model.constraints.reverse();
+        check(&model);
     }
 
     #[test]

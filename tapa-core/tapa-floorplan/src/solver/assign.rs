@@ -79,7 +79,7 @@ pub enum OneOfKError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::{LpStatus, VarKind};
+    use crate::solver::{fixtures, LpStatus, VarKind};
 
     #[test]
     fn one_of_k_row_shape() {
@@ -96,51 +96,28 @@ mod tests {
         }
     }
 
-    fn solution(row: ChoiceRow, values: &[f64]) -> LpSolution {
-        let columns = row.vars().zip(values.iter().copied());
-        crate::solver::fixtures::solution(LpStatus::Optimal, 0.0, columns)
-    }
-
     #[test]
-    fn read_one_of_k_accepts_a_tolerant_single_selection() {
+    fn read_one_of_k_requires_one_binary_selection() {
+        use OneOfKError::{MissingVariable, NonBinary, SelectionCount};
+
         let mut model = LpModel::new();
         let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
-        let solution = solution(row, &[1e-9, 1.0 - 1e-9, 0.0]);
-        assert_eq!(
-            row.read(&solution),
-            Ok(1),
-            "solver-rounded binary values read back as the single selected choice"
-        );
-    }
-
-    #[test]
-    fn read_one_of_k_rejects_malformed_selections() {
-        let mut model = LpModel::new();
-        let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
-
-        let mut missing = solution(row, &[0.0, 1.0, 0.0]);
-        missing.values.remove(&row.var(0));
-        assert!(matches!(
-            row.read(&missing),
-            Err(OneOfKError::MissingVariable { position: 0 })
-        ));
-
-        let fractional = solution(row, &[0.5, 1.0, 0.0]);
-        assert!(matches!(
-            row.read(&fractional),
-            Err(OneOfKError::NonBinary { position: 0, .. })
-        ));
-
-        let none = solution(row, &[0.0, 0.0, 0.0]);
-        assert!(matches!(
-            row.read(&none),
-            Err(OneOfKError::SelectionCount { selected: 0 })
-        ));
-
-        let two = solution(row, &[1.0, 1.0, 0.0]);
-        assert!(matches!(
-            row.read(&two),
-            Err(OneOfKError::SelectionCount { selected: 2 })
-        ));
+        let solution =
+            |values: [f64; 3]| fixtures::solution(LpStatus::Optimal, 0.0, row.vars().zip(values));
+        assert_eq!(row.read(&solution([1e-9, 1.0 - 1e-9, 0.0])), Ok(1));
+        for (position, var) in row.vars().enumerate() {
+            let mut invalid = solution([0.0, 1.0, 0.0]);
+            invalid.values.remove(&var);
+            assert_eq!(row.read(&invalid), Err(MissingVariable { position }));
+            let value = 0.5;
+            invalid.values.insert(var, value);
+            assert_eq!(row.read(&invalid), Err(NonBinary { position, value }));
+        }
+        for (values, selected) in [([0.0; 3], 0), ([1.0, 1.0, 0.0], 2), ([1.0; 3], 3)] {
+            assert_eq!(
+                row.read(&solution(values)),
+                Err(SelectionCount { selected })
+            );
+        }
     }
 }
