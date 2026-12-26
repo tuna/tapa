@@ -145,16 +145,13 @@ std::string TreeLayout::InRootKey(llvm::StringRef abs_path) const {
   return key.starts_with("/") ? key.substr(1).str() : key.str();
 }
 
-static std::string ExternalBucket(llvm::StringRef abs_path) {
+std::string TreeLayout::ExternalKey(llvm::StringRef abs_path) {
   llvm::SHA256 sha;
   sha.update(abs_path);
   const auto digest = sha.final();
-  return "_external/" + llvm::toHex(llvm::ArrayRef(digest).take_front(4),
-                                    /*LowerCase=*/true);
-}
-
-std::string TreeLayout::ExternalKey(llvm::StringRef abs_path) {
-  return (ExternalBucket(abs_path) + "/" + llvm::sys::path::filename(abs_path))
+  const auto bucket = llvm::toHex(llvm::ArrayRef(digest).take_front(4),
+                                  /*LowerCase=*/true);
+  return ("_external/" + bucket + "/" + llvm::sys::path::filename(abs_path))
       .str();
 }
 
@@ -236,25 +233,6 @@ std::string TreeLayout::IncludeReplacement(
   return false;
 }
 
-bool TreeLayout::Register(const std::string& abs_path, std::string* key,
-                          std::string* error) {
-  std::string assigned = TreeKey(abs_path);
-  const auto [owned, inserted] = key_to_path_.try_emplace(assigned, abs_path);
-  if (!inserted && owned->second != abs_path)
-    return Fail(error,
-                "two distinct files map to the same rewritten-tree path '" +
-                    assigned + "': '" + owned->second + "' and '" + abs_path +
-                    "'");
-  *key = std::move(assigned);
-  return true;
-}
-
-const std::string* TreeLayout::KeyOf(llvm::StringRef abs_path) const {
-  const auto it = key_to_path_.find(TreeKey(abs_path));
-  return it != key_to_path_.end() && it->second == abs_path ? &it->first
-                                                            : nullptr;
-}
-
 // ── The writer ────────────────────────────────────────────────────────────
 
 TreeWriter::TreeWriter(std::string out_root,
@@ -313,7 +291,8 @@ bool TreeWriter::AddTu(EditSink& edits,
     auto bytes = buffer.Render(error);
     if (!bytes) return false;
     if (first)
-      rendered_.emplace_hint(it, path, File{std::move(*bytes), tu, {}});
+      rendered_.emplace_hint(
+          it, path, File{std::move(*bytes), tu, layout_.TreeKey(path)});
     else if (const auto& file = it->second; file.content != *bytes)
       return Fail(error,
                   "mirrored file '" + path +
@@ -330,7 +309,8 @@ bool TreeWriter::AddTu(EditSink& edits,
 std::vector<std::string> TreeWriter::ExternalBuckets() const {
   std::set<std::string> buckets;
   for (const auto& [path, file] : rendered_)
-    if (!layout_.InRoot(path)) buckets.insert(ExternalBucket(path));
+    if (!layout_.InRoot(path))
+      buckets.insert(llvm::sys::path::parent_path(file.key).str());
   return {buckets.begin(), buckets.end()};
 }
 
@@ -338,6 +318,8 @@ constexpr char kOwnershipManifestName[] = ".tapa-tree-manifest";
 constexpr char kOwnershipManifestHeader[] = "tapa-tree-ownership-v1\n";
 
 namespace {
+
+using TreePaths = std::map<llvm::StringRef, const std::string&>;
 
 // Reads the files TAPA owned on the previous run. An absent manifest means
 // that this directory has no TAPA-owned files yet; an unrecognized existing
@@ -382,8 +364,8 @@ bool HasOwnedPrefix(const std::set<std::string>& owned,
 // arbitrary existing directory. Symlinks are never followed; a previously
 // owned link is just a file entry that may be removed.
 bool PruneDirectory(const std::string& dir, const std::string& prefix,
-                    const std::set<std::string>& owned,
-                    const TreeLayout& layout, std::string* error) {
+                    const std::set<std::string>& owned, const TreePaths& paths,
+                    std::string* error) {
   if (owned.empty()) return true;
   std::error_code ec;
   llvm::sys::fs::directory_iterator it(dir, ec);
@@ -400,9 +382,9 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
     if (status.type() == llvm::sys::fs::file_type::directory_file) {
       key += '/';
       if (HasOwnedPrefix(owned, key) &&
-          !PruneDirectory(path, key, owned, layout, error))
+          !PruneDirectory(path, key, owned, paths, error))
         return false;
-    } else if (owned.count(key) && !layout.registered_paths().count(key)) {
+    } else if (owned.count(key) && !paths.count(key)) {
       ec = llvm::sys::fs::remove(path);
     }
     if (ec) break;
@@ -413,9 +395,17 @@ bool PruneDirectory(const std::string& dir, const std::string& prefix,
 
 }  // namespace
 
-bool TreeWriter::Write(std::string* error) {
-  for (auto& [path, file] : rendered_)
-    if (!layout_.Register(path, &file.key, error)) return false;
+bool TreeWriter::Write(std::string* error) const {
+  // The rendered files own both paths. Check for collisions in source order
+  // and use the same index in tree order for the manifest and pruning.
+  TreePaths paths;
+  for (const auto& [path, file] : rendered_) {
+    const auto [it, fresh] = paths.emplace(file.key, path);
+    if (!fresh)
+      return Fail(error,
+                  "two distinct files map to the same rewritten-tree path '" +
+                      file.key + "': '" + it->second + "' and '" + path + "'");
+  }
   const auto destination = [&](llvm::StringRef key) {
     llvm::SmallString<256> path(out_root_);
     llvm::sys::path::append(path, key);
@@ -427,10 +417,9 @@ bool TreeWriter::Write(std::string* error) {
 
   const std::string manifest_prefix = std::string(kOwnershipManifestName) + "/";
   std::string contents = kOwnershipManifestHeader;
-  for (const auto& [key, path] : layout_.registered_paths()) {
-    if (key == kOwnershipManifestName ||
-        llvm::StringRef(key).starts_with(manifest_prefix))
-      return Fail(error, "rewritten-tree path '" + key +
+  for (const auto& [key, path] : paths) {
+    if (key == kOwnershipManifestName || key.starts_with(manifest_prefix))
+      return Fail(error, "rewritten-tree path '" + key.str() +
                              "' collides with TAPA's ownership manifest");
     contents.append(key).push_back('\n');
   }
@@ -457,7 +446,7 @@ bool TreeWriter::Write(std::string* error) {
 
   // The mirror is a pure function of this run's inputs, but only files TAPA
   // itself wrote on an earlier run are eligible for stale pruning.
-  if (!PruneDirectory(out_root_, "", owned, layout_, error)) return false;
+  if (!PruneDirectory(out_root_, "", owned, paths, error)) return false;
 
   // Write only changed bytes, then publish the manifest last.
   const auto write = [&](const std::string& path, llvm::StringRef content) {

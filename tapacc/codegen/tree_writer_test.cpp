@@ -126,24 +126,20 @@ TEST(TreeLayout, OutOfRootFilesLandInDigestBuckets) {
             TreeLayout::ExternalKey("/opt/vendor2/util.h"));
 }
 
-TEST(TreeLayout, KeyCollisionIsAHardError) {
-  TreeLayout layout("/root");
-  std::string key;
-  std::string error;
-  ASSERT_TRUE(layout.Register("/root/a.cpp", &key, &error));
-  EXPECT_EQ(key, "a.cpp");
-  // Re-registering the same path is the same fact, not a collision.
-  EXPECT_TRUE(layout.Register("/root/a.cpp", &key, &error));
-
-  // An out-of-root file's bucket can be occupied by an in-root file the
-  // user happens to keep under _external/: two files, one tree path.
+TEST(TreeWriter, KeyCollisionIsAHardError) {
+  const auto root = TempRoot("tree_writer", "key_collision");
+  TreeWriter writer(root, {"/root/main.cpp"});
+  // An in-root file under _external/ can occupy a vendor header's key.
   const std::string outside = "/elsewhere/foo.h";
-  ASSERT_TRUE(layout.Register(outside, &key, &error));
+  const std::string key = TreeLayout::ExternalKey(outside);
   const std::string squatter = "/root/" + key;
-  EXPECT_FALSE(layout.Register(squatter, &key, &error));
-  EXPECT_EQ(layout.KeyOf(squatter), nullptr);
-  ASSERT_NE(layout.KeyOf(outside), nullptr);
-  EXPECT_EQ(*layout.KeyOf(outside), key);
+  auto run =
+      ParseInto(writer, 0, "#include <foo.h>\n#include \"" + key + "\"\n",
+                {"-I/elsewhere"}, {{outside, ""}, {squatter, ""}});
+  ASSERT_TRUE(run.ok) << run.error;
+  std::string error;
+  EXPECT_FALSE(writer.Write(&error));
+  EXPECT_TRUE(ReadTree(root).empty());
   EXPECT_NE(error.find("two distinct files"), std::string::npos);
   EXPECT_NE(error.find(outside), std::string::npos);
   EXPECT_NE(error.find(squatter), std::string::npos);
@@ -685,6 +681,7 @@ TEST(TreeWriter, TwoTusShareTheTreeAndTheirHeaders) {
 
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
+  ASSERT_TRUE(writer.Write(&error)) << error;  // Same files, same owners.
 
   const std::map<std::string, std::string> tree = ReadTree(root);
   EXPECT_EQ(tree.size(), 5u) << "two TUs, two helpers, one shared bucket";

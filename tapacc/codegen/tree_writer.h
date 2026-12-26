@@ -125,24 +125,11 @@ class TreeLayout {
   // Empty if the original spelling can stay, otherwise the new operand.
   std::string IncludeReplacement(const IncludeDirective& record) const;
 
-  // Registers a mirrored path and reports its tree key. A second distinct
-  // path mapping to an already-owned key (a truncated-digest collision, or
-  // an in-root file sitting under `_external/`) is a hard error.
-  bool Register(const std::string& abs_path, std::string* key,
-                std::string* error);
-
-  // The registered key for `abs_path`, or nullptr when unregistered.
-  const std::string* KeyOf(llvm::StringRef abs_path) const;
-
-  // The ownership manifest and stale-file check use this same key order.
-  const auto& registered_paths() const { return key_to_path_; }
-
  private:
   std::string src_root_;
   // Spelling -> first matching include directory (root, then sorted buckets).
   std::map<std::string, std::string> search_;
   std::set<std::string> buckets_;
-  std::map<std::string, std::string> key_to_path_;
 };
 
 // Materializes the mirror tree: which files to mirror (the `-f` inputs
@@ -192,7 +179,7 @@ class TreeWriter {
   // under out_root, creating directories as needed. The output directory may
   // contain unrelated files: .tapa-tree-manifest records TAPA's own files so
   // reuse prunes only those files, and an unowned destination is an error.
-  bool Write(std::string* error);
+  bool Write(std::string* error) const;
 
  private:
   std::string out_root_;
