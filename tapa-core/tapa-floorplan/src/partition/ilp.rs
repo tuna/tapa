@@ -613,10 +613,8 @@ impl FloorplanModel {
         let mut lp = LpModel::new();
         let mut x = Vec::with_capacity(domains.len());
         let mut anchors = Vec::with_capacity(domains.len());
-        let resources: Vec<_> = device.placement_resources().collect();
         let mut loads = CapacityRows {
-            ff_row: resources.iter().position(|&r| r == Resource::Ff),
-            resources,
+            device,
             fabric: BTreeMap::new(),
             nmus: BTreeMap::new(),
             cuts: cuts.iter().map(|cut| (cut, LinExpr::new())).collect(),
@@ -739,9 +737,8 @@ fn couple(lp: &mut LpModel, ei: usize, choices: ChoiceRow, src: ChoiceRow, dst: 
 /// Sparse capacity rows shared by the vertex and edge choices. Append all
 /// tasks first, then the Head registers and wires of crossing edges.
 struct CapacityRows<'a> {
-    resources: Vec<Resource>,
-    ff_row: Option<usize>,
-    fabric: BTreeMap<Coor, Vec<LinExpr>>,
+    device: &'a Device,
+    fabric: BTreeMap<Coor, Vec<(Resource, LinExpr)>>,
     nmus: BTreeMap<Coor, LinExpr>,
     cuts: Vec<(&'a Cut, LinExpr)>,
 }
@@ -750,11 +747,13 @@ impl CapacityRows<'_> {
     fn place(&mut self, vertex: &Vertex, region: Coor, var: LpVar) {
         // Keep a row for every active region and planned resource, including
         // resources with no demand. Only NoC rows omit unused regions.
-        let rows = self
-            .fabric
-            .entry(region)
-            .or_insert_with(|| vec![LinExpr::new(); self.resources.len()]);
-        for (resource, row) in self.resources.iter().zip(rows) {
+        let rows = self.fabric.entry(region).or_insert_with(|| {
+            self.device
+                .placement_resources()
+                .map(|resource| (resource, LinExpr::new()))
+                .collect()
+        });
+        for (resource, row) in rows {
             row.push(resource.amount(&vertex.area).as_f64(), var);
         }
         if vertex.nmus != 0 {
@@ -769,15 +768,13 @@ impl CapacityRows<'_> {
         // Each direction needs one Head FF per wire at its source.
         // The aggregate width excludes individual gates' LUTs. Routing
         // determines where the Body registers go.
-        if let Some(ff) = self.ff_row {
-            for (region, width) in [(src, edge.forward_width), (dst, edge.reverse_width)] {
-                if width != 0 {
-                    let rows = self
-                        .fabric
-                        .get_mut(region)
-                        .expect("edge endpoint is a candidate");
-                    rows[ff].push(f64::from(width), var);
-                }
+        for (region, width) in [(src, edge.forward_width), (dst, edge.reverse_width)] {
+            let rows = self
+                .fabric
+                .get_mut(region)
+                .expect("edge endpoint is a candidate");
+            if let Some((_, ff)) = rows.iter_mut().find(|(r, _)| *r == Resource::Ff) {
+                ff.push(f64::from(width), var);
             }
         }
         // An edge crosses a cut exactly when one end lies on the left.
@@ -794,7 +791,7 @@ impl CapacityRows<'_> {
         };
         for (region, rows) in self.fabric {
             let area = &budgets[&region].area;
-            for (resource, expr) in self.resources.iter().zip(rows) {
+            for (resource, expr) in rows {
                 limit(
                     format!("node_{region}_{}_usage", resource.name()),
                     expr,
