@@ -193,18 +193,24 @@ mod tests {
     }
 
     #[test]
-    fn expands_files_and_dirs() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let file = dir.path().join("a.v");
-        write(&file, "module a(); endmodule\n");
-        let sub = dir.path().join("sub");
-        fs_err::create_dir_all(&sub).expect("mkdir");
-        let nested = sub.join("b.v");
-        write(&nested, "module b(); endmodule\n");
+    fn overlays_copy_files_and_nested_helpers_with_or_without_templates() {
+        for info in [r#"{"Foo":[]}"#, "{}"] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path();
+            let rtl = work.join("rtl");
+            fs_err::create_dir(&rtl).unwrap();
+            write(&work.join("templates_info.json"), info);
+            let helper = work.join("Helper.v");
+            let sub = work.join("sub");
+            write(&helper, "module Helper(); endmodule\n");
+            write(&sub.join("nested/Other.v"), "module Other(); endmodule\n");
 
-        let expanded = expand_custom_rtl_paths(&[file.clone(), sub]).expect("expand");
-        assert!(expanded.contains(&file));
-        assert!(expanded.contains(&nested));
+            apply_pack_overlays(work, &rtl, &[helper, sub]).unwrap();
+            for name in ["Helper", "Other"] {
+                let body = fs_err::read_to_string(rtl.join(format!("{name}.v"))).unwrap();
+                assert_eq!(body, format!("module {name}(); endmodule\n"), "{info}");
+            }
+        }
     }
 
     #[test]
@@ -281,34 +287,5 @@ mod tests {
         )
         .expect("parse mismatched module");
         assert_ne!(module_port_shape(&ansi), module_port_shape(&wrong_width));
-    }
-
-    #[test]
-    fn pack_custom_rtl_unknown_module_name_is_copied_through() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rtl_dir = dir.path().join("rtl");
-        fs_err::create_dir_all(&rtl_dir).expect("mkdir rtl");
-
-        let src = dir.path().join("Helper.v");
-        write(&src, "module Helper(); endmodule\n");
-
-        write(&dir.path().join("templates_info.json"), r#"{"Foo":[]}"#);
-        apply_pack_overlays(dir.path(), &rtl_dir, &[src])
-            .expect("unknown helper module must be copied through, not rejected");
-        assert!(
-            rtl_dir.join("Helper.v").is_file(),
-            "helper .v file must end up in the rtl dir",
-        );
-    }
-
-    #[test]
-    fn empty_templates_info_accepts_any_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rtl_dir = dir.path().join("rtl");
-        fs_err::create_dir_all(&rtl_dir).expect("mkdir rtl");
-        let src = dir.path().join("Anything.v");
-        write(&src, "module Anything(); endmodule\n");
-        write(&dir.path().join("templates_info.json"), "{}");
-        apply_pack_overlays(dir.path(), &rtl_dir, &[src]).expect("no templates → no check");
     }
 }
