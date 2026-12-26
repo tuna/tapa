@@ -504,7 +504,7 @@ struct arg {
   Param value;
   explicit arg(Param v) : value(v) {}
   // An RTP carries the host's bits. Its ADF type can differ from the
-  // task's type, for example an integer transport for a float alias.
+  // task's type, for example a byte transport for a bool.
   template <typename Wire,
             typename = std::enable_if_t<std::is_arithmetic_v<Param> &&
                                         std::is_arithmetic_v<Wire> &&

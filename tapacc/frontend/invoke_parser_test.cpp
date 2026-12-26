@@ -435,6 +435,20 @@ TEST(InvokeParser, BooleanScalarsUseOneControlBitAcrossTargets) {
   }
 }
 
+TEST(InvokeParser, AieRuntimeParametersIdentifyTheUnderlyingArithmeticType) {
+  const auto run = ParseCode(R"cpp(
+    using double_count = unsigned long long;
+    using Count = double;
+    [[tapa::target("aie")]] void Leaf(double_count x, const Count y) {}
+    void Top(double_count x, Count y) { tapa::task().invoke(Leaf, x, y); }
+  )cpp");
+  const auto tasks = run.GraphTasks();
+  const auto& leaf = tasks.at("Leaf").at("ports");
+  EXPECT_EQ(leaf.at(0).at("type"), "unsigned long long");
+  EXPECT_EQ(leaf.at(1).at("type"), "double");
+  EXPECT_EQ(tasks.at("Top").at("ports").at(0).at("type"), "double_count");
+}
+
 TEST(InvokeParser, ConstantTakesTheLanguageConversionToThePort) {
   // The recorded bits exercise conversions to the child port's type.
   // `invoke` binds `Args&&...`, so nothing in the AST narrows these -- the

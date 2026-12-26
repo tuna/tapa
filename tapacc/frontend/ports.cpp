@@ -109,10 +109,14 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
     const bool scalar = !stream && !memory;
     const auto* arg = scalar ? nullptr : ElementArgument(param);
     const auto type = TemplateArgType(arg);
-    port.element = scalar
-                       ? param->getType().getAsString(ctx.getPrintingPolicy())
-                       : TemplateArgName(arg);
-    const uint64_t bits = scalar   ? ScalarType(ctx, param->getType()).Width()
+    // The AI Engine chooses its runtime parameter type from the graph.
+    // An alias can hide a double or spell one inside an integer name.
+    auto scalar_type = param->getType();
+    if (scalar && task.IsAieKernel() && scalar_type->isArithmeticType())
+      scalar_type = scalar_type.getCanonicalType().getUnqualifiedType();
+    port.element = scalar ? scalar_type.getAsString(ctx.getPrintingPolicy())
+                          : TemplateArgName(arg);
+    const uint64_t bits = scalar   ? ScalarType(ctx, scalar_type).Width()
                           : stream ? port.width
                                    : BitWidth(ctx, type);
     if (!bits || bits > UINT32_MAX) {
