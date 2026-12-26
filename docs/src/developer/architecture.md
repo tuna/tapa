@@ -311,7 +311,10 @@ when `q` uses a routed copy. These groups remain distinct when both
 already need private wires. The placement targets `q_send`, `q_recv`
 and `q_send_fifo` keep their names. A top-level stream named `q_send`
 also keeps a separate data path, even when HLS spells its pins
-`q_send_s_*`.
+`q_send_s_*`. On an HLS frame port, the public element interface only
+supplies its own side of the channel. A scalar named `out_w_buf_we0`
+can coexist with the writer's private frame strobe. The storage keeps
+its placement name `out_fifo` when only wires need to move.
 
 The local channel of a Vitis ring follows the same rule. The mover,
 storage and child use the same private wires for each element or frame

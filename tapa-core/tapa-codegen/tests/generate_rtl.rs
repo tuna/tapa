@@ -576,6 +576,47 @@ fn frame_views_forward_only_their_own_array_channels() {
     );
 }
 
+/// The HLS header owns the external element pins, while the storage and
+/// writer share private frame pins. Moving a pin keeps the placement target.
+#[test]
+fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
+    let [mut top, mut writer] = forwarding_tasks(
+        "writer",
+        json!([
+            {"cat": "oframes", "name": "o", "type": "int", "width": 32, "frame": 4},
+            {"cat": "scalar", "name": "flag", "type": "bool", "width": 1}
+        ]),
+        &json!({
+            "o": {"arg": "out", "cat": "oframes"},
+            "flag": {"arg": "out_w_buf_we0", "cat": "scalar"}
+        }),
+        json!({"out": {"produced_by": ["writer", 0]}}),
+    );
+    writer.1["synth"] = json!("ignore");
+    top.1["ports"][0] = json!({"cat": "ostream", "name": "out", "type": "int", "width": 32});
+    top.1["ports"][1]["name"] = json!("out_w_buf_we0");
+    let header = module_src(
+        "top",
+        &[
+            HANDSHAKE,
+            "input wire out_w_buf_we0",
+            &stream_output("out_s", 32, WritePin::Wire),
+        ],
+    );
+    let rtl = run_manifest(design("top", "xilinx-hls", [top, writer]), &[&header]);
+    check(
+        rtl_file(&rtl, "top.v"),
+        &[
+            ".writer_0__flag_in(out_w_buf_we0)",
+            ".o_buf_we0(__tapa_plio_out_w_buf_we0)",
+            ") out_fifo (",
+            ".w_buf_we0(__tapa_plio_out_w_buf_we0)",
+            "assign out_s_write = __tapa_plio_out_write;",
+        ],
+        &[".w_buf_we0(out_w_buf_we0)"],
+    );
+}
+
 // Top task removes peek ports from istream
 
 #[test]

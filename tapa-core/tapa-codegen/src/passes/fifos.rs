@@ -268,7 +268,9 @@ pub(super) fn instantiate_fifos<'a>(
         let private = aliases.streams.get(name);
         if let Some(mm) = parent.as_deref_mut() {
             let alias = private.map(|p| p.stream.as_str());
-            let owner = alias.filter(|_| external).unwrap_or(name);
+            let owner = private
+                .filter(|p| p.storage)
+                .map_or(name, |p| p.stream.as_str());
             let names = (owner, alias);
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, &mut wires, names, channel, level.is_some());
