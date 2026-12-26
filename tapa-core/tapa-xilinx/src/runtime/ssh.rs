@@ -187,10 +187,10 @@ impl SshSession {
         *self.ready.lock().unwrap() = false;
     }
 
-    /// Tear down the control master end-to-end so the next
-    /// `ensure_established()` creates a fresh socket:
+    /// Tear down the control master so the next [`Self::ensure_established`]
+    /// creates a fresh socket.
     ///
-    /// 1. Flip the in-process `ready` flag via [`invalidate`].
+    /// 1. Mark the current master unavailable with [`Self::invalidate`].
     /// 2. Ask OpenSSH to close the master cleanly via
     ///    `ssh -O exit <target>`. A dead or missing master produces
     ///    non-zero exit, ignored.
@@ -240,13 +240,11 @@ impl SshSession {
 
     /// Establish (or reuse) the ControlMaster socket.
     ///
-    /// Idempotent: if the state flag says "ready" and the socket still
-    /// exists, returns immediately. Otherwise spawns a no-op `ssh
-    /// <target> true` invocation with ControlMaster=auto — OpenSSH
-    /// opens or reuses the master socket as a side-effect. Transient
-    /// mux errors are classified via [`classify_ssh_error`] and
-    /// surface as `SshMuxLost`; auth / unreachable faults surface as
-    /// `SshConnect`.
+    /// Return immediately when the master is ready and passes its liveness
+    /// check. Otherwise run `ssh <target> true` to establish the connection.
+    /// With multiplexing enabled, `ControlMaster=auto` opens or reuses the socket.
+    /// A transient multiplexing failure returns [`XilinxError::SshMuxLost`].
+    /// Other connection failures return [`XilinxError::SshConnect`].
     pub fn ensure_established(&self) -> Result<()> {
         {
             let ready = self.ready.lock().unwrap();

@@ -1,7 +1,8 @@
 //! `.xo` packaging: kernel.xml + Vivado `package_xo`.
 //!
 //! The kernel ABI provides the XML, bus associations and SLASH registers.
-//! `run_vivado` runs the packaging script and [`redact`] normalizes the archive.
+//! [`run_vivado`] runs the packaging script. [`pack_xo`] normalizes the
+//! archive with the same pass exposed by [`redact_xo`].
 
 use crate::ToolValue;
 use askama::Template;
