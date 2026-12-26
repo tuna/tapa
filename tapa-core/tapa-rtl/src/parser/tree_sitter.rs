@@ -5,7 +5,8 @@
 
 use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashSet};
-use std::fmt::Write;
+use std::fmt::{Display, Write};
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use tree_sitter::{Language, Node, Parser};
@@ -493,15 +494,17 @@ impl VerilogModule {
         let mut out = String::with_capacity(src.len());
         let mut assigns = String::new();
         let mut end = 0;
+        let mut replace = |span: Range<usize>, value: &dyn Display| {
+            out.push_str(&src[end..span.start]);
+            let _ = write!(out, "{value}");
+            end = span.end;
+        };
         for (parent, item) in declarations(selected) {
             let ansi = match item.kind() {
                 "list_of_ports" => {
                     for name in header_ports(item, src) {
                         if let Some(alias) = alias(identifier(name)) {
-                            let span = src.substr_range(name).unwrap();
-                            out.push_str(&src[end..span.start]);
-                            let _ = write!(out, "{}", ident(&alias));
-                            end = span.end;
+                            replace(src.substr_range(name).unwrap().into(), &ident(&alias));
                         }
                     }
                     continue;
@@ -535,22 +538,17 @@ impl VerilogModule {
                         .ok_or_else(|| {
                             parse_failure(Some(&self.name), "missing port list separator")
                         })?;
-                    out.push_str(&src[end..comma.start_byte()]);
-                    out.push(';');
-                    end = comma.end_byte();
+                    replace(comma.byte_range(), &';');
                 }
-                out.push_str(&src[end..start]);
                 let raw = ty.map_or("", |t| text_of(t, src));
                 let Some(alias) = replacement else {
-                    let _ = write!(out, "{direction} {raw} ");
-                    end = start;
+                    replace(start..start, &format_args!("{direction} {raw} "));
                     continue;
                 };
                 let suffix = declarator(name, src);
-                end = name.end_byte() + suffix.len();
+                let port = Port::new(alias, direction, ty.and_then(|n| extract_width(n, src)));
                 let pin = ident(logical);
-                let port = Port::new(&alias, direction, ty.and_then(|n| extract_width(n, src)));
-                let _ = write!(out, "{port}");
+                replace(start..name.end_byte() + suffix.len(), &port);
                 if !existing.contains(identifier(logical)) {
                     let net = match ty.map(first_token) {
                         None => "wire",
@@ -559,47 +557,34 @@ impl VerilogModule {
                     };
                     let _ = writeln!(wires, "{net}{raw} {pin}{suffix};");
                 }
-                self.connect_alias(&mut assigns, direction, logical, &alias)?;
+                let alias = ident(&port.name);
+                let (lhs, rhs) = match direction {
+                    Direction::Input => (pin, alias),
+                    Direction::Output => (alias, pin),
+                    Direction::Inout => {
+                        return Err(parse_failure(
+                            Some(&self.name),
+                            format!(
+                                "cannot alias bidirectional pin `{logical}` with an assignment"
+                            ),
+                        ))
+                    }
+                };
+                let _ = writeln!(assigns, "assign {lhs} = {rhs};");
             }
             // Declare the logical pin after its port list, before even a
             // leading wire initializer can read it. Assignments can wait for
             // any separate backing declarations to appear.
-            let stop = parent.end_byte();
-            out.push_str(&src[end..stop]);
-            end = stop;
             if !wires.is_empty() {
-                out.push('\n');
-                out.push_str(&wires);
+                let at = parent.end_byte();
+                replace(at..at, &format_args!("\n{wires}"));
             }
         }
         if !assigns.is_empty() {
-            out.push_str(&src[end..self.original.body.end]);
-            out.push('\n');
-            out.push_str(&assigns);
-            end = self.original.body.end;
+            let at = self.original.body.end;
+            replace(at..at, &format_args!("\n{assigns}"));
         }
         out.push_str(&src[end..]);
         Ok(out)
-    }
-
-    fn connect_alias(
-        &self,
-        assigns: &mut String,
-        direction: Direction,
-        logical: &str,
-        physical: &str,
-    ) -> Result<(), ParseError> {
-        let (dst, src) = match direction {
-            Direction::Input => (logical, physical),
-            Direction::Output => (physical, logical),
-            Direction::Inout => {
-                return Err(parse_failure(
-                    Some(&self.name),
-                    format!("cannot alias bidirectional pin `{logical}` with an assignment"),
-                ))
-            }
-        };
-        let _ = writeln!(assigns, "assign {} = {};", ident(dst), ident(src));
-        Ok(())
     }
 }
