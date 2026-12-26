@@ -389,15 +389,12 @@ pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
         let offset = u32::from_str_radix(&verilog::digits(digits), 16).ok()?;
         Some((name, offset))
     });
+    // The first matching entry describes the low word of a wide argument.
+    let mut params = params.peekable();
+    let comments = params.peek().is_none().then(|| register_comments(verilog));
     let mut map = BTreeMap::new();
-    for (name, offset) in params {
+    for (name, offset) in params.chain(comments.into_iter().flatten()) {
         map.entry(name.to_lowercase()).or_insert(offset);
-    }
-    if map.is_empty() {
-        for (name, offset) in register_comments(verilog) {
-            // The first comment describes the low word of a wide argument.
-            map.entry(name.to_lowercase()).or_insert(offset);
-        }
     }
     map
 }
@@ -464,13 +461,13 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
     }
     let mut physical: Vec<_> = map
         .iter()
-        .map(|(name, &offset)| (offset, name.as_str()))
+        .map(|(name, &offset)| (offset, name, None))
         .collect();
     physical.sort_unstable();
-    let mut spellings = vec![None; physical.len()];
     for (pin, offset) in register_comments(verilog) {
-        if let Ok(i) = physical.binary_search(&(offset, &pin.to_lowercase())) {
-            spellings[i].get_or_insert(Cow::Borrowed(pin));
+        let key = (offset, &pin.to_lowercase());
+        if let Ok(i) = physical.binary_search_by_key(&key, |&(addr, name, _)| (addr, name)) {
+            physical[i].2.get_or_insert(Cow::Borrowed(pin));
         }
     }
 
@@ -480,19 +477,19 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
         && physical
             .iter()
             .zip(names)
-            .all(|((_, pin), name)| hls_alias(name, pin))
+            .all(|((_, pin, _), name)| hls_alias(name, pin))
     {
-        for (i, (_, pin)) in physical.iter().enumerate() {
-            let name = names[i].as_str();
-            spellings[i].get_or_insert_with(|| Cow::Owned([name, &pin[name.len()..]].concat()));
+        for ((_, pin, spelling), name) in physical.iter_mut().zip(names) {
+            if spelling.is_none() && !pin.starts_with(name) {
+                *spelling = Some(Cow::Owned([name, &pin[name.len()..]].concat()));
+            }
         }
     }
     let pins = HlsPins::new(
         names.iter().map(String::as_str),
         physical
             .iter()
-            .zip(&spellings)
-            .map(|((_, pin), spelling)| (spelling.as_deref().unwrap_or(pin), Some(PortDir::Input))),
+            .map(|(_, pin, spelling)| (spelling.as_deref().unwrap_or(pin), Some(PortDir::Input))),
         |_, _, _| None,
     );
     let bindings: Vec<_> = names
