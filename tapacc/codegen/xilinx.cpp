@@ -151,7 +151,7 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
           p.param->getType().getNonReferenceType().isConstQualified());
   } else if (host && port.ring) {
     // Emit each base address now and its counters after the last port.
-    for (const auto& control : p.controls) {
+    for (const auto& control : p.offsets) {
       EmitControl(control, out, host);
       EmitDummyRead(control, out);
     }
@@ -164,10 +164,10 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
     if (task_.IsUpper()) EmitDummyStreamRW(p, out, host);
   } else if (task_.IsUpper()) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& control : p.controls) EmitControl(control, out, host);
+    for (const auto& control : p.Controls()) EmitControl(control, out, host);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
-    for (const auto& control : p.controls)
+    for (const auto& control : p.Controls())
       EmitDummyRead(control, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
@@ -191,7 +191,7 @@ std::string Backend::GenerateWrapper() const {
     EmitPortPreamble(port, sink);
     const auto& formal = port.formal;
     if (task_.IsUpper() && IsMmapInterface(formal.kind)) {
-      for (const auto& name : port.controls)
+      for (const auto& name : port.offsets)
         params.push_back("uint64_t " + name);
     } else {
       const auto frame =
@@ -251,13 +251,13 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
           "uint64_t");
-      if (!port.controls.front().empty())
-        edits.ReplaceText(param->getLocation(), port.controls.front());
+      if (!port.offsets.front().empty())
+        edits.ReplaceText(param->getLocation(), port.offsets.front());
     } else if (formal.HasBaseAddress()) {
       // Keep each base address in place. All extra ring registers follow
       // the last parameter to preserve the host's argument indices.
       std::string text;
-      for (const auto& control : port.controls) {
+      for (const auto& control : port.offsets) {
         if (!text.empty()) text += ", ";
         text += "uint64_t" + named(control);
       }
@@ -521,7 +521,7 @@ void Backend::EmitShellPragmas(CodeSink& out) const {
   if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
   for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
-      for (const auto& control : port.controls) {
+      for (const auto& control : port.Controls()) {
         const auto pragma = FormatDeclPragma(*attr, control);
         if (!pragma.empty()) out.Pragma({pragma});
       }

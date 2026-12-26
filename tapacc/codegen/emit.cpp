@@ -121,22 +121,24 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const auto params = (decl ? decl : task.def)->parameters();
   std::vector<PortContext> ports;
   ports.reserve(params.size());
+  for (const auto* param : params)
+    ports.push_back(
+        {{param, task.signature.Parameter(param), task.invoker}, {}, {}});
+  if (!task.IsUpper() ||
+      std::none_of(ports.begin(), ports.end(),
+                   [](const auto& p) { return p.formal.HasBaseAddress(); }))
+    return ports;
+
   const auto name_of = [decl](const PortContext& p) -> llvm::StringRef {
     return decl ? p.param->getName() : llvm::StringRef(p.formal.name);
   };
   llvm::StringMap<const Port*> declared;
-  for (const auto* param : params) {
-    const auto& formal = task.signature.Parameter(param);
-    ports.push_back({{param, formal, task.invoker}, {}, {}});
-    if (!task.IsUpper()) continue;
-    auto& port = ports.back();
+  for (const auto& port : ports) {
     const auto name = name_of(port);
     // Empty mmaps have no entry in the task graph.
-    if (!name.empty() && formal.GraphPortCount())
-      declared.try_emplace(name, &formal);
-    if (!formal.HasBaseAddress()) port.controls.push_back(name.str());
+    if (!name.empty() && port.formal.GraphPortCount())
+      declared.try_emplace(name, &port.formal);
   }
-  if (!task.IsUpper()) return ports;
 
   // Keep the numbered channels of each group together. A direct memory
   // may be named exactly like one of them. No generated lane ends in
@@ -167,7 +169,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   for (auto& port : ports) {
     const auto& formal = port.formal;
     if (!formal.HasBaseAddress()) continue;
-    port.controls.resize(formal.channels);
+    port.offsets.resize(formal.channels);
     if (formal.ring) port.rings.resize(formal.channels);
     const auto name = name_of(port);
     // Preserve the arity of unnamed parameters on forward declarations.
@@ -175,7 +177,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     for (uint32_t i = 0; i < formal.channels; ++i) {
       const auto base =
           formal.IsArray() ? ArrayElemName(name, i) : address(name);
-      port.controls[i] = claim(OffsetName(base));
+      port.offsets[i] = claim(OffsetName(base));
       if (formal.ring)
         port.rings[i] = {base, claim(RingHostFramesName(base)),
                          claim(RingKernelFramesName(base)),

@@ -7,6 +7,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
 #include "edit_sink.h"
+#include "llvm/ADT/ArrayRef.h"
 
 #include "code_sink.h"
 #include "frontend/program.h"
@@ -16,13 +17,18 @@ namespace tapa::cc {
 // The local declaration supplies type spelling and source locations.
 // Its graph port is identified by position even across translation units.
 struct PortContext : PortDecl {
-  // Addresses and unchanged controls stay in parameter order. Only
-  // rings add a second group of registers after the last parameter.
-  std::vector<std::string> controls;
+  // Only generated offsets and ring registers need storage here.
+  std::vector<std::string> offsets;
   struct Ring {
     std::string base, host, kernel, shape;
   };
   std::vector<Ring> rings;
+
+  // The shell borrows unchanged controls from its defining signature.
+  llvm::ArrayRef<std::string> Controls() const {
+    if (formal.HasBaseAddress()) return offsets;
+    return formal.name;
+  }
 };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
