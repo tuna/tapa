@@ -14,13 +14,11 @@ use frt_cosim::metadata::KernelSpec;
 use crate::error::{FrtError, Result};
 use crate::ring::{Ring, RingAccess, RingLayout, RingMapping};
 
-/// A ring's segment and the testbench, as a pump reaches them.
+/// One pump's register access through the testbench.
 pub(super) struct Access {
     control: Arc<Control>,
     /// The first kernel counter sampled after DONE is final.
     final_count: OnceLock<u32>,
-    /// The ring's segment, mapped into the host.
-    memory: RingMapping,
 }
 
 impl RingAccess for Access {
@@ -42,20 +40,6 @@ impl RingAccess for Access {
 
     fn write_register(&self, offset: u32, value: u32) -> Result<()> {
         Ok(self.control.write(offset, value)?)
-    }
-
-    fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
-        let dst = self.memory.frame(at, data.len());
-        // SAFETY: the pump owns this free slot. Its scratch frame is separate.
-        unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
-        Ok(())
-    }
-
-    fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
-        let src = self.memory.frame(at, data.len());
-        // SAFETY: the kernel released this initialized slot to the pump.
-        unsafe { src.copy_to_nonoverlapping(data.as_mut_ptr(), data.len()) };
-        Ok(())
     }
 }
 
@@ -132,9 +116,11 @@ impl CosimRing {
         let access = Access {
             control,
             final_count: OnceLock::new(),
-            memory: RingMapping::new(segment.shared_ptr(), segment.byte_len()),
         };
-        let ring = Ring::new(self.layout.clone(), self.name.clone(), 0, access);
+        let memory = RingMapping::new(segment.shared_ptr(), segment.byte_len());
+        // SAFETY: the simulation owns the segment until the pump joins.
+        // Control-register handoffs grant one slot at a time.
+        let ring = unsafe { Ring::new(self.layout.clone(), self.name.clone(), 0, access, memory) };
         ring.bind(path);
         Ok(ring)
     }

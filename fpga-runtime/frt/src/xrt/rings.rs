@@ -32,8 +32,6 @@ pub(super) struct Access {
     host_arg: c_int,
     bo: Owned,
     kernel: Arc<Kernel>,
-    /// The buffer, mapped into the host.
-    memory: RingMapping,
     /// The register of the ring's argument, and the buffer's address.
     base: u32,
     address: u64,
@@ -76,25 +74,15 @@ impl RingAccess for Access {
         check(rc, format_args!("write the kernel register at {offset:#x}"))
     }
 
-    fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
-        let dst = self.memory.frame(at, data.len());
-        // SAFETY: the pump owns this free slot. Its scratch frame is separate.
-        unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
-        // SAFETY: live buffer handle; the range is in the buffer.
-        let rc =
-            unsafe { (self.kernel.api().bo_sync)(self.bo.raw(), SYNC_TO_DEVICE, data.len(), at) };
-        check(rc, "write a frame to its ring")
-    }
-
-    fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
-        let src = self.memory.frame(at, data.len());
-        // SAFETY: live buffer handle; the range is in the buffer.
-        let rc =
-            unsafe { (self.kernel.api().bo_sync)(self.bo.raw(), SYNC_FROM_DEVICE, data.len(), at) };
-        check(rc, "read a frame from its ring")?;
-        // SAFETY: the kernel released this initialized slot to the pump.
-        unsafe { src.copy_to_nonoverlapping(data.as_mut_ptr(), data.len()) };
-        Ok(())
+    fn sync(&self, at: usize, bytes: usize, input: bool) -> Result<()> {
+        let (direction, action) = if input {
+            (SYNC_TO_DEVICE, "write a frame to its ring")
+        } else {
+            (SYNC_FROM_DEVICE, "read a frame from its ring")
+        };
+        // SAFETY: live buffer handle and a checked frame range.
+        let rc = unsafe { (self.kernel.api().bo_sync)(self.bo.raw(), direction, bytes, at) };
+        check(rc, action)
     }
 }
 
@@ -146,14 +134,16 @@ impl XrtRing {
         check(rc, format_args!("bind {name}"))?;
         let access = Access {
             host_arg,
-            memory: RingMapping::new(map, bytes),
             base,
             // SAFETY: live buffer handle.
             address: unsafe { (api.bo_address)(bo.raw()) },
             bo,
             kernel: Arc::clone(kernel),
         };
-        Ok(Self::new(layout, ring.port, start, access))
+        let memory = RingMapping::new(map, bytes);
+        // SAFETY: access owns the mapped buffer. The kernel publishes
+        // initialized frames under the ring counter protocol.
+        Ok(unsafe { Self::new(layout, ring.port, start, access, memory) })
     }
 }
 

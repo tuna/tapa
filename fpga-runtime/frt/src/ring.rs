@@ -37,7 +37,7 @@ impl RingMapping {
         Self(std::ptr::slice_from_raw_parts_mut(ptr, bytes))
     }
 
-    pub fn frame(&self, at: usize, bytes: usize) -> *mut u8 {
+    fn frame(&self, at: usize, bytes: usize) -> *mut u8 {
         assert!(
             at.checked_add(bytes).is_some_and(|end| end <= self.0.len()),
             "frame outside the ring mapping"
@@ -46,8 +46,7 @@ impl RingMapping {
     }
 }
 
-/// What a ring's backend provides: the top's control registers and the
-/// ring's memory.
+/// The backend controls the counters and makes mapped bytes visible.
 pub trait RingAccess: Send + Sync + 'static {
     const ERROR: fn(String) -> FrtError;
 
@@ -60,10 +59,11 @@ pub trait RingAccess: Send + Sync + 'static {
 
     fn read_register(&self, offset: u32) -> Result<u32>;
     fn write_register(&self, offset: u32, value: u32) -> Result<()>;
-    /// Writes `data` at byte `at` of the ring, visible to the kernel.
-    fn write_ring(&self, at: usize, data: &[u8]) -> Result<()>;
-    /// Reads what the kernel wrote at byte `at` of the ring.
-    fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()>;
+    /// Make the host copy visible on the device, or vice versa.
+    /// The cosimulator already shares the host mapping.
+    fn sync(&self, _at: usize, _bytes: usize, _input: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Where a ring's registers are, and its shape.
@@ -120,17 +120,28 @@ pub struct RingPump<A> {
     pub layout: RingLayout,
     pub frames: FrameQueue,
     pub access: A,
+    memory: RingMapping,
     host: AtomicU32,
 }
 
 impl<A: RingAccess> Ring<A> {
-    pub fn new(layout: RingLayout, name: String, host: u32, access: A) -> Self {
+    /// # Safety
+    /// Keep the mapping live until the pump joins. The counters must grant
+    /// exclusive access to each slot and publish initialized output frames.
+    pub unsafe fn new(
+        layout: RingLayout,
+        name: String,
+        host: u32,
+        access: A,
+        memory: RingMapping,
+    ) -> Self {
         let frames = FrameQueue::new(name, layout.element_bytes);
         Self {
             pump: Arc::new(RingPump {
                 layout,
                 frames,
                 access,
+                memory,
                 host: AtomicU32::new(host),
             }),
             thread: None,
@@ -238,10 +249,15 @@ impl<A: RingAccess> RingPump<A> {
             if !self.frames.until(ready)? {
                 return Ok(());
             }
+            let slot = self.memory.frame(at, frame.len());
             if layout.input {
-                access.write_ring(at, &frame)?;
-            } else {
-                access.read_ring(at, &mut frame)?;
+                // SAFETY: the pump owns this free slot and a separate scratch frame.
+                unsafe { slot.copy_from_nonoverlapping(frame.as_ptr(), frame.len()) };
+            }
+            access.sync(at, frame.len(), layout.input)?;
+            if !layout.input {
+                // SAFETY: the kernel released this initialized slot to the pump.
+                unsafe { slot.copy_to_nonoverlapping(frame.as_mut_ptr(), frame.len()) };
                 if !self.frames.drain(&frame)? {
                     return Ok(());
                 }
@@ -258,7 +274,7 @@ mod tests {
     use super::*;
     use crate::host_frames::POLL;
     use frt_shm::SharedMemoryQueue;
-    use std::sync::Mutex;
+    use std::sync::{atomic::AtomicU8, Mutex};
 
     #[test]
     fn a_frame_access_leaves_the_adjacent_slot_with_the_kernel() {
@@ -278,7 +294,13 @@ mod tests {
     /// test says, over a ring in host memory.
     struct FakeRing {
         registers: Mutex<[u32; 2]>,
-        memory: Mutex<Vec<u8>>,
+        memory: Vec<AtomicU8>,
+    }
+
+    impl FakeRing {
+        fn read<const N: usize>(&self, at: usize) -> [u8; N] {
+            std::array::from_fn(|i| self.memory[at + i].load(Ordering::Relaxed))
+        }
     }
 
     impl RingAccess for FakeRing {
@@ -289,14 +311,6 @@ mod tests {
         }
         fn write_register(&self, offset: u32, value: u32) -> Result<()> {
             self.registers.lock().expect("registers")[offset as usize] = value;
-            Ok(())
-        }
-        fn write_ring(&self, at: usize, data: &[u8]) -> Result<()> {
-            self.memory.lock().expect("memory")[at..at + data.len()].copy_from_slice(data);
-            Ok(())
-        }
-        fn read_ring(&self, at: usize, data: &mut [u8]) -> Result<()> {
-            data.copy_from_slice(&self.memory.lock().expect("memory")[at..at + data.len()]);
             Ok(())
         }
     }
@@ -329,9 +343,14 @@ mod tests {
     ) -> Ring<FakeRing> {
         let access = FakeRing {
             registers: Mutex::new([start; 2]),
-            memory: Mutex::new(memory),
+            memory: memory.into_iter().map(AtomicU8::new).collect(),
         };
-        let mut ring = Ring::new(layout, "test".into(), start, access);
+        let memory = RingMapping::new(
+            access.memory.as_ptr().cast_mut().cast(),
+            access.memory.len(),
+        );
+        // SAFETY: access owns the bytes. The register mutex orders all slot handoffs.
+        let mut ring = unsafe { Ring::new(layout, "test".into(), start, access, memory) };
         ring.bind(&queue.path().to_string_lossy());
         ring.start().expect("pump");
         ring
@@ -349,10 +368,10 @@ mod tests {
         wait(|| ring.registers.lock().expect("registers")[0] == 2);
         std::thread::sleep(POLL * 20);
         assert_eq!(ring.registers.lock().expect("registers")[0], 2);
-        assert_eq!(*ring.memory.lock().expect("memory"), [1, 2, 3, 4]);
+        assert_eq!(ring.read(0), [1, 2, 3, 4]);
         ring.registers.lock().expect("registers")[1] = 1;
         wait(|| ring.registers.lock().expect("registers")[0] == 3);
-        assert_eq!(*ring.memory.lock().expect("memory"), [5, 6, 3, 4]);
+        assert_eq!(ring.read(0), [5, 6, 3, 4]);
         running.stop().expect("pump");
     }
 
@@ -403,13 +422,14 @@ mod tests {
                         let mut registers = ring.registers.lock().expect("registers");
                         let [host, kernel] = *registers;
                         let at = (kernel % 4) as usize * 2;
-                        let mut memory = ring.memory.lock().expect("memory");
                         if input && host != kernel {
-                            assert_eq!(memory[at..at + 2], want, "frame {frame}");
+                            assert_eq!(ring.read(at), want, "frame {frame}");
                         } else if !input && kernel.wrapping_sub(host) < 4 {
-                            memory[at..at + 2].copy_from_slice(&want);
+                            for (i, byte) in want.into_iter().enumerate() {
+                                ring.memory[at + i].store(byte, Ordering::Relaxed);
+                            }
                         } else {
-                            drop((registers, memory));
+                            drop(registers);
                             std::thread::yield_now();
                             continue;
                         }
