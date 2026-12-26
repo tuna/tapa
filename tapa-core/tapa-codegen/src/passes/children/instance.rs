@@ -17,7 +17,7 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
 use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, unused_peek};
-use crate::rtl_state::MMapConnection;
+use crate::rtl_state::{MMapConnection, MMapSlave};
 use crate::state::ModulePorts;
 
 /// Physical child interfaces, in the same port and channel order as the
@@ -30,23 +30,10 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
-/// The memory plan groups `Task::arguments` in invocation and port order.
-/// Consume that same order, advancing one port and its channels at a time.
 pub(super) fn child_memory_lanes<'a>(
-    conn: &'a MMapConnection,
+    (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
-    (port, channel): &mut (usize, usize),
-    expected: (&str, &str),
 ) -> impl Iterator<Item = ChildMmap<'a>> {
-    let slave = &conn.slave_ports()[*port];
-    assert_eq!(
-        (slave.instance.as_str(), slave.port.as_str()),
-        expected,
-        "memory planning and child wiring must follow the same argument order"
-    );
-    let first = *channel;
-    *port += 1;
-    *channel += slave.channels.unwrap_or(1) as usize;
     let parent = conn.arg_name.as_str();
     let shared_ids = conn
         .needs_crossbar()

@@ -54,11 +54,15 @@ fn merge_mmap_port_metadata(
     )
 }
 
+fn lane_count(channels: Option<u32>) -> u32 {
+    channels.unwrap_or(1)
+}
+
 /// The M-AXI interfaces through which a child port reaches the
 /// memory bound to it: the port itself (`None`), or each channel of an
 /// upper task's hmap port, which carries that channel of the parent's hmap.
 pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<u32>> + Clone {
-    (0..count.unwrap_or(1)).map(move |i| count.map(|_| i))
+    (0..lane_count(count)).map(move |i| count.map(|_| i))
 }
 
 /// A child port bound to an mmap argument. An upper child's hmap
@@ -143,7 +147,7 @@ impl MMapConnection {
             if slave.threads == 0 {
                 return Err(invalid("M-AXI slave thread count is 0"));
             }
-            let count = slave.channels.unwrap_or(1);
+            let count = lane_count(slave.channels);
             slave_count = slave_count
                 .checked_add(count)
                 .ok_or_else(|| invalid("M-AXI slave count exceeds u32"))?;
@@ -184,8 +188,17 @@ impl MMapConnection {
         self.slave_count > 1 || self.geometry.is_hmap()
     }
 
-    pub(crate) fn slave_ports(&self) -> &[MMapSlave] {
-        &self.ports
+    /// Locate a child binding and its first physical lane in crossbar order.
+    /// Keep hmap channels lazy, even for large channel counts.
+    pub(crate) fn slave_bindings(
+        &self,
+    ) -> impl Iterator<Item = ((&str, &str), (&Self, &MMapSlave, usize))> {
+        let mut first = 0;
+        self.ports.iter().map(move |slave| {
+            let binding = (self, slave, first);
+            first += lane_count(slave.channels) as usize;
+            ((slave.instance.as_str(), slave.port.as_str()), binding)
+        })
     }
 
     /// Expand hmap channels only when emitting wires, in child port order.

@@ -6,11 +6,7 @@
 use std::borrow::Borrow;
 
 pub use crate::state::mmap::direct::DirectMmapInterface;
-pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection};
-// Only crossbar unit tests consume this re-export; direct consumers use
-// `crate::state::mmap` paths.
-#[cfg(test)]
-pub(crate) use crate::state::mmap::MMapSlave;
+pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection, MMapSlave};
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::transforms::FlatProjection;

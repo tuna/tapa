@@ -35,7 +35,10 @@ pub fn connect(
     let ports = interfaces.get(task_name);
     let source = ControlSource::Parent(ports);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
-    let mut positions = HashMap::new();
+    let memories: HashMap<_, _> = connections
+        .values()
+        .flat_map(MMapConnection::slave_bindings)
+        .collect();
     for (child_name, idx, instance) in task.invocations() {
         let name = instance.canonical_name(child_name, idx);
         let local;
@@ -78,10 +81,10 @@ pub fn connect(
             let child = inst.build(
                 parent,
                 |port, wire| {
-                    let conn = &connections[wire];
-                    let next = positions.entry(conn.arg_name.as_str()).or_default();
-                    let direct = pipelines.get(wire).copied();
-                    child_memory_lanes(conn, direct, next, (&name, port))
+                    child_memory_lanes(
+                        memories[&(name.as_ref(), port)],
+                        pipelines.get(wire).copied(),
+                    )
                 },
                 source,
                 |port| views(child_name, port).is_some(),
