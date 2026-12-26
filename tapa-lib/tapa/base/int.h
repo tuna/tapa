@@ -268,9 +268,9 @@ inline void copy_bits(limbs<W>& out, int lo, int hi, const A& x, int64_t from) {
 }
 
 template <int W, typename A>
-inline limbs<W> shift_limbs(const A& x, uint32_t count, bool left) {
+inline limbs<W> read_limbs(const A& x, int64_t from) {
   limbs<W> out{};
-  internal::copy_bits(out, 0, W - 1, x, left ? -int64_t{count} : count);
+  copy_bits(out, 0, W - 1, x, from);
   return out;
 }
 
@@ -357,7 +357,7 @@ class int_base {
     // Fractional values fit in int64_t. Truncate them toward zero before
     // narrowing. Integral left shifts commute with truncation to W bits.
     set_int(shift < 0 ? static_cast<int64_t>(x) : bits);
-    if (shift > 0) v_ = internal::shift_limbs<W>(*this, shift, /*left=*/true);
+    if (shift > 0) v_ = internal::read_limbs<W>(*this, -shift);
   }
   // Duck-typed bridge from vendor arbitrary-precision types and their slice
   // references (anything exposing to_uint64() and not already a tapa or
@@ -387,9 +387,7 @@ class int_base {
 
   // Truncating on narrowing, value-preserving on widening.
   template <int W2, bool S2>
-  int_base(const int_base<W2, S2>& x) {
-    internal::copy_bits(v_, 0, W - 1, x, 0);
-  }
+  int_base(const int_base<W2, S2>& x) : v_(internal::read_limbs<W>(x, 0)) {}
   template <int W2, bool S2>
   int_base(const range_ref<W2, S2>& x) : int_base(x.value()) {}
   template <int W2, bool S2>
@@ -643,17 +641,18 @@ class int_base {
 
   template <int W2, bool S2>
   int_base& shift(const int_base<W2, S2>& count, bool left) {
-    // Only a signed negative count changes the direction.
-    v_ = internal::shift_limbs<W>(*this, count.shift_count(),
-                                  left != (S2 && count.negative()));
+    // A left shift reads from below bit zero. Widen before negating.
+    const int64_t n = count.shift_count();
+    v_ = internal::read_limbs<W>(*this,
+                                 left != (S2 && count.negative()) ? -n : n);
     return *this;
   }
 
   int_base& rotate_(int64_t n) {
     const int count = (n % W + W) % W;
     v_ = u<W>(*this).raw();  // Keep the signed-to-unsigned padding rules.
-    const auto low = internal::shift_limbs<W>(v_, count, /*left=*/false);
-    v_ = internal::shift_limbs<W>(v_, W - count, /*left=*/true);
+    const auto low = internal::read_limbs<W>(v_, count);
+    v_ = internal::read_limbs<W>(v_, count - W);
     internal::bitwise_limbs<std::bit_or<>>(v_, low, v_);
     return *this;
   }

@@ -75,8 +75,7 @@ namespace internal {
 template <int Wq, int Wm, bool Sm>
 inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
   i<Wq> result;
-  const uint32_t distance = shift < 0 ? -uint32_t(shift) : shift;
-  result.raw() = shift_limbs<Wq>(m, distance, shift >= 0);
+  result.raw() = read_limbs<Wq>(m, -int64_t{shift});
   const bool nearest = mode >= q_mode::rnd && mode <= q_mode::rnd_conv;
   if (shift >= 0 || (!nearest && mode != q_mode::trn_zero)) return result;
 
