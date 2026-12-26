@@ -89,16 +89,12 @@ pub(super) fn walk<'t>(
     })
 }
 
-fn first_node<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
-    walk(node, |_| Some(ALL)).find_map(|(_, n)| (n.kind() == kind).then_some(n))
+fn packed_dimension(node: Node) -> Option<Node> {
+    walk(node, |_| Some(ALL)).find_map(|(_, n)| (n.kind() == "packed_dimension").then_some(n))
 }
 
-fn extract_width(node: Node, src: &str) -> Option<Width> {
-    dimension_width(first_node(node, "packed_dimension")?, src)
-}
-
-fn dimension_width(dimension: Node, src: &str) -> Option<Width> {
-    let range = children_of(dimension).find(|child| child.kind() == "constant_range")?;
+fn dimension_width(dimension: Option<Node>, src: &str) -> Option<Width> {
+    let range = children_of(dimension?).find(|child| child.kind() == "constant_range")?;
     let mut bounds = children_of(range)
         .filter(|child| child.kind() == "constant_expression")
         .map(|child| text_of(child, src));
@@ -113,6 +109,14 @@ fn identifiers<'a>(node: Node<'a>, src: &'a str) -> impl Iterator<Item = &'a str
     children_of(node)
         .filter(|child| matches!(child.kind(), "simple_identifier" | "escaped_identifier"))
         .map(move |child| text_of(child, src))
+}
+
+/// Parameter, net and variable lists bind only the first identifier
+/// of each assignment. Dimensions and initializers may reference others.
+fn assignments<'a>(list: Node<'a>, src: &'a str) -> impl Iterator<Item = (&'a str, Node<'a>)> {
+    children_of(list)
+        .filter(|n| n.kind().ends_with("_assignment"))
+        .filter_map(|n| Some((identifiers(n, src).next()?, n)))
 }
 
 /// A supply-strength one overrides even a plain zero assignment. Refine
@@ -132,14 +136,9 @@ fn port_fields<'a>(
     src: &'a str,
 ) -> impl Iterator<Item = (Direction, Option<Node<'a>>, Node<'a>, Node<'a>)> + 'a {
     let fields = walk(node, |parent| match parent.kind() {
-        "list_of_port_declarations" => Some(|child| child.kind() == "ansi_port_declaration"),
-        "port_declaration" => Some(|child| {
-            matches!(
-                child.kind(),
-                "input_declaration" | "output_declaration" | "inout_declaration"
-            )
-        }),
-        "input_declaration"
+        "list_of_port_declarations"
+        | "port_declaration"
+        | "input_declaration"
         | "output_declaration"
         | "inout_declaration"
         | "ansi_port_declaration"
@@ -166,6 +165,11 @@ fn port_fields<'a>(
         }
         None
     })
+}
+
+/// Dimensions, initializers and comments belong to the current pin up to its comma.
+fn port_suffix(name: Node) -> impl Iterator<Item = Node> {
+    std::iter::successors(name.next_sibling(), Node::next_sibling).take_while(|n| n.kind() != ",")
 }
 
 impl SignalSyntax {
@@ -217,12 +221,10 @@ fn signal_syntax(
 fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
     for (direction, ty, _, field) in port_fields(node, src) {
         let name = text_of(field, src);
-        let dimension = ty.and_then(|n| first_node(n, "packed_dimension"));
-        module.ports.push(Port::new(
-            name,
-            direction,
-            dimension.and_then(|dim| dimension_width(dim, src)),
-        ));
+        let dimension = ty.and_then(packed_dimension);
+        module
+            .ports
+            .push(Port::new(name, direction, dimension_width(dimension, src)));
         let storage = ty.map(|node| match first_token(node) {
             // An implicit variable type needs the var keyword itself.
             // A type inside a dimension, e.g. $bits(int), is not the port type.
@@ -243,9 +245,7 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
             None | Some("[" | "signed" | "unsigned") => None,
             _ => continue,
         };
-        // Each identifier owns just the suffix up to the next comma.
-        let last = std::iter::successors(field.next_sibling(), Node::next_sibling)
-            .take_while(|node| node.kind() != ",")
+        let last = port_suffix(field)
             .filter(|&node| !is_comment(node))
             .last()
             .unwrap_or(field);
@@ -263,21 +263,18 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
 fn extract_parameters(declaration: Node, list: Node, src: &str, out: &mut Vec<Parameter>) {
     let width = children_of(declaration)
         .filter(|child| matches!(child.kind(), "data_type_or_implicit" | "data_type"))
-        .find_map(|child| extract_width(child, src));
-    out.extend(
-        children_of(list)
-            .filter(|child| child.kind() == "param_assignment")
-            .filter_map(|assignment| {
-                let name = identifiers(assignment, src).next()?;
-                let value = children_of(assignment)
-                    .find(|child| child.kind() == "constant_param_expression")?;
-                Some(Parameter {
-                    name: name.into(),
-                    default: tokenize_expression(text_of(value, src)),
-                    width: width.clone(),
-                })
-            }),
-    );
+        .find_map(|ty| dimension_width(packed_dimension(ty), src));
+    for (name, assignment) in assignments(list, src) {
+        if let Some(value) =
+            children_of(assignment).find(|n| n.kind() == "constant_param_expression")
+        {
+            out.push(Parameter {
+                name: name.into(),
+                default: tokenize_expression(text_of(value, src)),
+                width: width.clone(),
+            });
+        }
+    }
 }
 
 // ── Error detection ────────────────────────────────────────────────
@@ -332,21 +329,9 @@ fn extract_signals(
     src: &str,
     module: &mut VerilogModule,
 ) -> Result<(), ParseError> {
-    let list_kind = if node.kind() == "net_declaration" {
-        "list_of_net_decl_assignments"
-    } else {
-        "list_of_variable_decl_assignments"
-    };
     let mut names = children_of(node)
-        .filter(|child| child.kind() == list_kind)
-        .flat_map(children_of)
-        .filter(|child| {
-            matches!(
-                child.kind(),
-                "net_decl_assignment" | "variable_decl_assignment"
-            )
-        })
-        .filter_map(|assignment| Some((identifiers(assignment, src).next()?, assignment)))
+        .filter(|n| n.kind().ends_with("_decl_assignments"))
+        .flat_map(|list| assignments(list, src))
         .peekable();
     let Some(kind) = signal_kind_of(node) else {
         if first_token(node) == "supply1" {
@@ -359,8 +344,8 @@ fn extract_signals(
     let Some((_, first)) = names.peek().filter(|_| !node.has_error()) else {
         return Err(malformed_signal(&module.name, node, src));
     };
-    let dimension = first_node(node, "packed_dimension");
-    let width = dimension.and_then(|dim| dimension_width(dim, src));
+    let dimension = packed_dimension(node);
+    let width = dimension_width(dimension, src);
     // A shared type precedes the first name in a comma-separated list.
     let ty = start..first.start_byte();
     for (name, assignment) in names {
@@ -561,16 +546,6 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     Ok(parsed)
 }
 
-/// Retain unpacked dimensions and initializers after a port name. In
-/// either syntax the comma or the end of the node ends the declarator.
-fn declarator<'a>(name: Node, src: &'a str) -> &'a str {
-    let mut last = name;
-    while let Some(next) = last.next_sibling().filter(|n| n.kind() != ",") {
-        last = next;
-    }
-    &src[name.end_byte()..last.end_byte()]
-}
-
 impl VerilogModule {
     /// Bridge external names to the existing pins in a copy of the parsed source.
     /// Map each logical identifier consistently across header and body declarations.
@@ -641,16 +616,18 @@ impl VerilogModule {
                     replace(start..start, &format_args!("{direction} {raw} "));
                     continue;
                 };
-                let suffix = declarator(name, src);
-                let port = Port::new(alias, direction, ty.and_then(|n| extract_width(n, src)));
+                let end = port_suffix(name).last().unwrap_or(name).end_byte();
+                let width = dimension_width(ty.and_then(packed_dimension), src);
+                let port = Port::new(alias, direction, width);
                 let pin = ident(logical);
-                replace(start..name.end_byte() + suffix.len(), &port);
+                replace(start..end, &port);
                 if !existing.contains(identifier(logical)) {
                     let net = match ty.map(first_token) {
                         None => "wire",
                         Some("[" | "signed" | "unsigned") => "wire ",
                         _ => "",
                     };
+                    let suffix = &src[name.end_byte()..end];
                     let _ = writeln!(wires, "{net}{raw} {pin}{suffix};");
                 }
                 let alias = ident(&port.name);
