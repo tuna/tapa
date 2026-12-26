@@ -1,66 +1,63 @@
-# The Programming Model
+# The programming model
 
-**Purpose:** Understand the TAPA task-parallel programming model.
-
-**Prerequisites:** [Installation](../start/installation.md)
-
-TAPA uses C++ to express a task-parallel dataflow design. You describe the
-concurrency explicitly as a graph of tasks connected by typed streams and
-memory interfaces; TAPA does not infer parallelism from a sequential program.
-
----
+A TAPA program describes a graph of C++ tasks. Each task can make
+progress concurrently with its neighbors. The graph says **who can
+communicate**. The stream and memory operations say **when data moves**.
 
 ## Why this exists
 
-Writing FPGA accelerators traditionally requires either low-level RTL or
-fragile HLS pragmas that break when code is refactored. TAPA solves this by
-letting you describe the parallel structure of your design as a graph of C++
-functions. The compiler turns that graph into RTL automatically, while the same
-code runs natively on a CPU for simulation. You get the productivity of C++
-without giving up the ability to express fine-grained, concurrent hardware
-pipelines.
+Consider the [vector addition example](../start/first-run.md). One
+function reads values from memory. A second adds pairs. A third stores
+the sums. If the reader had to finish before the adder started, the
+intermediate storage would have to hold the whole input. Instead, the
+adder can take the first pair while the readers fetch later values.
 
----
+The programmer expresses that concurrency with task invocations. HLS
+schedules the operations inside a leaf. TAPA connects the resulting
+modules and builds the control logic for the graph.
 
 ## Mental model
 
-A TAPA design is a directed graph of tasks connected by streams and memory
-interfaces. Scalars are passed as function arguments.
+```text
+Host   ── tapa::invoke(VecAdd, path, …) ──► kernel boundary
 
-```
-Host
- │  tapa::invoke(TopTask, bitstream, mmap_args...)
- ▼
-Top-level task  ← orchestrates child tasks
- ├── spawns ──> Leaf task A  (writes to stream S)
- │                            stream S
- ├── spawns ──> Leaf task B  (reads stream S, writes to stream T)
- │                            stream T
- └── spawns ──> Leaf task C  (reads stream T, writes to mmap)
-                              mmap ──> DRAM
+        ┌────────────────── VecAdd ────────────────────────┐
+a ─────►│ Mmap2Stream ── a_q ──┐                           │
+        │                      Add ── c_q ── Stream2Mmap   ├──► c
+b ─────►│ Mmap2Stream ── b_q ──┘                           │
+        └──────────────────────────────────────────────────┘
 ```
 
-- The **host** calls `tapa::invoke`, passing the kernel function, a bitstream
-  path (empty for software simulation), and the kernel arguments.
-- The **top-level task** is the entry point selected by `tapa compile --top`.
-  For the default `xilinx-vitis` target, it is an upper-level task that declares
-  channels and launches children without doing computation itself.
-- **Leaf tasks** perform the actual computation. One leaf writes to a stream;
-  another reads from it. In this upper-level shape, streams flow between leaf
-  tasks rather than through the orchestration body.
+| Part | Responsibility |
+|---|---|
+| Host | Own the buffers, choose the execution backend, start the kernel and check results. |
+| Top task | Define the kernel boundary selected by `--top`. For the default `xilinx-vitis` target this is an upper task. |
+| Upper task | Declare channels and instantiate children. An upper task can contain other upper tasks. |
+| Leaf task | Perform arithmetic, memory accesses, loops and channel operations. |
+| Stream | Transfer ordered values from one writer to one reader. Each end can block. |
+| Memory map | Expose an addressable region. Independent tasks sharing a region must coordinate access. |
 
-All child tasks spawned by `tapa::task().invoke(...)` run **concurrently**. The
-top-level task returns only after every joined (not detached) child task has
-finished.
+### Follow one stall
 
----
+Suppose the writer is waiting for memory.
+
+1. The adder can still write until `c_q` fills.
+2. Its next blocking write waits for space. The adder eventually stops
+   consuming pairs.
+3. The input FIFOs fill and their readers of memory also stall.
+4. When the writer accepts another sum, the graph can make progress again.
+
+This propagation is **backpressure**. It is normal. A
+[deadlock](../troubleshoot/deadlocks-and-hangs.md) occurs when the
+remaining participants cannot satisfy each other's waits.
 
 ## Minimal correct example
 
-### Kernel file (`vadd.cpp`)
+The excerpts below are from the [complete runnable example](../start/first-run.md).
+Use [Lab 1](../tutorials/lab-01-vadd.md) to inspect each leaf's loop and
+check its element count.
 
-The top-level task `VecAdd` declares three streams, then launches four leaf
-tasks that run in parallel:
+### Kernel file (`vadd.cpp`)
 
 ```cpp
 void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
@@ -77,129 +74,83 @@ void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
 }
 ```
 
+Each call creates an instance. The two `Mmap2Stream` instances use
+different memory views and FIFOs. The order of the calls sets up the
+graph. It gives no guarantee about which instance will finish first.
+By default the group waits for every child to finish. See
+[detached tasks](tasks.md#detached-tasks) for the exception.
+
 ### Host file (`vadd-host.cpp`)
 
-The host calls `tapa::invoke` with the kernel function, the bitstream path, and
-the kernel arguments. When the bitstream path is empty (the default), TAPA runs
-software simulation:
-
 ```cpp
-#include <cstdint>
-#include <vector>
-
-#include <gflags/gflags.h>
-#include <tapa.h>
-
-void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
-            tapa::mmap<float> c, uint64_t n);
-
-DEFINE_string(bitstream, "", "Path to XO or xclbin file. Empty = software simulation.");
-
-int main(int argc, char* argv[]) {
-  gflags::ParseCommandLineFlags(&argc, &argv, true);
-
-  const uint64_t n = 1024;
-  std::vector<float, tapa::aligned_allocator<float>> a(n), b(n), c(n);
-  // ... fill a and b ...
-
-  int64_t kernel_time_ns = tapa::invoke(
-      VecAdd, FLAGS_bitstream,
-      tapa::read_only_mmap<const float>(a),
-      tapa::read_only_mmap<const float>(b),
-      tapa::write_only_mmap<float>(c),
-      n);
-}
+int64_t kernel_time_ns = tapa::invoke(
+    VecAdd, FLAGS_bitstream, tapa::read_only_mmap<const float>(a),
+    tapa::read_only_mmap<const float>(b), tapa::write_only_mmap<float>(c), n);
 ```
 
-The `--bitstream` flag is what controls which backend runs:
-- Omitted or empty → software simulation
-- `.xo` or `.zip` → fast cosimulation
-- `.xclbin` → Vitis hardware emulation if the xclbin was built for `hw_emu`,
-  on-board execution otherwise
-- `.vbin` → an Alveo V80 through SLASH, or SLASH simulation for a vbin linked
-  with `--sim` ([Alveo V80 with SLASH](../howto/v80.md))
-- a package from `tapa compile --aie-sim` → an AI Engine simulator ([AI
-  Engine Tasks](../howto/aie.md))
+The host supplies a backend path and describes the kernel's use of each
+buffer. The return value is the reported kernel time in nanoseconds.
+The example parses `--bitstream` into `FLAGS_bitstream`.
 
----
+| What the host passes | What runs |
+|---|---|
+| Empty path | [C++ software simulation](../howto/software-simulation.md) |
+| `.xo` or `.zip` containing supported RTL | [Fast RTL cosimulation](../howto/fast-cosim.md) |
+| `.xclbin` built for `hw_emu` | [Vitis hardware emulation](../howto/vitis-cosim.md) |
+| Hardware `.xclbin` | [An FPGA through XRT](../howto/build-and-run.md) |
+| `.vbin` | [Alveo V80 through SLASH](../howto/v80.md), or simulation for a package linked with `--sim` |
+| Package produced with `--aie-sim` | [An AI Engine simulator](../howto/aie.md) |
 
 ## Rules
 
-- Keep host and kernel code in separate translation units in the normal flow.
-  Pass only kernel sources to `tapa compile`; build the host with `tapa g++`.
-  For larger programs, see [Multi-File Designs](../howto/multi-file.md).
-- Each compilation selects exactly one top-level task with `--top`. The source
-  may also contain the child tasks and unrelated helper functions.
-- The top-level task is **called via `tapa::invoke` from the host**; never
-  called directly.
-- An upper-level task body **must contain only** channel declarations,
-  constants, local [sequences](../reference/api.md#tapaseq), `assert`s and
-  one `tapa::task().invoke(...)` chain. Scalar and mmap arguments may be
-  forwarded to children, but the upper task performs no computation.
-- Streams are passed **by reference** (`tapa::istream<T>&`,
-  `tapa::ostream<T>&`), and so is `tapa::async_mmap<T>&`. Passing a stream or
-  `async_mmap` by value is a compile error.
-- mmap arguments are passed **by value** (`tapa::mmap<T>`), not by reference.
-  An invoke hands a task the parent's own mmap parameter; `tapa analyze`
-  rejects a local copy of it, which names no port to wire.
-- Scalar arguments (plain C++ types such as `int`, `float`, `uint64_t`) are
-  passed by value, and `tapa analyze` rejects one taken by reference. A task
-  may modify its local copy, but that modification is not returned to the
-  host or parent; use an mmap or stream for results.
-  Integer constant expressions passed through task `.invoke(...)`, including
-  named `constexpr` and constant-initialized `const` integers, are converted to
-  the child scalar parameter type. A scoped enum constant can bind a parameter
-  of the same enum type, preserving its underlying bits.
-  Both integer constants and `tapa::seq` indices use the destination's
-  floating-point format (including `_Float16`, `__bf16`,
-  `float` and `double` where supported) or its fixed-point scale, rounding
-  and overflow modes. A graph constant can occupy up to 64 bits. For example,
-  binding `-3` to `tapa::fixed<13, 5>` gives the 13-bit pattern `0x1d00`.
-  Floating-point constants, including named `constexpr` and `const` values, are
-  rejected as invocation arguments.
-  Runtime scalar bindings must refer to a parent-task parameter and use the same
-  type (ignoring aliases and cv qualifiers) or equal-width non-boolean integer
-  types. A `tapa::u<W>`, `tapa::i<W>`, vendor equivalent or native
-  `_BitInt(W)` counts as a `W`-bit integer. Forwarding preserves every bit,
-  including the sign bit. For other conversions, pass matching scalar types
-  and convert inside a leaf task.
-  A `const` runtime parameter is not a compile-time constant.
-- Software simulation runs automatically when `tapa::invoke` receives an empty
-  bitstream path.
+Compile the host and kernel together for software simulation. Pass only
+kernel sources to `tapa analyze` or `tapa compile`. Select one top per
+compilation. See [multi-file designs](../howto/multi-file.md) for larger
+projects.
 
----
+| Argument | How a task receives it | How to return a result |
+|---|---|---|
+| Scalar such as `uint64_t n` | By value | A change is local. Send results through a FIFO or memory. |
+| `tapa::istream<T>&` or `tapa::ostream<T>&` | By reference | Write to the output endpoint. |
+| `tapa::mmap<T>` | By value, forwarding the parent's port | Write to a writable view. |
+| `tapa::async_mmap<T>&` | By reference | Drive the [request and response channels](async-mmap.md) from a leaf. |
+
+An upper task can declare channels, constants and local
+[sequences](../reference/api.md#tapaseq), use `assert`, and construct one
+task chain. A local copy of an `mmap` has no parent port to wire. Pass
+the parameter itself.
+
+### Binding scalars to a child
+
+- **Runtime values** must come from a parent parameter. Use the same type
+  (aliases and cv qualifiers are ignored) or equal-width non-Boolean
+  integers. `tapa::u<W>`, `tapa::i<W>`, their vendor equivalents and native
+  `_BitInt(W)` count as `W`-bit integers. Forwarding preserves every bit,
+  including the sign bit. Perform other conversions in a leaf.
+- **Integer constant expressions** can be literals, named `constexpr`
+  values or constant-initialized `const` integers. A scoped enum constant
+  can bind to the same enum type with its underlying bits intact. A
+  `const` runtime parameter remains a runtime value.
+- **Conversions** of integer constants and `tapa::seq` indices use the
+  destination floating-point format (including `_Float16`, `__bf16`,
+  `float` and `double` where supported) or fixed-point scale, rounding
+  and overflow modes. Binding `-3` to `tapa::fixed<13, 5>` gives
+  `0x1d00`. A graph constant can occupy up to 64 bits.
+- **Floating-point constants**, including named `constexpr` and `const`
+  values, are rejected as invocation arguments.
 
 ## Common mistakes
 
-### Wrong: calling the top-level task directly from host code
+<a id="wrong-calling-the-top-level-task-directly-from-host-code"></a>
+<a id="right-always-use-tapainvoke"></a>
 
-```cpp
-// WRONG as a host entry point — bypasses backend selection, device buffer
-// setup, and kernel-time reporting.
-VecAdd(tapa::mmap<const float>(a.data()), /* ... */);
-```
-
-### Right: always use `tapa::invoke`
-
-```cpp
-// RIGHT — works for software simulation, cosim, and on-board execution.
-tapa::invoke(VecAdd, FLAGS_bitstream,
-             tapa::read_only_mmap<const float>(a),
-             tapa::read_only_mmap<const float>(b),
-             tapa::write_only_mmap<float>(c),
-             n);
-```
-
-Which backend runs is decided by the bitstream path, as listed under
-[Minimal correct example](#minimal-correct-example) above.
-
----
+Calling `VecAdd(...)` directly bypasses runtime backend selection, device
+buffer setup and timing. Use `tapa::invoke` as the host entry point.
+Inside the graph, use `.invoke` on the task group. If two branches must
+run in a particular order, add a channel and define the handshake.
 
 ## See also
 
-- [Tasks](tasks.md)
-- [Streams](streams.md)
-- [Memory Access: mmap](mmap.md)
-- [Software Simulation](../howto/software-simulation.md)
-
-**Next step:** [The Compile Pipeline](compile-pipeline.md)
+Read [tasks](tasks.md) for the hierarchy rules, [streams](streams.md)
+for channel protocols, [memory maps](mmap.md) for buffer transfers, or
+[compilation stages](compile-pipeline.md) for the generated files.

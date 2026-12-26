@@ -1,59 +1,44 @@
-# Memory Access: async_mmap
+<a id="memory-access-async_mmap"></a>
 
-**Purpose:** Use async_mmap to overlap DRAM access latency with computation.
+# Asynchronous memory
 
-**Prerequisites:** [Memory Access: mmap](mmap.md)
+Use `tapa::async_mmap<T>&` when a task needs to issue another address
+before receiving the previous result. The task owns the schedule for
+five streams. It must also make progress on every outstanding request.
 
----
+<a id="why-this-exists"></a>
 
-## Why this exists
+## When to take control of requests
 
-`mmap` leaves memory transaction scheduling to Vitis HLS. HLS can pipeline
-and burst suitable access patterns, but `mmap` does not expose explicit
-request and response channels for you to schedule yourself.
+A plain [memory map](mmap.md) lets HLS schedule accesses and group
+suitable patterns into bursts. Explicit request control can help with
+irregular addresses or long memory latency. The extra control costs
+logic. Compare throughput and resource use on your target.
 
-`async_mmap` exposes the five AXI channels as individual streams. You can keep
-multiple requests outstanding and overlap address issuance with data receipt,
-which is useful for random access and other latency-sensitive patterns. As with
-any interface change, measure throughput and resource usage on your own design.
+<a id="mental-model-five-axi-channels"></a>
 
----
+## Five independent channels
 
-## Mental model: five AXI channels
+| Member | Direction at the task | One successful operation |
+|---|---|---|
+| `read_addr` | Write | Request an element or a range. |
+| `read_data` | Read | Receive one `T` in request order. |
+| `write_addr` | Write | Request a destination element or range. |
+| `write_data` | Write | Supply one `T` in request order. |
+| `write_resp` | Read | Acknowledge `unsigned(ack) + 1` written elements. |
 
-`async_mmap<T>` is a struct whose fields are streams corresponding to the five
-AXI channels:
+![Read addresses flow toward memory and read data returns. Write addresses and data flow toward memory and acknowledgments return.](../figures/tapa-async-mmap.drawio.svg)
 
-```cpp
-template <typename T>
-struct async_mmap {
-  using addr_t = int64_t;
-  using resp_t = uint8_t;
-
-  /* request */          read_addr;   // issue read requests
-  tapa::istream<T>      read_data;   // receive read data
-  /* request */          write_addr;  // issue write requests
-  tapa::ostream<T>      write_data;  // send write data
-  tapa::istream<resp_t> write_resp;  // receive write acknowledgments
-};
-```
-
-![async_mmap diagram](../figures/tapa-async-mmap.drawio.svg)
-
-A request on `read_addr` or `write_addr` is an element index (`i`, one
-element) or a `tapa::burst` (`{offset, n}`, `n` consecutive elements from
-`offset`). Data moves on `read_data` and `write_data` in request order.
-
-The key insight is that `read_addr` and `read_data` are decoupled: you can
-issue many requests into `read_addr` before any data arrives on `read_data`,
-hiding latency by keeping multiple requests in flight simultaneously.
-
----
+Addresses count **elements** of `T`. Send one index or a `tapa::burst`
+with `{offset, n}` for `n` consecutive elements. The address type is
+`int64_t` and the write response is `uint8_t`. See the
+[channel reference](../reference/api.md#async_mmap-channels) for signatures.
 
 ## Minimal correct example
 
-The pattern for overlapping read requests and responses in a single pipelined
-loop:
+Count requests and responses separately. In this leaf each request
+asks for exactly one float. The loop exits when it has stored every
+response, even if the last address went out much earlier.
 
 ```cpp
 void ReadKernel(tapa::async_mmap<float>& mem, tapa::mmap<float> result,
@@ -72,17 +57,17 @@ void ReadKernel(tapa::async_mmap<float>& mem, tapa::mmap<float> result,
 }
 ```
 
-Two loop counters (`i_req`, `i_resp`) track outstanding requests. Because both
-checks are non-blocking, the loop can issue a new address and receive a
-response in the same clock cycle.
-
----
+After an iteration, `i_req - i_resp` is the number of outstanding reads.
+If a request fails, `i_req` stays put so the loop can retry it. The
+response check runs independently. When both channels are ready, the
+pipelined loop can issue an address and accept data together.
 
 ## Writes must drain `write_resp`
 
-Writes coordinate three channels: `write_addr`, `write_data`, and
-`write_resp`. Extend the two-counter loop so issue and drain both progress
-every cycle:
+A write needs an address, data and an acknowledgment. This leaf checks
+that the input is present and **both** output channels have space before
+consuming any value. It checks acknowledgments even on iterations that
+cannot issue a write.
 
 ```cpp
 void WriteKernel(tapa::async_mmap<float>& mem,
@@ -103,28 +88,27 @@ void WriteKernel(tapa::async_mmap<float>& mem,
 }
 ```
 
-Before issuing a write, all three preconditions must hold: the input stream
-must have data, and neither the address nor the data channel may be full.
-Checking them together prevents partial commits. `write_resp` must be drained
-even when the count is unused: once its FIFO fills, the hardware stops
-accepting new write addresses and the kernel deadlocks. Splitting writes and
-response drain into separate loops risks the same deadlock if the FIFO fills
-before all writes are issued. Because `ack` encodes `burst_length - 1`, one
-response can acknowledge a whole coalesced burst, hence
-`i_resp += unsigned(ack) + 1`.
+A write response encodes the number of completed elements minus one.
+For example, acknowledgments of `3` and `0` cover five elements. The
+two checks must run together. If you issue all writes before draining
+responses, a full response FIFO can stop further requests and deadlock
+the task.
 
----
+[Lab 2](../tutorials/lab-02-async-mmap.md) shows how to count both sides
+with a real trace.
 
 ## Sequential accesses and bursts
 
 A burst request names a whole range at once, so the loop issues one request
-per range instead of one per element:
+per range. Advance the request index only when the channel accepts it.
 
 ```cpp
-mem.read_addr.try_write({i_req, len});  // len elements from i_req
+if (mem.read_addr.try_write({i_req, len})) {
+  i_req += len;
+}
 ```
 
-Use a nonnegative length below 2^32. A zero-length request transfers
+Use a nonnegative length below 2³². A zero-length request transfers
 no data. Data moves at up to one element per cycle. The PL bridge splits
 requests at 4 KiB boundaries and at 256 elements. It merges consecutive
 pieces into AXI bursts within those same limits.
@@ -144,9 +128,9 @@ requests. Software simulation serves host memory element by element and
 can group writes to unrelated addresses in one response. Count acknowledged
 elements without relying on how hardware or simulation groups them.
 
----
-
 ## Rules
+
+### Element layout
 
 - `async_mmap<T>` must be passed **by reference** (`async_mmap<T>&`). Passing
   by value is a compile error.
@@ -164,6 +148,9 @@ elements without relying on how hardware or simulation groups them.
   lanes starting at bits 0, 32, 64 and 96. The values of unused padding
   bits are unspecified. An ordinary PL [stream](../reference/api.md#streams)
   packs the same four lanes into 68 bits.
+
+### Port ownership and progress
+
 - Channel operations (`try_read`/`try_write` on the five streams) are
   **leaf-task only**. An upper-level task may accept an `async_mmap<T>&`
   parameter and hand it to **one** port of one child task without operating
@@ -187,6 +174,8 @@ elements without relying on how hardware or simulation groups them.
   you requested: unread data stall the read channel every sharer uses (see
   [Shared mmap](mmap.md#shared-mmap)).
 
+### Blocking operations and fences
+
 ```admonish warning
 A PL task can deadlock even without a loop. HLS may schedule a blocking
 read from `read_data` before the first write to `read_addr` or in the
@@ -207,46 +196,18 @@ For a blocking write of one element, send the address and data, call
 In pipelined loops, use the non-blocking patterns above unless you have
 checked the channel dependencies.
 
----
-
 ## Common mistakes
 
-**Wrong** — `async_mmap` passed by value (compile error):
-
-```cpp
-void Kernel(tapa::async_mmap<float> mem) { /* ... */ }  // missing &
-```
-
-**Right** — `async_mmap` passed by reference:
-
-```cpp
-void Kernel(tapa::async_mmap<float>& mem) { /* ... */ }
-```
-
-**Risky** — blocking read inside the two-counter pipelined loop:
-
-```cpp
-// Can prevent further address issuance while no data is available.
-float val = mem.read_data.read();
-```
-
-**Preferred** — non-blocking read with availability check:
-
-```cpp
-float val;
-if (mem.read_data.try_read(val)) {
-  // process val
-}
-```
-
----
+| Symptom | Next check |
+|---|---|
+| Compilation fails at the parameter | Spell it `tapa::async_mmap<float>& mem`. A plain `mmap` passes by value. |
+| Only longer writes hang | Keep draining `write_resp` and add `ack + 1` to the completed element count. |
+| A loop stalls before it issues all addresses | Check for blocking reads. Use `try_read` and only advance on success. |
+| A different task sharing the memory hangs | Inspect [undrained read responses](mmap.md#avoid-a-shared-read-stall) across all sharing tasks. |
 
 ## See also
 
-- [Lab 2: High-Bandwidth Memory](../tutorials/lab-02-async-mmap.md)
-- [Performance Tuning](../howto/performance-tuning.md)
-- [C++ API](../reference/api.md)
-
----
-
-**Next step:** [Software Simulation](../howto/software-simulation.md)
+- [Trace the request counts in Lab 2](../tutorials/lab-02-async-mmap.md)
+- [Measure throughput](../howto/performance-tuning.md)
+- [Look up the C++ API](../reference/api.md)
+- [Follow the compilation stages](compile-pipeline.md)
