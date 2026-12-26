@@ -49,7 +49,7 @@ pub(super) fn child_memory_lanes<'a, 'rtl>(
             wires,
             interface: child_memory_interface(child, &slave.port, channel),
             prefix: if shared_ids.is_some() {
-                m_axi::crossbar_slave_prefix(parent, index, &wires.reserved_axi)
+                wires.slave(parent, index)
             } else {
                 direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
             },
@@ -232,7 +232,7 @@ impl ChildMmap<'_> {
                         });
                     let mut name = tapa_ir::async_mmap_bridge_instance_name(bus);
                     if self.shared_ids.is_some() {
-                        name = m_axi::private_name(name, &self.wires.reserved_axi);
+                        name = self.wires.private_axi(name);
                     }
                     bridge.instantiate(
                         parent,

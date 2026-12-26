@@ -119,41 +119,49 @@ fn wire_prefixes(
     mut bases: Vec<String>,
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
-    fn pins(module: Option<&VerilogModule>) -> impl Iterator<Item = &str> {
-        module.into_iter().flat_map(VerilogModule::declared_names)
+    let mut wires = WirePrefixes::default();
+    // Only names containing "__" can start with a private stem or
+    // a child wire base. Inspect the physical declarations only once.
+    let mut fixed = Vec::new();
+    // Numbered masters end in `_<index>`, never `_s<index>` or `_ring`.
+    for port in &task.ports {
+        if (port.name.contains("_s") || port.name.ends_with("_ring"))
+            && (port.ring.is_some() || port.cat.is_mmap_like() && port.chan_count.is_none())
+        {
+            wires.reserved_axi.insert(m_axi::wire_prefix(&port.name));
+        }
+        let pin = rtl_array_name(&port.name);
+        if pin.contains("__") {
+            fixed.push(pin);
+        }
     }
-    let reserved_axi =
-        m_axi::reserved_names(task, pins(module).chain(bases.iter().map(String::as_str)));
-    // Only names containing "__" can start with a private stem or a "child__" base.
-    let ports = task.ports.iter().map(|port| &port.name);
-    let fixed: Vec<_> = ports
-        .chain(task.fifos.keys())
-        .map(|n| rtl_array_name(n))
-        .chain(pins(module).map(Cow::Borrowed))
-        .filter(|name| name.contains("__"))
-        .collect();
-    let names = fixed
-        .iter()
-        .map(AsRef::as_ref)
-        .chain(bases.iter().map(String::as_str));
+    let children = bases.iter().map(String::as_str);
+    for name in module.into_iter().flat_map(VerilogModule::declared_names) {
+        wires.reserve_axi(name);
+        if name.contains("__") {
+            fixed.push(Cow::Borrowed(name));
+        }
+    }
+    for name in &bases {
+        wires.reserve_axi(name);
+    }
+    let fifos = task.fifos.keys().map(|name| rtl_array_name(name));
+    fixed.extend(fifos.filter(|name| name.contains("__")));
+    let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
     let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
-    let control = fresh("__tapa_control_");
-    let axi = fresh("__tapa_axi_");
-    let child = fresh("__tapa_child_");
-    // A private FIFO uses `<memory>_<channel>__<pin>`. A declaration
-    // can claim a pin, a child can own the double-underscore prefix and
-    // a local stream ending in an underscore can claim the whole bundle.
-    let reserved_bridges = names
+    wires.control = fresh("__tapa_control_");
+    wires.axi = fresh("__tapa_axi_");
+    // A pin, child or local queue can own part of `<base>_<channel>__<pin>`.
+    wires.reserved_bridges = names
         .clone()
         .filter_map(|name| name.rsplit_once("__").map(|(base, _)| base))
-        .chain(bases.iter().map(String::as_str))
+        .chain(children)
         .chain(task.fifos.keys().filter_map(|name| name.strip_suffix('_')))
         .filter_map(async_mmap::bridge_owner)
         .map(sanitize_array_name)
         .collect();
     // Keep public AXIS pins, child instances and local FIFO names fixed.
     // Only the adapter and its element stream belong to codegen.
-    let mut plios = BTreeMap::new();
     let queued = LazyCell::new(|| {
         task.fifos
             .iter()
@@ -191,9 +199,12 @@ fn wire_prefixes(
             if occupied {
                 adapter = format!("{stream}_axis");
             }
-            plios.insert(port.name.clone(), PrivatePlio { stream, adapter });
+            wires
+                .plios
+                .insert(port.name.clone(), PrivatePlio { stream, adapter });
         }
     }
+    let child = fresh("__tapa_child_");
     // Check whole wire bases. `worker`'s `_x` and `worker_`'s `x` otherwise
     // name the same net. For disjoint bases only the last one preceding
     // a fixed name in lexical order could be its prefix.
@@ -203,7 +214,9 @@ fn wire_prefixes(
     bases.sort_unstable();
     let needs_escape = bases.windows(2).any(|pair| pair[1].starts_with(&pair[0]))
         || bases.iter().any(|base| {
-            base.starts_with('$') || base.starts_with(&control) || base.starts_with(&axi)
+            base.starts_with('$')
+                || base.starts_with(&wires.control)
+                || base.starts_with(&wires.axi)
         })
         || fixed.iter().any(|name| {
             let end = bases.partition_point(|base| base.as_str() <= name.as_ref());
@@ -211,15 +224,10 @@ fn wire_prefixes(
                 .last()
                 .is_some_and(|base| name.starts_with(base))
         });
-    let child = if needs_escape { child } else { String::new() };
-    WirePrefixes {
-        child,
-        control,
-        axi,
-        reserved_axi,
-        reserved_bridges,
-        plios,
+    if needs_escape {
+        wires.child = child;
     }
+    wires
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
@@ -324,7 +332,7 @@ pub fn instrument_task(
         &wires,
     )?;
     if let Some(mut pins) = pins {
-        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires.reserved_axi)?;
+        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires)?;
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
         }
