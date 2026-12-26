@@ -5,7 +5,7 @@ mod package;
 mod vbin;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::Serialize;
+use serde::ser::{SerializeMap as _, Serializer as _};
 
 use super::{remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
@@ -294,27 +294,12 @@ fn finish_link(
         vbin::rewrite_clock(&output, recorded_hz)?;
     }
 
-    let metrics = LinkMetrics {
-        platform: job.platform.name,
-        shell_type: job.platform.shell,
-        requested_mhz: job.target_mhz,
-        recorded_mhz: hz_to_mhz(recorded_hz),
-        routed: timing.as_ref().map(|(routed, fixed)| RoutedMetrics {
-            kernel_wns_ns: routed.kernel.wns_ns,
-            kernel_fmax_mhz: routed.kernel.fmax_mhz,
-            timing_closed: routed.kernel.wns_ns >= 0.0,
-            fixed_domain_wns_ns: *fixed,
-            timing_report: &routed.report,
-        }),
-    };
-    let mut bytes = serde_json::to_vec_pretty(&metrics)?;
-    bytes.push(b'\n');
-    stage_file(work.join(METRICS_NAME), bytes.as_slice())?;
-
+    let kernel_mhz = hz_to_mhz(recorded_hz);
+    stage_metrics(work, job, kernel_mhz, timing.as_ref())?;
     Ok(LinkOutput {
         bitstream: output,
-        requested_mhz: metrics.requested_mhz,
-        recorded_mhz: metrics.recorded_mhz,
+        requested_mhz: job.target_mhz,
+        recorded_mhz: kernel_mhz,
         timing: timing.map(|(routed, _)| routed),
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
@@ -399,23 +384,30 @@ fn hz_to_mhz(hz: u64) -> f64 {
 
 /// Both modes record the requested and actual clocks. Only hardware
 /// provides the routed kernel and fixed domain measurements.
-#[derive(Debug, Serialize)]
-struct LinkMetrics<'a> {
-    platform: &'static str,
-    shell_type: &'static str,
-    requested_mhz: u32,
+fn stage_metrics(
+    work: &Utf8Path,
+    job: &SlashLinkJob,
     recorded_mhz: f64,
-    #[serde(flatten)]
-    routed: Option<RoutedMetrics<'a>>,
-}
-
-#[derive(Debug, Serialize)]
-struct RoutedMetrics<'a> {
-    kernel_wns_ns: f64,
-    kernel_fmax_mhz: f64,
-    timing_closed: bool,
-    fixed_domain_wns_ns: f64,
-    timing_report: &'a Utf8Path,
+    timing: Option<&(RoutedTiming, f64)>,
+) -> Result<()> {
+    let mut bytes = Vec::new();
+    let mut writer = serde_json::Serializer::pretty(&mut bytes);
+    let mut metrics = writer.serialize_map(None)?;
+    metrics.serialize_entry("platform", job.platform.name)?;
+    metrics.serialize_entry("shell_type", job.platform.shell)?;
+    metrics.serialize_entry("requested_mhz", &job.target_mhz)?;
+    metrics.serialize_entry("recorded_mhz", &recorded_mhz)?;
+    if let Some((routed, fixed_wns_ns)) = timing {
+        metrics.serialize_entry("kernel_wns_ns", &routed.kernel.wns_ns)?;
+        metrics.serialize_entry("kernel_fmax_mhz", &routed.kernel.fmax_mhz)?;
+        metrics.serialize_entry("timing_closed", &(routed.kernel.wns_ns >= 0.0))?;
+        metrics.serialize_entry("fixed_domain_wns_ns", fixed_wns_ns)?;
+        metrics.serialize_entry("timing_report", &routed.report)?;
+    }
+    metrics.end()?;
+    bytes.push(b'\n');
+    stage_file(work.join(METRICS_NAME), bytes.as_slice())?;
+    Ok(())
 }
 
 fn slash_error(detail: impl Into<String>) -> XilinxError {
