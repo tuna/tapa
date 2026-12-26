@@ -1,5 +1,6 @@
 //! `.xo` archive redaction for reproducible builds.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
@@ -12,11 +13,15 @@ use zip::write::SimpleFileOptions;
 use crate::error::{Result, XilinxError};
 
 fn redact_rpt(text: &str) -> String {
-    redact_cpp_paths(&crate::tools::hls::report::normalize_hls_report_text(text))
+    let report = crate::tools::hls::report::normalize_hls_report_text(text);
+    match redact_cpp_paths(&report) {
+        Cow::Borrowed(_) => report,
+        Cow::Owned(redacted) => redacted,
+    }
 }
 
 fn redact_xml_payload(text: &str) -> String {
-    redact_xml_event_based(text).unwrap_or_else(|_| redact_cpp_paths(text))
+    redact_xml_event_based(text).unwrap_or_else(|_| redact_cpp_paths(text).into_owned())
 }
 
 fn redact_xml_event_based(text: &str) -> std::result::Result<String, quick_xml::Error> {
@@ -25,28 +30,22 @@ fn redact_xml_event_based(text: &str) -> std::result::Result<String, quick_xml::
     let mut reader = quick_xml::Reader::from_str(text);
     let mut writer = quick_xml::Writer::new(Vec::with_capacity(text.len()));
     let mut timestamps = Vec::new();
+    let mut clean = BytesStart::new("");
     let mut pending = String::new();
     loop {
-        let mut event = reader.read_event()?;
-        // A path can contain XML references. Join the entire text node
+        // References can split a path. Coalesce the entire text node
         // before unescaping, redacting and escaping it exactly once.
-        match &event {
-            Event::Text(t) => {
-                pending.push_str(&t.xml10_content());
-                continue;
+        let mut event = loop {
+            match reader.read_event()? {
+                Event::Text(t) => pending.push_str(&t.xml10_content()),
+                Event::GeneralRef(r) => pending.extend(["&", r.as_ref(), ";"]),
+                event => break event,
             }
-            Event::GeneralRef(r) => {
-                pending.push('&');
-                pending.push_str(r);
-                pending.push(';');
-                continue;
-            }
-            _ => {}
-        }
+        };
         if !pending.is_empty() {
             let content = quick_xml::escape::unescape(&pending)?;
             let redacted = if timestamps.last() == Some(&true) {
-                "1980-01-01T00:00:00Z".to_string()
+                Cow::Borrowed("1980-01-01T00:00:00Z")
             } else {
                 redact_cpp_paths(&content)
             };
@@ -61,9 +60,9 @@ fn redact_xml_event_based(text: &str) -> std::result::Result<String, quick_xml::
                     e.name().as_ref(),
                     "xilinx:coreCreationDateTime" | "coreCreationDateTime"
                 ));
-                redact_element_attrs(e);
+                redact_element_attrs(e, &mut clean);
             }
-            Event::Empty(e) => redact_element_attrs(e),
+            Event::Empty(e) => redact_element_attrs(e, &mut clean),
             Event::End(_) => {
                 timestamps.pop();
             }
@@ -74,8 +73,8 @@ fn redact_xml_event_based(text: &str) -> std::result::Result<String, quick_xml::
     Ok(String::from_utf8(writer.into_inner()).unwrap_or_default())
 }
 
-fn redact_element_attrs(elem: &mut BytesStart<'_>) {
-    let mut clean = BytesStart::new(elem.name().as_ref().to_owned());
+fn redact_element_attrs<'a>(elem: &mut BytesStart<'a>, clean: &'a mut BytesStart<'_>) {
+    clean.clear_attributes().set_name(elem.name().as_ref());
     for attr in elem.attributes().flatten() {
         let key = attr.key.as_ref();
         let value = attr
@@ -88,28 +87,24 @@ fn redact_element_attrs(elem: &mut BytesStart<'_>) {
         };
         clean.push_attribute((key, redacted));
     }
-    *elem = clean;
+    *elem = clean.borrow();
 }
 
 fn redact_source_location(text: &str) -> &str {
     // Attributes can contain a whole path with spaces.
-    for marker in ["rootfscpp/", "cpp/"] {
-        if let Some((start, _)) = text
-            .rmatch_indices(marker)
-            .find(|&(i, _)| i == 0 || text[..i].ends_with('/'))
-        {
-            return &text[start..];
-        }
-    }
-    text
+    ["rootfscpp/", "cpp/"]
+        .into_iter()
+        .flat_map(|marker| text.rmatch_indices(marker))
+        .find(|&(i, _)| i == 0 || text[..i].ends_with('/'))
+        .map_or(text, |(start, _)| &text[start..])
 }
 
-fn redact_cpp_paths(text: &str) -> String {
+fn redact_cpp_paths(text: &str) -> Cow<'_, str> {
     use std::sync::LazyLock;
     static CPP_PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"[^\s<>"|]*/((?:rootfs)?cpp/)"#).expect("static regex compiles")
     });
-    CPP_PATH.replace_all(text, "$1").into_owned()
+    CPP_PATH.replace_all(text, "$1")
 }
 
 /// Rewrite a `.xo` ZIP in place so two invocations on the same inputs
