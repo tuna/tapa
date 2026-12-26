@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 use typed_builder::TypedBuilder;
@@ -36,34 +35,13 @@ pub struct ControlTile {
     pub reply: u32,
 }
 
-/// Reads `name` among the reports of the graph compiled in `graph_dir`.
-/// aiecompiler writes no DMA or lock report for a graph without buffers: one
-/// that is absent reads as empty.
-fn read_optional_report<T: DeserializeOwned + Default>(
-    graph_dir: &Utf8Path,
-    name: &str,
-) -> Result<(Utf8PathBuf, T)> {
-    match read_report(graph_dir, name) {
-        Err(XilinxError::AieReportIo { path, source })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            Ok((path, T::default()))
-        }
-        report => report,
-    }
-}
-
 /// The tiles of the graph compiled in `graph_dir` that the PL controller
 /// writes: each kernel's, reached through its packet controller
 /// `control_<kernel>` (see `graph`), ordered by tile.
 pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
     let report = read_report_with_control(graph_dir, true)?;
-    let (path, switching) =
-        read_report::<PacketSwitching>(graph_dir, "packet_switching_report.json")?;
-    let parse_error = |detail: String| XilinxError::AieReportParse {
-        path: path.clone(),
-        detail,
-    };
+    let (switching, parse_error) =
+        read_report::<PacketSwitching>(graph_dir, "packet_switching_report.json", None)?;
     // Each packet controller's packet ids: [in, out].
     let mut ids = BTreeMap::<&str, [Option<u32>; 2]>::new();
     for entry in &switching.internal {
@@ -185,16 +163,13 @@ pub fn reset_steps(graph_dir: &Utf8Path, tiles: &[ControlTile]) -> Result<Vec<Re
         }
     };
 
-    let (path, dma) = read_optional_report::<DmaLocks>(graph_dir, "dma_lock_report.json")?;
+    let (dma, invalid) = read_report(graph_dir, "dma_lock_report.json", Some(DmaLocks::default()))?;
     // (tile, channel control address) → the channel's first descriptor.
     let mut channels = BTreeMap::new();
     for (base, ports) in [(DMA_S2MM_CONTROL, dma.s2mm), (DMA_MM2S_CONTROL, dma.mm2s)] {
         for port in ports {
             let name = &port.kernel_port.name;
-            let parse_error = |detail: &str| XilinxError::AieReportParse {
-                path: path.clone(),
-                detail: format!("`{name}` {detail}"),
-            };
+            let parse_error = |detail: &str| invalid(format!("`{name}` {detail}"));
             let (first, rest) = port
                 .buffer_info
                 .split_first()
@@ -221,23 +196,24 @@ pub fn reset_steps(graph_dir: &Utf8Path, tiles: &[ControlTile]) -> Result<Vec<Re
         }
     }
 
-    let (path, report) =
-        read_optional_report::<LockAllocation>(graph_dir, "lock_allocation_report.json")?;
+    let (report, invalid) = read_report(
+        graph_dir,
+        "lock_allocation_report.json",
+        Some(LockAllocation::default()),
+    )?;
     let mut locks = BTreeSet::new();
     for port in report.kernels.into_iter().flat_map(|kernel| kernel.ports) {
         for lock in port.locks {
             if lock.name.starts_with("LOCK_RTP_") {
                 continue;
             }
-            let tile =
-                lock_tile(&lock.name, lock.id).ok_or_else(|| XilinxError::AieReportParse {
-                    path: path.clone(),
-                    detail: format!(
-                        "lock `{}` (id {}) of `{}` is not `LOCK_<column>_<row>_<id>_<n>` \
+            let tile = lock_tile(&lock.name, lock.id).ok_or_else(|| {
+                invalid(format!(
+                    "lock `{}` (id {}) of `{}` is not `LOCK_<column>_<row>_<id>_<n>` \
                          with an AIE1 lock id",
-                        lock.name, lock.id, port.name
-                    ),
-                })?;
+                    lock.name, lock.id, port.name
+                ))
+            })?;
             reach(tile, &port.name)?;
             locks.insert((tile, lock.id));
         }

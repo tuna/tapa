@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 pub use tapa_ir::aie::package::AieTile;
@@ -96,9 +96,8 @@ pub fn read_mapping(
 /// Read a graph report, excluding the reserved PL-control PLIOs (`tapa_ctrl`
 /// and its return `tapa_ctrl_ret`) when present.
 pub fn read_report_with_control(graph_dir: &Utf8Path, exclude_control: bool) -> Result<AieReport> {
-    let (path, compiler) = read_report(graph_dir, "compiler_report.json")?;
-    let (plio_map, kernels) = parse_compiler(compiler, exclude_control)
-        .map_err(|detail| XilinxError::AieReportParse { path, detail })?;
+    let (compiler, invalid) = read_report(graph_dir, "compiler_report.json", None)?;
+    let (plio_map, kernels) = parse_compiler(compiler, exclude_control).map_err(invalid)?;
 
     let mut per_kernel = BTreeMap::new();
     for (name, tile) in kernels {
@@ -125,18 +124,29 @@ pub fn read_report_with_control(graph_dir: &Utf8Path, exclude_control: bool) -> 
     })
 }
 
-/// Read one aiecompiler JSON report, retaining its path for diagnostics.
+/// Read a vendor report and keep its path with its validation errors.
+/// A graph without buffers may omit the DMA and lock reports.
 pub(super) fn read_report<T: DeserializeOwned>(
     graph_dir: &Utf8Path,
     name: &str,
-) -> Result<(Utf8PathBuf, T)> {
+    missing: Option<T>,
+) -> Result<(T, impl Fn(String) -> XilinxError)> {
     let path = graph_dir.join("Work/reports").join(name);
-    let text = read_text(&path)?;
-    let report = serde_json::from_str(&text).map_err(|source| XilinxError::AieReportJson {
+    let report = match (read_text(&path), missing) {
+        (Err(XilinxError::AieReportIo { source, .. }), Some(empty))
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            empty
+        }
+        (text, _) => serde_json::from_str(&text?).map_err(|source| XilinxError::AieReportJson {
+            path: path.clone(),
+            source,
+        })?,
+    };
+    Ok((report, move |detail| XilinxError::AieReportParse {
         path: path.clone(),
-        source,
-    })?;
-    Ok((path, report))
+        detail,
+    }))
 }
 
 fn read_text(path: &Utf8Path) -> Result<String> {
