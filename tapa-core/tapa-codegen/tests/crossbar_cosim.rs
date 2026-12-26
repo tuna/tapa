@@ -89,23 +89,42 @@ endmodule
 /// bytes from `BASE` in each of `CHANS` channels `CHAN_BYTES` apart), and
 /// reads each back, stalling at random; it stops the simulation on a wrong
 /// beat.
-const MASTER: &str = "
-module axi_master_model #(
-  parameter [31:0] SEED = 1, parameter [63:0] BASE = 0, parameter [63:0] REGION = 4096,
-  parameter [63:0] CHANS = 1, parameter [63:0] CHAN_BYTES = 0
-) (
+fn master_task(name: &str, seed: u32, base: u64, chans: u64, chan_bytes: u64) -> String {
+    format!(
+        "module {name}(
   input wire ap_clk, input wire ap_rst_n, input wire ap_start,
   output wire ap_done, output wire ap_idle, output wire ap_ready, input wire [63:0] mem_offset,
-  output reg [63:0] m_axi_mem_AWADDR, output reg [7:0] m_axi_mem_AWLEN,
-  input wire m_axi_mem_AWREADY, output reg m_axi_mem_AWVALID,
+  output reg [63:0] m_axi_mem_AWADDR, output wire [1:0] m_axi_mem_AWBURST,
+  output wire m_axi_mem_AWID, output reg [7:0] m_axi_mem_AWLEN, input wire m_axi_mem_AWREADY,
+  output wire [2:0] m_axi_mem_AWSIZE, output reg m_axi_mem_AWVALID,
   output reg [31:0] m_axi_mem_WDATA, output reg m_axi_mem_WLAST, input wire m_axi_mem_WREADY,
-  output reg m_axi_mem_WVALID,
-  input wire m_axi_mem_BID, output reg m_axi_mem_BREADY, input wire m_axi_mem_BVALID,
-  output reg [63:0] m_axi_mem_ARADDR, output reg [7:0] m_axi_mem_ARLEN,
-  input wire m_axi_mem_ARREADY, output reg m_axi_mem_ARVALID,
+  output wire [3:0] m_axi_mem_WSTRB, output reg m_axi_mem_WVALID,
+  input wire m_axi_mem_BID, output reg m_axi_mem_BREADY, input wire [1:0] m_axi_mem_BRESP,
+  input wire m_axi_mem_BVALID,
+  output reg [63:0] m_axi_mem_ARADDR, output wire [1:0] m_axi_mem_ARBURST,
+  output wire m_axi_mem_ARID, output reg [7:0] m_axi_mem_ARLEN, input wire m_axi_mem_ARREADY,
+  output wire [2:0] m_axi_mem_ARSIZE, output reg m_axi_mem_ARVALID,
   input wire [31:0] m_axi_mem_RDATA, input wire m_axi_mem_RID, input wire m_axi_mem_RLAST,
-  output reg m_axi_mem_RREADY, input wire m_axi_mem_RVALID
+  output reg m_axi_mem_RREADY, input wire [1:0] m_axi_mem_RRESP, input wire m_axi_mem_RVALID
 );
+  assign m_axi_mem_AWBURST = 2'd1;
+  assign m_axi_mem_ARBURST = 2'd1;
+  assign m_axi_mem_AWSIZE = 3'd2;
+  assign m_axi_mem_ARSIZE = 3'd2;
+  assign m_axi_mem_AWID = 1'b0;
+  assign m_axi_mem_ARID = 1'b0;
+  assign m_axi_mem_WSTRB = 4'hf;
+
+  localparam [31:0] SEED = {seed};
+  localparam [63:0] BASE = {base}, REGION = 4096, CHANS = {chans}, CHAN_BYTES = {chan_bytes};
+{BURST_WORKER}
+endmodule
+"
+    )
+}
+
+// The worker checks every response against its own address and pass.
+const BURST_WORKER: &str = r#"
   localparam [31:0] BURSTS = 60;
   reg [31:0] lfsr = SEED;
   wire [31:0] next = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
@@ -153,7 +172,7 @@ module axi_master_model #(
           m_axi_mem_BREADY <= next[3];
           if (m_axi_mem_BREADY && m_axi_mem_BVALID) begin
             m_axi_mem_BREADY <= 0;
-            if (m_axi_mem_BID != 0) begin $display(\"FAIL: BID %0d\", m_axi_mem_BID); $fatal; end
+            if (m_axi_mem_BID != 0) begin $display("FAIL: BID %0d", m_axi_mem_BID); $fatal; end
             state <= 5;
           end
         end
@@ -167,7 +186,7 @@ module axi_master_model #(
           if (m_axi_mem_RREADY && m_axi_mem_RVALID) begin
             if (m_axi_mem_RDATA != value(addr + beat * 4, pass) || m_axi_mem_RID != 0
                 || m_axi_mem_RLAST != (beat == len - 1)) begin
-              $display(\"FAIL: SEED %0h read %h at %h, beat %0d of %0d\", SEED, m_axi_mem_RDATA,
+              $display("FAIL: SEED %0h read %h at %h, beat %0d of %0d", SEED, m_axi_mem_RDATA,
                        addr + beat * 4, beat, len);
               $fatal;
             end
@@ -184,8 +203,7 @@ module axi_master_model #(
       endcase
     end
   end
-endmodule
-";
+"#;
 
 /// The memory: per channel, with random stalls; it returns write responses
 /// and read beats of different IDs out of order, each ID's in order, and
@@ -335,53 +353,6 @@ int main(int argc, char** argv) {
 }
 "#;
 
-/// A task named `name` driving the memory through `axi_master_model`.
-fn master_task(name: &str, seed: u32, base: u64, chans: u64, chan_bytes: u64) -> String {
-    format!(
-        "module {name}(
-  input wire ap_clk, input wire ap_rst_n, input wire ap_start,
-  output wire ap_done, output wire ap_idle, output wire ap_ready, input wire [63:0] mem_offset,
-  output wire [63:0] m_axi_mem_AWADDR, output wire [1:0] m_axi_mem_AWBURST,
-  output wire m_axi_mem_AWID, output wire [7:0] m_axi_mem_AWLEN, input wire m_axi_mem_AWREADY,
-  output wire [2:0] m_axi_mem_AWSIZE, output wire m_axi_mem_AWVALID,
-  output wire [31:0] m_axi_mem_WDATA, output wire m_axi_mem_WLAST, input wire m_axi_mem_WREADY,
-  output wire [3:0] m_axi_mem_WSTRB, output wire m_axi_mem_WVALID,
-  input wire m_axi_mem_BID, output wire m_axi_mem_BREADY, input wire [1:0] m_axi_mem_BRESP,
-  input wire m_axi_mem_BVALID,
-  output wire [63:0] m_axi_mem_ARADDR, output wire [1:0] m_axi_mem_ARBURST,
-  output wire m_axi_mem_ARID, output wire [7:0] m_axi_mem_ARLEN, input wire m_axi_mem_ARREADY,
-  output wire [2:0] m_axi_mem_ARSIZE, output wire m_axi_mem_ARVALID,
-  input wire [31:0] m_axi_mem_RDATA, input wire m_axi_mem_RID, input wire m_axi_mem_RLAST,
-  output wire m_axi_mem_RREADY, input wire [1:0] m_axi_mem_RRESP, input wire m_axi_mem_RVALID
-);
-  assign m_axi_mem_AWBURST = 2'd1;
-  assign m_axi_mem_ARBURST = 2'd1;
-  assign m_axi_mem_AWSIZE = 3'd2;
-  assign m_axi_mem_ARSIZE = 3'd2;
-  assign m_axi_mem_AWID = 1'b0;
-  assign m_axi_mem_ARID = 1'b0;
-  assign m_axi_mem_WSTRB = 4'hf;
-  axi_master_model #(.SEED({seed}), .BASE({base}), .REGION(4096), .CHANS({chans}),
-                     .CHAN_BYTES({chan_bytes})) model (
-    .ap_clk(ap_clk), .ap_rst_n(ap_rst_n), .ap_start(ap_start), .ap_done(ap_done),
-    .ap_idle(ap_idle), .ap_ready(ap_ready), .mem_offset(mem_offset),
-    .m_axi_mem_AWADDR(m_axi_mem_AWADDR), .m_axi_mem_AWLEN(m_axi_mem_AWLEN),
-    .m_axi_mem_AWREADY(m_axi_mem_AWREADY), .m_axi_mem_AWVALID(m_axi_mem_AWVALID),
-    .m_axi_mem_WDATA(m_axi_mem_WDATA), .m_axi_mem_WLAST(m_axi_mem_WLAST),
-    .m_axi_mem_WREADY(m_axi_mem_WREADY), .m_axi_mem_WVALID(m_axi_mem_WVALID),
-    .m_axi_mem_BID(m_axi_mem_BID), .m_axi_mem_BREADY(m_axi_mem_BREADY),
-    .m_axi_mem_BVALID(m_axi_mem_BVALID),
-    .m_axi_mem_ARADDR(m_axi_mem_ARADDR), .m_axi_mem_ARLEN(m_axi_mem_ARLEN),
-    .m_axi_mem_ARREADY(m_axi_mem_ARREADY), .m_axi_mem_ARVALID(m_axi_mem_ARVALID),
-    .m_axi_mem_RDATA(m_axi_mem_RDATA), .m_axi_mem_RID(m_axi_mem_RID),
-    .m_axi_mem_RLAST(m_axi_mem_RLAST), .m_axi_mem_RREADY(m_axi_mem_RREADY),
-    .m_axi_mem_RVALID(m_axi_mem_RVALID)
-  );
-endmodule
-"
-    )
-}
-
 /// `masters` tasks sharing the top's memory `mem`, an hmap of two 8 KiB
 /// channels (`chan_size` 2048 words) at offsets when `hmap`, and each
 /// task's RTL source by file name.
@@ -410,11 +381,7 @@ fn shared_memory_state(
     } else {
         "input wire [63:0] mem_offset"
     };
-    let header = format!(
-        "module top(input wire ap_clk, input wire ap_rst_n, input wire ap_start,\n\
-         output wire ap_done, output wire ap_idle, output wire ap_ready,\n\
-         {offsets});\nendmodule"
-    );
+    let header = common::module_src("top", &[common::HANDSHAKE, offsets]);
     let mut state = prepare(graph, &[&header]);
     let (chans, chan_bytes) = if hmap { (2, 8192) } else { (1, 0) };
     let mut sources = Vec::new();
@@ -450,7 +417,6 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
         let mut extra: Vec<(&str, &str)> = vec![
             ("top.v", &top),
             ("top_fsm.v", rtl_file(&manifest, "top_fsm.v")),
-            ("master.v", MASTER),
         ];
         extra.extend(
             sources
