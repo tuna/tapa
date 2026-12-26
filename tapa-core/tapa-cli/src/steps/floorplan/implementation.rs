@@ -220,8 +220,8 @@ impl Implementation<'_> {
         candidate: &PlannedCandidate,
         top: Option<&tapa_ir::Task>,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
-        let paths = CandidatePaths::new(self.work_dir, candidate.index);
-        paths.create()?;
+        let root = candidate_root(self.work_dir, candidate.index);
+        create_candidate_dirs(&root)?;
 
         log::info!(
             "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
@@ -230,15 +230,16 @@ impl Implementation<'_> {
             candidate.realized_max_utilization,
         );
         let floorplan = &candidate.floorplan;
-        stage_rtl_tree(&paths.root, self.rtl, self.hdl_inputs, Some(floorplan))?.publish()?;
+        stage_rtl_tree(&root, self.rtl, self.hdl_inputs, Some(floorplan))?.publish()?;
 
+        let constraints = root.join("constraints");
         let xdc = super::render_xdc(floorplan, self.rtl.data_design())?;
-        json::write_bytes_atomic(&paths.constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
+        json::write_bytes_atomic(&constraints, FLOORPLAN_XDC, xdc.as_bytes())?;
         if let Some(bytes) = self.connectivity {
-            json::write_bytes_atomic(&paths.constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
+            json::write_bytes_atomic(&constraints, FLOORPLAN_CONNECTIVITY, bytes)?;
         }
 
-        let plan = self.prepare_link(&paths, floorplan)?;
+        let plan = self.prepare_link(&root, floorplan)?;
         log::info!(
             "floorplan candidate_{:03} [3/3]: running implementation",
             candidate.index
@@ -252,12 +253,10 @@ impl Implementation<'_> {
         Ok((output, job))
     }
 
-    fn prepare_link(
-        &self,
-        paths: &CandidatePaths,
-        floorplan: &FloorplanResult,
-    ) -> Result<LinkPlan> {
+    fn prepare_link(&self, root: &Path, floorplan: &FloorplanResult) -> Result<LinkPlan> {
         let top = &self.rtl.design.top;
+        let rtl = root.join("rtl");
+        let package_path = |ext: &str| root.join("package").join(format!("{top}.{ext}"));
         let (package, extension) = match self.target.backend {
             PlBackend::Vitis { .. } => {
                 log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
@@ -268,12 +267,7 @@ impl Implementation<'_> {
                     partition: self.partition,
                     target_mhz: self.target.target_mhz,
                 }
-                .write(
-                    self.runner,
-                    &paths.rtl,
-                    &paths.package.join(format!("{top}.xo")),
-                    Some(&paths.root),
-                )?;
+                .write(self.runner, &rtl, &package_path("xo"), Some(root))?;
                 (xo, "xclbin")
             }
             PlBackend::Slash { .. } => {
@@ -281,26 +275,25 @@ impl Implementation<'_> {
                 let zip = package_prepared_slash_zip(
                     self.runner,
                     self.state,
-                    &paths.rtl,
-                    &paths.package.join(format!("{top}.zip")),
+                    &rtl,
+                    &package_path("zip"),
                     self.work_dir,
                     Some((self.rtl.design, floorplan)),
                 )?;
                 (zip, "vbin")
             }
         };
+        let constraints = root.join("constraints");
+        let link = root.join("link");
         let mut plan = self.target.plan(
             top,
-            &paths.link,
+            &link,
             package,
-            &paths
-                .link
-                .join("artifacts")
-                .join(format!("{top}.{extension}")),
+            &link.join("artifacts").join(format!("{top}.{extension}")),
             self.connectivity
-                .map(|_| paths.constraints.join(FLOORPLAN_CONNECTIVITY))
+                .map(|_| constraints.join(FLOORPLAN_CONNECTIVITY))
                 .as_deref(),
-            Some(&paths.constraints.join(FLOORPLAN_XDC)),
+            Some(&constraints.join(FLOORPLAN_XDC)),
         )?;
         // AI Engine sidecars require a full Vitis link, including the XSA package.
         if let (LinkPlan::Vitis(job), None) = (&mut plan, self.partition) {
@@ -607,38 +600,20 @@ impl CandidateDiagnostic {
     }
 }
 
-struct CandidatePaths {
-    root: PathBuf,
-    rtl: PathBuf,
-    package: PathBuf,
-    constraints: PathBuf,
-    link: PathBuf,
-}
-
-impl CandidatePaths {
-    fn new(work_dir: &Path, index: usize) -> Self {
-        let root = candidate_root(work_dir, index);
-        Self {
-            rtl: root.join("rtl"),
-            package: root.join("package"),
-            constraints: root.join("constraints"),
-            link: root.join("link"),
-            root,
-        }
+fn create_candidate_dirs(root: &Path) -> Result<()> {
+    let mut path = PathBuf::new();
+    for subdir in [
+        "rtl",
+        "package",
+        "constraints",
+        "link/artifacts/reports",
+        "link/artifacts/logs",
+    ] {
+        root.clone_into(&mut path);
+        path.push(subdir);
+        fs_err::create_dir_all(&path)?;
     }
-
-    fn create(&self) -> Result<()> {
-        for directory in [
-            &self.rtl,
-            &self.package,
-            &self.constraints,
-            &self.link.join("artifacts/reports"),
-            &self.link.join("artifacts/logs"),
-        ] {
-            fs_err::create_dir_all(directory)?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 fn candidate_root(work_dir: &Path, index: usize) -> PathBuf {
@@ -791,9 +766,9 @@ ap_clk              0.400        0.000
     ) -> VitisLinkJob {
         runner.push_ok("vivado", ToolOutput::default());
         runner.attach_output(crate::testutil::zip_bytes([]));
-        let paths = CandidatePaths::new(work_dir, index);
+        let root = candidate_root(work_dir, index);
         let LinkPlan::Vitis(job) =
-            prepare_candidate(work_dir, &paths, state, runner, &vitis_target(versal))
+            prepare_candidate(work_dir, &root, state, runner, &vitis_target(versal))
         else {
             panic!("expected Vitis");
         };
@@ -938,22 +913,20 @@ ap_clk              0.400        0.000
     #[test]
     fn candidates_use_disjoint_generated_and_tool_directories() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let first = CandidatePaths::new(dir.path(), 0);
-        let second = CandidatePaths::new(dir.path(), 1);
-
-        for (left, right) in [
-            (&first.rtl, &second.rtl),
-            (&first.package, &second.package),
-            (&first.link, &second.link),
-        ] {
-            assert_ne!(left, right);
-            assert!(left.starts_with(&first.root));
-            assert!(right.starts_with(&second.root));
-        }
         let a = vitis_job(dir.path(), 0);
         let b = vitis_job(dir.path(), 1);
         assert_ne!(a.temp_dir, b.temp_dir);
-        for job in [a, b] {
+        assert_ne!(a.work_dir, b.work_dir);
+        assert_ne!(a.xo, b.xo);
+        for (index, job) in [a, b].into_iter().enumerate() {
+            let root = candidate_root(dir.path(), index);
+            assert!(root.join("rtl/Top.v").is_file());
+            assert_eq!(job.work_dir, crate::util::utf8(root.join("link")));
+            assert_eq!(job.xo, crate::util::utf8(root.join("package/Top.xo")));
+            assert_eq!(
+                job.floorplan_xdc,
+                Some(crate::util::utf8(root.join("constraints/floorplan.xdc")))
+            );
             assert!(job.temp_dir.starts_with(&job.work_dir));
             assert!(!job.temp_dir.starts_with(&job.artifacts_dir));
         }
@@ -961,19 +934,19 @@ ap_clk              0.400        0.000
 
     fn prepare_candidate(
         work_dir: &Path,
-        paths: &CandidatePaths,
+        root: &Path,
         state: &WorkState,
         runner: &dyn ToolRunner,
         target: &PlTarget,
     ) -> LinkPlan {
-        paths.create().unwrap();
+        create_candidate_dirs(root).unwrap();
         let top = &state.graph.top;
         fs_err::write(
-            paths.rtl.join(format!("{top}.v")),
+            root.join("rtl").join(format!("{top}.v")),
             format!("module {top}(input wire ap_clk, input wire [31:0] n); endmodule\n"),
         )
         .unwrap();
-        fs_err::write(paths.constraints.join(FLOORPLAN_XDC), "constraints").unwrap();
+        fs_err::write(root.join("constraints").join(FLOORPLAN_XDC), "constraints").unwrap();
         let (partition, projected) = crate::aie::split(state).unwrap();
         let (restored, plan) = with_package_state(state.clone(), true, |state| {
             let rtl = TopologyWithRtl::from(projected.as_ref().unwrap_or(&state.graph));
@@ -987,7 +960,7 @@ ap_clk              0.400        0.000
                 connectivity: (state.graph.target == Target::XilinxSlash).then_some(b""),
                 target,
             }
-            .prepare_link(paths, &floorplan())
+            .prepare_link(root, &floorplan())
         })
         .unwrap();
         assert_eq!(&restored, state);
@@ -1073,7 +1046,7 @@ ap_clk              0.400        0.000
     #[test]
     fn slash_candidate_is_packaged_as_a_k5_zip_not_an_xo() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let paths = CandidatePaths::new(dir.path(), 0);
+        let root = candidate_root(dir.path(), 0);
         fs_err::write(dir.path().join("report.yaml"), "candidate: report\n").expect("write report");
         let mut state = single_kernel(Target::XilinxSlash, "xcv80-lsva4737-2MHP-e-S");
         let top = state.graph.tasks.get_mut("Top").unwrap();
@@ -1093,15 +1066,15 @@ ap_clk              0.400        0.000
             jobs: 1,
         };
         let LinkPlan::Slash(job) =
-            prepare_candidate(dir.path(), &paths, &state, &SlashZipPackRunner, &target)
+            prepare_candidate(dir.path(), &root, &state, &SlashZipPackRunner, &target)
         else {
             panic!("expected SLASH");
         };
         let package = job.package;
 
-        assert_eq!(package, crate::util::utf8(paths.package.join("Top.zip")));
+        assert_eq!(package, crate::util::utf8(root.join("package/Top.zip")));
         assert!(package.is_file());
-        assert!(!paths.package.join("Top.xo").exists());
+        assert!(!root.join("package/Top.xo").exists());
         let mut archive = zip::ZipArchive::new(fs_err::File::open(package).expect("open ZIP"))
             .expect("parse ZIP");
         drop(
