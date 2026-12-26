@@ -99,7 +99,6 @@ void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
              " not supported for qdma-based tasks");
     return;
   }
-  const auto& name = formal.name;
   std::string type;
   if (!IsInputStream(kind)) {
     // A functional cast needs a single type name. The alias accepts
@@ -108,8 +107,8 @@ void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
                       ", 0, 0, 0>"
                 : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
-  for (uint32_t i = 0; i < formal.channels; ++i) {
-    const std::string n = array ? ArrayNameAt(name, i) : name;
+  for (uint32_t lane = 0; lane < formal.channels; ++lane) {
+    const auto n = formal.NameAt(lane);
     if (IsInputStream(kind)) {
       out.Line("void(", n, ".read());");
       if (!qdma) out.Line("void(", n, ".peek(nullptr));");

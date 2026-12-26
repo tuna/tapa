@@ -4,6 +4,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -30,9 +31,15 @@ struct VirtualTu {
 
 // Inspect typed bindings even when a diagnostic prevented JSON emission.
 template <typename T = std::string>
-const T& BoundArg(const Instance& instance, const std::string& name) {
-  for (const auto& [formal, lane, source] : instance.args)
-    if (formal.NameAt(lane) == name) return std::get<T>(source);
+T BoundArg(const Instance& instance, const std::string& name) {
+  for (const auto& binding : instance.args)
+    for (uint32_t lane = 0; lane < binding.formal.ArgumentCount(); ++lane)
+      if (binding.formal.NameAt(lane) == name) {
+        if constexpr (std::is_same_v<T, std::string>)
+          return binding.NameAt(lane);
+        else
+          return std::get<T>(binding.source);
+      }
   throw std::out_of_range("missing argument for '" + name + "'");
 }
 

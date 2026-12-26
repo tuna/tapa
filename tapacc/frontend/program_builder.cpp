@@ -937,7 +937,8 @@ bool ProgramBuilder::CheckAieEot() {
       const auto* reader = follow(*stream.consumed_by).task;
       if (!reader->IsAieKernel() || !stream_closes_->Closed(follow(producer)))
         continue;
-      const auto port = producer.Formal().NameAt(producer.port.second);
+      const auto port =
+          producer.Formal().NameAt(producer.port.second.value_or(0));
       return Fail("task '" + producer.task->name + "' closes its stream '" +
                   port + "', which feeds the AI Engine task '" + reader->name +
                   "' through '" + fifo + "' in '" + task.name +
@@ -1005,13 +1006,20 @@ static void to_json(json& j, const Instance& inst) {
   j["position"] = inst.position;
   if (inst.name) j["name"] = *inst.name;
   auto& args = j["args"] = json::object();
-  for (const auto& [formal, lane, source] : inst.args) {
-    auto& arg = args[formal.NameAt(lane)];
+  for (const auto& binding : inst.args) {
+    const auto& formal = binding.formal;
     auto kind = formal.kind;
     if (IsStreamArrayPort(kind))
       kind = IsInputStream(kind) ? TapaKind::kIStream : TapaKind::kOStream;
-    arg["cat"] = TapaKindCat(kind);
-    std::visit([&](const auto& value) { arg["arg"] = value; }, source);
+    const auto* category = TapaKindCat(kind);
+    for (uint32_t lane = 0; lane < formal.ArgumentCount(); ++lane) {
+      auto& arg = args[formal.NameAt(lane)];
+      arg["cat"] = category;
+      if (const auto* bits = std::get_if<ConstantArg>(&binding.source))
+        arg["arg"] = *bits;
+      else
+        arg["arg"] = binding.NameAt(lane);
+    }
   }
 }
 
@@ -1065,7 +1073,7 @@ std::string ProgramBuilder::EmitJson() const {
     for (const auto& port : model.ports) {
       if (port.kind == TapaKind::kMmaps) {
         for (uint32_t i = 0; i < port.channels; ++i)
-          AppendPort(ports, port, ArrayNameAt(port.name, i));
+          AppendPort(ports, port, port.NameAt(i));
       } else {
         AppendPort(ports, port, port.name);
       }

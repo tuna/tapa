@@ -16,6 +16,7 @@
 #include "clang/AST/Decl.h"
 
 #include "classify.h"
+#include "codegen/conventions.h"
 
 namespace tapa::cc {
 
@@ -56,7 +57,12 @@ struct Port {
   const TaskModel* UsedMover(bool writes) const;
   std::vector<Port> MoverPorts(bool writes) const;
 
-  std::string NameAt(std::optional<uint32_t> lane) const;
+  // Only mmaps and stream arrays bind once per lane. An hmap exposes
+  // several base addresses but remains one unsuffixed argument.
+  uint32_t ArgumentCount() const { return IsChannelArray(kind) ? channels : 1; }
+  std::string NameAt(uint32_t lane) const {
+    return IsChannelArray(kind) ? ArrayNameAt(name, lane) : name;
+  }
   bool IsArray() const { return IsMmapArray(kind) || IsStreamArrayPort(kind); }
   bool HasBaseAddress() const { return ring || IsMmapInterface(kind); }
 
@@ -95,15 +101,27 @@ struct ConstantArg {
 };
 struct Arg {
   const Port& formal;
-  std::optional<uint32_t> lane;
   std::variant<std::string, ConstantArg> source;
+  // A slice starts at first and wraps within the source array. A
+  // constant, scalar or explicitly selected channel is already complete.
+  uint32_t first = 0;
+  uint32_t channels = 0;
+  std::optional<uint32_t> IndexAt(uint32_t lane) const {
+    if (!channels) return std::nullopt;
+    return (uint64_t{first} + lane) % channels;
+  }
+  std::string NameAt(uint32_t lane) const {
+    const auto& base = std::get<std::string>(source);
+    if (const auto index = IndexAt(lane)) return ArrayNameAt(base, *index);
+    return base;
+  }
 };
 
 // One instantiation of a child task within an upper task (post vec-expansion).
 struct Instance {
   int64_t step = 0;                 // join=0, detach=-1, sequential>=1
   std::optional<std::string> name;  // explicit invoke("name", ...)
-  // One source per bound lane in formal order.
+  // One binding per parameter, including whole arrays and slices.
   std::vector<Arg> args;
   // Where the invoke sits in the parent's chain of invokes, counting each
   // lane of a vectorized invoke: the order the host program makes them in.

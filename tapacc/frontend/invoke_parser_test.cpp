@@ -833,7 +833,7 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
   // the entire invalid expansion in memory.
   const auto& rows = run.Instances("Top", "Worker");
   ASSERT_EQ(rows.size(), 1u);
-  EXPECT_LT(rows.front().args.size(), 8u);
+  EXPECT_TRUE(rows.front().args.empty());
 }
 
 TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
@@ -1077,11 +1077,11 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
     }
   )cpp");
   const Instance& mid = p.Instances("Top", "Mid").at(0);
-  ASSERT_EQ(mid.args.size(), 3u);
+  ASSERT_EQ(mid.args.size(), 2u);
   const auto tasks = p.Graph().at("tasks");
   const auto& ports = tasks.at("Mid").at("ports");
   const auto& args = tasks.at("Top").at("tasks").at("Mid").at(0).at("args");
-  ASSERT_EQ(args.size(), mid.args.size());
+  ASSERT_EQ(args.size(), 3u);
   ASSERT_EQ(ports.size(), 3u);
   EXPECT_EQ(ports[0]["name"], "ms[0]");
   EXPECT_EQ(ports[1]["name"], "ms[1]");

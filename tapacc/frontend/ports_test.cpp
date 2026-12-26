@@ -1,6 +1,7 @@
 #include "ports.h"
 
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,62 +52,45 @@ void CheckPassingModes(std::initializer_list<std::string> types,
 }
 
 TEST(Ports, MixedSignature) {
-  auto b = ParseProbe(
-      "void probe(tapa::mmap<const float> a, tapa::istream<float>& s, int n, "
-      "tapa::mmaps<float, 2> m, tapa::hmap<int, 4, 8> h);");
-  const std::vector<Port> ports = ProbePorts(b);
-
-  // A memory array keeps one position until the graph is serialized.
-  ASSERT_EQ(ports.size(), 5u);
-
-  EXPECT_EQ(ports[0].name, "a");
-  EXPECT_STREQ(TapaKindCat(ports[0].kind), "mmap");
-  EXPECT_EQ(ports[0].GraphType(), "const float*");
-  EXPECT_EQ(ports[0].width, 32u);
-
-  EXPECT_EQ(ports[1].name, "s");
-  EXPECT_STREQ(TapaKindCat(ports[1].kind), "istream");
-  EXPECT_EQ(ports[1].GraphType(), "float");
-  EXPECT_EQ(ports[1].width, 32u);
-
-  EXPECT_EQ(ports[2].name, "n");
-  EXPECT_STREQ(TapaKindCat(ports[2].kind), "scalar");
-  EXPECT_EQ(ports[2].GraphType(), "int");
-  EXPECT_EQ(ports[2].width, 32u);
-
-  EXPECT_EQ(ports[3].name, "m");
-  EXPECT_EQ(ports[3].channels, 2u);
-  EXPECT_STREQ(TapaKindCat(ports[3].kind), "mmap");
-  EXPECT_EQ(ports[3].GraphType(), "float*");
-
-  EXPECT_EQ(ports[4].name, "h");
-  EXPECT_STREQ(TapaKindCat(ports[4].kind), "mmap");
-  EXPECT_EQ(ports[4].GraphType(), "int*");
-  EXPECT_EQ(ports[4].channels, 4u);
-  EXPECT_EQ(ports[4].chan_size, 8u);
+  const auto probe = ParseProbe(R"cpp(
+    void probe(tapa::mmap<const float> a, tapa::istream<float>& s, int n,
+               tapa::mmaps<float, 2> m, tapa::hmap<int, 4, 8> h,
+               tapa::istreams<float, 3>& ins, tapa::async_mmap<int>& async,
+               tapa::mmaps<int, 0> empty, tapa::ostreams<float, 0>& outs);
+  )cpp");
+  const auto ports = ProbePorts(probe);
+  // One descriptor per parameter. Only stream arrays and mmaps split
+  // into multiple arguments, even though hmap has several addresses.
+  constexpr struct {
+    const char* name;
+    const char* category;
+    const char* type;
+    uint32_t channels;
+    uint32_t arguments;
+    std::optional<uint32_t> size = std::nullopt;
+  } expected[] = {
+      {"a", "mmap", "const float*", 1, 1},   {"s", "istream", "float", 1, 1},
+      {"n", "scalar", "int", 1, 1},          {"m", "mmap", "float*", 2, 2},
+      {"h", "mmap", "int*", 4, 1, 8},        {"ins", "istreams", "float", 3, 3},
+      {"async", "async_mmap", "int*", 1, 1}, {"empty", "mmap", "int*", 0, 0},
+      {"outs", "ostreams", "float", 0, 0},
+  };
+  ASSERT_EQ(ports.size(), std::size(expected));
+  for (size_t i = 0; i < ports.size(); ++i) {
+    SCOPED_TRACE(expected[i].name);
+    const auto& port = ports[i];
+    EXPECT_EQ(port.name, expected[i].name);
+    EXPECT_STREQ(TapaKindCat(port.kind), expected[i].category);
+    EXPECT_EQ(port.GraphType(), expected[i].type);
+    EXPECT_EQ(port.channels, expected[i].channels);
+    EXPECT_EQ(port.ArgumentCount(), expected[i].arguments);
+    EXPECT_EQ(port.chan_size, expected[i].size);
+    EXPECT_EQ(port.width, 32u);
+  }
 }
 
-TEST(Ports, StreamsCarryChanCountNotExpanded) {
-  auto b = ParseProbe("void probe(tapa::istreams<float, 3>& s);");
-  const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 1u);
-  EXPECT_EQ(ports[0].name, "s");
-  EXPECT_STREQ(TapaKindCat(ports[0].kind), "istreams");
-  EXPECT_EQ(ports[0].channels, 3u);
-  EXPECT_FALSE(ports[0].chan_size.has_value());
-}
-
-TEST(Ports, AsyncMmap) {
-  auto b = ParseProbe("void probe(tapa::async_mmap<int>& a);");
-  const std::vector<Port> ports = ProbePorts(b);
-  ASSERT_EQ(ports.size(), 1u);
-  EXPECT_STREQ(TapaKindCat(ports[0].kind), "async_mmap");
-  EXPECT_EQ(ports[0].GraphType(), "int*");
-}
-
-// The graph records an hmap's chan_size in 32 bits: the largest that fits
-// passes through, and one past it is an error rather than a wrapped value.
-TEST(Ports, HmapChanSizeFitsIn32Bits) {
+// Channel counts and hmap sizes use the full unsigned 32-bit range.
+TEST(Ports, IntegralArgsFitIn32Bits) {
   auto fits = ParseProbe("void probe(tapa::hmap<char, 2, 4294967295LL> h);");
   const std::vector<Port> ports = ProbePorts(fits);
   ASSERT_EQ(ports.size(), 1u);
@@ -116,16 +100,6 @@ TEST(Ports, HmapChanSizeFitsIn32Bits) {
   for (const char* signature : {
            "void probe(tapa::hmap<char, 2, 4294967296LL> h);",
            "void probe(tapa::hmap<char, 2, -1> h);",
-       }) {
-    EXPECT_GT(PortErrors(signature), 0u) << signature;
-  }
-}
-
-// The other integral template arguments the graph records in 32 bits are
-// range-checked like an hmap's chan_size: a negative count is an error
-// rather than a wrapped value.
-TEST(Ports, IntegralArgsFitIn32Bits) {
-  for (const char* signature : {
            "void probe(tapa::hmap<char, -1, 8> h);",
            "void probe(tapa::istreams<float, -1>& s);",
            "void probe(tapa::mmaps<float, -2> m);",

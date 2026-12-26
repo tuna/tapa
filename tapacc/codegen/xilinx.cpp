@@ -79,12 +79,11 @@ void EmitStreamFifos(const Port& port, CodeSink& out) {
     out.Line("void(", name, "._release.full());");
     return;
   }
-  const bool array = IsStreamArrayPort(port.kind);
   const bool input = IsInputStream(port.kind);
-  if (array)
+  if (IsStreamArrayPort(port.kind))
     out.Pragma({"HLS array_partition variable =", port.name, "complete"});
-  for (uint32_t i = 0; i < port.channels; ++i) {
-    const auto name = array ? ArrayNameAt(port.name, i) : port.name;
+  for (uint32_t lane = 0; lane < port.channels; ++lane) {
+    const auto name = port.NameAt(lane);
     EmitFifo(FifoVar(name), out);
     if (input) EmitFifo(PeekVar(name), out);
     TouchStream(name, input, out);

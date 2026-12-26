@@ -49,6 +49,7 @@ cc_library(
     copts = TAPACC_COPTS,
     deps = [
         ":classify",
+        "//tapacc/codegen:conventions",
         CLANG_TOOLING,
     ],
 )
