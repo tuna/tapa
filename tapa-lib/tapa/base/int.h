@@ -102,6 +102,24 @@ struct limb_sum {
   }
 };
 
+inline uint64_t mul_add_limb(uint64_t x, uint64_t y, uint64_t z,
+                             uint64_t& carry) {
+#ifdef __SIZEOF_INT128__
+  const auto cur = static_cast<unsigned __int128>(x) * y + z + carry;
+  carry = static_cast<uint64_t>(cur >> 64);
+  return static_cast<uint64_t>(cur);
+#else
+  // Split the accumulator and carry too. Each partial sum is at most
+  // (2^32 - 1)^2 + 2 * (2^32 - 1) = 2^64 - 1.
+  const auto lo = [](uint64_t word) { return word & 0xffffffff; };
+  const uint64_t ll = lo(x) * lo(y) + lo(z) + lo(carry);
+  const uint64_t hl = (x >> 32) * lo(y) + (z >> 32) + (ll >> 32);
+  const uint64_t lh = lo(x) * (y >> 32) + (carry >> 32) + lo(hl);
+  carry = (x >> 32) * (y >> 32) + (hl >> 32) + (lh >> 32);
+  return (lh << 32) | lo(ll);
+#endif
+}
+
 // Little-endian two's-complement limbs. Use the smallest native word for
 // widths below 64, and widen reads to uint64_t for arithmetic and shifts.
 // Arithmetic trims the last limb. Sign extension happens only on reads.
@@ -157,7 +175,8 @@ struct limbs {
   }
 
   void negate() {
-    apply<limb_sum<true>>(limbs{}, *this);
+    // A one-bit zero extends across the result, as in unary minus.
+    apply<limb_sum<true>>(limbs<1>{}, *this);
     trim();
   }
 
@@ -169,22 +188,7 @@ struct limbs {
       uint64_t carry = 0;
       for (int ai = 0; ai + bi < count; ++ai) {
         const uint64_t x = a.extended_limb(ai);
-#ifdef __SIZEOF_INT128__
-        const unsigned __int128 cur =
-            static_cast<unsigned __int128>(x) * y + v[ai + bi] + carry;
-        v[ai + bi] = static_cast<uint64_t>(cur);
-        carry = static_cast<uint64_t>(cur >> 64);
-#else
-        // Split the accumulator and carry too. Each partial sum is at most
-        // (2^32 - 1)^2 + 2 * (2^32 - 1) = 2^64 - 1.
-        const auto lo = [](uint64_t word) { return word & 0xffffffff; };
-        const uint64_t z = v[ai + bi];
-        const uint64_t ll = lo(x) * lo(y) + lo(z) + lo(carry);
-        const uint64_t hl = (x >> 32) * lo(y) + (z >> 32) + (ll >> 32);
-        const uint64_t lh = lo(x) * (y >> 32) + (carry >> 32) + lo(hl);
-        v[ai + bi] = (lh << 32) | lo(ll);
-        carry = (x >> 32) * (y >> 32) + (hl >> 32) + (lh >> 32);
-#endif
+        v[ai + bi] = mul_add_limb(x, y, v[ai + bi], carry);
       }
     }
   }
@@ -781,6 +785,41 @@ inline std::string vendor_text(const int_base<W, S>& x, radix format,
   return text;
 }
 
+template <int W>
+inline limbs<W> read_integer(std::istream& in) {
+  std::string str;
+  in >> str;
+  const auto basefield = in.flags() & std::ios_base::basefield;
+  int base = basefield == std::ios_base::oct   ? 8
+             : basefield == std::ios_base::hex ? 16
+                                               : 10;
+  for (char& c : str)
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  const char sign = str.empty() ? 0 : str.front();
+  size_t pos = sign == '-' || sign == '+';
+  for (auto group : kBitGroups) {
+    if (str.compare(pos, 2, group.prefix) == 0) {
+      base = group.base();
+      pos += 2;
+      break;
+    }
+  }
+  const auto first = pos;
+  limbs<W> v;
+  for (; pos < str.size(); ++pos) {
+    const auto digit = std::find(kDigits, kDigits + base, str[pos]) - kDigits;
+    if (digit == base) break;
+    // Reading a digit is one row of v * base, with the digit as carry.
+    uint64_t carry = digit;
+    for (int li = 0; li < v.count; ++li)
+      v[li] = mul_add_limb(v[li], base, 0, carry);
+  }
+  if (pos == first) in.setstate(std::ios_base::failbit);
+  v.trim();
+  if (sign == '-') v.negate();
+  return v;
+}
+
 }  // namespace internal
 
 /// The vendor's `x.to_string(base)`, which is also what its ostream prints
@@ -817,40 +856,7 @@ inline std::string int_base<W, S>::to_string(int base, bool sign) const {
 /// Values truncate to W bits; a leading sign is accepted, and '-' negates.
 template <int W, bool S>
 inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
-  std::string str;
-  in >> str;
-  const auto basefield = in.flags() & std::ios_base::basefield;
-  int base = basefield == std::ios_base::oct   ? 8
-             : basefield == std::ios_base::hex ? 16
-                                               : 10;
-  for (char& c : str)
-    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-  const char sign = str.empty() ? 0 : str.front();
-  size_t pos = sign == '-' || sign == '+';
-  for (auto group : internal::kBitGroups) {
-    if (str.compare(pos, 2, group.prefix) == 0) {
-      base = group.base();
-      pos += 2;
-      break;
-    }
-  }
-  const auto first = pos;
-  const auto* digits = internal::kDigits;
-  internal::limbs<W> v;
-  const u<5> radix(base);  // Up to 16.
-  for (; pos < str.size(); ++pos) {
-    const auto digit = std::find(digits, digits + base, str[pos]) - digits;
-    if (digit == base) break;
-    // Accumulate v * radix + digit. Bits above W can be dropped at the end.
-    internal::limbs<W> next;
-    next[0] = digit;
-    next.mul_add(v, radix);
-    v = next;
-  }
-  if (pos == first) in.setstate(std::ios_base::failbit);
-  v.trim();
-  x.raw() = v;
-  if (sign == '-') x.raw().negate();
+  x.raw() = internal::read_integer<W>(in);
   return in;
 }
 
