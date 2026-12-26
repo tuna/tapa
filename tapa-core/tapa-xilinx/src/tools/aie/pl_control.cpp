@@ -29,46 +29,27 @@ ap_uint<32> with_odd_parity(ap_uint<32> value) {
   return value;
 }
 
-// Sends the header and control word of a packet to the tile packet
-// controller `id`: operation `op` (0 writes, 1 reads) on the word at
-// `address`, the answer to a read returning on packet id `ret`.
-void send_control(hls::stream<Packet>& output, ap_uint<32> id, ap_uint<2> op,
-                  ap_uint<32> ret, ap_uint<32> address, bool last) {
+// Send one packet to the tile at this index. Writes take three beats.
+// Lock reads end on the control word and return a header and one word.
+void send_control(hls::stream<Packet>& output, int tile, ap_uint<32> address,
+                  ap_uint<32> value, bool read) {
 #pragma HLS inline
+  const ap_uint<32> id = kTilePackets[tile];
+  const ap_uint<32> ret = read ? kTileReturns[tile] : ap_uint<32>(0);
   Packet packet;
   packet.keep = -1;
   packet.last = 0;
   packet.data = with_odd_parity((id & 0x1f) | (0x1f << 16) | (0x7f << 21));
   output.write(packet);
-  packet.data = with_odd_parity((address & 0x3ffff) | (ap_uint<32>(op) << 20) |
-                                ((ret & 0x1f) << 24));
-  packet.last = last;
+  packet.data = with_odd_parity(
+      (address & 0x3ffff) | (ap_uint<32>(read) << 20) | ((ret & 0x1f) << 24));
+  packet.last = read;
   output.write(packet);
-}
-
-void write_register(hls::stream<Packet>& output, ap_uint<32> id,
-                    ap_uint<32> address, ap_uint<32> value) {
-#pragma HLS inline
-  send_control(output, id, 0, 0, address, false);
-  Packet packet;
-  packet.keep = -1;
-  packet.data = value;
-  packet.last = 1;
-  output.write(packet);
-}
-
-// Reads `address`, by which an AIE1 tile performs a lock operation, and
-// drops the answer: a header, then the one word read.
-void read_register(hls::stream<Packet>& output,
-                   hls::stream<ap_uint<32>>& response, ap_uint<32> id,
-                   ap_uint<32> ret, ap_uint<32> address) {
-#pragma HLS inline
-  send_control(output, id, 1, ret, address, true);
-  // The answer depends on the request only through the AI Engine, so HLS
-  // would read it as early as the request's own writes: keep it after them.
-  ap_wait();
-  response.read();
-  response.read();
+  if (!read) {
+    packet.data = value;
+    packet.last = 1;
+    output.write(packet);
+  }
 }
 
 // Writes `value` to `address` of the tile keyed `tile`, or reads `address`
@@ -78,13 +59,16 @@ void access(hls::stream<Packet>& output, hls::stream<ap_uint<32>>& response,
             bool read) {
   for (int i = 0; i < kTiles; ++i) {
 #pragma HLS pipeline off
-    if (kTileKeys[i] == tile) {
-      if (read) {
-        read_register(output, response, kTilePackets[i], kTileReturns[i],
-                      address);
-      } else {
-        write_register(output, kTilePackets[i], address, value);
-      }
+    if (kTileKeys[i] != tile) continue;
+    if (read) {
+      // The writes and wait belong in the same branch. Otherwise HLS can
+      // block on a response before the AI Engine sees the complete request.
+      send_control(output, i, address, 0, true);
+      ap_wait();
+      response.read();
+      response.read();
+    } else {
+      send_control(output, i, address, value, false);
     }
   }
 }
@@ -111,10 +95,12 @@ extern "C" void tapa_aie_pl_control(hls::stream<Packet>& output,
 
   if (reset != 0) {
     for (int i = 0; i < kTiles; ++i) {
-      write_register(output, kTilePackets[i], kCoreControl, kCoreReset);
+#pragma HLS pipeline II = 3
+      send_control(output, i, kCoreControl, kCoreReset, false);
     }
     for (int i = 0; i < kTiles; ++i) {
-      write_register(output, kTilePackets[i], kCoreControl, 0);
+#pragma HLS pipeline II = 3
+      send_control(output, i, kCoreControl, 0, false);
     }
     // One step at a time: a read waits for its answer before the next
     // step's request.
