@@ -4,14 +4,13 @@
 //!   top task while preserving FIFO connectivity and global names.
 //! - [`flatten_with_origins`] also retains original instance ownership as
 //!   typed references for control lowering, without copying invocation policy.
-//! - `inline_uppers` dissolves only the upper tasks in a given set,
-//!   one level at a time, keeping the rest of the hierarchy.
+//! - `expand` inlines one child definition at a time for the AI Engine partition.
 
 #[cfg(test)]
 mod tests;
 
 use std::borrow::{Borrow, Cow};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
@@ -356,7 +355,7 @@ impl<'g> LiftedPath<'g> {
     // Owners expand in name order. An earlier child is still available
     // because its direct caller is this owner or a later definition that
     // this owner lifted before the caller itself expanded.
-    fn expanded(&self, child: &str) -> bool {
+    pub fn expanded(&self, child: &str) -> bool {
         child < self.owner
     }
 
@@ -375,70 +374,10 @@ impl<'g> LiftedPath<'g> {
     }
 }
 
-/// Expand each live upper task selected by `inline`, invoking its children
-/// under the parent's bindings until no selected task remains. A FIFO the inlined
-/// instance declares becomes `<instance>_<fifo>` in the parent, and an
-/// inlined child is named `<instance>_<child instance>` ([`scoped_name`]).
-/// A detached instance's children are detached; a sequential invoke on
-/// either level is an error, even on calls to an empty body. The top
-/// and any PL movers its AI Engine kernels require stay.
-pub(crate) fn inline_uppers<T>(
-    graph: &TaskGraph,
-    live: &BTreeMap<&str, T>,
-    inline: impl Fn(&T) -> bool,
-    empty: impl Fn(&T) -> bool,
-) -> Result<TaskGraph, TransformError> {
-    // An earlier caller inlines the original definition. A later
-    // caller sees its already expanded children. Preserve that ordering
-    // without expanding owners only ever used in their original form.
-    let selected = |name: &String| {
-        let (&key, value) = live.get_key_value(name.as_str())?;
-        inline(value).then_some(key)
-    };
-    let mut last_caller = BTreeMap::new();
-    for &parent in live.keys() {
-        for child in graph.tasks[parent].children().filter_map(selected) {
-            last_caller.insert(child, parent);
-        }
-    }
-    let mut tasks = BTreeMap::new();
-    for &name in live.keys() {
-        if last_caller.get(name).is_some_and(|&last| last < name) {
-            continue;
-        }
-        let path = LiftedPath::root(name);
-        let mut owner = graph.tasks[name].clone();
-        owner.tasks.retain(|_, calls| !calls.is_empty());
-        // Always expand the first eligible child, including newly lifted
-        // children, without rescanning retained siblings.
-        let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
-        if !pending.is_empty() {
-            while let Some(child) = pending.pop_first() {
-                let source = if path.expanded(child) {
-                    &tasks
-                } else {
-                    &graph.tasks
-                };
-                let def = (!empty(&live[child])).then(|| &source[child]);
-                if let Some(def) = def {
-                    pending.extend(def.children().filter_map(selected));
-                }
-                expand(name, &mut owner, child, def)?;
-                // Indirect references were lifted before the last direct caller.
-                if last_caller.get(child) == Some(&name) {
-                    tasks.remove(child);
-                }
-            }
-            backfill_endpoints(&mut owner);
-        }
-        tasks.insert(name.to_owned(), owner);
-    }
-    tasks.retain(|name, _| selected(name).is_none());
-    Ok(with_tasks(graph, tasks))
-}
-
-/// Inlines every instance of `child` that `parent` invokes.
-fn expand(
+/// Inline every invoke of `child`, qualifying each FIFO and inner call with
+/// the instance name. Detach propagates. A sequential invoke at either
+/// level is an error, even on calls to an empty body.
+pub(crate) fn expand(
     parent: &str,
     owner: &mut Task,
     child: &str,
@@ -778,7 +717,7 @@ fn slice_lane(bound: &str, indexed: bool) -> impl Fn(u32) -> Result<String, Tran
 
 /// Rebind only declared internal ends, once, in argument order.
 /// An end with no surviving binding becomes external.
-fn backfill_endpoints(owner: &mut Task) {
+pub(crate) fn backfill_endpoints(owner: &mut Task) {
     let mut fifos = std::mem::take(&mut owner.fifos);
     let mut slots = BTreeMap::new();
     for (name, fifo) in &mut fifos {

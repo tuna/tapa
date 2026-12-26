@@ -29,7 +29,8 @@ use crate::port::{
 use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
-    append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, LiftedPath,
+    append_scope, backfill_endpoints, expand, expansion_counts, instance_list, scoped_name,
+    with_tasks, LiftedPath,
 };
 use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 
@@ -488,13 +489,17 @@ impl AiePartition {
             kernels,
             streams: Vec::new(),
         };
-        // Even an inactive annotation enables width checking. Only live
-        // definitions, including inlined callers, need a lookup entry.
+        // After inlining, only AI Engine calls remain under array scopes.
+        // A PL task below the top can still request a width. Even an
+        // inactive annotation enables checks on the source hierarchy.
         let mut check_widths = false;
         let mut live = expanded.live.keys().copied().peekable();
         for (name, def) in &source.tasks {
-            check_widths = check_widths || def.ports.iter().any(|p| p.aie_plio.is_some());
-            if live.next_if_eq(name).is_some() {
+            let active = live.next_if_eq(name).is_some();
+            let annotated =
+                (active || !check_widths) && def.ports.iter().any(|p| p.aie_plio.is_some());
+            check_widths |= annotated;
+            if active && (annotated || def.synth == SynthTarget::Aie || *name == source.top) {
                 builder.declarations.add(name, def);
             }
         }
@@ -710,7 +715,7 @@ impl AiePartition {
                     .filter(|(name, task)| **name != graph.top && on_pl(task))
                     .map(|(name, task)| (name.clone(), task.clone()))
                     .collect();
-                crate::transforms::with_tasks(graph, tasks)
+                with_tasks(graph, tasks)
             }
         };
         pl.tasks.insert(pl.top.clone(), top);
@@ -760,7 +765,7 @@ impl AiePartition {
                 }
             }
         }
-        let aliases = self.project_plios(pl, top)?;
+        let aliases = self.add_plios(pl, top, rings)?;
         // Borrow the original PL arguments until the first conflict is known.
         // Diagnose it in kernel order, after validating any preceding movers.
         let mut memories = self.memories().peekable();
@@ -817,22 +822,24 @@ impl AiePartition {
 
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
-    fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<PinNames, AieError> {
+    fn add_plios(&self, pl: &TaskGraph, top: &mut Task, rings: bool) -> Result<PinNames, AieError> {
         let mut crossings = self
             .data_plios()
             .filter_map(|(name, _)| top.fifos.get_key_value(name))
             .peekable();
-        if crossings.peek().is_none() && !self.has_rings() {
+        if crossings.peek().is_none() && !rings {
             return Ok(PinNames::new());
         }
 
-        // Only the retained PL calls can supply endpoints. The top itself
-        // may now declare individual ring lanes.
+        // PL calls supply crossing endpoints. Only a ring takes its
+        // element type from the expanded top lane.
         let mut ports = PortDeclarations::default();
         for child in top.children() {
             ports.add(child, &pl.tasks[child]);
         }
-        ports.add(&pl.top, top);
+        if rings {
+            ports.add(&pl.top, top);
+        }
         let fifos = ports.logical_fifos(pl, &pl.top, top, crossings);
         let mut plios = Vec::new();
         for stream in &self.streams {
@@ -1485,24 +1492,63 @@ fn by_fabric(
 ) -> Result<Option<TaskGraph>, AieError> {
     // A compact wiring view can already omit inactive definitions.
     // Pruning the source also clears empty call groups on PL movers.
-    if !expanded.rewrite && expanded.live.len() == declarations {
+    let live = &expanded.live;
+    if !expanded.rewrite && live.len() == declarations {
         return Ok(None);
     }
-    inline_uppers(
-        graph,
-        &expanded.live,
-        Leaves::inlined,
-        // Before substitution only literal arguments are independent of
-        // the enclosing scope. A name might still create a crossing.
-        |s| matches!(s.empty_inputs.as_deref(), Some([])),
-    )
-    .map(Some)
-    .map_err(|error| {
-        AieError(format!(
-            "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
-             into its parent, so it and its children must be invoked joined or detached"
-        ))
-    })
+    // An earlier caller inlines the original definition. A later
+    // caller sees its already expanded children. Preserve that ordering
+    // without expanding owners only ever used in their original form.
+    let selected = |name: &String| {
+        let (&key, body) = live.get_key_value(name.as_str())?;
+        body.inlined().then_some(key)
+    };
+    let mut last_caller = BTreeMap::new();
+    for &parent in live.keys() {
+        for child in graph.tasks[parent].children().filter_map(selected) {
+            last_caller.insert(child, parent);
+        }
+    }
+    let mut tasks = BTreeMap::new();
+    for &name in live.keys() {
+        if last_caller.get(name).is_some_and(|&last| last < name) {
+            continue;
+        }
+        let path = LiftedPath::root(name);
+        let mut owner = graph.tasks[name].clone();
+        owner.tasks.retain(|_, calls| !calls.is_empty());
+        // Always expand the first eligible child, including newly lifted
+        // children, without rescanning retained siblings.
+        let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
+        if !pending.is_empty() {
+            while let Some(child) = pending.pop_first() {
+                // A forwarded name can still create a crossing. Omit
+                // empty bodies only when all arguments are literals.
+                let def = match live[child].empty_inputs.as_deref() {
+                    Some([]) => None,
+                    _ if path.expanded(child) => Some(&tasks[child]),
+                    _ => Some(&graph.tasks[child]),
+                };
+                if let Some(def) = def {
+                    pending.extend(def.children().filter_map(selected));
+                }
+                expand(name, &mut owner, child, def).map_err(|error| {
+                    AieError(format!(
+                        "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
+                         into its parent, so it and its children must be invoked joined or detached"
+                    ))
+                })?;
+                // Indirect references were lifted before the last direct caller.
+                if last_caller.get(child) == Some(&name) {
+                    tasks.remove(child);
+                }
+            }
+            backfill_endpoints(&mut owner);
+        }
+        tasks.insert(name.to_owned(), owner);
+    }
+    tasks.retain(|name, _| selected(name).is_none());
+    Ok(Some(with_tasks(graph, tasks)))
 }
 
 /// Gabow's walk finds strongly connected components using only outgoing
