@@ -16,6 +16,7 @@
 
 mod transport;
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -83,54 +84,47 @@ fn prepare_remote<'a>(
         .collect();
     let relocate =
         |path: &Utf8Path| local_to_remote_path(&crate::util::absolutize(path), session_dir);
-    let mut parts = Vec::new();
+    let mut script = String::new();
     let mut downloads = Vec::with_capacity(inv.downloads.len());
     for dl in &inv.downloads {
         let remote_dl = relocate(dl);
         let remote_parent = Utf8Path::new(&remote_dl)
             .parent()
             .map_or("/", Utf8Path::as_str);
-        parts.push(format!("mkdir -p {}", shell_quote(remote_parent)));
+        let _ = write!(script, "mkdir -p {} ; ", shell_quote(remote_parent));
         downloads.push((dl.as_path(), remote_dl));
     }
     if let Some(xs) = xilinx_settings.filter(|s| !s.trim().is_empty()) {
-        parts.push(format!("source {}", shell_quote(xs)));
+        let _ = write!(script, "source {} ; ", shell_quote(xs));
     }
-    for (k, v) in &inv.env {
-        if !is_forwardable_env(k) {
-            continue;
-        }
-        let rv = v.render(relocate);
-        parts.push(format!("export {}={}", k, shell_quote(&rv)));
+    for (k, v) in inv.env.iter().filter(|(k, _)| is_forwardable_env(k)) {
+        let _ = write!(script, "export {k}={} ; ", shell_quote(&v.render(relocate)));
     }
-    let rewritten_args: Vec<String> = inv.args.iter().map(|a| a.render(relocate)).collect();
+    let args: Vec<_> = inv.args.iter().map(|a| a.render(relocate)).collect();
     let command = |program: &str, args: &[String]| {
         std::iter::once(shell_quote(program))
             .chain(args.iter().map(|a| shell_quote(a)))
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let exec = command(&inv.program, &rewritten_args);
+    let exec = command(&inv.program, &args);
+    let cwd = shell_quote(&remote_cwd);
     if xilinx_tool_name(&inv.program) == "vitis_hls" {
-        // Vitis 2025.1+ removed the classic `vitis_hls` executable in
-        // favor of the unified `vitis-run` CLI. Which form applies is a
-        // property of the remote installation, so decide in the remote
-        // shell (after its settings script populated PATH).
-        let unified_exec = command("vitis-run", &unified_hls_args(rewritten_args));
-        parts.push(format!(
-            "cd {} && if ! command -v vitis_hls >/dev/null 2>&1 \
+        // After sourcing the remote settings, prefer classic HLS where available.
+        // Vitis 2025.1 and later ship only the unified vitis-run command.
+        let unified = command("vitis-run", &unified_hls_args(args));
+        let _ = write!(
+            script,
+            "cd {cwd} && if ! command -v vitis_hls >/dev/null 2>&1 \
                 && command -v vitis-run >/dev/null 2>&1; \
-                then exec {}; else exec {}; fi",
-            shell_quote(&remote_cwd),
-            unified_exec,
-            exec
-        ));
+                then exec {unified}; else exec {exec}; fi"
+        );
     } else {
-        parts.push(format!("cd {} && exec {}", shell_quote(&remote_cwd), exec));
+        let _ = write!(script, "cd {cwd} && exec {exec}");
     }
     RemoteInvocation {
         uploads,
-        script: format!("bash -c {}", shell_quote(&parts.join(" ; "))),
+        script: format!("bash -c {}", shell_quote(&script)),
         downloads,
     }
 }
