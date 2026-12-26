@@ -26,12 +26,12 @@ use tapa_rtl::port::{
 
 /// Check the physical top's routes against its resolved stream bindings.
 /// A split frame channel pipelines its copy stream between the two halves.
-fn stream_crossings<'a>(
+pub(super) fn stream_crossings<'a>(
     streams: &BTreeMap<&str, FifoBindings<'_>>,
-    floorplan: &'a FloorplanResult,
+    floorplan: Option<&'a FloorplanResult>,
 ) -> Result<BTreeMap<&'a str, u32>, CodegenError> {
     let mut levels = BTreeMap::new();
-    for route in &floorplan.routes {
+    for route in floorplan.into_iter().flat_map(|f| &f.routes) {
         let RoutedChannel::Stream { fifo } = &route.channel else {
             continue;
         };
@@ -71,13 +71,6 @@ pub(super) fn stream_side<'a>(
         Some(base) => PortArg::signal(port, format!("{base}{}", pin.suffix)),
         None => PortArg::new(port, super::idle_stream_pin(pin, PortDir::Input)),
     })
-}
-
-pub(super) fn wire_base(name: &str) -> Option<&str> {
-    ISTREAM_PORTS
-        .iter()
-        .chain(OSTREAM_PORTS)
-        .find_map(|p| name.strip_suffix(p.suffix))
 }
 
 fn fifo_port_args(name: &str) -> Vec<PortArg> {
@@ -246,7 +239,7 @@ pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     (task_name, aliases): (&str, &super::WirePrefixes),
-    streams: BTreeMap<&'a str, FifoBindings<'a>>,
+    streams: super::Streams<'a>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let graph = modules.graph;
@@ -255,12 +248,8 @@ pub(super) fn instantiate_fifos<'a>(
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
     let mut ports = Vec::new();
-    let axis = crate::uses_axis(graph, task_name);
-    let crossings = match modules.floorplan {
-        Some(floorplan) if task_name == graph.top => stream_crossings(&streams, floorplan)?,
-        _ => BTreeMap::new(),
-    };
-    for (name, fifo) in streams {
+    let crossings = streams.crossings?;
+    for (name, fifo) in streams.bindings {
         let local = modules.owns_fifo(task_name, fifo.definition);
         if !local && views(task_name, name).is_some() {
             // The original element pins have been replaced by the view.
@@ -320,7 +309,7 @@ pub(super) fn instantiate_fifos<'a>(
                 (name, private),
                 &fifo,
                 local,
-                axis,
+                streams.axis,
             )?);
         }
     }

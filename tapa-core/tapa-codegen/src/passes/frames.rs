@@ -202,16 +202,18 @@ pub(super) fn instantiate_frame_channel(
     }
     elements(wires, &base, OSTREAM_PORTS);
     elements(wires, &base, ISTREAM_PORTS);
-    let [send, recv] = frame_channel_half_instance_names(name);
+    let owners = frame_channel_half_instance_names(name);
+    let renamed = private.map(frame_channel_half_instance_names);
+    let [send, recv] = renamed.as_ref().unwrap_or(&owners);
     if views[0] {
-        mm.add_instance(instance(&send, [true, false], &send));
-        elements(wires, &send, ISTREAM_PORTS);
-        join_streams(mm, &send, &base);
+        mm.add_instance(instance(&owners[0], [true, false], send));
+        elements(wires, send, ISTREAM_PORTS);
+        join_streams(mm, send, &base);
     }
     if views[1] {
-        mm.add_instance(instance(&recv, [false, true], &recv));
-        elements(wires, &recv, OSTREAM_PORTS);
-        join_streams(mm, &base, &recv);
+        mm.add_instance(instance(&owners[1], [false, true], recv));
+        elements(wires, recv, OSTREAM_PORTS);
+        join_streams(mm, &base, recv);
     }
 }
 

@@ -900,26 +900,54 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
 /// computed from the frame length. Its port sets the local address wire.
 #[test]
 fn frame_channel_resolves_the_producer_address_parameter() {
-    let mut design = stream_state(16).design;
-    let port = &mut design.tasks.get_mut("producer").unwrap().ports[0];
+    let mut state = stream_state(16);
+    let port = &mut state.design.tasks.get_mut("producer").unwrap().ports[0];
     port.cat = tapa_ir::ArgCategory::Oframes;
     port.frame = Some(4);
-    let top = design.tasks.get_mut("top").unwrap();
+    let top = state.design.tasks.get_mut("top").unwrap();
     let producer = &mut top.tasks.get_mut("producer").unwrap()[0];
     producer.args.get_mut("out_data").unwrap().cat = tapa_ir::ArgCategory::Oframes;
     let rtl = "module producer #(parameter ADDR_BITS = 13) (
         output wire [ADDR_BITS-1:0] out_data_buf_address0,
+        output wire out_data_buf_we0,
         output wire [31:0] out_data_buf_d0
     ); endmodule";
-    let manifest = run_manifest(design, &[&stub("top"), &stub("consumer"), rtl]);
+    state
+        .module_map
+        .insert("producer".into(), parse_module(rtl).into());
+    // The source owns the usual write enable. The producer and channel
+    // still need one private view with the width declared by the producer.
+    let mut routed = state.clone();
+    add_top_pin(&mut state, "input wire fifo_0_w_buf_we0");
+    let manifest = generate_manifest(&mut state);
     check(
         rtl_file(&manifest, "top.v"),
         &[
             "frame_channel #(",
+            ") fifo_0_fifo (",
             ".ADDR_WIDTH(13)",
-            "wire [12:0] fifo_0_w_buf_address0;",
+            "wire [12:0] __tapa_fifo_fifo_0_w_buf_address0;",
+            "input wire fifo_0_w_buf_we0",
+            ".out_data_buf_we0(__tapa_fifo_fifo_0_w_buf_we0)",
+            ".w_buf_we0(__tapa_fifo_fifo_0_w_buf_we0)",
         ],
-        &[],
+        &[".w_buf_we0(fifo_0_w_buf_we0)"],
+    );
+    // A crossing adds a copy stream, with its own read strobe. Keep
+    // the storage names used by the floorplan while moving that net.
+    add_top_pin(&mut routed, "input wire fifo_0_send_read");
+    routed.floorplan = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new()).floorplan;
+    let manifest = generate_manifest(&mut routed);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            "input wire fifo_0_send_read",
+            ") fifo_0_send (",
+            ") fifo_0_fifo (",
+            ".if_read(__tapa_fifo_fifo_0_send_read)",
+            "assign __tapa_fifo_fifo_0_send_read = ",
+        ],
+        &[".if_read(fifo_0_send_read)"],
     );
 }
 
