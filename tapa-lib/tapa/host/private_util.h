@@ -9,12 +9,8 @@
 #include <cstddef>
 #include <functional>
 #include <istream>
-#include <string>
-#include <string_view>
 
 namespace tapa::internal {
-
-std::string StrCat(std::initializer_list<std::string_view> pieces);
 
 // The physical cores a `/proc/cpuinfo` listing names among the processors
 // `allowed` admits, each a (package, core id) pair; 0 if it names none.

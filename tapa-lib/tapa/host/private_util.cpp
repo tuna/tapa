@@ -24,15 +24,6 @@
 
 namespace tapa::internal {
 
-std::string StrCat(std::initializer_list<std::string_view> pieces) {
-  size_t total_length = 0;
-  for (std::string_view piece : pieces) total_length += piece.size();
-  std::string text;
-  text.reserve(total_length);
-  for (std::string_view piece : pieces) text += piece;
-  return text;
-}
-
 int count_physical_cores(std::istream& cpuinfo,
                          const std::function<bool(int)>& allowed) {
   // A core is a (package, core id) pair; core ids repeat across packages.

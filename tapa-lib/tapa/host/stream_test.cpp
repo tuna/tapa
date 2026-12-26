@@ -21,7 +21,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <tapa/host/private_util.h>
 #include <tapa/scoped_log_sink_mock.h>
 #include <tapa/scoped_set_env.h>
 
@@ -38,7 +37,6 @@ namespace {
 
 using namespace std::string_view_literals;
 
-using ::tapa::internal::StrCat;
 using ::tapa_testing::ScopedLogSinkMock;
 using ::tapa_testing::ScopedSetEnv;
 using ::testing::_;
@@ -64,7 +62,7 @@ class StreamLogTest : public testing::Test {
   }
 
   std::string GetLogContent(std::string_view name) {
-    std::ifstream ifs(temp_dir_ / StrCat({name, ".txt"}));
+    std::ifstream ifs(temp_dir_ / (std::string(name) + ".txt"));
     return std::string((std::istreambuf_iterator<char>(ifs)),
                        std::istreambuf_iterator<char>());
   }
@@ -83,7 +81,7 @@ class StreamLogTest : public testing::Test {
       testing::UnitTest::GetInstance()->current_test_info();
   const fs::path temp_dir_ =
       fs::temp_directory_path() /
-      StrCat({test_info_->test_suite_name(), ".", test_info_->name()});
+      (std::string(test_info_->test_suite_name()) + "." + test_info_->name());
 };
 
 // Primitive types are logged in text format.

@@ -13,8 +13,6 @@
 
 #include <glog/logging.h>
 
-#include "tapa/host/private_util.h"
-
 namespace tapa {
 namespace internal {
 namespace {
@@ -51,18 +49,21 @@ type_erased_queue::LogContext::New(std::string_view name) {
   const char* debug_stream_dir = getenv("TAPA_STREAM_LOG_DIR");
   if (debug_stream_dir == nullptr) return nullptr;
 
-  const std::string file_path = StrCat({debug_stream_dir, "/", name, ".txt"});
-  std::ofstream ofs(file_path);
-  if (ofs.fail()) {
+  const std::string_view dir(debug_stream_dir);
+  constexpr std::string_view suffix = ".txt";
+  std::string file_path;
+  file_path.reserve(dir.size() + 1 + name.size() + suffix.size());
+  file_path.append(dir).append("/").append(name).append(suffix);
+  auto log = std::make_unique<LogContext>();
+  log->ofs.open(file_path);
+  if (log->ofs.fail()) {
     LOG(ERROR) << "failed to log channel '" << name << "' in '" << file_path
                << "'";
     return nullptr;
   }
 
   LOG(INFO) << "channel '" << name << "' is logged in '" << file_path << "'";
-  auto log_context = std::make_unique<type_erased_queue::LogContext>();
-  log_context->ofs = std::move(ofs);
-  return log_context;
+  return log;
 }
 
 const std::string& type_erased_queue::get_name() const { return this->name; }
