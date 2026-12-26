@@ -4,8 +4,7 @@
 //! Reuse a parsed `report/<task>.hier.util.rpt` only while it is at least as
 //! new as every owned source and the manifest. Its settings must match the
 //! generated RTL digest and Vivado script, including the requested part and
-//! module. Check the report digest too, or the exact module name for legacy
-//! entries without that digest.
+//! module. The report digest must also match the recorded value.
 //!
 //! A fresh [`run_vivado`] call must advance the report timestamp. A successful
 //! [`parse_utilization_root`] supplies the task's `total_area` and certifies the
@@ -104,27 +103,18 @@ fn measure_module(
     let tcl = build_report_util_tcl(module_name, part_num);
     let settings = report_settings(rtl_digest, &tcl);
     let reusable = fs::read_to_string(&settings_path).ok().filter(|saved| {
-        saved.starts_with(&settings)
+        saved.len() > settings.len()
+            && saved.starts_with(&settings)
             && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report))
     });
-
-    // Parse and fingerprint the same bytes. A different valid report is a
-    // cache miss even if its timestamp and displayed top both look right.
-    let read = || -> Result<_> {
-        let text = fs::read_to_string(&rpt_path)?;
-        let report = parse_utilization_root(&text)?;
-        let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(text)));
-        Ok((stamp, report))
-    };
     if let Some(saved) = reusable {
-        let result = read();
+        let result = read_report(&rpt_path, &settings);
         if result.is_err() {
             fs::remove_file(&settings_path)?;
         }
-        let (stamp, report) = result?;
-        // Before report digests, only the literal top identified the task.
-        if saved == stamp || (saved == settings && report.instance == module_name) {
-            return Ok(total_area(&report));
+        let (stamp, area) = result?;
+        if saved == stamp {
+            return Ok(area);
         }
     }
     super::refresh_cache(&settings_path, || {
@@ -138,9 +128,17 @@ fn measure_module(
                 rpt_path.display(),
             )));
         }
-        let (stamp, report) = read()?;
-        Ok((stamp, total_area(&report)))
+        read_report(&rpt_path, &settings)
     })
+}
+
+/// Parse and fingerprint the same bytes. A different valid report is a
+/// cache miss even if its timestamp and displayed top both look right.
+fn read_report(path: &Path, settings: &str) -> Result<(String, Area)> {
+    let text = fs::read_to_string(path)?;
+    let report = parse_utilization_root(&text)?;
+    let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(text)));
+    Ok((stamp, total_area(&report)))
 }
 
 /// Measure only the emitted top's direct children. Release the parsed
@@ -285,17 +283,16 @@ mod tests {
         }
     }
 
-    /// The report and settings an earlier successful run for `part` left.
-    fn seed_report(work: &Path, module: &str, part: &str) {
+    /// Write a complete cache entry and return its input settings.
+    fn seed_report(work: &Path, module: &str, part: &str) -> String {
         let rpt_path = post_syn_rpt_path(work, module);
         fs::create_dir_all(rpt_path.parent().expect("report dir")).expect("mkdir report");
         fs::write(&rpt_path, sample_rpt(module, 100)).expect("seed rpt");
         let digest = rtl_tree_digest(&work.join("rtl")).expect("digest");
-        fs::write(
-            rpt_path.with_extension("settings"),
-            report_settings(&digest, &build_report_util_tcl(module, part)),
-        )
-        .expect("seed settings");
+        let settings = report_settings(&digest, &build_report_util_tcl(module, part));
+        let (stamp, _) = read_report(&rpt_path, &settings).expect("read seed report");
+        fs::write(rpt_path.with_extension("settings"), stamp).expect("seed settings");
+        settings
     }
 
     /// A report newer than every source still describes other RTL once
@@ -336,9 +333,12 @@ mod tests {
             1,
             "a different report for the same top must rerun"
         );
-        seed_report(work, "Add", part);
+        let inputs = seed_report(work, "Add", part);
+        fs::write(rpt_path.with_extension("settings"), inputs).unwrap();
+        assert_eq!(run(part), 1, "a matching top still needs a report digest");
+        assert_eq!(run(part), 0, "the rebuilt report has a digest");
         fs::write(&rpt_path, sample_rpt("Mul", 100)).unwrap();
-        assert_eq!(run(part), 1, "a legacy report from another task must rerun");
+        assert_eq!(run(part), 1, "a report from another task must rerun");
     }
 
     fn setup_work_dir(dir: &Path, tasks: &[&str]) {
