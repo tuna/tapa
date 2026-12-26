@@ -17,13 +17,21 @@ def _single_file(target, attr_name):
         fail("{} entries must provide exactly one file, got {}".format(attr_name, len(files)))
     return files[0]
 
-def _script_prelude(cargo, rustc, manifest, first_output, build_args, target = "", linker = ""):
+def _rust_tool(name, cfg):
+    return attr.label(
+        allow_single_file = True,
+        cfg = cfg,
+        default = Label("@rules_rust//rust/toolchain:current_{}_files".format(name)),
+    )
+
+def _script_prelude(ctx, rustc, target):
+    first_output = ctx.outputs.outs[0]
     target_setup = ""
     if target:
         target_setup = "export CARGO_BUILD_TARGET={}\nexport CARGO_TARGET_{}_LINKER={}\n".format(
             sh_quote(target),
             target.replace("-", "_").upper(),
-            sh_quote(linker),
+            sh_quote(ctx.attr.linker),
         )
     return """#!/bin/bash
 set -euo pipefail
@@ -58,12 +66,12 @@ empty() {{
   : > "$1"
 }}
 """.format(
-        cargo = sh_quote(cargo.path),
+        cargo = sh_quote(ctx.file._cargo.path),
         rustc = sh_quote(rustc.path),
-        manifest = sh_quote(manifest.path),
+        manifest = sh_quote(ctx.file.manifest.path),
         first_output = sh_quote(first_output.path),
         work_name = first_output.owner.name,
-        build_args = " ".join([sh_quote(arg) for arg in build_args]),
+        build_args = " ".join([sh_quote(arg) for arg in ctx.attr.build_args]),
         target_setup = target_setup,
     )
 
@@ -185,21 +193,9 @@ cargo_test = rule(
         "cargo_env_files": attr.label_keyed_string_dict(allow_files = True),
         "skip_without_xilinx_env": attr.bool(default = False),
         "cxx20_toolchain": attr.bool(default = False),
-        "_cargo": attr.label(
-            allow_single_file = True,
-            cfg = "target",
-            default = Label("@rules_rust//rust/toolchain:current_cargo_files"),
-        ),
-        "_rustc": attr.label(
-            allow_single_file = True,
-            cfg = "target",
-            default = Label("@rules_rust//rust/toolchain:current_rustc_files"),
-        ),
-        "_rustdoc": attr.label(
-            allow_single_file = True,
-            cfg = "target",
-            default = Label("@rules_rust//rust/toolchain:current_rustdoc_files"),
-        ),
+        "_cargo": _rust_tool("cargo", "target"),
+        "_rustc": _rust_tool("rustc", "target"),
+        "_rustdoc": _rust_tool("rustdoc", "target"),
     },
     fragments = ["cpp"],
     test = True,
@@ -228,14 +224,39 @@ def _parse_artifacts(ctx, attr_name, outputs_by_short_path):
         artifacts.append((artifact, outputs_by_short_path[output_path]))
     return artifacts
 
-def _cargo_artifacts_build(ctx, executable_paths):
+def _copies(artifacts, directory, indent = ""):
+    return "".join([
+        '{}copy_required "$CARGO_TARGET_DIR/{}/{}" {}\n'.format(indent, directory, artifact, sh_quote(output.path))
+        for artifact, output in artifacts
+    ])
+
+def _platform_copies(ctx, outputs):
+    darwin = _parse_artifacts(ctx, "darwin_artifacts", outputs)
+    linux = _parse_artifacts(ctx, "linux_artifacts", outputs)
+    body = 'case "$(uname -s)" in\n'
+    for system, selected, unused in [("Darwin", darwin, linux), ("Linux", linux, darwin)]:
+        body += "  {})\n".format(system)
+        body += _copies(selected, "release", "    ")
+        for _, output in unused:
+            body += "    empty {}\n".format(sh_quote(output.path))
+        body += "    ;;\n"
+    return body + """  *)
+    echo "unsupported Rust artifact platform: $(uname -s)" >&2
+    exit 1
+    ;;
+esac
+"""
+
+def _cargo_artifacts_build(ctx, executable_paths = [], platform = False):
     outputs = ctx.outputs.outs
     if not outputs:
         fail("outs must not be empty")
 
+    # The DPI libraries follow the build host even for a cross-compiled application.
+    target = "" if platform else ctx.attr.target
     rustc = ctx.file._rustc
     tools = [ctx.file._cargo, ctx.file._rustc]
-    if ctx.attr.target:
+    if target:
         if not ctx.attr.linker:
             fail("linker must be set when target is set")
         rustc = ctx.actions.declare_file(ctx.label.name + "_rustc_wrapper.sh")
@@ -251,7 +272,7 @@ for arg in "$@"; do
 done
 exec "${{EXECROOT}}/{host_rustc}" "$@"
 """.format(
-                target = sh_quote(ctx.attr.target),
+                target = sh_quote(target),
                 wrapper_path = rustc.path,
                 target_rustc = ctx.file._rustc_target.path,
                 host_rustc = ctx.file._rustc.path,
@@ -260,24 +281,15 @@ exec "${{EXECROOT}}/{host_rustc}" "$@"
         )
         tools.extend([rustc, ctx.file._rustc_target])
 
-    script = ctx.actions.declare_file(ctx.label.name + "_cargo_artifacts.sh")
-    body = _script_prelude(
-        ctx.file._cargo,
-        rustc,
-        ctx.file.manifest,
-        outputs[0],
-        ctx.attr.build_args,
-        ctx.attr.target,
-        ctx.attr.linker,
-    )
-    artifact_dir = ctx.attr.target + "/release" if ctx.attr.target else "release"
+    suffix = "_cargo_platform_artifacts.sh" if platform else "_cargo_artifacts.sh"
+    script = ctx.actions.declare_file(ctx.label.name + suffix)
+    body = _script_prelude(ctx, rustc, target)
     outputs_by_short_path = _outputs_by_short_path(ctx)
-    for artifact, output in _parse_artifacts(ctx, "artifacts", outputs_by_short_path):
-        body += "copy_required \"$CARGO_TARGET_DIR/{artifact_dir}/{artifact}\" {output}\n".format(
-            artifact_dir = artifact_dir,
-            artifact = artifact,
-            output = sh_quote(output.path),
-        )
+    if platform:
+        body += _platform_copies(ctx, outputs_by_short_path)
+    else:
+        artifacts = _parse_artifacts(ctx, "artifacts", outputs_by_short_path)
+        body += _copies(artifacts, target + "/release" if target else "release")
     for output_path in executable_paths:
         output = outputs_by_short_path.get(output_path)
         if output == None:
@@ -290,7 +302,7 @@ exec "${{EXECROOT}}/{host_rustc}" "$@"
         outputs = outputs,
         tools = tools + [script],
         executable = script,
-        mnemonic = "CargoArtifacts",
+        mnemonic = "CargoPlatformArtifacts" if platform else "CargoArtifacts",
         execution_requirements = _exec_requirements(ctx),
     )
     return DefaultInfo(files = depset(outputs))
@@ -310,56 +322,7 @@ def _cargo_executable_artifacts_impl(ctx):
     )
 
 def _cargo_platform_artifacts_impl(ctx):
-    outputs = ctx.outputs.outs
-    if not outputs:
-        fail("outs must not be empty")
-
-    script = ctx.actions.declare_file(ctx.label.name + "_cargo_platform_artifacts.sh")
-    body = _script_prelude(
-        ctx.file._cargo,
-        ctx.file._rustc,
-        ctx.file.manifest,
-        outputs[0],
-        ctx.attr.build_args,
-    )
-    body += "case \"$(uname -s)\" in\n"
-    body += "  Darwin)\n"
-    outputs_by_short_path = _outputs_by_short_path(ctx)
-    darwin = _parse_artifacts(ctx, "darwin_artifacts", outputs_by_short_path)
-    linux = _parse_artifacts(ctx, "linux_artifacts", outputs_by_short_path)
-    for artifact, output in darwin:
-        body += "    copy_required \"$CARGO_TARGET_DIR/release/{artifact}\" {output}\n".format(
-            artifact = artifact,
-            output = sh_quote(output.path),
-        )
-    for _, output in linux:
-        body += "    empty {}\n".format(sh_quote(output.path))
-    body += "    ;;\n"
-    body += "  Linux)\n"
-    for artifact, output in linux:
-        body += "    copy_required \"$CARGO_TARGET_DIR/release/{artifact}\" {output}\n".format(
-            artifact = artifact,
-            output = sh_quote(output.path),
-        )
-    for _, output in darwin:
-        body += "    empty {}\n".format(sh_quote(output.path))
-    body += "    ;;\n"
-    body += "  *)\n"
-    body += "    echo \"unsupported Rust artifact platform: $(uname -s)\" >&2\n"
-    body += "    exit 1\n"
-    body += "    ;;\n"
-    body += "esac\n"
-
-    ctx.actions.write(script, body, is_executable = True)
-    ctx.actions.run(
-        inputs = depset(ctx.files.srcs + [ctx.file.manifest]),
-        outputs = outputs,
-        tools = [ctx.file._cargo, ctx.file._rustc, script],
-        executable = script,
-        mnemonic = "CargoPlatformArtifacts",
-        execution_requirements = _exec_requirements(ctx),
-    )
-    return DefaultInfo(files = depset(outputs))
+    return _cargo_artifacts_build(ctx, platform = True)
 
 _COMMON_ATTRS = {
     "srcs": attr.label_list(allow_files = True),
@@ -369,21 +332,9 @@ _COMMON_ATTRS = {
     "target": attr.string(),
     "linker": attr.string(),
     "local": attr.bool(default = False),
-    "_cargo": attr.label(
-        allow_single_file = True,
-        cfg = "exec",
-        default = Label("@rules_rust//rust/toolchain:current_cargo_files"),
-    ),
-    "_rustc": attr.label(
-        allow_single_file = True,
-        cfg = "exec",
-        default = Label("@rules_rust//rust/toolchain:current_rustc_files"),
-    ),
-    "_rustc_target": attr.label(
-        allow_single_file = True,
-        cfg = "target",
-        default = Label("@rules_rust//rust/toolchain:current_rustc_files"),
-    ),
+    "_cargo": _rust_tool("cargo", "exec"),
+    "_rustc": _rust_tool("rustc", "exec"),
+    "_rustc_target": _rust_tool("rustc", "target"),
 }
 
 _cargo_artifacts = rule(
