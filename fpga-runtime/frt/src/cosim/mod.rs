@@ -456,22 +456,16 @@ impl Device for CosimDevice {
     fn host_streams(&self) -> Vec<HostStream> {
         // Index each frame or count PLIO once, including for a resumed
         // simulation where there are no live ring pumps.
-        let mut plios = HashMap::new();
+        let mut plios = HashMap::with_capacity(self.spec.rings.len());
         for (arg, ring) in &self.spec.rings {
-            let frames = HostRing {
+            let binding = |count| HostRing {
                 arg: *arg,
-                count: false,
+                count,
                 frame: ring.frame,
             };
-            plios.insert(tapa_ir::ring_plio(&ring.port), frames);
+            plios.insert(tapa_ir::ring_plio(&ring.port), binding(false));
             if !ring.input {
-                plios.insert(
-                    tapa_ir::ring_count_plio(&ring.port),
-                    HostRing {
-                        count: true,
-                        ..frames
-                    },
-                );
+                plios.insert(tapa_ir::ring_count_plio(&ring.port), binding(true));
             }
         }
         self.spec
