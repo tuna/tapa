@@ -114,16 +114,6 @@ impl LocalToolRunner {
 /// Installation roots in precedence order for Vitis HLS tools and headers.
 pub const HLS_ROOT_VARS: [&str; 2] = ["XILINX_HLS", "XILINX_VITIS"];
 
-/// Tool name → env vars that may hold its installation root, in
-/// precedence order. Adding a Xilinx tool is a one-line table edit.
-const XILINX_TOOL_ENVS: &[(&str, &[&str])] = &[
-    ("vitis_hls", &HLS_ROOT_VARS),
-    ("vivado", &["XILINX_VIVADO", "XILINX_VITIS"]),
-    ("v++", &["XILINX_VITIS"]),
-    ("aiecompiler", &["XILINX_VITIS"]),
-    ("xclbinutil", &["XILINX_VITIS", "XILINX_XRT"]),
-];
-
 /// The tool a program string names, normalized: an invocation may spell it
 /// as a bare name, an absolute path, or with a `.exe` suffix, and every
 /// decision keyed on the tool must agree about which of those it is.
@@ -135,27 +125,23 @@ pub(crate) fn xilinx_tool_name(program: &str) -> &str {
         .trim_end_matches(".exe")
 }
 
-fn xilinx_settings_envs(program: &str) -> &'static [&'static str] {
-    let tool = xilinx_tool_name(program);
-    XILINX_TOOL_ENVS
-        .iter()
-        .find_map(|(name, envs)| (*name == tool).then_some(*envs))
-        .unwrap_or(&[])
-}
-
-fn invocation_env_path(inv: &ToolInvocation, name: &str) -> Option<PathBuf> {
-    if let Some(value) = inv.env.get(name) {
-        let value = value.to_string();
-        return (!value.trim().is_empty()).then(|| PathBuf::from(value));
-    }
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
+/// Search installation roots in tool-specific order. An explicit blank
+/// disables an inherited root while leaving later candidates available.
 fn local_xilinx_settings(inv: &ToolInvocation) -> Option<PathBuf> {
-    xilinx_settings_envs(&inv.program).iter().find_map(|name| {
-        let root = invocation_env_path(inv, name)?;
+    let roots: &[&str] = match xilinx_tool_name(&inv.program) {
+        "vitis_hls" => &HLS_ROOT_VARS,
+        "vivado" => &["XILINX_VIVADO", "XILINX_VITIS"],
+        "v++" | "aiecompiler" => &["XILINX_VITIS"],
+        "xclbinutil" => &["XILINX_VITIS", "XILINX_XRT"],
+        _ => return None,
+    };
+    roots.iter().find_map(|&name| {
+        let root = if let Some(value) = inv.env.get(name) {
+            let value = value.to_string();
+            (!value.trim().is_empty()).then(|| PathBuf::from(value))?
+        } else {
+            PathBuf::from(std::env::var_os(name).filter(|v| !v.is_empty())?)
+        };
         if root.is_file() && root.extension().is_some_and(|ext| ext == "sh") {
             return Some(root);
         }
