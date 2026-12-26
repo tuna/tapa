@@ -1,5 +1,6 @@
 #include "invoke_parser.h"
 
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
@@ -123,6 +124,15 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
   EXPECT_THAT(streams.at("qc").consumed_by, StreamEnd("Consumer", 0));
 }
 
+// A named overload must preserve both the selected mode and every lane.
+template <typename... Names>
+auto WorkerInstances(int64_t step, Names... names) {
+  using ::testing::Field;
+  return ::testing::AllOf(
+      Each(Field(&Instance::step, step)),
+      ::testing::ElementsAre(Field(&Instance::name, names)...));
+}
+
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
   auto p = ParseCode(R"cpp(
     constexpr char label[] = "other";
@@ -139,17 +149,10 @@ TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
           .invoke<-1, 1>(Worker, "\0tail", 42);
     }
   )cpp");
-  const auto& instances = p.Instances("Top", "Worker");
-  ASSERT_EQ(instances.size(), 9u);
-  EXPECT_EQ(instances[0].name, "worker_0");
-  EXPECT_EQ(instances[1].name, "worker_1");
-  EXPECT_EQ(instances[2].name, "worker_2");
-  EXPECT_EQ(instances[3].name, "solo_0");
-  EXPECT_FALSE(instances[4].name);
-  EXPECT_FALSE(instances[5].name);
-  EXPECT_EQ(instances[6].name, "other_0");
-  EXPECT_EQ(instances[7].name, "part_0");
-  EXPECT_EQ(instances[8].name, "_0");
+  EXPECT_THAT(
+      p.Instances("Top", "Worker"),
+      WorkerInstances(-1, "worker_0", "worker_1", "worker_2", "solo_0",
+                      std::nullopt, std::nullopt, "other_0", "part_0", "_0"));
 }
 
 TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
@@ -171,10 +174,8 @@ TEST(InvokeParser, OnlyEmittedInstanceNamesNeedUtf8) {
           .invoke(Worker, "\xce\xbb\0\xff");
     }
   )cpp");
-  const auto& instances = parsed.Instances("Top", "Worker");
-  ASSERT_EQ(instances.size(), 2u);
-  EXPECT_FALSE(instances[0].name);
-  EXPECT_EQ(instances[1].name, "\xce\xbb");
+  EXPECT_THAT(parsed.Instances("Top", "Worker"),
+              WorkerInstances(0, std::nullopt, "\xce\xbb"));
 }
 
 TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
@@ -261,9 +262,7 @@ TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
     void Worker() {}
     void Top() { tapa::task().invoke(Worker, "worker"); }
   )cpp");
-  const auto& instances = p.Instances("Top", "Worker");
-  ASSERT_EQ(instances.size(), 1u);
-  EXPECT_EQ(instances[0].name, "worker");
+  EXPECT_THAT(p.Instances("Top", "Worker"), WorkerInstances(0, "worker"));
 }
 
 TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
@@ -292,9 +291,7 @@ TEST(InvokeParser, ModeWithNameKeepsBoth) {
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1>(Worker, "worker", 42); }
   )cpp");
-  const auto& instances = p.Instances("Top", "Worker");
-  ASSERT_EQ(instances.size(), 1u);
-  EXPECT_EQ(instances[0].name, "worker");
+  EXPECT_THAT(p.Instances("Top", "Worker"), WorkerInstances(-1, "worker"));
 }
 
 // Hardware runs a detached PL leaf whose body can return once per invocation

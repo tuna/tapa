@@ -13,6 +13,7 @@
 // mapped to `tapa`, so they stay byte-stable under formatting.
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gmock/gmock-matchers.h"
@@ -67,20 +68,26 @@ void Prod(tapa::ostream<float>& out, unsigned long long n) {
 }
 )tapa";
 
+// Keep the producer, FIFO and parameter order fixed while changing the
+// consumer spelling. The leading newline keeps source line markers stable.
+std::string ConsumerTop(const std::string& name, const std::string& call) {
+  return "\nvoid " + name +
+         "(tapa::mmap<const float> a, tapa::mmap<float> c,\n" +
+         std::string(name.size() + 6, ' ') +
+         "unsigned long long n) {\n"
+         "  tapa::stream<float, 2> q;\n"
+         "  tapa::task().invoke(Prod, q, n)" +
+         call + ";\n}\n";
+}
+
 // (b,c,d) A [[tapa::pipeline]] loop macro: the pragma must land immediately
 // before the expansion's `if`, the invocation must be spliced out, a
 // neighbor invocation on the same line must stay spelled, and the line
 // count change must re-snap the following text to its original numbering.
 TEST(MacroRewrite, PipelineLoopMacroSplicesAndResnaps) {
-  const std::string code = std::string(kLoopMacros) + kFifoDecls + kLeafTask +
-                           kProdTask +
-                           R"tapa(
-void LoopTop(tapa::mmap<const float> a, tapa::mmap<float> c,
-             unsigned long long n) {
-  tapa::stream<float, 2> q;
-  tapa::task().invoke(Prod, q, n).invoke(Leaf, q, c, n);
-}
-)tapa" + R"tapa(
+  const std::string code =
+      std::string(kLoopMacros) + kFifoDecls + kLeafTask + kProdTask +
+      ConsumerTop("LoopTop", ".invoke(Leaf, q, c, n)") + R"tapa(
 void LoopTask(tapa::istream<float>& q, tapa::mmap<float> c,
               unsigned long long n) {
   Fifo f;
@@ -113,13 +120,7 @@ TEST(MacroRewrite, TaskBodyInAMacroRewritesThroughSplice) {
 void MacroTask(tapa::istream<float>& q, tapa::mmap<float> c,
                unsigned long long n) TAPA_TASK_BODY
 )tapa") + kLeafTask + kProdTask +
-                           R"tapa(
-void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
-         unsigned long long n) {
-  tapa::stream<float, 2> q;
-  tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c, n);
-}
-)tapa";
+                           ConsumerTop("Top", ".invoke(MacroTask, q, c, n)");
   const auto file = Rewrite("body", code);
   // The guard opens in user source (before the signature, its own #line
   // re-snap) and closes after the splice; the stub is the file-spelled
@@ -153,13 +154,7 @@ TEST(MacroRewrite, MacroOwnedAttributeIsRemovedByTokens) {
 void AttrTask(tapa::istream<float>& in, tapa::mmap<float> mem,
               unsigned long long n) {
   ATTR_LOOP(i, n) { mem[i] = in.read(); }
-}
-void AttrTop(tapa::mmap<const float> a, tapa::mmap<float> c,
-             unsigned long long n) {
-  tapa::stream<float, 2> q;
-  tapa::task().invoke(Prod, q, n).invoke(AttrTask, q, c, n);
-}
-)tapa";
+})tapa" + ConsumerTop("AttrTop", ".invoke(AttrTask, q, c, n)");
   const auto file = Rewrite("attr", code, "AttrTop");
   // The brackets went with the attribute (an empty `[[]]` would not
   // compile), and the loop keeps its braces: the loop body's `{` is user
@@ -199,14 +194,7 @@ void MacroTask(tapa::istream<float>& q,         \
 void Helper() { (void)&MacroTask; }
 DEF_TASK
 DEF_HELPER
-)tapa") + kProdTask +
-                           R"tapa(
-void DefTop(tapa::mmap<const float> a, tapa::mmap<float> c,
-            unsigned long long n) {
-  tapa::stream<float, 2> q;
-  tapa::task().invoke(Prod, q, n).invoke(MacroTask, q, c);
-}
-)tapa";
+)tapa") + kProdTask + ConsumerTop("DefTop", ".invoke(MacroTask, q, c)");
   const TreePipelineRun run = Analyze("def", code, "DefTop");
   // One diagnostic: the macro-defined task. The helper referencing it is
   // not itself an error, and no tree is materialized from a failed run.
@@ -305,13 +293,8 @@ void PragmaTop(int n) {
 // rewritten shell needs no splice.
 TEST(MacroRewrite, InvokeMacroStaysGraphVisible) {
   const std::string code = std::string(kLeafTask) + kProdTask + R"tapa(
-#define INVOKE_LEAF(q, c, n) .invoke(Leaf, q, c, n)
-void InvokeTop(tapa::mmap<const float> a, tapa::mmap<float> c,
-               unsigned long long n) {
-  tapa::stream<float, 2> q;
-  tapa::task().invoke(Prod, q, n) INVOKE_LEAF(q, c, n);
-}
-)tapa";
+#define INVOKE_LEAF(q, c, n) .invoke(Leaf, q, c, n))tapa" +
+                           ConsumerTop("InvokeTop", " INVOKE_LEAF(q, c, n)");
   const TreePipelineRun run = Analyze("invoke", code, "InvokeTop");
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   ASSERT_EQ(run.files.size(), 1u);
@@ -368,13 +351,16 @@ std::string SharedHeaderTu(const std::string& name) {
          name + "() { SharedHelper(SharedOut()); }\n";
 }
 
-TEST(MacroRewrite, SharedHeaderSplicesIdenticallyAcrossTus) {
-  const clang::tooling::FileContentMappings files = {
-      {"/proj/src/shared.h", kSharedHeader}};
-  const TreePipelineRun run = test_support::RunTreePipeline(
+TreePipelineRun RewriteSharedHeader(std::vector<std::string> second_args = {}) {
+  return test_support::RunTreePipeline(
       {{"/proj/src/a.cpp", SharedHeaderTu("A")},
-       {"/proj/src/sub/b.cpp", SharedHeaderTu("B")}},
-      "A", {}, {"-std=c++17", "-I/proj/src"}, files);
+       {"/proj/src/sub/b.cpp", SharedHeaderTu("B"), std::move(second_args)}},
+      "A", {}, {"-std=c++17", "-I/proj/src"},
+      {{"/proj/src/shared.h", kSharedHeader}});
+}
+
+TEST(MacroRewrite, SharedHeaderSplicesIdenticallyAcrossTus) {
+  const auto run = RewriteSharedHeader();
   ASSERT_TRUE(run.diags.empty()) << run.diags.front();
   // One header in the tree, spliced identically by both TUs: the attribute
   // is gone (brackets swallowed), the expansion baked LIMIT at its default.
@@ -385,16 +371,9 @@ TEST(MacroRewrite, SharedHeaderSplicesIdenticallyAcrossTus) {
 }
 
 TEST(MacroRewrite, DivergentSharedHeaderSpliceIsAHardError) {
-  const clang::tooling::FileContentMappings files = {
-      {"/proj/src/shared.h", kSharedHeader}};
-  // TU B redefines LIMIT, so the same header's expansion -- and with it the
-  // rewritten bytes -- differs between the TUs.
-  const TreePipelineRun run = test_support::RunTreePipeline(
-      {{"/proj/src/a.cpp", SharedHeaderTu("A")},
-       {"/proj/src/sub/b.cpp",
-        SharedHeaderTu("B"),
-        {"-std=c++17", "-I/proj/src", "-DLIMIT=16"}}},
-      "A", {}, {"-std=c++17", "-I/proj/src"}, files);
+  // TU B changes LIMIT and therefore the rewritten bytes.
+  const auto run =
+      RewriteSharedHeader({"-std=c++17", "-I/proj/src", "-DLIMIT=16"});
   ASSERT_FALSE(run.diags.empty());
   const std::string& error = run.diags.front();
   EXPECT_THAT(error, HasSubstr("'/proj/src/shared.h'"));
