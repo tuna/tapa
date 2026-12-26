@@ -798,6 +798,12 @@ checks the conventional pins derived from the argument name. Arguments
 on one M-AXI bus share its handshake and retain distinct base addresses,
 whether programmed through control registers or wired to direct HLS pins.
 
+For a scalar, an explicit bit width takes precedence. Otherwise the
+reader uses `hostSize` in bytes, capped by `size` when present. Without
+`hostSize` it tries the primitive C type, then `size`. A leading `const`
+qualifies the type only as a separate word. An alias such as `constint`
+therefore needs width or size metadata.
+
 When a separate user kernel exists, the XML reader treats
 `tapa_aie_pl_control` as the AI Engine controller. A PL top can use
 that name if it is the only kernel with that name, no other user kernel

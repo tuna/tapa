@@ -392,8 +392,12 @@ fn stream_dir(port: Option<&PortInfo<'_>>, port_name: &str) -> StreamDir {
 /// (`type="uint16_t"`); returns `None` for pointers, composites, and other
 /// non-primitive spellings so callers can fall back to `size`.
 fn c_scalar_type_bits(ty: &str) -> Option<u32> {
-    let t = ty.trim().trim_start_matches("const").trim();
-    match t {
+    let ty = ty.trim();
+    let base = match ty.split_once(char::is_whitespace) {
+        Some(("const", rest)) => rest.trim_start(),
+        _ => ty,
+    };
+    match base {
         "bool" | "char" | "signed char" | "unsigned char" | "int8_t" | "uint8_t" => Some(8),
         "short" | "short int" | "unsigned short" | "unsigned short int" | "int16_t"
         | "uint16_t" => Some(16),
@@ -644,9 +648,16 @@ mod tests {
 
     #[test]
     fn scalar_width_falls_back_to_vitis_size_bytes() {
-        // Real Vitis xclbin XML carries the C byte size, not a bit width.
-        let parsed = parse_arg("n", 0, r#"id="0" size="0x8" offset="0x10""#).expect("parse");
-        assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width: 64 });
+        // A typedef such as `using constint = uint64_t` can start with "const".
+        for (ty, width) in [
+            ("", 64),
+            (r#"type="constint""#, 64),
+            (r#"type="const int""#, 32),
+        ] {
+            let attrs = format!(r#"id="0" size="0x8" offset="0x10" {ty}"#);
+            let parsed = parse_arg("n", 0, &attrs).expect("parse");
+            assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width }, "{ty}");
+        }
     }
 
     #[test]
