@@ -986,6 +986,14 @@ For an empty AI Engine body, the compiler lists the distinct argument
 names used by child calls. It checks that the caller binds each name
 before skipping the body.
 
+Analysis, cycle detection and tile placement share a checked traversal
+of stream references in kernel, port and lane order. In Rust,
+`AiePartition::stream_endpoints()` returns
+`Result<Vec<StreamEndpoints>, AieError>`. Each pair names the optional
+producer and consumer kernel indices for one stream. Memory channels
+count toward external traffic and must reference existing streams, but
+only stream and frame ports contribute kernel endpoints to the cycle graph.
+
 The source graph and host schedule keep the original invocation labels.
 The PL graph must expose the AXIS identifier used by ADF and the link
 configuration. For a mixed call named `stage-0`, the local crossing

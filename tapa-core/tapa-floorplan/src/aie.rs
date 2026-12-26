@@ -37,7 +37,7 @@ fn tiles(free: &FreeTiles) -> impl Iterator<Item = AieTile> + '_ {
         })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Kernel {
     // Each stream contributes once at each end. Two frame ports can
     // share a ping-pong buffer when their kernels are neighbours.
@@ -45,24 +45,19 @@ struct Kernel {
     external: usize,
 }
 
-fn connectivity(partition: &AiePartition) -> Vec<Kernel> {
-    let mut framed = vec![0; partition.streams.len()];
-    let mut kernels = Vec::with_capacity(partition.kernels.len());
-    for kernel in &partition.kernels {
-        let mut node = Kernel::default();
-        for port in &kernel.ports {
-            for i in port.kind.streams() {
-                if matches!(port.kind, AiePortKind::Streams { frame: Some(_), .. }) {
-                    framed[i] += 1;
-                }
-                if !matches!(partition.streams[i].kind, AieStreamKind::Net { .. }) {
-                    node.external += 1;
-                }
+fn connectivity(partition: &AiePartition) -> Result<Vec<Kernel>, AieError> {
+    let mut kernels = vec![Kernel::default(); partition.kernels.len()];
+    let endpoints =
+        partition.stream_bindings::<(_, usize)>(|(ends, frames), owner, port, stream| {
+            port.bind_endpoint(owner, ends);
+            if matches!(port, AiePortKind::Streams { frame: Some(_), .. }) {
+                *frames += 1;
             }
-        }
-        kernels.push(node);
-    }
-    for ((src, dst), frames) in partition.stream_endpoints().into_iter().zip(framed) {
+            if !matches!(stream.kind, AieStreamKind::Net { .. }) {
+                kernels[owner].external += 1;
+            }
+        })?;
+    for ((src, dst), frames) in endpoints {
         if let (Some(a), Some(b)) = (src, dst) {
             if a != b {
                 kernels[a].peers.push((b, frames == 2));
@@ -70,7 +65,7 @@ fn connectivity(partition: &AiePartition) -> Vec<Kernel> {
             }
         }
     }
-    kernels
+    Ok(kernels)
 }
 
 fn distance(a: AieTile, b: AieTile) -> u32 {
@@ -177,6 +172,7 @@ fn grow(
 ///
 /// Compare the completed layouts by the number of separated frame pairs,
 /// then routing distance. Stable iteration order makes ties reproducible.
+/// A dangling stream reference fails before any location is changed.
 pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
     if !part
         .split('-')
@@ -209,7 +205,7 @@ pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
         }
         locations.push(kernel.location);
     }
-    let kernels = connectivity(partition);
+    let kernels = connectivity(partition)?;
     let (_, locations) = [Order::Centre, Order::Rows, Order::Columns]
         .into_iter()
         .map(|order| grow(&kernels, free, locations.clone(), order))
@@ -268,6 +264,18 @@ mod tests {
             pl_less: true,
             run_forever: false,
         }
+    }
+
+    #[test]
+    fn dangling_frame_rejects_placement_before_assigning_tiles() {
+        let mut graph = frames(2, &[(0, 1)]);
+        graph.streams.clear();
+        let err = place(&mut graph, "xcvc1902").expect_err("missing frame stream");
+        assert_eq!(
+            err.0,
+            "AI Engine kernel `Stage_0` refers to unknown stream 0"
+        );
+        assert!(graph.kernels.iter().all(|kernel| kernel.location.is_none()));
     }
 
     // A rectangle longer than the array height must be oriented along

@@ -203,7 +203,7 @@ pub fn run(args: &AnalyzeArgs, ctx: &CliContext) -> Result<WorkState> {
     aie_pins::apply(&mut graph, &args.aie_locations, &args.aie_plios)?;
     // Analysis knows no platform; GMIOs and rings bind the same ports.
     if let Some(partition) = tapa_ir::AiePartition::derive(&graph, tapa_ir::TopFrames::Gmio)? {
-        crate::aie::report_crossings(&partition);
+        crate::aie::report_crossings(&partition)?;
     }
 
     // Seed the work dir's one state file. `synth` annotates the graph in

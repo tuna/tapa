@@ -39,6 +39,9 @@ use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
 #[error("{0}")]
 pub struct AieError(pub String);
 
+/// Producer and consumer kernel indices of an AI Engine stream, respectively.
+pub type StreamEndpoints = (Option<usize>, Option<usize>);
+
 /// The AI Engine half of a design.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiePartition {
@@ -124,6 +127,14 @@ pub enum AiePortKind {
 }
 
 impl AiePortKind {
+    /// Record a kernel as the producer or consumer of a stream or frame.
+    /// Memory channels connect to external movers.
+    pub fn bind_endpoint(&self, owner: usize, (producer, consumer): &mut StreamEndpoints) {
+        if let Self::Streams { input, .. } = self {
+            *if *input { consumer } else { producer } = Some(owner);
+        }
+    }
+
     /// The indices into [`AiePartition::streams`] the parameter reads or
     /// writes: its stream channels, or every channel of a memory port.
     pub fn streams(&self) -> impl Iterator<Item = usize> + '_ {
@@ -511,7 +522,7 @@ impl AiePartition {
         partition.check_top_frames(&source.top)?;
         drop(builder.declarations);
         drop(expanded);
-        partition.mark_cycles(projected, top);
+        partition.mark_cycles(projected, top)?;
         let pl = (project_pl && !partition.graph_only())
             .then(|| partition.project(source, inlined))
             .transpose()?;
@@ -1176,26 +1187,41 @@ impl AiePartition {
     /// Producer and consumer kernel indices of each stream in partition
     /// order. Only explicit stream and frame ports have kernel endpoints
     /// here. PL tasks, memory movers and host transfers are external.
-    pub fn stream_endpoints(&self) -> Vec<(Option<usize>, Option<usize>)> {
-        let mut ends = vec![(None, None); self.streams.len()];
-        for (index, kernel) in self.kernels.iter().enumerate() {
+    /// Every reference, including a memory channel, must name an existing stream.
+    pub fn stream_endpoints(&self) -> Result<Vec<StreamEndpoints>, AieError> {
+        self.stream_bindings(|ends, owner, port, _| port.bind_endpoint(owner, ends))
+    }
+
+    /// Gather one value per stream in partition order. Visit references in
+    /// kernel, port and lane order, including the channels of memory ports.
+    /// Each call receives the stream's accumulator, the kernel index, the
+    /// port kind and the stream. An unknown stream index returns an error.
+    pub fn stream_bindings<T: Default>(
+        &self,
+        mut bind: impl FnMut(&mut T, usize, &AiePortKind, &AieStream),
+    ) -> Result<Vec<T>, AieError> {
+        let mut bindings: Vec<_> = self.streams.iter().map(|_| T::default()).collect();
+        for (owner, kernel) in self.kernels.iter().enumerate() {
             for port in &kernel.ports {
-                if let AiePortKind::Streams { input, streams, .. } = &port.kind {
-                    for &stream in streams {
-                        let (producer, consumer) = &mut ends[stream];
-                        *if *input { consumer } else { producer } = Some(index);
-                    }
+                for index in port.kind.streams() {
+                    let stream = self.streams.get(index).ok_or_else(|| {
+                        AieError(format!(
+                            "AI Engine kernel `{}` refers to unknown stream {index}",
+                            kernel.name
+                        ))
+                    })?;
+                    bind(&mut bindings[index], owner, &port.kind, stream);
                 }
             }
         }
-        ends
+        Ok(bindings)
     }
 
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
     /// through, by way of other kernels or the top's PL instances.
-    fn mark_cycles(&mut self, graph: &TaskGraph, top: &Task) {
+    fn mark_cycles(&mut self, graph: &TaskGraph, top: &Task) -> Result<(), AieError> {
         if self.streams.is_empty() || self.kernels.iter().all(|kernel| kernel.ordered) {
-            return;
+            return Ok(());
         }
         // Number PL instances after the kernels. An upper PL task is one node.
         let mut edges = vec![Vec::new(); self.kernels.len()];
@@ -1203,7 +1229,7 @@ impl AiePartition {
         let streams = self
             .streams
             .iter()
-            .zip(self.stream_endpoints())
+            .zip(self.stream_endpoints()?)
             .map(|(stream, ends)| (top.fifos.get(&stream.fifo), ends));
         // A path can run through several PL-only FIFOs between crossings.
         let local = top.fifos.values().map(|f| (Some(f), (None, None)));
@@ -1228,6 +1254,7 @@ impl AiePartition {
         for (kernel, on_cycle) in self.kernels.iter_mut().zip(cyclic) {
             kernel.ordered |= on_cycle;
         }
+        Ok(())
     }
 }
 

@@ -274,6 +274,7 @@ pub tapa_ir::aie::AiePortKind::Streams::plural: bool
 pub tapa_ir::aie::AiePortKind::Streams::streams: alloc::vec::Vec<usize>
 pub tapa_ir::aie::AiePortKind::Streams::words: u32
 impl tapa_ir::aie::AiePortKind
+pub fn tapa_ir::aie::AiePortKind::bind_endpoint(&self, usize, &mut tapa_ir::aie::StreamEndpoints)
 pub fn tapa_ir::aie::AiePortKind::streams(&self) -> impl core::iter::traits::iterator::Iterator<Item = usize> + '_
 impl core::clone::Clone for tapa_ir::aie::AiePortKind
 pub fn tapa_ir::aie::AiePortKind::clone(&self) -> tapa_ir::aie::AiePortKind
@@ -846,7 +847,8 @@ pub fn tapa_ir::aie::AiePartition::has_rings(&self) -> bool
 pub fn tapa_ir::aie::AiePartition::host_tasks(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::HostTask>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::pl_projection(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::split(&tapa_ir::graph::TaskGraph, tapa_ir::aie::TopFrames) -> core::result::Result<(core::option::Option<Self>, core::option::Option<tapa_ir::graph::TaskGraph>), tapa_ir::aie::AieError>
-pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> alloc::vec::Vec<(core::option::Option<usize>, core::option::Option<usize>)>
+pub fn tapa_ir::aie::AiePartition::stream_bindings<T: core::default::Default>(&self, impl core::ops::function::FnMut(&mut T, usize, &tapa_ir::aie::AiePortKind, &tapa_ir::aie::AieStream)) -> core::result::Result<alloc::vec::Vec<T>, tapa_ir::aie::AieError>
+pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::StreamEndpoints>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AiePartition
 pub fn tapa_ir::aie::AiePartition::clone(&self) -> tapa_ir::aie::AiePartition
 impl core::cmp::Eq for tapa_ir::aie::AiePartition
@@ -994,6 +996,7 @@ impl<T> core::convert::From<T> for tapa_ir::aie::MemoryCrossing
 pub fn tapa_ir::aie::MemoryCrossing::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::MemoryCrossing where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::aie::PLIO_WIDTHS: [u32; 3]
+pub type tapa_ir::aie::StreamEndpoints = (core::option::Option<usize>, core::option::Option<usize>)
 pub mod tapa_ir::bindings
 pub struct tapa_ir::bindings::FifoBindings<'a>
 pub tapa_ir::bindings::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
@@ -3876,6 +3879,7 @@ pub tapa_ir::AiePortKind::Streams::plural: bool
 pub tapa_ir::AiePortKind::Streams::streams: alloc::vec::Vec<usize>
 pub tapa_ir::AiePortKind::Streams::words: u32
 impl tapa_ir::aie::AiePortKind
+pub fn tapa_ir::aie::AiePortKind::bind_endpoint(&self, usize, &mut tapa_ir::aie::StreamEndpoints)
 pub fn tapa_ir::aie::AiePortKind::streams(&self) -> impl core::iter::traits::iterator::Iterator<Item = usize> + '_
 impl core::clone::Clone for tapa_ir::aie::AiePortKind
 pub fn tapa_ir::aie::AiePortKind::clone(&self) -> tapa_ir::aie::AiePortKind
@@ -5266,7 +5270,8 @@ pub fn tapa_ir::aie::AiePartition::has_rings(&self) -> bool
 pub fn tapa_ir::aie::AiePartition::host_tasks(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::HostTask>, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::pl_projection(&self, &tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::aie::AieError>
 pub fn tapa_ir::aie::AiePartition::split(&tapa_ir::graph::TaskGraph, tapa_ir::aie::TopFrames) -> core::result::Result<(core::option::Option<Self>, core::option::Option<tapa_ir::graph::TaskGraph>), tapa_ir::aie::AieError>
-pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> alloc::vec::Vec<(core::option::Option<usize>, core::option::Option<usize>)>
+pub fn tapa_ir::aie::AiePartition::stream_bindings<T: core::default::Default>(&self, impl core::ops::function::FnMut(&mut T, usize, &tapa_ir::aie::AiePortKind, &tapa_ir::aie::AieStream)) -> core::result::Result<alloc::vec::Vec<T>, tapa_ir::aie::AieError>
+pub fn tapa_ir::aie::AiePartition::stream_endpoints(&self) -> core::result::Result<alloc::vec::Vec<tapa_ir::aie::StreamEndpoints>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AiePartition
 pub fn tapa_ir::aie::AiePartition::clone(&self) -> tapa_ir::aie::AiePartition
 impl core::cmp::Eq for tapa_ir::aie::AiePartition

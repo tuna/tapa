@@ -261,15 +261,12 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
 
 /// Logs every stream that crosses between the PL and the AI Engine: each
 /// one costs a PLIO channel of the array's interface.
-pub fn report_crossings(partition: &AiePartition) {
-    let mut owners = vec![Vec::new(); partition.streams.len()];
-    for kernel in &partition.kernels {
-        for channel in kernel.ports.iter().flat_map(|port| port.kind.streams()) {
-            if matches!(partition.streams[channel].kind, AieStreamKind::Plio { .. }) {
-                owners[channel].push(kernel.name.as_str());
-            }
+pub fn report_crossings(partition: &AiePartition) -> Result<()> {
+    let owners = partition.stream_bindings(|names: &mut Vec<_>, owner, _, stream| {
+        if matches!(stream.kind, AieStreamKind::Plio { .. }) {
+            names.push(partition.kernels[owner].name.as_str());
         }
-    }
+    })?;
     for (stream, mut kernels) in partition.streams.iter().zip(owners) {
         let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
@@ -291,6 +288,7 @@ pub fn report_crossings(partition: &AiePartition) {
             bits / u64::from(beat)
         );
     }
+    Ok(())
 }
 
 /// The `v++ --link` connectivity of the PLIOs: each PL kernel AXIS port is

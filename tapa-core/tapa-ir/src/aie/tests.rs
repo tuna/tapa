@@ -1040,6 +1040,13 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
     reject(&partition, "wrong PLIO kind");
     partition.streams.clear();
     reject(&partition, "missing PLIO");
+    assert_eq!(
+        partition
+            .stream_endpoints()
+            .expect_err("dangling memory channel")
+            .0,
+        "AI Engine kernel `Scale_0` refers to unknown stream 0"
+    );
 }
 
 /// The top's memory `buf` reaches `Scale` twice through AI Engine upper
