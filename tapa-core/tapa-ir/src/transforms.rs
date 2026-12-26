@@ -146,10 +146,7 @@ pub(crate) fn expansion_counts<'g>(
             EndpointRef::checked_index(name, copies - 1).map_err(TransformError::Hierarchy)?;
             continue;
         }
-        for (child, calls) in &task.tasks {
-            if calls.is_empty() {
-                continue;
-            }
+        for (child, calls) in task.call_groups() {
             let calls = calls.len() as u64;
             EndpointRef::checked_index(child, calls - 1).map_err(TransformError::Hierarchy)?;
             let (_, count) = counts
@@ -464,28 +461,25 @@ fn expand(
         let scope = instance.canonical_name(child, index);
         let resolve = lift_fifos(def, &mut owner.fifos, &scope, false, scoped_name)?;
         let global = |name: &str| resolve(&scope, name);
-        for (grandchild, inner_index, inner_instance) in def.invocations() {
-            if inner_instance.step > 0 {
-                return Err(refuse(format!(
-                    "it invokes `{grandchild}` sequentially (step {})",
-                    inner_instance.step
-                )));
-            }
-            let name = inner_instance.canonical_name(grandchild, inner_index);
-            owner
-                .tasks
-                .entry(grandchild.to_owned())
-                .or_default()
-                .push(TaskInstance {
+        let detached = instance.is_autorun();
+        for (grandchild, group) in def.call_groups() {
+            let lifted = owner.tasks.entry(grandchild.clone()).or_default();
+            lifted.reserve(group.len());
+            for (i, inner) in group.iter().enumerate() {
+                if inner.step > 0 {
+                    return Err(refuse(format!(
+                        "it invokes `{grandchild}` sequentially (step {})",
+                        inner.step
+                    )));
+                }
+                let name = inner.canonical_name(grandchild, i);
+                lifted.push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner_instance, global, &instance.args, |_, _| true)?,
-                    step: if instance.is_autorun() {
-                        -1
-                    } else {
-                        inner_instance.step
-                    },
+                    args: scoped_args(inner, global, &instance.args, |_, _| true)?,
+                    step: if detached { -1 } else { inner.step },
                     position: instance.position,
                 });
+            }
         }
     }
     Ok(())

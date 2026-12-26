@@ -170,11 +170,13 @@ impl Task {
         }
     }
 
-    /// Definitions invoked at least once by this task.
+    /// Nonempty invocation lists in definition order.
+    pub(crate) fn call_groups(&self) -> impl Iterator<Item = (&String, &Vec<TaskInstance>)> {
+        self.tasks.iter().filter(|(_, calls)| !calls.is_empty())
+    }
+
     pub(crate) fn children(&self) -> impl Iterator<Item = &String> {
-        self.tasks
-            .iter()
-            .filter_map(|(name, calls)| (!calls.is_empty()).then_some(name))
+        self.call_groups().map(|(name, _)| name)
     }
 
     /// Resolve one child in the same order as [`Self::invocations`].
