@@ -77,8 +77,9 @@ impl<'a> InstanceSignals<'a> {
         Expr::ident(self.name(pin))
     }
 
-    pub fn is_done_name(&self) -> String {
-        self.name("is_done")
+    /// Only a joined invocation reports completion to its parent.
+    pub fn completion(&self) -> Option<String> {
+        (!self.is_autorun).then(|| self.name("is_done"))
     }
 
     pub fn handshake(&self) -> &'static [&'static str] {

@@ -122,7 +122,11 @@ impl LocalControl<'_> {
         interfaces: &Interfaces<'_>,
     ) -> Result<(), CodegenError> {
         let sig = inst.sig;
-        for port in sig.fsm_ports() {
+        let completion = sig.completion();
+        let done = completion
+            .as_ref()
+            .map(|pin| Port::new(pin, Direction::Output, None));
+        for port in sig.fsm_ports().chain(done) {
             if let Some(parent) = parent.as_deref_mut() {
                 add_wire(parent, &port.name, 1)?;
             }
@@ -130,16 +134,11 @@ impl LocalControl<'_> {
         }
         // A detached task must see exactly the launch accepted in IDLE.
         // Joined children already gate the parent's return to IDLE.
-        let (start, completion) = if sig.is_autorun {
-            (controllers::START_Q, Expr::lit(""))
-        } else {
-            let done = sig.is_done_name();
-            if let Some(parent) = parent.as_deref_mut() {
-                add_wire(parent, &done, 1)?;
-            }
+        let (start, completion) = if let Some(done) = completion {
             self.completions.push(done.clone());
-            self.forward(Port::new(&done, Direction::Output, None))?;
             (HANDSHAKE_START, Expr::ident(done))
+        } else {
+            (controllers::START_Q, Expr::lit(""))
         };
         let mut controller = sig.controller(
             sig.name("state"),

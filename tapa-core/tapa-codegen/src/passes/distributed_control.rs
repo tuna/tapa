@@ -140,10 +140,8 @@ impl<'a> DistributedControlPlan<'a> {
                     source,
                     &wires.child,
                 )?;
-                if !child.signals.is_autorun {
-                    plan.root_completion_signals
-                        .push(child.signals.is_done_name());
-                }
+                plan.root_completion_signals
+                    .extend(child.signals.completion());
                 plan.children.insert(instance, child);
             }
         }
@@ -211,9 +209,7 @@ impl<'a> DistributedControlPlan<'a> {
                 source,
                 wire_prefix,
             )?;
-            if !child.signals.is_autorun {
-                completions.push(child.signals.is_done_name());
-            }
+            completions.extend(child.signals.completion());
             child.owner = owner;
             if occurrence.flat_endpoint.is_none() {
                 self.scopes.insert(
@@ -279,8 +275,9 @@ impl<'a> DistributedControlPlan<'a> {
         for pin in pins {
             add_wire(module, signals.name(pin), 1)?;
         }
-        if !signals.is_autorun {
-            add_wire(module, signals.is_done_name(), 1)?;
+        let completion = signals.completion();
+        if let Some(done) = &completion {
+            add_wire(module, done, 1)?;
         }
 
         let wire = |name: &str| self.signal(Some(instance), name);
@@ -305,7 +302,7 @@ impl<'a> DistributedControlPlan<'a> {
             module.drive(&sized, field.source.clone());
             launch_fields.push(Expr::ident(sized));
         }
-        if !signals.is_autorun {
+        if completion.is_some() {
             launch_fields.push(Expr::ident(self.signal(owner, "release")));
         }
         launch_fields.push(Expr::ident(self.signal(owner, "start")));
@@ -331,13 +328,8 @@ impl<'a> DistributedControlPlan<'a> {
         }
 
         module.add_instance(child.controller(&launch_output, &reset_n, &local_completion));
-        if !signals.is_autorun {
-            child.connect(
-                module,
-                Completion,
-                &local_completion,
-                &signals.is_done_name(),
-            );
+        if let Some(done) = completion {
+            child.connect(module, Completion, &local_completion, &done);
         }
         Ok(reset_n)
     }
