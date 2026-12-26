@@ -491,6 +491,8 @@ Vitis 2022.2, the only one that targets the VCK5000, rejects it. There, name
 the platform instead (`--platform xilinx_vck5000_gen4x8_qdma_2_202220_1`),
 whose `.xpfm` carries the part; a platform installed on the machine running
 `tapa` is used in preference to `--part-num` whenever both are given.
+[Remote graph compilation](remote-execution.md#how-remote-execution-works)
+uploads the entire selected platform directory to the build host.
 
 The compiler records which task arguments carry each PL↔AI Engine
 stream. You can leave a stream unnamed or give it a label for logging.

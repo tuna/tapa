@@ -36,7 +36,8 @@ impl AieTarget {
 /// The device an AI Engine graph is compiled for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AieDevice {
-    /// A Vitis platform's `.xpfm`.
+    /// A Vitis platform's `.xpfm`. Remote compilers need the files it references
+    /// in the platform directory.
     Platform(Utf8PathBuf),
     /// A part number, for releases whose `aiecompiler` takes `--part`.
     Part(String),
@@ -90,7 +91,22 @@ fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&s
         inv = inv.arg(format!("--output-archive={archive}"));
     }
     inv = match &job.device {
-        AieDevice::Platform(xpfm) => inv.arg(ToolValue::prefixed_path("--platform=", xpfm)),
+        AieDevice::Platform(xpfm) => {
+            // A platform's .xpfm refers to files under hw/, hw_emu/ and sw/.
+            // Stage only an existing descriptor in a named platform directory.
+            if let Some(dir) = xpfm
+                .parent()
+                .filter(|dir| {
+                    dir.file_name().is_some() && xpfm.extension() == Some("xpfm") && xpfm.is_file()
+                })
+                .and_then(|dir| dir.canonicalize_utf8().ok())
+                .filter(|dir| dir.file_name().is_some())
+            {
+                inv.input_arg(ToolValue::prefixed_member("--platform=", dir, xpfm))
+            } else {
+                inv.arg(ToolValue::prefixed_path("--platform=", xpfm))
+            }
+        }
         AieDevice::Part(part) => inv.arg(format!("--part={part}")),
     };
     for dir in &job.include_dirs {

@@ -52,6 +52,13 @@ trees or compiler artifacts by hand. The linker programs (`v++`, `slashkit`,
 rename them there. A SLASH link needs the V80 static shell installed
 wherever `slashkit` runs; see [Alveo V80 with SLASH](v80.md).
 
+For an AI Engine graph in `tapa synth` or `tapa compile --aie-sim`, TAPA
+uploads the **entire local platform directory** selected by `--platform`.
+The `.xpfm` descriptor refers to other files in that directory. Uploads
+follow symbolic links, so keep unrelated files and links out of the platform
+directory. A graph compiled by part number alone needs no platform upload.
+For `tapa link`, `v++` still needs the platform on the build host.
+
 ```admonish warning
 Remote execution applies to the **`tapa` compiler only**. TAPA does not
 relocate the host executable built with `tapa g++`: software simulation, fast

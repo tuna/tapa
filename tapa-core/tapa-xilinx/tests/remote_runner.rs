@@ -26,6 +26,18 @@ esac
 exec sh -c "$*"
 "#;
 
+// Read a graph platform through a path relative to its descriptor.
+// The neighboring file exists locally and must stay out of the upload.
+const FAKE_AIECOMPILER: &str = r#"#!/bin/sh
+set -eu
+for arg do
+  case "$arg" in --platform=*) xpfm=${arg#--platform=} ;; esac
+done
+platform=${xpfm%/*}
+test ! -e "$platform/../unrelated"
+cp "$platform/$(cat "$xpfm")" libadf.a
+"#;
+
 fn install_fake_ssh() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -34,10 +46,12 @@ fn install_fake_ssh() {
             .tempdir()
             .expect("fake ssh dir")
             .keep();
-        let ssh = bin.join("ssh");
-        std::fs::write(&ssh, FAKE_SSH).expect("write fake ssh");
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake ssh");
+        for (name, script) in [("ssh", FAKE_SSH), ("aiecompiler", FAKE_AIECOMPILER)] {
+            let tool = bin.join(name);
+            std::fs::write(&tool, script).expect("write fake tool");
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake tool");
+        }
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![bin];
         paths.extend(std::env::split_paths(&path));
@@ -70,6 +84,31 @@ fn temp_root() -> (tempfile::TempDir, Utf8PathBuf) {
     let root = Utf8PathBuf::from_path_buf(temp.path().join("tapa root")).expect("UTF-8");
     std::fs::create_dir_all(root.join("local work")).expect("local work dir");
     (temp, root)
+}
+
+#[test]
+fn aiecompiler_receives_the_selected_platform_directory() {
+    use tapa_xilinx::tools::aie::{compile, AieCompileJob, AieDevice, AieTarget};
+
+    let (_temp, root) = temp_root();
+    let platform = root.join("platforms/selected");
+    let xpfm = platform.join("../selected/board.xpfm");
+    std::fs::create_dir_all(platform.join("hw")).unwrap();
+    std::fs::write(root.join("board.xpfm"), "hw/board.xsa").unwrap();
+    std::os::unix::fs::symlink("../../board.xpfm", &xpfm).unwrap();
+    std::fs::write(platform.join("hw/board.xsa"), "hardware").unwrap();
+    std::fs::write(root.join("platforms/unrelated"), "private").unwrap();
+
+    let job = AieCompileJob::builder()
+        .graph_dir(root.join("local work"))
+        .target(AieTarget::Hw)
+        .device(AieDevice::Platform(xpfm))
+        .build();
+    compile(&runner(&root), &job).expect("remote AI Engine build");
+    assert_eq!(
+        std::fs::read_to_string(job.graph_dir.join("libadf.a")).unwrap(),
+        "hardware"
+    );
 }
 
 #[test]
