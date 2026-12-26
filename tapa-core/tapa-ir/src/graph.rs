@@ -1296,58 +1296,38 @@ mod tests {
         parse(&graph("in[1]", "s", "istream", Some(2))).expect("an in-range channel of `in`");
         parse(&graph("in[0]", "s", "istream", None))
             .expect("an archived stream array without a count has one channel");
-        for (port, bound, cat, problem) in [
-            (
-                "in[00]",
-                "s",
-                "istream",
-                "`Child` declares no port `in[00]`",
-            ),
-            ("in[2]", "s", "istream", "`Child` declares no port `in[2]`"),
-            (
-                "in[bad]",
-                "s",
-                "istream",
-                "`Child` declares no port `in[bad]`",
-            ),
-            ("m", "s", "scalar", "`Child` declares no port `m`"),
-            (
-                "n",
-                "s",
-                "istream",
-                "a `istream` argument cannot bind the `scalar` port `Child.n`",
-            ),
-            (
-                "in[0]",
-                "missing",
-                "istream",
-                "`T` declares no port or FIFO `missing`",
-            ),
-            (
-                "n",
-                "s",
-                "scalar",
-                "a `scalar` argument cannot bind the `istream` parent port `T.s`",
-            ),
-            (
-                "n",
-                "q",
-                "scalar",
-                "a `scalar` argument cannot bind the FIFO `T.q`",
-            ),
-            (
-                "out",
-                "s",
-                "ostream",
-                "a `ostream` argument cannot bind the `istream` parent port `T.s`",
-            ),
-        ] {
+        let invalid = |port: &str, bound: &str, cat: &str, problem: &str| {
             reject(
                 &graph(port, bound, cat, Some(2)),
                 &format!("tasks.T.tasks.Child.args.{port}"),
                 problem,
             );
+        };
+        for (port, cat) in [
+            ("in[00]", "istream"),
+            ("in[2]", "istream"),
+            ("in[bad]", "istream"),
+            ("m", "scalar"),
+        ] {
+            let problem = format!("`Child` declares no port `{port}`");
+            invalid(port, "s", cat, &problem);
         }
+
+        let mismatch = |port, bound, cat, target: &str| {
+            let problem = format!("a `{cat}` argument cannot bind {target}");
+            invalid(port, bound, cat, &problem);
+        };
+        mismatch("n", "s", "istream", "the `scalar` port `Child.n`");
+        invalid(
+            "in[0]",
+            "missing",
+            "istream",
+            "`T` declares no port or FIFO `missing`",
+        );
+        let parent = "the `istream` parent port `T.s`";
+        mismatch("n", "s", "scalar", parent);
+        mismatch("n", "q", "scalar", "the FIFO `T.q`");
+        mismatch("out", "s", "ostream", parent);
     }
 
     #[test]
