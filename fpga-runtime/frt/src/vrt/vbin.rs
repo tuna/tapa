@@ -331,8 +331,8 @@ struct RawArg<'a> {
     range: Cow<'a, str>,
     #[serde(rename = "@w", default, borrow)]
     writable: Cow<'a, str>,
-    #[serde(rename = "@port", default)]
-    port: String,
+    #[serde(rename = "@port", default, borrow)]
+    port: Cow<'a, str>,
 }
 
 #[derive(Deserialize)]
@@ -384,7 +384,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         .into_iter()
         .map(|arg| parse_arg(arg, base_address))
         .collect::<Result<Box<[_]>>>()?;
-    args.sort_by_key(|arg| arg.index);
+    args.sort_unstable_by_key(|arg| arg.index);
     if let Some([a, _]) = args.array_windows().find(|[a, b]| a.index == b.index) {
         return Err(FrtError::Vrt(format!(
             "kernel `{name}` has duplicate argument index {}",
@@ -402,11 +402,9 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
     }
     for arg in &mut args {
         if let ArgKind::UnconnectedBuffer(port) = &arg.kind {
-            let port = port.trim();
-            arg.kind = match connections.get(port) {
-                Some(&target) if !port.is_empty() => ArgKind::Buffer(target),
-                _ => ArgKind::UnconnectedBuffer(port.to_owned()),
-            };
+            if let Some(&target) = connections.get(port.as_str()).filter(|_| !port.is_empty()) {
+                arg.kind = ArgKind::Buffer(target);
+            }
         }
     }
     let kernel = Kernel {
@@ -427,7 +425,7 @@ fn parse_arg(raw: RawArg<'_>, base: u64) -> Result<Arg> {
     let index = parse_u32(&raw.index, "argument idx")?;
     let kind = match raw.kind.trim() {
         "scalar" => ArgKind::Scalar(None),
-        "buffer" => ArgKind::UnconnectedBuffer(raw.port),
+        "buffer" => ArgKind::UnconnectedBuffer(raw.port.trim().to_owned()),
         other => {
             return Err(FrtError::Vrt(format!(
                 "argument {index} has unsupported type `{other}`"
@@ -468,24 +466,21 @@ fn parse_arg(raw: RawArg<'_>, base: u64) -> Result<Arg> {
 
 fn parse_memory_target(target: &str) -> Result<MemoryTarget> {
     let target = target.trim();
-    if target == "MEM" || target == "HBM" || target == "HBM_VNOC" {
+    if matches!(target, "MEM" | "HBM" | "HBM_VNOC") {
         return Ok(MemoryTarget::HbmVnoc);
     }
     if let Some(bank) = target.strip_prefix("HBM") {
-        let bank = bank
+        return bank
             .parse::<u8>()
             .ok()
             .filter(|bank| *bank <= 63)
-            .ok_or_else(|| FrtError::Vrt(format!("invalid HBM memory target `{target}`")))?;
-        return Ok(MemoryTarget::Hbm(bank));
+            .map(MemoryTarget::Hbm)
+            .ok_or_else(|| FrtError::Vrt(format!("invalid HBM memory target `{target}`")));
     }
-    if let Some(bank) = target.strip_prefix("DDR") {
-        if !bank.is_empty()
-            && bank.bytes().all(|digit| digit.is_ascii_digit())
-            && bank.parse::<u32>().is_ok()
-        {
-            return Ok(MemoryTarget::Ddr);
-        }
+    if target.strip_prefix("DDR").is_some_and(|bank| {
+        bank.bytes().all(|digit| digit.is_ascii_digit()) && bank.parse::<u32>().is_ok()
+    }) {
+        return Ok(MemoryTarget::Ddr);
     }
     Err(FrtError::Vrt(format!(
         "unsupported memory target `{target}`"
