@@ -189,10 +189,10 @@ impl SharedMemoryQueue {
     }
 
     fn read_front(&self, buf: &mut [u8], consume: bool) -> bool {
-        // SAFETY: MaybeUninit<u8> has the same layout as u8. The transfer
-        // only writes initialized bytes, so the whole slice stays initialized.
-        let dst = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) };
-        self.read_into_uninit(dst, consume).is_some()
+        buf.get_mut(..self.width()).is_some_and(|dst| {
+            self.with_front(consume, |slot| dst.copy_from_slice(slot))
+                .is_some()
+        })
     }
 
     /// Copy the front slot into `buf` and return the initialized prefix.
@@ -214,22 +214,27 @@ impl SharedMemoryQueue {
         buf: &'a mut [MaybeUninit<u8>],
         consume: bool,
     ) -> Option<&'a mut [u8]> {
+        self.with_front(consume, |slot| {
+            let len = buf.len().min(slot.len());
+            buf[..len].write_copy_of_slice(&slot[..len])
+        })
+    }
+
+    fn with_front<T>(&self, consume: bool, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let _reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
         let head = h.head.load(Ordering::Relaxed);
         if h.tail.load(Ordering::Acquire) == head {
             return None;
         }
-        let len = buf.len().min(self.width());
-        let dst = &mut buf[..len];
         // SAFETY: The acquired tail publishes this complete slot to the
-        // sole reader. It cannot be reused until head advances.
-        let src = unsafe { std::slice::from_raw_parts(self.slot(head), dst.len()) };
-        let initialized = dst.write_copy_of_slice(src);
+        // sole reader. The borrow ends before the head releases the slot.
+        let slot = unsafe { std::slice::from_raw_parts(self.slot(head), self.width()) };
+        let value = read(slot);
         if consume {
             h.head.store(head + 1, Ordering::Release);
         }
-        Some(initialized)
+        Some(value)
     }
 
     pub fn path(&self) -> &Path {
