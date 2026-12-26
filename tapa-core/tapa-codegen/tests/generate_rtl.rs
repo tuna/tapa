@@ -19,18 +19,25 @@ use tapa_ir::{
 };
 
 /// Print the full module at the first missing or unexpected fragment.
-#[track_caller]
-fn check_contains(rtl: &str, expected: &[&str]) {
-    for needle in expected {
-        assert!(rtl.contains(needle), "missing '{needle}':\n{rtl}");
-    }
+trait RtlAssertions {
+    #[track_caller]
+    fn assert_contains(&self, expected: &[&str]) -> &Self;
+    #[track_caller]
+    fn assert_excludes(&self, forbidden: &[&str]);
 }
 
-#[track_caller]
-fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
-    check_contains(rtl, contains);
-    for needle in rejects {
-        assert!(!rtl.contains(needle), "unexpected '{needle}':\n{rtl}");
+impl RtlAssertions for str {
+    fn assert_contains(&self, expected: &[&str]) -> &Self {
+        for needle in expected {
+            assert!(self.contains(needle), "missing '{needle}':\n{self}");
+        }
+        self
+    }
+
+    fn assert_excludes(&self, forbidden: &[&str]) {
+        for needle in forbidden {
+            assert!(!self.contains(needle), "unexpected '{needle}':\n{self}");
+        }
     }
 }
 
@@ -45,11 +52,12 @@ fn test_generate_rtl_simple_design() {
     let prog = child_design(json!([{"args": {}}]));
     let manifest = run_manifest(prog, &[&stub("top"), &stub("child")]);
 
-    check_contains(rtl_file(&manifest, "top.v"), &["child child_0"]);
-    check_contains(
-        rtl_file(&manifest, "top_fsm.v"),
-        &["__tapa_state", "__tapa_start_q", "__tapa_done_q"],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&["child child_0"]);
+    rtl_file(&manifest, "top_fsm.v").assert_contains(&[
+        "__tapa_state",
+        "__tapa_start_q",
+        "__tapa_done_q",
+    ]);
 }
 
 /// Two parents share one upper definition. Reusing their prepared HLS
@@ -123,19 +131,16 @@ fn test_generate_rtl_detached_start_follows_launch_until_ready() {
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check(
-        parent_v,
-        &[
+    parent_v
+        .assert_contains(&[
             "wire child_0__ap_start;",
             "wire child_0__ap_ready;",
             ".ap_start(child_0__ap_start)",
             ".ap_ready(child_0__ap_ready)",
-        ],
-        &["reg child_0__ap_start;", ".ap_done(child_0__ap_done)"],
-    );
-    check(
-        fsm_v,
-        &[
+        ])
+        .assert_excludes(&["reg child_0__ap_start;", ".ap_done(child_0__ap_done)"]);
+    fsm_v
+        .assert_contains(&[
             "output wire child_0__ap_start",
             "input wire child_0__ap_ready",
             ".AUTORUN(1)",
@@ -144,9 +149,8 @@ fn test_generate_rtl_detached_start_follows_launch_until_ready() {
             ".child_start(child_0__ap_start)",
             ".child_ready(child_0__ap_ready)",
             ".children_done(1'b1)",
-        ],
-        &[".launch_start(ap_start)", "child_0__is_done"],
-    );
+        ])
+        .assert_excludes(&[".launch_start(ap_start)", "child_0__is_done"]);
 }
 
 #[test]
@@ -156,15 +160,13 @@ fn test_generate_rtl_fsm_uses_explicit_instance_names() {
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check_contains(parent_v, &["child child_7"]);
-    check(
-        fsm_v,
-        &[
+    parent_v.assert_contains(&["child child_7"]);
+    fsm_v
+        .assert_contains(&[
             "output wire child_7__ap_start",
             ".child_start(child_7__ap_start)",
-        ],
-        &["child_0__ap_start"],
-    );
+        ])
+        .assert_excludes(&["child_0__ap_start"]);
 }
 
 #[test]
@@ -174,26 +176,24 @@ fn test_generate_rtl_sanitizes_explicit_instance_names() {
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check(parent_v, &["child Module1Func_1"], &["Module1Func#1"]);
-    check(
-        fsm_v,
-        &[
+    parent_v
+        .assert_contains(&["child Module1Func_1"])
+        .assert_excludes(&["Module1Func#1"]);
+    fsm_v
+        .assert_contains(&[
             ") Module1Func_1__state (",
             ".child_ready(Module1Func_1__ap_ready)",
-        ],
-        &["Module1Func#1"],
-    );
+        ])
+        .assert_excludes(&["Module1Func#1"]);
 }
 
 #[test]
 fn child_names_that_are_verilog_tokens_keep_their_identity() {
     let prog = child_design(json!([{"name":"wire", "args":{}}, {"name":"$worker", "args":{}}]));
     let manifest = run_manifest(prog, &[&stub("top"), &module_src("child", &[HANDSHAKE])]);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &["child \\wire (", "child \\$worker ("],
-        &[" $worker__"],
-    );
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&["child \\wire (", "child \\$worker ("])
+        .assert_excludes(&[" $worker__"]);
 }
 
 #[test]
@@ -255,10 +255,7 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
         hls([top, child("first", "_x_reg"), child("second", "x")]),
         &[&stub("top")],
     );
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &["first worker (", "second worker_ ("],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&["first worker (", "second worker_ ("]);
     let fsm = rtl_file(&manifest, "top_fsm.v");
     assert_eq!(fsm.matches("output wire [31:0]").count(), 2, "{fsm}");
     assert_eq!(fsm.matches("reg [31:0]").count(), 2, "{fsm}");
@@ -284,15 +281,12 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
         let manifest = run_manifest(prog, &[&stub("top"), &rtl]);
         let top_v = rtl_file(&manifest, "top.v");
         let fsm_v = rtl_file(&manifest, "top_fsm.v");
-        check_contains(top_v, &["wire [31:0] child_0__pe_id;"]);
-        check_contains(
-            fsm_v,
-            &[
-                "input wire [31:0] child_0__pe_id_in",
-                "output wire [31:0] child_0__pe_id",
-                "reg [31:0] child_0__pe_id_reg;",
-            ],
-        );
+        top_v.assert_contains(&["wire [31:0] child_0__pe_id;"]);
+        fsm_v.assert_contains(&[
+            "input wire [31:0] child_0__pe_id_in",
+            "output wire [31:0] child_0__pe_id",
+            "reg [31:0] child_0__pe_id_reg;",
+        ]);
     }
 }
 
@@ -310,7 +304,9 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
     );
 
     let top_v = rtl_file(&manifest, "top.v");
-    check(top_v, &[".child_0__pe_id_in(32'd7)"], &["pe_id_in(7)"]);
+    top_v
+        .assert_contains(&[".child_0__pe_id_in(32'd7)"])
+        .assert_excludes(&["pe_id_in(7)"]);
 }
 
 /// A top and one leaf share a port list. Keep bindings and external FIFO
@@ -348,11 +344,9 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         ],
     );
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &["output wire out_q_write", r"wire \ap_idle ;"],
-        &["output reg out_q_write"],
-    );
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&["output wire out_q_write", r"wire \ap_idle ;"])
+        .assert_excludes(&["output reg out_q_write"]);
 }
 
 /// An ignored leaf contributes its interface through the RTL template.
@@ -383,7 +377,7 @@ fn test_generate_rtl_template_task() {
         manifest.files().keys().collect::<Vec<_>>(),
     );
     let template_v = &manifest.files()["template/shell.v"];
-    check_contains(template_v, &["module shell", "endmodule"]);
+    template_v.assert_contains(&["module shell", "endmodule"]);
 
     // NO FSM module should be generated for a template task
     assert!(
@@ -428,23 +422,17 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
 
     let manifest = run_manifest(prog, &[&module_src("top", &[HANDSHAKE])]);
 
-    check_contains(
-        &manifest.files()["template/cons.v"],
-        &[
-            "input wire [32:0] i_peek_1_dout",
-            "input wire i_peek_1_empty_n",
-        ],
-    );
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            ".i_peek_0_dout(q_0_dout)",
-            ".i_peek_0_empty_n(q_0_empty_n)",
-            ".i_peek_1_dout(q_1_dout)",
-            ".i_peek_1_empty_n(q_1_empty_n)",
-            ".o_peek_1(33'd0)",
-        ],
-    );
+    manifest.files()["template/cons.v"].assert_contains(&[
+        "input wire [32:0] i_peek_1_dout",
+        "input wire i_peek_1_empty_n",
+    ]);
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        ".i_peek_0_dout(q_0_dout)",
+        ".i_peek_0_empty_n(q_0_empty_n)",
+        ".i_peek_1_dout(q_1_dout)",
+        ".i_peek_1_empty_n(q_1_empty_n)",
+        ".o_peek_1(33'd0)",
+    ]);
 }
 
 fn mixed_frame_array() -> tapa_ir::Design {
@@ -538,33 +526,29 @@ fn frame_views_forward_only_their_own_array_channels() {
         prepare(prog, &sources),
         &["i[1]", "q[2]", "declares no port or FIFO"],
     );
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "frame_channel #(",
             ".i_1_buf_q0(q_1_r_buf_q0)",
             ".i_1_release_0_buf_d0(q_1_w_buf_d0)",
             ".i_0_dout(q_0_dout)",
-        ],
-        &["q_0_r_buf_q0", "q_1_din"],
-    );
-    check(
-        rtl_file(&manifest, "relay.v"),
-        &[
+        ])
+        .assert_excludes(&["q_0_r_buf_q0", "q_1_din"]);
+    rtl_file(&manifest, "relay.v")
+        .assert_contains(&[
             ".reader_buf_q0(i_1_buf_q0)",
             ".writer_buf_d0(i_1_release_0_buf_d0)",
             ".items_peek_dout(i_peek_0_dout)",
             "input wire [31:0] i_1_buf_q0",
             "output wire [31:0] i_1_release_0_buf_d0",
             "output wire i_1_release_din",
-        ],
-        &[
+        ])
+        .assert_excludes(&[
             "i_1_dout",
             "i_peek_1",
             "[32:0] i_1_release_din",
             "i_1_release_peek",
-        ],
-    );
+        ]);
 }
 
 /// The HLS header owns the external element pins, while the storage and
@@ -595,17 +579,15 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
         ],
     );
     let rtl = run_manifest(hls([top, writer]), &[&header]);
-    check(
-        rtl_file(&rtl, "top.v"),
-        &[
+    rtl_file(&rtl, "top.v")
+        .assert_contains(&[
             ".writer_0__flag_in(out_w_buf_we0)",
             ".o_buf_we0(__tapa_plio_out_w_buf_we0)",
             ") out_fifo (",
             ".w_buf_we0(__tapa_plio_out_w_buf_we0)",
             "assign out_s_write = __tapa_plio_out_write;",
-        ],
-        &[".w_buf_we0(out_w_buf_we0)"],
-    );
+        ])
+        .assert_excludes(&[".w_buf_we0(out_w_buf_we0)"]);
 }
 
 // Top task removes peek ports from istream
@@ -641,33 +623,25 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
 
     // Non-floorplanned builds emit the reset as a plain wire with no
     // synthesis attribute — the max_fanout cap is floorplan-only.
-    check(top_v, &["wire ap_rst;"], &["max_fanout"]);
+    top_v
+        .assert_contains(&["wire ap_rst;"])
+        .assert_excludes(&["max_fanout"]);
 
     // Peek ports should be removed from the emitted module declaration
     let decl_section = top_v.split(");").next().unwrap_or("");
-    check(
-        decl_section,
-        &[],
-        &[
-            "data_in_peek_dout",
-            "data_in_peek_empty_n",
-            "data_in_peek_read",
-        ],
-    );
+    decl_section.assert_excludes(&[
+        "data_in_peek_dout",
+        "data_in_peek_empty_n",
+        "data_in_peek_read",
+    ]);
 
     // Child peek inputs share the actual FIFO pins after the top's
     // redundant peek interface is removed.
-    check_contains(
-        decl_section,
-        &["data_in_dout", "data_in_peek_count", "data_in_V_peek_dout"],
-    );
-    check_contains(
-        top_v,
-        &[
-            ".input_peek_dout(data_in_dout)",
-            ".input_peek_empty_n(data_in_empty_n)",
-        ],
-    );
+    decl_section.assert_contains(&["data_in_dout", "data_in_peek_count", "data_in_V_peek_dout"]);
+    top_v.assert_contains(&[
+        ".input_peek_dout(data_in_dout)",
+        ".input_peek_empty_n(data_in_empty_n)",
+    ]);
 }
 
 #[test]
@@ -685,15 +659,12 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
         prog,
         &[&module_src("top", &pins), &module_src("consumer", &pins)],
     );
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "wire [64:0] data_stream_dout;",
-            "assign data_stream_dout = data_stream_s_dout;",
-            "assign data_stream_s_read = data_stream_read;",
-            ".data_stream_s_dout(data_stream_dout)",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "wire [64:0] data_stream_dout;",
+        "assign data_stream_dout = data_stream_s_dout;",
+        "assign data_stream_s_read = data_stream_read;",
+        ".data_stream_s_dout(data_stream_dout)",
+    ]);
 }
 
 #[test]
@@ -758,9 +729,8 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             ),
         ],
     );
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "wire [48:0] a_dout;",
             "axis_to_stream_adapter #(",
             ".DATA_WIDTH(48)",
@@ -778,9 +748,8 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             "wire ap_done;",
             "wire ap_idle;",
             "wire ap_ready;",
-        ],
-        &[".s_stream_write(c_write)"],
-    );
+        ])
+        .assert_excludes(&[".s_stream_write(c_write)"]);
 }
 
 /// A top port the AI Engine PL projection adds has no HLS-made AXIS ports
@@ -854,9 +823,7 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             ),
         ],
     );
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v").assert_contains(&[
             "output wire [63:0] a_fifo_TDATA",
             "input wire a_fifo_TREADY",
             "output wire a_fifo_TLAST",
@@ -874,9 +841,7 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             ".s_stream_din({1'b1, __tapa_plio_a_fifo_din[511:0]})",
             ".m_axis_tlast(a_fifo_TLAST)",
             ".s_axis_tlast(1'b0)",
-        ],
-        &["assign a_fifo_TLAST", ".s_axis_tlast(c_0_q_TLAST)"],
-    );
+        ]).assert_excludes(&["assign a_fifo_TLAST", ".s_axis_tlast(c_0_q_TLAST)"]);
 }
 
 /// Each FIFO connects a producer output to a consumer input, in port order.
@@ -981,9 +946,8 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         "input wire fifo_0_w_buf_we0, input wire fifo_0_w_acquire_read",
     );
     let manifest = generate_manifest(&mut state);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "frame_channel #(",
             ") fifo_0_fifo (",
             ".ADDR_WIDTH(13)",
@@ -995,18 +959,16 @@ fn frame_channel_resolves_the_producer_address_parameter() {
             ".take_dout(__tapa_channel_2_fifo_0_w_acquire_dout)",
             ".if_dout(__tapa_channel_2_fifo_0_w_acquire_dout)",
             ".drain_read(fifo_0_send_read)",
-        ],
-        &[".w_buf_we0(fifo_0_w_buf_we0)"],
-    );
+        ])
+        .assert_excludes(&[".w_buf_we0(fifo_0_w_buf_we0)"]);
     // A crossing adds a copy stream, with its own read strobe. Keep
     // the storage names used by the floorplan while moving that net.
     routed.floorplan = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new()).floorplan;
     let mut kernel = routed.clone();
     add_top_pin(&mut routed, "input wire fifo_0_send_read");
     let manifest = generate_manifest(&mut routed);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "input wire fifo_0_send_read",
             ") fifo_0_send (",
             ") fifo_0_fifo (",
@@ -1015,9 +977,8 @@ fn frame_channel_resolves_the_producer_address_parameter() {
             ") fifo_0_send_fifo (",
             ".drain_read(__tapa_channel_1_fifo_0_send_read)",
             ".if_read(__tapa_channel_1_fifo_0_send_read)",
-        ],
-        &[".if_read(fifo_0_send_read)"],
-    );
+        ])
+        .assert_excludes(&[".if_read(fifo_0_send_read)"]);
     // A top-level HLS stream can have the same issue even when the
     // synthesis header spells the public pins with an extra _s.
     let mut port = kernel.design.tasks["consumer"].ports[2].clone();
@@ -1032,16 +993,14 @@ fn frame_channel_resolves_the_producer_address_parameter() {
     peer.produced_by = None;
     add_top_pin(&mut kernel, &stream_input("fifo_0_send_s", 32));
     let manifest = generate_manifest(&mut kernel);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             ") fifo_0_send (",
             ".if_read(fifo_0_send_read)",
             ".drain_read(__tapa_channel_1_fifo_0_send_read)",
             "assign fifo_0_send_s_read = __tapa_channel_1_fifo_0_send_read;",
-        ],
-        &[".drain_read(fifo_0_send_read)"],
-    );
+        ])
+        .assert_excludes(&[".drain_read(fifo_0_send_read)"]);
 }
 
 #[test]
@@ -1050,7 +1009,7 @@ fn test_generate_rtl_with_fifo() {
     let top_v = rtl_file(&manifest, "top.v");
 
     // Should contain a FIFO instance (parameterized: "fifo #(...) fifo_0_fifo")
-    check_contains(top_v, &["fifo_0_fifo"]);
+    top_v.assert_contains(&["fifo_0_fifo"]);
 
     // Should contain wire declarations for the FIFO
     assert!(
@@ -1074,9 +1033,8 @@ fn retained_input_does_not_share_the_routed_fifo_write_strobe() {
     let mut state = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new());
     add_top_pin(&mut state, "input wire fifo_0_write");
     let manifest = generate_manifest(&mut state);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "input wire fifo_0_write",
             "tapa_hs_pipeline #(",
             ") fifo_0_fifo (",
@@ -1084,9 +1042,8 @@ fn retained_input_does_not_share_the_routed_fifo_write_strobe() {
             ".if_write(__tapa_fifo_fifo_0_write)",
             ".in_data_read(__tapa_fifo_fifo_0_read)",
             ".if_read(__tapa_fifo_fifo_0_read)",
-        ],
-        &[".if_write(fifo_0_write)"],
-    );
+        ])
+        .assert_excludes(&[".if_write(fifo_0_write)"]);
 }
 
 #[test]
@@ -1111,34 +1068,27 @@ fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
         },
     );
     let manifest = generate_manifest(&mut state);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[".if_write(consumer_0__write)", ".write(__tapa_child_"],
-        &[".write(consumer_0__write)"],
-    );
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[".if_write(consumer_0__write)", ".write(__tapa_child_"])
+        .assert_excludes(&[".write(consumer_0__write)"]);
 }
 
 #[test]
 fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
     let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Double, vec![(0, 0), (0, 1)]);
 
-    check_contains(
-        &top_v,
-        &["tapa_hs_pipeline", "fifo_0_fifo", ".BODY_LEVEL(2)"],
-    );
+    top_v.assert_contains(&["tapa_hs_pipeline", "fifo_0_fifo", ".BODY_LEVEL(2)"]);
     // The original DEPTH (16) is passed; the primitive grows Tail storage.
-    check_contains(&top_v, &[".DEPTH(16)"]);
+    top_v.assert_contains(&[".DEPTH(16)"]);
 }
 
 #[test]
 fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
     let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Single, Vec::new());
 
-    check(
-        &top_v,
-        &["tapa_hs_pipeline", ".BODY_LEVEL(0)"],
-        &["relay_station"],
-    );
+    top_v
+        .assert_contains(&["tapa_hs_pipeline", ".BODY_LEVEL(0)"])
+        .assert_excludes(&["relay_station"]);
 }
 
 /// One Body-free crossing needs six entries beyond the logical depth.
@@ -1301,19 +1251,38 @@ fn test_generate_rtl_distributes_floorplanned_control() {
         !manifest.files().contains_key("rtl/top_fsm.v"),
         "distributed control must replace the monolithic FSM module"
     );
-    check_contains(
-        top,
-        &[
-            "__tapa_global_controller",
-            "__tapa_local_controller_worker_0",
-            "__tapa_local_controller_daemon_0",
-            "__tapa_control_worker_0_launch",
-            "__tapa_control_worker_0_reset",
-            "__tapa_control_worker_0_completion",
-        ],
-    );
+    top.assert_contains(&[
+        "__tapa_global_controller",
+        "__tapa_local_controller_worker_0",
+        "__tapa_local_controller_daemon_0",
+        "__tapa_control_worker_0_launch",
+        "__tapa_control_worker_0_reset",
+        "__tapa_control_worker_0_completion",
+    ]);
     assert_eq!(top.matches("tapa_control_pipeline #(").count(), 3, "{top}");
-    check(top, &[".WIDTH(19)", "wire [16:0] __tapa_control_worker_0__field0;", "assign __tapa_control_worker_0__field0 = n;", "assign __tapa_control_worker_0__launch_input = {__tapa_control_worker_0__field0, __tapa_control_release, __tapa_control_start}", "assign worker_0__count = __tapa_control_worker_0__launch_output[18:2]", ".FLUSH_CYCLES(7)", "assign ap_rst = !__tapa_control_fabric_reset_n", ".fabric_reset_n(__tapa_control_fabric_reset_n)", "(* max_fanout = 256 *) wire ap_rst;", ".ap_rst_n(__tapa_control_worker_0__reset_n)", "assign __tapa_control_daemon_0__reset_n = ap_rst_n", ".AUTORUN(1)", ".launch_start(__tapa_control_daemon_0__launch_output)", ".child_ready(daemon_0__ap_ready)", ".ap_ready(daemon_0__ap_ready)",], &["__tapa_control_daemon_0_completion", ".ap_done(daemon_0__ap_done)"]);
+    top.assert_contains(&[
+        ".WIDTH(19)",
+        "wire [16:0] __tapa_control_worker_0__field0;",
+        "assign __tapa_control_worker_0__field0 = n;",
+        "assign __tapa_control_worker_0__launch_input = {\
+            __tapa_control_worker_0__field0, __tapa_control_release, \
+            __tapa_control_start}",
+        "assign worker_0__count = __tapa_control_worker_0__launch_output[18:2]",
+        ".FLUSH_CYCLES(7)",
+        "assign ap_rst = !__tapa_control_fabric_reset_n",
+        ".fabric_reset_n(__tapa_control_fabric_reset_n)",
+        "(* max_fanout = 256 *) wire ap_rst;",
+        ".ap_rst_n(__tapa_control_worker_0__reset_n)",
+        "assign __tapa_control_daemon_0__reset_n = ap_rst_n",
+        ".AUTORUN(1)",
+        ".launch_start(__tapa_control_daemon_0__launch_output)",
+        ".child_ready(daemon_0__ap_ready)",
+        ".ap_ready(daemon_0__ap_ready)",
+    ])
+    .assert_excludes(&[
+        "__tapa_control_daemon_0_completion",
+        ".ap_done(daemon_0__ap_done)",
+    ]);
     lint_distributed_top(&state, top);
 }
 
@@ -1339,16 +1308,13 @@ fn the_routed_reset_is_derived_from_the_instance_name() {
     add_top_pin(&mut state, "input __tapa_control_worker_0__reset_n");
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
-    check(
-        top,
-        &[
-            "input wire __tapa_control_worker_0__reset_n",
-            ".ap_rst_n(__tapa_control__worker_0__reset_n)",
-            ".ap_rst_n(__tapa_control__daemon_0__reset_n)",
-            "__tapa_control_worker_0_reset (",
-        ],
-        &[".ap_rst_n(__tapa_control_worker_0__reset_n)"],
-    );
+    top.assert_contains(&[
+        "input wire __tapa_control_worker_0__reset_n",
+        ".ap_rst_n(__tapa_control__worker_0__reset_n)",
+        ".ap_rst_n(__tapa_control__daemon_0__reset_n)",
+        "__tapa_control_worker_0_reset (",
+    ])
+    .assert_excludes(&[".ap_rst_n(__tapa_control_worker_0__reset_n)"]);
     lint_distributed_top(&state, top);
 }
 
@@ -1475,7 +1441,15 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
 
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
-    check_contains(top, &[".WIDTH(66)", "assign __tapa_control_reader_0__field0 = mem_offset;", "assign __tapa_control_reader_0__launch_input = {__tapa_control_reader_0__field0, __tapa_control_release, __tapa_control_start}", "assign reader_0__data_offset = __tapa_control_reader_0__launch_output[65:2]", ".FLUSH_CYCLES(8)"]);
+    top.assert_contains(&[
+        ".WIDTH(66)",
+        "assign __tapa_control_reader_0__field0 = mem_offset;",
+        "assign __tapa_control_reader_0__launch_input = {\
+            __tapa_control_reader_0__field0, __tapa_control_release, \
+            __tapa_control_start}",
+        "assign reader_0__data_offset = __tapa_control_reader_0__launch_output[65:2]",
+        ".FLUSH_CYCLES(8)",
+    ]);
 }
 
 fn direct_axi_endpoint() -> AxiEndpoint {
@@ -1593,7 +1567,7 @@ fn check_axi_pipelines(top: &str, bus: &str, enabled: &[&str]) {
         ] {
             let assign = format!("assign m_axi_{bus}_{channel}{signal} =");
             assert_eq!(top.matches(&assign).count(), 1, "{assign}\n{top}");
-            check_contains(top, &[&format!("{assign} {value};")]);
+            top.assert_contains(&[&format!("{assign} {value};")]);
         }
     }
 }
@@ -1606,9 +1580,23 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
 
     check_axi_pipelines(top_v, "mem", &["ar", "r", "aw", "w", "b"]);
     for body_level in 0..5 {
-        check_contains(top_v, &[&format!(".BODY_LEVEL({body_level})")]);
+        top_v.assert_contains(&[&format!(".BODY_LEVEL({body_level})")]);
     }
-    check_contains(top_v, &[".m_axi_data_ARADDR(__tapa_axi_mem_child_ARADDR)", ".if_full_n(__tapa_axi_mem_child_ARREADY)", ".if_write(__tapa_axi_mem_child_ARVALID)", ".if_empty_n(m_axi_mem_ARVALID)", ".if_read(m_axi_mem_ARREADY)", ".if_full_n(m_axi_mem_RREADY)", ".if_write(m_axi_mem_RVALID)", ".if_empty_n(__tapa_axi_mem_child_RVALID)", ".if_read(__tapa_axi_mem_child_RREADY)", ".if_din({__tapa_axi_mem_child_ARADDR, __tapa_axi_mem_child_ARBURST, __tapa_axi_mem_child_ARID, __tapa_axi_mem_child_ARLEN, __tapa_axi_mem_child_ARSIZE})", "output wire [2:0] m_axi_mem_ARID"]);
+    top_v.assert_contains(&[
+        ".m_axi_data_ARADDR(__tapa_axi_mem_child_ARADDR)",
+        ".if_full_n(__tapa_axi_mem_child_ARREADY)",
+        ".if_write(__tapa_axi_mem_child_ARVALID)",
+        ".if_empty_n(m_axi_mem_ARVALID)",
+        ".if_read(m_axi_mem_ARREADY)",
+        ".if_full_n(m_axi_mem_RREADY)",
+        ".if_write(m_axi_mem_RVALID)",
+        ".if_empty_n(__tapa_axi_mem_child_RVALID)",
+        ".if_read(__tapa_axi_mem_child_RREADY)",
+        ".if_din({__tapa_axi_mem_child_ARADDR, __tapa_axi_mem_child_ARBURST, \
+            __tapa_axi_mem_child_ARID, __tapa_axi_mem_child_ARLEN, \
+            __tapa_axi_mem_child_ARSIZE})",
+        "output wire [2:0] m_axi_mem_ARID",
+    ]);
 }
 
 /// HLS gives an mmap of 96-bit elements a 128-bit M-AXI bus, as AXI moves a
@@ -1626,15 +1614,13 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     ] {
         let mut state = direct_axi_state_with(None, 96, &child);
         let manifest = generate_manifest(&mut state);
-        check(
-            rtl_file(&manifest, "top.v"),
-            &[
+        rtl_file(&manifest, "top.v")
+            .assert_contains(&[
                 "input wire [127:0] m_axi_mem_RDATA",
                 "output wire [127:0] m_axi_mem_WDATA",
                 "output wire [15:0] m_axi_mem_WSTRB",
-            ],
-            &["[95:0]"],
-        );
+            ])
+            .assert_excludes(&["[95:0]"]);
     }
 
     // A single physical bus cannot carry two conflicting known widths.
@@ -1750,19 +1736,16 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         },
     ];
     let manifest = generate_manifest(&mut fifo_state(2, "_s", &channels));
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "small_fifo_fifo",
-            ".DATA_WIDTH(9)",
-            "wire [8:0] small_fifo_dout;",
-            "wire [8:0] small_fifo_din;",
-            "wide_fifo_fifo",
-            ".DATA_WIDTH(33)",
-            "wire [32:0] wide_fifo_dout;",
-            "wire [32:0] wide_fifo_din;",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "small_fifo_fifo",
+        ".DATA_WIDTH(9)",
+        "wire [8:0] small_fifo_dout;",
+        "wire [8:0] small_fifo_din;",
+        "wide_fifo_fifo",
+        ".DATA_WIDTH(33)",
+        "wire [32:0] wide_fifo_dout;",
+        "wire [32:0] wide_fifo_din;",
+    ]);
 }
 
 // Multi-thread mmap: two children sharing an mmap arg
@@ -1773,15 +1756,12 @@ fn test_generate_rtl_multithread_mmap() {
     let worker = mmap_leaf("worker", "data");
     let manifest = run_manifest(hls([top, worker]), &[&stub("top"), &stub("worker")]);
 
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "axi_crossbar #(",
-            ".S_COUNT(2)",
-            ".M_COUNT(1)",
-            ".s_axi_araddr({m_axi_mem_s1_ARADDR, m_axi_mem_s0_ARADDR})",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "axi_crossbar #(",
+        ".S_COUNT(2)",
+        ".M_COUNT(1)",
+        ".s_axi_araddr({m_axi_mem_s1_ARADDR, m_axi_mem_s0_ARADDR})",
+    ]);
     assert!(manifest
         .support_asset_files()
         .any(|(path, _)| path == "rtl/axi_crossbar.v"));
@@ -1817,22 +1797,19 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
     state.design.tasks.get_mut("top").unwrap().ports.clear();
     let sparse = generate_manifest(&mut state);
     assert_eq!(top, rtl_file(&sparse, "top.v"));
-    check_contains(
-        top,
-        &[
-            ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_tapa_tapa_ARADDR})",
-            "output wire [63:0] m_axi_mem_s0_ARADDR",
-            "output wire [63:0] m_axi_mem_s0_tapa_ARADDR",
-            "input wire [63:0] m_axi_mem_s1_ARADDR",
-        ],
-    );
+    top.assert_contains(&[
+        ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_tapa_tapa_ARADDR})",
+        "output wire [63:0] m_axi_mem_s0_ARADDR",
+        "output wire [63:0] m_axi_mem_s0_tapa_ARADDR",
+        "input wire [63:0] m_axi_mem_s1_ARADDR",
+    ]);
     // Request and response must reach the same reader in both directions.
     let buses = ["mem_s0_tapa_tapa", "mem_s1_tapa", "mem_s0", "mem_s0_tapa"];
     for (i, bus) in buses.into_iter().enumerate() {
         let (_, body) = top.split_once(&format!("reader reader_{i} (")).unwrap();
         let (pins, _) = body.split_once(");").unwrap();
         for pin in ["ARADDR", "ARREADY", "RDATA", "RREADY"] {
-            check_contains(pins, &[&format!(".m_axi_data_{pin}(m_axi_{bus}_{pin})")]);
+            pins.assert_contains(&[&format!(".m_axi_data_{pin}(m_axi_{bus}_{pin})")]);
         }
     }
 }
@@ -1847,17 +1824,11 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
-    check_contains(
-        rtl_file(&manifest, "mid.v"),
-        &[".S_THREADS({32'd1, 32'd1})"],
-    );
+    rtl_file(&manifest, "mid.v").assert_contains(&[".S_THREADS({32'd1, 32'd1})"]);
 
     // top's crossbar: slave 0 = leaf (1 thread), slave 1 = mid
     // (2 aggregated threads). Task iteration is alphabetical.
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[".S_THREADS({32'd2, 32'd1})"],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[".S_THREADS({32'd2, 32'd1})"]);
 }
 
 /// A whole `mmaps` and a direct `mmap` keep independent addresses across
@@ -1888,34 +1859,26 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
         .into_iter()
         .enumerate()
     {
-        check(
-            top,
-            &[
-                &format!(".m_axi_{m}_ARADDR(m_axi_{a}_ARADDR)"),
-                &format!(".{m}_offset(mid_0__{m}_offset)"),
-                &format!(".mid_0__{m}_offset_in({a}_offset)"),
-            ],
-            &["m[", "a["],
-        );
-        check(
-            mid,
-            &[
-                &format!(".m_axi_d_ARADDR(m_axi_{m}_ARADDR)"),
-                &format!(".d_offset(leaf_{i}__d_offset)"),
-                &format!(".leaf_{i}__d_offset_in({m}_offset)"),
-            ],
-            &["m["],
-        );
+        top.assert_contains(&[
+            &format!(".m_axi_{m}_ARADDR(m_axi_{a}_ARADDR)"),
+            &format!(".{m}_offset(mid_0__{m}_offset)"),
+            &format!(".mid_0__{m}_offset_in({a}_offset)"),
+        ])
+        .assert_excludes(&["m[", "a["]);
+        mid.assert_contains(&[
+            &format!(".m_axi_d_ARADDR(m_axi_{m}_ARADDR)"),
+            &format!(".d_offset(leaf_{i}__d_offset)"),
+            &format!(".leaf_{i}__d_offset_in({m}_offset)"),
+        ])
+        .assert_excludes(&["m["]);
     }
-    check(
-        rtl_file(&manifest, "top_fsm.v"),
-        &[
+    rtl_file(&manifest, "top_fsm.v")
+        .assert_contains(&[
             "mid_0__m_0_offset_in",
             "mid_0__m_1_offset",
             "mid_0__m_1_tapa_offset",
-        ],
-        &["m["],
-    );
+        ])
+        .assert_excludes(&["m["]);
 }
 
 fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
@@ -1944,9 +1907,8 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     let reader = compact_axi_module("leaf", "data", 512, "data_offset");
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &reader]);
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             ".DATA_WIDTH(512)",
             ".M_BASE_ADDR({64'd4096, 64'd0})",
             ".S_COUNT(3)",
@@ -1959,17 +1921,13 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
             ".g_1_offset(mid_0__g_1_offset)",
             ".mid_0__g_0_offset_in(64'd0)",
             ".mid_0__g_1_offset_in(64'd4096)",
-        ],
-        &["m_axi_g_ARADDR"],
-    );
-    check_contains(
-        rtl_file(&manifest, "mid.v"),
-        &[
-            ".S_COUNT(2)",
-            ".M_COUNT(2)",
-            "assign m_axi_g_1_ARADDR = (g_1_offset + m_axi_g_1_ARADDR_raw[11:0]);",
-        ],
-    );
+        ])
+        .assert_excludes(&["m_axi_g_ARADDR"]);
+    rtl_file(&manifest, "mid.v").assert_contains(&[
+        ".S_COUNT(2)",
+        ".M_COUNT(2)",
+        "assign m_axi_g_1_ARADDR = (g_1_offset + m_axi_g_1_ARADDR_raw[11:0]);",
+    ]);
 }
 
 /// Flattening keeps each upper task's control registers, even for a
@@ -2004,9 +1962,8 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     state.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
     state.data_design().validate().unwrap();
 
-    check(
-        rtl_file(&generate_manifest(&mut state), "top.v"),
-        &[
+    rtl_file(&generate_manifest(&mut state), "top.v")
+        .assert_contains(&[
             "outer_0_top__s_0_offset <= 64'd0;",
             "outer_0_top__s_1_offset <= 64'd4096;",
             "outer_0_top__unused_1_offset <= 64'd4096;",
@@ -2014,9 +1971,8 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
             "mid_0_outer_0_top__g_0_offset <= outer_0_top__s_0_offset;",
             "mid_0_outer_0_top__g_1_offset <= outer_0_top__s_1_offset;",
             "assign __tapa_control_leaf_0__field0 = 64'd0;",
-        ],
-        &["mid_0_outer_0_top__g_offset"],
-    );
+        ])
+        .assert_excludes(&["mid_0_outer_0_top__g_offset"]);
 }
 
 /// One task taking a memory through two ports reaches it through a crossbar
@@ -2040,17 +1996,14 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
         let manifest = run_manifest(hls([top, copy]), &[&stub("top"), &stub("copy")]);
 
         let crossbar = format!(".M_COUNT({})", chan_count.unwrap_or(1));
-        check_contains(
-            rtl_file(&manifest, "top.v"),
-            &[
-                ".S_COUNT(2)",
-                &crossbar,
-                ".m_axi_dst_ARADDR(m_axi_mem_s0_ARADDR)",
-                ".m_axi_src_ARADDR(m_axi_mem_s1_ARADDR)",
-                ".m_axi_dst_RREADY(m_axi_mem_s0_RREADY)",
-                ".m_axi_src_RREADY(m_axi_mem_s1_RREADY)",
-            ],
-        );
+        rtl_file(&manifest, "top.v").assert_contains(&[
+            ".S_COUNT(2)",
+            &crossbar,
+            ".m_axi_dst_ARADDR(m_axi_mem_s0_ARADDR)",
+            ".m_axi_src_ARADDR(m_axi_mem_s1_ARADDR)",
+            ".m_axi_dst_RREADY(m_axi_mem_s0_RREADY)",
+            ".m_axi_src_RREADY(m_axi_mem_s1_RREADY)",
+        ]);
     }
 }
 
@@ -2088,19 +2041,13 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
         )
     };
     let manifest = run_manifest(prog, &[&stub("leaf"), &rtl("top"), &rtl("mid")]);
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            ".mem_offset_r(mid_0__mem_offset)",
-            ".mid_0__mem_offset_in(mem_offset_r)",
-            ".Mem_Offset_r_r(mid_0__Mem_Offset)",
-            ".mid_0__Mem_Offset_in(Mem_Offset_r_r)",
-        ],
-    );
-    check_contains(
-        rtl_file(&manifest, "mid.v"),
-        &[".leaf_0__mem_offset_in(mem_offset_r)"],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        ".mem_offset_r(mid_0__mem_offset)",
+        ".mid_0__mem_offset_in(mem_offset_r)",
+        ".Mem_Offset_r_r(mid_0__Mem_Offset)",
+        ".mid_0__Mem_Offset_in(Mem_Offset_r_r)",
+    ]);
+    rtl_file(&manifest, "mid.v").assert_contains(&[".leaf_0__mem_offset_in(mem_offset_r)"]);
 }
 
 /// Only the four ID pins are needed to size the shared crossbar.
@@ -2126,13 +2073,10 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
         &[&stub("top"), &axi_id_module("mid", "data", 2)],
     );
 
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "output wire [1:0] m_axi_elems_ARID",
-            ".m_axi_data_ARID(m_axi_elems_ARID)",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "output wire [1:0] m_axi_elems_ARID",
+        ".m_axi_data_ARID(m_axi_elems_ARID)",
+    ]);
 }
 
 /// A one-bit client and a two-bit client share a crossbar. Only the
@@ -2141,22 +2085,16 @@ fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
 fn check_crossbar_ids(top: &str, child: &str, narrow: &str, wide: &str) {
     for id in ["ARID", "AWID", "BID", "RID"] {
         let signal = format!("{narrow}_{id}");
-        check(
-            top,
-            &[
-                &format!("wire [1:0] {signal};"),
-                &format!(".{child}_{id}({signal}[0:0])"),
-                &format!(".m_axi_data_{id}({wide}_{id})"),
-            ],
-            &[&format!(".{child}_{id}({signal})")],
-        );
+        top.assert_contains(&[
+            &format!("wire [1:0] {signal};"),
+            &format!(".{child}_{id}({signal}[0:0])"),
+            &format!(".m_axi_data_{id}({wide}_{id})"),
+        ])
+        .assert_excludes(&[&format!(".{child}_{id}({signal})")]);
     }
     for id in ["ARID", "AWID"] {
-        check(
-            top,
-            &[&format!("assign {narrow}_{id}[1:1] = 1'd0;")],
-            &[&format!("assign {wide}_{id}[1:1]")],
-        );
+        top.assert_contains(&[&format!("assign {narrow}_{id}[1:1] = 1'd0;")])
+            .assert_excludes(&[&format!("assign {wide}_{id}[1:1]")]);
     }
 }
 
@@ -2248,22 +2186,19 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
         ],
     );
 
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "m_axi_mem_0_ARADDR",
-            "m_axi_mem_1_ARADDR",
-            ".m_axi_data_ARADDR(m_axi_mem_s0_ARADDR)",
-            ".m_axi_data_ARADDR(m_axi_mem_s1_ARADDR)",
-            "axi_crossbar__mem",
-            "input wire [63:0] m_axi_mem_0_ARADDR_raw,",
-            ".m_axi_araddr({m_axi_mem_1_ARADDR_raw, m_axi_mem_0_ARADDR_raw_tapa_tapa})",
-            "assign m_axi_mem_0_ARADDR = (mem_0_offset + m_axi_mem_0_ARADDR_raw_tapa_tapa[11:0])",
-            "assign m_axi_mem_1_ARADDR = (mem_1_offset + m_axi_mem_1_ARADDR_raw[11:0])",
-            ".worker_0__data_offset_in(64'd0)",
-            ".worker_1__data_offset_in(64'd0)",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "m_axi_mem_0_ARADDR",
+        "m_axi_mem_1_ARADDR",
+        ".m_axi_data_ARADDR(m_axi_mem_s0_ARADDR)",
+        ".m_axi_data_ARADDR(m_axi_mem_s1_ARADDR)",
+        "axi_crossbar__mem",
+        "input wire [63:0] m_axi_mem_0_ARADDR_raw,",
+        ".m_axi_araddr({m_axi_mem_1_ARADDR_raw, m_axi_mem_0_ARADDR_raw_tapa_tapa})",
+        "assign m_axi_mem_0_ARADDR = (mem_0_offset + m_axi_mem_0_ARADDR_raw_tapa_tapa[11:0])",
+        "assign m_axi_mem_1_ARADDR = (mem_1_offset + m_axi_mem_1_ARADDR_raw[11:0])",
+        ".worker_0__data_offset_in(64'd0)",
+        ".worker_1__data_offset_in(64'd0)",
+    ]);
 }
 
 /// The child scalar and the first slave's data pin would both be
@@ -2276,14 +2211,12 @@ fn generated_master_prefix_keeps_child_scalars_off_the_bus() {
     call["name"] = "m_axi_mem".into();
     call["args"]["s0_WDATA"] = json!({"cat": "scalar", "arg": "32'd7"});
     let manifest = run_manifest(hls([top, worker]), &[&stub("top"), &stub("worker")]);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             ".s_axi_wdata(m_axi_mem__s0_WDATA)",
             ".s0_WDATA(__tapa_child_",
-        ],
-        &[".s0_WDATA(m_axi_mem__s0_WDATA)"],
-    );
+        ])
+        .assert_excludes(&[".s0_WDATA(m_axi_mem__s0_WDATA)"]);
 }
 
 #[test]
@@ -2297,16 +2230,14 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
         ],
     );
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "m_axi_mem_0_ARADDR",
             "m_axi_mem_0_ARADDR_raw",
             "assign m_axi_mem_0_ARADDR = (mem_0_offset + m_axi_mem_0_ARADDR_raw[11:0])",
             ".worker_0__data_offset_in(64'd0)",
-        ],
-        &["output wire [63:0] m_axi_mem_ARADDR"],
-    );
+        ])
+        .assert_excludes(&["output wire [63:0] m_axi_mem_ARADDR"]);
 }
 
 /// An hmap's crossbar decodes each channel as an address region, and the
@@ -2394,15 +2325,13 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", "mem_0_");
     for planned in [false, true] {
         let mut state = async_mmap_state(planned, "mem[0]", &child);
-        check(
-            rtl_file(&generate_manifest(&mut state), "top.v"),
-            &[
+        rtl_file(&generate_manifest(&mut state), "top.v")
+            .assert_contains(&[
                 "async_mmap #(",
                 ".mem_0_read_addr_s_din(",
                 ".mem_0_read_addr_offset(copy_0__mem_0_offset)",
-            ],
-            &["mem[0]"],
-        );
+            ])
+            .assert_excludes(&["mem[0]"]);
     }
 }
 
@@ -2450,14 +2379,11 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
         let files = reader_manifest(ports, &args, fifos, &pins);
         let rtl = rtl_file(&files, "top.v");
         for (primary, peek, wire) in groups {
-            check_contains(
-                rtl,
-                &[
-                    &format!(".{primary}_read({wire}_read)"),
-                    &format!(".{primary}_empty_n({wire}_empty_n)"),
-                    &format!(".{peek}_dout({wire}_dout)"),
-                ],
-            );
+            rtl.assert_contains(&[
+                &format!(".{primary}_read({wire}_read)"),
+                &format!(".{primary}_empty_n({wire}_empty_n)"),
+                &format!(".{peek}_dout({wire}_dout)"),
+            ]);
         }
     }
 }
@@ -2486,15 +2412,13 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
             |name| json!({"cat":"istreams","name":name,"type":"int","width":32,"chan_count":2}),
         );
         let files = reader_manifest(ports.into(), &args, json!({}), &pins);
-        check(
-            rtl_file(&files, "top.v"),
-            &[
+        rtl_file(&files, "top.v")
+            .assert_contains(&[
                 &format!("input wire [32:0] {primary}_dout"),
                 &format!(".{primary}_read({primary}_read)"),
                 &format!(".{peek}_dout(q_0_dout)"),
-            ],
-            &[&format!("input wire [32:0] {peek}_dout")],
-        );
+            ])
+            .assert_excludes(&[&format!("input wire [32:0] {peek}_dout")]);
     }
 }
 
@@ -2535,9 +2459,8 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
     ";
     let manifest = reader_manifest(ports, &args, json!({}), pins);
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             ".ap_start(reader_0__ap_start__)",
             r".\ap_start_r_r (reader_0__ap_start)",
             ".ap_start_r(reader_0__ap_start_r)",
@@ -2560,14 +2483,13 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
             ".items_peek_r(reader_0__items_peek)",
             ".reader_0__items_s_empty_n_in(items_s_empty_n_r_r)",
             ".reader_0__items_peek_in(items_peek_r)",
-        ],
-        &[
+        ])
+        .assert_excludes(&[
             "control_s_axi_U",
             r"input wire [32:0] \items_peek7_dout",
             "input wire items_peek7_empty_n",
             "output wire items_peek7_read",
-        ],
-    );
+        ]);
 }
 
 /// Vitis HLS 2025.2 keeps these scalars on a FIFO leaf. On a direct
@@ -2619,14 +2541,12 @@ fn direct_memory_owns_its_offset_in_an_async_shell() {
     for ports in [[&direct, &fifo], [&fifo, &direct]] {
         copy.1["ports"] = json!(ports);
         let mut state = prepare(hls([top.clone(), copy.clone()]), &[&stub("top")]);
-        check(
-            rtl_file(&generate_manifest(&mut state), "top.v"),
-            &[
+        rtl_file(&generate_manifest(&mut state), "top.v")
+            .assert_contains(&[
                 ".mem_read_addr_offset(copy_0__mem_offset)",
                 ".mem_read_addr_aux_offset(copy_0__mem_read_addr_aux_offset)",
-            ],
-            &[".mem_read_addr_aux_offset(copy_0__mem_offset)"],
-        );
+            ])
+            .assert_excludes(&[".mem_read_addr_aux_offset(copy_0__mem_offset)"]);
     }
 }
 
@@ -2660,14 +2580,11 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus[0].id_width, 3);
     let manifest = generate_manifest(&mut state);
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
-            ".MEM_r_r_r(reader_0__MEM_offset)",
-            ".MEM_r_r_r_r(reader_0__MEM_r_r)",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
+        ".MEM_r_r_r(reader_0__MEM_offset)",
+        ".MEM_r_r_r_r(reader_0__MEM_r_r)",
+    ]);
 }
 
 #[test]
@@ -2680,11 +2597,9 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
     );
     let mut state = async_mmap_state(false, "mem", &source);
 
-    check(
-        rtl_file(&generate_manifest(&mut state), "top.v"),
-        &[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"],
-        &["async_mmap #(", ".m_axi_ARADDR(m_axi_chan_0_ARADDR)"],
-    );
+    rtl_file(&generate_manifest(&mut state), "top.v")
+        .assert_contains(&[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"])
+        .assert_excludes(&["async_mmap #(", ".m_axi_ARADDR(m_axi_chan_0_ARADDR)"]);
 }
 
 #[test]
@@ -2734,9 +2649,8 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
             .count(),
         1
     );
-    check(
-        top_v,
-        &[
+    top_v
+        .assert_contains(&[
             "async_mmap #(",
             "chan_0__m_axi",
             ".rst(ap_rst)",
@@ -2746,9 +2660,8 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
             ".read_data_dout(chan_0_read_data__dout)",
             ".mem_read_addr_s_din(chan_0_read_addr__din)",
             ".mem_read_data_s_dout({1'b0, chan_0_read_data__dout})",
-        ],
-        &[".m_axi_mem_ARADDR"],
-    );
+        ])
+        .assert_excludes(&[".m_axi_mem_ARADDR"]);
 }
 
 /// A memory named `out_ring` and a ring on `out` share a default FIFO
@@ -2779,18 +2692,15 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
         let write = address(".write_addr_din(");
         assert_ne!(read, pin);
         assert_eq!(rtl.matches(&format!(".write_addr_din({write})")).count(), 2);
-        check(
-            rtl,
-            &[
-                &format!("input wire [63:0] {pin}"),
-                &format!("wire [63:0] {read};"),
-                &format!("wire [95:0] {write};"),
-                &format!(".read_addr_din({read})"),
-                ") out_ring__m_axi (",
-                ") out_ring_mmap (",
-            ],
-            &[&format!(".read_addr_din({pin})")],
-        );
+        rtl.assert_contains(&[
+            &format!("input wire [63:0] {pin}"),
+            &format!("wire [63:0] {read};"),
+            &format!("wire [95:0] {write};"),
+            &format!(".read_addr_din({read})"),
+            ") out_ring__m_axi (",
+            ") out_ring_mmap (",
+        ])
+        .assert_excludes(&[&format!(".read_addr_din({pin})")]);
     }
 }
 
@@ -2814,16 +2724,13 @@ fn crossbar_slaves_keep_explicit_names_for_async_children() {
     top.1["tasks"]["copy"][0]["name"] = "mem_s0__m_axi".into();
     top.1["tasks"]["copy"][1]["name"] = "m_axi_mem_s1_ARADDR".into();
     let manifest = run_manifest(hls([top, copy]), &[&stub("top"), ASYNC_COPY_MODULE_SRC]);
-    check_contains(
-        rtl_file(&manifest, "top.v"),
-        &[
-            "copy mem_s0__m_axi (",
-            "copy m_axi_mem_s1_ARADDR (",
-            ") mem_s0__m_axi_tapa (",
-            ") mem_s1_tapa__m_axi (",
-            ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_ARADDR})",
-        ],
-    );
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        "copy mem_s0__m_axi (",
+        "copy m_axi_mem_s1_ARADDR (",
+        ") mem_s0__m_axi_tapa (",
+        ") mem_s1_tapa__m_axi (",
+        ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_ARADDR})",
+    ]);
 }
 
 #[test]
@@ -2833,9 +2740,8 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
 
     let top_v = rtl_file(&manifest, "top.v");
     check_axi_pipelines(top_v, "chan_0", &["ar", "r"]);
-    check(
-        top_v,
-        &[
+    top_v
+        .assert_contains(&[
             "async_mmap #(",
             "chan_0__m_axi",
             ".rst(!__tapa_control_copy_0__reset_n)",
@@ -2844,14 +2750,13 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             ".m_axi_AWADDR(m_axi_chan_0_AWADDR)",
             ".m_axi_ARLOCK()",
             ".m_axi_AWLOCK()",
-        ],
-        &[
+        ])
+        .assert_excludes(&[
             ".rst(ap_rst)",
             "__tapa_axi_chan_0_child__m_axi",
             "__tapa_axi_chan_0_child_ARLOCK",
             "__tapa_axi_chan_0_child_AWLOCK",
-        ],
-    );
+        ]);
 
     // Rebinding private nets must reach both ends of the bridge and leave
     // the hierarchy names used by XDC intact.
@@ -2863,19 +2768,16 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
     let rebound = generate_manifest(&mut state);
     let top = rtl_file(&rebound, "top.v");
     check_axi_pipelines(top, "chan_0", &["ar", "r"]);
-    check_contains(
-        top,
-        &[
-            "wire __tapa_axi_chan_0_child_ARADDR;",
-            ".m_axi_ARADDR(__tapa_axi__chan_0_child_ARADDR)",
-            ".if_din({__tapa_axi__chan_0_child_ARADDR,",
-            "__tapa_axi_chan_0_ar (",
-            ".rst(!__tapa_control__copy_0__reset_n)",
-            ".ap_rst_n(__tapa_control__copy_0__reset_n)",
-            ".fabric_reset_n(__tapa_control__fabric_reset_n)",
-            "assign ap_rst = !__tapa_control__fabric_reset_n",
-        ],
-    );
+    top.assert_contains(&[
+        "wire __tapa_axi_chan_0_child_ARADDR;",
+        ".m_axi_ARADDR(__tapa_axi__chan_0_child_ARADDR)",
+        ".if_din({__tapa_axi__chan_0_child_ARADDR,",
+        "__tapa_axi_chan_0_ar (",
+        ".rst(!__tapa_control__copy_0__reset_n)",
+        ".ap_rst_n(__tapa_control__copy_0__reset_n)",
+        ".fabric_reset_n(__tapa_control__fabric_reset_n)",
+        "assign ap_rst = !__tapa_control__fabric_reset_n",
+    ]);
 }
 
 fn s_axi_top(body: &str) -> String {
@@ -2960,9 +2862,8 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
         ],
     );
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             "top_control_s_axi",
             "control_s_axi_U",
             ".mem_offset(mem_offset)",
@@ -2973,13 +2874,12 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
             ".worker_0__N_r_r_in(N_r_r_r)",
             ".N_r_r71(worker_0__N)",
             ".N_r_r_r(worker_0__N_r_r)",
-        ],
-        &[
+        ])
+        .assert_excludes(&[
             "assign ap_done = ap_start",
             "assign ap_ready = ap_start",
             "ap_CS_fsm",
-        ],
-    );
+        ]);
 }
 
 #[test]
@@ -3007,9 +2907,8 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
         ],
     );
 
-    check(
-        rtl_file(&manifest, "top.v"),
-        &[
+    rtl_file(&manifest, "top.v")
+        .assert_contains(&[
             ".s_axi_control_AWVALID_r(s_axi_control_AWVALID_r)",
             ".interrupt_r(interrupt_r)",
             ".mem_0_offset(mem_0_offset)",
@@ -3021,7 +2920,6 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
             ".s_axi_wdata(m_axi_mem_s0_tapa_WDATA)",
             ".m_axi_mem_1_AWADDR_raw(m_axi_mem_1_AWADDR_raw)",
             "assign m_axi_mem_1_AWADDR = (mem_1_offset + m_axi_mem_1_AWADDR_raw_tapa[11:0])",
-        ],
-        &[".mem_offset(mem_offset)"],
-    );
+        ])
+        .assert_excludes(&[".mem_offset(mem_offset)"]);
 }
