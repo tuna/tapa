@@ -20,10 +20,8 @@ use std::collections::BTreeMap;
 
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::Ring;
-use tapa_protocol::{
-    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START,
-};
-use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
+use tapa_protocol::{AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START};
+use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 use tapa_rtl::mutation::Declarations;
 
 use super::async_mmap::Bridge;
@@ -97,15 +95,15 @@ pub(super) fn instantiate_rings(
         for pin in super::m_axi::build_m_axi_ports(&memory, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH) {
             mm.require_port(pin)?;
         }
-        let mover = format!("{name}_ring");
-        let bridge = wires.bridge_base(&mover, true);
+        let mut mover = super::clocked("frame_ring", format!("{name}_ring"), "rst");
+        let bridge = wires.bridge_base(&mover.instance_name, true);
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
         interface.instantiate(
             mm,
             &bridge,
             &memory,
             None,
-            format!("{mover}_mmap"),
+            format!("{}_mmap", mover.instance_name),
             Expr::ident(HANDSHAKE_RST),
         )?;
         let drained = drained_name(&ring.port);
@@ -116,10 +114,7 @@ pub(super) fn instantiate_rings(
         if let Some(plio) = &plio {
             super::fifos::add_plio_adapter(mm, source, plio)?;
         }
-        let mut ports = vec![
-            PortArg::signal("clk", HANDSHAKE_CLK),
-            PortArg::signal("rst", HANDSHAKE_RST),
-        ];
+        let ports = &mut mover.ports;
         let base = controls.offset(&memory);
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
         ports.push(PortArg::signal("base", base));
@@ -149,11 +144,7 @@ pub(super) fn instantiate_rings(
         ports.push(PortArg::new("released", released));
         ports.push(PortArg::new("drained", done));
         ports.extend(interface.user_portargs(&bridge));
-        mm.add_instance(
-            ModuleInstance::new("frame_ring", mover)
-                .with_params(ring_params(ring, width, plain))
-                .with_ports(ports),
-        );
+        mm.add_instance(mover.with_params(ring_params(ring, width, plain)));
         if plio.is_some() && !ring.input {
             add_ring_count(mm, source, ring, &registers[1].name, &drained)?;
         }
@@ -190,19 +181,18 @@ fn add_ring_count(
     let count = tapa_ir::ring_count_plio(&ring.port);
     super::fifos::add_plio_adapter(mm, source, &count)?;
     let name = rtl_array_name(&ring.port);
-    let mut ports = vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("rst", HANDSHAKE_RST),
+    let mut counter = super::clocked("ring_count", format!("{name}_ring_count"), "rst");
+    counter.ports.extend([
         PortArg::new(
             "start",
             Expr::lit(format!("{HANDSHAKE_START} & {HANDSHAKE_IDLE}")),
         ),
         PortArg::signal("kernel_frames", kernel_frames),
-    ];
-    ports.extend(stream_side("count", false, Some(&count)));
-    ports.push(PortArg::signal("ended", drained));
-    mm.add_instance(
-        ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(ports),
-    );
+    ]);
+    counter
+        .ports
+        .extend(stream_side("count", false, Some(&count)));
+    counter.ports.push(PortArg::signal("ended", drained));
+    mm.add_instance(counter);
     Ok(())
 }

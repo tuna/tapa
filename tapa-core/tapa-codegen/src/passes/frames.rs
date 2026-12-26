@@ -18,7 +18,7 @@ use tapa_ir::port::rtl_array_name;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
-    FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
+    FRAME_BANK_BITS, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
@@ -125,10 +125,7 @@ fn frame_instance(
     views: [bool; 2],
     elements: &str,
 ) -> ModuleInstance {
-    let mut ports = vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("reset", HANDSHAKE_RST),
-    ];
+    let mut storage = super::clocked("frame_channel", instance, "reset");
     // The leaf drives a channel input. Tie it low on the inactive
     // interface and leave the channel outputs open.
     let mut connect = |pin: &str, wire: Option<&str>, suffix: &str, dir| {
@@ -137,7 +134,9 @@ fn frame_instance(
             None if dir == PortDir::Output => Expr::lit("'d0"),
             None => return,
         };
-        ports.push(PortArg::new(format!("{pin}{suffix}"), value));
+        storage
+            .ports
+            .push(PortArg::new(format!("{pin}{suffix}"), value));
     };
     for (view, writes) in views.into_iter().zip([true, false]) {
         let pins = view.then(|| frame_wire(base, writes, ""));
@@ -150,17 +149,15 @@ fn frame_instance(
             connect("if", (!view).then_some(elements), pin.suffix, pin.direction);
         }
     }
-    ModuleInstance::new("frame_channel", instance)
-        .with_params(vec![
-            ParamArg::int("DATA_WIDTH", channel.data_width),
-            ParamArg::int("FRAME", channel.shape.frame),
-            ParamArg::int("BANKS", channel.shape.banks),
-            ParamArg::int("ADDR_WIDTH", channel.addr_width),
-            ParamArg::int("BANK_WIDTH", FRAME_BANK_BITS),
-            ParamArg::int("W_VIEW", views[0]),
-            ParamArg::int("R_VIEW", views[1]),
-        ])
-        .with_ports(ports)
+    storage.with_params(vec![
+        ParamArg::int("DATA_WIDTH", channel.data_width),
+        ParamArg::int("FRAME", channel.shape.frame),
+        ParamArg::int("BANKS", channel.shape.banks),
+        ParamArg::int("ADDR_WIDTH", channel.addr_width),
+        ParamArg::int("BANK_WIDTH", FRAME_BANK_BITS),
+        ParamArg::int("W_VIEW", views[0]),
+        ParamArg::int("R_VIEW", views[1]),
+    ])
 }
 
 /// A local channel shares banks between both ends. Across slots each

@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, PipelineRoute, RoutedChannel};
-use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST};
-use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
+use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
 
 use super::{add_wire, invalid_floorplan, route_endpoints, Slot};
@@ -180,29 +179,19 @@ impl<'a> AxiPipeline<'a> {
         } else {
             (top_prefix, child_prefix, top, child)
         };
-        module.add_instance(
-            ModuleInstance::new(
-                "tapa_hs_pipeline",
-                channel.pipeline_instance_name(&self.bus),
-            )
-            .with_params(vec![
-                ParamArg::int("DATA_WIDTH", payload_width),
-                ParamArg::int("DEPTH", AXI_PIPELINE_DEPTH),
-                ParamArg::int("BODY_LEVEL", body_level),
-            ])
-            .with_ports(vec![
-                PortArg::signal("clk", HANDSHAKE_CLK),
-                PortArg::signal("reset", HANDSHAKE_RST),
-                PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
-                PortArg::new("if_write_ce", Expr::lit("1'b1")),
-                PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
-                PortArg::new("if_din", Expr::concat(din)),
-                PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
-                PortArg::new("if_read_ce", Expr::lit("1'b1")),
-                PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
-                PortArg::new("if_dout", Expr::concat(dout)),
-            ]),
-        );
+        let name = channel.pipeline_instance_name(&self.bus);
+        let mut pipeline = super::pipeline(name, expected_width, AXI_PIPELINE_DEPTH, body_level);
+        pipeline.ports.extend([
+            PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
+            PortArg::new("if_write_ce", Expr::lit("1'b1")),
+            PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
+            PortArg::new("if_din", Expr::concat(din)),
+            PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
+            PortArg::new("if_read_ce", Expr::lit("1'b1")),
+            PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
+            PortArg::new("if_dout", Expr::concat(dout)),
+        ]);
+        module.add_instance(pipeline);
         Ok(())
     }
 }

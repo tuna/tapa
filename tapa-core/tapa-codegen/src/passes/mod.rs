@@ -21,7 +21,7 @@ use tapa_ir::floorplan::Slot;
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::{ArgSource, FifoBindings, Task};
 use tapa_protocol::{frame_signals, stream_ports};
-use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
+use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
@@ -495,6 +495,27 @@ pub fn instrument_task(
         artifacts.add_rtl(name, module.emit()?)?;
     }
     Ok(())
+}
+
+/// Start a datapath instance on the task clock and active-high fabric reset.
+fn clocked(module: &str, name: impl Into<String>, reset: &str) -> ModuleInstance {
+    let mut unit = ModuleInstance::new(module, name);
+    // A complete FIFO interface has ten pins, including clock and reset.
+    unit.ports.reserve(10);
+    unit.ports.extend([
+        PortArg::signal("clk", tapa_protocol::HANDSHAKE_CLK),
+        PortArg::signal(reset, tapa_protocol::HANDSHAKE_RST),
+    ]);
+    unit
+}
+
+/// AXI payloads and dataflow streams share the same crossing primitive.
+fn pipeline(name: String, width: u32, depth: u32, body: u32) -> ModuleInstance {
+    clocked("tapa_hs_pipeline", name, "reset").with_params(vec![
+        ParamArg::int("DATA_WIDTH", width),
+        ParamArg::int("DEPTH", depth),
+        ParamArg::int("BODY_LEVEL", body),
+    ])
 }
 
 fn add_wire(

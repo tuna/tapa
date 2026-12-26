@@ -8,7 +8,7 @@ use tapa_ir::port::rtl_array_name;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
     m_axi_compact_ports, m_axi_ports, AxiChannelInfo, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
-    HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
+    M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
@@ -251,11 +251,8 @@ fn add_crossbar(
     wires: &WirePrefixes,
 ) -> Result<(), BuilderError> {
     let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
-    let mut core = ModuleInstance::new("axi_crossbar", name).with_params(crossbar_parameters(conn));
-    core.ports.extend([
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("rst", HANDSHAKE_RST),
-    ]);
+    let mut core =
+        super::clocked("axi_crossbar", name, "rst").with_params(crossbar_parameters(conn));
     let width = conn.geometry.channel_addr_width();
     crossbar_side(&mut core, masters, true, |name, port| {
         master_signal(module, name, port, width, controls, wires)

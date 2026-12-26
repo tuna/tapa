@@ -13,8 +13,7 @@ use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
 use tapa_ir::port::rtl_array_name;
 use tapa_protocol::{
-    stream_ports, stream_signals, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS,
-    OSTREAM_PORTS,
+    stream_ports, stream_signals, PortDir, StreamPort, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
@@ -73,18 +72,6 @@ pub(super) fn stream_side<'a>(
     })
 }
 
-fn fifo_port_args(name: &str) -> Vec<PortArg> {
-    let mut ports = vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("reset", HANDSHAKE_RST),
-    ];
-    for (writes, enable) in [(false, "if_read_ce"), (true, "if_write_ce")] {
-        ports.extend(stream_side("if", writes, Some(name)));
-        ports.push(PortArg::new(enable, Expr::lit("1'b1")));
-    }
-    ports
-}
-
 /// Storage variants share the stream’s data width, pins and instance name.
 /// A crossing always has Head and Tail, even at body level zero. A shallow
 /// co-located FIFO needs extra space for the cycle of ready feedback.
@@ -96,29 +83,34 @@ fn build_fifo_instance(
     crossing: Option<u32>,
 ) -> ModuleInstance {
     let name = rtl_array_name(name);
-    let mut params = vec![ParamArg::int("DATA_WIDTH", width)];
-    let module = if let Some(level) = crossing {
-        params.push(ParamArg::int("DEPTH", depth));
-        params.push(ParamArg::int("BODY_LEVEL", level));
-        "tapa_hs_pipeline"
+    let instance = format!("{name}_fifo");
+    let mut fifo = if let Some(level) = crossing {
+        super::pipeline(instance, width, depth, level)
     } else {
         let storage = if floorplanned {
             floorplanned_fifo_storage_depth(depth)
         } else {
             depth
         };
-        params.push(ParamArg::int("ADDR_WIDTH", routing_id_bits(storage).max(1)));
-        params.push(ParamArg::int("DEPTH", storage));
-        if storage == depth {
+        let mut params = vec![
+            ParamArg::int("DATA_WIDTH", width),
+            ParamArg::int("ADDR_WIDTH", routing_id_bits(storage).max(1)),
+            ParamArg::int("DEPTH", storage),
+        ];
+        let module = if storage == depth {
             "fifo"
         } else {
             params.push(ParamArg::int("GRACE_PERIOD", 1u32));
             "fifo_almost_full"
-        }
+        };
+        super::clocked(module, instance, "reset").with_params(params)
     };
-    ModuleInstance::new(module, format!("{name}_fifo"))
-        .with_params(params)
-        .with_ports(fifo_port_args(private.unwrap_or(&name)))
+    let stream = private.unwrap_or(&name);
+    for (writes, enable) in [(false, "if_read_ce"), (true, "if_write_ce")] {
+        fifo.ports.extend(stream_side("if", writes, Some(stream)));
+        fifo.ports.push(PortArg::new(enable, Expr::lit("1'b1")));
+    }
+    fifo
 }
 
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
@@ -209,17 +201,6 @@ fn axis_adapter(
         };
         PortArg::new(name, value)
     });
-    let mut ports = vec![
-        PortArg::signal("clk", HANDSHAKE_CLK),
-        PortArg::signal("reset", HANDSHAKE_RST),
-    ];
-    if input {
-        ports.extend(axis);
-        ports.extend(stream);
-    } else {
-        ports.extend(stream);
-        ports.extend(axis);
-    }
     let mut params = vec![ParamArg::int("DATA_WIDTH", width)];
     if axis_width < width {
         params.push(ParamArg::int("AXIS_WIDTH", axis_width));
@@ -227,9 +208,15 @@ fn axis_adapter(
     let adapter = private
         .and_then(|p| p.adapter.clone())
         .unwrap_or_else(|| format!("tapa_axis_{name}"));
-    Ok(ModuleInstance::new(module, adapter)
-        .with_params(params)
-        .with_ports(ports))
+    let mut adapter = super::clocked(module, adapter, "reset").with_params(params);
+    if input {
+        adapter.ports.extend(axis);
+        adapter.ports.extend(stream);
+    } else {
+        adapter.ports.extend(stream);
+        adapter.ports.extend(axis);
+    }
+    Ok(adapter)
 }
 
 /// Resolve each FIFO once for its storage, wires and external connections.
