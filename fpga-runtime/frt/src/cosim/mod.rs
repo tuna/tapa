@@ -310,7 +310,7 @@ fn dpi_lib_path(variant: &str) -> Result<PathBuf> {
     // the host executable instead, so the install prefix is located via
     // TAPA_HOME (see `dpi_lib_path_from_exe`).
     let self_path = self_lib_path().unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
-    dpi_lib_path_from_exe(&self_path, variant)
+    dpi_lib_path_from_exe(&self_path, variant, |name| std::env::var(name).ok())
 }
 
 fn self_lib_path() -> Option<PathBuf> {
@@ -334,7 +334,11 @@ fn self_lib_path() -> Option<PathBuf> {
     }
 }
 
-fn dpi_lib_path_from_exe(exe: &Path, variant: &str) -> Result<PathBuf> {
+fn dpi_lib_path_from_exe(
+    exe: &Path,
+    variant: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf> {
     let name = dpi_library_name(variant);
     // Keep one path buffer until we find the first existing candidate.
     let mut candidate = PathBuf::new();
@@ -357,12 +361,11 @@ fn dpi_lib_path_from_exe(exe: &Path, variant: &str) -> Result<PathBuf> {
     });
     let path = local
         .or_else(|| {
-            let home = std::env::var("TAPA_HOME").ok()?;
+            let home = env("TAPA_HOME")?;
             search(Path::new(&home), &["usr/lib", "lib"])
         })
         .or_else(|| {
-            std::env::var("LD_LIBRARY_PATH")
-                .ok()?
+            env("LD_LIBRARY_PATH")?
                 .split(':')
                 .filter(|dir| !dir.is_empty())
                 .find_map(|dir| search(Path::new(dir), &[""]))
@@ -659,9 +662,6 @@ mod tests {
     use std::collections::HashMap;
     use std::process::{Child, Command};
     use std::time::Duration;
-
-    /// Serializes tests that mutate process environment variables.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct SleepRunner {
         sleep_seconds: f32,
@@ -1158,84 +1158,66 @@ mod tests {
         assert!(err.to_string().contains("too large to page-align"), "{err}");
     }
 
+    fn check_dpi_library(
+        variant: &str,
+        exe: &Path,
+        dir: &Path,
+        env: impl Fn(&str) -> Option<String>,
+    ) {
+        std::fs::create_dir_all(dir).expect("create library directory");
+        let library = dir.join(dpi_library_name(variant));
+        std::fs::write(&library, []).expect("write DPI library");
+        let found = dpi_lib_path_from_exe(exe, variant, env).expect("find DPI library");
+        // The simulators load it from deep working directories.
+        assert_eq!(
+            found,
+            library.canonicalize().expect("canonical library path")
+        );
+    }
+
     #[test]
     fn dpi_lib_path_finds_package_cargo_output_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let fake_exe = tmp
-            .path()
-            .join("bazel-bin/tests/apps/bandwidth/bandwidth-host");
-        let cargo_dir = tmp.path().join("bazel-bin/fpga-runtime/cargo");
-        std::fs::create_dir_all(&cargo_dir).expect("create cargo dir");
-        let library = cargo_dir.join(dpi_library_name("verilator"));
-        std::fs::write(&library, []).expect("write DPI library");
-
-        let found = dpi_lib_path_from_exe(&fake_exe, "verilator").expect("find dpi lib");
-        // The resolved path must be absolute so it loads from the deep CWDs
-        // Verilator/XSIM run their link steps in (see `dpi_lib_path_from_exe`).
-        assert!(
-            found.is_absolute(),
-            "resolved DPI path must be absolute: {found:?}"
-        );
-        assert_eq!(
-            std::fs::canonicalize(&found).expect("canonicalize found"),
-            std::fs::canonicalize(&library).expect("canonicalize library"),
+        let bin = tmp.path().join("bazel-bin");
+        check_dpi_library(
+            "verilator",
+            &bin.join("tests/apps/bandwidth/bandwidth-host"),
+            &bin.join("fpga-runtime/cargo"),
+            |name| panic!("local library must precede {name}"),
         );
     }
 
     #[test]
     fn dpi_lib_path_finds_installed_layout_via_tapa_home() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        // Installed layout: the DPI library lives at $TAPA_HOME/usr/lib while
-        // the statically linked host binary can sit anywhere.
         let home = tmp.path().join("tapa-home");
-        let lib_dir = home.join("usr/lib");
-        std::fs::create_dir_all(&lib_dir).expect("create usr/lib");
-        let library = lib_dir.join(dpi_library_name("xsim"));
-        std::fs::write(&library, []).expect("write DPI library");
-        let fake_exe = tmp.path().join("somewhere/else/vadd-host");
-
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = std::env::var_os("TAPA_HOME");
-        std::env::set_var("TAPA_HOME", &home);
-        let found = dpi_lib_path_from_exe(&fake_exe, "xsim");
-        match prev {
-            Some(v) => std::env::set_var("TAPA_HOME", v),
-            None => std::env::remove_var("TAPA_HOME"),
-        }
-
-        let found = found.expect("find dpi lib via TAPA_HOME");
-        assert_eq!(
-            std::fs::canonicalize(&found).expect("canonicalize found"),
-            std::fs::canonicalize(&library).expect("canonicalize library"),
+        check_dpi_library(
+            "xsim",
+            &tmp.path().join("somewhere/else/vadd-host"),
+            &home.join("usr/lib"),
+            |name| {
+                assert_eq!(name, "TAPA_HOME");
+                Some(home.to_str().expect("TAPA_HOME").to_owned())
+            },
         );
     }
 
     #[test]
     fn make_tb_dir_resolves_a_relative_work_dir_to_an_absolute_path() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev_cwd = std::env::current_dir().expect("cwd");
-        std::env::set_current_dir(tmp.path()).expect("chdir to tempdir");
-
-        let relative = Path::new("./cosim_work");
-        let plain = make_tb_dir(Some(relative), false);
-        let parallel = make_tb_dir(Some(relative), true);
-
-        std::env::set_current_dir(&prev_cwd).expect("restore cwd");
+        // Reach the scratch directory from a potentially read-only cwd.
+        // Changing cwd here also changes it for parallel simulator launches.
+        let cwd = std::env::current_dir().expect("cwd");
+        let root: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        let relative = root
+            .join(tmp.path().strip_prefix("/").unwrap())
+            .join("cosim_work");
+        let (plain, _) = make_tb_dir(Some(&relative), false).expect("plain work dir");
+        let (parallel, _) = make_tb_dir(Some(&relative), true).expect("parallel work dir");
 
         // Absolute paths keep the generated Tcl and the simulator's CWD
         // from each prepending the relative work directory.
-        let (plain, _) = plain.expect("plain work dir");
-        assert!(plain.is_absolute(), "work dir must be absolute: {plain:?}");
-        let (parallel, _) = parallel.expect("parallel work dir");
-        assert!(
-            parallel.is_absolute(),
-            "parallel work dir must be absolute: {parallel:?}"
-        );
+        assert_eq!(plain, relative.canonicalize().expect("absolute work dir"));
         assert!(
             parallel.starts_with(&plain),
             "parallel work dir {parallel:?} must live under {plain:?}"
