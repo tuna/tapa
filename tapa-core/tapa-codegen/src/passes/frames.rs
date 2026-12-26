@@ -14,7 +14,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tapa_ir::port::ArgCategory;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
@@ -27,9 +26,6 @@ use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
 use crate::state::{Interfaces, ModulePorts};
-
-/// Producer and consumer, in frame channel interface order.
-const SIDES: [ArgCategory; 2] = [ArgCategory::Oframes, ArgCategory::Iframes];
 
 /// One frame channel: its shape, and the widths of its memory.
 pub(super) struct FrameChannel {
@@ -106,17 +102,23 @@ pub(super) fn frame_channel(
     }))
 }
 
-/// The wire joining one frame-port signal of the channel `fifo`'s producer
-/// (`w`) or consumer (`r`) to the channel.
-pub(super) fn frame_wire(fifo: &str, cat: ArgCategory, suffix: &str) -> String {
-    let side = if cat.is_output_stream() { "w" } else { "r" };
-    format!("{}_{side}{suffix}", sanitize_array_name(fifo))
+fn side(writes: bool) -> &'static str {
+    if writes {
+        "w"
+    } else {
+        "r"
+    }
+}
+
+/// Append a frame pin suffix to the channel's physical wire base.
+pub(super) fn frame_wire(base: &str, writes: bool, suffix: &str) -> String {
+    format!("{base}_{}{suffix}", side(writes))
 }
 
 /// The two views describe the producer and consumer sides of this
 /// instance, whether it holds the whole channel or a single half.
 fn frame_instance(
-    name: &str,
+    base: &str,
     channel: &FrameChannel,
     instance: &str,
     views: [bool; 2],
@@ -126,30 +128,25 @@ fn frame_instance(
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("reset", HANDSHAKE_RST),
     ];
-    for (view, cat) in views.into_iter().zip(SIDES) {
-        let side = if cat.is_output_stream() { "w" } else { "r" };
-        for &(suffix, dir, _) in frame_signals(cat.is_output_stream()) {
-            if suffix == "_release_din" {
-                continue;
+    // The leaf drives a channel input. Tie it low on the inactive
+    // interface and leave the channel outputs open.
+    let mut connect = |pin: &str, wire: Option<&str>, suffix: &str, dir| {
+        let value = match wire {
+            Some(base) => Expr::ident(format!("{base}{suffix}")),
+            None if dir == PortDir::Output => Expr::lit("'d0"),
+            None => return,
+        };
+        ports.push(PortArg::new(format!("{pin}{suffix}"), value));
+    };
+    for (view, writes) in views.into_iter().zip([true, false]) {
+        let pins = view.then(|| frame_wire(base, writes, ""));
+        for &(suffix, dir, _) in frame_signals(writes) {
+            if suffix != "_release_din" {
+                connect(side(writes), pins.as_deref(), suffix, dir);
             }
-            let port = format!("{side}{suffix}");
-            let connection = if view {
-                Expr::ident(frame_wire(name, cat, suffix))
-            } else if dir == PortDir::Output {
-                Expr::lit("'d0") // an input of the channel nothing drives
-            } else {
-                continue;
-            };
-            ports.push(PortArg::new(port, connection));
         }
-        for pin in stream_ports(cat.is_output_stream()) {
-            let suffix = pin.suffix;
-            let port = format!("if{suffix}");
-            if !view {
-                ports.push(PortArg::signal(port, format!("{elements}{suffix}")));
-            } else if pin.direction == PortDir::Output {
-                ports.push(PortArg::new(port, Expr::lit("'d0")));
-            }
+        for pin in stream_ports(writes) {
+            connect("if", (!view).then_some(elements), pin.suffix, pin.direction);
         }
     }
     ModuleInstance::new("frame_channel", instance)
@@ -180,23 +177,23 @@ pub(super) fn instantiate_frame_channel(
         wires.extend(super::fifos::stream_wires(base, channel.copy_width, pins));
     };
     let views = [channel.shape.producer_view, channel.shape.consumer_view];
-    for (view, cat) in views.into_iter().zip(SIDES) {
+    for (view, writes) in views.into_iter().zip([true, false]) {
         if !view {
             if !split {
-                elements(wires, &base, stream_ports(cat.is_output_stream()));
+                elements(wires, &base, stream_ports(writes));
             }
             continue;
         }
-        for &(suffix, _, signal) in frame_signals(cat.is_output_stream()) {
+        for &(suffix, _, signal) in frame_signals(writes) {
             let width = if signal == FrameSignal::Address {
                 channel.addr_width
             } else {
                 frame_signal_width(signal, channel.data_width, channel.shape.frame)
             };
-            wires.push((frame_wire(name, cat, suffix), width));
+            wires.push((frame_wire(&base, writes, suffix), width));
         }
     }
-    let instance = |instance, views, wires| frame_instance(name, channel, instance, views, wires);
+    let instance = |instance, views, wires| frame_instance(&base, channel, instance, views, wires);
     if !split {
         mm.add_instance(instance(&format!("{base}_fifo"), views, &base));
         return;

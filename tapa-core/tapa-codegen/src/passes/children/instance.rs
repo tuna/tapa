@@ -138,14 +138,15 @@ fn add_stream_portargs(
         // A local frame view binds to a channel of banks. A passthrough
         // forwards the view's wires from a channel higher up the graph.
         let child = sanitize_array_name(child);
-        let base = sanitize_array_name(parent);
-        for &(suffix, _, _) in frame_signals(output) {
-            let signal = if let StreamSource::Fifo(fifo) = source {
-                frame_wire(fifo, cat, suffix)
-            } else {
-                format!("{base}{suffix}")
-            };
-            port_args.push(PortArg::signal(format!("{child}{suffix}"), signal));
+        let base = match source {
+            StreamSource::Fifo(fifo) => frame_wire(&sanitize_array_name(fifo), output, ""),
+            StreamSource::Kernel(_) | StreamSource::Forwarded(_) => sanitize_array_name(parent),
+        };
+        for &(suffix, ..) in frame_signals(output) {
+            port_args.push(PortArg::signal(
+                format!("{child}{suffix}"),
+                format!("{base}{suffix}"),
+            ));
         }
         return;
     }

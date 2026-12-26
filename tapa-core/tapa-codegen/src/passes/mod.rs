@@ -170,7 +170,7 @@ fn wire_prefixes(
                     || used(format!("{pin}_fifo"))
                     || tapa_protocol::frame_signals(writes)
                         .iter()
-                        .any(|(suffix, ..)| used(frames::frame_wire(pin, port.cat, suffix))))
+                        .any(|(suffix, ..)| used(frames::frame_wire(pin, writes, suffix))))
         };
         if occupied || queued.contains(pin.as_ref()) || elements(writes) || frame() {
             let stream = format!("{}{pin}", *prefix);

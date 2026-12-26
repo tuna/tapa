@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::{ArgCategory, Ring};
+use tapa_ir::Ring;
 use tapa_protocol::{
     stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
     HANDSHAKE_RST, HANDSHAKE_START,
@@ -133,11 +133,7 @@ pub(super) fn instantiate_rings(
             let released = if plain {
                 Expr::lit(format!("{name}_write & {name}_full_n"))
             } else {
-                Expr::ident(frame_wire(
-                    &ring.port,
-                    ArgCategory::Oframes,
-                    "_release_write",
-                ))
+                Expr::ident(frame_wire(&name, true, "_release_write"))
             };
             (released, Expr::ident(&drained))
         };
