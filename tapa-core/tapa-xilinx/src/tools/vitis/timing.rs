@@ -29,14 +29,14 @@ pub struct KernelTiming {
 pub(crate) fn parse_kernel_timing_summary(report: &str, target_mhz: u32) -> Result<KernelTiming> {
     let clocks = ClockTable::read(report, "Clock Summary")?;
     let target = f64::from(target_mhz);
+    let frequency = columns(clocks.header).position(|h| h == "Frequency(MHz)");
     let clock = clocks
         .rows()
-        .find(|row| {
-            clocks
-                .field(row, "Frequency(MHz)")
-                .is_ok_and(|freq| (freq - target).abs() <= FREQUENCY_MATCH_TOLERANCE_MHZ)
+        .find_map(|row| {
+            let freq: f64 = columns(row).nth(frequency?)?.parse().ok()?;
+            let name = columns(row).next()?;
+            ((freq - target).abs() <= FREQUENCY_MATCH_TOLERANCE_MHZ).then_some(name)
         })
-        .and_then(|line| columns(line).next())
         .ok_or_else(|| {
             XilinxError::TimingSummaryParse(format!(
                 "no kernel clock matching target frequency {target_mhz} MHz in `Clock Summary`"
@@ -58,16 +58,13 @@ impl<'a> TimingSummary<'a> {
     }
 
     fn from_clock(report: &'a str, clocks: &ClockTable<'_>, clock: &str) -> Result<Self> {
-        let row = clocks.row(clock)?;
+        let info = clocks.fields(clock)?;
         let intra = ClockTable::read(report, "Intra Clock Table")?;
-        let slack = intra.row(clock)?;
-        let reported_target_period_ns =
-            positive_finite("kernel Period(ns)", clocks.field(row, "Period(ns)")?)?;
-        let reported_target_mhz = positive_finite(
-            "kernel Frequency(MHz)",
-            clocks.field(row, "Frequency(MHz)")?,
-        )?;
-        let wns_ns = finite("kernel WNS(ns)", intra.field(slack, "WNS(ns)")?)?;
+        let slack = intra.fields(clock)?;
+        let reported_target_period_ns = positive_finite("kernel Period(ns)", info("Period(ns)")?)?;
+        let reported_target_mhz =
+            positive_finite("kernel Frequency(MHz)", info("Frequency(MHz)")?)?;
+        let wns_ns = finite("kernel WNS(ns)", slack("WNS(ns)")?)?;
         let achieved_period_ns = positive_finite(
             "kernel achieved period",
             achieved_period(reported_target_period_ns, wns_ns),
@@ -87,17 +84,13 @@ impl<'a> TimingSummary<'a> {
     }
 
     pub(crate) fn wns(&self, clock: &str) -> Result<f64> {
-        finite(
-            "clock WNS(ns)",
-            self.intra.field(self.intra.row(clock)?, "WNS(ns)")?,
-        )
+        let slack = self.intra.fields(clock)?;
+        finite("clock WNS(ns)", slack("WNS(ns)")?)
     }
 
     pub(crate) fn whs(&self, clock: &str) -> Result<f64> {
-        finite(
-            "clock WHS(ns)",
-            self.intra.field(self.intra.row(clock)?, "WHS(ns)")?,
-        )
+        let slack = self.intra.fields(clock)?;
+        finite("clock WHS(ns)", slack("WHS(ns)")?)
     }
 }
 
@@ -141,7 +134,8 @@ impl<'a> ClockTable<'a> {
         self.rows.clone().take_while(|line| !line.trim().is_empty())
     }
 
-    fn row(&self, clock: &str) -> Result<&'a str> {
+    /// Look up numeric fields only after the named row matches the header.
+    fn fields(&self, clock: &str) -> Result<impl Fn(&str) -> Result<f64> + 'a> {
         let title = self.title;
         let mut matching = self.rows().filter(|row| columns(row).next() == Some(clock));
         let Some(row) = matching.next() else {
@@ -157,18 +151,17 @@ impl<'a> ClockTable<'a> {
                 "malformed `{clock}` row in `{title}`: expected {expected} columns, found {found}"
             ));
         }
-        Ok(row)
-    }
-
-    fn field(&self, row: &str, name: &str) -> Result<f64> {
-        let index = columns(self.header)
-            .position(|header| header == name)
-            .ok_or_else(|| XilinxError::TimingSummaryParse(format!("missing `{name}` column")))?;
-        let value = columns(row).nth(index).ok_or_else(|| {
-            XilinxError::TimingSummaryParse(format!("missing value for `{name}` column"))
-        })?;
-        value.parse::<f64>().map_err(|_| {
-            XilinxError::TimingSummaryParse(format!("invalid `{name}` value `{value}`"))
+        let header = self.header;
+        Ok(move |name: &str| {
+            let Some((_, value)) = columns(header)
+                .zip(columns(row))
+                .find(|(col, _)| *col == name)
+            else {
+                return parse_error(format!("missing `{name}` column"));
+            };
+            value.parse::<f64>().map_err(|_| {
+                XilinxError::TimingSummaryParse(format!("invalid `{name}` value `{value}`"))
+            })
         })
     }
 }
