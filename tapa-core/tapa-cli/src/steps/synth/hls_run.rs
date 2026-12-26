@@ -308,7 +308,7 @@ fn find_and_parse_csynth(reports_dir: &Utf8Path, task_name: &str) -> Result<Csyn
 mod tests {
     use super::*;
 
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
@@ -669,50 +669,28 @@ mod tests {
     }
 
     #[test]
-    fn newer_mirrored_header_defeats_mtime_cache() {
+    fn mtime_cache_tracks_the_manifest_and_only_its_inputs() {
         let tmp = rewritten_leaf();
         let work = tmp.path();
         let tree = work.join(crate::tapacc::REWRITTEN_DIR);
-        fs::write(tree.join("Add.h"), "#define VALUE 1\n").unwrap();
+        let header = tree.join("Add.h");
+        fs::write(&header, "#define VALUE 1\n").unwrap();
         fixtures::write_manifest(work, &["Add.cpp", "Add.h"]);
-
         seed_cache(work, "3.33");
-        fs::write(tree.join("Add.h"), "#define VALUE 2\n").unwrap();
 
-        expect_rebuild(work);
-    }
-
-    #[test]
-    fn unrelated_newer_file_does_not_defeat_mtime_cache() {
-        let tmp = rewritten_leaf();
-        let work = tmp.path();
-        seed_cache(work, "3.33");
-        fs::write(
-            work.join(crate::tapacc::REWRITTEN_DIR).join("notes.txt"),
-            "not TAPA-owned\n",
-        )
-        .unwrap();
-
+        fs::write(tree.join("notes.txt"), "not TAPA-owned\n").unwrap();
         cache_only(work, &[SKIP]).expect("unowned files must not affect freshness");
-    }
-
-    #[test]
-    fn manifest_rewrite_after_file_removal_defeats_mtime_cache() {
-        let tmp = rewritten_leaf();
-        let work = tmp.path();
-        let tree = work.join(crate::tapacc::REWRITTEN_DIR);
-        fs::write(tree.join("removed.h"), "#define OLD 1\n").unwrap();
-        fixtures::write_manifest(work, &["Add.cpp", "removed.h"]);
+        fs::write(&header, "#define VALUE 2\n").unwrap();
+        expect_rebuild(work);
 
         seed_cache(work, "3.33");
-        fs::remove_file(tree.join("removed.h")).unwrap();
+        fs::remove_file(header).unwrap();
         fixtures::write_manifest(work, &["Add.cpp"]);
-
         expect_rebuild(work);
     }
 
     #[test]
-    fn overwritten_hdl_file_refreshes_cache_without_touching_parent_dir() {
+    fn mtime_cache_compares_every_hdl_file_instead_of_the_directory() {
         let tmp = rewritten_leaf();
         let work = tmp.path();
         seed_cache(work, "3.33");
@@ -731,6 +709,15 @@ mod tests {
 
         let out = cache_only(work, &[SKIP]).expect("fresh emitted file must produce a cache hit");
         assert_eq!(out.len(), 1);
+
+        // Even with a fresh main module, a helper as old as the source
+        // makes the whole result stale.
+        let helper = hdl.join("stale_helper.v");
+        fs::write(&helper, b"module stale_helper(); endmodule\n").unwrap();
+        set_mtime(&helper, source_time + Duration::from_secs(60));
+        cache_only(work, &[SKIP]).expect("both emitted files are fresh");
+        set_mtime(helper, source_time);
+        expect_rebuild(work);
     }
 
     /// The mtime-skip reload must read the task's own `<task>_csynth.xml`,
@@ -762,30 +749,5 @@ mod tests {
             "must read the task's own area, not the sub-loop's",
         );
         assert_eq!(report.area.bram_18k, 1);
-    }
-
-    #[test]
-    fn every_emitted_hdl_file_must_be_newer_than_cpp() {
-        let tmp = rewritten_leaf();
-        let work = tmp.path();
-        let hdl = work.join("hls").join("Add").join("verilog");
-        fs::create_dir_all(&hdl).unwrap();
-        fs::write(hdl.join("Add.v"), b"module Add(); endmodule\n").unwrap();
-        fs::write(
-            hdl.join("stale_helper.v"),
-            b"module stale_helper(); endmodule\n",
-        )
-        .unwrap();
-        let now = SystemTime::now();
-        set_mtime(hdl.join("stale_helper.v"), now - Duration::from_secs(60));
-        fs::write(hdl.join("Add.v"), b"module Add(); wire fresh; endmodule\n").unwrap();
-        set_mtime(hdl.join("Add.v"), now + Duration::from_secs(60));
-
-        let files = list_hdl_files(&crate::util::utf8(hdl)).unwrap();
-        let sources = fixtures::staged(work, &leaf_design());
-        assert!(
-            !hdl_files_are_newer_than(&files, &sources),
-            "one stale emitted file must invalidate the HLS cache"
-        );
     }
 }
