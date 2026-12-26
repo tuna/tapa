@@ -1,4 +1,5 @@
 use crate::MmapSegment;
+use std::io::{self, Error, ErrorKind};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,8 +15,11 @@ pub(crate) struct QueueHeader {
     head: AtomicU64,
 }
 
+const MAGIC: [u8; 4] = *b"tapa";
+const VERSION: i32 = 1;
+const HEADER_BYTES: usize = std::mem::size_of::<QueueHeader>();
 const _: () = assert!(
-    std::mem::size_of::<QueueHeader>() == 32,
+    HEADER_BYTES == 32,
     "QueueHeader must be exactly 32 bytes for shared-memory ABI"
 );
 
@@ -32,23 +36,19 @@ pub struct SharedMemoryQueue {
     reader: Mutex<()>,
 }
 
-fn byte_len(depth: u32, width: u32) -> std::io::Result<usize> {
+fn byte_len(depth: u32, width: u32) -> io::Result<usize> {
+    let invalid = |reason| {
+        let message = format!("{reason} depth={depth} width={width}");
+        Error::new(ErrorKind::InvalidInput, message)
+    };
     if depth == 0 || width == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("queue needs depth >= 1 and width >= 1, got depth={depth} width={width}"),
-        ));
+        return Err(invalid("queue needs depth >= 1 and width >= 1, got"));
     }
     (depth as usize)
         .checked_mul(width as usize)
-        .and_then(|len| len.checked_add(std::mem::size_of::<QueueHeader>()))
+        .and_then(|len| len.checked_add(HEADER_BYTES))
         .filter(|len| isize::try_from(*len).is_ok())
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("queue shape is too large: depth={depth} width={width}"),
-            )
-        })
+        .ok_or_else(|| invalid("queue shape is too large:"))
 }
 
 impl SharedMemoryQueue {
@@ -62,13 +62,13 @@ impl SharedMemoryQueue {
         }
     }
 
-    pub fn create(name: &str, depth: u32, width: u32) -> std::io::Result<Self> {
-        let mut seg = MmapSegment::create(name, byte_len(depth, width)?)?;
-        // SAFETY: The segment is at least 32 bytes (the header size) and
-        // freshly created with zeroed memory, so the cast is aligned and in-bounds.
-        let hdr = unsafe { &mut *seg.as_mut_slice().as_mut_ptr().cast::<QueueHeader>() };
-        hdr.magic = *b"tapa";
-        hdr.version = 1;
+    pub fn create(name: &str, depth: u32, width: u32) -> io::Result<Self> {
+        let seg = MmapSegment::create(name, byte_len(depth, width)?)?;
+        // SAFETY: The fresh page-aligned mapping holds a complete, zeroed
+        // header. The creator has exclusive access during setup.
+        let hdr = unsafe { &mut *seg.shared_ptr().cast::<QueueHeader>() };
+        hdr.magic = MAGIC;
+        hdr.version = VERSION;
         hdr.depth = depth;
         hdr.width = width;
         hdr.tail.store(0, Ordering::Relaxed);
@@ -76,43 +76,35 @@ impl SharedMemoryQueue {
         Ok(Self::new(seg, depth, width))
     }
 
-    pub fn open(path: &str) -> std::io::Result<Self> {
+    pub fn open(path: &str) -> io::Result<Self> {
         let seg = MmapSegment::open(path)?;
-        if seg.byte_len() < std::mem::size_of::<QueueHeader>() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("shared-memory queue file is too small: {}", seg.byte_len()),
-            ));
+        let bytes = seg.byte_len();
+        let invalid = |message: String| Error::new(ErrorKind::InvalidData, message);
+        if bytes < HEADER_BYTES {
+            return Err(invalid(format!(
+                "shared-memory queue file is too small: {bytes}"
+            )));
         }
-        // SAFETY: The segment starts at a page-aligned mapping and
-        // contains at least `size_of::<QueueHeader>()` bytes.
+        // SAFETY: The mapping is page-aligned and holds a complete header.
         let hdr = unsafe { &*seg.shared_ptr().cast::<QueueHeader>() };
-        if hdr.magic != *b"tapa" {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "unexpected magic `{:?}`; expected `tapa`",
-                    std::str::from_utf8(&hdr.magic).unwrap_or("????")
-                ),
-            ));
+        if hdr.magic != MAGIC {
+            let magic = std::str::from_utf8(&hdr.magic).unwrap_or("????");
+            return Err(invalid(format!(
+                "unexpected magic `{magic:?}`; expected `tapa`"
+            )));
         }
-        if hdr.version != 1 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("unsupported queue version {}; expected 1", hdr.version),
-            ));
+        if hdr.version != VERSION {
+            return Err(invalid(format!(
+                "unsupported queue version {}; expected {VERSION}",
+                hdr.version
+            )));
         }
         let (depth, width) = (hdr.depth, hdr.width);
-        let required = byte_len(depth, width)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if seg.byte_len() < required {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "shared-memory queue payload is too small: {} bytes; need {required}",
-                    seg.byte_len()
-                ),
-            ));
+        let required = byte_len(depth, width).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        if bytes < required {
+            return Err(invalid(format!(
+                "shared-memory queue payload is too small: {bytes} bytes; need {required}"
+            )));
         }
         Ok(Self::new(seg, depth, width))
     }
@@ -125,7 +117,7 @@ impl SharedMemoryQueue {
 
     fn slot(&self, index: u64) -> *mut u8 {
         let lane = (index % self.depth()) as usize;
-        let offset = std::mem::size_of::<QueueHeader>() + lane * self.width();
+        let offset = HEADER_BYTES + lane * self.width();
         self.seg.shared_ptr().wrapping_add(offset)
     }
 
