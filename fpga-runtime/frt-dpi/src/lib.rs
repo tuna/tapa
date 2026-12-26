@@ -50,8 +50,9 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
 /// - `flag` / `ret` — the wire type carrying booleans in and out (`bool`
 ///   for Verilator, `u8` for xsim) and the lossless conversions.
 ///
-/// Both backends use the same port signatures and handlers. Each argument
-/// can specify its wire conversion, and each boolean result uses `ret`.
+/// A named port takes a leading C string. The control queues are shared
+/// across the kernel. Each argument can specify its wire conversion, and
+/// each boolean result uses `ret`.
 #[macro_export]
 macro_rules! dpi_export {
     (
@@ -61,61 +62,43 @@ macro_rules! dpi_export {
         ret: $ret:ty as $ret_of:expr;
     ) => {
         $crate::dpi_export! {
-            @ports
-            tapa_axi_read(addr: u64, width: u32, out: $mut_arr as $mut_ptr)
-                => $crate::axi::axi_read_impl;
-            tapa_axi_write(addr: u64, width: u32, data: $const_arr as $const_ptr)
-                => $crate::axi::axi_write_impl;
-            tapa_stream_try_read(out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => $crate::stream::stream_try_read_impl;
-            tapa_stream_try_write(data: $const_arr as $const_ptr)
-                -> $ret as $ret_of => $crate::stream::stream_try_write_impl;
-            tapa_stream_can_write()
-                -> $ret as $ret_of => $crate::stream::stream_can_write_impl;
-            tapa_stream_istream_step(consume: $flag as $flag_of, out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => $crate::stream::stream_istream_step_impl;
-            tapa_hls_stream_ostream_step(write: $flag as $flag_of, data: $const_arr as $const_ptr)
-                -> $ret as $ret_of => $crate::stream::stream_hls_ostream_step_impl;
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_ctrl_request(out: $mut_arr) -> $ret {
-            let ctx = $crate::get_or_init();
-            let out = $mut_ptr(out);
-            // SAFETY: the simulator supplies a writable control request array.
-            $ret_of(unsafe { $crate::ctrl::ctrl_request_impl(ctx, out) })
-        }
-
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_ctrl_reply(data: $const_arr) {
-            let ctx = $crate::get_or_init();
-            let data = $const_ptr(data);
-            // SAFETY: the simulator supplies a readable control reply array.
-            unsafe { $crate::ctrl::ctrl_reply_impl(ctx, data) };
+            @exports
+            tapa_axi_read[port](addr: u64, width: u32, out: $mut_arr as $mut_ptr)
+                => unsafe { $crate::axi::axi_read_impl };
+            tapa_axi_write[port](addr: u64, width: u32, data: $const_arr as $const_ptr)
+                => unsafe { $crate::axi::axi_write_impl };
+            tapa_stream_try_read[port](out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => unsafe { $crate::stream::stream_try_read_impl };
+            tapa_stream_try_write[port](data: $const_arr as $const_ptr)
+                -> $ret as $ret_of => unsafe { $crate::stream::stream_try_write_impl };
+            tapa_stream_can_write[port]()
+                -> $ret as $ret_of => { $crate::stream::stream_can_write_impl };
+            tapa_stream_istream_step[port](consume: $flag as $flag_of, out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => unsafe { $crate::stream::stream_istream_step_impl };
+            tapa_hls_stream_ostream_step[port](write: $flag as $flag_of, data: $const_arr as $const_ptr)
+                -> $ret as $ret_of => unsafe { $crate::stream::stream_hls_ostream_step_impl };
+            tapa_ctrl_request(out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => unsafe { $crate::ctrl::ctrl_request_impl };
+            tapa_ctrl_reply(data: $const_arr as $const_ptr)
+                => unsafe { $crate::ctrl::ctrl_reply_impl };
         }
     };
-    (@ports $(
-        $name:ident($($arg:ident: $ty:ty $(as $decode:expr)?),*)
-            $(-> $ret:ty as $encode:expr)? => $handler:path;
+    (@exports $(
+        $name:ident $([$port:ident])? ($($arg:ident: $ty:ty $(as $decode:expr)?),*)
+            $(-> $ret:ty as $encode:expr)? => $($safety:ident)? { $handler:path };
     )+) => {$(
         #[no_mangle]
         pub unsafe extern "C" fn $name(
-            port: *const ::libc::c_char,
+            $($port: *const ::libc::c_char,)?
             $($arg: $ty),*
         ) $(-> $ret)? {
             // SAFETY: the DPI caller provides a C string valid for the call.
-            let port = unsafe { $crate::c_port_str(port) };
+            $(let $port = unsafe { $crate::c_port_str($port) };)?
             let ctx = $crate::get_or_init();
             $($(let $arg = $decode($arg);)?)*
-            $($encode)?($crate::dpi_export!(@call $handler, ctx, port $(, $arg)*))
+            // SAFETY: array transfers receive a separate simulator buffer
+            // of the declared width and serialized access to the channel.
+            $($encode)?($($safety)? { $handler(ctx $(, $port)? $(, $arg)*) })
         }
     )+};
-    (@call $handler:path, $ctx:ident, $port:ident) => {
-        $handler($ctx, $port)
-    };
-    (@call $handler:path, $ctx:ident, $port:ident, $($arg:ident),+) => {{
-        // SAFETY: the simulator provides a separate array of the declared
-        // width and serializes accesses to the port for this transfer.
-        unsafe { $handler($ctx, $port, $($arg),+) }
-    }};
 }

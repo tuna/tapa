@@ -715,7 +715,7 @@ and mmap interfaces for software simulation.
   mapping or handing the path to C++ also releases the name.
 - `frt-cosim` reads the packed `WorkState`, derives kernel argument and stream
   metadata, generates testbenches, and launches xsim or Verilator.
-- `frt-dpi` lists AXI and stream port signatures with their transfer handlers
+- `frt-dpi` lists AXI, stream and control signatures with their handlers
   in `dpi_export!`. The `frt-dpi-xsim` and `frt-dpi-verilator` adapters supply
   their array and boolean conversions for those signatures. Rust callers of
   the raw transfer handlers must use `unsafe`. Keep the simulator buffer
