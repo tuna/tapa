@@ -826,7 +826,9 @@ the completion edge before finishing. A stream output transfers with
 `write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
 asserted for AXIS. A held write keeps its place until the handshake.
 XSim shares the transfer functions for streams of the same host payload
-width. Each input updates its own valid bit, marker and data together
+width. Local macros declare each stream's signals and expand its transfer
+in the clocked block. Inputs use separate scopes for their next values.
+Each input updates its own valid bit, marker and data together
 after sampling the edge. Each output uses the ready bit the DUT saw on
 that edge before advertising space for the next one.
 Verilator groups the frame, validity and sampled FIFO read by input.
