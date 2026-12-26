@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::builder::{
-    AlwaysBlock, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
+    AlwaysBlock, BinOperator, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
 use crate::expression::Expression;
 use crate::module::identifier;
@@ -12,6 +12,30 @@ use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
+
+// Declaration keywords are read and written with the same spelling.
+// Operators appear only in generated expressions.
+macro_rules! tokens {
+    ($kind:ident { $($variant:ident => $text:literal),+ }) => {
+        impl fmt::Display for $kind {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self { $(Self::$variant => $text),+ })
+            }
+        }
+    };
+    (keywords $kind:ident { $($variant:ident => $text:literal),+ }) => {
+        tokens!($kind { $($variant => $text),+ });
+        impl $kind {
+            pub(crate) fn from_keyword(word: &str) -> Option<Self> {
+                match word { $($text => Some(Self::$variant),)+ _ => None }
+            }
+        }
+    };
+}
+
+tokens!(keywords Direction { Input => "input", Output => "output", Inout => "inout" });
+tokens!(keywords SignalKind { Wire => "wire", Reg => "reg" });
+tokens!(BinOperator { Eq => "==", Plus => "+", And => "&&" });
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -121,16 +145,6 @@ impl fmt::Display for Width {
     }
 }
 
-impl fmt::Display for Direction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Input => f.write_str("input"),
-            Self::Output => f.write_str("output"),
-            Self::Inout => f.write_str("inout"),
-        }
-    }
-}
-
 fn write_net(
     f: &mut fmt::Formatter<'_>,
     kind: SignalKind,
@@ -154,15 +168,6 @@ fn port_declaration(port: &Port, kind: SignalKind) -> impl fmt::Display + '_ {
 impl fmt::Display for Port {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         port_declaration(self, SignalKind::Wire).fmt(f)
-    }
-}
-
-impl fmt::Display for SignalKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wire => f.write_str("wire"),
-            Self::Reg => f.write_str("reg"),
-        }
     }
 }
 

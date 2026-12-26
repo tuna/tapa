@@ -152,11 +152,8 @@ fn port_fields<'a>(
     fields.filter_map(move |(parent, field)| {
         match field.kind() {
             "input" | "output" | "inout" | "port_direction" => {
-                direction = match text_of(field, src).trim() {
-                    "output" => Direction::Output,
-                    "inout" => Direction::Inout,
-                    _ => Direction::Input,
-                };
+                direction =
+                    Direction::from_keyword(text_of(field, src).trim()).unwrap_or(Direction::Input);
                 ty = None;
             }
             "net_port_type" | "variable_port_type" | "data_type_or_implicit" => ty = Some(field),
@@ -245,11 +242,7 @@ fn first_token(mut node: Node<'_>) -> &str {
 }
 
 pub(super) fn signal_kind_of(node: Node) -> Option<SignalKind> {
-    match first_token(node) {
-        "wire" => Some(SignalKind::Wire),
-        "reg" => Some(SignalKind::Reg),
-        _ => None,
-    }
+    SignalKind::from_keyword(first_token(node))
 }
 
 /// `ParseFailed` for a malformed wire/reg declaration node.

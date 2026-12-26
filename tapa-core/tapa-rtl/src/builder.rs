@@ -4,8 +4,6 @@
 //! The code generator uses them to build FSM modules and add logic
 //! such as crossbar instances to existing HLS modules.
 
-use std::fmt;
-
 // ── Expressions ──────────────────────────────────────────────────────
 
 /// A typed expression for code generation (richer than token-level).
@@ -41,17 +39,6 @@ pub enum BinOperator {
     Eq,
     Plus,
     And,
-}
-
-impl fmt::Display for BinOperator {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Eq => "==",
-            Self::Plus => "+",
-            Self::And => "&&",
-        };
-        f.write_str(s)
-    }
 }
 
 // ── Expression constructors ──────────────────────────────────────────
