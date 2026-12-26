@@ -15,7 +15,6 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/JSON.h"
 
 #include "classify.h"
@@ -320,14 +319,13 @@ struct UpperTaskContext {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
   }
 
-  void MarkEndpoint(const Arg& binding, const unsigned* port,
-                    std::optional<uint32_t> lane, const Endpoint& endpoint,
-                    clang::SourceLocation loc) {
+  void MarkEndpoint(const NamedArg& binding, const unsigned* port,
+                    const Endpoint& endpoint, clang::SourceLocation loc) {
     const auto channel = endpoint.port.second.value_or(0);
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
-      const PortIndex key{*port, lane ? lane : binding.IndexAt(channel)};
+      const PortIndex key{*port, binding.IndexAt(channel)};
       if (body.forwarded.try_emplace(key, endpoint).second) return;
       return ErrorAt(ctx, loc,
                      "stream port '%0' is passed to more than one task; a "
@@ -340,7 +338,7 @@ struct UpperTaskContext {
     if (it == body.streams.end())
       return ErrorAt(ctx, loc, "stream '%0' has no channel in the parent task")
           .AddString(name);
-    const bool input = IsInputStream(binding.formal.kind);
+    const bool input = IsInputStream(endpoint.Formal().kind);
     auto& side = input ? it->second.consumed_by : it->second.produced_by;
     if (side) {
       ErrorAt(ctx, loc, "tapa::stream '%0' %1 more than once")
@@ -443,7 +441,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 const Port& param, clang::QualType type, const clang::Expr* arg,
-                const InvokeArguments::Binding& binding, std::string name,
+                const InvokeArguments::Binding& binding, NamedArg source,
                 bool parent_param, int64_t lane) {
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
@@ -477,7 +475,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
             "floating-point argument '%0' for task port '%1' must name "
             "a parent task parameter; floating-point constants are "
             "unsupported")
-        << name << port;
+        << source.NameAt() << port;
   } else if (!ScalarType(ctx, type).CanForwardFrom(arg->getType())) {
     ErrorAt(ctx, loc,
             "unsupported runtime scalar conversion from '%0' to '%1' "
@@ -488,9 +486,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
     ErrorAt(ctx, loc,
             "runtime scalar argument '%0' for task port '%1' must name "
             "a parent task parameter")
-        << name << port;
+        << source.NameAt() << port;
   } else {
-    instance.args.push_back({param, std::move(name)});
+    instance.args.push_back({param, source});
   }
 }
 
@@ -508,24 +506,22 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const auto kind = param.kind;
   const bool stream = IsStreamInterface(kind);
   const bool whole = IsMmapArray(kind);
-  llvm::StringRef base;
-  const auto source_lane = named ? named->lane : std::nullopt;
-  if (named) {
-    base = parent ? uc.task.ports.at(*parent).name
-                  : std::get<std::string>(named->declaration);
-    if (named->channels == 0u && param.channels != 0) {
-      ErrorAt(uc.ctx, loc,
-              "empty channel array '%0' has no element for task port '%1'")
-          << base << port;
-      return;
-    }
+  static const std::string unnamed;
+  const auto& base = parent  ? uc.task.ports.at(*parent).name
+                     : named ? std::get<std::string>(named->declaration)
+                             : unnamed;
+  NamedArg bound{base, named ? named->lane : std::nullopt};
+  if (named && named->channels == 0u && param.channels != 0) {
+    ErrorAt(uc.ctx, loc,
+            "empty channel array '%0' has no element for task port '%1'")
+        << base << port;
+    return;
   }
-  auto name = source_lane ? ArrayNameAt(base, *source_lane) : base.str();
   if (!stream) {
-    const bool direct = parent && !source_lane;
+    const bool direct = parent && !bound.first;
     if (!IsMmapInterface(kind))
-      return BindScalar(uc.ctx, instance, param, type, arg, binding,
-                        std::move(name), direct, lane);
+      return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
+                        direct, lane);
     const auto expected = type.getNonReferenceType();
     const auto actual =
         arg->IgnoreParenImpCasts()->getType().getNonReferenceType();
@@ -534,7 +530,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
       ErrorAt(uc.ctx, loc,
               "memory argument '%0' for task port '%1' must "
               "name a parent task parameter%2")
-          << name << port
+          << bound.NameAt() << port
           << (whole ? " of type '" +
                           expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
                     : "");
@@ -543,8 +539,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     uc.MarkHandedOn(*parent, loc);
   }
 
-  Arg bound{param, std::move(name)};
-  if (named && named->channels.value_or(0) && !source_lane) {
+  if (named && named->channels.value_or(0) && !bound.first) {
     bound.channels = *named->channels;
     if (!whole) {
       auto& access = named->cursor.empty() ? uc.accesses[named->declaration]
@@ -559,11 +554,11 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (stream) {
     for (uint32_t channel = 0; channel < param.channels; ++channel) {
       if (IsStreamArrayPort(kind)) endpoint.port.second = channel;
-      uc.MarkEndpoint(bound, parent, source_lane, endpoint, loc);
+      uc.MarkEndpoint(bound, parent, endpoint, loc);
       if (uc.HasFatalError()) return;
     }
   }
-  instance.args.push_back(std::move(bound));
+  instance.args.push_back({param, bound});
 }
 
 // The owner has already checked the call against its indexed edge.
@@ -691,7 +686,7 @@ void DiagnoseTaskBody(const SourceFunction& function) {
 
 bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
                                    TuIndex& tu) {
-  const auto& edges = task.invokes;
+  auto& edges = task.invokes;
   if (!source.chain) return !task.body && edges.empty();
   if (!task.body) return false;
   const auto* body = source.decl->getBody();
@@ -724,9 +719,10 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
       complete = false;
       break;
     }
-    args.IncludeSequences(next->args);
-    const auto& child = (next++)->callee;
-    BindInvocation(uc, call, args, operands, child,
+    auto& edge = *next++;
+    edge.args.IncludeSequences(args);
+    const auto& child = edge.callee;
+    BindInvocation(uc, call, edge.args, operands, child,
                    task.issues_calls && child.returns &&
                        child.level == TaskLevel::kLower &&
                        child.target == SynthTarget::HLS);

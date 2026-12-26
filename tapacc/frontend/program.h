@@ -99,22 +99,24 @@ struct ConstantArg {
   uint64_t value;
   uint32_t width;
 };
-struct Arg {
-  const Port& formal;
-  std::variant<std::string, ConstantArg> source;
-  // A slice starts at first and wraps within the source array. A
-  // constant, scalar or explicitly selected channel is already complete.
-  uint32_t first = 0;
+struct NamedArg {
+  // The port or indexed call owns the spelling. A fixed lane keeps
+  // its index. A slice wraps within the source array.
+  const std::string& base;
+  std::optional<uint32_t> first;
   uint32_t channels = 0;
   std::optional<uint32_t> IndexAt(uint32_t lane) const {
-    if (!channels) return std::nullopt;
-    return (uint64_t{first} + lane) % channels;
+    if (!channels) return first;
+    return (uint64_t{first.value_or(0)} + lane) % channels;
   }
-  std::string NameAt(uint32_t lane) const {
-    const auto& base = std::get<std::string>(source);
+  std::string NameAt(uint32_t lane = 0) const {
     if (const auto index = IndexAt(lane)) return ArrayNameAt(base, *index);
     return base;
   }
+};
+struct Arg {
+  const Port& formal;
+  std::variant<NamedArg, ConstantArg> source;
 };
 
 // One instantiation of a child task within an upper task (post vec-expansion).

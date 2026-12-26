@@ -1017,7 +1017,7 @@ static void to_json(json& j, const Instance& inst) {
       if (const auto* bits = std::get_if<ConstantArg>(&binding.source))
         arg["arg"] = *bits;
       else
-        arg["arg"] = binding.NameAt(lane);
+        arg["arg"] = std::get<NamedArg>(binding.source).NameAt(lane);
     }
   }
 }

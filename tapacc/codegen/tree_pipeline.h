@@ -36,7 +36,7 @@ T BoundArg(const Instance& instance, const std::string& name) {
     for (uint32_t lane = 0; lane < binding.formal.ArgumentCount(); ++lane)
       if (binding.formal.NameAt(lane) == name) {
         if constexpr (std::is_same_v<T, std::string>)
-          return binding.NameAt(lane);
+          return std::get<NamedArg>(binding.source).NameAt(lane);
         else
           return std::get<T>(binding.source);
       }
