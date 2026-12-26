@@ -457,13 +457,9 @@ std::string FormatDependence(const clang::TapaDependenceAttr& attr,
               "or an integer constant");
       return {};
     }
-    const auto distance =
-        literal
-            ? literal->getString()
-            : clang::Lexer::getSourceText(
-                  clang::CharSourceRange::getTokenRange(expr->getSourceRange()),
-                  edits.getSourceMgr(), edits.getLangOpts());
-    pragma += " distance = " + distance.str();
+    pragma += " distance = ";
+    pragma += literal ? literal->getString().str()
+                      : edits.TokenText(expr->getSourceRange());
   }
   return pragma;
 }

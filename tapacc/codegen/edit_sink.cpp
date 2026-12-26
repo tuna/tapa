@@ -317,6 +317,21 @@ bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
   return true;
 }
 
+std::string EditSink::TokenText(clang::SourceRange range) const {
+  const auto& sm = getSourceMgr();
+  auto text =
+      clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(range),
+                                  sm, getLangOpts())
+          .str();
+  if (text.empty() && recording_) {
+    for (const auto& token : recording_->tokens.expandedTokens(range)) {
+      if (!text.empty()) text += ' ';
+      text += token.text(sm);
+    }
+  }
+  return text;
+}
+
 TokenView EditSink::TokensAt(clang::SourceLocation loc, bool expanded) {
   const auto& sm = getSourceMgr();
   if (expanded && recording_) return {recording_->tokens.expandedTokens(), sm};

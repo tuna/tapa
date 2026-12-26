@@ -130,6 +130,9 @@ class EditSink {
   // expansion of one macro invocation, never across that boundary.
   // Request expanded tokens for searches that can span several sources.
   TokenView TokensAt(clang::SourceLocation loc, bool expanded = false);
+  // Prefer file spelling. A subexpression inside a macro body may only
+  // have an expanded token range.
+  std::string TokenText(clang::SourceRange range) const;
 
   clang::ASTContext& getASTContext() const { return ctx_; }
   clang::CharSourceRange SpelledRange(clang::SourceRange range) const;

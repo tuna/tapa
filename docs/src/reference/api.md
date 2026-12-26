@@ -827,7 +827,10 @@ on a loop lowers like `[[tapa::pipeline, tapa::unroll(2)]]`.
 
 Use narrow string literals for a pipeline style such as
 `[[tapa::pipeline("flp")]]` and for a macro name passed as the
-`distance` argument of `dependence`.
+`distance` argument of `dependence`. For an integer constant, tapacc keeps
+the source spelling when available. If the constant is part of a larger
+macro expansion with no separate source range, tapacc emits its expanded
+tokens.
 
 **On a statement.** Written on a loop, the attribute applies to *that* loop. `pipeline` and `unroll` must be written on the loop itself (or, for `pipeline`, on the function); the region attributes — `tripcount`, `flatten`, `latency`, `dependence`, `balance` — may also be written on an `if` (with braces, no `else`) or a bare block, applying to that region, which is what a bare pragma in the same position would have meant. A TAPA attribute on a subject it cannot lower to is a hard error, not a silent ignore. In code the preprocessor skips, which tapacc never parses, an attribute is removed with a remark instead: it takes no effect, whatever macros a vendor compiles the code with.
 

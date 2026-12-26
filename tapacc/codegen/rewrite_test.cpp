@@ -391,6 +391,9 @@ constexpr char kAttrs[] = R"cpp(
     [[tapa::dependence("v", "", "inter", "RAW", 1, 6)]] for (int i = 0; i < 4;
                                                              ++i)
       buf[i] += 4;
+#define READ_AFTER_WRITE \
+    [[using tapa: dependence("buf", "", "inter", "RAW", 1, 3)]]
+    READ_AFTER_WRITE for (int i = 3; i < 8; ++i) buf[i] += buf[i - 3];
     [[tapa::dependence("w", "", "intra", "", 1)]] for (int i = 0; i < 4; ++i)
       buf[i] += 5;
     [[tapa::dependence("local_c", "", "inter")]]
@@ -447,6 +450,9 @@ TEST(Rewrite, StmtAttrsLowerToPragmas) {
       "loop_flatten off",
       ("dependence variable = v type = inter direction = RAW dependent = true "
        "distance = 6"),
+      ("dependence variable = buf type = inter direction = RAW dependent = "
+       "true "
+       "distance = 3"),
       "dependence variable = w type = intra dependent = true",
       "dependence variable = local_c type = inter dependent = false",
       "expression_balance",
