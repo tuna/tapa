@@ -277,23 +277,9 @@ mod tests {
         let b = graph.index_of("B_0").expect("B_0 vertex");
         assert!(graph.index_of("fifo_VecAdd").is_none());
 
-        assert_eq!(
-            graph.vertex(a).area,
-            Area {
-                lut: 100,
-                ff: 200,
-                ..Area::default()
-            }
-        );
-        assert_eq!(
-            graph.vertex(b).area,
-            Area {
-                // 50/60 task area + 66/13 for registered-ready storage.
-                lut: 116,
-                ff: 73,
-                ..Area::default()
-            }
-        );
+        assert_eq!(graph.vertex(a).area, expected_area([100, 200, 0, 0, 0]));
+        // 50/60 task area + 66/13 for registered-ready storage.
+        assert_eq!(graph.vertex(b).area, expected_area([116, 73, 0, 0, 0]));
 
         // Placement sees one physical stream bundle: 32 payload, eot,
         // write/valid, and full_n/ready. Routing retains its FIFO name and

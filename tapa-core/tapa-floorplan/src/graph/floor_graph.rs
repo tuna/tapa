@@ -323,22 +323,13 @@ pub(crate) fn ram_area(width: u32, depth: u32) -> Area {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::fixtures::expected_area;
 
     #[test]
     fn srl_fifo_area_matches_upstream() {
         // depth 100, width 32: lut_ram = 32 + 32·99/16 = 32 + 198 = 230,
         // lut_logic = 15 + 3·6 = 33, ff = 7 + 18 = 25.
-        let area = fifo_area(32, 100);
-        assert_eq!(
-            area,
-            Area {
-                lut: 263,
-                ff: 25,
-                bram_18k: 0,
-                dsp: 0,
-                uram: 0
-            }
-        );
+        assert_eq!(fifo_area(32, 100), expected_area([263, 25, 0, 0, 0]));
     }
 
     #[test]
@@ -377,16 +368,6 @@ mod tests {
     fn bram_fifo_area_matches_upstream() {
         // depth 1024, width 144: count = 1024/512 + 1 = 3, lut = 432,
         // bram_18k = 144·3/18 = 24.
-        let area = fifo_area(144, 1024);
-        assert_eq!(
-            area,
-            Area {
-                lut: 432,
-                ff: 0,
-                bram_18k: 24,
-                dsp: 0,
-                uram: 0
-            }
-        );
+        assert_eq!(fifo_area(144, 1024), expected_area([432, 0, 24, 0, 0]));
     }
 }

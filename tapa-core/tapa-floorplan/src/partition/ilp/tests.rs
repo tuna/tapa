@@ -251,7 +251,7 @@ fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
 }
 
 fn mmap_floor_graph() -> FloorGraph {
-    use crate::graph::fixtures::{arg, task_graph, typed_port};
+    use crate::graph::fixtures::{arg, hbm, task_graph, typed_port};
     let mem = |name| typed_port("mmap", name, "ap_uint<512>*", 512);
     let graph = task_graph(
         "Top",
@@ -265,26 +265,8 @@ fn mmap_floor_graph() -> FloorGraph {
         }),
     );
     let flat = tapa_ir::flatten(&graph).expect("flatten");
-    FloorGraph::build_with_memory(
-        &flat,
-        &[crate::graph::MemoryInterface {
-            endpoint: tapa_ir::AxiEndpoint {
-                instance: "R_0".to_string(),
-                port: "m".to_string(),
-                top_port: "mem".to_string(),
-            },
-            bank: tapa_ir::MemoryBank::Hbm { index: 7 },
-            channel_widths: tapa_ir::AxiChannelWidths {
-                read_address: 80,
-                read_data: 518,
-                write_address: 80,
-                write_data: 579,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        }],
-    )
-    .expect("floor graph")
+    FloorGraph::build_with_memory(&flat, &[hbm("R_0", "m", 7, [80, 518, 80, 579, 5])])
+        .expect("floor graph")
 }
 
 #[test]

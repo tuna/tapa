@@ -76,6 +76,17 @@ pub fn connect(
     );
 }
 
+/// Expected counts in Area field order, independent of the input fixtures.
+pub fn expected_area([lut, ff, bram_18k, dsp, uram]: [u64; 5]) -> Area {
+    Area {
+        lut,
+        ff,
+        bram_18k,
+        dsp,
+        uram,
+    }
+}
+
 pub fn logic_area(lut: u64, ff: u64) -> Area {
     Area {
         lut,
@@ -148,23 +159,33 @@ pub fn mmap_graph() -> TaskGraph {
     .0
 }
 
-pub fn mmap_interface() -> MemoryInterface {
+/// Physical widths follow the AXI channel order AR, R, AW, W, B.
+pub fn hbm(
+    instance: &str,
+    port: &str,
+    index: u32,
+    [read_address, read_data, write_address, write_data, write_response]: [u32; 5],
+) -> MemoryInterface {
     MemoryInterface {
         endpoint: AxiEndpoint {
-            instance: "Reader_0".to_string(),
-            port: "data".to_string(),
+            instance: instance.into(),
+            port: port.into(),
             top_port: "mem".to_string(),
         },
-        bank: MemoryBank::Hbm { index: 0 },
+        bank: MemoryBank::Hbm { index },
         channel_widths: AxiChannelWidths {
-            read_address: 80,
-            read_data: 38,
-            write_address: 80,
-            write_data: 39,
-            write_response: 5,
+            read_address,
+            read_data,
+            write_address,
+            write_data,
+            write_response,
         },
         bridge_instance: None,
     }
+}
+
+pub fn mmap_interface() -> MemoryInterface {
+    hbm("Reader_0", "data", 0, [80, 38, 80, 39, 5])
 }
 
 pub fn async_mmap_graph(instance_name: &str) -> TaskGraph {

@@ -163,6 +163,7 @@ mod tests {
     use super::*;
 
     use crate::device::model::{PlacementStyle, Slot};
+    use crate::graph::fixtures::expected_area;
     use tapa_ir::{Area, Resource};
 
     fn assert_tag(device: &Device, tag: &str, expected: (u32, u32)) {
@@ -202,15 +203,8 @@ mod tests {
         }
     }
 
-    // Counts follow Area's field order.
-    fn assert_resources(slot: &Slot, [lut, ff, bram_18k, dsp, uram]: [u64; 5]) {
-        let expected = Area {
-            lut,
-            ff,
-            bram_18k,
-            dsp,
-            uram,
-        };
+    fn assert_resources(slot: &Slot, counts: [u64; 5]) {
+        let expected = expected_area(counts);
         assert_eq!(slot.area, expected, "slot ({},{})", slot.x, slot.y);
     }
 
