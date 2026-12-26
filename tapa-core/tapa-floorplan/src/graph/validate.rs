@@ -87,7 +87,7 @@ pub(super) fn generated_aliases(
     }
     for scope in occurrences
         .iter()
-        .filter(|o| o.parent.is_some() && o.flat_endpoint.is_none())
+        .filter(|o| o.source.is_some() && o.flat_index.is_none())
     {
         for name in [
             scope_controller_instance_name(&scope.global_name),

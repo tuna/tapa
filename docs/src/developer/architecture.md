@@ -532,11 +532,13 @@ graph omits the argument's depthless FIFO entry.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
-the parent. A flat leaf retains both its physical endpoint and its original
-invocation. Each controller collects completions from its own joined
-children. The root also waits for output rings to drain. Generated RTL,
-constraints, reports, and metadata are fixed-name artifacts around the
-state file, not additional task-graph schemas.
+the parent. `TaskOccurrence::source` pairs that invocation with its parent
+occurrence. Only the top has no source. A leaf's `flat_index` selects a
+call to the same definition in the flattened top. The original invocation
+owns the arguments and join policy. Each controller collects completions
+from its own joined children. The root also waits for output rings to
+drain. Generated RTL, constraints, reports, and metadata are fixed-name
+artifacts around the state file, not additional task-graph schemas.
 
 In `FloorplanResult`, placement regions are inclusive `Coor` rectangles and
 route stages are individual `Slot` coordinates. The state file encodes them

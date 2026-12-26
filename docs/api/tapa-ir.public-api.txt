@@ -3513,6 +3513,7 @@ pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterato
 pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
+pub fn tapa_ir::task::Task::invocation_at(&self, &str, u32) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::ordered_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<(usize, &'a tapa_ir::port::Port)>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
@@ -3705,10 +3706,11 @@ pub unsafe fn tapa_ir::transforms::OccurrenceId::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::transforms::OccurrenceId
 pub fn tapa_ir::transforms::OccurrenceId::from(T) -> T
 pub struct tapa_ir::transforms::TaskOccurrence
-pub tapa_ir::transforms::TaskOccurrence::flat_endpoint: core::option::Option<tapa_ir::interconnect::EndpointRef>
+pub tapa_ir::transforms::TaskOccurrence::flat_index: core::option::Option<u32>
 pub tapa_ir::transforms::TaskOccurrence::global_name: alloc::string::String
-pub tapa_ir::transforms::TaskOccurrence::parent: core::option::Option<tapa_ir::transforms::OccurrenceId>
-pub tapa_ir::transforms::TaskOccurrence::source: core::option::Option<tapa_ir::interconnect::EndpointRef>
+pub tapa_ir::transforms::TaskOccurrence::source: core::option::Option<(tapa_ir::transforms::OccurrenceId, tapa_ir::interconnect::EndpointRef)>
+impl tapa_ir::transforms::TaskOccurrence
+pub fn tapa_ir::transforms::TaskOccurrence::definition(&self) -> &str
 impl core::clone::Clone for tapa_ir::transforms::TaskOccurrence
 pub fn tapa_ir::transforms::TaskOccurrence::clone(&self) -> tapa_ir::transforms::TaskOccurrence
 impl core::cmp::Eq for tapa_ir::transforms::TaskOccurrence
@@ -6794,6 +6796,7 @@ pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterato
 pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
+pub fn tapa_ir::task::Task::invocation_at(&self, &str, u32) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::ordered_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<(usize, &'a tapa_ir::port::Port)>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>

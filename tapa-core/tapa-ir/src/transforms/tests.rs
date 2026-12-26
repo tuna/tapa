@@ -259,7 +259,10 @@ fn flatten_hoists_leaf_under_nested_upper() {
             .expect(label);
         assert_eq!(original.args[port].name(), Some(binding), "{label}");
     }
-    assert_eq!(projection.occurrences[2].parent, Some(OccurrenceId(1)));
+    assert_eq!(
+        projection.occurrences[2].source,
+        Some((OccurrenceId(1), EndpointRef("Leaf".into(), 0)))
+    );
 }
 
 fn worker(output: &str) -> Value {
@@ -298,68 +301,49 @@ fn flat_projection_preserves_repeated_upper_control_ownership() {
     graph["tasks"]["Outer"]["tasks"]["Cluster"][0]["step"] = json!(-1);
     let graph = parse(&graph);
     let projection = flatten_with_origins(&graph).expect("projection");
-    assert_eq!(projection.occurrences[0].parent, None);
+    assert_eq!(projection.occurrences[0].definition(), "Outer");
     assert_eq!(projection.occurrences[0].source, None);
+    assert_eq!(projection.occurrences[0].flat_index, None);
     assert_eq!(projection.occurrences[0].global_name, "Outer");
     assert_eq!(projection.source_invocation(&graph, OccurrenceId(0)), None);
 
-    let occurrences = || {
-        projection
-            .occurrences
-            .iter()
-            .enumerate()
-            .map(|(id, occurrence)| (OccurrenceId(id), occurrence))
+    let mut occurrences = projection.occurrences.iter().enumerate().skip(1);
+    let mut next = |owner, task: &str, local, flat| {
+        let (id, occurrence) = occurrences.next().expect(task);
+        assert_eq!(
+            occurrence.source,
+            Some((owner, EndpointRef(task.into(), local)))
+        );
+        assert_eq!(occurrence.definition(), task);
+        assert_eq!(occurrence.flat_index, flat);
+        let id = OccurrenceId(id);
+        let call = projection.source_invocation(&graph, id).expect(task);
+        (id, occurrence.global_name.as_str(), call)
     };
-    let children = |id| occurrences().filter(move |(_, child)| child.parent == Some(id));
-    let call = |id| projection.source_invocation(&graph, id);
 
-    for (index, cluster_name, step) in [(0, "west_cluster", -1), (1, "east_cluster", 0)] {
-        let (cluster_id, cluster) = occurrences()
-            .find(|(_, occurrence)| occurrence.source == Some(EndpointRef("Cluster".into(), index)))
-            .expect("cluster occurrence");
-        assert_eq!(cluster.parent, Some(OccurrenceId(0)));
-        assert_eq!(call(cluster_id).expect("cluster invocation").step, step);
-        let (stage_id, stage) = children(cluster_id).next().expect("stage occurrence");
-        assert_eq!(cluster.global_name, format!("{cluster_name}_Outer"));
-        assert_eq!(
-            stage.source,
-            Some(EndpointRef("compute_stage_west_cluster_Outer".into(), 0))
-        );
-        assert_eq!(call(stage_id).expect("stage invocation").step, 0);
-        assert_eq!(
-            children(stage_id).count(),
-            2,
-            "both original leaf occurrences must survive"
-        );
-        for (id, leaf) in children(stage_id) {
-            let source = leaf.source.as_ref().expect("original leaf endpoint");
-            assert_eq!(source.1, 0, "original index belongs to the repeated stage");
-            assert_eq!(
-                leaf.flat_endpoint,
-                Some(EndpointRef(source.0.clone(), index))
-            );
-            let invocation = call(id).expect("leaf invocation");
-            assert_eq!(
-                invocation.step, 0,
-                "children still join their detached owner"
-            );
-            assert_eq!(
-                invocation
-                    .args
-                    .values()
-                    .next()
-                    .expect("stream binding")
-                    .name(),
-                Some("q")
-            );
-            let expected_name = if source.0 == "Source" {
-                format!("worker_compute_stage_{cluster_name}_Outer")
-            } else {
-                format!("Sink_{index}")
-            };
-            assert_eq!(leaf.global_name, expected_name);
+    for (index, cluster, step) in [(0, "west_cluster", -1), (1, "east_cluster", 0)] {
+        let (owner, name, call) = next(OccurrenceId(0), "Cluster", index, None);
+        assert_eq!(name, format!("{cluster}_Outer"));
+        assert_eq!(call.step, step);
+
+        let (stage, name, call) = next(owner, "compute_stage_west_cluster_Outer", 0, None);
+        let scope = format!("compute_stage_{cluster}_Outer");
+        assert_eq!(name, scope);
+        assert_eq!(call.step, 0);
+
+        // Both leaves survive in definition order under each original stage.
+        for (task, port, expected) in [
+            ("Sink", "in", format!("Sink_{index}")),
+            ("Source", "out", format!("worker_{scope}")),
+        ] {
+            let (_, name, call) = next(stage, task, 0, Some(index));
+            assert_eq!(name, expected);
+            assert_eq!(call.step, 0, "children still join their detached owner");
+            assert_eq!(call.args.len(), 1);
+            assert_eq!(call.args[port].name(), Some("q"));
         }
     }
+    assert!(occurrences.next().is_none());
 }
 
 #[test]

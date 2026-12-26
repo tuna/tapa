@@ -182,8 +182,14 @@ impl Task {
     /// Resolve one child in the same order as [`Self::invocations`].
     #[must_use]
     pub fn invocation(&self, endpoint: &EndpointRef) -> Option<Invocation<'_>> {
-        let (child, calls) = self.tasks.get_key_value(&endpoint.0)?;
-        let index = usize::try_from(endpoint.1).ok()?;
+        self.invocation_at(&endpoint.0, endpoint.1)
+    }
+
+    /// Resolve a child definition and its invocation index in this task.
+    #[must_use]
+    pub fn invocation_at(&self, definition: &str, index: u32) -> Option<Invocation<'_>> {
+        let (child, calls) = self.tasks.get_key_value(definition)?;
+        let index = usize::try_from(index).ok()?;
         Some((child, index, calls.get(index)?))
     }
 

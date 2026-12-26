@@ -156,13 +156,6 @@ impl<'a> DistributedControlPlan<'a> {
     ) -> Result<(), CodegenError> {
         validate_scope_inventory(interfaces.floorplan, projection)?;
         let top = &projection.flat.tasks[&projection.flat.top];
-        let definition = |id: OccurrenceId| {
-            let source = projection.occurrences[id.0]
-                .source
-                .as_ref()
-                .expect("non-root occurrence");
-            source.0.as_str()
-        };
         for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
             let id = OccurrenceId(index);
             let invocation = projection
@@ -170,11 +163,11 @@ impl<'a> DistributedControlPlan<'a> {
                 .ok_or_else(|| {
                     invalid_floorplan("flat projection has an unresolved original invocation")
                 })?;
-            let owner = occurrence.parent.expect("non-root occurrence has an owner");
+            let &(owner, ref endpoint) = occurrence.source.as_ref().expect("resolved invocation");
             let instance = &occurrence.global_name;
-            if let Some(endpoint) = &occurrence.flat_endpoint {
+            if let Some(index) = occurrence.flat_index {
                 let (name, _, flat) = top
-                    .invocation(endpoint)
+                    .invocation_at(&endpoint.0, index)
                     .filter(|&(task, index, call)| call.canonical_name(task, index) == *instance)
                     .ok_or_else(|| {
                         invalid_floorplan(format!(
@@ -193,15 +186,16 @@ impl<'a> DistributedControlPlan<'a> {
                             "generated child `{instance}` has no control owner"
                         ))
                     })?;
+                    let definition = projection.occurrences[id.0].definition();
                     (
-                        ControlSource::Scope(&scope.child.signals, definition(id)),
+                        ControlSource::Scope(&scope.child.signals, definition),
                         &mut scope.completion_signals,
                     )
                 }
             };
             let mut child = build_child_plan(
                 interfaces,
-                definition(id),
+                &endpoint.0,
                 instance,
                 invocation,
                 source,
@@ -209,7 +203,7 @@ impl<'a> DistributedControlPlan<'a> {
             )?;
             completions.extend(child.signals.completion());
             child.owner = owner;
-            if occurrence.flat_endpoint.is_none() {
+            if occurrence.flat_index.is_none() {
                 self.scopes.insert(
                     id,
                     ScopeControlPlan {
@@ -489,7 +483,7 @@ fn validate_scope_inventory(
     let global = floorplan.and_then(|plan| plan.regions.get(global_controller_instance_name()));
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
     for occurrence in projection.occurrences.iter().skip(1) {
-        let scope = occurrence.flat_endpoint.is_none();
+        let scope = occurrence.flat_index.is_none();
         let controller = local_controller_instance_name(&occurrence.global_name);
         let instance = if scope {
             scope_controller_instance_name(&occurrence.global_name)

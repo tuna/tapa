@@ -105,7 +105,7 @@ fn plan_children<'a>(
     let mut instances: Vec<_> = instance_names.into_keys().collect();
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in projection.occurrences.iter().skip(1) {
-            if scope.flat_endpoint.is_none() {
+            if scope.flat_index.is_none() {
                 instances.push(sanitize_identifier_name(&scope.global_name));
             }
         }

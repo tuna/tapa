@@ -29,15 +29,22 @@ pub struct OccurrenceId(pub usize);
 /// repeated upper-task instances keep separate controller ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskOccurrence {
-    /// Immediate original owner; absent only for the top occurrence.
-    pub parent: Option<OccurrenceId>,
-    /// Original child definition and index within the parent's task list.
-    /// Absent only for the top occurrence, whose definition is `graph.top`.
-    pub source: Option<EndpointRef>,
+    /// Original owner and its local invocation. Only the top has none.
+    pub source: Option<(OccurrenceId, EndpointRef)>,
     /// Global scope name for an upper task, or canonical flat leaf name.
     pub global_name: String,
-    /// Endpoint in the flattened top's task list; present only for leaves.
-    pub flat_endpoint: Option<EndpointRef>,
+    /// Leaf index under the same task definition in the flattened top.
+    pub flat_index: Option<u32>,
+}
+
+impl TaskOccurrence {
+    /// Definition shared by the original invocation and its flat endpoint.
+    #[must_use]
+    pub fn definition(&self) -> &str {
+        self.source
+            .as_ref()
+            .map_or(&self.global_name, |(_, endpoint)| &endpoint.0)
+    }
 }
 
 /// A transient flat datapath with references to the original control scopes.
@@ -61,12 +68,9 @@ impl FlatProjection {
         graph: &'g TaskGraph,
         occurrence: OccurrenceId,
     ) -> Option<&'g Task> {
-        let occurrence = self.occurrences.get(occurrence.0)?;
-        let name = occurrence
-            .source
-            .as_ref()
-            .map_or(&graph.top, |source| &source.0);
-        graph.tasks.get(name)
+        graph
+            .tasks
+            .get(self.occurrences.get(occurrence.0)?.definition())
     }
 
     /// Resolve an occurrence's invocation in its original owner's scope.
@@ -78,9 +82,8 @@ impl FlatProjection {
         graph: &'g TaskGraph,
         occurrence: OccurrenceId,
     ) -> Option<&'g TaskInstance> {
-        let occurrence = self.occurrences.get(occurrence.0)?;
-        let source = occurrence.source.as_ref()?;
-        let parent = self.source_task(graph, occurrence.parent?)?;
+        let (owner, source) = self.occurrences.get(occurrence.0)?.source.as_ref()?;
+        let parent = self.source_task(graph, *owner)?;
         parent.invocation(source).map(|(_, _, call)| call)
     }
 }
@@ -225,10 +228,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         }
     }
     occurrences.push(TaskOccurrence {
-        parent: None,
         source: None,
         global_name: top_name.clone(),
-        flat_endpoint: None,
+        flat_index: None,
     });
     let qualify = |path: &str, name: &str| [name, "_", path].concat();
     let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
@@ -236,17 +238,11 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         top_def.invocations(),
         (OccurrenceId(0), resolve, BTreeMap::<&str, Arg>::new()),
         |(owner, resolve, bindings), (child, index, instance)| {
-            let endpoint = |index| {
-                EndpointRef(
-                    child.to_owned(),
-                    u32::try_from(index).expect("flat_definitions checked endpoint indices"),
-                )
-            };
+            let checked = |i| u32::try_from(i).expect("flat_definitions checked endpoint indices");
             let at_top = *owner == OccurrenceId(0);
             let path = &occurrences[owner.0].global_name;
             let global = |name: &str| resolve(path, name);
-            let (global_name, flat_endpoint, next) = if let Some(leaves) = top.tasks.get_mut(child)
-            {
+            let (global_name, flat_index, next) = if let Some(leaves) = top.tasks.get_mut(child) {
                 // Only explicit names nested below the top need a scope.
                 let leaf = TaskInstance {
                     name: if at_top {
@@ -260,7 +256,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 let index = leaves.len();
                 let name = leaf.canonical_name(child, index).into_owned();
                 leaves.push(leaf);
-                (name, Some(endpoint(index)), None)
+                (name, Some(checked(index)), None)
             } else {
                 let def = counts[child].0;
                 let args = scoped_args(instance, global, bindings);
@@ -270,10 +266,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 (path, None, Some((def.invocations(), (id, resolve, args))))
             };
             occurrences.push(TaskOccurrence {
-                parent: Some(*owner),
-                source: Some(endpoint(index)),
+                source: Some((*owner, EndpointRef(child.to_owned(), checked(index)))),
                 global_name,
-                flat_endpoint,
+                flat_index,
             });
             Ok(next)
         },
