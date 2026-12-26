@@ -6,10 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::graph::RING_SHAPE_SUFFIX;
-use tapa_ir::port::channel_index;
-use tapa_ir::port::ControlNames;
+use tapa_ir::port::{channel_index, ControlNames};
 use tapa_ir::{ArgCategory, Port, Target};
 use tapa_xilinx::{KernelXmlPort, PortCategory};
+
+/// An RTL master and its optional data width.
+type Bus<'a> = (&'a str, Option<u32>);
 
 /// Project the top interface into the `KernelXmlPort` shape
 /// `tapa_xilinx::emit_kernel_xml` expects, including the channel fan-out
@@ -37,27 +39,20 @@ pub(super) fn build_kernel_xml_ports(
             .collect::<BTreeSet<_>>()
     });
     let (buses, overrides) = hmap_buses(ports, &controls, m_axi_bases);
-    let mut out = Vec::with_capacity(ports.len());
+    // Count live lanes only. A sparse hmap can declare u32::MAX channels.
+    let live = overrides.iter().map(|r| r.len().max(1)).sum::<usize>();
+    let mut out = Vec::with_capacity(live.max(ports.len()));
     for (index, port) in ports.iter().enumerate() {
+        use ArgCategory as Arg;
+        // Rings are memory arguments. Frame views stay inside the graph.
         let category = match port.cat {
-            // A ring in device memory, at the argument's own M-AXI port.
             _ if port.ring.is_some() => PortCategory::MAxi,
-            ArgCategory::Scalar => PortCategory::Scalar,
-            ArgCategory::Mmap | ArgCategory::AsyncMmap => PortCategory::MAxi,
-            // A frame port never reaches a kernel boundary (graph validation).
-            ArgCategory::Istream | ArgCategory::Istreams | ArgCategory::Iframes => {
-                PortCategory::IStream
-            }
-            ArgCategory::Ostream | ArgCategory::Ostreams | ArgCategory::Oframes => {
-                PortCategory::OStream
-            }
+            Arg::Scalar => PortCategory::Scalar,
+            Arg::Mmap | Arg::AsyncMmap => PortCategory::MAxi,
+            Arg::Istream | Arg::Istreams | Arg::Iframes => PortCategory::IStream,
+            Arg::Ostream | Arg::Ostreams | Arg::Oframes => PortCategory::OStream,
         };
-        let mut emit = |name: String| {
-            let width = if category == PortCategory::MAxi {
-                m_axi_bases.get(name.as_str()).copied().flatten()
-            } else {
-                port.plio_axis_width()
-            };
+        let mut emit = |name: String, width: Option<u32>| {
             // Keep the source mmap type on an ambiguous user lane. A ring
             // always uses the address of its elements, even on a collision.
             let ctype = if port.ring.is_some() {
@@ -83,11 +78,18 @@ pub(super) fn build_kernel_xml_ports(
             });
         };
         if let Some(range) = overrides.get(index).filter(|r| !r.is_empty()) {
-            for &name in &buses[range.clone()] {
-                emit(name.to_owned());
+            for &(name, width) in &buses[range.clone()] {
+                emit(name.to_owned(), width);
             }
         } else {
-            controls.kernel_arg_names(port, target).for_each(emit);
+            for name in controls.kernel_arg_names(port, target) {
+                let width = if category == PortCategory::MAxi {
+                    m_axi_bases.get(name.as_str()).copied().flatten()
+                } else {
+                    port.plio_axis_width()
+                };
+                emit(name, width);
+            }
         }
     }
     out
@@ -101,7 +103,7 @@ fn hmap_buses<'a>(
     ports: &[Port],
     controls: &ControlNames<'_>,
     m_axi_bases: &BTreeMap<&'a str, Option<u32>>,
-) -> (Vec<&'a str>, Vec<std::ops::Range<usize>>) {
+) -> (Vec<Bus<'a>>, Vec<std::ops::Range<usize>>) {
     // Only canonical decimal suffixes are channel indices. Sorting by
     // this key keeps the live lanes of a sparse hmap in one numeric range
     // and still gives every exact bus name a unique position.
@@ -114,27 +116,30 @@ fn hmap_buses<'a>(
     if m_axi_bases.is_empty() || !ports.iter().any(|p| channels(p).is_some()) {
         return Default::default();
     }
-    let mut buses: Vec<_> = m_axi_bases.keys().map(|&name| (lane(name), name)).collect();
+    let mut buses: Vec<_> = m_axi_bases
+        .iter()
+        .map(|(&name, &width)| (lane(name), (name, width)))
+        .collect();
     buses.sort_unstable();
     let mut claimed = vec![false; buses.len()];
     let mut overrides = vec![0..0; ports.len()];
+    let direct = |base: &str| buses.binary_search_by_key(&lane(base), |p| p.0);
     let mut hmaps = Vec::new();
     for (index, port) in ports.iter().enumerate() {
         if port.has_base_address() {
             let base = controls.memory(&port.name);
-            let direct = buses.binary_search_by_key(&lane(&base), |p| p.0);
             if let Some(count) = channels(port) {
-                hmaps.push((base, count, index, direct));
-            } else if let Ok(i) = direct {
+                hmaps.push((base, count, index));
+            } else if let Ok(i) = direct(&base) {
                 claimed[i] = true;
             }
         }
     }
     hmaps.sort_unstable();
-    for (base, count, index, direct) in hmaps {
+    for (base, count, index) in hmaps {
         // A free direct bus wins. A shared one is the fallback when
         // no numbered lane is live.
-        if let Ok(i) = direct {
+        if let Ok(i) = direct(&base) {
             overrides[index] = i..i + 1;
             if !claimed[i] {
                 continue;
@@ -147,7 +152,7 @@ fn hmap_buses<'a>(
             overrides[index] = start..end;
         }
     }
-    (buses.into_iter().map(|(_, name)| name).collect(), overrides)
+    (buses.into_iter().map(|(_, bus)| bus).collect(), overrides)
 }
 
 /// Add `HAS_BURST=0` and `SUPPORTS_NARROW_BURST=0` to each `m_axi` port.
