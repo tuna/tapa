@@ -518,6 +518,23 @@ fn prefixed<'a, T>(pins: &'a [T], prefix: &str, name: impl Fn(&T) -> &str) -> &'
     &tail[..tail.partition_point(|pin| name(pin).starts_with(prefix))]
 }
 
+// Only colliding names need a minimum suffix count. Keep this table
+// and the reusable candidate buffer out of the finished pin map.
+#[derive(Default)]
+struct InputNames<'a> {
+    repeated: BTreeMap<&'a str, usize>,
+    spelling: String,
+}
+
+impl InputNames<'_> {
+    fn candidate(&mut self, name: &str, count: usize) -> &mut String {
+        self.spelling.clear();
+        self.spelling.push_str(name);
+        self.spelling.extend(std::iter::repeat_n("_r", count));
+        &mut self.spelling
+    }
+}
+
 /// Resolve HLS parameter aliases together, borrowing the declared pins.
 #[derive(Default)]
 pub struct HlsPins<'a> {
@@ -660,18 +677,19 @@ impl<'a> HlsPins<'a> {
                         && declared(&sorted, bus, "_ARADDR", PortDir::Output)
                 })
         };
-        let mut spelling = String::new();
-        let mut repeated = BTreeMap::new();
+        let mut inputs = InputNames::default();
         if !pins.memories.is_empty() || pins.scalars.values().any(Option::is_none) {
-            repeated = pins.bind_buses(parameters.clone(), buses, &mut spelling);
-            pins.bind_ordered(parameters.clone(), ports, &repeated, &mut spelling);
+            pins.bind_buses(parameters.clone(), buses, &mut inputs);
+            pins.bind_ordered(parameters.clone(), ports, &mut inputs);
         }
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = match pins.scalars[name] {
                 Some(pin) if pin != name => Some(pin),
-                Some(_) if master_pin(name) || fifo_pin(name) => pins.renamed_scalar(name),
+                Some(_) if master_pin(name) || fifo_pin(name) => {
+                    pins.renamed_scalar(name, &mut inputs)
+                }
                 Some(_) => continue,
-                None => pins.scalar_alias(name, &repeated, &mut spelling),
+                None => pins.scalar_alias(name, &mut inputs),
             };
             let Some(alias) = alias else { continue };
             pins.bind_scalar(name, alias);
@@ -706,14 +724,13 @@ impl<'a> HlsPins<'a> {
         &mut self,
         parameters: impl Iterator<Item = (&'a str, bool)>,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)>,
-        repeated: &BTreeMap<&'a str, usize>,
-        spelling: &mut String,
+        inputs: &mut InputNames<'a>,
     ) {
         // Exact names survive unless an earlier argument already took
         // the case-insensitive spelling.
         let fixed = |name: &str| {
             self.scalars.get(name).is_some_and(Option::is_some)
-                && (!repeated.contains_key(name) || alias_stem(name).is_none())
+                && (!inputs.repeated.contains_key(name) || alias_stem(name).is_none())
         };
         // Keep the two declaration orders in one list per stem, with
         // unresolved arguments after the input pins. A single alias needs
@@ -768,12 +785,12 @@ impl<'a> HlsPins<'a> {
                 if self.memories.contains_key(name) {
                     return self.memory_offset(name) == Some(pin);
                 }
-                let minimum = repeated.get(name).copied().unwrap_or_default();
+                let minimum = inputs.repeated.get(name).copied().unwrap_or_default();
                 pin.strip_prefix(name)
                     .and_then(suffix_count)
                     .is_some_and(|n| n >= minimum)
             });
-            if !fits || mixed && self.inputs_resolve(names, repeated, spelling) {
+            if !fits || mixed && self.inputs_resolve(names, inputs) {
                 continue;
             }
             for (name, pin) in pairs {
@@ -787,17 +804,12 @@ impl<'a> HlsPins<'a> {
     // Keep a mixed group's normal bindings when they are complete.
     // Reserve aliases in order so a later input can take its numbered
     // alternative. The final binding pass also handles control signals.
-    fn inputs_resolve(
-        &mut self,
-        names: &[&str],
-        repeated: &BTreeMap<&str, usize>,
-        spelling: &mut String,
-    ) -> bool {
+    fn inputs_resolve(&mut self, names: &[&str], inputs: &mut InputNames<'a>) -> bool {
         let bound = names.iter().all(|&name| {
             if !matches!(self.scalars.get(name), Some(None)) || control_alias(name) {
                 return true;
             }
-            self.scalar_alias(name, repeated, spelling)
+            self.scalar_alias(name, inputs)
                 .is_some_and(|pin| self.aliases.insert(pin))
         }) && names
             .iter()
@@ -814,9 +826,8 @@ impl<'a> HlsPins<'a> {
         &mut self,
         parameters: impl Iterator<Item = (&'a str, bool)>,
         mut buses: BTreeSet<&'a str>,
-        spelling: &mut String,
-    ) -> BTreeMap<&'a str, usize> {
-        let mut repeated = BTreeMap::new();
+        inputs: &mut InputNames<'a>,
+    ) {
         // Key each spelling by its case-folded stem and trailing _r count.
         // Each occupied slot points to its next candidate. Advance it on
         // each visit because that candidate is now taken or will be claimed.
@@ -841,27 +852,26 @@ impl<'a> HlsPins<'a> {
             let count = claim(name);
             if !memory {
                 if count > 0 {
-                    repeated.insert(name, count);
+                    inputs.repeated.insert(name, count);
                 }
                 continue;
             }
             let mut address = claim(name);
             let count = if exact { 0 } else { count };
             let bus = buses
-                .take(hls_spelling(spelling, name, count))
+                .take(inputs.candidate(name, count).as_str())
                 .or_else(|| buses.take(name))
                 .or_else(|| {
                     // A reserved HDL identifier shifts the entire pair.
-                    let bus = buses.take(hls_spelling(spelling, name, address))?;
+                    let bus = buses.take(inputs.candidate(name, address).as_str())?;
                     address = claim(name);
                     Some(bus)
                 });
             if let Some(bus) = bus {
-                let offset = self.unclaimed_alias(hls_spelling(spelling, name, address));
+                let offset = self.unclaimed_alias(inputs.candidate(name, address));
                 self.memories.insert(name, (bus, offset));
             }
         }
-        repeated
     }
 
     // Reserve each logical name before indexing the physical declarations.
@@ -909,20 +919,10 @@ impl<'a> HlsPins<'a> {
         (pins, buses)
     }
 
-    fn scalar_alias(
-        &self,
-        name: &str,
-        repeated: &BTreeMap<&str, usize>,
-        spelling: &mut String,
-    ) -> Option<&'a str> {
-        let mut probe = |n| self.unclaimed_alias(hls_spelling(spelling, name, n));
-        if let Some(pin) = repeated
-            .get(name)
-            .copied()
-            .filter(|&n| n > 1)
-            .and_then(&mut probe)
-            .or_else(|| probe(1))
-        {
+    fn scalar_alias(&self, name: &str, inputs: &mut InputNames<'a>) -> Option<&'a str> {
+        let count = inputs.repeated.get(name).copied().filter(|&n| n > 1);
+        let mut probe = |n| self.unclaimed_alias(inputs.candidate(name, n));
+        if let Some(pin) = count.and_then(&mut probe).or_else(|| probe(1)) {
             return Some(pin);
         }
         // Control signals can force extra suffixes. For a reordered
@@ -930,19 +930,19 @@ impl<'a> HlsPins<'a> {
         if !control_alias(name) {
             return None;
         }
-        let inputs = prefixed(&self.renamed, name, |pin| pin);
-        unique(inputs.iter().copied().filter(|pin| {
+        let matching = prefixed(&self.renamed, name, |pin| pin);
+        unique(matching.iter().copied().filter(|pin| {
             self.scalar(pin).is_none() && !self.memories.contains_key(pin) && hls_alias(name, pin)
         }))
     }
 
     /// A scalar shadowing a protocol pin skips each declared scalar spelling.
-    fn renamed_scalar(&self, name: &str) -> Option<&'a str> {
-        let mut key = format!("{name}_r");
-        while self.scalar(&key).is_some() {
+    fn renamed_scalar(&self, name: &str, inputs: &mut InputNames<'a>) -> Option<&'a str> {
+        let key = inputs.candidate(name, 1);
+        while self.scalar(key).is_some() {
             key.push_str("_r");
         }
-        self.renamed_pin(&key)
+        self.renamed_pin(key)
     }
 
     fn renamed_pin(&self, name: &str) -> Option<&'a str> {
@@ -1025,13 +1025,6 @@ fn control_alias(name: &str) -> bool {
         || task_handshake()
             .chain([HANDSHAKE_RST, "ap_return"])
             .any(|pin| pin.eq_ignore_ascii_case(name))
-}
-
-fn hls_spelling<'a>(pin: &'a mut String, name: &str, count: usize) -> &'a str {
-    pin.clear();
-    pin.push_str(name);
-    pin.extend(std::iter::repeat_n("_r", count));
-    pin
 }
 
 fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
