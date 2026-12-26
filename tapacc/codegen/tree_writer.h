@@ -59,12 +59,14 @@ struct IncludeDirective {
   std::vector<clang::FileID> entries;
 };
 
+enum class SourcePass { kIndex, kVendorIndex, kRewrite };
+
 // One preprocessor owns the include log and, on the rewrite pass, the
 // expanded tokens, skipped regions and macro pragmas for its translation unit.
 class SourceRecorder : public clang::PPCallbacks {
  public:
   SourceRecorder(const SourceRecorder&) = delete;
-  static SourceRecorder& Attach(clang::Preprocessor& pp, bool rewrite);
+  static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass);
   const auto& includes() const { return log_; }
   // Called from HandleTranslationUnit after preprocessing is complete.
   const TokenRecording* Consume();
@@ -90,6 +92,7 @@ class SourceRecorder : public clang::PPCallbacks {
 
   struct Rewrite;
   std::shared_ptr<Rewrite> rewrite_;
+  bool vendor_scan_ = false;
   clang::SourceManager& sm_;
   std::vector<IncludeDirective> log_;
 

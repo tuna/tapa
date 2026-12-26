@@ -47,7 +47,7 @@ bool RunRecorded(const std::string& code, const char* name, Check check,
       code, args, "input.cc", "expansion-splice-test", {},
       [&](clang::CompilerInstance& ci) {
         recorder =
-            &SourceRecorder::Attach(ci.getPreprocessor(), /*rewrite=*/true);
+            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kRewrite);
       },
       [&](clang::ASTContext& ctx) {
         const auto* task = ctx.getTranslationUnitDecl()

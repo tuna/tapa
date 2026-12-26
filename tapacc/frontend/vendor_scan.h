@@ -2,27 +2,23 @@
 #define TAPA_FRONTEND_VENDOR_SCAN_H_
 
 namespace clang {
-class ASTContext;
 class CallExpr;
 class Preprocessor;
+class SourceLocation;
+class SourceManager;
 }  // namespace clang
+namespace llvm {
+class StringRef;
+}
 
 namespace tapa::cc {
 
-// Vendor-usage soft warnings ("tapa analyze" remarks, decision: warn, never
-// fail): scan a translation unit for constructs that tie a program to a
-// specific vendor — vendor headers, vendor pragmas, vendor wait intrinsics —
-// and point at the portable TAPA alternative for each. AttachVendorScan is
-// called once per frontend action (preprocessor phase: includes and pragmas);
-// the index walk checks wait-intrinsic calls once the AST is built.
-// Both only report locations in the user's own (non-system) source.
-
-// Registers the preprocessor hooks. Call from BeginSourceFileAction.
-void AttachVendorScan(clang::Preprocessor& pp);
-
-// Use the index walk for a normal compilation or scan a built TU directly.
+// The optional index checks suggest portable alternatives for vendor headers,
+// pragmas and wait intrinsics in user code. All three only emit remarks.
+void AttachVendorPragmas(clang::Preprocessor& pp);
+void ScanVendorInclude(const clang::SourceManager& sm,
+                       clang::SourceLocation loc, llvm::StringRef name);
 void ScanVendorCall(const clang::CallExpr& call);
-void ScanVendorAsts(clang::ASTContext& ctx);
 
 }  // namespace tapa::cc
 

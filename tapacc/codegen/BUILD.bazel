@@ -126,6 +126,7 @@ tapacc_library(
     deps = [
         ":edit_sink",
         ":macro_splice",
+        "//tapacc/frontend:vendor_scan",
     ],
 )
 

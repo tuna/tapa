@@ -1,6 +1,5 @@
 #include "vendor_scan.h"
 
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,8 +11,10 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Tooling/Tooling.h"
 
+#include "build_program.h"
 #include "codegen/diag_capture.h"
 #include "codegen/test_util.h"
+#include "codegen/tree_writer.h"
 
 namespace tapa::cc {
 namespace {
@@ -27,12 +28,16 @@ std::vector<std::string> RunScan(
   // The callback only fires for includes that resolve, so virtual headers
   // must be mapped.
   const bool ok = test_support::RunClang(
-      code, {"-std=c++17"}, "t.cpp", "t", virtual_files,
+      code, {"-std=c++17", "-I."}, "t.cpp", "t", virtual_files,
       [&](clang::CompilerInstance& ci) {
         ci.getDiagnostics().setClient(&consumer, /*ShouldOwnClient=*/false);
-        AttachVendorScan(ci.getPreprocessor());
+        SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kVendorIndex);
+      },
+      [](clang::ASTContext& ctx) {
+        CollectSourceFunctions(ctx, {}, nullptr, ScanVendorCall);
       });
   EXPECT_TRUE(ok);
+  EXPECT_THAT(consumer.errors, ::testing::ElementsAre());
   return consumer.remarks;
 }
 
@@ -128,32 +133,22 @@ TEST(VendorScan, VendorHeaderIncludeGetsSuggestion) {
 }
 
 TEST(VendorScan, ApWaitCallsGetSuggestion) {
-  // The AST scan runs on a built AST with the capturing consumer attached.
-  CollectingDiagConsumer consumer;
-  auto ast = clang::tooling::buildASTFromCodeWithArgs(
-      R"cpp(
-        void ap_wait();
-        void ap_wait_n(int);
-        int f(int x);
-        void F(int n) {
-          if (n > 1) ap_wait();
-          n = f(n);
-          ap_wait_n(n);
-        }
-        int f(int x) { return x + 1; }
-      )cpp",
-      std::vector<std::string>{"-std=c++17"}, "t.cpp", "t",
-      std::make_shared<clang::PCHContainerOperations>(),
-      clang::tooling::getClangStripDependencyFileAdjuster(),
-      clang::tooling::FileContentMappings(), &consumer);
-  ASSERT_NE(ast, nullptr);
-  ScanVendorAsts(ast->getASTContext());
-  ASSERT_TRUE(consumer.errors.empty());
-  ASSERT_EQ(consumer.remarks.size(), 2);
-  EXPECT_THAT(consumer.remarks[0], HasSubstr("'ap_wait' is vendor-specific"));
-  EXPECT_THAT(consumer.remarks[0], HasSubstr("tapa::wait()"));
-  EXPECT_THAT(consumer.remarks[1], HasSubstr("'ap_wait_n' is vendor-specific"));
-  EXPECT_THAT(consumer.remarks[1], HasSubstr("tapa::wait(n)"));
+  const auto remarks = RunScan(R"cpp(
+    void ap_wait();
+    void ap_wait_n(int);
+    int f(int x);
+    void F(int n) {
+      if (n > 1) ap_wait();
+      n = f(n);
+      ap_wait_n(n);
+    }
+    int f(int x) { return x + 1; }
+  )cpp");
+  ASSERT_EQ(remarks.size(), 2);
+  EXPECT_THAT(remarks[0], HasSubstr("'ap_wait' is vendor-specific"));
+  EXPECT_THAT(remarks[0], HasSubstr("tapa::wait()"));
+  EXPECT_THAT(remarks[1], HasSubstr("'ap_wait_n' is vendor-specific"));
+  EXPECT_THAT(remarks[1], HasSubstr("tapa::wait(n)"));
 }
 
 }  // namespace

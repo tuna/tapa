@@ -26,14 +26,14 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
   BuilderAction(ProgramBuilder& builder, bool vendor_scan,
                 clang::DiagnosticConsumer* diags = nullptr)
       : builder_(builder),
-        phase_(vendor_scan ? kVendorIndex : kIndex),
+        phase_(vendor_scan ? SourcePass::kVendorIndex : SourcePass::kIndex),
         diags_(diags) {}
 
   std::optional<std::string> Run(
       llvm::function_ref<bool(clang::tooling::FrontendActionFactory&)> run) {
     auto factory = clang::tooling::newFrontendActionFactory(this, this);
     if (!run(*factory) || !builder_.MergeAndDiscover()) return std::nullopt;
-    phase_ = kRewrite;
+    phase_ = SourcePass::kRewrite;
     if (!run(*factory)) return std::nullopt;
     return builder_.Emit();
   }
@@ -42,10 +42,8 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
   // consumer when it creates the AST context.
   bool handleBeginSource(clang::CompilerInstance& ci) override {
     if (diags_) ci.getDiagnostics().setClient(diags_, /*OwnsClient=*/false);
-    auto& pp = ci.getPreprocessor();
-    if (phase_ == kVendorIndex) AttachVendorScan(pp);
     consumer_ = std::make_unique<Consumer>(
-        *this, SourceRecorder::Attach(pp, phase_ == kRewrite));
+        *this, SourceRecorder::Attach(ci.getPreprocessor(), phase_));
     return true;
   }
 
@@ -63,14 +61,14 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
       else
         pass.builder_.IndexTu(
             ctx, source.includes(),
-            pass.phase_ == kVendorIndex ? ScanVendorCall : nullptr);
+            pass.phase_ == SourcePass::kVendorIndex ? ScanVendorCall : nullptr);
     }
 
     BuilderAction& pass;
     SourceRecorder& source;
   };
   ProgramBuilder& builder_;
-  enum { kIndex, kVendorIndex, kRewrite } phase_;
+  SourcePass phase_;
   clang::DiagnosticConsumer* diags_;
   std::unique_ptr<Consumer> consumer_;
 };

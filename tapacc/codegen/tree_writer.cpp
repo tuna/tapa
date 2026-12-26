@@ -18,6 +18,8 @@
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "frontend/vendor_scan.h"
+
 namespace tapa::cc {
 
 std::string CanonicalPath(llvm::StringRef name) {
@@ -39,7 +41,8 @@ struct SourceRecorder::Rewrite : TokenRecording {
   ExpansionPragma* pending = nullptr;
 };
 
-SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp, bool rewrite) {
+SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp,
+                                       SourcePass pass) {
   // Only pragmas unclaimed by a dedicated handler can be reproduced.
   struct PragmaTexts : clang::PragmaHandler {
     explicit PragmaTexts(std::shared_ptr<Rewrite> input)
@@ -61,7 +64,10 @@ SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp, bool rewrite) {
   };
   auto* source = new SourceRecorder(pp.getSourceManager());
   pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
-  if (rewrite) {
+  if (pass == SourcePass::kVendorIndex) {
+    source->vendor_scan_ = true;
+    AttachVendorPragmas(pp);
+  } else if (pass == SourcePass::kRewrite) {
     source->rewrite_ = std::make_shared<Rewrite>(pp);
     pp.AddPragmaHandler(new PragmaTexts(source->rewrite_));
   }
@@ -111,6 +117,7 @@ void SourceRecorder::InclusionDirective(
     clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
     llvm::StringRef, llvm::StringRef, const clang::Module*, bool,
     clang::SrcMgr::CharacteristicKind file_type) {
+  if (vendor_scan_) ScanVendorInclude(sm_, hash_loc, file_name);
   clang::OptionalFileEntryRef writing =
       sm_.getFileEntryRefForID(sm_.getFileID(hash_loc));
   pending_ = log_.size();

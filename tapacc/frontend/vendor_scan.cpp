@@ -8,14 +8,11 @@
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
-
-#include "build_program.h"
 
 namespace tapa::cc {
 namespace {
@@ -110,29 +107,6 @@ void ReportVendorUse(clang::DiagnosticsEngine& diags, clang::SourceLocation loc,
   diags.Report(loc, remark) << construct << suggestion;
 }
 
-class VendorIncludeScan : public clang::PPCallbacks {
- public:
-  explicit VendorIncludeScan(clang::Preprocessor& pp) : pp_(pp) {}
-
-  void InclusionDirective(clang::SourceLocation hash_loc, const clang::Token&,
-                          llvm::StringRef file_name, bool,
-                          clang::CharSourceRange, clang::OptionalFileEntryRef,
-                          llvm::StringRef, llvm::StringRef,
-                          const clang::Module*, bool,
-                          clang::SrcMgr::CharacteristicKind) override {
-    if (pp_.getSourceManager().isInSystemHeader(hash_loc)) return;
-    if (const char* suggestion = HeaderSuggestion(file_name)) {
-      ReportVendorUse(pp_.getDiagnostics(), hash_loc,
-                      (llvm::Twine("<") + file_name + ">").str(), suggestion);
-    }
-  }
-
- private:
-  clang::Preprocessor& pp_;
-};
-
-// Registered at top level under the name "HLS": it intercepts every
-// `#pragma HLS <name>` and reads <name> itself.
 class VendorPragmaScan : public clang::PragmaHandler {
  public:
   VendorPragmaScan() : PragmaHandler("HLS") {}
@@ -157,9 +131,16 @@ class VendorPragmaScan : public clang::PragmaHandler {
 
 }  // namespace
 
-void AttachVendorScan(clang::Preprocessor& pp) {
-  pp.addPPCallbacks(std::make_unique<VendorIncludeScan>(pp));
+void AttachVendorPragmas(clang::Preprocessor& pp) {
   pp.AddPragmaHandler(new VendorPragmaScan);
+}
+
+void ScanVendorInclude(const clang::SourceManager& sm,
+                       clang::SourceLocation loc, llvm::StringRef name) {
+  if (sm.isInSystemHeader(loc)) return;
+  if (const auto* suggestion = HeaderSuggestion(name))
+    ReportVendorUse(sm.getDiagnostics(), loc,
+                    (llvm::Twine("<") + name + ">").str(), suggestion);
 }
 
 void ScanVendorCall(const clang::CallExpr& call) {
@@ -172,10 +153,6 @@ void ScanVendorCall(const clang::CallExpr& call) {
   if (!diags.getSourceManager().isInSystemHeader(call.getBeginLoc()))
     ReportVendorUse(diags, call.getBeginLoc(), name,
                     name == "ap_wait_n" ? "tapa::wait(n)" : "tapa::wait()");
-}
-
-void ScanVendorAsts(clang::ASTContext& ctx) {
-  CollectSourceFunctions(ctx, {}, nullptr, ScanVendorCall);
 }
 
 }  // namespace tapa::cc

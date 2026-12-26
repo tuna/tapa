@@ -56,7 +56,7 @@ RunResult ParseInto(
       code, args, writer.main_files().at(tu), "tree_writer_test", files,
       [&](clang::CompilerInstance& ci) {
         recorder =
-            &SourceRecorder::Attach(ci.getPreprocessor(), /*rewrite=*/false);
+            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kIndex);
       },
       [&](clang::ASTContext& ctx) {
         result.log = recorder->includes();
