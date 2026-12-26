@@ -312,7 +312,8 @@ pub struct Port {
     pub ctype: String,
     /// Bit width.
     pub width: u32,
-    /// Channel count for hierarchical memory ports.
+    /// Channel count for hierarchical memories and stream arrays.
+    /// Required for `istreams` and `ostreams`, even for one lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chan_count: Option<u32>,
     /// Channel size for hierarchical memory ports.
@@ -376,12 +377,19 @@ impl AieMovers {
 }
 
 impl Port {
-    /// Number of indexed stream channels. Archives without a channel count
-    /// describe one indexed channel for a plural stream port.
+    /// A single stream and a one-lane stream array have different names.
+    pub(crate) fn check_stream_count(&self) -> Result<(), String> {
+        if self.chan_count.is_none() && self.cat.stream_element().is_some() {
+            return Err(format!(
+                "stream array `{}` requires an explicit `chan_count`",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn stream_channels(&self) -> Option<u32> {
-        self.cat
-            .stream_element()
-            .map(|_| self.chan_count.unwrap_or(1))
+        self.cat.stream_element().and(self.chan_count)
     }
 
     /// Formal names in the same order as the host binds each stream channel.
@@ -560,7 +568,8 @@ impl<'a> ControlNames<'a> {
 /// A Vitis ring's registers follow all user arguments.
 ///
 /// # Errors
-/// A kernel argument ID must fit in 32 bits. The count can reach 2^32.
+/// Stream arrays must declare their channel count. Each argument ID must
+/// fit in 32 bits. The count can reach 2^32.
 pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result<u64, String> {
     const LIMIT: u64 = u32::MAX as u64 + 1;
     let mut total = 0_u64;
@@ -574,6 +583,7 @@ pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result
         Ok(())
     };
     for port in ports {
+        port.check_stream_count()?;
         append(&port.name, port.kernel_arg_count(target))?;
     }
     if target == crate::Target::XilinxVitis {
@@ -628,7 +638,7 @@ mod tests {
         assert!(result.is_err(), "unknown category must be rejected");
     }
 
-    /// A legacy port keeps both optional fields absent. A stamped port
+    /// Before packaging both fields can be absent. A stamped port
     /// preserves its metadata and field order when packaged for cosimulation.
     #[test]
     fn cosim_fields_round_trip() {

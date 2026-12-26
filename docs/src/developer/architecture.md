@@ -465,6 +465,11 @@ between compiler steps. `WorkState` has a version stamp, and the nested
 `TaskGraph` has its own frontend schema version. Readers reject unsupported
 versions instead of attempting to interpret stale data.
 
+Every `istreams` and `ostreams` declaration carries `chan_count` in
+the graph, including an array of one channel. That channel keeps its
+index in both graph bindings and kernel argument names. A single
+`istream` or `ostream` is a distinct declaration.
+
 For `xilinx-vitis` builds with `--platform`, synthesis records
 `flow.versal` from the same hardware archive as the part and clock.
 A part or clock override leaves this flag unchanged. Linking an `.xo`

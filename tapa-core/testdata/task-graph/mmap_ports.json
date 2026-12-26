@@ -24,12 +24,14 @@
                 },
                 {
                     "cat": "istreams",
+                    "chan_count": 1,
                     "name": "in",
                     "type": "float",
                     "width": 32
                 },
                 {
                     "cat": "ostreams",
+                    "chan_count": 1,
                     "name": "out",
                     "type": "float",
                     "width": 32

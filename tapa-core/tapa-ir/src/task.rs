@@ -229,7 +229,6 @@ impl Task {
     /// Resolve an instance's port name to its declaration. Exact declarations
     /// win (notably the expanded ports of `mmaps`); otherwise `name[index]`
     /// resolves an in-range channel of an `istreams` / `ostreams` declaration.
-    /// A missing channel count is the historical one-channel stream-array form.
     #[must_use]
     pub fn port(&self, name: &str) -> Option<&Port> {
         resolve_port(name, |key| self.ports.iter().find(|port| port.name == key))

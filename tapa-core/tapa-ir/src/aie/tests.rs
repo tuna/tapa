@@ -312,13 +312,13 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
 }
 
 #[test]
-fn archived_plural_port_without_a_count_keeps_channel_zero() {
+fn a_single_lane_stream_array_keeps_channel_zero() {
     let add = adder(stream("istreams", "a", 32), 32, "aie");
     let mut g = vadd(&add, 32);
     let args = &mut calls_mut(&mut g, "Top", "Add")[0].args;
     let input = args.remove("a").expect("input");
     args.insert("a[0]".into(), input);
-    g.validate().expect("archived single-channel array");
+    g.validate().expect("single-channel array");
     let partition = partition_of(&g);
     assert!(
         matches!(&partition.kernels[0].ports[0].kind,

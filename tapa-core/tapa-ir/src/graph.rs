@@ -257,7 +257,8 @@ impl TaskGraph {
     /// element widths, a runtime scalar forwarded at a different width,
     /// an AI Engine stream or asynchronous memory port
     /// that cannot carry whole 32-bit words, an invalid PLIO setting, a kernel
-    /// argument ID that exceeds 32 bits, a zero-width port, a stream of depth 0,
+    /// argument ID that exceeds 32 bits, a zero-width port, a stream array
+    /// without a channel count, a stream of depth 0,
     /// a misplaced ring or one whose slot count is not a nonzero power of two,
     /// an `async_mmap` element that cannot fit exactly one AXI beat, a frame
     /// size missing from a view or specified on an incompatible port,
@@ -331,6 +332,8 @@ impl TaskGraph {
         for (index, port) in task.ports.iter().enumerate() {
             port.check_width(name, task)
                 .map_err(|e| issue(index, "width", e))?;
+            port.check_stream_count()
+                .map_err(|e| issue(index, "chan_count", e))?;
             port.requested_plio(name, &port.name)
                 .map_err(|e| issue(index, "aie_plio", e.0))?;
         }
@@ -1337,8 +1340,12 @@ mod tests {
             )
         };
         parse(&graph("in[1]", "s", "istream", Some(2))).expect("an in-range channel of `in`");
-        parse(&graph("in[0]", "s", "istream", None))
-            .expect("an archived stream array without a count has one channel");
+        parse(&graph("in[0]", "s", "istream", Some(1))).expect("one indexed channel");
+        reject(
+            &graph("in[0]", "s", "istream", None),
+            "tasks.Child.ports[1].chan_count",
+            "stream array `in`",
+        );
         let invalid = |port: &str, bound: &str, cat: &str, problem: &str| {
             reject(
                 &graph(port, bound, cat, Some(2)),
@@ -1585,7 +1592,11 @@ mod tests {
         ] {
             let mut misplaced = graph(2);
             misplaced["tasks"]["Src"]["level"] = json!(level);
-            misplaced["tasks"]["Src"]["ports"][0]["cat"] = json!(cat);
+            let port = &mut misplaced["tasks"]["Src"]["ports"][0];
+            port["cat"] = json!(cat);
+            if cat == "ostreams" {
+                port["chan_count"] = json!(1);
+            }
             reject(&misplaced, field, "only a leaf's frame port");
         }
         let graph = parse(&graph(2)).expect("a frame of 2");

@@ -13,7 +13,11 @@ pub fn hls(top: &str, tasks: Value) -> Value {
 }
 
 pub fn stream(cat: &str, name: &str, width: u32) -> Value {
-    typed_port(cat, name, "float", width)
+    let mut port = typed_port(cat, name, "float", width);
+    if matches!(cat, "istreams" | "ostreams") {
+        port["chan_count"] = Value::from(1);
+    }
+    port
 }
 
 pub fn ring_shapes(rings: &[crate::Ring]) -> Vec<(&str, bool, u32, u32)> {

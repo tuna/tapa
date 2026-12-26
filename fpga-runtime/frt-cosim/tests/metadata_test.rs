@@ -307,17 +307,14 @@ fn hmap_category_is_rejected_by_the_schema() {
     );
 }
 
-/// `tapa-codegen` rejects a zero-channel hmap; fanning out to nothing here
-/// would drop the port and shift every later id, which is the exact failure
-/// the fan-out exists to prevent.
+/// Direct imports must reject ambiguous fan-out before assigning host IDs.
 #[test]
-fn zero_channel_hmap_is_rejected() {
-    let graph = task_graph(vec![port("mat_a", ArgCategory::Mmap, 512, Some(0))]);
-    let err = spec_from_task_graph(&graph).expect_err("a zero-channel hmap must be rejected");
-    assert!(
-        err.to_string().contains("mat_a"),
-        "error must name the offending argument; got {err}",
-    );
+fn invalid_channel_counts_are_rejected() {
+    for (cat, count) in [(ArgCategory::Mmap, Some(0)), (ArgCategory::Ostreams, None)] {
+        let graph = task_graph(vec![port("mat_a", cat, 512, count)]);
+        let err = spec_from_task_graph(&graph).expect_err("invalid channel count");
+        assert!(err.to_string().contains("mat_a"), "{err}");
+    }
 }
 
 /// A frontend `mmaps` lane keeps its RTL name even when another parameter
