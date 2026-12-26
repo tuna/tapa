@@ -252,23 +252,30 @@ impl WirePrefixes {
 /// Probe all active pins with one buffer. Every complete side includes
 /// its data wire, so only that wire needs to survive for peer checks.
 fn channel_wires(
-    wire: &mut String,
+    (wire, peers): &mut (String, Vec<String>),
     base: &str,
     (shape, split): (Option<tapa_ir::FrameChannel>, bool),
     external: Option<bool>,
     hls: Option<&ModulePorts<'_>>,
     pins: &HashSet<&str>,
-    frames: bool,
-) -> (bool, Vec<String>) {
+    claimed: &HashMap<String, &str>,
+) -> bool {
     let mut occupied = false;
-    let mut peers = Vec::new();
+    peers.clear();
     let data = [true, false].map(|out| stream_ports(out)[0].suffix);
     let mut test = |name: &str, suffix: &str, public: bool| {
+        let peer =
+            (shape.is_some() || !claimed.is_empty()) && data.iter().any(|s| suffix.ends_with(s));
+        if !peer && pins.is_empty() {
+            return;
+        }
         name.clone_into(wire);
         wire.push_str(suffix);
         if !public || hls.is_none_or(|s| s.pin(wire).is_none()) {
             occupied |= pins.contains(wire.as_str());
-            if frames && data.iter().any(|s| suffix.ends_with(s)) {
+            // Only frames reserve names. Ordinary queues need to retain
+            // a name only when a frame has already claimed it.
+            if peer && (shape.is_some() || claimed.contains_key(wire)) {
                 peers.push(wire.clone());
             }
         }
@@ -295,7 +302,7 @@ fn channel_wires(
             }
         }
     }
-    (occupied, peers)
+    occupied
 }
 
 impl Streams<'_> {
@@ -376,7 +383,7 @@ fn wire_prefixes(
         });
         wires.rings.push(rings::RingPins { ring, drained });
     }
-    let mut wire = String::new();
+    let mut scratch = (String::new(), Vec::new());
     let mut claimed = HashMap::<String, &str>::new();
     let isolated = LazyCell::new(|| fresh("__tapa_channel_"));
     for (index, (name, frame, external)) in channels.enumerate() {
@@ -394,33 +401,33 @@ fn wire_prefixes(
         let occupied = adapter.as_deref().is_some_and(|a| pins.contains(a));
         let view = (frame, crossings.is_some_and(|c| c.contains_key(name)));
         let mut project =
-            |base: &str| channel_wires(&mut wire, base, view, external, hls, &pins, frames);
-        let (conflict, mut group) = project(pin);
-        let mut private = (occupied || displaced || conflict).then(|| {
+            |base: &str| channel_wires(&mut scratch, base, view, external, hls, &pins, &claimed);
+        // A relocated stream still needs its group checked against other frames.
+        let mut private = (occupied || displaced || project(pin)).then(|| {
             let prefix = if local { &*internal } else { &*projected };
             let stream = format!("{prefix}{pin}");
             if frames {
-                group = project(&stream).1;
+                project(&stream);
             }
             stream
         });
         // Equal queue stems still go through the storage instance check.
+        let (_, group) = &mut scratch;
         let mut owners = group.iter().filter_map(|wire| claimed.get(wire));
         if owners.any(|peer| rtl_array_name(peer) != pin) {
             // A peer may already have moved to the same private prefix.
             private = Some(format!("{}{index}_{pin}", *isolated));
         } else if frame.is_some() {
-            claimed.extend(group.into_iter().map(|wire| (wire, name)));
+            claimed.extend(group.drain(..).map(|wire| (wire, name)));
         }
         if let Some(stream) = private {
             if occupied {
                 adapter = Some(format!("{stream}_axis"));
             }
-            let storage = displaced || adapter.is_some();
             let route = PrivateStream {
+                storage: displaced || adapter.is_some(),
                 stream,
                 adapter,
-                storage,
             };
             wires.streams.insert(name.to_owned(), route);
         }
