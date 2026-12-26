@@ -487,8 +487,8 @@ class int_base {
   }
   bool nor_reduce() const { return !or_reduce(); }
   bool xor_reduce() const {
-    uint64_t acc = 0;
-    for (int li = 0; li < storage::count; ++li) acc ^= v_[li];
+    uint64_t acc = v_[storage::count - 1] & storage::top_mask;
+    for (int li = 0; li + 1 < storage::count; ++li) acc ^= v_[li];
     return __builtin_parityll(acc);
   }
   bool xnor_reduce() const { return !xor_reduce(); }

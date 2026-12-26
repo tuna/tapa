@@ -625,6 +625,13 @@ TEST(IntTest, XorReduceAcrossPartialLimb) {
   x[1] = false;
   EXPECT_EQ(x.xor_reduce(), 1);
   EXPECT_EQ(tapa::u<100>(3).xor_reduce(), 0);
+
+  // A bit cast can supply padding above the top payload bit.
+  const auto padded =
+      tapa::bit_cast<tapa::u<65>>(std::array<uint64_t, 2>{0, 3});
+  EXPECT_TRUE(padded.xor_reduce());
+  EXPECT_FALSE(padded.xnor_reduce());
+  EXPECT_TRUE(tapa::bit_cast<tapa::i<13>>(uint16_t{0xffff}).xor_reduce());
 }
 
 TEST(IntTest, Int128Interop) {
