@@ -329,6 +329,13 @@ child. The mover and controller share the completion wire even when a
 scalar or child owns `out_drained`. AI Engine rings also keep their data
 and count PLIOs separate.
 
+When two internal queues have the same RTL spelling, an indexed lane
+such as `q[0]` keeps `q_0_fifo`. A literal `q_0` uses its private
+bundle for storage. Flattening uses the `__tapa_fifo_` prefix to assign
+distinct physical keys to the two connections before placement, so saved
+routes and constraints agree with the generated storage. The source graph
+retains both logical names.
+
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and

@@ -3516,6 +3516,8 @@ pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRe
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::ordered_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<(usize, &'a tapa_ir::port::Port)>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
+impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::fifo_conflicts(&self) -> impl core::iter::traits::iterator::Iterator<Item = (usize, &str)>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
 impl core::cmp::Eq for tapa_ir::task::Task
@@ -6795,6 +6797,8 @@ pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRe
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::ordered_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<(usize, &'a tapa_ir::port::Port)>
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
+impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::fifo_conflicts(&self) -> impl core::iter::traits::iterator::Iterator<Item = (usize, &str)>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
 impl core::cmp::Eq for tapa_ir::task::Task

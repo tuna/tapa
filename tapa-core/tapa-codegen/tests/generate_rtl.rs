@@ -883,6 +883,43 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
     fifo_state(depth, "", &[Channel("fifo_0", "out_data", "in_data", data)])
 }
 
+/// A numbered lane and a literal name can have the same RTL spelling.
+/// The physical projection must distinguish them before assigning routes.
+#[test]
+fn indexed_and_literal_fifos_keep_both_ends_of_each_queue() {
+    let word = token("int", 32);
+    let channels = [
+        Channel("q_0", "send", "receive", word),
+        Channel("q[0]", "push", "pop", word),
+    ];
+    let mut state = fifo_state(2, "", &channels);
+    let flat = tapa_ir::flatten(&state.design).unwrap();
+    add_top_pin(&mut state, "input wire __tapa_q1_fifo");
+    rtl_file(&generate_manifest(&mut state), "top.v").assert_contains(&[
+        ") q_0_fifo (",
+        "input wire __tapa_q1_fifo",
+        ") __tapa__q1_fifo (",
+        ".pop_dout(__tapa__q0_dout)",
+        ".push_din(__tapa__q0_din)",
+        ".receive_dout(__tapa__q1_dout)",
+        ".send_din(__tapa__q1_din)",
+    ]);
+
+    // A supplied plan requires distinct physical keys up front.
+    state.floorplan = Some(common::empty_floorplan((2, 3)));
+    reject_preserving_modules(state, &["instance name `q_0_fifo`"]);
+
+    let top = &flat.tasks["top"];
+    assert!(top.fifos.contains_key("q[0]_top"));
+    let private = "__tapa_fifo_1_q_0_top";
+    assert!(top.fifos.contains_key(private));
+    assert_eq!(
+        top.tasks["consumer"][0].args["receive"].name(),
+        Some(private)
+    );
+    assert_eq!(top.tasks["producer"][0].args["send"].name(), Some(private));
+}
+
 /// A custom frame producer can address a wider memory than the default
 /// computed from the frame length. Its port sets the local address wire.
 #[test]

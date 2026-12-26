@@ -112,7 +112,16 @@ fn plan_children<'a>(
     }
     let source = interfaces.get(task_name);
     let rings = if top { graph.rings() } else { Vec::new() };
-    let wires = wire_names(task, source, &instances, &streams, rings);
+    let mut wires = wire_names(task, source, &instances, &streams, rings);
+    // A placed top already has distinct physical keys from flattening.
+    // Moving a named instance here would invalidate supplied constraints.
+    if !top || interfaces.floorplan.is_none() {
+        for (_, name) in task.fifo_conflicts() {
+            if let Some(bundle) = wires.streams.get_mut(name) {
+                bundle.rename_storage = true;
+            }
+        }
+    }
     Ok((wires, streams))
 }
 

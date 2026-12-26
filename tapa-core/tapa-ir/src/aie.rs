@@ -1628,7 +1628,7 @@ type PinNames = BTreeMap<String, String>;
 /// Resolve lifted crossings after the movers join. Keep source bindings
 /// for ambiguous public pins, including depthless FIFOs without ports.
 fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
-    use crate::port::{channel_index, private_prefix, sanitize_array_name};
+    use crate::port::{channel_index, sanitize_array_name};
     if aliases.is_empty() {
         return;
     }
@@ -1656,29 +1656,11 @@ fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
         }
     }
 
-    // Give conflicting or unrepresentable local FIFOs private wire names.
-    let calls = top
-        .invocations()
-        .map(|(def, i, call)| sanitize_identifier_name(&call.canonical_name(def, i)));
-    let wires = top.fifos.keys().map(|n| rtl_array_name(n));
-    let pins = ports.keys().map(|s| Cow::Borrowed(s.as_str()));
-    let fixed = calls.map(Cow::Owned).chain(wires).chain(pins);
-    let prefix = private_prefix("__tapa_fifo_", fixed);
-    for (i, (raw, fifo)) in std::mem::take(&mut top.fifos).into_iter().enumerate() {
-        let pin = rtl_identifier(&raw);
-        if fifo.depth.is_some() && (pin != rtl_array_name(&raw) || ports.contains_key(&raw)) {
-            aliases.insert(raw.clone(), format!("{prefix}{i}_{pin}"));
-        }
-        top.fifos
-            .insert(aliases.get(&raw).cloned().unwrap_or(raw), fifo);
-    }
-    for call in top.tasks.values_mut().flatten() {
-        for arg in call.args.values_mut() {
-            if let Some(name) = arg.stream_endpoint().and_then(|(n, _)| aliases.get(n)) {
-                arg.arg = ArgSource::Name(name.clone());
-            }
-        }
-    }
+    let renamed = top
+        .local_fifos()
+        .filter(|&(_, raw)| rtl_identifier(raw) != rtl_array_name(raw) || ports.contains_key(raw));
+    top.assign_fifo_names(&mut aliases, renamed);
+    top.rename_fifos(aliases);
 }
 
 /// Forward references to the original top argument or invoke-site constant

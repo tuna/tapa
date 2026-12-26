@@ -9,12 +9,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Borrow;
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::borrow::{Borrow, Cow};
+use std::collections::{btree_map::Entry, BTreeMap, HashSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
+use crate::port::{private_prefix, rtl_array_name, rtl_identifier, sanitize_identifier_name};
 use crate::task::{visit_instances, Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -192,7 +193,7 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 /// Reject missing definitions, a leaf top, a leaf invoking children, a cyclic
 /// hierarchy, a missing reference for a bound internal FIFO end, unrepresentable
 /// occurrence indices, allocation failure for the instance lists, and
-/// distinct FIFOs with the same flat name.
+/// distinct FIFOs with the same logical flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
     let top_def = graph
@@ -278,6 +279,11 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         },
     )?;
 
+    // Placement and routes keep the physical FIFO's key, even when a
+    // saved floorplan is rendered without the original graph.
+    let mut aliases = BTreeMap::new();
+    top.assign_fifo_names(&mut aliases, top.fifo_conflicts());
+    top.rename_fifos(aliases);
     backfill_endpoints(&mut top);
     new_tasks.insert(top_name.clone(), top);
 
@@ -406,6 +412,88 @@ pub(crate) fn expand(
         }
     }
     Ok(())
+}
+
+impl Task {
+    /// Internal queues by ordinal in the complete FIFO map.
+    pub(crate) fn local_fifos(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.fifos
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, fifo))| fifo.depth.map(|_| (i, name.as_str())))
+    }
+
+    /// Internal queues whose default storage name belongs to an earlier
+    /// lane, with their ordinals in the complete FIFO map. Keep the
+    /// indexed lane, as for a numbered memory port.
+    pub fn fifo_conflicts(&self) -> impl Iterator<Item = (usize, &str)> {
+        // No need to index even a large array unless another base can
+        // contain a collapsed subscript before its own optional '['.
+        let possible = self.fifos.keys().any(|name| {
+            name.as_bytes()
+                .windows(2)
+                .take_while(|w| w[0] != b'[')
+                .any(|w| matches!(w, [b'_', b'0'..=b'9']))
+        });
+        let mut lanes = HashSet::new();
+        // The first differing character is '[' or '_', in that order
+        // in the FIFO map. Only indexed names can win a collision.
+        self.local_fifos().filter(move |(_, name)| {
+            possible
+                && match rtl_array_name(name) {
+                    Cow::Owned(stem) => !lanes.insert(stem),
+                    Cow::Borrowed(stem) => lanes.contains(stem),
+                }
+        })
+    }
+
+    /// Reserve the whole storage family, including frame halves and
+    /// crossing pipelines. Only conflicts need a private prefix.
+    pub(crate) fn assign_fifo_names<'a>(
+        &self,
+        aliases: &mut BTreeMap<String, String>,
+        renamed: impl Iterator<Item = (usize, &'a str)>,
+    ) {
+        let prefix = std::cell::LazyCell::new(|| {
+            let calls = self.invocations().map(|(def, i, call)| {
+                Cow::Owned(sanitize_identifier_name(&call.canonical_name(def, i)))
+            });
+            let pins = self
+                .ports
+                .iter()
+                .map(|p| p.name.as_str())
+                .chain(self.fifos.keys().map(String::as_str))
+                .chain(self.arguments().filter_map(|(_, _, arg)| arg.name()))
+                .map(rtl_array_name);
+            private_prefix("__tapa_fifo_", calls.chain(pins))
+        });
+        for (i, raw) in renamed {
+            aliases.insert(
+                raw.to_owned(),
+                format!("{}{i}_{}", *prefix, rtl_identifier(raw)),
+            );
+        }
+    }
+
+    /// Rebind both ends before moving declarations. A replacement can
+    /// reuse a spelling vacated by a different stream.
+    pub(crate) fn rename_fifos(&mut self, aliases: BTreeMap<String, String>) {
+        if aliases.is_empty() {
+            return;
+        }
+        for call in self.tasks.values_mut().flatten() {
+            for arg in call.args.values_mut() {
+                if let Some(name) = arg.stream_endpoint().and_then(|(n, _)| aliases.get(n)) {
+                    arg.arg = ArgSource::Name(name.clone());
+                }
+            }
+        }
+        let moved: Vec<_> = aliases
+            .into_iter()
+            .filter_map(|(old, new)| Some((new, self.fifos.remove(&old)?)))
+            .collect();
+        self.fifos.extend(moved);
+    }
 }
 
 /// Use the same naming rule when lifting declarations and resolving arguments.
