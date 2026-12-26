@@ -247,23 +247,35 @@ fn validate_limit(kind: &'static str, value: f64, allow_zero: bool) -> Result<()
 /// Resolve every region's capacity once, failing on a region the device model
 /// does not cover.
 fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets, IlpError> {
-    regions
-        .iter()
-        .map(|region| {
-            let area = device
-                .island_area(region)
-                .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-            Ok((
-                *region,
-                RegionBudget {
-                    area,
-                    nmus: device.region_nmus(region),
-                    has_fabric: device.region_has_fabric(region),
-                    centroid: centroid_quarters(device, region)?,
-                },
-            ))
-        })
-        .collect()
+    let mut budgets = RegionBudgets::new();
+    for &region in regions {
+        let invalid = || IlpError::InvalidRegion(region.region_name());
+        let mut cells = region.slot_coors().map(|(x, y)| device.slot(x, y));
+        let dl = cells.next().flatten().ok_or_else(invalid)?;
+        let mut ur = dl;
+        let mut area = dl.area;
+        let mut nmus = u64::from(dl.nmus);
+        let mut has_fabric = dl.has_fabric();
+        for slot in cells {
+            ur = slot.ok_or_else(invalid)?;
+            area = area.checked_add(ur.area).ok_or_else(invalid)?;
+            nmus += u64::from(ur.nmus);
+            has_fabric |= ur.has_fabric();
+        }
+        // Row-major iteration starts and ends at opposite corners.
+        // Quarter units preserve half-integral midpoints and anchor offsets.
+        let budget = RegionBudget {
+            area,
+            nmus,
+            has_fabric,
+            centroid: (
+                2 * (dl.centroid_x + ur.centroid_x),
+                2 * (dl.centroid_y + ur.centroid_y),
+            ),
+        };
+        budgets.insert(region, budget);
+    }
+    Ok(budgets)
 }
 
 fn atomic_regions(device: &Device) -> Vec<Coor> {
@@ -811,21 +823,6 @@ impl CapacityRows<'_> {
             limit(format!("cut_{}_capacity", cut.name), expr, cut.capacity);
         }
     }
-}
-
-/// Four times the exact midpoint, preserving quarter-unit physical anchor
-/// offsets until the final LP coefficient conversion.
-fn centroid_quarters(device: &Device, region: &Coor) -> Result<(i64, i64), IlpError> {
-    let dl = device
-        .slot(region.dl_x, region.dl_y)
-        .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-    let ur = device
-        .slot(region.ur_x, region.ur_y)
-        .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?;
-    Ok((
-        2 * (dl.centroid_x + ur.centroid_x),
-        2 * (dl.centroid_y + ur.centroid_y),
-    ))
 }
 
 #[cfg(test)]
