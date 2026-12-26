@@ -11,9 +11,9 @@ use std::path::Path;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::aie::package::{HostStream, ScalarArg, TopArguments};
-use tapa_ir::{AiePartition, AieStreamKind, Graph, TopFrames};
+use tapa_ir::{AiePartition, AieStreamKind, ClockPeriod, Graph, TopFrames};
 use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource, SimMain};
-use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice};
+use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
 
 use crate::error::{CliError, Result};
 use crate::tapacc::discover::{find_resource, Resource};
@@ -156,6 +156,21 @@ fn write_graph_files(
     }
     fs::create_dir_all(dir.join("data"))?;
     Ok(())
+}
+
+/// Hardware and simulation graphs run their PLIOs at the PL clock.
+pub fn compile_job(
+    graph_dir: Utf8PathBuf,
+    target: AieTarget,
+    device: AieDevice,
+    clock: Option<ClockPeriod>,
+) -> AieCompileJob {
+    AieCompileJob::builder()
+        .graph_dir(graph_dir)
+        .target(target)
+        .device(device)
+        .pl_freq_mhz(clock.map(|period| 1000.0 / period.nanoseconds()))
+        .build()
 }
 
 /// Render the graph with the same settings the compiler will use and

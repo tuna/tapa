@@ -208,18 +208,18 @@ fn build_aie(
     partition: &tapa_ir::AiePartition,
     clock_period: ClockPeriod,
 ) -> Result<AieSection> {
-    use crate::aie::{device, dir, kernel_args, prepare};
-    use tapa_xilinx::tools::aie::{pl_control, AieCompileJob, AieTarget};
+    use crate::aie::{compile_job, device, dir, kernel_args, prepare};
+    use tapa_xilinx::tools::aie::{pl_control, AieTarget};
 
     let ports = kernel_args(kernel)?;
     let platform = args.platform.as_deref();
-    let mut job = AieCompileJob::builder()
-        .graph_dir(dir(&ctx.work_dir, "hw"))
-        .target(AieTarget::Hw)
-        .device(device(platform, args.part_num.as_deref())?)
-        .pl_freq_mhz(Some(1000.0 / clock_period.nanoseconds()))
-        .pl_control(platform.is_some_and(pl_control::required))
-        .build();
+    let mut job = compile_job(
+        dir(&ctx.work_dir, "hw"),
+        AieTarget::Hw,
+        device(platform, args.part_num.as_deref())?,
+        Some(clock_period),
+    );
+    job.pl_control = platform.is_some_and(pl_control::required);
     prepare(&ctx.work_dir, graph, partition, &ports, &mut job, None)?;
     log::info!(
         "compiling {} AI Engine kernel(s) into {}",

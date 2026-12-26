@@ -11,14 +11,15 @@
 use std::path::Path;
 
 use tapa_ir::aie::package::{AieSimulation, Manifest, MANIFEST};
-use tapa_ir::{AiePartition, ClockPeriod, Graph};
+use tapa_ir::{AiePartition, Graph};
 use tapa_xilinx::tools::aie::graph::SimMain;
-use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
+use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
-use crate::aie::{device, host_streams, kernel_args, prepare, BUILD_MARKER};
+use crate::aie::{compile_job, device, host_streams, kernel_args, prepare, BUILD_MARKER};
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::steps::synth::platform_info;
+use crate::util::utf8;
 
 /// The simulator a package is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -66,7 +67,11 @@ pub fn package(
     let args = kernel_args(projected.as_ref().unwrap_or(graph))?;
     let (plios, gmios) = host_streams(&partition, &args)?;
     let host_tasks = partition.host_tasks(graph)?;
-    let mut job = simulator_graph_build(sim, &output, device, synth.clock_period);
+    let (target, simulator) = match sim {
+        AieSim::X86sim => (AieTarget::X86sim, AieSimulation::Live),
+        AieSim::Aiesim => (AieTarget::Hw, AieSimulation::Replay),
+    };
+    let mut job = compile_job(utf8(&output), target, device, synth.clock_period);
     let runtime_parameters = prepare(
         &ctx.work_dir,
         graph,
@@ -84,10 +89,7 @@ pub fn package(
         tapa_xilinx::tools::aie::report::read_mapping(&job, &partition)?;
     }
     let manifest = Manifest {
-        simulator: match sim {
-            AieSim::X86sim => AieSimulation::Live,
-            AieSim::Aiesim => AieSimulation::Replay,
-        },
+        simulator,
         runtime_parameters,
         plios,
         gmios,
@@ -98,23 +100,6 @@ pub fn package(
     std::fs::write(output.join(MANIFEST), text)?;
     log::info!("AI Engine {sim:?} package written to {}", output.display());
     Ok(())
-}
-
-fn simulator_graph_build(
-    sim: AieSim,
-    output: &Path,
-    device: AieDevice,
-    clock_period: Option<ClockPeriod>,
-) -> AieCompileJob {
-    AieCompileJob::builder()
-        .graph_dir(crate::util::utf8(output))
-        .target(match sim {
-            AieSim::X86sim => AieTarget::X86sim,
-            AieSim::Aiesim => AieTarget::Hw,
-        })
-        .device(device)
-        .pl_freq_mhz(clock_period.map(|period| 1000.0 / period.nanoseconds()))
-        .build()
 }
 
 /// The build wipes its directory, so it may only replace what a build wrote:
@@ -140,11 +125,11 @@ mod tests {
 
     #[test]
     fn explicit_clock_sets_the_simulator_graph_plio_frequency() {
-        let build = simulator_graph_build(
-            AieSim::X86sim,
-            Path::new("package"),
+        let build = compile_job(
+            "package".into(),
+            AieTarget::X86sim,
             AieDevice::Part("xcvc1902-test".to_string()),
-            Some(ClockPeriod::from_picoseconds(3_200)),
+            Some(tapa_ir::ClockPeriod::from_picoseconds(3_200)),
         );
         assert_eq!(build.pl_freq_mhz, Some(312.5));
     }
