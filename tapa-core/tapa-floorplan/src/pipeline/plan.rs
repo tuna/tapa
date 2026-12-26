@@ -1084,9 +1084,11 @@ mod tests {
             "../../../tapa-codegen/assets/verilog/relay_station.v"
         ));
         assert!(relay.contains(concat!(
-            "fifo#(.DATA_WIDTH(DATA_WIDTH),.ADDR_WIDTH(ADDR_WIDTH),.DEPTH(DEPTH),",
-            ".EARLY_BACKPRESSURE(1),.GRACE_PERIOD(GRACE_PERIOD))storage("
+            "`defineTAPA_RELAY_STORAGE\\",
+            ".DATA_WIDTH(DATA_WIDTH),.ADDR_WIDTH(ADDR_WIDTH),.DEPTH(DEPTH),\\",
+            ".EARLY_BACKPRESSURE(1),.GRACE_PERIOD(GRACE_PERIOD)"
         )));
+        assert!(relay.contains("fifo#(`TAPA_RELAY_STORAGE)storage("));
         let fifo = squeeze(include_str!("../../../tapa-codegen/assets/verilog/fifo.v"));
         assert!(fifo.contains("if(DEPTH==1&&EARLY_BACKPRESSURE==0)begin:d1fifo_fwd#("));
         assert!(fifo.contains(concat!(
