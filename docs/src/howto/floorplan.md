@@ -1,63 +1,34 @@
-# Floorplan for Timing Closure
+<a id="floorplan-for-timing-closure"></a>
 
-Use `tapa floorplan` to improve clock frequency on a supported multi-SLR FPGA.
-It places tasks, balances their resource use, and adds pipelining where signals
-cross SLR boundaries.
+# Floorplan a design for timing closure
 
-Floorplanning is optional. It is most useful when implementation reports show
-cross-SLR timing failures or routing congestion. It does not fix incorrect
-functionality or a long combinational path inside one task, and it is not
-needed when the design already meets timing.
+A floorplan assigns tasks to physical regions of the FPGA. TAPA balances
+resource use and inserts pipeline registers on routes that cross super
+logic regions (SLRs). Use this when implementation reports show congestion
+or a long path **between** regions. For a slow path inside one HLS task,
+first [inspect the loop schedule](performance-tuning.md).
+
+This guide takes [VecAdd on a U55C](../start/full-compilation.md) from
+synthesized RTL to a tested package with placement constraints. You can
+stop after cosimulation, measure one plan, or explore several in parallel.
 
 ## Prerequisites
 
-- A functionally correct design; run software simulation first.
-- A work directory produced by `tapa analyze` and `tapa synth`.
-- The `cbc` solver on `PATH` for planning. See
-  [Install CBC](../start/installation.md#install-cbc).
-- A [supported device and platform](../reference/cli.md#supported-devices).
-- For a kernel with direct M-AXI ports: synthesis with the exact supported
-  `--platform`, plus a connectivity file assigning every port to a memory bank.
-- For `--run-impl` or `--dse`: the `xilinx-vitis` or `xilinx-slash` target,
-  and the matching toolchain — Vitis/Vivado with a platform the installed
-  `v++` accepts, or SLASH's `slashkit` with the V80 static shell for
-  `slash_v80_service` or `slash_v80_compute` (see [Alveo V80 with SLASH](v80.md)).
-
-For tighter designs, consider `tapa synth --enable-synth-util` before
-floorplanning. It provides more accurate per-task resource estimates at the
-cost of an additional Vivado synthesis run per task.
-
-## Basic workflow
-
-`tapa compile` does not run the floorplan step. Run the stages separately so
-you can insert it between synthesis and packaging:
-
-```bash
-tapa --work-dir work.out analyze \
-  --top VecAdd \
-  -f vadd.cpp
-
-tapa --work-dir work.out synth \
-  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
-  --clock-period 3.33
-
-tapa --work-dir work.out floorplan \
-  --connectivity connectivity.ini
-
-tapa --work-dir work.out pack \
-  -o vecadd.xo
-```
-
-If you already ran `tapa compile` in this work directory, analysis and
-synthesis are complete: run only `floorplan` followed by `pack`. If you change
-sources or rerun `synth`, run `floorplan` again before `pack`.
+- Get a passing [software run](../start/first-run.md). Keep the `vadd`
+  executable, kernel and header in the same folder.
+- [Install CBC](../start/installation.md#install-cbc) on the planning host.
+  Check `command -v cbc`.
+- Choose a [supported device](../reference/cli.md#supported-devices).
+  For a design with direct M-AXI ports, synthesize with the exact supported
+  `--platform` and provide the memory assignments below.
+- For implementation, use `xilinx-vitis` with a platform accepted by
+  `v++`, or `xilinx-slash` with `slashkit` and the matching V80 static
+  shell (`slash_v80_service` or `slash_v80_compute`).
 
 ## Assign memory banks
 
-For this example, `connectivity.ini` assigns VecAdd's three direct M-AXI
-parameters to separate HBM banks. On the V80 the same role is played by
-slashkit's own configuration (`nk=`/`sp=`), described in
-[Alveo V80 with SLASH](v80.md#the-slash-configuration):
+In `vadd/`, create `connectivity.ini`. Give the two readers and the writer
+separate HBM banks.
 
 ```ini
 [connectivity]
@@ -66,41 +37,73 @@ sp=VecAdd.b:HBM[1]
 sp=VecAdd.c:HBM[2]
 ```
 
-Use `<top-task>.<parameter>` with the names from your C++ signature. For a
-`tapa::mmaps<T, N>` parameter, use indices such as `Bandwidth.chan[0]`.
-Provide one assignment for every direct M-AXI port. A design without direct
-M-AXI ports does not need this file.
+Use `<top-task>.<parameter>` exactly as in the C++ signature. For
+`tapa::mmaps<T, N>`, index each port separately, as in `Bandwidth.chan[0]`.
+Cover every direct M-AXI port. Omit the file if there are none. On a V80,
+use [the SLASH configuration](v80.md#the-slash-configuration).
+
+## Basic workflow
+
+**Already compiled VecAdd with the U55C platform?** Reuse `work.out` and
+skip to the `floorplan` command below. Otherwise run the stages explicitly.
+The `compile` shortcut goes straight from synthesis to packaging.
+
+```bash
+tapa -w work.out analyze --top VecAdd -f vadd.cpp
+tapa -w work.out synth \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
+  --clock-period 3.33
+```
+
+For tight designs, add `--enable-synth-util` to `synth` to measure
+utilization with an extra Vivado synthesis pass for each selected task.
+
+```bash
+tapa -w work.out floorplan --connectivity connectivity.ini
+tapa -w work.out pack -o vecadd-planned.xo
+```
+
+Check for `work.out/floorplan.xdc` and the staged copy of your input,
+`work.out/floorplan-connectivity.ini`. Keep them with this build. After
+editing the kernel, repeat analysis and synthesis. After every synthesis,
+repeat planning and packaging.
 
 ## Start with the defaults
 
-The default options are a good first plan:
+| Option | Default | When to adjust |
+|---|---|---|
+| `--partition-strategy` | `auto` | Let TAPA choose the placement strategy for the first run. |
+| `--pp-scheme` | `double` | Try `single` if the pipeline registers use too many resources. |
+| `--usage-limit` | `0.7` | Set the initial per-slot resource target. The planner may raise an infeasible target. |
+| `--max-seconds` | `600` | Raise this for a slow solve. One plan can require several solves. |
 
-- `--partition-strategy auto` selects the placement strategy.
-- `--pp-scheme double` controls pipelining across SLR crossings.
-- `--usage-limit 0.7` is the initial per-slot resource target; the planner may
-  raise it when the target is infeasible.
-- `--max-seconds 600` limits each planning solve, not the total runtime of the
-  whole floorplan step.
-
-If pipelining consumes too many resources, try `--pp-scheme single`. If a
-planning solve needs more time, increase `--max-seconds`. See the
-[`tapa floorplan` CLI reference](../reference/cli.md#tapa-floorplan) for all
-options.
+See [all planning flags](../reference/cli.md#tapa-floorplan).
 
 ## Package and validate
 
-`floorplan` writes `floorplan.xdc` and stages a verbatim copy of the
-connectivity file as `floorplan-connectivity.ini` in the work directory.
-`pack` packages the floorplanned RTL but not these constraints; pass both to
-`tapa link`:
+Check that the additional pipeline stages preserve the result. With
+Vivado xsim available, run the same input as before.
 
 ```bash
-tapa --work-dir work.out link \
-  --package vecadd.xo \
+./vadd --bitstream=vecadd-planned.xo 1000
+```
+
+Look for `PASS!` or use [Verilator](fast-cosim.md) for this check.
+Cosimulation checks functionality. To measure clock frequency, run
+implementation and read the timing report.
+
+The package contains the planned RTL. Supply its two accompanying files
+when you link for hardware. Skip this manual link if you plan to run
+`--run-impl` or `--dse` below.
+
+```bash
+tapa -w work.out link --package vecadd-planned.xo \
   --floorplan-xdc work.out/floorplan.xdc \
   --connectivity work.out/floorplan-connectivity.ini \
-  -o vecadd.xclbin
+  -o vecadd-planned.xclbin
 ```
+
+### How the planner accounts for interfaces
 
 For `xilinx-slash`, `link` inserts Full register slices on each HBM interface
 selected by the connectivity map, then registers a generated pre-place script
@@ -121,16 +124,11 @@ gets its own copy of the channel's banks and only the element stream crosses
 (see [Streams](../concepts/streams.md)); the planner charges the banks to
 every frame-port end.
 
-Pipelining can add latency across SLR boundaries but should not change the
-results. Run fast cosimulation again to check functionality. Fast cosim does
-not measure achieved Fmax; use the implementation timing report or on-board
-measurements for that.
-
 ## Measure a plan with `--run-impl`
 
-Planning alone does not prove that the design closes timing. To package one
-plan and run the device's implementation backend (`v++ --link` on U-series,
-SLASH on V80) for feedback:
+To package one plan and run hardware implementation in a single step, use
+the device's implementation backend (`v++ --link` on U-series, SLASH
+on V80). Allow time for place and route.
 
 ```bash
 tapa --work-dir work.out floorplan \
@@ -139,13 +137,15 @@ tapa --work-dir work.out floorplan \
   --vivado-threads 2
 ```
 
-Review:
+Look in `work.out/` for three results.
 
-- `work.out/floorplan-metrics.json` for the selected plan's utilization and
-  achieved frequency.
-- `work.out/floorplan-timing.rpt` for the post-implementation timing details.
-- `work.out/floorplan.xclbin` (Vitis) or `work.out/floorplan.vbin` (SLASH),
-  the implemented bitstream of the measured plan.
+| File | What to read |
+|---|---|
+| `floorplan-metrics.json` | Utilization and achieved clock frequency for the selected plan |
+| `floorplan-timing.rpt` | The post-implementation critical paths |
+| `floorplan.xclbin` or `floorplan.vbin` | Hardware bitstream for Vitis or SLASH, respectively |
+
+### How a candidate is selected
 
 Every Vitis candidate must meet setup timing to enter the ranking. SLASH
 ranks by achieved frequency even when the requested clock was missed.
@@ -163,15 +163,14 @@ its PL kernel with the compiled AI Engine graph and packages the resulting
 XSA. Both mixed designs and SLASH complete hardware implementation during
 exploration, so the winner needs no additional link.
 
-If implementation fails inside one task's combinational logic, change the HLS
-source rather than increasing floorplan effort. Add pipelining or split the
-operation across cycles, then rerun synthesis and floorplanning.
+If a critical path lies inside one task's combinational logic, pipeline
+that operation or split it across cycles. Rerun synthesis and floorplanning.
 
 ## Explore plans with `--dse`
 
-Design-space exploration sweeps utilization targets and keeps the candidate
-with the highest measured frequency. The ranking backend is the device's own:
-`v++ --link` on U-series boards, SLASH on the V80:
+To compare utilization limits, run design-space exploration (DSE).
+Each candidate goes through the device's implementation backend. The
+highest measured frequency among eligible candidates wins.
 
 ```bash
 tapa --work-dir work.out floorplan \
@@ -185,7 +184,7 @@ tapa --work-dir work.out floorplan \
 ```
 
 The sweep starts at `--dse-max` and moves toward `--dse-min`.
-`--dse-jobs` limits concurrent package/link jobs; `--vivado-threads` controls
+`--dse-jobs` limits concurrent package/link jobs. `--vivado-threads` controls
 Vivado synthesis parallelism within each job. Increasing either can
 substantially increase memory use. Each worker writes diagnostics in its
 own `dse/candidate_NNN/` directory as it finishes. On VCK5000 the workers
@@ -207,9 +206,9 @@ remote machine. See [Remote Execution](remote-execution.md).
 |---|---|
 | `no floorplan device table matches ...` | Use a supported device family and, for direct M-AXI, its exact platform. |
 | External memory requires a platform | Rerun `synth` with the exact supported `--platform`, then rerun `floorplan`. |
-| `platform ... does not match floorplan device platform ...` | The device table was built for another shell of that part; synthesize with the platform listed under [supported devices](../reference/cli.md#supported-devices). |
+| `platform ... does not match floorplan device platform ...` | The device table was built for another shell of that part. Synthesize with the platform listed under [supported devices](../reference/cli.md#supported-devices). |
 | Connectivity is missing or incomplete | Add one `sp=` assignment per direct M-AXI port and check top-task and parameter spelling. |
 | Planning is infeasible | Review per-task area, try `--pp-scheme single`, and consider `--enable-synth-util` for better estimates. |
-| Planning times out | Increase `--max-seconds`; it applies per solve rather than to the whole step. |
-| Timing still fails within a task | Restructure that task in HLS. Floorplanning addresses placement and routing, not logic depth. |
-| Results differ after floorplanning | Rerun fast cosim. Then check custom RTL and protocol correctness; floorplanning should add latency, not change values. |
+| Planning times out | Increase `--max-seconds`. It applies to each solve. |
+| Timing still fails within a task | Restructure that task in HLS. Floorplanning addresses placement and routing. |
+| Results differ after floorplanning | Rerun fast cosim. Then check custom RTL and protocol correctness. The extra latency should preserve the values. |
