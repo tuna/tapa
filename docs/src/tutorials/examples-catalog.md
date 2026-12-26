@@ -29,8 +29,12 @@ and prints `PASS!` on success.
 | [fft2d](https://github.com/tuna/tapa/tree/main/tests/apps/fft2d) | Two-dimensional FFT | Frame ports carry 32 × 32 complex matrices. Explore the optional AI Engine path after simulation. | `./fft2d` |
 | [gemv](https://github.com/tuna/tapa/tree/main/tests/apps/gemv) | Matrix-vector multiplication | Replicated processing elements access high-bandwidth memory through `hmap`. | `./gemv` |
 | [graph](https://github.com/tuna/tapa/tree/main/tests/apps/graph) | Graph traversal | Partition the supplied edge list and process it with task-local buffers. | `./graph graph.txt` |
-| [jacobi](https://github.com/tuna/tapa/tree/main/tests/apps/jacobi) | Jacobi stencil | See how `close()` marks the end of a transaction between stencil stages. | `./jacobi` |
+| [jacobi](https://github.com/tuna/tapa/tree/main/tests/apps/jacobi) | Jacobi stencil | See how `close()` marks the end of a transaction between stencil stages. | `TAPA_CONCURRENCY=1 ./jacobi` |
 | [network](https://github.com/tuna/tapa/tree/main/tests/apps/network) | Packet switching | Detached tasks inspect packets with `peek` before forwarding them through a switch. | `./network` |
+
+Jacobi exchanges many small messages. Using [one Linux worker](../howto/software-simulation.md#reproduce-an-ordering-problem)
+can reduce scheduling overhead on a busy host. The tasks still run
+concurrently and block on their streams.
 
 The `bandwidth` host prints a rate in software simulation. Measure on
 the target board for hardware bandwidth.
