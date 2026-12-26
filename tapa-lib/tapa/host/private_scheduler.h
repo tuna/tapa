@@ -102,15 +102,8 @@ class thread_pool {
  public:
   thread_pool() {
     ensure_split_stack_runtime_ready();
-    size_t worker_count;
-    if (auto concurrency = getenv("TAPA_CONCURRENCY")) {
-      // Below one, as when it does not parse, falls back to one below.
-      worker_count = std::max(atoi(concurrency), 0);
-    } else {
-      worker_count = get_physical_core_count();
-    }
-    if (worker_count == 0) worker_count = 1;
-    for (size_t i = 0; i < worker_count; ++i) {
+    const int count = get_worker_count(std::getenv("TAPA_CONCURRENCY"));
+    for (int i = 0; i < count; ++i) {
       workers.emplace_back([this] {
         unique_lock lock(worker_mtx);
         if (--joined_tasks == 0) wait_cv.notify_all();

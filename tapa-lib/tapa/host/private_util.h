@@ -24,4 +24,7 @@ int count_physical_cores(std::istream& cpuinfo,
 // cpuset or a batch scheduler's allocation, only the cores it was given.
 int get_physical_core_count();
 
+// TAPA_CONCURRENCY selects the worker count. Null selects the core count.
+int get_worker_count(const char* concurrency);
+
 }  // namespace tapa::internal

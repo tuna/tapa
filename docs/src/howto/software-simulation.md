@@ -40,13 +40,15 @@ TAPA_CONCURRENCY=1 ./vadd
 ```
 
 ```admonish note
-`TAPA_CONCURRENCY` defaults to the physical CPU cores the process may run
-on: under `taskset` or a batch scheduler's allocation, only those. A value
-below 1 means 1. Set it to `1` for a simpler scheduling interleaving at the
-cost of simulation speed. One
-worker still interleaves tasks at blocking points; it does not run each task
-to completion. On macOS the host library runs each task on a thread of its
-own and ignores `TAPA_CONCURRENCY`.
+When `TAPA_CONCURRENCY` is unset, the runtime uses one worker per physical
+CPU core available to the process, respecting `taskset` and batch scheduler
+allocations. When set, the runtime reads the decimal prefix after optional
+whitespace and an optional sign.
+A missing number, a value below 1 or a value above `INT_MAX` selects one
+worker. Set it to `1` for simpler scheduling at the cost of simulation
+speed. One worker still interleaves tasks at blocking points. On macOS
+the host library runs each task on a thread of its own and ignores
+`TAPA_CONCURRENCY`.
 ```
 
 ## Expected output

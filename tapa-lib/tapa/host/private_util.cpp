@@ -4,6 +4,8 @@
 
 #include "tapa/host/private_util.h"
 
+#include <climits>
+#include <cstdlib>
 #include <functional>
 #include <istream>
 #include <set>
@@ -82,6 +84,13 @@ int get_physical_core_count() {
   if (masked) return CPU_COUNT(&mask);
   return std::thread::hardware_concurrency();
 #endif
+}
+
+int get_worker_count(const char* concurrency) {
+  // Keep the decimal prefix accepted by atoi, but check it before narrowing.
+  const auto count = concurrency ? std::strtoll(concurrency, nullptr, 10)
+                                 : get_physical_core_count();
+  return count > 0 && count <= INT_MAX ? static_cast<int>(count) : 1;
 }
 
 }  // namespace tapa::internal

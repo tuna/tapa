@@ -10,6 +10,13 @@
 namespace tapa::internal {
 namespace {
 
+TEST(WorkerCount, ChecksTheDecimalPrefixBeforeNarrowing) {
+  // Both out-of-range values have a low 32-bit word of two.
+  EXPECT_EQ(get_worker_count("-4294967294"), 1);
+  EXPECT_EQ(get_worker_count("4294967298"), 1);
+  EXPECT_EQ(get_worker_count(" +2workers"), 2);
+}
+
 // Software simulation runs a coroutine worker per core by default; confined
 // to one CPU (as a batch scheduler's allocation confines it), it must not
 // start one per core of the whole machine.
