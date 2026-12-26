@@ -1,0 +1,108 @@
+{% from "icons.html" import icon, command, copy %}
+{% macro doc(path="") -%}
+{{ docs }}{% if path %}{{ path }}{{ ".html" if rtd else "/" }}{% endif %}
+{%- endmacro %}
+{% macro brand() %}
+<a class="brand" href="{{ home }}" aria-label="TAPA home">
+  <img src="{{ assets }}mark.svg" width="34" height="33" alt="">TAPA
+</a>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }}{% if page != "index" %} · TAPA{% endif %}</title>
+  <meta name="description" content="{{ description }}">
+  {% if page == '404' %}<meta name="robots" content="noindex">
+  {% else %}<link rel="canonical" href="{{ origin }}{{ canonical }}">
+  {% endif %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="TAPA">
+  <meta property="og:title" content="{{ title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:url" content="{{ origin }}{{ canonical }}">
+  <meta property="og:image" content="{{ origin }}/assets/social.png">
+  <meta property="og:image:alt" content="TAPA — Task-parallel C++ for FPGAs">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="{{ assets }}mark.svg" type="image/svg+xml">
+  <link rel="preload" href="{{ assets }}geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ assets }}base.css">
+  <link rel="stylesheet" href="{{ assets }}{{ 'manual' if page == 'chapter' else 'site' }}.css">
+  <script src="{{ assets }}theme.js"></script>
+  <script src="{{ assets }}ui.js" defer></script>
+</head>
+<body class="page-{{ page }}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="header">
+  <div class="header-row wrap">
+    {{ brand() }}
+    <nav id="primary" class="primary" aria-label="Main">
+      {% for name, link, id in [('Docs', docs, 'chapter'), ('Examples', home+'examples/', 'examples'), ('Research', home+'research/', 'research'), ('Releases', home+'releases/', 'releases')] %}
+      <a href="{{ link }}"{% if page == id %} aria-current="page"{% endif %}>{{ name }}</a>
+      {% endfor %}
+      <a class="mobile-only" href="{{ doc('start/installation') }}">Install TAPA</a>
+    </nav>
+    <div class="utilities">
+      <button class="search-launch" type="button" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" hidden>
+        {{ icon('search', 17) }} <span>Search docs</span> <kbd>Ctrl K</kbd>
+      </button>
+      <a class="github" href="{{ github }}" aria-label="TAPA on GitHub">{{ icon('github',20) }}<span>GitHub</span>{{ icon('external',13) }}</a>
+      <button class="icon-button theme" type="button" aria-label="Toggle color theme" hidden>{{ icon('sun',20) }}{{ icon('moon',20) }}</button>
+      <button class="icon-button menu-toggle mobile-only" type="button" aria-label="Navigation" aria-expanded="false" aria-controls="primary" hidden>{{ icon('menu',21) }}{{ icon('close',21) }}</button>
+    </div>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+{% block content %}{% endblock %}
+</main>
+{% if page != "chapter" %}
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-main">
+      <div>{{ brand() }}<p>Open-source high-level synthesis<br>for task-parallel C++.</p></div>
+      <div>
+        <h2>Get started</h2>
+        <a href="{{ doc('start/installation') }}">Installation</a>
+        <a href="{{ doc('start/first-run') }}">First simulation</a>
+        <a href="/examples/">Examples</a>
+        <a href="/releases/">Releases</a>
+      </div>
+      <div>
+        <h2>Documentation</h2>
+        <a href="{{ doc('reference/api') }}">C++ API</a>
+        <a href="{{ doc('reference/cli') }}">CLI commands</a>
+        <a href="{{ doc('troubleshoot/common-errors') }}">Troubleshooting</a>
+        <a href="https://tapa.readthedocs.io/en/latest/">Read the Docs {{ icon('external',12) }}</a>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <a href="{{ github }}">GitHub {{ icon('external',12) }}</a>
+        <a href="/research/">Research</a>
+        <a href="{{ doc('developer/contributing') }}">Contributing</a>
+        <a href="{{ github }}/issues">Issue tracker {{ icon('external',12) }}</a>
+      </div>
+    </div>
+    <div class="colophon">
+      <span>© TAPA community maintainers and contributors</span>
+      <a href="{{ github }}/blob/main/LICENSE">MIT license</a>
+    </div>
+  </div>
+</footer>
+{% endif %}
+<dialog id="search" data-root="{{ docs }}" aria-label="Search documentation">
+  <div class="search-line">
+    {{ icon('search',22) }}
+    <input aria-label="Search documentation" type="search" role="combobox" aria-controls="matches" aria-autocomplete="list" aria-expanded="true" placeholder="Search the TAPA documentation…" autocomplete="off" spellcheck="false" autofocus>
+    <button aria-label="Close search" class="icon-button" type="button">{{ icon('close',21) }}</button>
+  </div>
+  <p class="search-status" role="status"></p>
+  <div class="results" id="matches" role="listbox" aria-label="Documentation results"></div>
+  <div class="search-hint"><span>↑ ↓ &nbsp; Navigate</span><span>↵ &nbsp; Open</span><span>Esc &nbsp; Close</span></div>
+</dialog>
+<template id="copy-template">{{ copy('Copy code') }}</template>
+<div class="toast" role="status"></div>
+</body>
+</html>

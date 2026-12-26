@@ -1,0 +1,5 @@
+/install /docs/start/installation/ 302
+/quickstart /docs/start/first-run/ 302
+/docs/:section/:page.html /docs/:section/:page/ 301
+/en/latest/:section/:page.html /docs/:section/:page/ 301
+/en/latest/ /docs/ 301
