@@ -80,6 +80,24 @@ TEST(IntTest, DivisionTruncatesTowardZero) {
   EXPECT_EQ(c % d, 1);
 }
 
+TEST(IntTest, NumericReadsUseOnlyTheDeclaredBits) {
+  const auto check = [](auto bytes, auto expected) {
+    using T = decltype(expected);
+    const T value = tapa::bit_cast<T>(bytes);
+    EXPECT_EQ(value, expected);
+    EXPECT_EQ(value.is_zero(), expected.is_zero());
+    EXPECT_EQ(value.to_uint64(), expected.to_uint64());
+    EXPECT_EQ(value.to_double(), expected.to_double());
+    EXPECT_EQ(value.to_string(10), expected.to_string(10));
+    EXPECT_EQ(tapa::i<80>(value), tapa::i<80>(expected));
+    EXPECT_EQ(T(7) / value, T(7) / expected);
+    EXPECT_EQ(tapa::bit_cast<decltype(bytes)>(value), bytes);
+  };
+  check(uint8_t{0xe3}, tapa::u<5>(3));
+  check(uint16_t{0x6003}, tapa::i<13>(3));
+  check(std::array<uint64_t, 2>{0, 2}, tapa::u<65>(0));
+}
+
 TEST(IntTest, DivisionChecksTheDivisorAfterRemovingSignedPadding) {
   // A bit cast can set a storage bit above the declared width. The
   // divisor seen by both native and multi-limb division is zero.

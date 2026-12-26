@@ -122,7 +122,8 @@ inline uint64_t mul_add_limb(uint64_t x, uint64_t y, uint64_t z,
 
 // Little-endian two's-complement limbs. Use the smallest native word for
 // widths below 64, and widen reads to uint64_t for arithmetic and shifts.
-// Arithmetic trims the last limb. Sign extension happens only on reads.
+// A bit cast can supply arbitrary padding. Numeric reads ignore the
+// padding before sign extension. Raw storage keeps every byte.
 template <int W>
 struct limbs {
   static_assert(W > 0, "integer width must be positive");
@@ -140,29 +141,33 @@ struct limbs {
   // Number of bits in a nonnegative magnitude, ignoring leading zeros.
   int bit_width() const {
     for (int li = count - 1; li >= 0; --li) {
-      if (v[li]) return 64 * (li + 1) - __builtin_clzll(v[li]);
+      if (const auto word = extended_limb(li))
+        return 64 * (li + 1) - __builtin_clzll(word);
     }
     return 0;
   }
 
-  // Keep or_reduce's full-limb rule once k reaches the top bit.
   bool any_up_to(int64_t k = W - 1) const {
     if (k < 0) return false;
-    const auto whole = k >= W - 1 ? count : k / 64;
-    for (int li = 0; li < whole; ++li)
-      if (v[li]) return true;
-    return whole < count && (uint64_t(v[whole]) << (63 - k % 64)) != 0;
+    if (k >= W) k = W - 1;
+    return (uint64_t(v[k / 64]) << (63 - k % 64)) != 0 ||
+           std::any_of(v, v + k / 64, [](native word) { return word != 0; });
   }
 
   int compare(const limbs& b, int n = count) const {
     for (int li = n - 1; li >= 0; --li) {
-      if (v[li] != b.v[li]) return v[li] < b.v[li] ? -1 : 1;
+      const auto x = extended_limb(li), y = b.extended_limb(li);
+      if (x != y) return x < y ? -1 : 1;
     }
     return 0;
   }
 
-  uint64_t extended_limb(int li) const {
-    return li >= 0 && li < count ? v[li] : 0;
+  uint64_t extended_limb(int li, bool sign = false) const {
+    if (li < 0) return 0;
+    if (li < count - 1) return v[li];
+    const uint64_t top = v[count - 1] & top_mask;
+    const uint64_t fill = sign && (top >> ((W - 1) % 64)) ? ~uint64_t(0) : 0;
+    return li == count - 1 ? top | (fill & ~top_mask) : fill;
   }
 
   // Read before writing so negation and division can reuse an operand.
@@ -198,15 +203,17 @@ struct limbs {
   template <typename A>
   void copy_bits(int lo, int hi, const A& x, int64_t from) {
     // Split even a negative offset into a whole number of limbs and a
-    // right shift of 0 to 63 bits. Read at most two extended limbs.
+    // right shift of 0 to 63 bits. The low limb of each pair becomes
+    // the high limb of the next, so read each source limb only once.
     const auto offset = from - lo;
     const int bits = static_cast<uint64_t>(offset) & 63;
     const int whole = static_cast<int>((offset - bits) / 64);
     const int first = lo >> 6, last = hi >> 6;
+    uint64_t high = bits ? x.extended_limb(last + whole + 1) : 0;
     for (int li = last; li >= first; --li) {
-      const int src = li + whole;
-      uint64_t word = x.extended_limb(src) >> bits;
-      if (bits) word |= x.extended_limb(src + 1) << (64 - bits);
+      const uint64_t low = x.extended_limb(li + whole);
+      uint64_t word = low >> bits;
+      if (bits) word |= std::exchange(high, low) << (64 - bits);
       auto mask = ~uint64_t(0);
       if (li == first) mask <<= lo & 63;
       if (li == last) mask &= ~uint64_t(0) >> (63 - (hi & 63));
@@ -465,13 +472,13 @@ class int_base {
   bool and_reduce() const {
     for (int li = 0; li + 1 < storage::count; ++li)
       if (v_[li] != ~uint64_t(0)) return false;
-    return v_[storage::count - 1] == storage::top_mask;
+    return v_.extended_limb(storage::count - 1) == storage::top_mask;
   }
   bool nand_reduce() const { return !and_reduce(); }
   bool or_reduce() const { return v_.any_up_to(); }
   bool nor_reduce() const { return !or_reduce(); }
   bool xor_reduce() const {
-    uint64_t acc = v_[storage::count - 1] & storage::top_mask;
+    uint64_t acc = v_.extended_limb(storage::count - 1);
     for (int li = 0; li + 1 < storage::count; ++li) acc ^= v_[li];
     return __builtin_parityll(acc);
   }
@@ -602,11 +609,7 @@ class int_base {
   }
 
   // Only integer reads extend the sign above W. Raw limbs read as unsigned.
-  uint64_t extended_limb(int li) const {
-    const auto raw = v_.extended_limb(li);
-    if (!S || li < storage::count - 1 || !negative()) return raw;
-    return li < storage::count ? raw | ~storage::top_mask : ~uint64_t(0);
-  }
+  uint64_t extended_limb(int li) const { return v_.extended_limb(li, S); }
 
  private:
   // The ABI alignment belongs to the integer. Scratch limbs can use
@@ -635,7 +638,6 @@ class int_base {
 
   int_base& rotate_(int64_t n) {
     const int count = (n % W + W) % W;
-    v_ = u<W>(*this).raw();  // Keep the signed-to-unsigned padding rules.
     const auto low = storage::read(v_, count);
     v_ = storage::read(v_, count - W);
     v_.template apply<std::bit_or<>>(v_, low);
@@ -674,15 +676,15 @@ template <int W, bool S>
 inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
     const int_base<W, S>& x, const int_base<W, S>& y) {
   std::pair<int_base<W, S>, int_base<W, S>> qr;
-  // The unsigned magnitude of a signed divisor drops storage padding.
   const u<W> a(x.magnitude()), b(y.magnitude());
   const int width = b.raw().bit_width();
   if (width == 0) return qr;
   auto& q = qr.first;
   auto& r = qr.second;
   if constexpr (W <= 64) {
-    q.raw()[0] = a.raw()[0] / b.raw()[0];
-    r.raw()[0] = a.raw()[0] % b.raw()[0];
+    const auto dividend = a.to_uint64(), divisor = b.to_uint64();
+    q.raw()[0] = dividend / divisor;
+    r.raw()[0] = dividend % divisor;
   } else {
     // Only W - floor(log2(b)) quotient bits can be nonzero.
     const int count = (width + 63) / 64;

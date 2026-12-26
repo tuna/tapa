@@ -562,6 +562,10 @@ class i;  // signed
 The host follows synthesized RTL. AMD's software integer library can give
 different results for mixed signed and unsigned operands.
 
+- Host arithmetic, comparisons, conversions and formatting use only the
+  low `W` bits. For example, casting the byte `0xe3` to `tapa::u<5>` with
+  `tapa::bit_cast` gives the value 3. Casting that object back to a byte
+  recovers `0xe3`. Arithmetic may change the padding.
 - Addition and multiplication widen to fit their results. For example,
   `tapa::u<8>(200) + tapa::u<8>(100)` gives a `tapa::u<9>` holding 300.
   Narrowing assignments truncate the bit pattern.
