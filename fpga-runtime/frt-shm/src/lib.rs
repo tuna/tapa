@@ -16,14 +16,13 @@ pub fn env_bool(name: &str) -> bool {
 }
 
 /// Read an environment variable, returning `None` if unset, empty, or
-/// whitespace-only.  Only allocates when the value is non-empty.
+/// whitespace-only.
 pub fn env_non_empty(name: &str) -> Option<String> {
-    std::env::var(name).ok().and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        }
-    })
+    let value = std::env::var(name).ok()?;
+    let trimmed = value.trim();
+    match trimmed.len() {
+        0 => None,
+        n if n == value.len() => Some(value),
+        _ => Some(trimmed.to_owned()),
+    }
 }

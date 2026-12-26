@@ -104,16 +104,9 @@ static SHM_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn shm_path(name: &str) -> PathBuf {
     let pid = std::process::id();
     let nonce = SHM_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let safe_name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let invalid = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-');
+    let escaped = name.contains(invalid).then(|| name.replace(invalid, "_"));
+    let safe_name = escaped.as_deref().unwrap_or(name);
     #[cfg(target_os = "linux")]
     {
         PathBuf::from(format!("/dev/shm/tapa_{safe_name}_{pid}_{nonce}"))
