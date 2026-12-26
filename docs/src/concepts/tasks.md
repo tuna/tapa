@@ -1,51 +1,37 @@
 # Tasks
 
-**Purpose:** Understand TAPA's three task types and their constraints.
-
-**Prerequisites:** [The Programming Model](programming-model.md)
-
----
+A task is a function instantiated by a TAPA task group. The function
+defines the interface and behavior. Each `.invoke` creates an instance
+with its own connections.
 
 ## Why this exists
 
-TAPA organizes an FPGA accelerator as a hierarchy of C++ functions called
-tasks. This hierarchy lets the compiler assign each leaf task to an independent
-HLS module synthesized in parallel, while upper-level tasks provide the wiring
-between those modules. The result is a design whose parallel structure is
-explicit in the source code rather than inferred from pragmas.
-
----
+Read the [programming model](programming-model.md) in two ways. The
+**hierarchy** tells you who creates each instance and owns its local
+channels. The **dataflow graph** tells you which producer can unblock
+which consumer. Siblings in the hierarchy can be connected by a FIFO
+and run concurrently.
 
 ## Mental model
 
-A TAPA design forms a tree of tasks:
-
-```
-Top-level task (entry point, kernel boundary)
-├── Upper-level task (orchestration only)
-│   ├── Leaf task A (computation)
-│   └── Leaf task B (computation)
-└── Leaf task C (computation)
+```text
+Top
+├── Stage                  upper task
+│   ├── Read               leaf
+│   └── Transform          leaf
+└── Write                  leaf
 ```
 
-Each level has a distinct role:
-
-- **Leaf task** — performs computation: loops, arithmetic, stream reads/writes.
-  May call ordinary C++ functions. Must NOT invoke other TAPA tasks.
-- **Upper-level task** — orchestrates execution. Its body may only declare
-  channels and invoke child tasks with `tapa::task().invoke(...)`. It contains
-  no computation of its own.
-- **Top-level task** — the kernel entry point invoked from the host via
-  `tapa::invoke`. For the `xilinx-vitis` target (the default), the top-level
-  task must itself be an upper-level task.
-
----
+| Role | What belongs in the function |
+|---|---|
+| Leaf | Loops, arithmetic, ordinary C++ helper calls and data movement. A leaf has no child tasks. |
+| Upper | Channels and one chain of child invocations. Move computations to leaves. |
+| Top | The function selected with `--top`. `xilinx-vitis` and `xilinx-slash` require an upper task. `xilinx-hls` also accepts a leaf. |
 
 ## Minimal correct example
 
-The `VecAdd` top-level task from [the programming
-model](programming-model.md) is an upper-level task: it instantiates three
-streams, then invokes four leaf tasks, and nothing else:
+Count the instances in this excerpt from [vector addition](../tutorials/lab-01-vadd.md).
+The upper task has already declared the three FIFOs.
 
 ```cpp
   tapa::task()
@@ -55,58 +41,53 @@ streams, then invokes four leaf tasks, and nothing else:
       .invoke(Stream2Mmap, c_q, c, n);
 ```
 
-`Mmap2Stream`, `Add`, and `Stream2Mmap` are leaf tasks that each perform a
-specific computation. `VecAdd` contains no computation — only stream
-declarations and `.invoke(...)` calls.
-
----
+There are four instances and three distinct leaf functions. The arguments
+specify the memory and stream endpoints for each reader. Repeating an
+invocation does not imply that the first reader has finished.
 
 ## Detached tasks
 
-By default a parent task waits for all child tasks to finish before it
-terminates. A **detached** task is instead left running; the parent does not
-wait for it. This is useful for purely data-driven tasks that have no natural
-termination point (e.g., a constant data source or an infinite switch network).
+Use the default, `tapa::join`, when a parent must wait for the child.
+Consider `tapa::detach` for a continuous service such as a packet switch.
 
 ```cpp
 tapa::task().invoke<tapa::detach>(LeafTask, arg1, arg2);
 ```
 
-Detached tasks are similar to `std::thread::detach` in the C++ STL. Because
-their state does not need to be tracked, they avoid fan-out termination signals
-and reduce area. The tasks a detached upper task invokes, joined or not, do not
-hold up its parent either.
+The parent can complete without waiting for this child or any of its
+descendants. Hardware can omit that completion path. Arrange for a joined
+task to observe any output needed before the parent finishes.
 
-In hardware, each invocation of the parent starts a detached task once, and
-nothing else starts it. A task that never returns, such as one whose body is a
-loop with no way out, takes only the first of these starts: it runs from the
-first invocation until the device is reset, keeping its state from one
-invocation to the next, whereas software simulation ends it with each
-invocation. A task that returns runs once per invocation of its parent, as in
-software simulation, with that invocation's arguments. If it is still running
-when its parent is invoked again, that start waits until it has finished and
-then reads the arguments the parent holds at that time. One start waits at
-most: invocations that begin while one is already waiting share it.
+### Lifetime across calls
 
-`tapa analyze` warns at the invoke of a detached PL leaf task that can
-return. It follows the body's control flow: a loop with no condition, or a
-constant true one, that no `break`, `return`, or `goto` leaves never returns,
-and neither does a call to a function that is `[[noreturn]]` or whose own body
-never returns. This rule also applies when helpers call each other
-recursively. Recursion alone does not prove that a task runs forever.
-The analyzer assumes a call with no visible body may return unless it
-is marked `[[noreturn]]`. A task meant to run once per invocation may keep
-the warning. One meant to run continuously must never return.
+Each invocation of a parent in hardware issues a start to each detached
+child. The consequences depend on whether that child returns.
 
-```admonish note
-By default, TAPA tasks are joined: the parent waits for each child to complete.
-Use `tapa::detach` only when the child task genuinely does not need to
-terminate on program completion.
-```
+| Child | What happens at the next invocation |
+|---|---|
+| Runs forever | It accepts only the first start. In hardware it keeps its state until device reset. Software simulation ends the child with each invocation. |
+| Has returned | It starts again with this invocation's arguments. |
+| Still running but can return | One pending start waits. When the child finishes it takes the arguments held by the parent at that time. Other invocations while that start is pending share it. |
 
----
+A detached task that must process every invocation needs a design that
+accounts for this single pending start.
+
+### Understand the analyzer warning
+
+`tapa analyze` warns at the invocation of a detached programmable-logic
+(PL) leaf that can return. For a deliberately finite service, check that
+behavior against the table. For a continuous service, make sure every
+control-flow path stays in the task.
+
+The analyzer recognizes loops with no condition or a constant true
+condition when no `break`, `return` or `goto` leaves them. It follows
+visible helper bodies, including mutually recursive calls, and recognizes
+`[[noreturn]]`. Recursion alone is insufficient evidence. A call with no
+visible body may return unless it is marked `[[noreturn]]`.
 
 ## Rules
+
+### Ports and task bodies
 
 - Leaf tasks receive streams by reference (`istream<T>&`, `ostream<T>&`) and
   mmap interfaces by value (`mmap<T>`).
@@ -116,7 +97,7 @@ terminate on program completion.
   full signature. For example, `int n, T... values` with two values gives
   `n`, `values_1`, and `values_2`. If a generated name is already taken,
   `tapa analyze` prefixes it with `tapa_` until it is unique.
-- A task built with HLS must not have a name beginning with `_`: Vitis HLS
+- A task built with HLS must not have a name beginning with `_`. Vitis HLS
   renames such a module, so `tapa analyze` rejects it.
 - An upper-level task body must contain only channel declarations,
   constants, local [sequences](../reference/api.md#tapaseq),
@@ -137,8 +118,9 @@ terminate on program completion.
   as an `NDEBUG` build does.
 - `async_mmap` channel operations (`read_addr`, `read_data`, etc.) are
   leaf-task-only.
-- For the `xilinx-vitis` target (the default) and `xilinx-slash`, the
-  top-level task must be an upper-level task — it cannot be a leaf task.
+
+### Naming and replication
+
 - An optional instance name follows the task function, as in
   `.invoke(Worker, "worker", n)`. The analyzer reads string literals and
   constant character arrays up to the first null character. Instance names
@@ -153,6 +135,9 @@ terminate on program completion.
 - The top kernel uses 32-bit argument IDs, so it can have at most
   `2^32` arguments after expanding stream lanes and memory regions and
   adding three registers per Vitis frame ring.
+
+### Templates and generated names
+
 - A leaf task can be a function template. Overloads such as `Scale<int>`
   and `Scale<2>` can use different definitions even when their port types
   match. An explicit specialization (`template <> void Scale<2>(...) {...}`)
@@ -169,25 +154,12 @@ terminate on program completion.
   `tapa_axi_register_channel` or `axi_crossbar`).
   `tapa analyze` rejects such a task and names the module.
 
----
-
 ## Common mistakes
 
-**Wrong** — computation inside an upper-level task body:
-
-```cpp
-// Wrong: hardware keeps only the channels and invokes of an upper-level task,
-// so the loop would never run there; `tapa analyze` rejects it
-void BadUpper(tapa::mmap<float> mem, uint64_t n) {
-  tapa::stream<float> q("q");
-  for (uint64_t i = 0; i < n; ++i) {  // <-- computation here
-    q.write(mem[i]);
-  }
-  tapa::task().invoke(Consumer, q, n);
-}
-```
-
-**Right** — move computation into a dedicated leaf task:
+An upper task that loops over memory to fill a FIFO mixes wiring and
+computation. `tapa analyze` rejects the loop. Factor it into a producer
+that runs alongside the consumer. Assuming an existing `Consumer` taking
+`tapa::istream<float>&` and `uint64_t`, the split looks like this.
 
 ```cpp
 void Loader(tapa::mmap<float> mem, uint64_t n, tapa::ostream<float>& q) {
@@ -196,7 +168,7 @@ void Loader(tapa::mmap<float> mem, uint64_t n, tapa::ostream<float>& q) {
   }
 }
 
-void GoodUpper(tapa::mmap<float> mem, uint64_t n) {
+void Pipeline(tapa::mmap<float> mem, uint64_t n) {
   tapa::stream<float> q("q");
   tapa::task()
       .invoke(Loader, mem, n, q)
@@ -204,14 +176,11 @@ void GoodUpper(tapa::mmap<float> mem, uint64_t n) {
 }
 ```
 
----
+Now `Loader` can block when `q` is full and `Consumer` can drain it.
+Check that both agree on `n`.
 
 ## See also
 
-- [Streams](streams.md)
-- [Memory Access: async_mmap](async-mmap.md)
-- [C++ API](../reference/api.md)
-
----
-
-**Next step:** [Streams](streams.md)
+- [Stream operations and backpressure](streams.md)
+- [Explicit memory requests in a leaf](async-mmap.md)
+- [The C++ task API](../reference/api.md)

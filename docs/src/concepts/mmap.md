@@ -1,23 +1,31 @@
-# Memory Access: mmap
+<a id="memory-access-mmap"></a>
 
-**Purpose:** Access FPGA-adjacent DRAM from TAPA leaf tasks using mmap.
+# Memory maps
 
-**Prerequisites:** [Tasks](tasks.md)
+A `tapa::mmap<T>` gives a kernel an addressable view of memory. In a
+leaf, `mem[i]` accesses element `i`. In programmable logic, HLS maps
+the access to AXI4 memory transactions.
 
----
+<a id="why-this-exists"></a>
 
-## Why this exists
+## Choose a memory interface
 
-FPGA designs need to read from and write to off-chip DRAM. `tapa::mmap<T>`
-provides an array-like interface that TAPA compiles to AXI4 memory-mapped
-transactions. It is simpler to use than `async_mmap` and is a good choice
-when you do not need to control outstanding requests explicitly.
+| Access pattern | Interface | Example |
+|---|---|---|
+| Index a single region | `tapa::mmap<T>` | Read the two vectors in [Lab 1](../tutorials/lab-01-vadd.md). |
+| Issue requests before previous reads return | `tapa::async_mmap<T>&` | Overlap reads and writes in [Lab 2](../tutorials/lab-02-async-mmap.md). |
+| Distribute independent regions among replicas | `tapa::mmaps<T, N>` | Pass each bank to a different worker. |
+| Address a logical range across channels | [`tapa::hmap`](../reference/api.md#tapahmapt-chan_count-chan_size) | See [the matrix-vector example](https://tapa.build/examples/#gemv). |
 
----
+Start with a plain memory map if HLS can schedule the requests. It can
+pipeline and burst suitable patterns.
 
-## Mental model
+<a id="mental-model"></a>
 
-A leaf task receives `mmap<T>` by value and accesses it like a C array:
+## Trace an input from top to leaf
+
+The upper task forwards a port. The leaf receives the view by value
+and chooses which elements to read.
 
 ```cpp
 void Mmap2Stream(tapa::mmap<const float> mem, uint64_t n,
@@ -28,29 +36,14 @@ void Mmap2Stream(tapa::mmap<const float> mem, uint64_t n,
 }
 ```
 
-The upper-level task passes the mmap argument through to the leaf:
-
-```cpp
-void VecAdd(tapa::mmap<const float> a, tapa::mmap<const float> b,
-            tapa::mmap<float> c, uint64_t n) {
-  tapa::stream<float> a_q("a");
-  tapa::stream<float> b_q("b");
-  tapa::stream<float> c_q("c");
-
-  tapa::task()
-      .invoke(Mmap2Stream, a, n, a_q)
-      .invoke(Mmap2Stream, b, n, b_q)
-      .invoke(Add, a_q, b_q, c_q, n)
-      .invoke(Stream2Mmap, c_q, c, n);
-}
-```
-
----
+The invocation `.invoke(Mmap2Stream, a, n, a_q)` connects the parent's
+`a` parameter to `mem`. Each iteration reads one element and sends it to
+the consumer of `a_q`. Passing a view by value does not copy the buffer.
 
 ## Host-side wrappers
 
-On the host, wrappers in the `tapa::invoke` call describe what the kernel does
-with each buffer and therefore which transfers the runtime performs:
+Choose a wrapper from the **kernel's** perspective. The runtime uses
+the direction to decide which host buffers to transfer.
 
 | Wrapper | Kernel view | Host-to-device before execution | Device-to-host after execution |
 |---------|-------------|---------------------------------|--------------------------------|
@@ -60,23 +53,25 @@ with each buffer and therefore which transfers the runtime performs:
 | `tapa::placeholder_mmap<T>(vec)` | Leaves the host's data unused | No | No |
 
 The kernel task still receives a plain `mmap<T>` or `mmaps<T, N>` parameter.
-These wrappers control runtime transfers; they do not add C++ access
-restrictions beyond the element type's constness. Host views produced by
-`slice`, `vectorized` and `reinterpret` keep the wrapper's transfer mode.
-For named untagged `mmap` and `mmaps` arguments the runtime transfers data
-both ways for writable elements and only to the device for const elements.
-The element type of the actual buffer determines this default, even when
-the kernel parameter adds `const`.
-If the host buffer itself has `const` elements, only `read_only` and
-`placeholder` wrappers can be passed to `tapa::invoke`. The other
-directions would write results back into read-only storage.
+Use `const` on the element type when the kernel needs a read-only view.
+The transfer wrapper alone adds no C++ access restrictions. Host views
+created with `slice`, `vectorized` or `reinterpret` keep the transfer mode.
 
-A buffer may be empty, as an empty `std::vector` is for a run over no
-elements. Every flow accepts it: on hardware and in SLASH simulation the
-kernel's argument gets a placeholder of one page, which no transfer
-touches.
+If you pass a named `mmap` or `mmaps` without a direction tag, the
+runtime transfers writable elements both ways and `const` elements only
+to the device. The host buffer's element type sets this default, even
+if the kernel parameter adds `const`.
 
-From the vector-add host code:
+For host buffers with `const` elements, the only wrappers you can pass
+to `tapa::invoke` are `read_only` and `placeholder`. The other directions
+would write results back into read-only storage.
+
+An empty buffer is valid for a zero-element run. On hardware and in
+SLASH simulation the runtime supplies a one-page placeholder without
+transferring data. Make sure the kernel performs no accesses for that run.
+
+In vector addition, the result buffer has no useful initial value.
+The runtime needs to send the inputs and retrieve just the result.
 
 ```cpp
 tapa::invoke(
@@ -86,8 +81,6 @@ tapa::invoke(
     tapa::write_only_mmap<float>(c),
     n);
 ```
-
----
 
 ## Aligned allocator
 
@@ -106,8 +99,6 @@ physically contiguous buffer. Alignment alone cannot guarantee this
 across pages. TAPA stages buffers larger than 4 KiB through XRT-owned
 memory on AArch64, even when the host pointer is aligned. Transfer
 directions still follow the `mmap` access mode.
-
----
 
 ## Shared mmap
 
@@ -135,32 +126,31 @@ void Load(tapa::mmap<float> srcs, uint64_t n,
 }
 ```
 
-The complete working version of this is `tests/functional/shared-mmap/` in the
-repository.
+The [shared-memory example](https://github.com/tuna/tapa/tree/main/tests/functional/shared-mmap)
+includes the matching consumers and host.
 
-```admonish warning
-When a mmap is shared across tasks, the programmer is responsible for memory
-consistency. Unordered accesses to the same addresses can produce inconsistent
-results. Partition the buffer or add an explicit synchronization protocol.
-```
+Keep writes to shared addresses ordered by an explicit protocol. Two
+unordered accesses to the same address can race when one is a write.
 
-Tasks sharing a mmap also share one read data channel from memory. A task
-that takes the mmap as an `async_mmap` must keep draining the read data it
-has requested, or it can block the other sharers' reads: one that requests
-reads, then waits on a stream that another sharer writes only once that
-sharer's reads return, deadlocks in hardware when its unread data fill the
-channel ahead of them, though software simulation runs it.
+### Avoid a shared read stall
 
----
+The hardware shares one read data channel for a memory map. Consider
+two readers of separate regions.
+
+1. Task A issues asynchronous reads and waits for a message from B before
+   draining `read_data`.
+2. Task B needs to finish its own reads before sending that message.
+3. If A's unread responses fill the shared channel ahead of B's, neither
+   task can proceed. Software simulation can miss this stall.
+
+Drain outstanding reads while waiting for the other task. See
+[non-blocking memory access](async-mmap.md#minimal-correct-example).
 
 ## mmap arrays
 
-For parameterized designs with multiple independent memory ports:
-
-- `tapa::mmaps<T, N>` — array of N mmap interfaces (kernel side)
-- `tapa::read_only_mmaps<T, N>` / `tapa::write_only_mmaps<T, N>` /
-  `tapa::read_write_mmaps<T, N>` — directional wrappers for `tapa::invoke` on
-  the host side
+Use `tapa::mmaps<T, N>` for `N` separate regions. The corresponding host
+wrappers are `read_only_mmaps`, `write_only_mmaps` and `read_write_mmaps`.
+In the following excerpts `M` is the number of regions in each array.
 
 ```cpp
 // Host side
@@ -174,13 +164,16 @@ void VecAdd(tapa::mmaps<float, M> a, tapa::mmaps<float, M> b,
             tapa::mmaps<float, M> c, uint64_t n) { /* ... */ }
 ```
 
-Only an upper-level task takes `mmaps`: each task it invokes with the array
-takes the next region as its `mmap<T>`. `tapa synth` rejects a leaf task's
-`mmaps` parameter. An upper task may also hand the whole array to another
-upper task's `mmaps<T, N>` parameter of the same type, which hands its
-regions out afresh from the first, whichever regions its parent has already
-handed out. An `hmap` likewise passes whole to an `hmap` parameter of the
-same type.
+### How the compiler distributes regions
+
+Only an upper task can take `mmaps`. Passing the array to an individual
+`mmap<T>` parameter selects the next region. A child upper task can also
+accept the whole array with the same `mmaps<T, N>` type. It hands out
+regions starting at the first, independent of its parent's position.
+An `hmap` similarly passes whole to an `hmap` of the same type.
+`tapa synth` rejects a `mmaps` port on a leaf.
+
+### Hardware names
 
 A numbered lane keeps its hardware name even if another memory or frame
 ring has that name in C++. For example, `mmaps<int, 2> a` and `mmap<int> a_0`
@@ -194,45 +187,26 @@ An empty `mmaps<T, 0>` can pass through as a whole array or supply a call
 with zero replicas. Both `tapa analyze` and software simulation report an
 error if a task tries to bind an individual `mmap<T>` port to this array.
 
----
-
 ## Rules
 
-- Kernel task signatures: `mmap<T>` must be passed **by value** (no `&`);
-  passing by reference is a compile error. This is the opposite of streams.
-- Within a kernel task body, `mmap` is a function-parameter interface, not a
-  local variable to allocate.
-- Host wrappers describe the kernel's buffer access and select the required
-  host/device transfers; they do not change the kernel parameter types.
-- The kernel assumes each `mmap` starts on a 64-byte boundary, so HLS reads
-  a wide element, such as a 512-bit `tapa::vec_t<float, 16>`, as one bus word
-  without realigning it. The TAPA runtime, XRT and the cosimulators place
-  every buffer on such a boundary; a system that programs a kernel's
-  addresses itself must do the same.
-
----
+- Take `mmap<T>` by value. Forward the enclosing task's parameter
+  directly. Declare buffers on the host and use them through the ports.
+- Make the transfer directions match the kernel accesses. Use
+  `read_write_mmap` for a buffer that contains input and receives results.
+- Align each device base address to **64 bytes**. HLS assumes it can read a
+  512-bit `tapa::vec_t<float, 16>` as one bus word. TAPA, XRT and the
+  cosimulators provide this alignment. Systems programming kernel addresses
+  directly must supply it too.
 
 ## Common mistakes
 
-**Wrong** — mmap passed by reference:
-
-```cpp
-void Kernel(tapa::mmap<float>& mem) { /* ... */ }  // & is wrong
-```
-
-**Right** — mmap passed by value:
-
-```cpp
-void Kernel(tapa::mmap<float> mem) { /* ... */ }
-```
-
----
+| Observation | What to check |
+|---|---|
+| The analyzer rejects a memory port | Use `tapa::mmap<float> mem`. The asynchronous form takes a reference. |
+| A result is correct in simulation but unchanged on the host after a board run | Check the copy-back column in the [wrapper table](#host-side-wrappers). |
+| A replicated task runs out of regions | Count every replica and every individual port bound to that array. |
 
 ## See also
 
-- [Memory Access: async_mmap](async-mmap.md)
-- [Performance Tuning](../howto/performance-tuning.md)
-
----
-
-**Next step:** [Memory Access: async_mmap](async-mmap.md)
+Read [asynchronous memory](async-mmap.md) for explicit request control or
+[performance tuning](../howto/performance-tuning.md) for measurement.
