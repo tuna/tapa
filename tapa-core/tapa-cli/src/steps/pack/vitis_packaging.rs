@@ -138,8 +138,7 @@ pub fn package_prepared_slash_zip(
             state.floorplan.as_ref(),
         )
     };
-    let (inputs, _staged_rtl) =
-        prepare_package_inputs(&state.flow, design, rtl_dir, &ip_dir, None)?;
+    let (inputs, _staged_rtl) = prepare_package_inputs(state, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
     Ok(crate::util::utf8(zip_path))
@@ -173,7 +172,7 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
 }
 
 fn prepare_package_inputs(
-    flow: &FlowSettings,
+    state: &WorkState,
     design: &Graph,
     rtl_dir: &Path,
     output_path: &Path,
@@ -183,7 +182,7 @@ fn prepare_package_inputs(
     let state_root = report_work_dir
         .or_else(|| rtl_dir.parent())
         .unwrap_or(rtl_dir);
-    let device = resolve_device_settings(state_root, flow)?;
+    let device = resolve_device_settings(state_root, &state.flow)?;
     let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, top_task)?;
     let rings = design.rings();
     if !rings.is_empty() {
@@ -203,7 +202,7 @@ fn prepare_package_inputs(
         )));
     }
     let report_paths = report_work_dir
-        .map(collect_hls_report_paths)
+        .map(|root| collect_hls_report_paths(root, state))
         .transpose()?
         .unwrap_or_default();
     let staged = stage_master_aliases(rtl_dir, &design.top, &module, &mut kernel_ports)?;
@@ -449,15 +448,20 @@ fn master_widths<'a>(
 /// paths scrubbed by [`hls_report_sanitizer`] before they are bundled;
 /// [`super::collect_hls_reports`] owns the walk and the per-task
 /// `report/<task>/` archive layout.
-fn collect_hls_report_paths(work_dir: &Path) -> Result<Vec<(Utf8PathBuf, String)>> {
+fn collect_hls_report_paths(
+    work_dir: &Path,
+    state: &WorkState,
+) -> Result<Vec<(Utf8PathBuf, String)>> {
     let staged_root = work_dir.join("pack_reports");
     if staged_root.exists() {
         fs_err::remove_dir_all(&staged_root)?;
     }
     let state_path = crate::state::work::path_in(work_dir);
     super::require_file(&state_path, "typed flow state for the link package")?;
+    // Resume normalizes missing measurements. Keep the original checkpoint intact.
+    crate::state::work::store(&staged_root, state)?;
     let mut reports = vec![(
-        crate::util::utf8(state_path),
+        crate::util::utf8(crate::state::work::path_in(&staged_root)),
         crate::state::work::FILE_NAME.to_owned(),
     )];
     for file in ["report.json", "report.yaml"] {
@@ -558,7 +562,7 @@ impl VitisPackage<'_> {
     ) -> Result<Utf8PathBuf> {
         use tapa_xilinx::tools::aie::pl_control;
         let (inputs, _staged_rtl) = prepare_package_inputs(
-            &self.state.flow,
+            self.state,
             self.design,
             rtl_dir,
             xo_path,
@@ -931,8 +935,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let rtl_dir = write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "normal: report\n").expect("write report");
-        let state = packaging_state();
+        // The work directory can carry zero placeholders. Link packages
+        // always contain the resumed, measured state.
+        let mut state = packaging_state();
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.self_area = Some(tapa_ir::Area::default());
+        top.total_area = Some(tapa_ir::Area::default());
         crate::state::work::store(dir.path(), &state).unwrap();
+        let state = crate::state::work::load(dir.path()).unwrap();
         let xo_path = dir.path().join("normal.xo");
         let runner = mock_pack_runner();
         let old_graph = xo_path.with_extension("libadf.a");
@@ -946,7 +956,8 @@ mod tests {
             xo_entry(&xo_path, "report.yaml"),
             Some(b"normal: report\n".to_vec()),
         );
-        assert!(xo_entry(&xo_path, crate::state::work::FILE_NAME).is_some());
+        let json = xo_entry(&xo_path, crate::state::work::FILE_NAME).unwrap();
+        assert_eq!(json, crate::state::work::to_bytes(&state).unwrap());
     }
 
     #[cfg(unix)]
