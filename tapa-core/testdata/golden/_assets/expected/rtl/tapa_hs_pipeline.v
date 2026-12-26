@@ -51,38 +51,26 @@ module tapa_hs_pipeline #(
     .if_dout(head_gate_data)
   );
 
-  (* keep_hierarchy = "yes" *)
-  tapa_hs_pipeline_head #(
-    .DATA_WIDTH(DATA_WIDTH)
-  ) TAPA_HS_HEAD (
-    .clk(clk),
-    .reset(reset),
-    .if_full_n(head_gate_ready),
-    .if_write(head_gate_valid),
-    .if_din(head_gate_data),
-    .if_empty_n(body_valid[0]),
-    .if_read(body_ready[0]),
-    .if_dout(body_data[0])
-  );
+  // Head and Body send valid and data forward and ready back.
+`define TAPA_HS_STAGE(MODULE, INSTANCE, READY, VALID, DATA, SLOT) \
+  (* keep_hierarchy = "yes" *) \
+  MODULE #(.DATA_WIDTH(DATA_WIDTH)) INSTANCE ( \
+    .clk(clk), .reset(reset), \
+    .if_full_n(READY), .if_write(VALID), .if_din(DATA), \
+    .if_empty_n(body_valid[SLOT]), .if_read(body_ready[SLOT]), .if_dout(body_data[SLOT]) \
+  )
+
+  `TAPA_HS_STAGE(tapa_hs_pipeline_head, TAPA_HS_HEAD,
+                 head_gate_ready, head_gate_valid, head_gate_data, 0);
 
   genvar i;
   generate
     for (i = 0; i < BODY_LEVEL; i = i + 1) begin : TAPA_HS_BODY
-      (* keep_hierarchy = "yes" *)
-      tapa_hs_pipeline_body #(
-        .DATA_WIDTH(DATA_WIDTH)
-      ) TAPA_HS_BODY_REG (
-        .clk(clk),
-        .reset(reset),
-        .if_full_n(body_ready[i]),
-        .if_write(body_valid[i]),
-        .if_din(body_data[i]),
-        .if_empty_n(body_valid[i+1]),
-        .if_read(body_ready[i+1]),
-        .if_dout(body_data[i+1])
-      );
+      `TAPA_HS_STAGE(tapa_hs_pipeline_body, TAPA_HS_BODY_REG,
+                     body_ready[i], body_valid[i], body_data[i], i+1);
     end
   endgenerate
+`undef TAPA_HS_STAGE
 
   // fifo_almost_full is supplied by relay_station.v.  Keeping this named
   // Tail hierarchy lets the emitted XDC constrain all storage cells to the
