@@ -19,7 +19,7 @@ use crate::graph::floor_graph::{
 };
 
 /// Reserve every generated RTL name and attach each co-located instance
-/// to its placement vertex while its owner is still known.
+/// to its placement vertex. Count the control channels as we validate them.
 pub(super) fn generated_aliases(
     top: &tapa_ir::Task,
     vertices: &[Vertex],
@@ -28,7 +28,7 @@ pub(super) fn generated_aliases(
     control: Option<ControlInterface>,
     occurrences: &[TaskOccurrence],
     names: &ControlNames<'_>,
-) -> Result<Vec<CoLocatedInstance>, GraphError> {
+) -> Result<(Vec<CoLocatedInstance>, usize), GraphError> {
     let mut occupied = OccupiedNames::declared(top, vertices, fifo_aliases)?;
     let mut aliases = Vec::new();
     let mut alias = |name, host| {
@@ -56,7 +56,7 @@ pub(super) fn generated_aliases(
     }
 
     let Some(control) = control else {
-        return Ok(aliases);
+        return Ok((aliases, 0));
     };
     // The global controller is the next and last placement vertex.
     let global = vertices.len();
@@ -71,12 +71,14 @@ pub(super) fn generated_aliases(
         )?;
         alias(CONTROL_S_AXI_INSTANCE.to_owned(), global);
     }
+    let mut control_count = 0;
     for (child, (_, _, instance)) in top.invocations().enumerate() {
         let canonical = &vertices[child].name;
         let local = local_controller_instance_name(canonical);
         occupied.claim(local.clone(), NameOwner::Local(canonical))?;
         alias(local, child);
         for channel in instance.control_channels() {
+            control_count += 1;
             occupied.claim(
                 control_pipeline_instance_name(canonical, channel),
                 NameOwner::Control(channel, canonical),
@@ -95,7 +97,7 @@ pub(super) fn generated_aliases(
             alias(name, global);
         }
     }
-    Ok(aliases)
+    Ok((aliases, control_count))
 }
 
 /// Placement, RTL and XDC share one namespace. Borrow the logical identity

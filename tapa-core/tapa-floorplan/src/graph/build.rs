@@ -76,7 +76,7 @@ pub fn build_with_scopes(
     let interfaces = matched_memory_interfaces(bindings, memory)?;
     let names = top.control_names();
     builder.add_memory_interfaces(&interfaces, banks, &names)?;
-    let aliases = generated_aliases(
+    let (aliases, control_count) = generated_aliases(
         top,
         &builder.vertices,
         &builder.co_located,
@@ -85,8 +85,10 @@ pub fn build_with_scopes(
         occurrences,
         &names,
     )?;
+    builder.co_located.reserve_exact(aliases.len());
     builder.co_located.extend(aliases);
     if control.is_some() {
+        builder.nets.reserve_exact(control_count);
         builder.add_control_interface(global_anchor)?;
     }
     Ok(FloorGraph {
@@ -248,7 +250,7 @@ impl FloorGraphBuilder<'_> {
                 count += interface.channel_widths.enabled_channels().count();
             }
         }
-        self.nets.reserve(count);
+        self.nets.reserve_exact(count);
         for binding in interfaces {
             let interface = binding.interface;
             let task_vertex = binding.task_vertex;
