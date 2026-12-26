@@ -10,7 +10,7 @@ use std::fmt::{self, Write};
 use std::rc::Rc;
 
 use tapa_ir::floorplan::slot_tag;
-use tapa_ir::port::{rtl_identifier, sanitize_array_name};
+use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name, FloorplanResult,
     PipelineRoute, PipelineScheme, RoutedChannel,
@@ -84,7 +84,7 @@ enum CellMatch<'a> {
 impl fmt::Display for CellMatch<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Instance(_, stem, fifo) => cell_path(stem, *fifo).fmt(f),
+            Self::Instance(_, stem, fifo) => write_cell_path(f, stem, *fifo),
             // The combinational gate may retain its own hierarchy.
             Self::Head(_, path) => write!(f, "{path}/TAPA_HS_HEAD(_GATE)?"),
             // Vivado separates a named generate scope with `/` or `.`.
@@ -188,22 +188,25 @@ fn region_matches<'a>(
         .map(tapa_ir::Task::control_names)
         .unwrap_or_default();
     let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
+    let mut escaped = String::new();
+    let mut pipeline_path = |stem: &str, fifo| {
+        escaped.clear();
+        write_cell_path(&mut escaped, stem, Some(fifo)).expect("String write is infallible");
+        Rc::<str>::from(escaped.as_str())
+    };
     for route in &result.routes {
-        let (instance, stream) = match &route.channel {
-            RoutedChannel::Stream { fifo } => (sanitize_array_name(fifo), true),
+        let path = match &route.channel {
+            RoutedChannel::Stream { fifo } => pipeline_path(&rtl_array_name(fifo), true),
             RoutedChannel::Axi {
                 endpoint, channel, ..
-            } => (
-                channel.pipeline_instance_name(&controls.memory(&endpoint.top_port)),
+            } => pipeline_path(
+                &channel.pipeline_instance_name(&controls.memory(&endpoint.top_port)),
                 false,
             ),
             RoutedChannel::Control { instance, channel } => {
-                (control_pipeline_instance_name(instance, *channel), false)
+                pipeline_path(&control_pipeline_instance_name(instance, *channel), false)
             }
         };
-        let mut path = String::with_capacity(instance.len() + "_fifo".len());
-        write!(path, "{}", cell_path(&instance, Some(stream))).expect("String write is infallible");
-        let path: Rc<str> = path.into();
         let (head, tail) = route
             .route
             .first()
@@ -533,23 +536,20 @@ fn tcl_double_quote_escape(text: &str) -> String {
 
 /// Escape the literal RTL stem before appending its suffix pattern.
 /// Pipelines and known task/FIFO collisions require an exact suffix.
-fn cell_path(stem: &str, is_fifo: Option<bool>) -> impl fmt::Display + '_ {
-    let suffix = match is_fifo {
+fn write_cell_path(f: &mut impl Write, stem: &str, is_fifo: Option<bool>) -> fmt::Result {
+    for c in stem.chars() {
+        if matches!(
+            c,
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+        ) {
+            f.write_char('\\')?;
+        }
+        f.write_char(c)?;
+    }
+    f.write_str(match is_fifo {
         Some(true) => "_fifo",
         Some(false) => "",
         None => "(_fifo)?",
-    };
-    fmt::from_fn(move |f| {
-        for c in stem.chars() {
-            if matches!(
-                c,
-                '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
-            ) {
-                f.write_char('\\')?;
-            }
-            f.write_char(c)?;
-        }
-        f.write_str(suffix)
     })
 }
 
@@ -613,9 +613,9 @@ mod tests {
     };
 
     fn cell_name_regex(instance: &str) -> String {
-        CellQuery::Pblock("PB")
-            .pattern(cell_path(&rtl_identifier(instance), None))
-            .to_string()
+        let mut path = String::new();
+        write_cell_path(&mut path, &rtl_identifier(instance), None).unwrap();
+        CellQuery::Pblock("PB").pattern(path).to_string()
     }
 
     fn pipeline_head_regex(instance: &str) -> String {
