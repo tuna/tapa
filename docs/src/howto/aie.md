@@ -99,7 +99,8 @@ whole 32-bit words of its C++ layout. A static `width` member affects
 `tapa::widthof` but leaves the record's transfer size unchanged.
 [Numeric vector lanes](../reference/api.md#streams) pack at their declared
 widths. Eight `unsigned _BitInt(4)` lanes in a `tapa::vec_t` fill one
-32-bit stream word. In a bulk `read(dst, n)` or `write(src, n)`, each
+32-bit stream word, including two `const` rows of four lanes each.
+In a bulk `read(dst, n)` or `write(src, n)`, each
 buffer value of type `U` occupies `sizeof(U)` bytes, including padding
 between numeric lanes. A buffer of those same vectors uses eight bytes
 per vector.

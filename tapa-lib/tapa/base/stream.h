@@ -49,6 +49,15 @@ struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
 // Only the host and AI Engine codecs need this C++17 matcher. This
 // header is also used by the C++14 HLS compiler.
 #if __cplusplus >= 201703L
+#if !defined(TAPA_TARGET_XILINX_HLS_)
+// A const row still contributes all its lanes. Keep their qualification
+// so the host can construct the row after unpacking its numeric payload.
+template <typename T>
+struct StreamLanes<const T> : StreamLanes<T> {
+  using Lane = const typename StreamLanes<T>::Lane;
+};
+#endif
+
 template <typename T, typename = void>
 struct StreamWidth : IntegerWidth<T> {};
 
@@ -71,10 +80,11 @@ struct StreamLayout {
   static constexpr size_t kCount = StreamLanes<T>::count;
   static constexpr size_t kBits = StreamWidth<std::remove_cv_t<Lane>>::value;
   static constexpr size_t kStride = sizeof(Lane) * 8;
-  static constexpr bool kLanePadding = kCount && kBits && kBits < kStride;
-  static constexpr bool kPacked = !std::is_same_v<T, Lane> && kLanePadding;
-  static constexpr size_t kPayload =
-      kBits && kCount ? kBits * kCount : sizeof(T) * 8;
+  static constexpr bool kNumeric = kCount && kBits;
+  static constexpr bool kNumericVector = kNumeric && !std::is_same_v<T, Lane>;
+  static constexpr bool kLanePadding = kNumeric && kBits < kStride;
+  static constexpr bool kPacked = kNumericVector && kLanePadding;
+  static constexpr size_t kPayload = kNumeric ? kBits * kCount : sizeof(T) * 8;
   static constexpr size_t kBytes = (kPayload + 7) / 8;
 
   // Each lane byte touches at most two wire bytes. Inline the transfer

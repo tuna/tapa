@@ -166,13 +166,19 @@ All TKEEP bytes are valid.
 
 A `tapa::vec_t` stream with these integer or fixed-point lanes places
 lane 0 at bit 0 and each subsequent lane immediately above it. Nested
-vectors use the same order without padding between vectors. For example,
+vectors use the same order without padding between vectors, including
+when the inner vectors or individual lanes are `const`. For example,
 `vec_t<i<17>, 3>` has 51 payload bits. Its host queue slot holds seven
 payload bytes followed by the EoT byte. Its FIFO wire is 52 bits wide.
 
 For `ap_int<W>`, the host restores the sign extension used by vendor
 arithmetic when unpacking stream elements and vector lanes or forwarding
-equal-width integer arguments between tasks.
+equal-width integer arguments between tasks. This includes lanes in
+immutable rows and individual `const` lanes.
+
+Rebuild the host and device together to keep their stream layouts in
+sync. A `vec_t<const vec_t<u<4>, 4>, 2>` carries a 32-bit payload and
+occupies eight bytes in memory.
 
 A `bool` or an enum with underlying type `bool` occupies a byte in an
 mmap, stream or frame, including each lane of a nested `tapa::vec_t`.

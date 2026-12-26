@@ -29,6 +29,7 @@
 #include <ap_int.h>
 #endif
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -200,6 +201,18 @@ TEST(VendorParity, SignedDivisionAfterTaskAndStreamBinding) {
         packed.read();
       },
       i<24>(-5), words, vectors);
+
+  // The sign must already be correct when a const row is constructed.
+  using Row = vec_t<ap_int<17>, 2>;
+  using Rows = vec_t<const Row, 2>;
+  const auto row = make_vec<2>(ap_int<17>(-5));
+  const internal::elem_t<Rows> token{Rows(std::array<const Row, 2>{row, row}),
+                                     false};
+  const auto bytes = internal::frt::ToBinaryString(token);
+  ASSERT_EQ(bytes.size(), 10);
+  const auto restored =
+      internal::frt::FromBinaryString<internal::elem_t<Rows> >(bytes);
+  EXPECT_EQ((restored.val[1][1] / 2).to_int(), -2);
 }
 
 // The host needs sign extension for division, but the AI Engine writes

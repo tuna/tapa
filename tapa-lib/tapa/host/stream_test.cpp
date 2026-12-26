@@ -345,6 +345,27 @@ TEST(StringifyTest, VectorLanesArePackedAcrossInnerVectorBoundaries) {
   EXPECT_TRUE(decoded.eot);
 }
 
+TEST(StringifyTest, ConstRowsKeepTheirMemoryStrideAndPackOnTheStream) {
+  using Row = vec_t<u<4>, 4>;
+  using Matrix = vec_t<const Row, 2>;
+  using Token = internal::elem_t<Matrix>;
+  using Bytes = std::array<uint8_t, 8>;
+  const Matrix value(std::array<const Row, 2>{
+      bit_cast<Row>(std::array<uint8_t, 4>{0xf1, 0xf2, 0xf3, 0xf4}),
+      bit_cast<Row>(std::array<uint8_t, 4>{0xf5, 0xf6, 0xf7, 0xf8})});
+  const auto bytes = internal::frt::ToBinaryString(Token{value, true});
+  ASSERT_EQ(bytes, "\x21\x43\x65\x87\x01"sv);
+  const auto decoded = internal::frt::FromBinaryString<Token>(bytes);
+  EXPECT_EQ(decoded.val[1][0], 5);
+  EXPECT_TRUE(decoded.eot);
+
+  // Replay zeroes padding at the original offsets. Raw copies retain it.
+  EXPECT_EQ(internal::StreamLayout<Matrix>::storage<Bytes>(value),
+            (Bytes{1, 2, 3, 4, 5, 6, 7, 8}));
+  EXPECT_EQ(internal::frt::ToBinaryString(value),
+            "\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8"sv);
+}
+
 TEST(StreamNameTest, StreamsHaveIndexedNames) {
   tapa::streams<int, 3> data_q("data");
 
