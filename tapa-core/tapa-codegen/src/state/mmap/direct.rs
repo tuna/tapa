@@ -92,7 +92,7 @@ impl crate::state::Interfaces<'_> {
             ))
         })?;
         let data_width = connection.bus_width;
-        let child_port = tapa_ir::port::sanitize_array_name(&slave.port);
+        let child_port = tapa_ir::port::rtl_array_name(&slave.port);
         let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, slave.category);
         let (id_width, enabled, bridge_instance) = match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => (

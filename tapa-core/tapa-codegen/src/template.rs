@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
@@ -9,7 +10,7 @@ use tapa_protocol::{
     task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
     HANDSHAKE_RST_N, HANDSHAKE_START,
 };
-use tapa_rtl::module::{identifier, sanitize_array_name};
+use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::VerilogModule;
@@ -27,7 +28,7 @@ fn add_stream_ports(ports: &mut Vec<Port>, name: &str, extra: &str, writes: bool
 }
 
 fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
-    let name = sanitize_array_name(&port.name);
+    let name = rtl_array_name(&port.name);
     let width = stream_data_wire_width(port.width).expect("checked stream port");
     let writes = port.cat.is_output_stream();
     let count = port.kernel_arg_count(Target::XilinxHls) as usize;
@@ -38,7 +39,7 @@ fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
 }
 
 pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterator<Item = Port> {
-    let name = sanitize_array_name(name);
+    let name = tapa_ir::port::sanitize_array_name(name);
     let width = port.width;
     frame_signals(port.cat.is_output_stream())
         .iter()
@@ -49,7 +50,7 @@ pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterato
 }
 
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
-    let name = sanitize_array_name(name);
+    let name = rtl_array_name(name);
     for channel in async_mmap::fifo_channels() {
         let info = crate::m_axi::channel_info(channel);
         let token = |bits| stream_data_wire_width(bits).expect("checked async mmap port");
@@ -89,7 +90,7 @@ pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError
     for task_port in &task.ports {
         match task_port.cat {
             ArgCategory::Scalar => ports.push(Port::new(
-                sanitize_array_name(&task_port.name),
+                rtl_array_name(&task_port.name),
                 Direction::Input,
                 Width::bits(task_port.width),
             )),

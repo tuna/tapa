@@ -14,13 +14,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
     FRAME_BANK_BITS, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::{identifier, sanitize_array_name};
+use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::BuilderError;
 
@@ -56,7 +57,7 @@ pub(super) fn frame_widths<'a, 'm: 'a>(
     let pins = views.map(|binding| {
         let binding = binding?;
         let module = module(binding.invocation.0)?;
-        Some((module, sanitize_array_name(binding.port_name)))
+        Some((module, rtl_array_name(binding.port_name)))
     });
     let rtl = |suffix: &str| {
         pins.iter()
@@ -172,7 +173,7 @@ pub(super) fn instantiate_frame_channel(
     channel: &FrameChannel,
     split: bool,
 ) {
-    let base = sanitize_array_name(name);
+    let base = rtl_array_name(name);
     let elements = |wires: &mut Vec<_>, base: &str, pins: &[StreamPort]| {
         wires.extend(super::fifos::stream_wires(base, channel.copy_width, pins));
     };

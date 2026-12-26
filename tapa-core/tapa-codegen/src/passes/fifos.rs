@@ -11,12 +11,13 @@ use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, Ro
 
 use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join_streams};
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
+use tapa_ir::port::rtl_array_name;
 use tapa_protocol::{
     stream_ports, stream_signals, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS,
     OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::{identifier, sanitize_array_name};
+use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{
     Direction::{Input, Output},
@@ -94,7 +95,7 @@ fn build_fifo_instance(
     floorplanned: bool,
     crossing: Option<u32>,
 ) -> ModuleInstance {
-    let name = sanitize_array_name(name);
+    let name = rtl_array_name(name);
     let mut params = vec![ParamArg::int("DATA_WIDTH", width)];
     let module = if let Some(level) = crossing {
         params.push(ParamArg::int("DEPTH", depth));
@@ -130,7 +131,7 @@ pub(super) fn add_plio_adapter(
         .declaration(name)
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let from_aie = port.cat.is_input_stream();
-    let name = sanitize_array_name(name);
+    let name = rtl_array_name(name);
     for (wire, bits) in stream_wires(
         &name,
         crate::stream_wire_width(&name, port.width)?,
@@ -291,7 +292,7 @@ pub(super) fn instantiate_fifos<'a>(
             if let Some((width, depth, level)) = storage {
                 mm.add_instance(build_fifo_instance(name, width, depth, floorplanned, level));
                 if frame.is_none() && (fifo.consumer.is_some() || ring.is_some()) {
-                    let base = sanitize_array_name(name);
+                    let base = rtl_array_name(name);
                     wires.extend(stream_wires(&base, width, ISTREAM_PORTS));
                     wires.extend(stream_wires(&base, width, OSTREAM_PORTS));
                 }
@@ -413,7 +414,7 @@ pub(super) fn fifo_base(
     if let Some(group) = source.module.fifos.get(name) {
         return group.primary.clone();
     }
-    let base = sanitize_array_name(name);
+    let base = tapa_ir::port::sanitize_array_name(name);
     let pins = stream_ports(fifo.consumed_by.is_none());
     let occupied = || stream_signals(&base, pins).any(|(wire, _)| source.pin(&wire).is_some());
     if fifo.depth.is_some() || (source.singleton(name).is_none() && !occupied()) {
@@ -471,7 +472,7 @@ fn connect_external(
         .then(|| axis_adapter(mm, (&physical, private), port.width, input, beat))
         .transpose()?;
     if fifo.frame.is_some() {
-        let frame = sanitize_array_name(private.map_or(name, |p| p.stream.as_str()));
+        let frame = rtl_array_name(private.map_or(name, |p| p.stream.as_str()));
         if input {
             join_streams(mm, base, &frame);
         } else {

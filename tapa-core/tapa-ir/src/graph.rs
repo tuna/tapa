@@ -116,7 +116,7 @@ pub const RING_SHAPE_SUFFIX: &str = "_ring_shape";
 /// high word, whose top bit is set when the kernel reads the frames).
 #[must_use]
 pub fn ring_registers(port: &str) -> [RingRegister; 3] {
-    let port = crate::port::sanitize_array_name(port);
+    let port = crate::port::rtl_array_name(port);
     let register = |suffix: &str, bits, host_writes| RingRegister {
         name: format!("{port}{suffix}"),
         bits,
@@ -134,14 +134,14 @@ pub fn ring_registers(port: &str) -> [RingRegister; 3] {
 /// PLIO and of the PL kernel's AXIS port.
 #[must_use]
 pub fn ring_plio(port: &str) -> String {
-    format!("{}_plio", crate::port::sanitize_array_name(port))
+    format!("{}_plio", crate::port::rtl_array_name(port))
 }
 
 /// The PLIO carrying the frame count of the output ring of `port` (see
 /// [`crate::RingPlio::Count`]).
 #[must_use]
 pub fn ring_count_plio(port: &str) -> String {
-    format!("{}_count", crate::port::sanitize_array_name(port))
+    format!("{}_count", crate::port::rtl_array_name(port))
 }
 
 /// The Verilog modules TAPA ships beside the RTL of every design.

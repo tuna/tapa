@@ -23,7 +23,8 @@ use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
-    array_channel, sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
+    array_channel, rtl_array_name, rtl_identifier, sanitize_identifier_name, ArgCategory,
+    IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
@@ -1569,7 +1570,7 @@ fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
         let lane = pin.rsplit_once('_').is_some_and(|(base, digits)| {
             channel_index(digits).is_some_and(|i| i < ports.get(base).copied().unwrap_or(0))
         });
-        if lane || pin != &sanitize_identifier_name(pin) || ports.insert(pin.clone(), 0).is_some() {
+        if lane || pin != rtl_identifier(pin).as_ref() || ports.insert(pin.clone(), 0).is_some() {
             return;
         }
     }
@@ -1583,12 +1584,13 @@ fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
     let calls = top
         .invocations()
         .map(|(def, i, call)| sanitize_identifier_name(&call.canonical_name(def, i)));
-    let wires = top.fifos.keys().map(|n| sanitize_array_name(n));
-    let fixed = calls.chain(wires).chain(ports.keys().cloned());
+    let wires = top.fifos.keys().map(|n| rtl_array_name(n));
+    let pins = ports.keys().map(|s| Cow::Borrowed(s.as_str()));
+    let fixed = calls.map(Cow::Owned).chain(wires).chain(pins);
     let prefix = private_prefix("__tapa_fifo_", fixed);
     for (i, (raw, fifo)) in std::mem::take(&mut top.fifos).into_iter().enumerate() {
-        let pin = sanitize_identifier_name(&raw);
-        if fifo.depth.is_some() && (pin != sanitize_array_name(&raw) || ports.contains_key(&raw)) {
+        let pin = rtl_identifier(&raw);
+        if fifo.depth.is_some() && (pin != rtl_array_name(&raw) || ports.contains_key(&raw)) {
             aliases.insert(raw.clone(), format!("{prefix}{i}_{pin}"));
         }
         top.fifos

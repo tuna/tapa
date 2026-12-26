@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::ModulePorts;
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
     m_axi_compact_ports, m_axi_ports, AxiChannelInfo, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
     HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
@@ -91,7 +91,7 @@ pub(crate) const fn channel_info(channel: AxiChannel) -> &'static AxiChannelInfo
 }
 
 pub(crate) fn wire_prefix(name: &str) -> String {
-    format!("{M_AXI_PREFIX}{}", sanitize_array_name(name))
+    format!("{M_AXI_PREFIX}{}", rtl_array_name(name))
 }
 
 /// Internal wire prefix for a crossbar slave-side child connection.
@@ -192,7 +192,7 @@ fn add_crossbar(
     masters: &[String],
     controls: Option<&ModulePorts<'_>>,
 ) -> Result<(), BuilderError> {
-    let name = format!("axi_crossbar__{}", sanitize_array_name(&conn.arg_name));
+    let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
     let mut core = ModuleInstance::new("axi_crossbar", name).with_params(crossbar_parameters(conn));
     core.ports.extend([
         PortArg::signal("clk", HANDSHAKE_CLK),

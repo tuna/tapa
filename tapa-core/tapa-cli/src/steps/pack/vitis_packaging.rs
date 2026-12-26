@@ -243,8 +243,8 @@ pub fn project_master_aliases(
     let (module, mut ports) = project_rtl_ports(rtl_dir, design, &top.ports)?;
     let aliases = assign_master_aliases(&module, &mut ports);
     for port in direct {
-        let name = tapa_ir::port::sanitize_array_name(&port.name);
-        if let Some(alias) = aliases.get(name.as_str()) {
+        let name = tapa_ir::port::rtl_array_name(&port.name);
+        if let Some(alias) = aliases.get(name.as_ref()) {
             port.port.clone_from(alias);
         }
     }

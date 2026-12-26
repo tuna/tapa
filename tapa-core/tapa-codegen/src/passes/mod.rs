@@ -13,10 +13,12 @@ pub mod m_axi;
 mod rings;
 mod s_axi;
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::{ArgSource, FifoBindings, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
@@ -114,23 +116,18 @@ fn wire_prefixes(
     mut bases: Vec<String>,
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
-    let ports: Vec<_> = task
-        .ports
-        .iter()
-        .map(|p| sanitize_array_name(&p.name))
-        .collect();
-    let fifos: Vec<_> = task.fifos.keys().map(|n| sanitize_array_name(n)).collect();
     // Only names containing "__" can start with a private stem or a "child__" base.
+    let ports = task.ports.iter().map(|port| &port.name);
+    let fixed_pins = module.into_iter().flat_map(VerilogModule::declared_names);
     let fixed: Vec<_> = ports
-        .iter()
-        .chain(&fifos)
-        .map(String::as_str)
-        .chain(module.into_iter().flat_map(VerilogModule::declared_names))
+        .chain(task.fifos.keys())
+        .map(|n| rtl_array_name(n))
+        .chain(fixed_pins.map(Cow::Borrowed))
         .filter(|name| name.contains("__"))
         .collect();
     let names = fixed
         .iter()
-        .copied()
+        .map(AsRef::as_ref)
         .chain(bases.iter().map(String::as_str));
     let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
     let control = fresh("__tapa_control_");
@@ -141,23 +138,20 @@ fn wire_prefixes(
     let mut plios = BTreeMap::new();
     let queued = LazyCell::new(|| {
         task.fifos
-            .values()
-            .zip(&fifos)
-            .filter_map(|(fifo, pin)| fifo.depth.map(|_| pin))
+            .iter()
+            .filter_map(|(name, fifo)| fifo.depth.map(|_| rtl_array_name(name)))
             .collect::<HashSet<_>>()
     });
     let instances = LazyCell::new(|| bases.iter().collect::<HashSet<_>>());
     let prefix = LazyCell::new(|| fresh("__tapa_plio_"));
-    for (port, pin) in task.ports.iter().zip(&ports) {
-        if port.aie_plio.is_none() {
-            continue;
-        }
+    for port in task.ports.iter().filter(|p| p.aie_plio.is_some()) {
         let Some(fifo) = axis
             .and_then(|streams| streams.get(port.name.as_str()))
             .filter(|f| f.definition.depth.is_none())
         else {
             continue;
         };
+        let pin = &*rtl_array_name(&port.name);
         let mut adapter = format!("tapa_axis_{pin}");
         let occupied = instances.contains(&adapter);
         let used = |name: String| instances.contains(&name);
@@ -193,8 +187,8 @@ fn wire_prefixes(
         || bases.iter().any(|base| {
             base.starts_with('$') || base.starts_with(&control) || base.starts_with(&axi)
         })
-        || fixed.into_iter().any(|name| {
-            let end = bases.partition_point(|base| base.as_str() <= name);
+        || fixed.iter().any(|name| {
+            let end = bases.partition_point(|base| base.as_str() <= name.as_ref());
             bases[..end]
                 .last()
                 .is_some_and(|base| name.starts_with(base))
@@ -516,7 +510,7 @@ impl ControlSource<'_, '_> {
                     }
                     (_, Some(i), Some(bits)) => m_axi::channel_base(i, bits),
                     (Self::Parent(ports), _, _) => {
-                        Expr::ident(ModulePorts::offset(ports, &sanitize_array_name(parent)))
+                        Expr::ident(ModulePorts::offset(ports, &rtl_array_name(parent)))
                     }
                 };
                 let name = instance.offset(&child_memory_interface(port, channel));

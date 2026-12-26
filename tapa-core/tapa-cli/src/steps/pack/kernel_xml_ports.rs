@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::graph::RING_SHAPE_SUFFIX;
 use tapa_ir::port::channel_index;
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::{ArgCategory, Port, Target};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_xilinx::{KernelXmlPort, PortCategory};
 
 /// Project a `tapa_ir::Port` list into the `KernelXmlPort` shape
@@ -118,7 +118,7 @@ fn hmap_buses<'a>(
     let mut hmaps = Vec::new();
     for (index, port) in ports.iter().enumerate() {
         if port.cat.is_mmap_like() || port.ring.is_some() {
-            let base = sanitize_array_name(&port.name);
+            let base = rtl_array_name(&port.name);
             let direct = buses.binary_search_by_key(&lane(&base), |p| p.0);
             if let Some(count) = channels(port) {
                 hmaps.push((base, count, index, direct));
@@ -138,7 +138,7 @@ fn hmap_buses<'a>(
             }
         }
         let [start, end] =
-            [0, count].map(|limit| buses.partition_point(|p| p.0 < (base.as_str(), Some(limit))));
+            [0, count].map(|limit| buses.partition_point(|p| p.0 < (base.as_ref(), Some(limit))));
         if start != end {
             claimed[start..end].fill(true);
             overrides[index] = start..end;

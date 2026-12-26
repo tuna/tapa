@@ -3,14 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use tapa_ir::port::ArgCategory;
+use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
 use tapa_ir::Arg;
 use tapa_protocol::{
     frame_signals, m_axi_compact_ports, stream_port_name, stream_ports, AxiPort, PortDir,
     HANDSHAKE_CLK, HANDSHAKE_RST_N,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::Declarations;
 
 use crate::instance_signals::InstanceSignals;
@@ -124,9 +123,9 @@ fn add_stream_portargs(
     if frames {
         // A local frame view binds to a channel of banks. A passthrough
         // forwards the view's wires from a channel higher up the graph.
-        let child = sanitize_array_name(child);
+        let child = rtl_array_name(child);
         let base = match source {
-            StreamSource::Fifo(fifo) => frame_wire(&sanitize_array_name(fifo), output, ""),
+            StreamSource::Fifo(fifo) => frame_wire(&rtl_array_name(fifo), output, ""),
             StreamSource::Kernel(_) | StreamSource::Forwarded(_) => sanitize_array_name(parent),
         };
         for &(suffix, ..) in frame_signals(output) {
@@ -176,7 +175,7 @@ fn stream_signal(ports: Option<&ModulePorts<'_>>, name: &str, suffix: &str) -> S
     ports
         .and_then(|p| p.stream(name, suffix, false))
         .map_or_else(
-            || stream_port_name(&sanitize_array_name(name), suffix),
+            || stream_port_name(&rtl_array_name(name), suffix),
             |p| p.name.clone(),
         )
 }

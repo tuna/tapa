@@ -85,7 +85,7 @@ fn channel_fragment(name: &str, continuation: bool) -> Option<(&str, &str, &str)
     .then_some((base, index, suffix))
 }
 
-fn rtl_array_name(name: &str, continuation: bool) -> Option<[&str; 4]> {
+fn array_fragments(name: &str, continuation: bool) -> Option<[&str; 4]> {
     let (base, index, suffix) = channel_fragment(name, continuation)?;
     Some([base, "_", index, suffix])
 }
@@ -95,7 +95,14 @@ fn rtl_array_name(name: &str, continuation: bool) -> Option<[&str; 4]> {
 /// to identify the logical argument of each channel.
 #[must_use]
 pub fn sanitize_array_name(name: &str) -> String {
-    rtl_array_name(name, false).map_or_else(|| name.to_owned(), |parts| parts.concat())
+    rtl_array_name(name).into_owned()
+}
+
+/// The spelling from [`sanitize_array_name`], borrowing every name that
+/// does not need a channel subscript rewritten.
+#[must_use]
+pub fn rtl_array_name(name: &str) -> Cow<'_, str> {
+    array_fragments(name, false).map_or(Cow::Borrowed(name), |parts| Cow::Owned(parts.concat()))
 }
 
 /// Return a private prefix disjoint from every existing name. Each
@@ -151,7 +158,7 @@ impl IdentifierPrefix {
         }
         let dollar = self.dollar || name.contains('$');
         out.reserve(name.len());
-        if let Some(parts) = rtl_array_name(name, self.end != 0).filter(|_| !dollar) {
+        if let Some(parts) = array_fragments(name, self.end != 0).filter(|_| !dollar) {
             out.extend(parts);
         } else {
             for ch in name.chars() {

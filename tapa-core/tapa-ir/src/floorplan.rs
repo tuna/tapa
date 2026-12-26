@@ -430,7 +430,7 @@ pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
 /// `{fifo}_fifo` pipeline, routed like any crossing stream.
 #[must_use]
 pub fn frame_channel_half_instance_names(fifo: &str) -> [String; 2] {
-    let base = crate::port::sanitize_array_name(fifo);
+    let base = crate::port::rtl_array_name(fifo);
     [format!("{base}_send"), format!("{base}_recv")]
 }
 

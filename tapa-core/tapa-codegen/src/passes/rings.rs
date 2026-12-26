@@ -18,12 +18,12 @@
 
 use std::collections::BTreeMap;
 
+use tapa_ir::port::rtl_array_name;
 use tapa_ir::Ring;
 use tapa_protocol::{
     AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::Declarations;
 
 use super::async_mmap::Bridge;
@@ -43,7 +43,7 @@ pub(super) const RING_FIFO_DEPTH: u32 = 2;
 /// the top's port `ring` is in memory: one of the top's `is_done` nets.
 #[must_use]
 fn drained_name(ring: &str) -> String {
-    format!("{}_drained", sanitize_array_name(ring))
+    format!("{}_drained", rtl_array_name(ring))
 }
 
 pub(super) fn drained_signals(rings: &[Ring]) -> impl Iterator<Item = String> + '_ {
@@ -91,7 +91,7 @@ pub(super) fn instantiate_rings(
         };
         let controls = &source.controls;
         let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
-        let name = sanitize_array_name(&ring.port);
+        let name = rtl_array_name(&ring.port);
         for pin in super::m_axi::build_m_axi_ports(&ring.port, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH)
         {
             mm.require_port(pin)?;
@@ -180,7 +180,7 @@ fn add_ring_count(
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
     super::fifos::add_plio_adapter(mm, source, &count)?;
-    let name = sanitize_array_name(&ring.port);
+    let name = rtl_array_name(&ring.port);
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("rst", HANDSHAKE_RST),
