@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -220,6 +221,34 @@ TEST_F(StreamLogTest, InstancesLogUnderTheirPaths) {
   } mid;
   tapa::task().invoke(mid, "first", 30).invoke(mid, 40);
   EXPECT_EQ(GetLogContent("LogMid_1.mid"), "40\n41\n");
+}
+
+TEST_F(StreamLogTest, ArgumentBindingSurvivesYieldsAndNestedInvokes) {
+  ScopedSetEnv one_worker("TAPA_CONCURRENCY", "1");
+  // Both the peer unblocking this conversion and the nested call bind
+  // arguments while the copy's first argument is still being built.
+  struct Delayed {
+    stream<int>& ready;
+    mmap<int> source;
+    std::optional<async_mmap<int>> port{};
+    operator async_mmap<int>&() {
+      task().invoke([](int) {}, ready.read());
+      return port.emplace(async_mmap<int>::schedule(source));
+    }
+  };
+  int src = 17, dst = 0;
+  mmap<int> output(&dst, 1);
+  stream<int> ready;
+  auto caller = [&] {
+    task().invoke(LogCopy, "copy", Delayed{ready, {&src, 1}}, output);
+  };
+  auto peer = [&] {
+    EXPECT_TRUE(internal::binding_log_prefix().empty());
+    task().invoke([](ostream<int>& out) { out.write(1); }, ready);
+  };
+  task().invoke(caller, "caller").invoke(peer);
+  EXPECT_EQ(dst, src);
+  EXPECT_EQ(GetLogContent("caller.copy.0.read_data"), "17\n");
 }
 
 TEST_F(StreamLogTest, LoggingToNonexistentDirFails) {

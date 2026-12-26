@@ -305,9 +305,7 @@ struct invoker {
     const bool detach = mode == InvokeMode::kDetach;
     auto bind = [&] {
       // Only accessors run in the binding scope (see binding_log_prefix).
-      struct binding {
-        ~binding() { set_binding(nullptr, 0); }
-      } const unbind;
+      const binding_scope scope;
       // Braces sequence array slices and seq counters left to right.
       return typename call<Is...>::Values{
           (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),

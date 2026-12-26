@@ -126,6 +126,9 @@ invoke_slot next_invoke_slot(const char* invoker, const void* task,
 
 void reset_root_instance() { root_instance = instance(); }
 
+binding_scope::binding_scope() : previous_(std::exchange(binding, {})) {}
+binding_scope::~binding_scope() { binding = previous_; }
+
 void set_binding(const invoke_slot* slot, int param) {
   binding = {slot, param};
 }
@@ -608,6 +611,7 @@ void yield_to_scheduler() {
     // this worker runs the other tasks.
     pull_type* const handle = current_handle;
     instance* const self = current_instance;
+    const binding_scope suspended;
     (*handle)();
     current_handle = handle;
     current_instance = self;

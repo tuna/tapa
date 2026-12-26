@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 
 namespace tapa {
 namespace internal {
@@ -50,6 +51,18 @@ void reset_root_instance();
 // `<parent path>.<invoke name, else index>.<parameter index>`.
 void set_binding(const invoke_slot* slot, int param);
 std::string binding_log_prefix();
+
+// A conversion can invoke another task or yield to one on the same worker.
+// Both start with no binding and restore the conversion's on return.
+class binding_scope {
+ public:
+  binding_scope();
+  binding_scope(const binding_scope&) = delete;
+  ~binding_scope();
+
+ private:
+  const std::pair<const invoke_slot*, int> previous_;
+};
 
 // Yield to the scheduler, naming what the caller is blocked on.
 //
