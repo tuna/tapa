@@ -253,6 +253,11 @@ assign m_wc_select = select_reg;
 assign m_wc_decerr = decerr;
 assign m_rc_decerr = decerr;
 
+// Keep even a one-bit override indexable. The leading X preserves
+// out-of-range reads when a caller supplies a short mask.
+localparam Secure = {1'bx, $unsigned(M_SECURE)};
+localparam Connect = {1'bx, $unsigned(M_CONNECT)};
+
 // A zero CL_M_COUNT still gives the public [-1:0] port two bits.
 localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
 integer port, bank, slot;
@@ -264,8 +269,8 @@ always @* begin
         for (bank = 0; bank < M_REGIONS; bank = bank+1) begin
             slot = port*M_REGIONS+bank;
             if (request && region_width(slot) != 0
-                    && (!M_SECURE[port] || !s_axi_aprot[1])
-                    && M_CONNECT[S+port*S_COUNT]
+                    && (!Secure[port] || !s_axi_aprot[1])
+                    && Connect[S+port*S_COUNT]
                     && (s_axi_aaddr & ~region_mask(slot)) == region_base(slot)) begin
                 target = port[PortWidth-1:0];
                 region = bank[3:0];
@@ -339,7 +344,7 @@ always @(posedge clk) begin
         trans_count_reg <= outstanding(trans_count_reg, issue, s_cpl_valid);
         if (!busy) begin
             m_axi_avalid <= issue && match;
-            m_wc_valid <= issue && WC_OUTPUT[0];
+            m_wc_valid <= issue && (WC_OUTPUT & 1) != 0;
             m_rc_valid <= issue && !match;
         end else begin
             m_axi_avalid <= hold_addr;
