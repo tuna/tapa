@@ -332,7 +332,7 @@ fn extract_signals<'a>(
     start: usize,
     src: &'a str,
     module: &mut VerilogModule,
-    body_logic: &mut BTreeSet<&'a str>,
+    body_logic: Option<&mut BTreeSet<&'a str>>,
 ) -> Result<(), ParseError> {
     let mut names = children_of(node)
         .filter(|n| n.kind().ends_with("_decl_assignments"))
@@ -343,10 +343,11 @@ fn extract_signals<'a>(
             for (name, _) in names {
                 supply_high(module, name);
             }
-        } else if node.kind() == "data_declaration"
-            && children_of(node)
-                .any(|ty| ty.kind() == "data_type_or_implicit" && first_token(ty) == "logic")
-        {
+        } else if let Some(body_logic) = body_logic.filter(|_| {
+            node.kind() == "data_declaration"
+                && children_of(node)
+                    .any(|ty| ty.kind() == "data_type_or_implicit" && first_token(ty) == "logic")
+        }) {
             body_logic.extend(names.map(|(name, _)| identifier(name)));
         }
         return Ok(());
@@ -458,10 +459,8 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     let root = tree.root_node();
     let mut modules = modules(root).peekable();
     let Some(&first) = modules.peek() else {
-        return Err(match broken_header_name(root, src) {
-            Some(name) => parse_failure(Some(name), BAD_HEADER),
-            None => ParseError::NoModuleFound,
-        });
+        let name = broken_header_name(root, src).ok_or(ParseError::NoModuleFound)?;
+        return Err(parse_failure(Some(name), BAD_HEADER));
     };
     if children_of(root)
         .take_while(|child| child.end_byte() <= first.start_byte())
@@ -508,6 +507,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         }
         .into(),
     };
+    let non_ansi = children_of(header).find(|n| n.kind() == "list_of_ports");
     // Attribute nodes precede their declarations. Carry their start across
     // comments so each declaration needs no backward scan over siblings.
     let mut attributes = None;
@@ -523,7 +523,8 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
                 extract_ports(node, src, &mut parsed);
             }
             "net_declaration" | "data_declaration" => {
-                extract_signals(node, start, src, &mut parsed, &mut body_logic)?;
+                let names = non_ansi.is_some().then_some(&mut body_logic);
+                extract_signals(node, start, src, &mut parsed, names)?;
             }
             "ERROR" if signal_kind_of(node).is_some() => {
                 return Err(malformed_signal(&parsed.name, node, src));
@@ -533,7 +534,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     }
     // For positional connections the header fixes the order, even when
     // the body groups declarations by direction or type.
-    if let Some(list) = children_of(header).find(|n| n.kind() == "list_of_ports") {
+    if let Some(list) = non_ansi {
         let ports = parsed.ports.iter().map(|p| identifier(&p.name));
         if !body_logic.is_empty() {
             for pin in ports.clone().filter(|pin| body_logic.contains(pin)) {
