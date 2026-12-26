@@ -13,11 +13,6 @@
 
 namespace tapa::cc {
 
-// Strip references, substitutions and alias templates while retaining the
-// payload's spelling. For record identity, getAsRecordDecl() already looks
-// through substitutions and aliases.
-clang::QualType PeelType(clang::QualType type);
-
 // Source-spelled element argument of a stream or memory port. The same
 // argument supplies the type spelling and the canonical object layout.
 const clang::TemplateArgument* ElementArgument(clang::QualType type);

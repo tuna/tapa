@@ -26,25 +26,11 @@ const clang::TemplateArgument* CanonicalArg(clang::QualType type,
 
 }  // namespace
 
-clang::QualType PeelType(clang::QualType type) {
-  for (;;) {
-    type = type.getNonReferenceType();
-    if (const auto* subst = type->getAs<clang::SubstTemplateTypeParmType>()) {
-      type = subst->getReplacementType();
-    } else if (const auto* spec =
-                   type->getAs<clang::TemplateSpecializationType>();
-               spec != nullptr && spec->isTypeAlias()) {
-      // An alias may add qualifiers or rearrange its arguments.
-      type = spec->getAliasedType();
-    } else {
-      return type;
-    }
-  }
-}
-
 const clang::TemplateArgument* ElementArgument(clang::QualType type) {
-  type = PeelType(type);
-  if (const auto* spec = type->getAs<clang::TemplateSpecializationType>()) {
+  // Ask Clang for the class template's as-written arguments. A type alias
+  // can reorder them or qualify its element during substitution.
+  if (const auto* spec = type.getNonReferenceType()
+                             ->getAsNonAliasTemplateSpecializationType()) {
     const auto args = spec->template_arguments();
     if (!args.empty()) return &args.front();
   }
