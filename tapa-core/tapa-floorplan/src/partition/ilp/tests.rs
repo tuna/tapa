@@ -265,22 +265,19 @@ fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
 }
 
 fn mmap_floor_graph() -> FloorGraph {
-    let json = r#"{
-        "schema_version": 4,
-        "cflags": [], "top": "Top", "target": "xilinx-hls",
-        "tasks": {
-            "Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                "ports": [{"cat": "mmap", "name": "mem", "type": "ap_uint<512>*", "width": 512}], "tasks": {
-                    "R": [{"args": {"m": {"arg": "mem", "cat": "mmap"}}, "step": 0}],
-                    "C": [{"args": {}, "step": 0}]}, "fifos": {}},
-            "R": {"readable_name": "R", "srcs": ["R.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [{"cat": "mmap", "name": "m", "type": "ap_uint<512>*", "width": 512}],
-                "self_area": {"lut": 400}},
-            "C": {"readable_name": "C", "srcs": ["C.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                "ports": [], "self_area": {"lut": 400}}
-        }
-    }"#;
-    let graph = tapa_ir::TaskGraph::from_json(json).expect("parse");
+    use crate::graph::fixtures::{arg, task_graph, typed_port};
+    let mem = |name| typed_port("mmap", name, "ap_uint<512>*", 512);
+    let graph = task_graph(
+        "Top",
+        tapa_ir::Target::XilinxHls,
+        serde_json::json!({
+            "Top": {"level": "upper", "ports": [mem("mem")], "tasks": {
+                "R": [{"args": {"m": arg("mem", "mmap")}}], "C": [{"args": {}}]
+            }},
+            "R": {"level": "lower", "ports": [mem("m")], "self_area": {"lut": 400}},
+            "C": {"level": "lower", "self_area": {"lut": 400}}
+        }),
+    );
     let flat = tapa_ir::flatten(&graph).expect("flatten");
     FloorGraph::build_with_memory(
         &flat,

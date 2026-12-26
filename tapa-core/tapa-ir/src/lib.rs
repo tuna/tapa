@@ -26,6 +26,8 @@ pub mod work_state;
 mod error;
 
 #[cfg(test)]
+extern crate self as tapa_ir;
+#[cfg(test)]
 mod fixtures;
 
 pub use aie::{

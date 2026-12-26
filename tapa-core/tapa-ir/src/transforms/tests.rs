@@ -3,15 +3,11 @@
 use serde_json::{json, Value};
 
 use super::{flatten, flatten_with_origins, OccurrenceId};
-use crate::fixtures::{arg, hls, stream, typed_port};
+use crate::fixtures::{arg, hls, parse, stream, task_graph, typed_port};
 use crate::graph::TaskGraph;
 use crate::interconnect::EndpointRef;
 use crate::synth_target::SynthTarget;
 use crate::task::TaskLevel;
-
-fn parse(graph: &Value) -> TaskGraph {
-    TaskGraph::from_json(&graph.to_string()).expect("parse")
-}
 
 fn scalar(name: &str) -> Value {
     typed_port("scalar", name, "uint64_t", 64)
@@ -59,7 +55,7 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
         tasks[format!("T{level}")] =
             json!({"level": "upper", "tasks": {(child): [{"args": {}}, {"args": {}}]}});
     }
-    let mut graph = parse(&hls("T32", tasks));
+    let mut graph = task_graph("T32", crate::Target::XilinxHls, tasks);
     // A compact tree can span every u32 index. Check the definition
     // summary without allocating the corresponding 2^32 instances.
     assert_eq!(

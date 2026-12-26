@@ -5,10 +5,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use tapa_ir::{ArgCategory, FloorplanResult, Target, Task, TaskGraph, TaskLevel, WorkState};
+use tapa_ir::{ArgCategory, FloorplanResult, Target, Task, TaskLevel, WorkState};
 
 use crate::context::CliContext;
 
+#[path = "../../tapa-ir/tests/common/document.rs"]
+mod document;
+pub use document::{arg, fifo, typed_port};
 #[path = "../../tapa-ir/tests/common/tasks.rs"]
 mod tasks;
 pub use tasks::{graph, port, task};
@@ -39,9 +42,9 @@ pub fn mock_floorplan_result(device: &str, grid: (u32, u32)) -> FloorplanResult 
     }
 }
 
-/// Parse a task-graph JSON fixture into a fresh [`WorkState`].
-pub fn state_from_json(json: &str) -> WorkState {
-    WorkState::new(TaskGraph::from_json(json).expect("parse fixture graph"))
+/// A Vitis checkpoint with the declared interface and child bindings.
+pub fn vitis_state(top: &str, tasks: serde_json::Value) -> WorkState {
+    WorkState::new(document::task_graph(top, Target::XilinxVitis, tasks))
 }
 
 /// The default source and C++ name of a task called `Top`.

@@ -527,7 +527,8 @@ mod tests {
     use std::collections::BTreeMap;
     use tapa_ir::{AxiChannelWidths, AxiEndpoint, MemoryBank};
 
-    use crate::testutil::{ctx_at, state_from_json};
+    use crate::testutil::{arg, ctx_at, fifo, typed_port, vitis_state};
+    use serde_json::json;
 
     /// The default flag surface every `run` test starts from.
     pub(super) fn test_args() -> FloorplanArgs {
@@ -535,28 +536,18 @@ mod tests {
     }
 
     pub fn synthed_vadd_state() -> WorkState {
-        let mut state = state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "VecAdd", "target": "xilinx-vitis",
-                "tasks": {
-                    "VecAdd": {
-                        "readable_name": "VecAdd", "srcs": ["VecAdd.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                        "ports": [],
-                        "tasks": {
-                            "A": [{"args": {"out": {"arg": "fifo", "cat": "ostream"}}, "step": 0}],
-                            "B": [{"args": {"in": {"arg": "fifo", "cat": "istream"}}, "step": 0}]
-                        },
-                        "fifos": {"fifo": {"depth": 2, "consumed_by": ["B", 0], "produced_by": ["A", 0]}}
-                    },
-                    "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [{"cat": "ostream", "name": "out", "type": "float", "width": 32}],
-                        "self_area": {"lut": 100, "ff": 200}},
-                    "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [{"cat": "istream", "name": "in", "type": "float", "width": 32}],
-                        "self_area": {"lut": 50, "ff": 60}}
-                }
-            }"#,
+        let mut state = vitis_state(
+            "VecAdd",
+            json!({
+                "VecAdd": {"level": "upper", "tasks": {
+                    "A": [{"args": {"out": arg("fifo", "ostream")}}],
+                    "B": [{"args": {"in": arg("fifo", "istream")}}]
+                }, "fifos": {"fifo": fifo(2, ("A", 0), ("B", 0))}},
+                "A": {"level": "lower", "ports": [typed_port("ostream", "out", "float", 32)],
+                    "self_area": {"lut": 100, "ff": 200}},
+                "B": {"level": "lower", "ports": [typed_port("istream", "in", "float", 32)],
+                    "self_area": {"lut": 50, "ff": 60}}
+            }),
         );
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
         state.flow.synthed = true;
@@ -565,24 +556,14 @@ mod tests {
 
     /// A synthesized direct-M-AXI state: top `Top` forwards `mem` to `Reader`.
     pub fn synthed_direct_mmap_state() -> WorkState {
-        let mut state = state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {
-                        "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                        "ports": [{"cat":"mmap","name":"mem","type":"int*","width":32}],
-                        "tasks": {"Reader": [{"args":{"data":{"arg":"mem","cat":"mmap"}}}]},
-                        "fifos": {}
-                    },
-                    "Reader": {
-                        "readable_name": "Reader", "srcs": ["Reader.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                        "ports": [{"cat":"mmap","name":"data","type":"int*","width":32}],
-                        "self_area": {"lut":10,"ff":20}
-                    }
-                }
-            }"#,
+        let mmap = |name| typed_port("mmap", name, "int*", 32);
+        let mut state = vitis_state(
+            "Top",
+            json!({
+                "Top": {"level": "upper", "ports": [mmap("mem")],
+                    "tasks": {"Reader": [{"args": {"data": arg("mem", "mmap")}}]}},
+                "Reader": {"level": "lower", "ports": [mmap("data")], "self_area": {"lut": 10, "ff": 20}}
+            }),
         );
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
         state.flow.platform = Some("xilinx_u280_gen3x16_xdma_1_202211_1".to_string());

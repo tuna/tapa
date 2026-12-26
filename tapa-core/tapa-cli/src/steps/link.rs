@@ -456,7 +456,7 @@ fn read_package_plan(args: &LinkArgs, work_dir: &Path) -> Result<LinkPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{state_with_top, top_task, zip_bytes};
+    use crate::testutil::{arg, state_with_top, top_task, typed_port, vitis_state, zip_bytes};
     use tapa_ir::{ClockPeriod, TaskLevel};
 
     fn args(package: &str, output: &str) -> LinkArgs {
@@ -616,20 +616,16 @@ mod tests {
 
     /// The work state of a top on the AI Engine, which is all it runs.
     fn aie_top_state() -> WorkState {
-        let mut state = crate::testutil::state_from_json(
-            r#"{
-                "schema_version": 4, "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [],
-                        "defines": [], "level": "upper", "synth": "aie",
-                        "ports": [{"cat": "istream", "name": "src", "type": "int", "width": 32}],
-                        "tasks": {"Sink": [{"args": {"in": {"arg": "src", "cat": "istream"}}}]},
-                        "fifos": {}},
-                    "Sink": {"readable_name": "Sink", "srcs": ["Top.cpp"], "include_dirs": [],
-                        "defines": [], "level": "lower", "synth": "aie",
-                        "ports": [{"cat": "istream", "name": "in", "type": "int", "width": 32,
-                            "frame": 16}]}}
-            }"#,
+        let input = |name| typed_port("istream", name, "int", 32);
+        let mut sink = input("in");
+        sink["frame"] = 16.into();
+        let mut state = vitis_state(
+            "Top",
+            serde_json::json!({
+                "Top": {"level": "upper", "synth": "aie", "ports": [input("src")],
+                    "tasks": {"Sink": [{"args": {"in": arg("src", "istream")}}]}},
+                "Sink": {"level": "lower", "synth": "aie", "srcs": ["Top.cpp"], "ports": [sink]}
+            }),
         );
         state.flow.platform = Some("xilinx_vck190_base_202520_1".into());
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));

@@ -249,17 +249,8 @@ mod tests {
 
     #[test]
     fn enabled_control_is_a_noop_without_child_instances() {
-        let design = TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Leaf", "target": "xilinx-hls",
-                "tasks": {"Leaf": {
-                    "readable_name":"Leaf","srcs": ["Leaf.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                    "ports":[],"tasks":{},"fifos":{}
-                }}
-            }"#,
-        )
-        .expect("parse leaf top");
+        let leaf = serde_json::json!({"Leaf": {"level": "lower"}});
+        let design = task_graph("Leaf", tapa_ir::Target::XilinxHls, leaf);
         let graph = FloorGraph::build_with_interfaces(
             &design,
             &[],

@@ -426,26 +426,19 @@ mod tests {
     }
 
     fn nested_control_graph() -> tapa_ir::TaskGraph {
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-vitis",
-            "tasks": {
-                "Top": {
-                    "readable_name":"Top","srcs": ["Top.cpp"], "include_dirs": [], "defines": [],"level":"upper","synth":"hls",
-                    "ports":[],"tasks":{
-                        "Group":[{"name":"background","args":{},"step":-1}],
-                        "Ticker":[{"name":"ticker[1]","args":{},"step":-1}]
-                    },"fifos":{}
-                },
-                "Group": {"readable_name":"Group","srcs": ["Group.cpp"], "include_dirs": [], "defines": [],"level":"upper","synth":"hls",
-                    "ports":[],"tasks":{"Normal":[{"name":"normal#0","args":{},"step":0}]},"fifos":{}},
-                "Normal": {"readable_name":"Normal","srcs": ["Normal.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                    "ports":[],"self_area":{"lut":120000}},
-                "Ticker": {"readable_name":"Ticker","srcs": ["Ticker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                    "ports":[],"self_area":{"lut":120000}}
-            }
-        }"#;
-        tapa_ir::TaskGraph::from_json(json).expect("parse")
+        let leaf = serde_json::json!({"level": "lower", "self_area": {"lut": 120_000}});
+        crate::graph::fixtures::task_graph(
+            "Top",
+            Target::XilinxVitis,
+            serde_json::json!({
+                "Top": {"level": "upper", "tasks": {
+                    "Group": [{"name": "background", "args": {}, "step": -1}],
+                    "Ticker": [{"name": "ticker[1]", "args": {}, "step": -1}]
+                }},
+                "Group": {"level": "upper", "tasks": {"Normal": [{"name": "normal#0", "args": {}}]}},
+                "Normal": leaf, "Ticker": leaf
+            }),
+        )
     }
 
     #[test]

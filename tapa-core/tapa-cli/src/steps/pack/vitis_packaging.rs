@@ -656,7 +656,7 @@ impl VitisPackage<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{state_with_top, top_task, zip_bytes};
+    use crate::testutil::{arg, state_with_top, top_task, typed_port, vitis_state, zip_bytes};
     use std::io::Read as _;
     use tapa_ir::{Target, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolOutput};
@@ -703,19 +703,14 @@ mod tests {
     }
 
     fn aie_state(skip_aie: bool) -> WorkState {
-        let mut state = crate::testutil::state_from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-vitis",
-                "tasks": {
-                    "Top": {"readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper",
-                        "synth": "hls", "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": 32}],
-                        "tasks": {"Add": [{"args": {"n": {"arg": "n", "cat": "scalar"}}}]}, "fifos": {}},
-                    "Add": {"readable_name": "Add", "srcs": ["Add.cpp"], "include_dirs": [], "defines": [], "level": "lower",
-                        "synth": "aie", "ports": [{"cat": "scalar", "name": "n", "type": "int", "width": 32}],
-                        "tasks": {}, "fifos": {}}
-                }
-            }"#,
+        let n = typed_port("scalar", "n", "int", 32);
+        let mut state = vitis_state(
+            "Top",
+            serde_json::json!({
+                "Top": {"level": "upper", "ports": [n],
+                    "tasks": {"Add": [{"args": {"n": arg("n", "scalar")}}]}},
+                "Add": {"level": "lower", "synth": "aie", "ports": [n]}
+            }),
         );
         state.flow.skip_aie = skip_aie;
         state

@@ -503,35 +503,27 @@ mod tests {
     /// there, so the halves get placement aliases at those ends.
     #[test]
     fn frame_channel_banks_sit_at_each_frame_port() {
-        let json = r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-hls",
-            "tasks": {
-                "Top": {
-                    "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [],
-                    "tasks": {
-                        "A": [{"args": {"out": {"arg": "q", "cat": "oframes"}}, "step": 0}],
-                        "B": [{"args": {"in": {"arg": "q", "cat": "iframes"}}, "step": 0}],
-                        "C": [{"args": {"out": {"arg": "r", "cat": "ostream"}}, "step": 0}],
-                        "D": [{"args": {"in": {"arg": "r", "cat": "iframes"}}, "step": 0}]
-                    },
-                    "fifos": {
-                        "q": {"depth": 1536, "consumed_by": ["B", 0], "produced_by": ["A", 0]},
-                        "r": {"depth": 512, "consumed_by": ["D", 0], "produced_by": ["C", 0]}
-                    }
-                },
-                "A": {"readable_name": "A", "srcs": ["A.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "oframes", "name": "out", "type": "uint32", "width": 32, "frame": 512}]},
-                "B": {"readable_name": "B", "srcs": ["B.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "iframes", "name": "in", "type": "uint32", "width": 32, "frame": 512}]},
-                "C": {"readable_name": "C", "srcs": ["C.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "ostream", "name": "out", "type": "uint32", "width": 32}]},
-                "D": {"readable_name": "D", "srcs": ["D.cpp"], "include_dirs": [], "defines": [], "level": "lower", "synth": "hls",
-                    "ports": [{"cat": "iframes", "name": "in", "type": "uint32", "width": 32, "frame": 512}]}
-            }
-        }"#;
-        let flat = tapa_ir::flatten(&TaskGraph::from_json(json).expect("parse")).expect("flatten");
+        use crate::graph::fixtures::{arg, fifo, task_graph, typed_port};
+        let leaf = |cat, name, frame: Option<u32>| {
+            let mut port = typed_port(cat, name, "uint32", 32);
+            port["frame"] = frame.into();
+            serde_json::json!({"level": "lower", "ports": [port]})
+        };
+        let design = task_graph(
+            "Top",
+            tapa_ir::Target::XilinxHls,
+            serde_json::json!({
+                "Top": {"level": "upper", "tasks": {
+                    "A": [{"args": {"out": arg("q", "oframes")}}],
+                    "B": [{"args": {"in": arg("q", "iframes")}}],
+                    "C": [{"args": {"out": arg("r", "ostream")}}],
+                    "D": [{"args": {"in": arg("r", "iframes")}}]
+                }, "fifos": {"q": fifo(1536, ("A", 0), ("B", 0)), "r": fifo(512, ("C", 0), ("D", 0))}},
+                "A": leaf("oframes", "out", Some(512)), "B": leaf("iframes", "in", Some(512)),
+                "C": leaf("ostream", "out", None), "D": leaf("iframes", "in", Some(512))
+            }),
+        );
+        let flat = tapa_ir::flatten(&design).expect("flatten");
         let graph = FloorGraph::build(&flat).expect("a frame channel is placed");
         let area = |name: &str| graph.vertex(graph.index_of(name).expect(name)).area;
         let copy = fifo_area(

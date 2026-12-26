@@ -446,22 +446,17 @@ mod tests {
     }
 
     fn one_controlled_task_graph() -> (FloorGraph, [Cell; 2]) {
-        let design = tapa_ir::TaskGraph::from_json(
-            r#"{
-                "schema_version": 4,
-                "cflags": [], "top": "Top", "target": "xilinx-hls",
-                "tasks": {
-                    "Top": {"readable_name":"Top","srcs": ["Top.cpp"], "include_dirs": [], "defines": [],"level":"upper","synth":"hls",
-                        "ports":[{"cat":"scalar","name":"n","type":"unsigned","width":32}],
-                        "tasks":{"Worker":[{"name":"worker#0","args":{
-                            "count":{"arg":"n","cat":"scalar"}
-                        },"step":0}]},"fifos":{}},
-                    "Worker": {"readable_name":"Worker","srcs": ["Worker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                        "ports":[{"cat":"scalar","name":"count","type":"unsigned","width":32}]}
-                }
-            }"#,
-        )
-        .expect("parse control graph");
+        use crate::graph::fixtures::{arg, task_graph, typed_port};
+        let scalar = |name| typed_port("scalar", name, "unsigned", 32);
+        let design = task_graph(
+            "Top",
+            tapa_ir::Target::XilinxHls,
+            serde_json::json!({
+                "Top": {"level": "upper", "ports": [scalar("n")],
+                    "tasks": {"Worker": [{"name": "worker#0", "args": {"count": arg("n", "scalar")}}]}},
+                "Worker": {"level": "lower", "ports": [scalar("count")]}
+            }),
+        );
         let flat = tapa_ir::flatten(&design).expect("flatten control graph");
         let graph = FloorGraph::build_with_interfaces(
             &flat,

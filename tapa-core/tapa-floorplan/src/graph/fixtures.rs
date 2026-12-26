@@ -8,6 +8,9 @@ use tapa_ir::{
     TaskLevel,
 };
 
+#[path = "../../../tapa-ir/tests/common/document.rs"]
+mod document;
+pub use document::{arg, fifo, task_graph, typed_port};
 #[path = "../../../tapa-ir/tests/common/tasks.rs"]
 mod tasks;
 
@@ -188,44 +191,23 @@ pub fn async_mmap_interface(instance: &str, read: bool, write: bool) -> MemoryIn
 }
 
 pub fn distributed_control_graph() -> TaskGraph {
-    TaskGraph::from_json(
-        r#"{
-            "schema_version": 4,
-            "cflags": [], "top": "Top", "target": "xilinx-vitis",
-            "tasks": {
-                "Top": {
-                    "readable_name": "Top", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "level": "upper", "synth": "hls",
-                    "ports": [
-                        {"cat":"scalar","name":"n","type":"unsigned","width":32},
-                        {"cat":"scalar","name":"mode","type":"char","width":8},
-                        {"cat":"mmap","name":"mem","type":"int*","width":32}
-                    ],
-                    "tasks": {
-                        "Worker": [{"name":"worker#0","args":{
-                            "count":{"arg":"n","cat":"scalar"},
-                            "data":{"arg":"mem","cat":"mmap"}
-                        },"step":0}],
-                        "Ticker": [{"name":"ticker[1]","args":{
-                            "mode":{"arg":"mode","cat":"scalar"}
-                        },"step":-1}]
-                    },
-                    "fifos": {}
-                },
-                "Worker": {
-                    "readable_name":"Worker","srcs": ["Worker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                    "ports":[
-                        {"cat":"scalar","name":"count","type":"unsigned","width":32},
-                        {"cat":"mmap","name":"data","type":"int*","width":32}
-                    ]
-                },
-                "Ticker": {
-                    "readable_name":"Ticker","srcs": ["Ticker.cpp"], "include_dirs": [], "defines": [],"level":"lower","synth":"hls",
-                    "ports":[{"cat":"scalar","name":"mode","type":"char","width":8}]
-                }
-            }
-        }"#,
+    let count = |name| typed_port("scalar", name, "unsigned", 32);
+    let mode = typed_port("scalar", "mode", "char", 8);
+    let mem = |name| typed_port("mmap", name, "int*", 32);
+    task_graph(
+        "Top",
+        Target::XilinxVitis,
+        serde_json::json!({
+            "Top": {"level": "upper", "ports": [count("n"), mode, mem("mem")], "tasks": {
+                "Worker": [{"name": "worker#0", "args": {
+                    "count": arg("n", "scalar"), "data": arg("mem", "mmap")
+                }}],
+                "Ticker": [{"name": "ticker[1]", "args": {"mode": arg("mode", "scalar")}, "step": -1}]
+            }},
+            "Worker": {"level": "lower", "ports": [count("count"), mem("data")]},
+            "Ticker": {"level": "lower", "ports": [mode]}
+        }),
     )
-    .expect("parse control graph")
 }
 
 pub fn control_memory_interface() -> MemoryInterface {
