@@ -172,10 +172,17 @@ TEST(VendorParity, StreamFrames) {
   CheckStreamFrame<ufixed<80, 32>, ap_ufixed<80, 32> >();
 }
 
+void CheckSignedRegister(ap_int<33> scalar) {
+  EXPECT_EQ((scalar / 2).to_int64(), -2147483647);
+}
+
 // A vendor integer can compare equal and print correctly while dividing
 // as a positive word. Peek returns the decoded value without assigning it
 // to another integer first, which would repair the sign extension.
 TEST(VendorParity, SignedDivisionAfterTaskAndStreamBinding) {
+  // A five-byte scalar crosses signedness and occupies a 64-bit word.
+  tapa::invoke(CheckSignedRegister, "", u<33>(0x100000002ULL));
+
   using Word = ap_int<24>;
   using Lanes = vec_t<vec_t<ap_int<17>, 2>, 2>;
   stream<Word> words;

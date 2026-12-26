@@ -80,7 +80,12 @@ struct StreamCodec {
   template <typename Bytes>
   static T Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
-    T val{};
+    // The vendor default constructor masks a word it has not initialized.
+    // Start integer storage at zero before copying a partial word.
+    T val = [] {
+      if constexpr (IntegerWidth<T>::value) return T(0);
+      return T{};
+    }();
     transfer<false>(std::addressof(val), bytes.data());
     if constexpr (kBits) frt::RestoreSign(val);
     return val;
