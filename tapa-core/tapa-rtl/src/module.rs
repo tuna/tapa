@@ -32,7 +32,9 @@ pub struct VerilogModule {
     /// Port qualifiers, dimensions and initializers. A separate backing
     /// declaration is still allowed and determines the final storage.
     pub(crate) port_syntax: BTreeMap<Box<str>, SignalSyntax>,
-    pub(crate) signal_syntax: BTreeMap<Box<str>, SignalSyntax>,
+    /// Qualified leading declarations carry their syntax. A `None` entry
+    /// marks port storage that stays verbatim in the raw body.
+    pub(crate) signal_syntax: BTreeMap<Box<str>, Option<SignalSyntax>>,
     pub(crate) original: Arc<OriginalSource>,
 }
 

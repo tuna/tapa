@@ -291,7 +291,7 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let mut storage = HashMap::new();
-        if !module.signals.is_empty() {
+        if !module.signals.is_empty() || (preserve && !module.signal_syntax.is_empty()) {
             storage.extend(module.ports.iter().map(|p| (identifier(&p.name), None)));
             for signal in &module.signals {
                 if let Some(kind) = storage.get_mut(identifier(&signal.name)) {
@@ -299,7 +299,9 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
                 }
             }
         }
-        storage.retain(|_, kind| kind.is_some());
+        storage.retain(|&name, kind| {
+            kind.is_some() || (preserve && matches!(module.signal_syntax.get(name), Some(None)))
+        });
         // Storage with its own initializer or qualifiers must stay in
         // declaration order. It can refer to signals outside the header.
         let body_ports = preserve
@@ -313,14 +315,14 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
         let source = preserve.then_some(module.source());
         let ports = module.ports.iter().map(|port| {
             let name = identifier(&port.name);
-            let separate = storage.get(name).copied().flatten();
+            let separate = storage.get(name).copied();
             let raw = module.port_syntax.get(name);
             if body_ports && separate.is_some() {
                 return port_declaration(port, None, source.zip(raw));
             }
             let raw = raw.filter(|_| separate.is_none());
             let kind = match port.direction {
-                Direction::Output => separate.or_else(|| raw.and_then(|s| s.kind)),
+                Direction::Output => separate.flatten().or_else(|| raw.and_then(|s| s.kind)),
                 Direction::Input | Direction::Inout => None,
             }
             .unwrap_or(SignalKind::Wire);
@@ -344,7 +346,8 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
         for signal in &module.signals {
             let name = identifier(&signal.name);
             if body_ports || !storage.contains_key(name) {
-                let raw = source.and_then(|src| Some((src, module.signal_syntax.get(name)?)));
+                let raw =
+                    source.and_then(|src| Some((src, module.signal_syntax.get(name)?.as_ref()?)));
                 signal.write(f, raw)?;
                 writeln!(f)?;
             }

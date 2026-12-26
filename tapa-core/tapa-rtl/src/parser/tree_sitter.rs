@@ -325,13 +325,14 @@ fn malformed_signal(module: &str, node: Node, src: &str) -> ParseError {
     }
 }
 
-/// Extract signals from a wire/reg declaration, rejecting malformed
-/// declarations.
-fn extract_signals(
-    node: Node,
+/// Extract editable wire/reg declarations. Standalone logic variables stay
+/// in the body and can supply storage to a non-ANSI port.
+fn extract_signals<'a>(
+    node: Node<'a>,
     start: usize,
-    src: &str,
+    src: &'a str,
     module: &mut VerilogModule,
+    body_logic: &mut BTreeSet<&'a str>,
 ) -> Result<(), ParseError> {
     let mut names = children_of(node)
         .filter(|n| n.kind().ends_with("_decl_assignments"))
@@ -342,6 +343,11 @@ fn extract_signals(
             for (name, _) in names {
                 supply_high(module, name);
             }
+        } else if node.kind() == "data_declaration"
+            && children_of(node)
+                .any(|ty| ty.kind() == "data_type_or_implicit" && first_token(ty) == "logic")
+        {
+            body_logic.extend(names.map(|(name, _)| identifier(name)));
         }
         return Ok(());
     };
@@ -357,7 +363,9 @@ fn extract_signals(
         if assignment.end_byte() <= module.original.body.start {
             let raw = signal_syntax(src, Some(kind), ty.clone(), dimension, name, assignment);
             if raw.is_qualified(src) {
-                module.signal_syntax.insert(identifier(name).into(), raw);
+                module
+                    .signal_syntax
+                    .insert(identifier(name).into(), Some(raw));
             }
         }
     }
@@ -503,10 +511,8 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     // Attribute nodes precede their declarations. Carry their start across
     // comments so each declaration needs no backward scan over siblings.
     let mut attributes = None;
-    for (parent, node) in declarations(module) {
-        if is_comment(node) {
-            continue;
-        }
+    let mut body_logic = BTreeSet::new();
+    for (parent, node) in declarations(module).filter(|&(_, node)| !is_comment(node)) {
         let start = attributes.take().unwrap_or_else(|| node.start_byte());
         match node.kind() {
             "attribute_instance" => attributes = Some(start),
@@ -517,7 +523,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
                 extract_ports(node, src, &mut parsed);
             }
             "net_declaration" | "data_declaration" => {
-                extract_signals(node, start, src, &mut parsed)?;
+                extract_signals(node, start, src, &mut parsed, &mut body_logic)?;
             }
             "ERROR" if signal_kind_of(node).is_some() => {
                 return Err(malformed_signal(&parsed.name, node, src));
@@ -529,6 +535,11 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     // the body groups declarations by direction or type.
     if let Some(list) = children_of(header).find(|n| n.kind() == "list_of_ports") {
         let ports = parsed.ports.iter().map(|p| identifier(&p.name));
+        if !body_logic.is_empty() {
+            for pin in ports.clone().filter(|pin| body_logic.contains(pin)) {
+                parsed.signal_syntax.entry(pin.into()).or_insert(None);
+            }
+        }
         if !header_ports(list, src).map(identifier).eq(ports.clone()) {
             let declared = ports.collect::<HashSet<_>>();
             let mut order = BTreeMap::new();

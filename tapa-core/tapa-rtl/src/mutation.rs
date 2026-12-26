@@ -726,6 +726,21 @@ endmodule
     }
 
     #[test]
+    fn separate_logic_storage_keeps_non_ansi_port_declarations() {
+        let body = "logic [3:0] q = -1, r = 0; var logic [3:0] s; always @* s = q >>> 1;";
+        let edit = mutable(&format!(
+            "module Stage(q,r,s); output signed [3:0] q,r; output [3:0] s; {body} endmodule"
+        ));
+        assert!(edit.inner.signals.is_empty());
+        let rtl = edit.emit().unwrap();
+        assert!(
+            rtl.contains("output signed [3:0] q;\noutput signed [3:0] r;\noutput [3:0] s;"),
+            "{rtl}"
+        );
+        assert!(rtl.contains(body), "{rtl}");
+    }
+
+    #[test]
     fn standalone_declarators_survive_edits_but_not_logic_replacement() {
         let source = r#"module Stage(i, o, q, debug);
 input [7:0] i;

@@ -418,8 +418,10 @@ standalone `wire` and `reg` declarations.
 The first packed dimension is editable. Signedness, other dimensions and
 initializers stay with inline net and register ports and standalone
 signals, including names grouped under one type. Standalone signals also
-retain synthesis attributes. A port with separate storage supplies its
-own width.
+retain synthesis attributes. For a non-ANSI port backed by a separate
+`logic` or `var logic` declaration, the port and its storage stay in the
+body. Only standalone `wire` and `reg` declarations enter the editable
+signal list. A port with separate storage supplies its own width.
 Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
