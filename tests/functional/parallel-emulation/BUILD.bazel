@@ -8,50 +8,15 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
 
-sh_test(
-    name = "cannon",
-    size = "medium",
-    srcs = select({
-        "//bazel:is_macos": ["//bazel:sim_env.sh"],
-        "//conditions:default": ["//bazel:v++_env.sh"],
-    }),
-    args = ["$(rootpath cannon-host)"] + select({
-        "//bazel:is_macos": ["1000"],
-        "//conditions:default": [],
-    }),
-    data = [":cannon-host"],
-    env = {"TAPA_CONCURRENCY": "2"},
-    tags = ["cpu:2"],
-)
-
-sh_test(
-    name = "cannon-xosim",
-    size = "enormous",
-    timeout = "long",  # 85s without contention
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath cannon-host)",
-        "--scatter_bitstream=$(rootpath scatter)",
-        "--proc_elem_bitstream=$(rootpath proc-elem)",
-        "--gather_bitstream=$(rootpath gather)",
-    ],
-    data = [
-        ":cannon-host",
-        ":gather",
-        ":proc-elem",
-        ":scatter",
-        "//fpga-runtime:cargo_release_artifacts",
-    ],
-    env = {"TAPA_CONCURRENCY": "1"},
-    tags = ["cpu:8"],
-)
-
+# Grid width, suffix, device tags, software workers, cosimulation CPUs.
 _P_CONFIGS = [
-    (2, "", []),
+    (2, "", [], 2, 8),
     (
         4,
         "-4x4",
         ["manual"],
+        1,
+        20,
     ),
 ]
 
@@ -71,7 +36,7 @@ _P_CONFIGS = [
             "@gflags",
         ],
     )
-    for p, suffix, tags in _P_CONFIGS
+    for p, suffix, tags, _, _ in _P_CONFIGS
 ]
 
 [
@@ -85,7 +50,7 @@ _P_CONFIGS = [
         target = "xilinx-hls",
         top_name = top_name,
     )
-    for p, suffix, tags in _P_CONFIGS
+    for p, suffix, tags, _, _ in _P_CONFIGS
     for task_name, top_name in [
         ("scatter", "Scatter"),
         ("proc-elem", "ProcElem"),
@@ -93,42 +58,40 @@ _P_CONFIGS = [
     ]
 ]
 
-sh_test(
-    name = "cannon-4x4",
+[sh_test(
+    name = "cannon" + suffix,
     size = "medium",
     srcs = select({
         "//bazel:is_macos": ["//bazel:sim_env.sh"],
         "//conditions:default": ["//bazel:v++_env.sh"],
     }),
-    args = ["$(rootpath cannon-host-4x4)"] + select({
+    args = ["$(rootpath cannon-host%s)" % suffix] + select({
         "//bazel:is_macos": ["1000"],
         "//conditions:default": [],
     }),
-    data = [":cannon-host-4x4"],
-    env = {"TAPA_CONCURRENCY": "1"},
-)
+    data = [":cannon-host" + suffix],
+    env = {"TAPA_CONCURRENCY": str(workers)},
+    tags = ["cpu:%d" % workers] if workers > 1 else None,
+) for _, suffix, _, workers, _ in _P_CONFIGS]
 
-sh_test(
-    name = "cannon-xosim-4x4",
+[sh_test(
+    name = "cannon-xosim" + suffix,
     size = "enormous",
-    timeout = "long",  # 125s without contention
+    timeout = "long",  # 85s for 2x2 and 125s for 4x4 without contention
     srcs = ["//bazel:v++_env.sh"],
     args = [
-        "$(rootpath cannon-host-4x4)",
-        "--scatter_bitstream=$(rootpath scatter-4x4)",
-        "--proc_elem_bitstream=$(rootpath proc-elem-4x4)",
-        "--gather_bitstream=$(rootpath gather-4x4)",
+        "$(rootpath cannon-host%s)" % suffix,
+        "--scatter_bitstream=$(rootpath scatter%s)" % suffix,
+        "--proc_elem_bitstream=$(rootpath proc-elem%s)" % suffix,
+        "--gather_bitstream=$(rootpath gather%s)" % suffix,
     ],
     data = [
-        ":cannon-host-4x4",
-        ":gather-4x4",
-        ":proc-elem-4x4",
-        ":scatter-4x4",
+        ":cannon-host" + suffix,
+        ":gather" + suffix,
+        ":proc-elem" + suffix,
+        ":scatter" + suffix,
         "//fpga-runtime:cargo_release_artifacts",
     ],
     env = {"TAPA_CONCURRENCY": "1"},
-    tags = [
-        "cpu:20",
-        "manual",
-    ],
-)
+    tags = ["cpu:%d" % cpus] + tags,
+) for _, suffix, tags, _, cpus in _P_CONFIGS]
