@@ -63,7 +63,9 @@ struct StreamCodec {
   static constexpr size_t kBytes = kBits == 0 ? sizeof(T) : (kBits + 7) / 8;
   static_assert(kBytes <= sizeof(T));
 
-  static void Copy(void* dst, const void* src) {
+  // A contiguous value copies the same low bytes in either direction.
+  template <bool Pack>
+  static void transfer(void* dst, const void* src) {
     memcpy(dst, src, kBytes);
     if constexpr (kBits % 8 != 0)
       static_cast<unsigned char*>(dst)[kBytes - 1] &= (1u << (kBits % 8)) - 1;
@@ -71,7 +73,7 @@ struct StreamCodec {
 
   static std::array<char, kBytes> Encode(const T& val) {
     std::array<char, kBytes> bytes;
-    Copy(bytes.data(), std::addressof(val));
+    transfer<true>(bytes.data(), std::addressof(val));
     return bytes;
   }
 
@@ -79,7 +81,7 @@ struct StreamCodec {
   static T Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     T val{};
-    Copy(std::addressof(val), bytes.data());
+    transfer<false>(std::addressof(val), bytes.data());
     if constexpr (kBits) frt::RestoreSign(val);
     return val;
   }
@@ -90,14 +92,13 @@ struct StreamCodec {
 // own layouts. A raw record remains opaque even if it has a width member.
 template <typename T>
 struct StreamCodec<elem_t<T>> : StreamLayout<T> {
-  using Payload = StreamCodec<T>;
   using Layout = StreamLayout<T>;
-  static constexpr size_t kBytes =
-      (Layout::kPacked ? (Layout::kPayload + 7) / 8 : Payload::kBytes) + 1;
+  using Payload = std::conditional_t<Layout::kPacked, Layout, StreamCodec<T>>;
+  static constexpr size_t kBytes = Payload::kBytes + 1;
 
   static std::array<char, kBytes> Encode(const elem_t<T>& val) {
     std::array<char, kBytes> bytes;
-    Copy<true>(bytes.data(), std::addressof(val.val));
+    Payload::template transfer<true>(bytes.data(), std::addressof(val.val));
     bytes.back() = val.eot;
     return bytes;
   }
@@ -106,20 +107,10 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
   static elem_t<T> Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     elem_t<T> val{};
-    Copy<false>(std::addressof(val.val), bytes.data());
+    Payload::template transfer<false>(std::addressof(val.val), bytes.data());
     frt::RestoreSign(val.val);
     val.eot = bytes[kBytes - 1] != 0;
     return val;
-  }
-
- private:
-  template <bool Pack>
-  static void Copy(void* dst, const void* src) {
-    if constexpr (!Layout::kPacked) {
-      Payload::Copy(dst, src);
-    } else {
-      Layout::template transfer<Pack>(dst, src);
-    }
   }
 };
 

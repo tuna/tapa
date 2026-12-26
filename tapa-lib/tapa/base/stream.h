@@ -75,6 +75,7 @@ struct StreamLayout {
   static constexpr bool kPacked = !std::is_same_v<T, Lane> && kLanePadding;
   static constexpr size_t kPayload =
       kBits && kCount ? kBits * kCount : sizeof(T) * 8;
+  static constexpr size_t kBytes = (kPayload + 7) / 8;
 
   // Each lane byte touches at most two wire bytes. Inline the transfer
   // so host compilers can vectorize the copy at the storage stride.
