@@ -660,9 +660,12 @@ impl<'a> HlsPins<'a> {
                         && declared(&sorted, bus, "_ARADDR", PortDir::Output)
                 })
         };
-        let repeated = pins.bind_buses(parameters.clone(), buses);
         let mut spelling = String::new();
-        pins.bind_ordered(parameters.clone(), ports, &repeated, &mut spelling);
+        let mut repeated = BTreeMap::new();
+        if !pins.memories.is_empty() || pins.scalars.values().any(Option::is_none) {
+            repeated = pins.bind_buses(parameters.clone(), buses, &mut spelling);
+            pins.bind_ordered(parameters.clone(), ports, &repeated, &mut spelling);
+        }
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = match pins.scalars[name] {
                 Some(pin) if pin != name => Some(pin),
@@ -706,11 +709,6 @@ impl<'a> HlsPins<'a> {
         repeated: &BTreeMap<&'a str, usize>,
         spelling: &mut String,
     ) {
-        if self.memories.is_empty()
-            && (self.renamed.is_empty() || self.scalars.values().all(Option::is_some))
-        {
-            return;
-        }
         // Exact names survive unless an earlier argument already took
         // the case-insensitive spelling.
         let fixed = |name: &str| {
@@ -816,11 +814,9 @@ impl<'a> HlsPins<'a> {
         &mut self,
         parameters: impl Iterator<Item = (&'a str, bool)>,
         mut buses: BTreeSet<&'a str>,
+        spelling: &mut String,
     ) -> BTreeMap<&'a str, usize> {
         let mut repeated = BTreeMap::new();
-        if self.memories.is_empty() && self.scalars.values().all(Option::is_some) {
-            return repeated;
-        }
         // Key each spelling by its case-folded stem and trailing _r count.
         // Each occupied slot points to its next candidate. Advance it on
         // each visit because that candidate is now taken or will be claimed.
@@ -841,7 +837,6 @@ impl<'a> HlsPins<'a> {
         // HLS can keep every bundle name verbatim while renaming its
         // inputs. Avoid taking a later master for an earlier argument.
         let exact = self.memories.keys().eq(buses.iter());
-        let mut buf = String::new();
         for (name, memory) in parameters {
             let count = claim(name);
             if !memory {
@@ -853,16 +848,16 @@ impl<'a> HlsPins<'a> {
             let mut address = claim(name);
             let count = if exact { 0 } else { count };
             let bus = buses
-                .take(hls_spelling(&mut buf, name, count))
+                .take(hls_spelling(spelling, name, count))
                 .or_else(|| buses.take(name))
                 .or_else(|| {
                     // A reserved HDL identifier shifts the entire pair.
-                    let bus = buses.take(hls_spelling(&mut buf, name, address))?;
+                    let bus = buses.take(hls_spelling(spelling, name, address))?;
                     address = claim(name);
                     Some(bus)
                 });
             if let Some(bus) = bus {
-                let offset = self.unclaimed_alias(hls_spelling(&mut buf, name, address));
+                let offset = self.unclaimed_alias(hls_spelling(spelling, name, address));
                 self.memories.insert(name, (bus, offset));
             }
         }
