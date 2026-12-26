@@ -31,30 +31,17 @@ THE SOFTWARE.
 /*
  * AXI4 register (read)
  */
-module axi_register_rd #
-(
-    // Width of data bus in bits
-    parameter DATA_WIDTH = 32,
-    // Width of address bus in bits
-    parameter ADDR_WIDTH = 32,
-    // Width of wstrb (width of data bus in words)
-    parameter STRB_WIDTH = (DATA_WIDTH/8),
-    // Width of ID signal
+module axi_register_rd #(
+    // Bus widths in bits. One strobe per byte by default.
+    parameter DATA_WIDTH = 32, ADDR_WIDTH = 32, STRB_WIDTH = (DATA_WIDTH/8),
     parameter ID_WIDTH = 8,
-    // Propagate aruser signal
-    parameter ARUSER_ENABLE = 0,
-    // Width of aruser signal
-    parameter ARUSER_WIDTH = 1,
-    // Propagate ruser signal
-    parameter RUSER_ENABLE = 0,
-    // Width of ruser signal
-    parameter RUSER_WIDTH = 1,
-    // AR channel register type
-    // 0 to bypass, 1 for simple buffer, 2 for skid buffer
-    parameter AR_REG_TYPE = 1,
-    // R channel register type
-    // 0 to bypass, 1 for simple buffer, 2 for skid buffer
-    parameter R_REG_TYPE = 2
+
+    // Each channel selects USER propagation and its bit width.
+    parameter ARUSER_ENABLE = 0, ARUSER_WIDTH = 1,
+    parameter RUSER_ENABLE = 0, RUSER_WIDTH = 1,
+
+    // Register type 0 bypasses the stage, 1 buffers, and 2 uses a skid buffer.
+    parameter AR_REG_TYPE = 1, R_REG_TYPE = 2
 )
 (
     input  wire                     clk,

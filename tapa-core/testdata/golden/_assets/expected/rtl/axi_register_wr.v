@@ -31,37 +31,18 @@ THE SOFTWARE.
 /*
  * AXI4 register (write)
  */
-module axi_register_wr #
-(
-    // Width of data bus in bits
-    parameter DATA_WIDTH = 32,
-    // Width of address bus in bits
-    parameter ADDR_WIDTH = 32,
-    // Width of wstrb (width of data bus in words)
-    parameter STRB_WIDTH = (DATA_WIDTH/8),
-    // Width of ID signal
+module axi_register_wr #(
+    // Bus widths in bits. One strobe per byte by default.
+    parameter DATA_WIDTH = 32, ADDR_WIDTH = 32, STRB_WIDTH = (DATA_WIDTH/8),
     parameter ID_WIDTH = 8,
-    // Propagate awuser signal
-    parameter AWUSER_ENABLE = 0,
-    // Width of awuser signal
-    parameter AWUSER_WIDTH = 1,
-    // Propagate wuser signal
-    parameter WUSER_ENABLE = 0,
-    // Width of wuser signal
-    parameter WUSER_WIDTH = 1,
-    // Propagate buser signal
-    parameter BUSER_ENABLE = 0,
-    // Width of buser signal
-    parameter BUSER_WIDTH = 1,
-    // AW channel register type
-    // 0 to bypass, 1 for simple buffer, 2 for skid buffer
-    parameter AW_REG_TYPE = 1,
-    // W channel register type
-    // 0 to bypass, 1 for simple buffer, 2 for skid buffer
-    parameter W_REG_TYPE = 2,
-    // B channel register type
-    // 0 to bypass, 1 for simple buffer, 2 for skid buffer
-    parameter B_REG_TYPE = 1
+
+    // Each channel selects USER propagation and its bit width.
+    parameter AWUSER_ENABLE = 0, AWUSER_WIDTH = 1,
+    parameter WUSER_ENABLE = 0, WUSER_WIDTH = 1,
+    parameter BUSER_ENABLE = 0, BUSER_WIDTH = 1,
+
+    // Register type 0 bypasses the stage, 1 buffers, and 2 uses a skid buffer.
+    parameter AW_REG_TYPE = 1, W_REG_TYPE = 2, B_REG_TYPE = 1
 )
 (
     input  wire                     clk,
