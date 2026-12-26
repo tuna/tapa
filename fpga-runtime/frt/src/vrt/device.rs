@@ -14,7 +14,7 @@ use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
-use super::ctrl::{Backend, Control, Transfer};
+use super::ctrl::{Backend, BufferSpec, Control, Transfer};
 
 const VRTD_SOCKET: &str = "/run/vrtd.sock";
 const PROGRAM_SETTLE: Duration = Duration::from_secs(1);
@@ -358,15 +358,9 @@ impl Backend for VrtDevice {
         buffer.info().phys_addr
     }
 
-    fn allocate(
-        &mut self,
-        index: u32,
-        access: BufferAccess,
-        target: MemoryTarget,
-        size: u64,
-        _: Option<&Buffer>,
-    ) -> Result<Buffer> {
-        let allocation = allocation(target, access);
+    fn allocate(&mut self, spec: BufferSpec, _: Option<&Buffer>) -> Result<Buffer> {
+        let BufferSpec { index, size, .. } = spec;
+        let allocation = allocation(spec.target, spec.access);
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
         // pointer crosses this call; libvrtd allocates its own DMA staging map.

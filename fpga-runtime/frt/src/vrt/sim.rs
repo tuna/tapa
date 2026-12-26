@@ -1,9 +1,8 @@
 //! RTL simulation of one SLASH VBIN through its `vpp_sim` process.
 
-use super::ctrl::{Backend, Control, Transfer};
+use super::ctrl::{Backend, BufferSpec, Control, Transfer};
 use super::vbin::{MemoryTarget, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
-use crate::device::BufferAccess;
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -327,15 +326,8 @@ impl<T: FrameTransport> Backend for SimDevice<T> {
         buffer.start
     }
 
-    fn allocate(
-        &mut self,
-        _: u32,
-        _: BufferAccess,
-        target: MemoryTarget,
-        size: u64,
-        old: Option<&Self::Buffer>,
-    ) -> Result<Self::Buffer> {
-        self.windows.allocate(target, size, old)
+    fn allocate(&mut self, spec: BufferSpec, old: Option<&Self::Buffer>) -> Result<Self::Buffer> {
+        self.windows.allocate(spec.target, spec.size, old)
     }
 
     fn transfer(&mut self, index: u32, buffer: &Self::Buffer, data: Transfer<'_>) -> Result<()> {

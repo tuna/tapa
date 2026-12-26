@@ -23,6 +23,14 @@ pub(super) enum Transfer<'a> {
     Download(&'a mut [MaybeUninit<u8>]),
 }
 
+/// One validated allocation request shared by both backends.
+pub(super) struct BufferSpec {
+    pub index: u32,
+    pub target: MemoryTarget,
+    pub access: BufferAccess,
+    pub size: u64,
+}
+
 /// Register bindings and the lifecycle shared by the board and simulator.
 pub(super) struct Control<B: Backend> {
     kernel: Kernel,
@@ -63,14 +71,7 @@ pub(super) trait Backend: Send + Sized {
     fn ctrl_read(&mut self, address: u64) -> Result<u32>;
 
     fn address(buffer: &Self::Buffer) -> u64;
-    fn allocate(
-        &mut self,
-        index: u32,
-        access: BufferAccess,
-        target: MemoryTarget,
-        size: u64,
-        previous: Option<&Self::Buffer>,
-    ) -> Result<Self::Buffer>;
+    fn allocate(&mut self, spec: BufferSpec, old: Option<&Self::Buffer>) -> Result<Self::Buffer>;
     fn transfer(&mut self, index: u32, buffer: &Self::Buffer, data: Transfer<'_>) -> Result<()>;
     fn before_close(_device: &mut Control<Self>) {}
 }
@@ -95,9 +96,13 @@ impl<B: Backend> Device for Control<B> {
         let size = u64::try_from(host.allocation_bytes())
             .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
         let old = self.buffers.get(&index).map(|(_, b)| b);
-        let buffer = self
-            .backend
-            .allocate(index, host.access(), target, size, old)?;
+        let spec = BufferSpec {
+            index,
+            target,
+            access: host.access(),
+            size,
+        };
+        let buffer = self.backend.allocate(spec, old)?;
         self.buffers.insert(index, (host, buffer));
         Ok(())
     }
