@@ -1,24 +1,25 @@
-# Remote Execution
+# Remote execution
 
-**Purpose:** Offload TAPA vendor-tool steps to a remote Linux machine over SSH.
-
-**When to use this:** When your development machine lacks Xilinx/AMD tools
-or when you want to delegate long-running synthesis and implementation to a
-dedicated Linux build server. The local machine must still run `tapacc`.
+Run the vendor tools on a Linux build machine while keeping the source
+tree and final package on your workstation. Analysis still runs locally.
+Choose a build host that can receive the source files, headers and
+platform data used by the design.
 
 ## What you need
 
-- SSH access to a Linux machine with Vitis HLS and/or Vivado installed
-- `g++` on the remote machine — Vitis HLS includes system C/C++ headers, so a
-  minimal remote (for example a fresh container) fails with
-  `'features.h' file not found` without it
-- The path to `settings64.sh` on the remote machine
-- TAPA installed locally, including a working `tapacc` (analysis always runs
-  locally)
+| Local machine | Remote tool host |
+|---|---|
+| TAPA with a working `tapacc` and SSH access | Vitis HLS, Vivado or the linker for the stages you plan to run |
+| Kernel sources, included headers and a local work directory | `g++` and system C/C++ headers, even in a minimal container |
+| The remote path to `settings64.sh` | An accessible tool installation and scratch space |
+
+In the [commands below](#commands), replace the sample host, login,
+key path and settings path with the values for your build machine.
 
 ## How remote execution works
 
-TAPA splits work between local and remote:
+A remote host can come from `--remote-host` or a persistent
+[`~/.taparc`](#persistent-configuration-via-taparc) entry.
 
 | Step | Runs where |
 |------|------------|
@@ -33,16 +34,16 @@ TAPA splits work between local and remote:
 
 Planning-only `tapa floorplan` (no `--run-impl`, no `--dse`) needs no vendor tool and always runs locally, using the local `cbc` solver.
 
-A `host` in [`~/.taparc`](#persistent-configuration-via-taparc) has the same
-effect as `--remote-host`: every `tapa` invocation then runs these steps
-remotely.
+### Files sent to the build server
 
 TAPA uploads inputs and downloads outputs as compressed tar streams.
 It reads SSH diagnostics while each archive is in flight and waits for the
 transfer process to finish before cleanup, even if a local file fails.
 Each job runs in its own directory under the remote `work_dir` (a
 `~/.taparc` key, default `/tmp/tapa-remote`), which TAPA removes when the
-job ends, so only the outputs the step returns are kept. When
+job ends. Keep any needed results among the returned outputs.
+
+When
 `settings64.sh` is configured, TAPA also mirrors the remote's Vitis HLS
 headers once into a local cache for `tapacc` and points `XILINX_HLS` and
 `XILINX_VITIS` at it unless you set them. You do not need to copy source
@@ -59,21 +60,24 @@ follow symbolic links, so keep unrelated files and links out of the platform
 directory. A graph compiled by part number alone needs no platform upload.
 For `tapa link`, `v++` still needs the platform on the build host.
 
-```admonish warning
-Remote execution applies to the **`tapa` compiler only**. TAPA does not
-relocate the host executable built with `tapa g++`: software simulation, fast
-cosimulation, hardware emulation, and on-board execution run wherever you
-launch that executable. There is no runtime equivalent of `--remote-host`.
-For fast cosimulation with xsim, that machine needs Vivado; with Verilator,
-it needs Verilator. Hardware emulation and on-board execution need XRT and
-the appropriate platform or board; on the board, a V80 vbin needs SLASH's
-`vrtd` and `libvrtd` instead of XRT (see [Alveo V80 with SLASH](v80.md)).
-Run the host over SSH yourself if those resources are on the build server.
-```
+### Where the host program runs
+
+Start the host executable on the machine with the resources for your test.
+The compiler's `--remote-host` setting does not move a running application.
+
+| Run | Required on the execution machine |
+|---|---|
+| Software simulation | The host and its TAPA runtime libraries |
+| Fast cosimulation | Vivado for xsim, or Verilator |
+| Vitis hardware emulation | XRT, the tool environment and the platform |
+| Board run | The card and XRT, or `vrtd` and `libvrtd` for a [V80 VBIN](v80.md) |
 
 ## Commands
 
 ### Inline remote flags
+
+In the [vector addition directory](../start/first-run.md#get-the-example),
+use the global options **before** `compile`.
 
 ```bash
 tapa \
@@ -86,49 +90,39 @@ tapa \
   --part-num xcu55c-fsvh2892-2L-e \
   --clock-period 3.33 \
   -f vadd.cpp \
-  -o vadd.xo
+  -o vecadd.xo
 ```
 
 ### Parallel HLS jobs on the remote host
 
-Use `-j` to run up to N Vitis HLS processes in parallel on the remote machine:
+The example above leaves a graph in `work.out`. To repeat synthesis
+with at most four simultaneous HLS jobs on the build server, use the
+same directory.
 
 ```bash
-tapa \
-  --work-dir work.out \
-  --remote-host alice@build-server.example.com \
+tapa -w work.out \
+  --remote-host alice@build-server.example.com:22 \
+  --remote-key-file ~/.ssh/id_ed25519 \
   --remote-xilinx-settings /opt/Xilinx/Vitis/2024.1/settings64.sh \
-  synth \
-  -j 8 \
-  ...
+  synth -j 4 --part-num xcu55c-fsvh2892-2L-e --clock-period 3.33
 ```
 
-```admonish note
-`TAPA_CONCURRENCY` and `-j` are **different controls**:
-
-- `TAPA_CONCURRENCY` controls the number of parallel software-simulation threads used by the host runtime during functional simulation (`tapa::invoke` with no bitstream). It has no effect on HLS or remote execution.
-- `-j` (passed to `tapa synth`) controls how many Vitis HLS processes run in parallel **on the remote host**.
-
-Keep `-j` at or below the number of cores available on the remote machine.
-Without `-j`, it defaults to the number of CPUs available on the local machine.
-```
+The default job count follows available parallelism on the **local**
+machine. Set `-j` for the remote CPU and memory budget. After a new
+synthesis, repack to update the package. `TAPA_CONCURRENCY` controls
+CPU simulation workers only.
 
 ### Reusing the SSH connection
 
-To avoid establishing a new TCP connection on every `tapa` invocation, use connection multiplexing with a persistent socket directory:
+To share the connection between builds, add these two global options
+before the subcommand. Select a socket directory private to your user.
 
-```bash
-tapa \
-  --work-dir work.out \
-  --remote-host alice@build-server.example.com \
-  --remote-ssh-control-dir ~/.ssh/tapa-mux \
-  --remote-ssh-control-persist 4h \
-  --remote-xilinx-settings /opt/Xilinx/Vitis/2024.1/settings64.sh \
-  compile \
-  ...
+```text
+--remote-ssh-control-dir ~/.ssh/tapa-mux --remote-ssh-control-persist 4h
 ```
 
-The master connection stays alive for 4 hours after the last client closes. Subsequent `tapa` invocations within that window reuse the existing TCP connection.
+The master connection remains available for four hours after the last
+client closes.
 
 ## Remote flags reference
 
@@ -137,7 +131,8 @@ Commands](../reference/cli.md#global-options).
 
 ## Persistent configuration via `~/.taparc`
 
-Instead of repeating remote flags on every invocation, store them in `~/.taparc`:
+Put these settings in `~/.taparc` only if the host should apply to
+**every** TAPA build. Replace the example values first.
 
 ```yaml
 remote:
@@ -161,23 +156,16 @@ in the file before applying their command-line overrides.
 
 ## Validation
 
-After a successful compile, the requested artifact is available at the local
-`-o` path. A Vitis XO packaged on the remote host is transferred back
-automatically. Check it with:
-
-```bash
-ls -lh vadd.xo
-```
+After the inline `compile` command, check `ls -lh vecadd.xo` on the local
+machine. Run [fast RTL cosimulation](fast-cosim.md) on a machine with the
+matching host and a simulator.
 
 ## If something goes wrong
 
-```admonish warning
-**SSH connection refused or timeout**: Verify the host, port, and that your key is accepted with `ssh -i ~/.ssh/id_ed25519 alice@build-server.example.com`.
-
-**`settings64.sh` not found**: Confirm the path is correct on the remote machine with `ssh alice@build-server.example.com ls /opt/Xilinx/Vitis/2024.1/settings64.sh`.
-
-**ControlMaster errors**: If the remote host or an intermediary proxy does not support SSH multiplexing, add `--remote-disable-ssh-mux` to your invocation.
-
-**Unexpected user or port**: `--remote-host` and `~/.taparc` merge per field —
-see [Persistent configuration](#persistent-configuration-via-taparc) above.
-```
+| Symptom | Next step |
+|---|---|
+| Connection refused or timed out | Check that your usual SSH session works with the same host, user, port and key. |
+| `settings64.sh` is missing | Check the path in a shell on the tool host. |
+| `features.h` is missing | Install `g++` and its system development headers in the remote environment. |
+| ControlMaster fails | Use `--remote-disable-ssh-mux` if multiplexing is unavailable. |
+| TAPA uses an unexpected user or port | Check which fields were inherited from [the config file](#persistent-configuration-via-taparc). |
