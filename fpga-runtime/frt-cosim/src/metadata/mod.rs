@@ -230,7 +230,9 @@ pub struct KernelSpec {
 }
 
 impl KernelSpec {
-    pub(crate) fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
+    /// A kernel interface from arguments in ID order. Use [`load_spec`] for
+    /// a packaged kernel with its RTL, control register map and host plan.
+    pub fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
         Self {
             top_name,
             mode,

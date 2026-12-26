@@ -8,28 +8,18 @@ const DPI_LIB: &str = "/path/to/frt_dpi_xsim.so";
 const PART: &str = "xc7a100tcsg324-1";
 
 fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec {
-    let (part_num, verilog_files) = match mode {
-        Mode::Hls => (
-            None,
-            vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vadd.v")],
-        ),
-        Mode::Vitis => (Some(PART.into()), vec![]),
-    };
-    KernelSpec {
-        top_name: "vadd".into(),
-        mode,
-        args,
-        part_num,
-        verilog_files,
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: registers
-            .iter()
-            .map(|&(name, offset)| (name.into(), offset))
-            .collect(),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
+    let mut spec = KernelSpec::new("vadd".into(), mode, args);
+    match spec.mode {
+        Mode::Hls => spec
+            .verilog_files
+            .push(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vadd.v")),
+        Mode::Vitis => spec.part_num = Some(PART.into()),
     }
+    spec.scalar_register_map = registers
+        .iter()
+        .map(|&(name, offset)| (name.into(), offset))
+        .collect();
+    spec
 }
 
 fn buffer(name: &str, data_width: u32) -> ArgSpec {

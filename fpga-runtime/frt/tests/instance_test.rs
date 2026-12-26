@@ -669,31 +669,23 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
 #[cfg(target_os = "linux")]
 fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
     use frt_cosim::metadata::{ArgKind, ArgSpec, Mode};
-    use std::collections::HashMap;
 
     if !ensure_verilator() {
         return;
     }
-    let spec = KernelSpec {
-        top_name: "narrow_axi_incr".into(),
-        mode: Mode::Hls,
-        args: vec![ArgSpec::new(
-            0,
-            "a".into(),
-            ArgKind::Mmap {
-                data_width: 64,
-                addr_width: 64,
-            },
-        )],
-        part_num: None,
-        verilog_files: vec![Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tapa-core/testdata/rtl/narrow_axi_incr.v")],
-        tcl_files: vec![],
-        xci_files: vec![],
-        scalar_register_map: HashMap::new(),
-        host_tasks: Vec::new(),
-        rings: Vec::new(),
-    };
+    let arg = ArgSpec::new(
+        0,
+        "a".into(),
+        ArgKind::Mmap {
+            data_width: 64,
+            addr_width: 64,
+        },
+    );
+    let mut spec = KernelSpec::new("narrow_axi_incr".into(), Mode::Hls, vec![arg]);
+    spec.verilog_files.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tapa-core/testdata/rtl/narrow_axi_incr.v"),
+    );
     let initial = [0x1122_3344_u32, 0x5566_7788, 0x99aa_bbcc]
         .into_iter()
         .flat_map(u32::to_le_bytes)

@@ -692,18 +692,7 @@ mod tests {
     }
 
     fn kernel(args: Vec<ArgSpec>) -> KernelSpec {
-        KernelSpec {
-            top_name: "top".to_owned(),
-            mode: Mode::Hls,
-            args,
-            part_num: None,
-            verilog_files: vec![],
-            tcl_files: vec![],
-            xci_files: vec![],
-            scalar_register_map: HashMap::new(),
-            host_tasks: Vec::new(),
-            rings: Vec::new(),
-        }
+        KernelSpec::new("top".into(), Mode::Hls, args)
     }
 
     fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
