@@ -33,10 +33,10 @@ std::string ElementTypeAtSite(const PortDecl& port) {
   if (port.after && port.formal.prototype)
     return port.formal.prototype->element;
   const auto* arg = ElementArgument(port.param);
-  if (!port.after || !arg || arg->getKind() != clang::TemplateArgument::Type)
-    return TemplateArgName(arg);
-  const clang::TemplateArgument type(TypeAtSite(arg->getAsType(), port));
-  return TemplateArgName(&type);
+  const auto type = TemplateArgType(arg);
+  if (!port.after || type.isNull()) return TemplateArgName(arg);
+  const clang::TemplateArgument at_site(TypeAtSite(type, port));
+  return TemplateArgName(&at_site);
 }
 
 std::string ParameterType(const PortDecl& port, std::optional<uint32_t> frame) {

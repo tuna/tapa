@@ -20,7 +20,6 @@
 #include "emit.h"
 #include "frontend/classify.h"
 #include "frontend/diag.h"
-#include "frontend/type_args.h"
 
 namespace tapa::cc {
 
@@ -553,7 +552,7 @@ void Backend::LowerDecl(const clang::DeclStmt& decl, EditSink& edits) const {
   for (const auto* d : decl.decls()) {
     const auto* var = llvm::dyn_cast<clang::VarDecl>(d);
     if (!var || ClassifyTapaType(var->getType()) != TapaKind::kStream) continue;
-    const auto depth = IntTemplateArg(var->getType(), 1).value_or(0);
+    const auto depth = StreamDepth(var, TapaKind::kStream);
     AddPragmaAfterStmt(edits, &decl,
                        "HLS stream variable = " + var->getNameAsString() +
                            "._ depth = " + std::to_string(depth));

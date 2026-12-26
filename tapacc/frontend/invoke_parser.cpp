@@ -41,14 +41,6 @@ struct InvokeArguments::Error {
 
 namespace {
 
-// Read the declared FIFO depth both when comparing bindings and when
-// constructing the owner's channels. Ports have no local storage.
-int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
-  if (!IsStreamInstance(kind)) return 0;
-  return IntTemplateArg(decl->getType(), kind == TapaKind::kStreams ? 2 : 1)
-      .value_or(0);
-}
-
 // Whether an evaluated value survives the task graph's 64-bit constant
 // form whole. Check before resizing the evaluated integer; otherwise a
 // wider constant would serialize with a truthful-looking width and the
@@ -438,8 +430,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
                 "2^32 - 1 elements")
           << name << static_cast<uint64_t>(depth);
     }
-    const uint32_t n =
-        array ? GraphSizeArg(var, 1, "channel count").value_or(0) : 1;
+    const uint32_t n = array ? ArraySize(var, "channel count") : 1;
     if (uc.HasFatalError()) return;
     for (uint32_t i = 0; i < n; ++i) {
       auto& stream = uc.body.streams[array ? ArrayNameAt(name, i) : name];

@@ -110,9 +110,7 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
     const bool memory = IsMmapInterface(kind);
     const bool scalar = !stream && !memory;
     const auto* arg = scalar ? nullptr : ElementArgument(param);
-    const auto type = arg && arg->getKind() == clang::TemplateArgument::Type
-                          ? arg->getAsType()
-                          : clang::QualType{};
+    const auto type = TemplateArgType(arg);
     port.element = scalar
                        ? param->getType().getAsString(ctx.getPrintingPolicy())
                        : TemplateArgName(arg);
@@ -141,9 +139,7 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
     port.width = bits;
     if (port.IsArray()) {
       const bool hmap = kind == TapaKind::kHmap;
-      port.channels =
-          GraphSizeArg(param, 1, hmap ? "chan_count" : "channel count")
-              .value_or(0);
+      port.channels = ArraySize(param, hmap ? "chan_count" : "channel count");
       if (hmap) port.chan_size = GraphSizeArg(param, 2, "chan_size");
     } else if (IsFramesPort(kind)) {
       if (task.level != TaskLevel::kLower) {

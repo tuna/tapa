@@ -70,6 +70,10 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
   return ClassifyTapaType(param->getType());
 }
 
+// The FIFO depth used for binding, channel creation and HLS pragmas.
+// A stream port has no local storage.
+int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind);
+
 // Return the operand of the one-argument std::move, or nullptr.
 const clang::Expr* MoveOperand(const clang::Expr* expr);
 

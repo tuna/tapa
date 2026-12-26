@@ -55,6 +55,12 @@ TapaKind ClassifyTapaType(clang::QualType type) {
               : TapaKind::kNotTapa;
 }
 
+int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
+  if (!IsStreamInstance(kind)) return 0;
+  return IntTemplateArg(decl->getType(), kind == TapaKind::kStreams ? 2 : 1)
+      .value_or(0);
+}
+
 const clang::Expr* MoveOperand(const clang::Expr* expr) {
   const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
   return call && call->isCallToStdMove() ? call->getArg(0) : nullptr;

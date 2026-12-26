@@ -20,6 +20,11 @@ inline const clang::TemplateArgument* ElementArgument(
     const clang::ParmVarDecl* param) {
   return ElementArgument(param->getType());
 }
+inline clang::QualType TemplateArgType(const clang::TemplateArgument* arg) {
+  return arg && arg->getKind() == clang::TemplateArgument::Type
+             ? arg->getAsType()
+             : clang::QualType{};
+}
 std::string TemplateArgName(const clang::TemplateArgument* arg);
 
 // The `idx`-th template argument as a compile-time integer, resolved via the
@@ -65,8 +70,9 @@ std::optional<uint32_t> GraphSizeArg(const clang::ValueDecl* decl, unsigned idx,
                                      const char* what = nullptr);
 
 // Channel count of an array-interface port or channel declaration, or 0.
-inline uint32_t ArraySize(const clang::ValueDecl* decl) {
-  return GraphSizeArg(decl, 1).value_or(0);
+inline uint32_t ArraySize(const clang::ValueDecl* decl,
+                          const char* what = nullptr) {
+  return GraphSizeArg(decl, 1, what).value_or(0);
 }
 
 }  // namespace tapa::cc
