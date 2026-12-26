@@ -44,11 +44,15 @@ pub enum DpiError {
     },
 }
 
+fn parse_config(raw: Option<&str>) -> Result<DpiConfig, DpiError> {
+    let raw = raw.ok_or(DpiError::EnvMissing)?;
+    Ok(serde_json::from_str(raw)?)
+}
+
 impl DpiContext {
     pub fn from_env() -> Result<Self, DpiError> {
-        let raw =
-            std::env::var(frt_shm::env::TAPA_DPI_CONFIG).map_err(|_e| DpiError::EnvMissing)?;
-        Self::from_config(serde_json::from_str(&raw)?)
+        let raw = std::env::var(frt_shm::env::TAPA_DPI_CONFIG).ok();
+        Self::from_config(parse_config(raw.as_deref())?)
     }
 
     pub(crate) fn from_config(cfg: DpiConfig) -> Result<Self, DpiError> {
@@ -119,30 +123,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_valid_config() {
+    fn decode_runner_config() {
+        assert!(matches!(parse_config(None), Err(DpiError::EnvMissing)));
+        assert!(matches!(
+            parse_config(Some("not-json")),
+            Err(DpiError::ParseError(_))
+        ));
         let json = r#"{
           "buffers": { "a": { "path": "/tmp/buf_a", "base_addr": 268435456 } },
           "streams": {
             "s": { "path": "/tmp/stream_s", "dpi_width_bytes": 5 }
           }
         }"#;
-        let cfg: DpiConfig = serde_json::from_str(json).expect("json");
+        let cfg = parse_config(Some(json)).expect("json");
         assert_eq!(cfg.buffers["a"].path, "/tmp/buf_a");
         assert_eq!(cfg.buffers["a"].base_addr, 0x1000_0000);
         assert_eq!(cfg.streams["s"].path, "/tmp/stream_s");
         assert_eq!(cfg.streams["s"].dpi_width_bytes, 5);
-    }
-
-    #[test]
-    fn from_env_missing_var() {
-        std::env::remove_var(frt_shm::env::TAPA_DPI_CONFIG);
-        assert!(DpiContext::from_env().is_err());
-    }
-
-    #[test]
-    fn from_env_malformed_json() {
-        std::env::set_var(frt_shm::env::TAPA_DPI_CONFIG, "not-json");
-        assert!(DpiContext::from_env().is_err());
-        std::env::remove_var(frt_shm::env::TAPA_DPI_CONFIG);
     }
 }
