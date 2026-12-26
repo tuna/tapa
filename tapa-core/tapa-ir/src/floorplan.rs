@@ -728,6 +728,92 @@ pub struct FloorplanResult {
     pub slot_usage: BTreeMap<Slot, Area>,
 }
 
+impl FloorplanResult {
+    /// Check directed stream routes against known placements of the flattened
+    /// PL top. `routed` tests the caller's index of nonempty stream paths.
+    /// A failure names the conflicting slot or placement and the stream.
+    pub fn check_stream_placements(
+        &self,
+        top: &crate::Task,
+        routed: impl Fn(&str) -> bool,
+    ) -> Result<(), (Coor, String)> {
+        if self.regions.is_empty() {
+            return Ok(());
+        }
+        // A FIFO alias marks Tail storage. Neither it nor an ambiguous
+        // instance key proves the location of an individual task.
+        let mut placements = BTreeMap::new();
+        for (task, index, call) in top.invocations() {
+            let key = call.canonical_name(task, index);
+            if let Some((name, slot)) = self.regions.get_key_value(key.as_ref()) {
+                if !top.fifos.contains_key(name) {
+                    placements
+                        .entry(name.as_str())
+                        .and_modify(|r| *r = None)
+                        .or_insert(Some(slot));
+                }
+            }
+        }
+        let region = |endpoint: &crate::EndpointRef| {
+            let (task, index, call) = top.invocation(endpoint)?;
+            *placements.get(call.canonical_name(task, index).as_ref())?
+        };
+
+        // Check every occurrence in route order, even for a repeated name.
+        for route in &self.routes {
+            let RoutedChannel::Stream { fifo } = &route.channel else {
+                continue;
+            };
+            let Some(stream) = top.fifos.get(fifo).filter(|s| s.depth.is_some()) else {
+                continue;
+            };
+            let producer = stream.produced_by.as_ref().and_then(region);
+            let consumer = stream.consumed_by.as_ref().and_then(region);
+            for (role, placement, slot) in [
+                ("producer", producer, route.route.first()),
+                ("consumer", consumer, route.route.last()),
+            ] {
+                let Some((r, &(x, y))) = placement.zip(slot) else {
+                    continue;
+                };
+                let slot = Coor::slot(x, y);
+                if !slot.is_inside(r) {
+                    return Err((
+                        slot,
+                        format!("stream `{fifo}` route conflicts with {role} placement `{r}`"),
+                    ));
+                }
+            }
+            if let (Some(a), Some(b)) = (producer, consumer) {
+                if a == b && a.atomic_slot().is_some() {
+                    return Err((
+                        *a,
+                        format!("stream `{fifo}` has a route despite co-located endpoints"),
+                    ));
+                }
+            }
+        }
+
+        // An unrouted FIFO can be local anywhere the rectangles overlap.
+        for (name, fifo) in &top.fifos {
+            if fifo.depth.is_none() || routed(name) {
+                continue;
+            }
+            let src = fifo.produced_by.as_ref().and_then(region);
+            let dst = fifo.consumed_by.as_ref().and_then(region);
+            if let (Some(a), Some(b)) = (src, dst) {
+                if a.ur_x < b.dl_x || b.ur_x < a.dl_x || a.ur_y < b.dl_y || b.ur_y < a.dl_y {
+                    return Err((
+                        *a,
+                        format!("cross-slot stream `{name}` is missing its route"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

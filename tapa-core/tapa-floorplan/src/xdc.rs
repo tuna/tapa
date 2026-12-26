@@ -46,7 +46,7 @@ pub enum XdcError {
         /// The device table's `(cols, rows)`.
         device: (u32, u32),
     },
-    /// A region or route stage is not a valid in-device slot rectangle.
+    /// A placement or route stage conflicts with the device or the graph.
     #[error("invalid region `{region}`: {detail}")]
     InvalidRegion {
         /// The offending tag.
@@ -240,6 +240,14 @@ pub(crate) fn emit_xdc_with_top(
 ) -> Result<String, XdcError> {
     let routed_streams = validate_result(result, device)?;
     let regions = region_matches(result, flat_top, &routed_streams)?;
+    if let Some(top) = flat_top {
+        result
+            .check_stream_placements(top, |name| routed_streams.contains(name))
+            .map_err(|(region, detail)| XdcError::InvalidRegion {
+                region: region.to_string(),
+                detail,
+            })?;
+    }
 
     let mut xdc = String::new();
     let nests_in_platform =
@@ -993,7 +1001,7 @@ if {[llength $tapa_reset_nets]} {
                 projection: Some(&flat),
                 ..PlanInputs::default()
             };
-            let result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
+            let mut result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
             let xdc = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap();
             let cells = |key: &str| pblock_section(&xdc, &result.regions[key].region_name());
             assert_ne!(result.regions[task], result.regions["B_0"]);
@@ -1006,6 +1014,20 @@ if {[llength $tapa_reset_nets]} {
                     render_xdc(&result).unwrap(),
                     "the route identifies the FIFO"
                 );
+                // A later valid occurrence must not mask a reversed route
+                // for the named producer, even with the same RTL stem.
+                let mut reversed = result
+                    .routes
+                    .iter()
+                    .find(|r| matches!(r.channel, RoutedChannel::Stream { .. }))
+                    .unwrap()
+                    .clone();
+                reversed.route.reverse();
+                result.routes.insert(0, reversed);
+                let error = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("conflicts with producer placement"));
             } else {
                 assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo(/.*)?$"));
             }

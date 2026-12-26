@@ -521,6 +521,14 @@ route stages are individual `Slot` coordinates. The state file encodes them
 as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
+RTL generation, `render_xdc_with_top` and packaging check stream routes
+against the flattened PL top. Each known producer region must contain the
+first slot and each known consumer region the last. Disjoint placements
+require a route. Two endpoints assigned to the same single slot cannot
+have one. A FIFO's own region identifies its storage. Missing or ambiguous
+task placements stay unknown. Loading a checkpoint leaves the plan intact
+so `tapa floorplan` can replace it.
+
 Ordinary FIFOs and pipeline tails share the storage selection in `fifo.v`.
 A one-entry ordinary FIFO uses a forwarding register. Deeper FIFOs use
 shift registers below 128 entries, then block RAM, with UltraRAM from

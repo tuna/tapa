@@ -1074,12 +1074,29 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         .push((1, 1));
     let mut local = crossing(16);
     local.floorplan.as_mut().unwrap().routes[0].route[1] = (0, 0);
+    let mut reversed = crossing(16);
+    let plan = reversed.floorplan.as_mut().unwrap();
+    plan.regions
+        .insert("producer_0".into(), tapa_ir::Coor::slot(0, 0));
+    plan.regions
+        .insert("consumer_0".into(), tapa_ir::Coor::slot(0, 1));
+    plan.routes[0].route.reverse();
+    let mut missing = reversed.clone();
+    missing.floorplan.as_mut().unwrap().routes.clear();
+    let mut overlap = missing.floorplan.clone().unwrap();
+    overlap
+        .regions
+        .insert("producer_0".into(), tapa_ir::Coor::span(0, 0, 0, 1));
+    let rtl = render_rtl(&missing, Some(&overlap)).expect("both ends can occupy slot (0, 1)");
+    rtl.files()["rtl/top.v"].assert_contains(&["fifo_almost_full"]);
     for (invalid, reason) in [
         (crossing(u32::MAX), "Tail depth overflows u32"),
         (duplicate, "more than one route"),
         (stale, "unknown internal FIFO"),
         (outside, "Body region `SLOT_X1Y1` is not on its route"),
         (local, "co-located endpoints"),
+        (reversed, "conflicts with producer placement"),
+        (missing, "missing its route"),
     ] {
         reject_preserving_modules(invalid, &["fifo_0", reason]);
     }

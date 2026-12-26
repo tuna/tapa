@@ -223,6 +223,38 @@ fn add_dir_to_zip(z: &mut PackageZip, dir: &Path, prefix: &str, destination: &Pa
     Ok(())
 }
 
+/// A saved plan uses flattened PL invocation names, even in mixed designs.
+fn check_streams(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>) -> Result<()> {
+    let Some(plan) = plan.filter(|plan| !plan.regions.is_empty()) else {
+        return Ok(());
+    };
+    if design.tasks[&design.top].level == tapa_ir::TaskLevel::Lower
+        || !design
+            .tasks
+            .values()
+            .any(|t| t.fifos.values().any(|f| f.depth.is_some()))
+    {
+        return Ok(());
+    }
+    // Packing published RTL does not require a flattenable source graph.
+    // Without that projection the saved endpoint names cannot be inferred.
+    let flat = match tapa_ir::transforms::flatten(design) {
+        Ok(flat) => flat,
+        Err(error) => {
+            log::debug!("cannot check saved stream placements: {error}");
+            return Ok(());
+        }
+    };
+    let mut routed = std::collections::BTreeSet::new();
+    for route in plan.routes.iter().filter(|r| !r.route.is_empty()) {
+        if let tapa_ir::RoutedChannel::Stream { fifo } = &route.channel {
+            routed.insert(fifo.as_str());
+        }
+    }
+    plan.check_stream_placements(&flat.tasks[&flat.top], |name| routed.contains(name))
+        .map_err(|(_, reason)| CliError::Floorplan(reason))
+}
+
 /// Bundle the RTL tree, cosim inputs and timestamp-redacted HLS reports.
 fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     let work_dir = ctx.work_dir.as_path();
@@ -233,6 +265,7 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
             path: rtl_dir,
         });
     }
+    check_streams(&state.graph, state.floorplan.as_ref())?;
     apply_pack_overlays(work_dir, &rtl_dir, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;

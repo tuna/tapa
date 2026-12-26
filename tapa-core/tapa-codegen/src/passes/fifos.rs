@@ -230,6 +230,12 @@ pub(super) fn instantiate_fifos<'a>(
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let crossings = streams.crossings?;
+    if let Some(plan) = modules.floorplan.filter(|_| streams.top) {
+        plan.check_stream_placements(&modules.graph.tasks[task_name], |name| {
+            crossings.contains_key(name)
+        })
+        .map_err(|(_, reason)| super::invalid_floorplan(reason))?;
+    }
     for (name, fifo) in streams.bindings {
         let local = modules.owns_fifo(task_name, fifo.definition);
         if !local && views(task_name, name).is_some() {

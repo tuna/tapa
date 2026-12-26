@@ -299,7 +299,8 @@ pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
 }
 
 /// Render XDC using the flattened top task from the same physical design.
-/// Its declarations resolve names that a result alone cannot distinguish.
+/// Its declarations resolve ambiguous cell names and identify the placed
+/// endpoints to check against each directed stream route.
 pub fn render_xdc_with_top(
     result: &FloorplanResult,
     flat_top: &tapa_ir::Task,

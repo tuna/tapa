@@ -953,6 +953,37 @@ mod tests {
     }
 
     #[test]
+    fn pack_rejects_an_unrouted_crossing_but_floorplan_can_replace_it() {
+        use crate::steps::pack::{self, PackArgs};
+        use tapa_ir::Coor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let mut state = synthed_vadd_state();
+        state.graph.target = tapa_ir::Target::XilinxHls;
+        let mut plan = crate::testutil::mock_floorplan_result("u280", (2, 3));
+        plan.regions.insert("A_0".into(), Coor::slot(0, 0));
+        plan.regions.insert("B_0".into(), Coor::slot(0, 1));
+        state.floorplan = Some(plan);
+        work_io::store(work, &state).unwrap();
+        fs_err::create_dir(work.join("rtl")).unwrap();
+        fs_err::write(work.join(FLOORPLAN_XDC), "").unwrap();
+        let args = PackArgs {
+            output: Some(work.join("design.zip")),
+            custom_rtl: vec![],
+        };
+        let ctx = ctx_at(work);
+        let err = pack::run(&args, &ctx).expect_err("missing route");
+        assert!(err
+            .to_string()
+            .contains("stream `fifo_VecAdd` is missing its route"));
+        if let Some(result) = run_vadd(work, &state) {
+            result.unwrap();
+            pack::run(&args, &ctx).expect("replanned design");
+        }
+    }
+
+    #[test]
     fn floorplan_step_writes_xdc_and_result() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut state = synthed_vadd_state();

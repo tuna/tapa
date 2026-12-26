@@ -347,6 +347,12 @@ packaged IP directory, `kernel.xml`, and `hls_data.json` for slashkit, and
 fast cosim loads it unchanged. The packaged artifact feeds `tapa link`,
 which produces the `.xclbin` (or `.vbin`) bitstream.
 
+With an active floorplan, `pack` checks the saved stream routes in
+`tapa.json` against known task placements when it can reconstruct the
+flattened PL graph. If a route conflicts with its endpoints or a crossing
+lacks a route, rerun `tapa floorplan` with your placement options and then
+`tapa pack`.
+
 For XO outputs, the Vitis packer replaces invalid UTF-8 sequences in the path
 with U+FFFD. It writes or clears the listed AI Engine sidecars beside the
 resulting XO.

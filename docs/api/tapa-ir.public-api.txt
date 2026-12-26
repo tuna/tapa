@@ -2127,6 +2127,8 @@ pub tapa_ir::floorplan::FloorplanResult::grid: (u32, u32)
 pub tapa_ir::floorplan::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Coor>
 pub tapa_ir::floorplan::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
+impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::check_stream_placements(&self, &tapa_ir::task::Task, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<(), (tapa_ir::floorplan::Coor, alloc::string::String)>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult
@@ -5988,6 +5990,8 @@ pub tapa_ir::FloorplanResult::grid: (u32, u32)
 pub tapa_ir::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::floorplan::Coor>
 pub tapa_ir::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
+impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::check_stream_placements(&self, &tapa_ir::task::Task, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<(), (tapa_ir::floorplan::Coor, alloc::string::String)>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult

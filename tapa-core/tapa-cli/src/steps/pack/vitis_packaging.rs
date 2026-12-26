@@ -54,10 +54,12 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
 
     super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
 
+    let design = projected.as_ref().unwrap_or(&state.graph);
+    super::check_streams(design, state.floorplan.as_ref())?;
     let package = VitisPackage {
         work_dir: work,
         state,
-        design: projected.as_ref().unwrap_or(&state.graph),
+        design,
         partition: partition.as_ref(),
         target_mhz,
     };
@@ -133,10 +135,10 @@ pub fn package_prepared_slash_zip(
         (design, Some(plan))
     } else {
         projected = crate::aie::split(state)?.1;
-        (
-            projected.as_ref().unwrap_or(&state.graph),
-            state.floorplan.as_ref(),
-        )
+        let design = projected.as_ref().unwrap_or(&state.graph);
+        let plan = state.floorplan.as_ref();
+        super::check_streams(design, plan)?;
+        (design, plan)
     };
     let (inputs, _staged_rtl) = prepare_package_inputs(state, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
