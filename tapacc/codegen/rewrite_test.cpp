@@ -659,6 +659,42 @@ void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset
   EXPECT_EQ(run.Graph()["tasks"]["Top"]["ports"][0]["name"], "mem");
 }
 
+TEST(Rewrite, NumberedMemoryChannelsKeepDistinctAddresses) {
+  const auto run = Analyze("channels", R"tapa(
+using Bank = tapa::mmap<int>;
+using Group = tapa::mmaps<int, 1>;
+void Copy(Bank x, Bank y) {}
+void Sink(Bank x, [[tapa::frame(4)]] tapa::istream<int>& q) {}
+void Top(Bank a_0, Bank a_0_tapa, Group a,
+         Group b, Bank b_0, Group b_0_tapa,
+         Group c, Bank c_0, int c_0_tapa_offset, tapa::mmaps<int, 0> c_0_tapa,
+         tapa::hmap<int, 2, 1024> q, tapa::istream<int>& q_1) {
+  tapa::task().invoke(Copy, a, a_0).invoke(Copy, a_0_tapa, b)
+      .invoke(Copy, b_0, b_0_tapa).invoke(Copy, c, c_0).invoke(Sink, q, q_1);
+}
+)tapa",
+                           "Top", {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const auto& code = run.files.at("channels.cpp");
+  EXPECT_THAT(code,
+              HasSubstr("void Top(uint64_t a_0_tapa_tapa_offset, "
+                        "uint64_t a_0_tapa_offset, uint64_t a_0_offset,"));
+  EXPECT_THAT(code,
+              HasSubstr("uint64_t b_0_offset, uint64_t b_0_tapa_tapa_offset, "
+                        "uint64_t b_0_tapa_0_offset,"));
+  EXPECT_THAT(code,
+              HasSubstr("uint64_t c_0_offset, uint64_t c_0_tapa_offset_tapa, "
+                        "int c_0_tapa_offset"));
+  EXPECT_THAT(
+      code,
+      HasSubstr("uint64_t q_1_offset, uint64_t q_1_tapa_offset, "
+                "uint32_t q_1_tapa_host_frames, uint32_t& "
+                "q_1_tapa_kernel_frames, uint64_t& q_1_tapa_ring_shape)"));
+  const auto args = run.Graph()["tasks"]["Top"]["tasks"]["Copy"][0]["args"];
+  EXPECT_EQ(args["x"]["arg"], "a[0]");
+  EXPECT_EQ(args["y"]["arg"], "a_0");
+}
+
 // A replaced body has no usable source offset inside it. Signature
 // pragmas belong in the generated shell, before its dummy accesses.
 TEST(Rewrite, UpperSignaturePragmasStayInsideGeneratedBodies) {

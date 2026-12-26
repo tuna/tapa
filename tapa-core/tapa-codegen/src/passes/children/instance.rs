@@ -29,10 +29,11 @@ pub(super) struct ChildMmap<'a> {
     shared_ids: Option<(u32, u32)>,
 }
 
-pub(super) fn child_memory_lanes<'a>(
+pub(super) fn child_memory_lanes<'a, 'rtl>(
     (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
-) -> impl Iterator<Item = ChildMmap<'a>> {
+    child: Option<&'a ModulePorts<'rtl>>,
+) -> impl Iterator<Item = ChildMmap<'a>> + use<'a, 'rtl> {
     let parent = conn.arg_name.as_str();
     let shared_ids = conn
         .needs_crossbar()
@@ -41,7 +42,7 @@ pub(super) fn child_memory_lanes<'a>(
         .zip(crate::rtl_state::child_memory_channels(slave.channels))
         .map(move |(index, channel)| ChildMmap {
             parent,
-            interface: child_memory_interface(&slave.port, channel),
+            interface: child_memory_interface(child, &slave.port, channel),
             prefix: if shared_ids.is_some() {
                 m_axi::crossbar_slave_prefix(parent, index)
             } else {

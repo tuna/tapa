@@ -10,8 +10,8 @@ use tapa_floorplan::device::select::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
 use tapa_ir::{AiePartition, FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
-    run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming, ToolRunner,
-    VitisLinkJob, VitisLinkMode, XilinxError,
+    run_vitis_link_with_task, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming,
+    ToolRunner, VitisLinkJob, VitisLinkMode, XilinxError,
 };
 
 use crate::error::{CliError, Result};
@@ -205,24 +205,20 @@ impl Implementation<'_> {
         jobs: usize,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
         recreate_candidate_root(self.work_dir)?;
-        run_sweep(
-            self.work_dir,
-            candidates,
-            jobs,
-            self.runner,
-            self.target.target_mhz,
-            |candidate| {
-                let (output, job) = self.implement_one(&candidate).map_err(|error| {
-                    CandidateDiagnostic::planned(&candidate, Err(error.to_string()))
-                })?;
-                ImplementedCandidate::from_link(candidate, output, job)
-            },
-        )
+        let top = self.rtl.design.tasks.get(&self.rtl.design.top);
+        run_sweep(self.work_dir, candidates, jobs, |candidate| {
+            let (output, job) = self.implement_one(&candidate, top).map_err(|error| {
+                CandidateDiagnostic::planned(&candidate, Err(error.to_string()))
+            })?;
+            ImplementedCandidate::from_link(candidate, output, job)
+        })?
+        .finish(self.runner, self.target.target_mhz, top)
     }
 
     fn implement_one(
         &self,
         candidate: &PlannedCandidate,
+        top: Option<&tapa_ir::Task>,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
         let paths = CandidatePaths::new(self.work_dir, candidate.index);
         paths.create()?;
@@ -247,7 +243,7 @@ impl Implementation<'_> {
             "floorplan candidate_{:03} [3/3]: running implementation",
             candidate.index
         );
-        let output = run_plan(self.runner, &plan)?;
+        let output = run_plan(self.runner, &plan, top)?;
         let job = if let LinkPlan::Vitis(job) = plan {
             Some(Box::new(job))
         } else {
@@ -380,6 +376,7 @@ impl ImplementedCandidate {
         mut self,
         runner: &dyn ToolRunner,
         target_mhz: u32,
+        top: Option<&tapa_ir::Task>,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
         if let Some(mut job) = self.pending_link {
             job.mode = VitisLinkMode::Full;
@@ -387,7 +384,7 @@ impl ImplementedCandidate {
                 "floorplan candidate_{:03}: running final full Vitis link",
                 self.candidate.index,
             );
-            let output = run_vitis_link(runner, &job)?;
+            let output = run_vitis_link_with_task(runner, &job, top)?;
             self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
             self.bitstream = output.bitstream;
         }
@@ -462,10 +459,8 @@ fn run_sweep<T: Send>(
     work_dir: &Path,
     plans: Vec<Attempt<T>>,
     jobs: usize,
-    runner: &dyn ToolRunner,
-    target_mhz: u32,
     implement: impl Fn(T) -> Attempt<ImplementedCandidate> + Send + Sync,
-) -> Result<(FloorplanResult, WinnerMetrics)> {
+) -> Result<ImplementedCandidate> {
     let feasible = plans.iter().filter(|c| c.is_ok()).count();
     let workers = candidate_worker_count(jobs, feasible);
     let infeasible = plans.len() - feasible;
@@ -490,8 +485,7 @@ fn run_sweep<T: Send>(
     winner
         .into_inner()
         .expect("winner lock poisoned")
-        .ok_or_else(|| all_failed_error(diagnostics))?
-        .finish(runner, target_mhz)
+        .ok_or_else(|| all_failed_error(diagnostics))
 }
 
 fn record_candidate(
@@ -670,7 +664,7 @@ mod tests {
     use super::*;
     use crate::testutil::{state_with_top, top_task};
     use tapa_ir::{Area, ClockPeriod, TaskLevel};
-    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
+    use tapa_xilinx::{run_vitis_link, MockToolRunner, ToolInvocation, ToolOutput};
 
     const TIMING_REPORT: &[u8] = b"
 | Clock Summary
@@ -843,8 +837,10 @@ ap_clk              0.400        0.000
         runner.attach_download(final_xclbin.clone(), b"final full xclbin".to_vec());
         winner.pending_link = Some(Box::new(job));
         let outcomes = vec![Ok(loser), Ok(winner)];
-        let (_, winner) =
-            run_sweep(dir.path(), outcomes, 3, &runner, 300, Ok).expect("winner final link");
+        let (_, winner) = run_sweep(dir.path(), outcomes, 3, Ok)
+            .expect("winner")
+            .finish(&runner, 300, None)
+            .expect("winner final link");
         assert_eq!(winner.candidate_index, 1);
         assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
         winner.publish_artifacts(dir.path()).expect("publication");
@@ -876,9 +872,8 @@ ap_clk              0.400        0.000
             done.stdout = format!("candidate {index}");
             Ok(done)
         };
-        let (_, winner) =
-            run_sweep(dir.path(), plans, 3, &SlashZipPackRunner, 300, run).expect("winner");
-        assert_eq!(winner.candidate_index, 1);
+        let winner = run_sweep(dir.path(), plans, 3, run).expect("winner");
+        assert_eq!(winner.candidate.index, 1);
         let diagnostics = read_diagnostics(dir.path());
         for (position, index) in [4, 1, 0].into_iter().enumerate() {
             assert_eq!(diagnostics[position]["index"], index);
@@ -915,7 +910,7 @@ ap_clk              0.400        0.000
         )];
         let published = std::cell::Cell::new(false);
 
-        let error = run_sweep(dir.path(), outcomes, 3, &SlashZipPackRunner, 300, Ok)
+        let error = run_sweep(dir.path(), outcomes, 3, Ok)
             .and_then(|_| {
                 published.set(true);
                 publish("new")
@@ -1022,7 +1017,10 @@ ap_clk              0.400        0.000
         let output = run_vitis_link(&runner, &job).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
         let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
-        let (_, winner) = run_sweep(work, vec![outcome], 3, &runner, 300, Ok).unwrap();
+        let (_, winner) = run_sweep(work, vec![outcome], 3, Ok)
+            .unwrap()
+            .finish(&runner, 300, None)
+            .unwrap();
         assert_eq!(fs_err::read(winner.source_bitstream).unwrap(), b"mixed");
         let calls = runner.calls();
         assert_eq!(calls.len(), 3, "one pack, one full link and one package");
@@ -1114,9 +1112,8 @@ ap_clk              0.400        0.000
             Err(infeasible),
             Ok(success(2, 360.0)),
         ];
-        let (_, winner) =
-            run_sweep(dir.path(), outcomes, 3, &SlashZipPackRunner, 300, Ok).expect("winner");
-        assert_eq!(winner.candidate_index, 2);
+        let winner = run_sweep(dir.path(), outcomes, 3, Ok).expect("winner");
+        assert_eq!(winner.candidate.index, 2);
         assert!(!candidate_root(dir.path(), 1).exists());
         let diagnostics = read_diagnostics(dir.path());
         assert_eq!(diagnostics[2]["index"], 2);
@@ -1145,7 +1142,9 @@ ap_clk              0.400        0.000
         winner.candidate.realized_max_utilization = 0.82;
         winner.timing.report = crate::util::utf8(source_timing);
         winner.bitstream = crate::util::utf8(source_bitstream);
-        let (_, winner) = winner.finish(&SlashZipPackRunner, 300).expect("winner");
+        let (_, winner) = winner
+            .finish(&SlashZipPackRunner, 300, None)
+            .expect("winner");
 
         winner
             .publish_artifacts(dir.path())

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use strum::{EnumString, IntoStaticStr};
 
@@ -383,6 +384,12 @@ impl Port {
         })
     }
 
+    /// Whether this parameter contributes memory or ring address controls.
+    #[must_use]
+    pub const fn has_base_address(&self) -> bool {
+        self.cat.is_mmap_like() || self.ring.is_some()
+    }
+
     /// A numbered argument per channel, or a single unnumbered argument.
     fn kernel_channels(&self, target: crate::Target) -> Option<u32> {
         use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};
@@ -408,9 +415,94 @@ impl Port {
         &self,
         target: crate::Target,
     ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
-        let mut base = sanitize_array_name(&self.name);
-        let channels = self.kernel_channels(target);
-        if target == crate::Target::XilinxHls && self.cat.is_single_stream() {
+        ControlNames::default().kernel_arg_names(self, target)
+    }
+}
+
+/// Upper PL memory interfaces and controls. Mirrors `tapacc`'s `ProjectPorts`.
+#[derive(Default)]
+pub struct ControlNames<'a> {
+    unchanged: BTreeSet<&'a str>,
+    aliases: BTreeMap<&'a str, String>,
+}
+
+impl<'a> ControlNames<'a> {
+    /// Names of scalar and stream parameters left in the shell.
+    pub fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            unchanged: names.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Preserve numbered lanes. If a direct address would use the same
+    /// spelling, escape it past every declared parameter, in either order.
+    #[must_use]
+    pub fn of_ports(ports: &'a [Port]) -> Self {
+        let mut names = Self::default();
+        // Only a direct name ending in _<index> can conflict. Index the
+        // declarations on demand, without expanding even a single hmap.
+        let declarations = std::cell::LazyCell::new(|| {
+            let mut stems = BTreeMap::new();
+            let mut lanes = BTreeSet::new();
+            for p in ports {
+                if let Some((base, i, "")) = array_channel(&p.name) {
+                    stems.entry(base).or_insert(0);
+                    if p.has_base_address() {
+                        lanes.insert((base, i));
+                    }
+                } else {
+                    let count = p.chan_count.filter(|_| p.has_base_address());
+                    stems.insert(p.name.as_str(), count.unwrap_or(0));
+                }
+            }
+            (stems, lanes)
+        });
+        for p in ports {
+            let name = p.name.as_str();
+            if !p.has_base_address() {
+                names.unchanged.insert(name);
+                continue;
+            }
+            if p.chan_count.is_some() {
+                continue;
+            }
+            let Some((base, i)) = name.rsplit_once('_') else {
+                continue;
+            };
+            let Some(index) = channel_index(i) else {
+                continue;
+            };
+            let (stems, lanes) = &*declarations;
+            if !lanes.contains(&(base, i)) && index >= *stems.get(base).unwrap_or(&0) {
+                continue;
+            }
+            let mut alias = format!("{name}_tapa");
+            while stems.contains_key(alias.as_str()) {
+                alias.push_str("_tapa");
+            }
+            names.aliases.insert(name, alias);
+        }
+        names
+    }
+
+    /// Physical bus base of one source address, before any platform overrides.
+    #[must_use]
+    pub fn memory<'p>(&'p self, source: &'p str) -> Cow<'p, str> {
+        self.aliases
+            .get(source)
+            .map_or_else(|| rtl_array_name(source), |s| Cow::Borrowed(s))
+    }
+
+    /// Kernel names with the task's memory aliases, in host argument order.
+    pub fn kernel_arg_names(
+        &self,
+        port: &Port,
+        target: crate::Target,
+    ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
+        let mut base = self.memory(&port.name).into_owned();
+        let channels = port.kernel_channels(target);
+        if target == crate::Target::XilinxHls && port.cat.is_single_stream() {
             base.push_str("_s");
         }
         (0..channels.unwrap_or(1)).map(move |i| match channels {
@@ -418,39 +510,17 @@ impl Port {
             None => std::mem::take(&mut base),
         })
     }
-}
-
-/// Unchanged parameters that can collide with an upper PL task's
-/// generated control names. Mirrors `tapacc`'s `ProjectPorts`.
-#[derive(Default)]
-pub struct ControlNames<'a>(std::collections::BTreeSet<&'a str>);
-
-impl<'a> ControlNames<'a> {
-    /// Names of scalar and stream parameters left in the shell.
-    pub fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(names.into_iter().collect())
-    }
-
-    /// Memory and ring declarations are replaced by their controls.
-    #[must_use]
-    pub fn of_ports(ports: &'a [Port]) -> Self {
-        Self::new(
-            ports.iter().filter_map(|p| {
-                (!p.cat.is_mmap_like() && p.ring.is_none()).then_some(p.name.as_str())
-            }),
-        )
-    }
 
     /// Release a name provisionally reserved while reading kernel.xml.
     /// A generated register is absent from the original signature.
     pub fn remove(&mut self, name: &str) {
-        self.0.remove(name);
+        self.unchanged.remove(name);
     }
 
     // No natural control name ends in _tapa. A lookup never needs to
     // enumerate unrelated memory channels, even for a sparse hmap.
     fn resolve(&self, mut name: String) -> String {
-        while self.0.contains(name.as_str()) {
+        while self.unchanged.contains(name.as_str()) {
             name.push_str("_tapa");
         }
         name
@@ -465,7 +535,7 @@ impl<'a> ControlNames<'a> {
     /// Extra registers of an expanded ring lane, in host ABI order.
     #[must_use]
     pub fn ring_registers(&self, port: &str) -> [crate::RingRegister; 3] {
-        crate::ring_registers(port).map(|mut register| {
+        crate::ring_registers(&self.memory(port)).map(|mut register| {
             register.name = self.resolve(register.name);
             register
         })

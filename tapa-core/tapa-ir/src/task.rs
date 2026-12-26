@@ -137,6 +137,16 @@ pub(crate) fn visit_instances<'g, I: Iterator<Item = Invocation<'g>>, S, E>(
 }
 
 impl Task {
+    /// Upper PL shells replace address arguments with generated controls.
+    /// Leaf interfaces retain their own declared or synthesized pins.
+    #[must_use]
+    pub fn control_names(&self) -> crate::port::ControlNames<'_> {
+        match self.level {
+            TaskLevel::Upper => crate::port::ControlNames::of_ports(&self.ports),
+            TaskLevel::Lower => crate::port::ControlNames::default(),
+        }
+    }
+
     /// Copy a task whose implementation will be rebuilt. Instantiations and
     /// FIFOs can dwarf the interface and both depend on the new hierarchy.
     pub(crate) fn clone_interface(&self) -> Self {

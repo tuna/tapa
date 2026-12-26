@@ -1579,6 +1579,7 @@ pub tapa_ir::floorplan::AxiChannel::WriteData
 pub tapa_ir::floorplan::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
 pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
+pub fn tapa_ir::floorplan::AxiChannel::pipeline_instance_name(self, &str) -> alloc::string::String
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
 pub fn tapa_ir::floorplan::AxiChannel::clone(&self) -> tapa_ir::floorplan::AxiChannel
@@ -3019,8 +3020,10 @@ pub unsafe fn tapa_ir::port::AieMovers::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::port::AieMovers
 pub fn tapa_ir::port::AieMovers::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::AieMovers where T: for<'de> serde_core::de::Deserialize<'de>
-pub struct tapa_ir::port::ControlNames<'a>(_)
+pub struct tapa_ir::port::ControlNames<'a>
 impl<'a> tapa_ir::port::ControlNames<'a>
+pub fn tapa_ir::port::ControlNames<'a>::kernel_arg_names(&self, &tapa_ir::port::Port, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
+pub fn tapa_ir::port::ControlNames<'a>::memory<'p>(&'p self, &'p str) -> alloc::borrow::Cow<'p, str>
 pub fn tapa_ir::port::ControlNames<'a>::new(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::of_ports(&'a [tapa_ir::port::Port]) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::offset(&self, &str) -> alloc::string::String
@@ -3154,6 +3157,7 @@ pub tapa_ir::port::Port::ring: core::option::Option<u32>
 pub tapa_ir::port::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::port::Port::width: u32
 impl tapa_ir::port::Port
+pub const fn tapa_ir::port::Port::has_base_address(&self) -> bool
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
 pub fn tapa_ir::port::Port::stream_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
@@ -3502,6 +3506,7 @@ pub tapa_ir::task::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::
 pub tapa_ir::task::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>
@@ -4102,6 +4107,7 @@ pub tapa_ir::AxiChannel::WriteData
 pub tapa_ir::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
 pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
+pub fn tapa_ir::floorplan::AxiChannel::pipeline_instance_name(self, &str) -> alloc::string::String
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
 pub fn tapa_ir::floorplan::AxiChannel::clone(&self) -> tapa_ir::floorplan::AxiChannel
@@ -6577,6 +6583,7 @@ pub tapa_ir::Port::ring: core::option::Option<u32>
 pub tapa_ir::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::Port::width: u32
 impl tapa_ir::port::Port
+pub const fn tapa_ir::port::Port::has_base_address(&self) -> bool
 pub fn tapa_ir::port::Port::kernel_arg_count(&self, tapa_ir::target::Target) -> u32
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator
 pub fn tapa_ir::port::Port::stream_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
@@ -6782,6 +6789,7 @@ pub tapa_ir::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string
 pub tapa_ir::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
+pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocations(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::task::Invocation<'_>>

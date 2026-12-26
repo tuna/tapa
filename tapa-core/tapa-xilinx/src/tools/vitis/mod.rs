@@ -1,6 +1,7 @@
 //! Direct `v++ --link` orchestration and implementation timing extraction.
 
 use crate::ToolValue;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -506,7 +507,7 @@ fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocat
 /// For example, v++ renames both memory `x[0]` and scalar `x_0`, leaving
 /// only the packaged physical port addressable by the linker. Physical port
 /// names also take precedence over argument names.
-fn linked_config(job: &VitisLinkJob, text: &str) -> Result<String> {
+fn linked_config(job: &VitisLinkJob, text: &str, top: Option<&tapa_ir::Task>) -> Result<String> {
     let file = fs_err::File::open(&job.xo)?;
     let mut archive = crate::open_archive(&file)?;
     let Some(index) = archive
@@ -539,15 +540,56 @@ fn linked_config(job: &VitisLinkJob, text: &str) -> Result<String> {
         }
     }
     drop(doc.kernel.ports);
-    let physical = |kernel: &str, name: &str| {
-        let &(arg, count) = masters.get(name)?;
-        (kernel == job.kernel_name && count > 1).then_some(arg.port.as_ref())
+    // Only TAPA's source signature distinguishes a[0] from a direct a_0.
+    // Reuse a known top during exploration. Archives lacking usable state
+    // retain the ordinary XML lookup and array spelling.
+    let escaped = masters.keys().any(|name| name.ends_with("_tapa"));
+    let archived = LazyCell::new(|| {
+        let entry = archive.by_name(tapa_ir::work_state::FILE_NAME).ok()?;
+        let mut state =
+            tapa_ir::WorkState::from_json(&std::io::read_to_string(entry).ok()?).ok()?;
+        if state.graph.top != job.kernel_name || state.graph.target != tapa_ir::Target::XilinxVitis
+        {
+            return None;
+        }
+        state.graph.tasks.remove(&job.kernel_name)
+    });
+    let controls = LazyCell::new(|| {
+        top.or_else(|| archived.as_ref())
+            .map(tapa_ir::Task::control_names)
+            .unwrap_or_default()
+    });
+    let physical = |kernel: &str, source: &str, flat: &str| {
+        if kernel != job.kernel_name {
+            return None;
+        }
+        let alias = if escaped && source == flat {
+            masters.get(controls.memory(source).as_ref())
+        } else {
+            None
+        };
+        let &(arg, count) = alias.or_else(|| masters.get(flat))?;
+        Some(if count > 1 {
+            arg.port.as_ref()
+        } else {
+            arg.name.as_ref()
+        })
     };
     Ok(crate::connectivity::rewrite_vitis_sp(text, physical))
 }
 
 /// Run one link and return the routed kernel timing if implemented.
 pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<LinkOutput> {
+    run_vitis_link_with_task(runner, source, None)
+}
+
+/// Resolve memory endpoints with the top task used to package this XO.
+/// A standalone link can recover the signature from the embedded work state.
+pub fn run_vitis_link_with_task(
+    runner: &dyn ToolRunner,
+    source: &VitisLinkJob,
+    top: Option<&tapa_ir::Task>,
+) -> Result<LinkOutput> {
     let mut job = prepare_job(source)?;
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let xsa = xsa_link(&job, &mut files)?;
@@ -575,7 +617,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
     let config_stage;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
-        let linked = linked_config(&job, &text)?;
+        let linked = linked_config(&job, &text, top)?;
         if linked != text {
             config_stage = files.scratch(&job.work_dir, &[LINK_CONFIG_NAME])?;
             job.connectivity_config = Some(stage_file(
@@ -1139,6 +1181,46 @@ ap_clk             -0.100       -1.000
     /// The floorplanner matches a `tapa::mmaps` channel as `chan[0]`, and the
     /// same file feeds the link, but v++ rejects that endpoint ("invalid port
     /// or argument name: chan[0]") and knows the kernel argument `chan_0`.
+    #[test]
+    fn link_distinguishes_direct_memory_from_numbered_channel() {
+        let fixture = Fixture::new();
+        let job = &fixture.job;
+        let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
+            .replace("VecAdd", "Top")
+            .replace(r#"arg name="a""#, r#"arg name="data_0""#)
+            .replace(r#"arg name="b""#, r#"arg name="data_0_tapa""#);
+        let config = "[connectivity]\nsp=Top.data[0]:HBM[1]\nsp=Top.data_0:HBM[2]\n";
+        let expected = "[connectivity]\nsp=Top.data_0:HBM[1]\nsp=Top.data_0_tapa:HBM[2]\n";
+        let mut graph = tapa_ir::TaskGraph::from_json(include_str!(
+            "../../../../testdata/task-graph/mmap_ports.json"
+        ))
+        .unwrap();
+        graph.target = tapa_ir::Target::XilinxVitis;
+        let top = graph.tasks.get_mut("Top").unwrap();
+        top.level = tapa_ir::TaskLevel::Upper;
+        top.ports.truncate(2);
+        top.ports[1].name = "data_0".into();
+
+        // Exploration XOs have no checkpoint. Without the graph, the XML
+        // cannot distinguish a direct source name from a flattened one.
+        crate::util::write_xo(&job.xo, &[("kernel.xml", &xml)]);
+        assert_eq!(
+            linked_config(job, config, None).unwrap(),
+            crate::connectivity::vitis_link_config(config)
+        );
+        assert_eq!(linked_config(job, config, Some(top)).unwrap(), expected);
+
+        let state = serde_json::to_string(&tapa_ir::WorkState::new(graph)).unwrap();
+        crate::util::write_xo(
+            &job.xo,
+            &[
+                ("kernel.xml", &xml),
+                (tapa_ir::work_state::FILE_NAME, &state),
+            ],
+        );
+        assert_eq!(linked_config(job, config, None).unwrap(), expected);
+    }
+
     #[test]
     fn link_respells_mmaps_channel_endpoints_for_vpp() {
         let fixture = Fixture::new();

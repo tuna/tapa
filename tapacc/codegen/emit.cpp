@@ -9,7 +9,7 @@
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
-#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
@@ -123,26 +123,48 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const auto params = (decl ? decl : task.def)->parameters();
   std::vector<PortContext> ports;
   ports.reserve(params.size());
-  const auto name_of = [decl](const PortContext& p) {
-    return decl ? p.param->getNameAsString() : p.formal.name;
+  const auto name_of = [decl](const PortContext& p) -> llvm::StringRef {
+    return decl ? p.param->getName() : llvm::StringRef(p.formal.name);
   };
-  llvm::StringSet<> taken;
+  llvm::StringMap<const Port*> declared;
   const bool upper = task.signature.level == TaskLevel::kUpper;
   for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
     ports.push_back({{param, formal, task.invoker}, {}, {}});
-    if (upper && !formal.HasBaseAddress()) {
-      auto& port = ports.back();
-      port.controls.push_back(name_of(port));
-      taken.insert(port.controls.front());
-    }
+    if (!upper) continue;
+    auto& port = ports.back();
+    const auto name = name_of(port);
+    // Empty mmaps have no entry in the task graph.
+    if (!name.empty() && (formal.kind != TapaKind::kMmaps || formal.channels))
+      declared.try_emplace(name, &formal);
+    if (!formal.HasBaseAddress()) port.controls.push_back(name.str());
   }
   if (!upper) return ports;
 
-  // No natural control ends in _tapa, so escaping a conflict cannot
-  // take the name of a later control. See tapa_ir::port::ControlNames.
+  // Keep the numbered channels of each group together. A direct memory
+  // may be named exactly like one of them. No generated lane ends in
+  // _tapa, so only declared names can occupy a candidate alias.
+  const auto address = [&](llvm::StringRef name) {
+    const auto [group, index] = name.rsplit('_');
+    const auto* array = declared.lookup(group);
+    auto base = name.str();
+    uint32_t lane;
+    if (array && array->HasBaseAddress() && array->IsArray() &&
+        !index.getAsInteger(10, lane) && lane < array->channels &&
+        index == std::to_string(lane)) {
+      do {
+        base += "_tapa";
+      } while (declared.contains(base));
+    }
+    return base;
+  };
+  // Distinct bases give distinct controls. Only the source parameters
+  // left in place can occupy a control. See tapa_ir::port::ControlNames.
   const auto claim = [&](std::string name) {
-    while (!taken.insert(name).second) name += "_tapa";
+    while (const auto* param = declared.lookup(name)) {
+      if (param->HasBaseAddress()) break;
+      name += "_tapa";
+    }
     return name;
   };
   for (auto& port : ports) {
@@ -154,7 +176,8 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     // Preserve the arity of unnamed parameters on forward declarations.
     if (name.empty()) continue;
     for (uint32_t i = 0; i < formal.channels; ++i) {
-      const auto base = formal.IsArray() ? ArrayElemName(name, i) : name;
+      const auto base =
+          formal.IsArray() ? ArrayElemName(name, i) : address(name);
       port.controls[i] = claim(OffsetName(base));
       if (formal.ring)
         port.rings[i] = {base, claim(RingHostFramesName(base)),

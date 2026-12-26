@@ -612,17 +612,27 @@ flattening cannot silently discard work. An empty list of instances
 invokes no task.
 
 An upper PL task keeps the names of scalar and non-ring stream
-parameters. Each memory or ring lane contributes a `<base>_offset`
-control. A ring also contributes `<base>_host_frames`,
+parameters. `Task::control_names` resolves a memory or ring from its source
+name before flattening brackets. A numbered lane such as `a[0]` or channel
+zero of an `hmap` named `a` owns `a_0`. A direct address named `a_0`
+appends `_tapa` until the base is free of declared parameters. The order
+of declarations does not matter. The frontend, RTL, placement, packer,
+linker and simulator use this same base.
+
+Each lane contributes a `<base>_offset` control. A ring also contributes `<base>_host_frames`,
 `<base>_kernel_frames` and `<base>_ring_shape` after the last argument.
-The frontend and RTL generator reserve the unchanged parameter names,
-then claim these controls in parameter and lane order. A definition
+Only unchanged parameters can occupy a generated control name. A definition
 shares one layout across its signature, interface pragmas and body.
 Forward declarations use their own parameter spellings. On a collision,
 append `_tapa` until the name is free. No natural control ends in that
 suffix. For example, a memory `mem` alongside a scalar `mem_offset`
 gets the control `mem_offset_tapa`. Graph names and host
 argument positions stay unchanged.
+
+The linker uses the top in `tapa.json` for ambiguous Vitis memory names.
+Floorplan candidates already have the top in memory. When rendering a
+saved plan with colliding source names, pass the flattened top to
+`render_xdc_with_top` to resolve the pipeline and FIFO hierarchy.
 
 Only Vitis XOs need to distinguish a user memory lane from a ring in the
 absence of the task graph. If the signature occupies all three natural

@@ -92,13 +92,13 @@ pub(super) fn instantiate_rings(
         let controls = &source.controls;
         let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
         let name = rtl_array_name(&ring.port);
-        for pin in super::m_axi::build_m_axi_ports(&ring.port, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH)
-        {
+        let memory = controls.memory(&ring.port);
+        for pin in super::m_axi::build_m_axi_ports(&memory, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH) {
             mm.require_port(pin)?;
         }
         let bridge = format!("{name}_ring");
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
-        interface.instantiate(mm, &bridge, &ring.port, None, Expr::ident(HANDSHAKE_RST))?;
+        interface.instantiate(mm, &bridge, &memory, None, Expr::ident(HANDSHAKE_RST))?;
         let drained = drained_name(&ring.port);
         if !ring.input {
             mm.require_wire(&drained, 1)?;
@@ -111,7 +111,7 @@ pub(super) fn instantiate_rings(
             PortArg::signal("clk", HANDSHAKE_CLK),
             PortArg::signal("rst", HANDSHAKE_RST),
         ];
-        let base = controls.offset(&name);
+        let base = controls.offset(&memory);
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
         ports.push(PortArg::signal("base", base));
         let registers = controls.ring_registers(&ring.port);

@@ -92,7 +92,7 @@ impl crate::state::Interfaces<'_> {
             ))
         })?;
         let data_width = connection.bus_width;
-        let child_port = tapa_ir::port::rtl_array_name(&slave.port);
+        let child_port = ports.controls.memory(&slave.port);
         let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, slave.category);
         let (id_width, enabled, bridge_instance) = match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => (
@@ -112,7 +112,9 @@ impl crate::state::Interfaces<'_> {
                 (
                     AXI_ID_WIDTH,
                     bridge.enabled,
-                    Some(tapa_ir::async_mmap_bridge_instance_name(top_port)),
+                    Some(tapa_ir::async_mmap_bridge_instance_name(
+                        &crate::state::ModulePorts::memory(self.get(task_name), top_port),
+                    )),
                 )
             }
         };

@@ -366,26 +366,51 @@ fn zero_channel_hmap_is_rejected() {
     );
 }
 
-/// A top-level `mmaps<T, N>` is expanded by the frontend into N ports named
-/// `chan[0]`, `chan[1]`, ... -- but the generated RTL, the `kernel.xml` args
-/// and the `_offset` registers all spell them `chan_0`. These names are what
-/// the testbench binds  by (`register_offset`, `detect_axi_port_width`,
-/// the shm buffer), so a bracketed name matches nothing. Exercised by
-/// `tests/apps/bandwidth`.
+/// A frontend `mmaps` lane keeps its RTL name even when another parameter
+/// has that spelling. Cosimulation uses the name as its shared buffer key.
 #[test]
 fn expanded_mmaps_channels_use_rtl_names() {
-    let graph = task_graph(vec![
+    let mut graph = task_graph(vec![
+        port("chan_0", ArgCategory::Mmap, 512, None),
         port("chan[0]", ArgCategory::Mmap, 512, None),
         port("chan[1]", ArgCategory::Mmap, 512, None),
         port("n", ArgCategory::Scalar, 64, None),
     ]);
+    graph.tasks.get_mut("vadd").unwrap().level = TaskLevel::Upper;
     let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
     let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(
-        names,
-        vec!["chan_0", "chan_1", "n"],
-        "mmaps channels bind by their RTL names, not the schema's brackets",
-    );
+    assert_eq!(names, ["chan_0_tapa", "chan_0", "chan_1", "n"]);
+    assert_eq!(spec.args[0].port.as_deref(), Some("m_axi_chan_0_tapa"));
+}
+
+#[test]
+fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
+    let mut ring = port("a_0", ArgCategory::Istream, 32, None);
+    ring.ring = Some(4);
+    let mut graph = task_graph(vec![port("a[0]", ArgCategory::Mmap, 32, None), ring]);
+    graph.target = Target::XilinxVitis;
+    let top = graph.tasks.get_mut("vadd").unwrap();
+    top.level = TaskLevel::Upper;
+    top.tasks =
+        serde_json::from_str(r#"{"Leaf":[{"args":{"q":{"arg":"a_0","cat":"istream"}}}]}"#).unwrap();
+    top.fifos = serde_json::from_str(r#"{"a_0":{"consumed_by":["Leaf",0]}}"#).unwrap();
+    let mut leaf = tasks::task("Leaf");
+    let mut q = port("q", ArgCategory::Istream, 32, None);
+    q.frame = Some(2);
+    leaf.ports.push(q);
+    graph.tasks.insert("Leaf".into(), leaf);
+
+    let source = graph.rings().pop().unwrap();
+    let state = serde_json::to_string(&tapa_ir::WorkState::new(graph)).unwrap();
+    let xml = r#"<kernel name="vadd">
+        <arg id="1" name="a_0_tapa" addressQualifier="1" dataWidth="32"/>
+        <arg id="0" name="a_0" addressQualifier="1" dataWidth="32"/>
+    </kernel>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vadd.xo");
+    write_archive(&path, &[("kernel.xml", xml), ("tapa.json", &state)]);
+    let (spec, _files) = metadata::load_spec(&path).unwrap();
+    assert_eq!(spec.rings, [(1, source)]);
 }
 
 /// The bracket collapsing applies to every category that can carry an

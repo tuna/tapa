@@ -1667,57 +1667,59 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     check(top_v, &[".S_THREADS({32'd2, 32'd1})"], &[]);
 }
 
-/// An upper task hands its `mmaps` whole to another, whose regions (`m[0]`)
-/// bind the top's (`a[0]`) port by port, under Verilog's spelling `m_0`.
+/// A whole `mmaps` and a direct `mmap` keep independent addresses across
+/// nested upper tasks, even when each task spells the collision differently.
 #[test]
 fn test_generate_rtl_upper_child_takes_whole_mmaps() {
     let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("a[0]"), mmap_port("a[1]")]);
-        t["tasks"] = json!({
-            "mid": [{"args": {"m[0]": mmap_arg("a[0]"), "m[1]": mmap_arg("a[1]")}}]
-        });
+        t["ports"] = json!([mmap_port("a_0"), mmap_port("a[0]"), mmap_port("a[1]")]);
+        t["tasks"] = json!({"mid": [{"args": {
+            "m[0]": mmap_arg("a[0]"), "m[1]": mmap_arg("a[1]"), "m_1": mmap_arg("a_0")
+        }}]});
     });
     let mid = task("mid", "upper", |t| {
-        t["ports"] = json!([mmap_port("m[0]"), mmap_port("m[1]")]);
-        t["tasks"] = json!({
-            "leaf": [{"args": {"d": mmap_arg("m[0]")}}, {"args": {"d": mmap_arg("m[1]")}}]
-        });
+        t["ports"] = json!([mmap_port("m[0]"), mmap_port("m[1]"), mmap_port("m_1")]);
+        t["tasks"] = json!({"leaf": [
+            {"args": {"d": mmap_arg("m[0]")}},
+            {"args": {"d": mmap_arg("m[1]")}},
+            {"args": {"d": mmap_arg("m_1")}}
+        ]});
     });
-    let leaf = mmap_leaf("leaf", "d");
-    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
-
+    let prog = design("top", "xilinx-hls", [top, mid, mmap_leaf("leaf", "d")]);
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
-
-    for (file, contains) in [
-        (
-            "top.v",
-            &[
-                ".m_axi_m_0_ARADDR(m_axi_a_0_ARADDR)",
-                ".m_axi_m_1_ARADDR(m_axi_a_1_ARADDR)",
-                ".m_0_offset(mid_0__m_0_offset)",
-                ".m_1_offset(mid_0__m_1_offset)",
-            ],
-        ),
-        (
-            "mid.v",
-            &[
-                ".m_axi_d_ARADDR(m_axi_m_0_ARADDR)",
-                ".m_axi_d_ARADDR(m_axi_m_1_ARADDR)",
-                ".d_offset(leaf_0__d_offset)",
-                ".d_offset(leaf_1__d_offset)",
-            ],
-        ),
-    ] {
+    let top = rtl_file(&manifest, "top.v");
+    let mid = rtl_file(&manifest, "mid.v");
+    for (i, (a, m)) in [("a_0", "m_0"), ("a_1", "m_1"), ("a_0_tapa", "m_1_tapa")]
+        .into_iter()
+        .enumerate()
+    {
         check(
-            rtl_file(&manifest, file),
-            contains,
-            &["m[0]", "m[1]", "a[0]"],
+            top,
+            &[
+                &format!(".m_axi_{m}_ARADDR(m_axi_{a}_ARADDR)"),
+                &format!(".{m}_offset(mid_0__{m}_offset)"),
+                &format!(".mid_0__{m}_offset_in({a}_offset)"),
+            ],
+            &["m[", "a["],
+        );
+        check(
+            mid,
+            &[
+                &format!(".m_axi_d_ARADDR(m_axi_{m}_ARADDR)"),
+                &format!(".d_offset(leaf_{i}__d_offset)"),
+                &format!(".leaf_{i}__d_offset_in({m}_offset)"),
+            ],
+            &["m["],
         );
     }
     check(
         rtl_file(&manifest, "top_fsm.v"),
-        &["mid_0__m_0_offset_in", "mid_0__m_1_offset"],
-        &["m[0]"],
+        &[
+            "mid_0__m_0_offset_in",
+            "mid_0__m_1_offset",
+            "mid_0__m_1_tapa_offset",
+        ],
+        &["m["],
     );
 }
 
@@ -2121,25 +2123,6 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
             &[&format!("`mem` has {bytes}-byte channels"), "4096"],
         );
     }
-}
-
-#[test]
-fn test_generate_rtl_sanitizes_indexed_mmap_names() {
-    let top = memory_parent("top", mmap_port("chan[0]"), &[("worker", "mem")]);
-    let worker = mmap_leaf("worker", "mem");
-    let prog = design("top", "xilinx-hls", [top, worker]);
-
-    let manifest = run_manifest(prog, &[&stub("top"), &stub("worker")]);
-
-    let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
-        &[
-            "m_axi_chan_0_ARADDR",
-            ".worker_0__mem_offset_in(chan_0_offset)",
-        ],
-        &["chan[0]"],
-    );
 }
 
 /// HLS-style RTL of a task `copy` that only reads its `async_mmap` `mem`.

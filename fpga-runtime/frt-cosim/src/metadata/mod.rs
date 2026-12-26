@@ -265,13 +265,14 @@ impl KernelSpec {
         self.host_tasks = state.host_tasks;
         let rings = state.graph.rings();
         if self.mode == Mode::Vitis && !rings.is_empty() {
+            let controls = state.graph.tasks[&state.graph.top].control_names();
             let args = args_by_name(
                 self.args
                     .iter()
                     .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. })),
             );
             for ring in rings {
-                let name = tapa_ir::port::rtl_array_name(&ring.port);
+                let name = controls.memory(&ring.port);
                 let arg = args.get(name.as_ref()).ok_or_else(|| {
                     CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
                 })?;

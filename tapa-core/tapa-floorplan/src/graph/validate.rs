@@ -8,7 +8,7 @@ use std::collections::{btree_map::Entry, BTreeMap};
 use tapa_ir::port::{rtl_identifier, sanitize_array_name};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
-    async_mmap_bridge_instance_name, axi_pipeline_instance_name, control_pipeline_instance_name,
+    async_mmap_bridge_instance_name, control_pipeline_instance_name,
     global_controller_instance_name, local_controller_instance_name,
     scope_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, PortBinding,
 };
@@ -37,11 +37,13 @@ pub(super) fn generated_aliases(
             apart_from: None,
         });
     };
+    let controls = top.control_names();
     for &(interface, expected) in interfaces {
         let port = &interface.endpoint.top_port;
+        let bus = controls.memory(port);
         for (channel, _) in interface.channel_widths.enabled_channels() {
             occupied.claim(
-                axi_pipeline_instance_name(&interface.endpoint, channel),
+                channel.pipeline_instance_name(&bus),
                 NameOwner::Axi(channel, port),
             )?;
         }
@@ -223,6 +225,7 @@ impl NameOwner<'_> {
 pub(super) fn validate_bus(
     interface: &MemoryInterface,
     expected: ExpectedMemoryEndpoint,
+    controls: &tapa_ir::port::ControlNames<'_>,
 ) -> Result<(), GraphError> {
     let AxiEndpoint {
         instance,
@@ -239,7 +242,7 @@ pub(super) fn validate_bus(
                 "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
             )));
         }
-        let stable = async_mmap_bridge_instance_name(top_port);
+        let stable = async_mmap_bridge_instance_name(&controls.memory(top_port));
         if *actual != stable {
             return Err(unsupported(format!(
                 "async bridge name `{actual}` does not match stable hierarchy `{stable}`"

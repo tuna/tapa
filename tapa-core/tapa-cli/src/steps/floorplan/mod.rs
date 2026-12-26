@@ -71,13 +71,18 @@ fn read_connectivity(
         CliError::InvalidArg(format!("connectivity file `{file}` is not UTF-8: {error}"))
     })?;
     let bindings = if let Some((platform, work, design)) = slash {
+        let controls = design
+            .tasks
+            .get(top)
+            .map(tapa_ir::Task::control_names)
+            .unwrap_or_default();
         let mut ports = interfaces
             .iter()
             .map(|interface| tapa_xilinx::KernelXmlPort {
                 name: interface.endpoint.top_port.clone(),
                 category: tapa_xilinx::PortCategory::MAxi,
                 width: interface.data_width,
-                port: String::new(),
+                port: controls.memory(&interface.endpoint.top_port).into_owned(),
                 ctype: String::new(),
             })
             .collect::<Vec<_>>();

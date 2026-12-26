@@ -174,6 +174,14 @@ regions out afresh from the first, whichever regions its parent has already
 handed out. An `hmap` likewise passes whole to an `hmap` parameter of the
 same type.
 
+A numbered lane keeps its hardware name even if another memory or frame
+ring has that name in C++. For example, `mmaps<int, 2> a` and `mmap<int> a_0`
+use `m_axi_a_0`, `m_axi_a_1` and `m_axi_a_0_tapa`. TAPA repeats the suffix
+until the new name is free. Host argument order stays the same. Rebuild
+older designs with this collision from `tapa analyze` through packaging
+and relink them before use. Earlier RTL could connect both memories to
+one bus.
+
 An empty `mmaps<T, 0>` can pass through as a whole array or supply a call
 with zero replicas. Both `tapa analyze` and software simulation report an
 error if a task tries to bind an individual `mmap<T>` port to this array.

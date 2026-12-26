@@ -221,7 +221,7 @@ pub fn instrument_task(
     interfaces: &Interfaces<'_>,
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
-    connections: &BTreeMap<String, MMapConnection>,
+    mut connections: BTreeMap<String, MMapConnection>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.graph;
@@ -234,11 +234,12 @@ pub fn instrument_task(
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
+    let source = interfaces.get(name);
     let catalog;
     let pipelines = match interfaces.floorplan {
         Some(floorplan) if top => {
-            catalog = interfaces.catalog_direct_interfaces(name, connections)?;
-            AxiPipeline::plan(&catalog, floorplan, &wires.axi)?
+            catalog = interfaces.catalog_direct_interfaces(name, &connections)?;
+            AxiPipeline::plan(&catalog, floorplan, &wires.axi, source)?
         }
         _ => Vec::new(),
     };
@@ -250,8 +251,8 @@ pub fn instrument_task(
     } else {
         (None, Vec::new())
     };
-    let source = interfaces.get(name);
     let mut parent = if let Some(source) = source {
+        m_axi::lower_masters(&mut connections, source);
         let mut module = MutableModule::from_interface(source.module.clone());
         let reset_n = distributed
             .as_ref()
@@ -287,7 +288,7 @@ pub fn instrument_task(
     children::connect(
         interfaces,
         (name, &wires),
-        connections,
+        &connections,
         pins.as_mut(),
         control,
         &pipelines,
@@ -302,7 +303,7 @@ pub fn instrument_task(
         &ring_channels,
     )?;
     if let Some(mut pins) = pins {
-        m_axi::add_m_axi_and_crossbars(&mut pins, connections, source)?;
+        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source)?;
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
         }
@@ -505,15 +506,16 @@ impl ControlSource<'_, '_> {
                     (_, None, _) if source.is_some_and(|p| p.chan_count.is_some()) => {
                         Expr::lit("64'd0")
                     }
-                    (Self::Scope(owner, _), _, _) => {
-                        Expr::ident(owner.offset(&child_memory_interface(parent, channel)))
-                    }
+                    (Self::Scope(owner, task), _, _) => Expr::ident(owner.offset(
+                        &child_memory_interface(interfaces.get(task), parent, channel),
+                    )),
                     (_, Some(i), Some(bits)) => m_axi::channel_base(i, bits),
-                    (Self::Parent(ports), _, _) => {
-                        Expr::ident(ModulePorts::offset(ports, &rtl_array_name(parent)))
-                    }
+                    (Self::Parent(ports), _, _) => Expr::ident(ModulePorts::offset(
+                        ports,
+                        &child_memory_interface(ports, parent, None),
+                    )),
                 };
-                let name = instance.offset(&child_memory_interface(port, channel));
+                let name = instance.offset(&child_memory_interface(pins, port, channel));
                 let address = ControlWidth {
                     name: port,
                     declared: Some(tapa_protocol::AXI_ADDR_WIDTH),
@@ -558,10 +560,14 @@ fn idle_stream_pin(pin: tapa_protocol::StreamPort, driver: tapa_protocol::PortDi
 /// (`rtl_state::child_memory_channels`): an `mmaps` region's port is an
 /// array element (`m[0]`), which Verilog spells `m_0`, and channel `i` of
 /// the hmap port `g` is `g_i`.
-fn child_memory_interface(port: &str, channel: Option<u32>) -> String {
-    let port = sanitize_array_name(port);
+fn child_memory_interface(
+    module: Option<&ModulePorts<'_>>,
+    port: &str,
+    channel: Option<u32>,
+) -> String {
+    let port = ModulePorts::memory(module, port);
     match channel {
         Some(channel) => format!("{port}_{channel}"),
-        None => port,
+        None => port.into_owned(),
     }
 }

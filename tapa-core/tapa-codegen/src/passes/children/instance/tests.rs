@@ -45,7 +45,7 @@ fn check_instance(
         |port, parent| {
             [ChildMmap {
                 parent,
-                interface: child_memory_interface(port, None),
+                interface: child_memory_interface(None, port, None),
                 prefix: m_axi::wire_prefix(parent),
                 data_width: 64,
                 shared_ids: None,

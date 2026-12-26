@@ -244,8 +244,9 @@ impl FloorGraphBuilder<'_> {
         mut banks: BTreeMap<MemoryBank, BankPlacement>,
     ) -> Result<Vec<AxiNet>, GraphError> {
         let mut count = 0;
+        let controls = self.top.control_names();
         for &(interface, expected) in interfaces {
-            validate_bus(interface, expected)?;
+            validate_bus(interface, expected, &controls)?;
             if matches!(banks[&interface.bank], BankPlacement::Fabric(_)) {
                 count += interface.channel_widths.enabled_channels().count();
             }

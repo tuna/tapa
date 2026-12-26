@@ -68,12 +68,12 @@ fn scan_ini(input: &str) -> impl Iterator<Item = (usize, Range<usize>, &str)> {
 /// other line is kept verbatim.
 #[must_use]
 pub fn vitis_link_config(input: &str) -> String {
-    rewrite_vitis_sp(input, |_, _| None)
+    rewrite_vitis_sp(input, |_, _, _| None)
 }
 
 pub(crate) fn rewrite_vitis_sp<'a>(
     input: &str,
-    physical: impl Fn(&str, &str) -> Option<&'a str>,
+    physical: impl Fn(&str, &str, &str) -> Option<&'a str>,
 ) -> String {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
@@ -88,7 +88,7 @@ pub(crate) fn rewrite_vitis_sp<'a>(
             continue;
         }
         let arg = tapa_ir::port::rtl_array_name(port);
-        let linked = physical(kernel, &arg).unwrap_or(&arg);
+        let linked = physical(kernel, port, &arg).unwrap_or(&arg);
         if linked != port {
             output.push_str(&input[cursor..span.start]);
             write!(output, "sp={kernel}.{linked}:{}", target.trim()).expect("write String");

@@ -304,15 +304,16 @@ fn validate_platform(
 }
 
 /// Render a persisted floorplan, selecting the device from the result.
-/// For a task and a local FIFO that share a sanitized RTL name, use
-/// [`render_xdc_with_top`] to identify the owner of the FIFO hierarchy.
+///
+/// Use [`render_xdc_with_top`] if a task and FIFO or two memory arguments
+/// share a flattened name. Their source declarations disambiguate the cells.
 pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
     let device = select::table(&result.device, None)?;
     Ok(xdc::emit_xdc(result, device)?)
 }
 
 /// Render XDC using the flattened top task from the same physical design.
-/// Its FIFO declarations resolve names that a result alone cannot distinguish.
+/// Its declarations resolve names that a result alone cannot distinguish.
 pub fn render_xdc_with_top(
     result: &FloorplanResult,
     flat_top: &tapa_ir::Task,

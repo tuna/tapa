@@ -35,6 +35,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
 
     tapa_ir::port::checked_kernel_arg_count(&top_task.ports, Target::XilinxHls)
         .map_err(CosimError::Metadata)?;
+    let controls = top_task.control_names();
     let mut args = Vec::new();
     for port in &top_task.ports {
         let width = port.width;
@@ -76,7 +77,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         };
         let template = (top_task.synth == tapa_ir::SynthTarget::Ignore && port.cat.is_stream())
             .then(|| rtl_array_name(&port.name));
-        let names = port.kernel_arg_names(Target::XilinxHls);
+        let names = controls.kernel_arg_names(port, Target::XilinxHls);
         let count = names.len();
         for (index, name) in names.enumerate() {
             let id = u32::try_from(args.len()).expect("checked argument span");

@@ -84,6 +84,7 @@ pub fn connect(
                     child_memory_lanes(
                         memories[&(name.as_ref(), port)],
                         pipelines.get(wire).copied(),
+                        inst.ports,
                     )
                 },
                 source,

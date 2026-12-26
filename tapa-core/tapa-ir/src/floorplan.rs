@@ -401,16 +401,18 @@ impl AxiChannel {
             Self::WriteResponse => "b",
         }
     }
+
+    /// Pipeline instance of this channel on a resolved physical memory bus.
+    #[must_use]
+    pub fn pipeline_instance_name(self, bus: &str) -> String {
+        format!("__tapa_axi_{}_{}", rtl_identifier(bus), self.rtl_name())
+    }
 }
 
-/// Deterministic generated instance name for one direct AXI channel pipeline.
+/// Pipeline of a direct AXI channel whose bus needs no task-level escape.
 #[must_use]
 pub fn axi_pipeline_instance_name(endpoint: &AxiEndpoint, channel: AxiChannel) -> String {
-    format!(
-        "__tapa_axi_{}_{}",
-        rtl_identifier(&endpoint.top_port),
-        channel.rtl_name(),
-    )
+    channel.pipeline_instance_name(&endpoint.top_port)
 }
 
 /// Deterministic generated instance name for an async-mmap-to-AXI bridge.

@@ -12,8 +12,8 @@ use std::rc::Rc;
 use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{rtl_identifier, sanitize_array_name};
 use tapa_ir::{
-    axi_pipeline_instance_name, control_pipeline_instance_name, global_controller_instance_name,
-    FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
+    control_pipeline_instance_name, global_controller_instance_name, FloorplanResult,
+    PipelineRoute, PipelineScheme, RoutedChannel,
 };
 
 use crate::device::model::{pblock_operation, Coor, Device, PlacementStyle};
@@ -184,13 +184,19 @@ fn region_matches<'a>(
         );
     }
 
+    let controls = flat_top
+        .map(tapa_ir::Task::control_names)
+        .unwrap_or_default();
     let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
     for route in &result.routes {
         let (instance, stream) = match &route.channel {
             RoutedChannel::Stream { fifo } => (sanitize_array_name(fifo), true),
             RoutedChannel::Axi {
                 endpoint, channel, ..
-            } => (axi_pipeline_instance_name(endpoint, *channel), false),
+            } => (
+                channel.pipeline_instance_name(&controls.memory(&endpoint.top_port)),
+                false,
+            ),
             RoutedChannel::Control { instance, channel } => {
                 (control_pipeline_instance_name(instance, *channel), false)
             }
@@ -1249,7 +1255,7 @@ if {[llength $tapa_reset_nets]} {
             port: "mem".to_string(),
             top_port: "data".to_string(),
         };
-        let pipeline = axi_pipeline_instance_name(&endpoint, AxiChannel::ReadData);
+        let pipeline = tapa_ir::axi_pipeline_instance_name(&endpoint, AxiChannel::ReadData);
         let bridge = async_mmap_bridge_instance_name(&endpoint.top_port);
         let description = format!(
             "{}.{} {}",

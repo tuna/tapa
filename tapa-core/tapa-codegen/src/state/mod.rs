@@ -29,11 +29,11 @@ pub fn control_inputs(
         if port.cat.is_scalar() {
             inputs.push((tapa_ir::port::sanitize_array_name(&port.name), port.width));
         } else if port.cat.is_mmap_like() {
-            for lane in port.kernel_arg_names(tapa_ir::Target::XilinxHls) {
+            for lane in controls.kernel_arg_names(port, tapa_ir::Target::XilinxHls) {
                 inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
             }
         } else if port.ring.is_some() {
-            let lane = tapa_ir::port::sanitize_array_name(&port.name);
+            let lane = controls.memory(&port.name);
             inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
         }
     }
@@ -135,15 +135,20 @@ impl<'a> ModulePorts<'a> {
                 ),
                 None => module.hls_pins(task),
             },
-            controls: task
-                .filter(|task| task.level == tapa_ir::TaskLevel::Upper)
-                .map(|task| tapa_ir::port::ControlNames::of_ports(&task.ports))
-                .unwrap_or_default(),
+            controls: task.map(tapa_ir::Task::control_names).unwrap_or_default(),
             async_fifos: OnceCell::new(),
             task,
             declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),
             by_name,
         }
+    }
+
+    /// Missing module headers use the original lane spelling.
+    pub fn memory<'b>(module: Option<&'b Self>, name: &'b str) -> std::borrow::Cow<'b, str> {
+        module.map_or_else(
+            || tapa_ir::port::rtl_array_name(name),
+            |m| m.controls.memory(name),
+        )
     }
 
     /// Upper HLS modules expose the projected address as an input.

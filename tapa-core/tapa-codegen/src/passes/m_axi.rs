@@ -99,12 +99,26 @@ pub(super) fn crossbar_slave_prefix(arg_name: &str, slave_idx: usize) -> String 
     format!("{}_s{slave_idx}", wire_prefix(arg_name))
 }
 
+/// Resolve each bus once for master, crossbar and child wiring. The catalog
+/// and connection keys retain logical argument names.
+pub(super) fn lower_masters(
+    connections: &mut BTreeMap<String, MMapConnection>,
+    source: &ModulePorts<'_>,
+) {
+    for conn in connections.values_mut() {
+        let bus = source.controls.memory(&conn.arg_name);
+        if bus != conn.arg_name {
+            conn.arg_name = bus.into_owned();
+        }
+    }
+}
+
 /// A plain mmap has one unindexed master. Hmaps index every channel,
 /// including the single-channel case.
 fn master_ports(conn: &MMapConnection) -> impl Iterator<Item = String> + '_ {
     (0..conn.channel_count()).map(|idx| {
         let channel = conn.geometry.is_hmap().then_some(idx);
-        child_memory_interface(&conn.arg_name, channel)
+        child_memory_interface(None, &conn.arg_name, channel)
     })
 }
 

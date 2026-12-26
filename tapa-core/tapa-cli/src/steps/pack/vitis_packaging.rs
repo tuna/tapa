@@ -194,7 +194,7 @@ fn prepare_package_inputs(
         .or_else(|| rtl_dir.parent())
         .unwrap_or(rtl_dir);
     let device = resolve_device_settings(state_root, flow)?;
-    let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, &top_task.ports)?;
+    let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, top_task)?;
     let rings = design.rings();
     if !rings.is_empty() {
         let slave = format!("{}_control_s_axi", design.top);
@@ -240,10 +240,11 @@ pub fn project_master_aliases(
     direct: &mut [KernelXmlPort],
 ) -> Result<()> {
     let top = resolve_top_task(design)?;
-    let (module, mut ports) = project_rtl_ports(rtl_dir, design, &top.ports)?;
+    let (module, mut ports) = project_rtl_ports(rtl_dir, design, top)?;
     let aliases = assign_master_aliases(&module, &mut ports);
+    let controls = top.control_names();
     for port in direct {
-        let name = tapa_ir::port::rtl_array_name(&port.name);
+        let name = controls.memory(&port.name);
         if let Some(alias) = aliases.get(name.as_ref()) {
             port.port.clone_from(alias);
         }
@@ -375,7 +376,7 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<Devic
 fn project_rtl_ports(
     rtl_dir: &Path,
     design: &Design,
-    ports: &[tapa_ir::Port],
+    task: &tapa_ir::Task,
 ) -> Result<(VerilogModule, Vec<KernelXmlPort>)> {
     let rtl_path = rtl_dir.join(format!("{}.v", design.top));
     let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
@@ -390,12 +391,13 @@ fn project_rtl_ports(
             rtl_path.display(),
         ))
     })?;
-    let streams = ports
+    let streams = task
+        .ports
         .iter()
         .filter(|p| p.ring.is_none() && p.cat.is_stream())
         .flat_map(|p| p.kernel_arg_names(design.target));
     let bases = master_widths(&module, &rtl_path, streams)?;
-    let ports = build_kernel_xml_ports(design.target, ports, &bases);
+    let ports = build_kernel_xml_ports(design.target, task, &bases);
     Ok((module, ports))
 }
 
@@ -839,7 +841,9 @@ mod tests {
             port("b", Mmap, "int*", 32),
             port("m_axi_b", Istream, "int", 32),
         ];
-        let (module, mut ports) = project_rtl_ports(dir.path(), &state.graph, &args).unwrap();
+        state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
+        let (module, mut ports) =
+            project_rtl_ports(dir.path(), &state.graph, &state.graph.tasks["Top"]).unwrap();
         let bases = master_widths(&module, &path, ["m_axi_b".into()]).unwrap();
         assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),

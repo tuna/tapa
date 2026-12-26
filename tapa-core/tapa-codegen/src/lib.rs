@@ -107,7 +107,7 @@ fn build_rtl(
                 .map(|p| u64::from(p.kernel_arg_count(Target::XilinxHls)))
                 .sum();
             if addresses > 0 && addresses <= module.ports.len() as u64 {
-                let controls = tapa_ir::port::ControlNames::of_ports(&task.ports);
+                let controls = task.control_names();
                 signatures.insert(name.as_str(), state::control_inputs(task, &controls));
             }
         }
@@ -126,7 +126,7 @@ fn build_rtl(
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        passes::instrument_task(&interfaces, &mut artifacts, name, &connections, &mut views)?;
+        passes::instrument_task(&interfaces, &mut artifacts, name, connections, &mut views)?;
     }
     Ok((artifacts, shells))
 }

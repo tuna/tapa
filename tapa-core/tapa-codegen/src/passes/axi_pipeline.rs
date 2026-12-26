@@ -3,10 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use tapa_ir::{
-    axi_pipeline_instance_name, AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank,
-    PipelineRoute, RoutedChannel,
-};
+use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, PipelineRoute, RoutedChannel};
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_identifier_name;
@@ -25,6 +22,7 @@ type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
 #[derive(Debug)]
 pub(super) struct AxiPipeline<'a> {
     interface: &'a DirectMmapInterface,
+    bus: std::borrow::Cow<'a, str>,
     child_prefix: String,
     body_levels: Vec<(AxiChannel, u32)>,
 }
@@ -34,6 +32,7 @@ impl<'a> AxiPipeline<'a> {
         interfaces: &'a [DirectMmapInterface],
         floorplan: &FloorplanResult,
         wire_prefix: &str,
+        source: Option<&'a super::ModulePorts<'_>>,
     ) -> Result<Vec<Self>, CodegenError> {
         let mut expected = BTreeMap::new();
         for interface in interfaces {
@@ -110,11 +109,10 @@ impl<'a> AxiPipeline<'a> {
                 })?;
                 body_levels.push((channel, body_level));
             }
+            let bus = super::ModulePorts::memory(source, &endpoint.top_port);
             routed.push(Self {
-                child_prefix: format!(
-                    "{wire_prefix}{}_child",
-                    sanitize_identifier_name(&endpoint.top_port)
-                ),
+                child_prefix: format!("{wire_prefix}{}_child", sanitize_identifier_name(&bus)),
+                bus,
                 interface,
                 body_levels,
             });
@@ -128,7 +126,7 @@ impl<'a> AxiPipeline<'a> {
     }
 
     pub(super) fn instantiate(&self, module: &mut Declarations<'_>) -> Result<(), CodegenError> {
-        let top = super::m_axi::wire_prefix(&self.interface.endpoint.top_port);
+        let top = super::m_axi::wire_prefix(&self.bus);
         for &(channel, level) in &self.body_levels {
             self.add_channel(module, &top, channel, level)?;
         }
@@ -185,7 +183,7 @@ impl<'a> AxiPipeline<'a> {
         module.add_instance(
             ModuleInstance::new(
                 "tapa_hs_pipeline",
-                axi_pipeline_instance_name(&interface.endpoint, channel),
+                channel.pipeline_instance_name(&self.bus),
             )
             .with_params(vec![
                 ParamArg::int("DATA_WIDTH", payload_width),

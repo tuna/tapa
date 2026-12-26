@@ -78,7 +78,7 @@ impl CosimRing {
             .map(|(id, ring)| {
                 let arg = crate::device::argument(&spec.args, *id)
                     .ok_or_else(|| missing(&ring.port, "argument"))?;
-                let [host, kernel, _] = tapa_ir::ring_registers(&ring.port);
+                let [host, kernel, _] = tapa_ir::ring_registers(&arg.name);
                 let (host, kernel) = registers
                     .get(id)
                     .map_or((&host.name, &kernel.name), |[host, kernel, _]| {
