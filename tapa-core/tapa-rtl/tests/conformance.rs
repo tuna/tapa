@@ -40,7 +40,7 @@ fn hls_headers_preserve_handshakes_streams_and_state_parameters() {
         assert_eq!(m.parameters.len(), states);
         for (i, param) in m.parameters.iter().enumerate() {
             assert_eq!(param.name, format!("ap_ST_fsm_state{}", i + 1));
-            assert_eq!(param.default, [format!("{states}'d{}", i + 1)]);
+            assert_eq!(param.default.as_str(), format!("{states}'d{}", i + 1));
         }
 
         let port = |name| m.find_port(name).unwrap();
@@ -55,8 +55,8 @@ fn hls_headers_preserve_handshakes_streams_and_state_parameters() {
         assert_eq!(input.direction, Direction::Input);
         assert_eq!(m.find_port_by_affixes("istream_s", "_dout"), Some(input));
         let width = input.width.as_ref().unwrap();
-        assert_eq!(width.msb, ["64"]);
-        assert_eq!(width.lsb, ["0"]);
+        assert_eq!(width.msb.as_str(), "64");
+        assert_eq!(width.lsb.as_str(), "0");
         assert_eq!(port("ostreams_s_din").direction, Direction::Output);
         assert_eq!(port("ostreams_s_din").width, input.width);
         assert!(!module.body_text.is_empty());
@@ -123,7 +123,7 @@ fn upper_header_declares_parameters_before_their_uses() {
     let name = "C_S_AXI_CONTROL_ADDR_WIDTH";
     module.inner.parameters.push(Parameter {
         name: name.into(),
-        default: vec!["6".into()],
+        default: "6".into(),
         width: None,
     });
     let addr = "s_axi_control_AWADDR";

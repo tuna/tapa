@@ -12,7 +12,6 @@ use tree_sitter::{Language, Node, Parser};
 
 use crate::emit::ident;
 use crate::error::ParseError;
-use crate::expression::tokenize_expression;
 use crate::module::{identifier, OriginalSource, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
@@ -274,7 +273,7 @@ fn extract_parameters(declaration: Node, list: Node, src: &str, out: &mut Vec<Pa
         {
             out.push(Parameter {
                 name: name.into(),
-                default: tokenize_expression(text_of(value, src)),
+                default: text_of(value, src).into(),
                 width: width.clone(),
             });
         }

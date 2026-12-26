@@ -1,17 +1,14 @@
 //! Verilog port declarations shared by RTL generation and simulation.
 
-/// Iterate Verilog interface tokens paired with the unconsumed suffix.
-/// The caller chooses which operators to split. Both readers preserve
-/// escaped identifiers, comments and strings as indivisible tokens.
-pub fn tokens(
-    mut text: &str,
-    separate: impl Fn(char) -> bool,
-) -> impl Iterator<Item = (&str, &str)> {
+/// Pair each token with the unconsumed suffix. Keep strings, comments
+/// and escaped identifiers intact. A numeric base stays with its digits
+/// and a compiler directive keeps its prefix.
+pub fn words(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
     std::iter::from_fn(move || {
         text = text.trim_ascii_start();
         let first = text.chars().next()?;
         let separator =
-            |ch: char| ch.is_ascii_whitespace() || matches!(ch, '/' | '"' | '\\') || separate(ch);
+            |ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '$' | '\'' | '`');
         let end = match first {
             '\\' => text.find(|ch: char| ch.is_ascii_whitespace()),
             '/' if text.starts_with("//") => text.find(['\r', '\n']),
@@ -35,14 +32,6 @@ pub fn tokens(
         let (word, rest) = text.split_at(end.unwrap_or(text.len()));
         text = rest;
         Some((word, rest))
-    })
-}
-
-/// Separate identifiers from punctuation. Keep a base and its digits
-/// together in numeric literals, and keep the prefix on compiler directives.
-pub fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    tokens(text, |c| {
-        !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$' | '\'' | '`')
     })
 }
 

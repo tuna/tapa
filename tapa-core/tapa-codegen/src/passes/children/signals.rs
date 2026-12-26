@@ -166,11 +166,9 @@ impl crate::passes::ControlWidth<'_> {
 // Keep independent expressions such as 8*4-1 intact. Escaped names
 // can look like numbers, and quoted literals can contain letters.
 fn references_name(width: &Width) -> bool {
-    width
-        .msb
-        .iter()
-        .chain(&width.lsb)
-        .flat_map(|token| tapa_protocol::verilog::words(token))
+    [&width.msb, &width.lsb]
+        .into_iter()
+        .flat_map(|expr| tapa_protocol::verilog::words(expr.as_str()))
         .any(|(word, _)| {
             word.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '\\'))
         })

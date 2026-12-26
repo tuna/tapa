@@ -2,7 +2,7 @@
 
 use tapa_protocol::PortDir;
 
-use crate::expression::{tokenize_expression, Expression};
+use crate::expression::Expression;
 use crate::module::identifier;
 use crate::param::Parameter;
 
@@ -36,16 +36,16 @@ impl Width {
     /// An explicit Verilog range, including symbolic bounds or `[0:0]`.
     pub fn new(msb: &str, lsb: &str) -> Self {
         Self {
-            msb: tokenize_expression(msb),
-            lsb: tokenize_expression(lsb),
+            msb: msb.into(),
+            lsb: lsb.into(),
         }
     }
 
     /// A numeric bit count. Single-bit declarations are scalar.
     pub fn bits(width: u32) -> Option<Self> {
         (width > 1).then(|| Self {
-            msb: vec![(width - 1).to_string()],
-            lsb: vec!["0".to_owned()],
+            msb: Expression((width - 1).to_string().into()),
+            lsb: Expression("0".into()),
         })
     }
 
@@ -53,12 +53,9 @@ impl Width {
     // distinct from an opaque bound when checking declaration conflicts.
     pub(crate) fn resolve(width: Option<&Self>, parameters: &[Parameter]) -> Option<u64> {
         fn bound(expr: &Expression, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
-            let mut words = expr
-                .iter()
-                .map(String::as_str)
-                .filter(|w| {
-                    !w.starts_with([' ', '\n']) && !w.starts_with("/*") && !w.starts_with("//")
-                })
+            let mut words = tapa_protocol::verilog::words(expr.as_str())
+                .map(|(word, _)| word)
+                .filter(|word| !word.starts_with("/*") && !word.starts_with("//"))
                 .peekable();
             let value = tapa_protocol::verilog::port_bound(&mut words, parameter)?;
             words.next().is_none().then_some(u32::try_from(value).ok()?)

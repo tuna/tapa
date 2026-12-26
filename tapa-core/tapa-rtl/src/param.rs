@@ -7,7 +7,7 @@ use crate::port::Width;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
-    /// Default value as a token expression.
+    /// Default value as Verilog source.
     pub default: Expression,
     /// Optional width `[msb:lsb]`.
     pub width: Option<Width>,

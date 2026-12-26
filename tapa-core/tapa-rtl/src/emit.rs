@@ -5,7 +5,6 @@ use std::fmt;
 use crate::builder::{
     AlwaysBlock, BinOperator, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
-use crate::expression::Expression;
 use crate::module::{identifier, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
@@ -44,15 +43,6 @@ tokens!(BinOperator { Eq => "==", Plus => "+", And => "&&" });
 pub fn ident(name: &str) -> impl fmt::Display + '_ {
     let end = if name.starts_with('\\') { " " } else { "" };
     fmt::from_fn(move |f| write!(f, "{name}{end}"))
-}
-
-/// Render range bounds and parameter defaults directly into their container.
-pub fn expression(tokens: &Expression) -> impl fmt::Display + '_ {
-    fmt::from_fn(move |f| {
-        tokens
-            .iter()
-            .try_for_each(|token| write!(f, "{}", ident(token)))
-    })
 }
 
 /// One argument per line, comma-separated (the last line carries no comma).
@@ -140,7 +130,7 @@ impl fmt::Display for Expr {
 
 impl fmt::Display for Width {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}:{}]", expression(&self.msb), expression(&self.lsb))
+        write!(f, "[{}:{}]", self.msb.as_str(), self.lsb.as_str())
     }
 }
 
@@ -273,10 +263,10 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
         if let Some(w) = &param.width {
             write!(f, " {w}")?;
         }
-        if param.default.is_empty() {
+        if param.default.as_str().is_empty() {
             write!(f, " {}", ident(&param.name))
         } else {
-            write!(f, " {} = {}", param.name, expression(&param.default))
+            write!(f, " {} = {}", param.name, param.default.as_str())
         }
     })
 }
@@ -406,10 +396,7 @@ mod tests {
 
     #[test]
     fn width_display() {
-        let w = Width {
-            msb: vec!["31".to_owned()],
-            lsb: vec!["0".to_owned()],
-        };
+        let w = Width::new("31", "0");
         assert_eq!(w.to_string(), "[31:0]");
     }
 
@@ -418,10 +405,7 @@ mod tests {
         let p = Port {
             name: "data_in".to_owned(),
             direction: Direction::Input,
-            width: Some(Width {
-                msb: vec!["31".to_owned()],
-                lsb: vec!["0".to_owned()],
-            }),
+            width: Some(Width::new("31", "0")),
         };
         assert_eq!(p.to_string(), "input wire [31:0] data_in");
     }

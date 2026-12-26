@@ -412,6 +412,12 @@ task controller can drive those nets.
 
 `MutableModule::from_parsed` keeps the order of ports and of leading
 standalone `wire` and `reg` declarations.
+RTL bounds and parameter defaults use the same Verilog tokens as the
+simulator. `Expression::from` stores the source once, including spaces
+that separate operators or end escaped identifiers. `Expression::as_str`
+borrows this spelling. Read bounds from that same text when a numeric
+width is needed.
+
 The first packed dimension is editable. Signedness, other dimensions and
 initializers stay with inline net and register ports and standalone
 signals, including names grouped under one type. Standalone signals also

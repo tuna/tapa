@@ -232,7 +232,7 @@ endmodule";
         let names: Vec<_> = module.ports.iter().map(|port| port.name.as_str()).collect();
         assert_eq!(names, ["a", "q", "r"]);
         assert_eq!(module.parameters[1].name, r"\seed.bits");
-        assert_eq!(module.parameters[1].default, ["8'hff"]);
+        assert_eq!(module.parameters[1].default.as_str(), "8'hff");
 
         let missing = source.replace("a, q, r", "a, q, r, N");
         let error = VerilogModule::parse(&missing).unwrap_err().to_string();

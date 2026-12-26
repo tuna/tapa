@@ -1,49 +1,38 @@
-//! Token-level expression types for Verilog parameter/range expressions.
+//! Source of Verilog parameter and range expressions.
 
-/// An expression is a sequence of tokens, including required separators.
-pub type Expression = Vec<String>;
+/// Verilog source with required whitespace, including escaped-name terminators.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Expression(pub(crate) Box<str>);
 
-/// Concatenate an expression's token representations back into source
-/// text, keeping the mandatory whitespace after escaped identifiers.
-#[must_use]
-pub fn expression_source(expr: &Expression) -> String {
-    crate::emit::expression(expr).to_string()
-}
-
-/// Evaluate an expression as a plain unsigned integer, when it is one.
-/// Returns `None` for anything symbolic (`WIDTH-1`, parameters, ...).
-#[must_use]
-pub fn expression_as_u32(expr: &Expression) -> Option<u32> {
-    match expr.as_slice() {
-        [word] => word.parse().ok(),
-        _ => expression_source(expr).parse().ok(),
+impl Expression {
+    /// Borrow the source including any required separator.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-/// Parse a width expression string like `"31:0"` or `"WIDTH-1:0"` into tokens.
-///
-/// Keep quoted strings, escaped identifiers and comments intact. Drop
-/// whitespace only where joining the tokens preserves their meaning.
-pub fn tokenize_expression(input: &str) -> Expression {
-    let mut tokens = Vec::new();
-    let separate = |ch| matches!(ch, ':' | '+' | '-' | '*' | '(' | ')' | '[' | ']');
-    for (word, rest) in tapa_protocol::verilog::tokens(input.trim(), separate) {
-        tokens.push(word.to_owned());
-        let text = rest.trim_ascii_start();
-        if word.starts_with("//") {
-            // Even a final comment must end before the enclosing delimiter.
-            tokens.push("\n".into());
-        } else if text.len() != rest.len() && needs_space(word, text) {
-            tokens.push(" ".into());
+impl From<&str> for Expression {
+    /// Drop whitespace only where joining the tokens preserves their meaning.
+    fn from(input: &str) -> Self {
+        let input = input.trim();
+        let mut source = String::with_capacity(input.len());
+        for (word, rest) in tapa_protocol::verilog::words(input) {
+            source.push_str(word);
+            let next = rest.trim_ascii_start();
+            if word.starts_with("//") {
+                // Even a final comment must end before the enclosing delimiter.
+                source.push('\n');
+            } else if word.starts_with('\\') || next.len() < rest.len() && needs_space(word, next) {
+                source.push(' ');
+            }
         }
+        Self(source.into_boxed_str())
     }
-    tokens
 }
 
-// The emitter terminates escaped identifiers. Elsewhere avoid fusing
-// words or symbols, e.g. OR followed by reduction OR becoming logical OR.
+// A space can distinguish two bitwise ORs from a single logical OR.
 fn needs_space(word: &str, rest: &str) -> bool {
-    if word.starts_with('\\') || word.starts_with("/*") || rest.is_empty() {
+    if word.starts_with("/*") || rest.is_empty() {
         return false;
     }
     let a = word.as_bytes()[word.len() - 1];
@@ -64,30 +53,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn simple_range() {
-        let tokens = tokenize_expression("31:0");
-        assert_eq!(tokens, ["31", ":", "0"]);
-    }
-
-    #[test]
-    fn identifier_in_range() {
-        let tokens = tokenize_expression("WIDTH-1:0");
-        assert_eq!(tokens, ["WIDTH", "-", "1", ":", "0"]);
-    }
-
-    #[test]
-    fn string_literals_keep_their_text() {
-        let source = r#"MODE == "a  b:c-d \" e""#;
-        let tokens = tokenize_expression(source);
-        assert_eq!(tokens, ["MODE", "==", r#""a  b:c-d \" e""#]);
-        assert_eq!(
-            expression_source(&tokenize_expression(r#""a b""#)),
-            r#""a b""#
-        );
-    }
-
-    #[test]
-    fn empty_string() {
-        assert!(tokenize_expression("").is_empty());
+    fn expression_separators_preserve_verilog_tokens() {
+        for (input, expected) in [
+            (" WIDTH - 1 : 0 ", "WIDTH-1:0"),
+            (r#"MODE == "a  b:c-d \" e""#, r#"MODE=="a  b:c-d \" e""#),
+            (r"\W[0] - 1", r"\W[0] -1"),
+            ("(a | |b) // end", "(a| |b)// end\n"),
+            ("", ""),
+        ] {
+            assert_eq!(Expression::from(input).as_str(), expected);
+        }
     }
 }
