@@ -88,9 +88,7 @@ impl ZmqTransport {
         })?;
         // SAFETY: no arguments; the returned context is owned below.
         let context = unsafe { (api.ctx_new)() };
-        if context.is_null() {
-            return Err(native_error(api, "create a libzmq context"));
-        }
+        api.check(!context.is_null(), "create a libzmq context")?;
         let mut this = Self {
             api,
             context,
@@ -98,9 +96,10 @@ impl ZmqTransport {
         };
         // SAFETY: context is live and ZMQ_REQ is the pinned socket type.
         this.socket = unsafe { (api.socket)(this.context, ZMQ_REQ) };
-        if this.socket.is_null() {
-            return Err(this.error("create a SLASH simulation REQ socket"));
-        }
+        api.check(
+            !this.socket.is_null(),
+            "create a SLASH simulation REQ socket",
+        )?;
         // A zero linger and bounded I/O keep failed launches and Drop from
         // hanging forever. A running RTL model still gets a minute per reply.
         this.set_option(ZMQ_LINGER, 0)?;
@@ -108,9 +107,7 @@ impl ZmqTransport {
         this.set_option(ZMQ_SNDTIMEO, IO_TIMEOUT_MS)?;
         // SAFETY: socket and endpoint are live; libzmq copies the endpoint.
         let rc = unsafe { (api.connect)(this.socket, endpoint_c.as_ptr()) };
-        if rc != 0 {
-            return Err(this.error("connect the SLASH simulation REQ socket"));
-        }
+        api.check(rc == 0, "connect the SLASH simulation REQ socket")?;
         Ok(this)
     }
 
@@ -125,15 +122,8 @@ impl ZmqTransport {
                 std::mem::size_of::<c_int>(),
             )
         };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(self.error("configure the SLASH simulation REQ socket"))
-        }
-    }
-
-    fn error(&self, action: &str) -> FrtError {
-        native_error(self.api, action)
+        self.api
+            .check(rc == 0, "configure the SLASH simulation REQ socket")
     }
 
     fn send(&mut self, frames: &[&[u8]]) -> Result<()> {
@@ -156,9 +146,8 @@ impl ZmqTransport {
             // libzmq copies request data before returning from zmq_send.
             let rc =
                 unsafe { (self.api.send)(self.socket, frame.as_ptr().cast(), frame.len(), flags) };
-            if rc < 0 {
-                return Err(self.error("send a SLASH simulation request frame"));
-            }
+            self.api
+                .check(rc >= 0, "send a SLASH simulation request frame")?;
             if usize::try_from(rc).ok() != Some(frame.len()) {
                 return Err(FrtError::Vrt(format!(
                     "libzmq sent {rc} of {} bytes in request frame {index}",
@@ -180,18 +169,16 @@ impl FrameTransport for ZmqTransport {
         let mut message = Message::default();
         // SAFETY: message points to 64 suitably aligned writable bytes.
         let rc = unsafe { (self.api.msg_init)(&raw mut message) };
-        if rc != 0 {
-            return Err(self.error("initialize a libzmq reply message"));
-        }
+        self.api
+            .check(rc == 0, "initialize a libzmq reply message")?;
         let mut guard = MessageGuard {
             api: self.api,
             message,
         };
         // SAFETY: socket and initialized message are live and exclusively used.
         let rc = unsafe { (self.api.msg_recv)(&raw mut guard.message, self.socket, 0) };
-        if rc < 0 {
-            return Err(self.error("receive a SLASH simulation reply"));
-        }
+        self.api
+            .check(rc >= 0, "receive a SLASH simulation reply")?;
         // SAFETY: the message remains initialized in guard.
         let size = unsafe { (self.api.msg_size)(&raw const guard.message) };
         if size == 0 {
@@ -231,20 +218,26 @@ impl Drop for ZmqTransport {
     }
 }
 
-fn native_error(api: &Api, action: &str) -> FrtError {
-    // SAFETY: zmq_errno takes no arguments and is valid after a failed call.
-    let errno = unsafe { (api.errno)() };
-    // SAFETY: strerror returns a borrowed C string for this libzmq error.
-    let text = unsafe { (api.strerror)(errno) };
-    let reason = if text.is_null() {
-        "unknown libzmq error".to_owned()
-    } else {
-        // SAFETY: a non-null strerror result is NUL-terminated.
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
-    };
-    FrtError::Vrt(format!("cannot {action}: {reason} (libzmq errno {errno})"))
+impl Api {
+    // Snapshot the library error before any native handle is dropped.
+    fn check(&self, success: bool, action: &str) -> Result<()> {
+        if success {
+            return Ok(());
+        }
+        // SAFETY: zmq_errno takes no arguments and is valid after a failed call.
+        let errno = unsafe { (self.errno)() };
+        // SAFETY: strerror returns a borrowed C string for this libzmq error.
+        let text = unsafe { (self.strerror)(errno) };
+        let reason = if text.is_null() {
+            "unknown libzmq error".into()
+        } else {
+            // SAFETY: a non-null strerror result is NUL-terminated.
+            unsafe { CStr::from_ptr(text) }.to_string_lossy()
+        };
+        Err(FrtError::Vrt(format!(
+            "cannot {action}: {reason} (libzmq errno {errno})"
+        )))
+    }
 }
 
 fn candidates(path: Option<&OsStr>) -> Vec<String> {
