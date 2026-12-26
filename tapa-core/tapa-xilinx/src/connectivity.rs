@@ -236,9 +236,10 @@ pub fn parse_slash_config(
 /// Validate a SLASH configuration and add the one kernel clock and the
 /// platform's `shell=` line when absent. The shell is always named because
 /// slashkit's own default is compute, not service.
-/// Existing clock sections must all name the sole `nk` instance at exactly the
-/// requested frequency. Returns the resolved bindings alongside the prepared
-/// text so callers need not parse the same config twice.
+/// Every `krnl` and `freqhz` in each clock section must match the sole `nk`
+/// instance and requested frequency, including repeated entries.
+/// Returns the resolved bindings alongside the prepared text so callers need
+/// not parse the same config twice.
 pub fn prepare_slash_config(
     input: &str,
     top: &str,
@@ -392,17 +393,23 @@ fn validate_clock_section(
         let Some((key, value)) = line.split_once('=') else {
             return Err(format!("invalid SLASH [clock] entry `{line}`"));
         };
-        if key.trim().eq_ignore_ascii_case("krnl") {
-            kernel = Some(value.trim());
-        } else if key.trim().eq_ignore_ascii_case("freqhz") {
-            frequency = Some(value.trim());
+        // A later match must not hide a conflicting or malformed value.
+        let (key, value) = (key.trim(), value.trim());
+        if key.eq_ignore_ascii_case("krnl") {
+            if kernel.is_none() || value != instance {
+                kernel = Some(value);
+            }
+        } else if key.eq_ignore_ascii_case("freqhz") {
+            let hz = value.parse::<u64>();
+            if frequency.is_none() || hz != Ok(requested_hz) {
+                frequency = Some(hz);
+            }
         }
     }
     let actual_kernel =
         kernel.ok_or_else(|| "incomplete SLASH [clock]: missing `krnl`".to_string())?;
     let actual_frequency = frequency
         .ok_or_else(|| "incomplete SLASH [clock]: missing `freqhz`".to_string())?
-        .parse::<u64>()
         .map_err(|_| "invalid SLASH [clock] `freqhz`".to_string())?;
     if actual_kernel != instance || actual_frequency != requested_hz {
         return Err(format!(
@@ -547,20 +554,20 @@ mod tests {
     #[test]
     fn slash_config_accepts_matching_clock_and_rejects_drift() {
         let input = "[connectivity]\nshell=service\nnk=VecAdd:1:VecAdd_0\n\n[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n";
-        assert_eq!(
-            prepare_slash_config(input, "VecAdd", &[slash_port("a")], 300_000_000, service())
-                .expect("matching clock")
-                .1,
-            input,
-        );
-        prepare_slash_config(input, "VecAdd", &[slash_port("a")], 200_000_000, service())
-            .expect_err("different requested clock must fail");
-        prepare_slash_config(
+        let prepare = |config: &str, hz| {
+            prepare_slash_config(config, "VecAdd", &[slash_port("a")], hz, service())
+        };
+        assert_eq!(prepare(input, 300_000_000).unwrap().1, input);
+        prepare(input, 200_000_000).expect_err("different requested clock must fail");
+        let repeated = format!("{input}KRNL=VecAdd_0\nFREQHZ=0300000000\n");
+        assert_eq!(prepare(&repeated, 300_000_000).unwrap().1, repeated);
+        for entry in ["krnl=other", "freqhz=100000000", "FreqHz=bad"] {
+            let config = input.replace("[clock]", &format!("[clock]\n{entry}"));
+            prepare(&config, 300_000_000).expect_err("a later match cannot mask an error");
+        }
+        prepare(
             "[connectivity]\nnk=VecAdd:1:VecAdd_0\nsp=VecAdd_0.m_axi_missing:HBM0\n",
-            "VecAdd",
-            &[slash_port("a")],
             300_000_000,
-            service(),
         )
         .expect_err("unknown compiled port must fail");
     }

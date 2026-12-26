@@ -417,7 +417,7 @@ before linking.
 | Flag | Description |
 |------|-------------|
 | `--connectivity FILE` | Connectivity configuration. Required for `xilinx-slash` (slashkit's `nk=`/`sp=` file); for `xilinx-vitis`, the standard `sp=` config passed to `v++ --config`. TAPA stages rewritten configurations under `link/` in the work directory, choosing a separate path if the input already has the staged name. |
-| `--clock-mhz MHZ` | Requested kernel clock. Defaults to the clock period the package's flow was synthesized with. A SLASH `[clock]` section in the config must match this value; TAPA appends one when absent. |
+| `--clock-mhz MHZ` | Requested kernel clock. Defaults to the clock period the package's flow was synthesized with. Every SLASH `[clock]` frequency in the config must match this value, including repeated entries. TAPA appends a clock section when absent. |
 | `--floorplan-xdc FILE` | Floorplan constraints (`tapa floorplan`'s `floorplan.xdc`) applied during implementation. |
 | `-j N` / `--jobs N` | Parallel synthesis jobs per hardware link (default `8`). Vitis passes `--vivado.synth.jobs` even for an AI Engine `.zip`, since Vivado synthesizes the platform IP. SLASH uses `--jobs`. |
 | `--sim` | Produce a SLASH simulation vbin or a Vitis hardware emulation (`hw_emu`) xclbin for an embedded AI Engine design. Vitis accepts the graph's `.zip` or a mixed PL and AI Engine `.xo` with its `.libadf.a` and `.aie.cfg`. PL-only and VCK5000 packages have no simulation link. |
