@@ -1,4 +1,4 @@
-use super::{configure_sim_command, environ::xilinx_environ, SimRunner};
+use super::{simulator, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -211,13 +211,7 @@ impl SimRunner for VerilatorRunner {
         // HLS loads a ROM's contents with `$readmemh("./<rom>.dat")`, relative
         // to the simulation's working directory; xsim's project copies the
         // `.dat` files, here they stay beside the RTL they belong to.
-        let mut cmd = Command::new(top);
-        cmd.current_dir(&rtl_dir)
-            .envs(xilinx_environ())
-            .env(frt_shm::env::TAPA_DPI_CONFIG, ctx.dpi_config_json());
-        configure_sim_command(&mut cmd);
-        let child = cmd.spawn()?;
-        Ok(child)
+        Ok(simulator(&top, &rtl_dir, ctx).spawn()?)
     }
 }
 
