@@ -1,4 +1,7 @@
-use super::api::{api, check, Api, Handle, Owned, RUN_COMPLETED, SYNC_FROM_DEVICE, SYNC_TO_DEVICE};
+use super::api::{
+    api, arg_index, check, Api, Handle, Kernel, Owned, VaArg, RUN_COMPLETED, SYNC_FROM_DEVICE,
+    SYNC_TO_DEVICE,
+};
 use super::metadata::{
     extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp, Scalars,
 };
@@ -6,12 +9,13 @@ use super::pl_control::{self, PlControl};
 use super::rings::{self, XrtRing};
 use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
+use crate::host_frames::FrameQueue;
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
 use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, c_void, CStr, CString};
+use std::ffi::{c_int, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -49,7 +53,6 @@ const PLACEHOLDER_BYTES: usize = 4096;
 pub struct XrtDevice {
     /// Kernel arguments in ID order, excluding registers owned by the rings.
     args: Vec<ArgSpec>,
-    api: &'static Api,
     // Fields drop in declaration order. Close the run before its buffers,
     // then join the ring pumps before closing the kernel and device.
     graph: Option<Graph>,
@@ -58,8 +61,7 @@ pub struct XrtDevice {
     buffers: HashMap<u32, BufferBinding>,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<XrtRing>,
-    kernel: Arc<Owned>,
-    device: Arc<Owned>,
+    kernel: Arc<Kernel>,
     /// `read_from_device` came during a run: `finish` copies back.
     readback_scheduled: bool,
     execution_state: ExecutionState,
@@ -165,8 +167,6 @@ impl XrtDevice {
             api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
         let mut this = Self {
             args: Vec::new(),
-            api,
-            device,
             kernel: Arc::new(kernel),
             run,
             graph: None,
@@ -182,17 +182,17 @@ impl XrtDevice {
                 continue;
             };
             hidden.extend(registers.map(|reg| reg.id));
-            let ring = XrtRing::open(api, &this.device, &this.kernel, &this.run, arg, registers)?;
+            let ring = XrtRing::open(&this.kernel, &this.run, arg, registers)?;
             this.rings.push(ring);
         }
         this.args = meta.args;
         this.args.retain(|arg| !hidden.contains(&arg.id));
         if let Some(graph) = parse_aie_graph(bytes)? {
             let control = if meta.aie_pl_control {
-                Control::Pl(PlControl::open(api, &this.device, &uuid)?)
+                Control::Pl(PlControl::open(api, &device, &uuid)?)
             } else {
                 Control::Native {
-                    handle: api.open_graph(&this.device, &uuid, &graph.name)?,
+                    handle: api.open_graph(&device, &uuid, &graph.name)?,
                     has_run: false,
                 }
             };
@@ -204,12 +204,12 @@ impl XrtDevice {
         Ok(this)
     }
 
-    fn ring(&self, index: u32) -> Option<&XrtRing> {
+    fn ring(&self, index: u32) -> Option<&FrameQueue> {
         let at = self
             .rings
-            .binary_search_by_key(&index, XrtRing::index)
+            .binary_search_by_key(&index, |ring| ring.pump.layout.index)
             .ok()?;
-        self.rings.get(at)
+        Some(&self.rings[at].pump.frames)
     }
 
     /// Start the graph with the same scalar bindings the PL kernel sees.
@@ -228,13 +228,13 @@ impl XrtDevice {
         };
         if graph.meta.run_forever && *has_run {
             // SAFETY: live graph handle.
-            let rc = unsafe { (self.api.graph_reset)(handle) };
+            let rc = unsafe { (self.kernel.api.graph_reset)(handle) };
             check(rc, "reset the AI Engine graph")?;
         }
-        update_rtps(self.api, handle, &graph.meta.rtps, &self.scalars)?;
+        update_rtps(self.kernel.api, handle, &graph.meta.rtps, &self.scalars)?;
         let iterations = if graph.meta.run_forever { -1 } else { 1 };
         // SAFETY: live graph handle.
-        let rc = unsafe { (self.api.graph_run)(handle, iterations) };
+        let rc = unsafe { (self.kernel.api.graph_run)(handle, iterations) };
         check(rc, "run the AI Engine graph")?;
         *has_run = true;
         Ok(())
@@ -253,12 +253,12 @@ impl XrtDevice {
             Control::Native { handle, .. } if completed => {
                 let cycles = u64::from(graph.meta.run_forever);
                 // SAFETY: live graph handle.
-                let rc = unsafe { (self.api.graph_wait)(handle.raw(), cycles) };
+                let rc = unsafe { (self.kernel.api.graph_wait)(handle.raw(), cycles) };
                 check(rc, "wait for the AI Engine graph")
             }
             Control::Native { handle, .. } => {
                 // SAFETY: live graph handle.
-                let rc = unsafe { (self.api.graph_reset)(handle.raw()) };
+                let rc = unsafe { (self.kernel.api.graph_reset)(handle.raw()) };
                 check(rc, "reset the AI Engine graph after a kernel failure")
             }
         }
@@ -270,7 +270,8 @@ impl XrtDevice {
         let ExecutionState::Running(start) = self.execution_state else {
             return Ok(matches!(self.execution_state, ExecutionState::Finished(_)));
         };
-        let Some(state) = rings::run_status(self.api, self.run.raw(), &mut self.rings, wait)?
+        let Some(state) =
+            rings::run_status(self.kernel.api, self.run.raw(), &mut self.rings, wait)?
         else {
             return Ok(false);
         };
@@ -287,16 +288,17 @@ impl XrtDevice {
 
     /// Copies every buffer the kernel writes back to the host.
     fn copy_back(&self) -> Result<()> {
+        let api = self.kernel.api;
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
             };
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_FROM_DEVICE, bytes, 0) };
+            let rc = unsafe { (api.bo_sync)(binding.bo.raw(), SYNC_FROM_DEVICE, bytes, 0) };
             check(rc, format_args!("read argument {index} from the device"))?;
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` writable bytes.
-                let rc = unsafe { (self.api.bo_read)(binding.bo.raw(), ptr.cast(), bytes, 0) };
+                let rc = unsafe { (api.bo_read)(binding.bo.raw(), ptr.cast(), bytes, 0) };
                 check(rc, format_args!("unstage argument {index}"))?;
             }
         }
@@ -309,23 +311,16 @@ impl XrtDevice {
 /// `double` as a `double`), else by its size (4 bytes as a 32-bit word,
 /// anything up to 8 bytes as a `size_t`). `int` and `unsigned int` share
 /// one variadic slot, so a 32-bit word passes either.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum VaScalar {
-    U32(u32),
-    U64(u64),
-    Double(f64),
-}
-
-fn va_scalar(id: u32, host_type: &str, width: u32, bytes: [u8; 8]) -> Result<VaScalar> {
+fn va_scalar(id: u32, host_type: &str, width: u32, bytes: [u8; 8]) -> Result<VaArg<'static>> {
     let word = u64::from_le_bytes(bytes);
     let low = word as u32;
     Ok(match host_type {
-        "int" | "uint" => VaScalar::U32(low),
-        "float" => VaScalar::Double(f64::from(f32::from_bits(low))),
-        "double" => VaScalar::Double(f64::from_bits(word)),
+        "int" | "uint" => VaArg::U32(low),
+        "float" => VaArg::Double(f64::from(f32::from_bits(low))),
+        "double" => VaArg::Double(f64::from_bits(word)),
         _ => match width.div_ceil(8) {
-            4 => VaScalar::U32(low),
-            n if n <= 8 => VaScalar::U64(word),
+            4 => VaArg::U32(low),
+            n if n <= 8 => VaArg::U64(word),
             n => {
                 return Err(FrtError::Xrt(format!(
                     "scalar argument {id} is {n} bytes wide; XRT passes scalars of at \
@@ -470,49 +465,29 @@ impl Device for XrtDevice {
             .ensure_not_running("change a buffer", "XRT")?;
         mmap_name(&self.args, index, self.ring(index).is_some())?;
         let (ptr, bytes) = host.raw_parts();
-        let arg = c_int::try_from(index)
-            .map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))?;
-        // SAFETY: live kernel handle.
-        let group = unsafe { (self.api.kernel_arg_group_id)(self.kernel.raw(), arg) };
-        let group = u32::try_from(group)
-            .map_err(|e| FrtError::Xrt(format!("argument {index} has no memory bank: {e}")))?;
+        let kernel = &self.kernel;
+        let api = kernel.api;
+        let device = kernel.device.raw();
+        let arg = arg_index(index)?;
+        let group = kernel.group(arg, format_args!("argument {index} has no memory bank"))?;
         // The embedded ZOCL driver needs one physically contiguous range.
         // An aligned host allocation only guarantees that for one page.
         let staged = !ptr.addr().is_multiple_of(USER_PTR_ALIGNMENT)
             || (cfg!(target_arch = "aarch64") && bytes > USER_PTR_ALIGNMENT);
-        let bo = if bytes == 0 {
-            // No transfer touches it (see `write_to_device`).
+        let bo = if bytes == 0 || staged {
+            let size = if bytes == 0 { PLACEHOLDER_BYTES } else { bytes };
             // SAFETY: live device handle.
-            unsafe { (self.api.bo_alloc)(self.device.raw(), PLACEHOLDER_BYTES, 0, group) }
-        } else if staged {
-            // SAFETY: live device handle.
-            unsafe { (self.api.bo_alloc)(self.device.raw(), bytes, 0, group) }
+            unsafe { (api.bo_alloc)(device, size, 0, group) }
         } else {
-            // SAFETY: live device; `ptr` holds `bytes` bytes that outlive the
-            // run.
-            unsafe {
-                (self.api.bo_alloc_user_ptr)(
-                    self.device.raw(),
-                    ptr.cast::<c_void>(),
-                    bytes,
-                    0,
-                    group,
-                )
-            }
+            // SAFETY: live device; `ptr` holds `bytes` bytes that outlive the run.
+            unsafe { (api.bo_alloc_user_ptr)(device, ptr.cast(), bytes, 0, group) }
         };
+        let action = format_args!("allocate the buffer of argument {index}");
         // SAFETY: a fresh XRT buffer owned until replaced or the run closes.
-        let bo = unsafe {
-            Owned::new(
-                bo,
-                self.api.bo_free,
-                format_args!("allocate the buffer of argument {index}"),
-            )
-        }?;
+        let bo = unsafe { Owned::new(bo, api.bo_free, action) }?;
         // Bind now rather than in `exec`: XRT derives the buffer's bank from
         // the argument it is bound to, and `write_to_device` runs first.
-        // SAFETY: live run and buffer handles; a buffer argument reads a
-        // buffer handle.
-        let rc = unsafe { (self.api.run_set_arg)(self.run.raw(), arg, bo.raw()) };
+        let rc = kernel.bind(&self.run, arg, VaArg::Buffer(&bo));
         check(rc, format_args!("bind argument {index}"))?;
         self.buffers
             .insert(index, BufferBinding { host, bo, staged });
@@ -532,17 +507,18 @@ impl Device for XrtDevice {
     fn write_to_device(&mut self) -> Result<()> {
         self.execution_state
             .ensure_not_running("upload buffers", "XRT")?;
+        let api = self.kernel.api;
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
                 continue;
             };
             if binding.staged {
                 // SAFETY: `ptr` holds `bytes` bytes; live buffer handle.
-                let rc = unsafe { (self.api.bo_write)(binding.bo.raw(), ptr.cast(), bytes, 0) };
+                let rc = unsafe { (api.bo_write)(binding.bo.raw(), ptr.cast(), bytes, 0) };
                 check(rc, format_args!("stage argument {index}"))?;
             }
             // SAFETY: live buffer handle of `bytes` bytes.
-            let rc = unsafe { (self.api.bo_sync)(binding.bo.raw(), SYNC_TO_DEVICE, bytes, 0) };
+            let rc = unsafe { (api.bo_sync)(binding.bo.raw(), SYNC_TO_DEVICE, bytes, 0) };
             check(rc, format_args!("write argument {index} to the device"))?;
         }
         Ok(())
@@ -566,31 +542,16 @@ impl Device for XrtDevice {
                 ArgKind::Scalar { width } => {
                     // Missing scalars default to zero, including on the graph.
                     let bytes = *self.scalars.entry(arg.id).or_default();
-                    let index = c_int::try_from(arg.id)
-                        .map_err(|e| FrtError::Xrt(format!("argument index {}: {e}", arg.id)))?;
-                    // Each value has the type XRT reads for this argument
-                    // (see `va_scalar`).
-                    let rc = match va_scalar(arg.id, &arg.host_type, width, bytes)? {
-                        // SAFETY: live run handle; XRT reads a 32-bit word.
-                        VaScalar::U32(v) => unsafe {
-                            (self.api.run_set_arg)(self.run.raw(), index, v)
-                        },
-                        // SAFETY: live run handle; XRT reads a `size_t`.
-                        VaScalar::U64(v) => unsafe {
-                            (self.api.run_set_arg)(self.run.raw(), index, v)
-                        },
-                        // SAFETY: live run handle; XRT reads a `double`.
-                        VaScalar::Double(v) => unsafe {
-                            (self.api.run_set_arg)(self.run.raw(), index, v)
-                        },
-                    };
+                    let index = arg_index(arg.id)?;
+                    let value = va_scalar(arg.id, &arg.host_type, width, bytes)?;
+                    let rc = self.kernel.bind(&self.run, index, value);
                     check(rc, format_args!("set scalar argument {}", arg.id))?;
                 }
                 ArgKind::Mmap { .. } => {
                     // Already bound by `set_buffer_arg` or `set_stream_arg`;
                     // only its presence still needs checking here.
                     let bound = self.buffers.contains_key(&arg.id)
-                        || self.ring(arg.id).is_some_and(XrtRing::is_bound);
+                        || self.ring(arg.id).is_some_and(FrameQueue::is_bound);
                     if !bound {
                         return Err(FrtError::MetadataParse(format!(
                             "missing mmap arg binding for id {}",
@@ -605,7 +566,7 @@ impl Device for XrtDevice {
         // The graph runs first: it consumes the PL kernel's streams.
         let started = self
             .start_graph()
-            .and_then(|()| rings::start_run(self.api, self.run.raw(), &self.rings));
+            .and_then(|()| rings::start_run(&self.kernel, &self.run, &self.rings));
         if let Err(error) = started {
             self.stop_graph(false)?;
             return Err(error);
@@ -692,7 +653,7 @@ fn current_username() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{emulation_mode_env_value, va_scalar, VaScalar};
+    use super::{emulation_mode_env_value, va_scalar, VaArg};
     use frt_cosim::metadata::kernel_xml::XclbinTarget;
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument
@@ -705,9 +666,8 @@ mod tests {
 
         let mut output = 0u8;
         let fake = Fake::leak();
-        let parent = fake.device();
         let (kernel, run) = API
-            .kernel_run(&parent, &[0; 16], "test", false)
+            .kernel_run(&fake.device(), &[0; 16], "test", false)
             .expect("kernel");
         let mut device = super::XrtDevice {
             args: vec![ArgSpec::new(
@@ -718,8 +678,6 @@ mod tests {
                     addr_width: 64,
                 },
             )],
-            api: &API,
-            device: parent,
             kernel: std::sync::Arc::new(kernel),
             run,
             graph: None,
@@ -801,18 +759,22 @@ mod tests {
         let convert = |ty: &str, bytes: &[u8]| {
             va_scalar(0, ty, bytes.len() as u32 * 8, super::scalar_word(bytes)).unwrap()
         };
-        assert_eq!(
+        assert!(matches!(
             convert("float", &1.5f32.to_le_bytes()),
-            VaScalar::Double(1.5)
-        );
-        assert_eq!(
-            convert("int", &(-3i32).to_le_bytes()),
-            VaScalar::U32((-3i32).cast_unsigned())
-        );
-        assert_eq!(convert("uint", &[7, 0, 0, 0]), VaScalar::U32(7));
-        assert_eq!(convert("uint64_t", &5u64.to_le_bytes()), VaScalar::U64(5));
-        assert_eq!(convert("unsigned int", &[9, 0, 0, 0]), VaScalar::U32(9));
-        assert_eq!(convert("uint16_t", &[1, 2]), VaScalar::U64(0x201));
+            VaArg::Double(1.5)
+        ));
+        let negative = (-3i32).to_le_bytes();
+        assert!(matches!(convert("int", &negative), VaArg::U32(0xffff_fffd)));
+        assert!(matches!(convert("uint", &[7, 0, 0, 0]), VaArg::U32(7)));
+        assert!(matches!(
+            convert("uint64_t", &5u64.to_le_bytes()),
+            VaArg::U64(5)
+        ));
+        assert!(matches!(
+            convert("unsigned int", &[9, 0, 0, 0]),
+            VaArg::U32(9)
+        ));
+        assert!(matches!(convert("uint16_t", &[1, 2]), VaArg::U64(0x201)));
         assert!(va_scalar(4, "ap_uint<128>", 128, [0; 8])
             .unwrap_err()
             .to_string()

@@ -3,6 +3,7 @@
 //! links XRT, so software simulation and cosimulation need no XRT install.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::sync::Arc;
 
 use crate::dl::{dl_api, Library};
 use crate::error::{FrtError, Result};
@@ -31,6 +32,7 @@ fn non_null(handle: Handle, action: impl std::fmt::Display) -> Result<Handle> {
 
 /// An XRT object released once, including when setup fails. Graphs have
 /// a void closer, while the other XRT close functions return an int.
+#[derive(Debug)]
 pub(super) struct Owned<R = c_int> {
     handle: Handle,
     close: unsafe extern "C" fn(Handle) -> R,
@@ -128,16 +130,61 @@ dl_api! {
     }
 }
 
+/// Both PL kernels keep their parent device open. A ring worker shares
+/// this same owner with the top while the host is polling its run.
+pub(super) struct Kernel {
+    pub api: &'static Api,
+    pub handle: Owned,
+    pub device: Arc<Owned>,
+}
+
+/// XRT reads exactly one variadic argument, chosen from the type in the
+/// loaded xclbin. Buffer arguments borrow their live BO for the call.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum VaArg<'a> {
+    U32(u32),
+    U64(u64),
+    Double(f64),
+    Buffer(&'a Owned),
+}
+
+impl Kernel {
+    pub fn bind(&self, run: &Owned, index: c_int, value: VaArg<'_>) -> c_int {
+        let set = self.api.run_set_arg;
+        let run = run.raw();
+        match value {
+            // SAFETY: live run; the xclbin declares a 32-bit word.
+            VaArg::U32(v) => unsafe { set(run, index, v) },
+            // SAFETY: live run; XRT reads a size_t.
+            VaArg::U64(v) => unsafe { set(run, index, v) },
+            // SAFETY: live run; XRT reads a promoted float or a double.
+            VaArg::Double(v) => unsafe { set(run, index, v) },
+            // SAFETY: live run and buffer handles for an mmap argument.
+            VaArg::Buffer(bo) => unsafe { set(run, index, bo.raw()) },
+        }
+    }
+
+    pub fn group(&self, index: c_int, missing: impl std::fmt::Display) -> Result<u32> {
+        // SAFETY: live kernel handle, checked argument index.
+        let group = unsafe { (self.api.kernel_arg_group_id)(self.handle.raw(), index) };
+        u32::try_from(group).map_err(|e| FrtError::Xrt(format!("{missing}: {e}")))
+    }
+}
+
+pub(super) fn arg_index(index: u32) -> Result<c_int> {
+    c_int::try_from(index).map_err(|e| FrtError::Xrt(format!("argument index {index}: {e}")))
+}
+
 impl Api {
     /// Both the PL top and an AI Engine controller use a single reusable
     /// run. A ring also needs register access during that run.
     pub(super) fn kernel_run(
-        &self,
-        device: &Owned,
+        &'static self,
+        device: &Arc<Owned>,
         uuid: &[u8; 16],
         name: &str,
         exclusive: bool,
-    ) -> Result<(Owned, Owned)> {
+    ) -> Result<(Kernel, Owned)> {
         let c_name = CString::new(name).map_err(|e| FrtError::Xrt(format!("kernel name: {e}")))?;
         let open = if exclusive {
             self.kernel_open_exclusive
@@ -153,6 +200,11 @@ impl Api {
         let run = unsafe { (self.run_open)(kernel.raw()) };
         // SAFETY: fresh run, closed before its kernel.
         let run = unsafe { Owned::new(run, self.run_close, "create a kernel run") }?;
+        let kernel = Kernel {
+            api: self,
+            handle: kernel,
+            device: Arc::clone(device),
+        };
         Ok((kernel, run))
     }
 
