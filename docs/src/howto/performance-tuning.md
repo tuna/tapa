@@ -1,101 +1,118 @@
-# Performance Tuning
+<a id="performance-tuning"></a>
 
-**Purpose:** Identify and fix throughput bottlenecks in your TAPA design.
+# Find a throughput bottleneck
 
-**When to use this:** When your design builds and runs correctly but measured throughput is below your target — for example, the kernel time is higher than expected or resource utilization is unexpectedly high.
+Start with a passing kernel. Decide how many **useful results per second**
+you need, then compare that goal with the rate of each task, channel and
+memory interface. A faster clock helps only if the pipeline can stay busy.
 
 ## What you need
 
-- A compiled `.xo` from `tapa --work-dir work.out compile ...`
-- Reports in `work.out/` (synthesis reports, utilization data)
-- Understanding of your design's expected throughput
+Keep the [compiled kernel](../start/full-compilation.md) and its
+`work.out/` directory. Record your input size, requested period, platform,
+tool versions and measured runtime. Compare the same workload after each
+change. Separate kernel time from host setup and transfers.
+
+### Work out a target for VecAdd
+
+Each result needs two 4-byte reads and one 4-byte write. Suppose every
+task can start one iteration per cycle, every memory request completes
+in time, and the design achieves a 3.33 ns clock period.
+
+| Quantity | Calculation | Ideal steady state |
+|---|---|---|
+| Clock frequency | 1 / 3.33 ns | About 300 MHz |
+| Results | 1 addition per cycle | About 300 million/s |
+| External traffic | 12 bytes per result | About 3.6 GB/s total |
+
+These are upper bounds under those assumptions. They exclude pipeline
+fill and drain, memory stalls and host overhead. If one reader starts
+a new element only every two cycles, the entire graph can produce at
+most about 150 million results/s at that clock.
 
 ## Prioritized checklist
 
-Work through these checks in order — each is faster to fix than the next.
+<a id="1-check-initiation-interval-ii-in-synthesis-reports"></a>
 
-### 1. Check initiation interval (II) in synthesis reports
+### 1. Read the loop schedule
 
-After `tapa compile`, check the HLS reports in `work.out/` for II violations:
+Open `work.out/hls/Add/report/csynth.rpt` for VecAdd. In the loop row,
+find the **achieved initiation interval (II)**. Repeat for the reader and
+writer. In one U55C build with Vitis 2025.2, the addition loop took
+10 cycles per iteration but had an II of 1. Its iterations overlap, so
+it can accept a pair each cycle while inputs and output stay ready.
 
-- An II > 1 on a pipelined loop means it cannot accept a new iteration every
-  cycle, which can reduce throughput.
-- Look for scheduling warnings and the achieved II in the HLS report.
+If a loop is sequential, request `[[tapa::pipeline(1)]]`. If the achieved
+II stays above one, inspect scheduling warnings for a dependency, memory
+port conflict or long operation. Resolve the named constraint and check
+the new report.
 
-If the loop is not already pipelined, add `[[tapa::pipeline(1)]]` to request
-II=1. If it still reports II>1, read the violation and restructure the
-specified dependency, memory access, or data path. The attribute is a request,
-not a guarantee that HLS can achieve II=1.
+<a id="2-check-memory-throughput--consider-async_mmap"></a>
 
-### 2. Check memory throughput — consider `async_mmap`
+### 2. Check the memory path
 
-`mmap` leaves request scheduling to HLS and does not expose separate
-request/response channels. If memory latency limits your task:
+Compare bytes per second at the target rate with the bandwidth available
+to each port. Verify the bank assignments in your [connectivity file](floorplan.md#assign-memory-banks).
+Two readers sharing a bank can contend even if the board has plenty of
+aggregate bandwidth.
 
-- Use `tapa::async_mmap` to overlap computation and memory access.
-- Check the synthesis report for memory interface utilization.
+With `tapa::mmap`, HLS schedules the requests. If request latency leaves
+the compute task idle, try [asynchronous memory](../concepts/async-mmap.md)
+to overlap requests and responses. Check the counters in
+[Lab 2](../tutorials/lab-02-async-mmap.md) before timing the result.
 
-### 3. Check stream depths — FIFOs too shallow?
+<a id="3-check-stream-depths--fifos-too-shallow"></a>
 
-A shallow FIFO can throttle a bursty producer even when the consumer's
-average rate is sufficient. First rule out an element-count or protocol bug;
-increasing depth cannot fix a structural deadlock. Then:
+### 3. Look for a blocked stream
 
-- Check waveforms from fast cosim (`-xsim_save_waveform`) to observe
-  backpressure.
-- If additional burst storage is needed, increase the depth in
-  `tapa::stream<T, DEPTH>` and review the resource cost.
+Record a [fast cosimulation](fast-cosim.md) waveform with
+`-xsim_save_waveform`. Find the first edge that stops transferring.
 
-### 4. Find resource hotspots with `--enable-synth-util`
+- A continuously empty FIFO points toward the producer or its inputs.
+- A continuously full FIFO points toward the consumer or its outputs.
+- If bursts stall a producer but the consumer can keep up on average,
+  try a larger `tapa::stream<T, Depth>`. Check the storage cost afterward.
 
-Run synthesis with utilization reporting enabled:
+For a run that never finishes, first check [counts and termination](../troubleshoot/deadlocks-and-hangs.md).
+A deeper FIFO cannot supply a missing element.
+
+<a id="4-find-resource-hotspots-with---enable-synth-util"></a>
+
+### 4. Check which tasks use the fabric
+
+Open `work.out/report.yaml` or use `work.out/report.json` for scripts.
+For VecAdd, `area.breakdown.Mmap2Stream.count` is 2 because both inputs
+use the same reader. Look at the instance count as well as per-instance
+LUT, FF, BRAM, URAM and DSP use. A `performance.source` of `hls` means
+the reported `clock_period` is an HLS estimate. Use post-route timing to
+check the achieved clock.
+
+HLS can undercount control and interconnect logic. For tighter estimates,
+rerun synthesis after analysis with the original platform and clock.
 
 ```bash
-tapa --work-dir work.out synth \
+tapa -w work.out synth \
   --enable-synth-util \
-  --part-num xcu55c-fsvh2892-2L-e \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
   --clock-period 3.33
 ```
 
-TAPA measures each distinct direct child of the emitted top once with
-out-of-context Vivado synthesis. With `--flatten-hierarchy`, it selects the
-children of the flattened top. Both reports show per-task LUT, FF, BRAM,
-URAM, and DSP counts in the PL hierarchy before flattening.
-
-- `work.out/report.json` — machine-readable JSON
-- `work.out/report.yaml` — human-readable YAML
-
-Use them to identify which tasks are consuming the most resources before
-proceeding to full implementation. If these files are missing, synthesis
-either did not run or exited before the reporting step; check the errors
-`tapa synth` printed. HLS logs are kept only with `--keep-hls-work-dir`,
-under `work.out/hls/<task>/project/`.
-
-The extra pass matters because the default per-task estimates are read from
-the Vitis HLS synthesis reports, and **HLS estimates are coarse and
-frequently inaccurate** — they tend to undercount control and interconnect
-logic. The post-RTL-synthesis numbers are materially more accurate, so
-prefer them whenever the estimates matter — before floorplanning a tight
-design or when interpreting the utilization report.
+Vivado performs out-of-context synthesis once per distinct direct child
+of the emitted top. With `--flatten-hierarchy`, the children are selected
+after flattening. Both reports present the original PL hierarchy.
+Repeat any floorplanning and packaging after a new synthesis.
 
 ## Improving Fmax with `tapa floorplan`
 
-The checks above improve throughput. To improve clock frequency on a
-supported multi-SLR device, run `tapa floorplan` between `synth` and `pack`.
-It places tasks, balances resources, and pipelines SLR crossings.
-
-Use floorplanning for cross-SLR timing failures or routing congestion, not for
-long combinational paths inside a task. Those require HLS changes.
-
-See [Floorplan for Timing Closure](floorplan.md) for the complete workflow,
-including connectivity, `--run-impl`, DSE, result files, and troubleshooting.
+For routing congestion or slow paths that cross SLR boundaries, try
+[floorplanning](floorplan.md) between `synth` and `pack`. Compare the
+post-implementation timing report and throughput with your baseline.
+If the path lies inside a single task, return to its HLS schedule.
 
 ## If something goes wrong
 
-```admonish warning
-See [Common Errors](../troubleshoot/common-errors.md) for help with synthesis failures, II violation messages, and resource overflows.
-```
-
----
-
-**Next step:** [Learning Path](../tutorials/learning-path.md)
+Missing reports usually mean synthesis stopped before reporting. Find
+the first error in the `tapa synth` output. To retain the HLS project,
+rerun with `--keep-hls-work-dir` and inspect
+`work.out/hls/<task>/project/`. See [common errors](../troubleshoot/common-errors.md)
+for synthesis failures and resource overflows.
