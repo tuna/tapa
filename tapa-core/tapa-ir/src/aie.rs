@@ -515,6 +515,8 @@ impl AiePartition {
             partition.assign_plio_widths(&graph, &expanded, &builder.declarations)?;
         }
         partition.check_top_frames(&graph.top)?;
+        drop(builder.declarations);
+        drop(expanded);
         partition.mark_cycles(projected, top);
         let pl = (project_pl && !partition.graph_only())
             .then(|| partition.project(source, graph, inlined))
@@ -841,7 +843,7 @@ impl AiePartition {
             ports.add(&pl.top, top);
         }
         let fifos = ports.logical_fifos(pl, &pl.top, top, crossings);
-        let mut plios = Vec::new();
+        let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
                 continue;
@@ -875,12 +877,15 @@ impl AiePartition {
                      elements on the AI Engine side"
                 )));
             }
-            let port = plio_port(name.clone(), input, ctype, bits, width);
-            plios.push((stream, port));
+            // Build full ports directly in the top once the indexes are gone.
+            let make_port = move || plio_port(name.clone(), input, ctype, bits, width);
+            plios.push((stream, make_port));
         }
+        drop((fifos, ports));
         let mut aliases = BTreeMap::new();
         top.ports.reserve(plios.len());
-        for (stream, port) in plios {
+        for (stream, make_port) in plios {
+            let port = make_port();
             if stream.ring.is_some() {
                 top.fifos.remove(&stream.fifo);
             } else if let Some(fifo) = top.fifos.get_mut(&stream.fifo) {
