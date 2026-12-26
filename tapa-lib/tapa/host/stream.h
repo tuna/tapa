@@ -238,7 +238,7 @@ class locked_queue : public base_queue<T> {
     buffer.push_back(val);
   }
 
-  const std::string& frt_path() const override {
+  [[noreturn]] const std::string& frt_path() const override {
     LOG(FATAL) << "stream '" << this->get_name()
                << "' has infinite depth and cannot be passed to an FRT "
                   "instance; declare it with a finite depth to use it as a "
