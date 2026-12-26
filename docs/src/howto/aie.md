@@ -609,7 +609,8 @@ tapa --work-dir work.out link --package vadd.xo -o vadd.xclbin
   already uses that name, TAPA tries `tapa_kernel_<instance>` and then
   `tapa_entry_<instance>`. For example, in a graph with a detached task,
   XRT uses `tapa_aie_forever` for the graph itself, so an instance named
-  `forever` needs a different wrapper name.
+  `forever` needs a different wrapper name. Before publishing the graph,
+  TAPA requires a placement under each wrapper name it emitted.
 
   For the supported AIE1 flow, synth also logs each occupied interface column's
   usage against 8 PL-to-AI Engine and 6 AI Engine-to-PL 64-bit channels; a

@@ -622,10 +622,20 @@ mod tests {
             serde_json::json!({"blockType": "in", "logicalName": "unexpected"});
         extra["mapping"]["blockInstanceMapping"]["p"] =
             serde_json::json!({"plioInfo": {"column": 0, "direction": "pl2aie"}});
-        for (report, diagnostic) in [(misnamed, "no placement reported"), (extra, "unexpected")] {
+        for (entry, report, diagnostic) in [
+            (None, misnamed, "no placement reported"),
+            (None, extra, "unexpected"),
+            (
+                Some("::tapa_aie_Add_0"),
+                aie_compiler_report("Add_0"),
+                "no placement reported for `tapa_kernel_Add_0`",
+            ),
+        ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = dir.path();
-            prepare_aie_work(work, &synthesized_aie_state());
+            let mut state = synthesized_aie_state();
+            state.graph.tasks.get_mut("Add").unwrap().aie_entry = entry.map(String::from);
+            prepare_aie_work(work, &state);
             let runner = mock_aie_compile(work, 4096);
             runner.attach_download(
                 crate::util::utf8(work.join("aie/hw/Work/reports/compiler_report.json")),

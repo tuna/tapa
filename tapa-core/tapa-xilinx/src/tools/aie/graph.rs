@@ -23,30 +23,22 @@ use tapa_protocol::PortDir::{self, Input, Output};
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
 
-/// A wrapper can clash with the graph and the global task it calls.
-/// Disjoint prefixes keep all candidates unique across instances.
-pub(super) fn wrapper_names<'a>(
-    run_forever: bool,
-    name: &'a str,
-    call: Option<&'a str>,
-) -> (String, impl Iterator<Item = String> + 'a) {
-    let primary = format!("tapa_aie_{name}");
-    let graph_clash = primary == graph_instance(run_forever);
-    let call = call.map(|f| f.trim_start_matches("::"));
-    // A packet controller lacks the C++ task name, so try every possible
-    // alias. With the task known, only the first free alias can be used.
-    let count = call.map_or(2, |f| usize::from(graph_clash || f == primary));
-    let alternatives = std::iter::once("tapa_kernel_")
-        .chain(graph_clash.then_some("tapa_entry_"))
+/// The graph can reserve one prefix. Of the next two choices, at most
+/// one can clash with the C++ task. Packet reports omit the task name.
+pub(super) fn wrapper_names(run_forever: bool, name: &str) -> impl Iterator<Item = String> + '_ {
+    let graph = graph_instance(run_forever);
+    ["tapa_aie_", "tapa_kernel_", "tapa_entry_"]
+        .into_iter()
         .map(move |prefix| [prefix, name].concat())
-        .filter(move |symbol| call != Some(symbol))
-        .take(count);
-    (primary, alternatives)
+        .filter(move |symbol| symbol != graph)
+        .take(2)
 }
 
-fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
-    let (primary, mut aliases) = wrapper_names(run_forever, &kernel.name, Some(&kernel.call));
-    aliases.next().unwrap_or(primary)
+pub(super) fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
+    let call = kernel.call.trim_start_matches("::");
+    wrapper_names(run_forever, &kernel.name)
+        .find(|symbol| symbol != call)
+        .expect("two distinct wrapper names")
 }
 
 /// Where each kernel's task is defined in the rewritten tree.

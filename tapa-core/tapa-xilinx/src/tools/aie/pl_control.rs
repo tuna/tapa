@@ -68,9 +68,11 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
         let Some((graph, kernel)) = control.rsplit_once(".control_") else {
             continue;
         };
-        let (_, tile) = report
-            .placement(graph == super::graph::graph_instance(true), kernel, None)
-            .map_err(|_| parse_error(format!("`{control}` controls no placed kernel")))?;
+        let run_forever = graph == super::graph::graph_instance(true);
+        let tile = super::graph::wrapper_names(run_forever, kernel)
+            .find_map(|name| report.per_kernel.get(&name))
+            .ok_or_else(|| parse_error(format!("`{control}` controls no placed kernel")))?
+            .tile;
         let [Some(packet), Some(reply)] = ends else {
             return Err(parse_error(format!(
                 "`{control}` lacks its input or its return packet id"
