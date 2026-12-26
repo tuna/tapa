@@ -387,6 +387,28 @@ fn test_generate_rtl_template_task() {
     );
 }
 
+/// The two child arguments and parent FIFO describe the same link.
+/// A feedback loop uses both ports of one invocation.
+fn connect_stream(
+    top: &mut Value,
+    fifo: &str,
+    depth: u32,
+    (writer, output): (&str, &str),
+    (reader, input): (&str, &str),
+) {
+    for child in [writer, reader] {
+        let calls = &mut top["tasks"][child];
+        if calls.is_null() {
+            *calls = json!([{"args": {}}]);
+        }
+    }
+    top["tasks"][reader][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
+    top["tasks"][writer][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
+    top["fifos"][fifo] = json!({
+        "depth": depth, "produced_by": [writer, 0], "consumed_by": [reader, 0]
+    });
+}
+
 /// A custom-RTL task's template declares the peek ports of each channel of
 /// a stream array where its parent binds them, as Vitis HLS spells them:
 /// a peeking implementation would otherwise read unconnected inputs.
@@ -399,20 +421,8 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
         )
     };
     let top = task("top", "upper", |t| {
-        t["tasks"] = json!({
-            "prod": [{"args": {
-                "o[0]": {"arg": "q[0]", "cat": "ostream"},
-                "o[1]": {"arg": "q[1]", "cat": "ostream"}
-            }}],
-            "cons": [{"args": {
-                "i[0]": {"arg": "q[0]", "cat": "istream"},
-                "i[1]": {"arg": "q[1]", "cat": "istream"}
-            }}]
-        });
-        t["fifos"] = json!({
-            "q[0]": {"depth": 2, "produced_by": ["prod", 0], "consumed_by": ["cons", 0]},
-            "q[1]": {"depth": 2, "produced_by": ["prod", 0], "consumed_by": ["cons", 0]}
-        });
+        connect_stream(t, "q[0]", 2, ("prod", "o[0]"), ("cons", "i[0]"));
+        connect_stream(t, "q[1]", 2, ("prod", "o[1]"), ("cons", "i[1]"));
     });
     let prog = hls([
         top,
@@ -437,18 +447,8 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
 
 fn mixed_frame_array() -> tapa_ir::Design {
     let top = task("top", "upper", |t| {
-        t["tasks"] = json!({
-            "source": [{"args": {"out_data": {"arg": "q[0]", "cat": "ostream"}}}],
-            "relay": [{"args": {
-                "i[0]": {"arg": "q[0]", "cat": "istream"},
-                "i[1]": {"arg": "q[1]", "cat": "istream"},
-                "i_1_release[0]": {"arg": "q[1]", "cat": "ostream"}
-            }}]
-        });
-        t["fifos"] = json!({
-            "q[0]": {"depth": 8, "produced_by": ["source", 0], "consumed_by": ["relay", 0]},
-            "q[1]": {"depth": 8, "produced_by": ["relay", 0], "consumed_by": ["relay", 0]}
-        });
+        connect_stream(t, "q[0]", 8, ("source", "out_data"), ("relay", "i[0]"));
+        connect_stream(t, "q[1]", 8, ("relay", "i_1_release[0]"), ("relay", "i[1]"));
     });
     let source = ignored("source", [port("ostream", "out_data", "int", 32)]);
     let relay = task("relay", "upper", |t| {
@@ -752,6 +752,53 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
         .assert_excludes(&[".s_stream_write(c_write)"]);
 }
 
+/// The logical element width and the data pin's upper bound can differ.
+#[derive(Clone, Copy)]
+struct StreamData {
+    ty: &'static str,
+    width: u32,
+    pin_msb: u32,
+}
+
+/// An element with an end-of-transmission bit above its payload.
+fn token(ty: &'static str, width: u32) -> StreamData {
+    StreamData {
+        ty,
+        width,
+        pin_msb: width,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StreamPins {
+    Input,
+    Output(WritePin),
+}
+
+/// Keep graph declarations and HLS pins in the same port order.
+fn stream_leaf<'a>(
+    name: &str,
+    suffix: &str,
+    pins: StreamPins,
+    ports: impl IntoIterator<Item = (&'a str, StreamData)>,
+) -> ((String, Value), String) {
+    let (signature, declarations): (Vec<_>, Vec<_>) = ports
+        .into_iter()
+        .map(|(formal, data)| {
+            let base = format!("{formal}{suffix}");
+            let (cat, pin) = match pins {
+                StreamPins::Input => ("istream", stream_input(&base, data.pin_msb)),
+                StreamPins::Output(order) => ("ostream", stream_output(&base, data.pin_msb, order)),
+            };
+            (port(cat, formal, data.ty, data.width), pin)
+        })
+        .unzip();
+    (
+        leaf(name, signature),
+        module_src(name, &[&declarations.join(",\n")]),
+    )
+}
+
 /// A top port the AI Engine PL projection adds has no HLS-made AXIS ports
 /// (the top's C++ never named it). For a 512-bit element on a 64-bit PLIO,
 /// mark only the final beat and keep all eight bytes of every beat.
@@ -784,45 +831,13 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             "c_0_q": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2}
         });
     });
-    let load = leaf(
-        "load",
-        [
-            port("ostream", "out", "vec16i", 512),
-            port("ostream", "link", "float", 32),
-            port("ostream", "side", "float", 32),
-        ],
-    );
-    let store = leaf(
-        "store",
-        [
-            port("istream", "in", "float", 32),
-            port("istream", "link", "float", 32),
-            port("istream", "side", "float", 32),
-        ],
-    );
+    let word = token("float", 32);
+    let ports = |first| [first, ("link", word), ("side", word)];
+    let outputs = ports(("out", token("vec16i", 512)));
+    let (load, writer) = stream_leaf("load", "_s", StreamPins::Output(WritePin::Wire), outputs);
+    let (store, reader) = stream_leaf("store", "_s", StreamPins::Input, ports(("in", word)));
     let prog = design("top", "xilinx-vitis", [top, load, store]);
-    let manifest = run_manifest(
-        prog,
-        &[
-            &stub("top"),
-            &module_src(
-                "load",
-                &[
-                    &stream_output("out_s", 512, WritePin::Wire),
-                    &stream_output("link_s", 32, WritePin::Wire),
-                    &stream_output("side_s", 32, WritePin::Wire),
-                ],
-            ),
-            &module_src(
-                "store",
-                &[
-                    &stream_input("in_s", 32),
-                    &stream_input("link_s", 32),
-                    &stream_input("side_s", 32),
-                ],
-            ),
-        ],
-    );
+    let manifest = run_manifest(prog, &[&stub("top"), &writer, &reader]);
     rtl_file(&manifest, "top.v").assert_contains(&[
             "output wire [63:0] a_fifo_TDATA",
             "input wire a_fifo_TREADY",
@@ -844,62 +859,37 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
         ]).assert_excludes(&["assign a_fifo_TLAST", ".s_axis_tlast(c_0_q_TLAST)"]);
 }
 
-/// Each FIFO connects a producer output to a consumer input, in port order.
-/// Keep the logical element width separate from the physical data range.
-struct Channel {
-    fifo: &'static str,
-    output: &'static str,
-    input: &'static str,
-    element: (&'static str, u32),
-    pin_msb: u32,
-}
+/// FIFO name, producer output, consumer input and data format.
+struct Channel<'a>(&'a str, &'a str, &'a str, StreamData);
 
-fn fifo_state(depth: u32, suffix: &str, channels: &[Channel]) -> TopologyWithRtl {
-    let mut outputs = Vec::new();
-    let mut inputs = Vec::new();
-    let mut writes = Vec::new();
-    let mut reads = Vec::new();
+fn fifo_state(depth: u32, suffix: &str, channels: &[Channel<'_>]) -> TopologyWithRtl {
     let top = task("top", "upper", |t| {
-        t["tasks"] = json!({"producer": [{"args": {}}], "consumer": [{"args": {}}]});
-        for channel in channels {
-            let (fifo, output, input) = (channel.fifo, channel.output, channel.input);
-            let (ty, width) = channel.element;
-            t["fifos"][fifo] = json!({
-                "depth": depth, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
-            });
-            t["tasks"]["producer"][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
-            t["tasks"]["consumer"][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
-            outputs.push(port("ostream", output, ty, width));
-            inputs.push(port("istream", input, ty, width));
-            writes.push(stream_output(
-                &format!("{output}{suffix}"),
-                channel.pin_msb,
-                WritePin::WireBeforeFull,
-            ));
-            reads.push(stream_input(&format!("{input}{suffix}"), channel.pin_msb));
+        for &Channel(fifo, output, input, _) in channels {
+            connect_stream(t, fifo, depth, ("producer", output), ("consumer", input));
         }
     });
-    let producer = leaf("producer", outputs);
-    let consumer = leaf("consumer", inputs);
+    let outputs = channels
+        .iter()
+        .map(|&Channel(_, output, _, data)| (output, data));
+    let inputs = channels
+        .iter()
+        .map(|&Channel(_, _, input, data)| (input, data));
+    let write = StreamPins::Output(WritePin::WireBeforeFull);
+    let (producer, writes) = stream_leaf("producer", suffix, write, outputs);
+    let (consumer, reads) = stream_leaf("consumer", suffix, StreamPins::Input, inputs);
     prepare(
         hls([top, producer, consumer]),
-        &[
-            &stub("top"),
-            &module_src("producer", &[&writes.join(",\n")]),
-            &module_src("consumer", &[&reads.join(",\n")]),
-        ],
+        &[&stub("top"), &writes, &reads],
     )
 }
 
 fn stream_state(depth: u32) -> TopologyWithRtl {
-    let stream = Channel {
-        fifo: "fifo_0",
-        output: "out_data",
-        input: "in_data",
-        element: ("float", 32),
+    let data = StreamData {
+        ty: "float",
+        width: 32,
         pin_msb: 31,
     };
-    fifo_state(depth, "", &[stream])
+    fifo_state(depth, "", &[Channel("fifo_0", "out_data", "in_data", data)])
 }
 
 /// A custom frame producer can address a wider memory than the default
@@ -908,17 +898,11 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
 fn frame_channel_resolves_the_producer_address_parameter() {
     // Ordinary FIFOs can have the same stems as a channel's token
     // interface and the copy stream required only on a crossing.
-    let channel = |fifo, output, input| Channel {
-        fifo,
-        output,
-        input,
-        element: ("float", 32),
-        pin_msb: 32,
-    };
+    let word = token("float", 32);
     let channels = [
-        channel("fifo_0", "out_data", "in_data"),
-        channel("fifo_0_w_acquire", "token", "take"),
-        channel("fifo_0_send", "peer", "drain"),
+        Channel("fifo_0", "out_data", "in_data", word),
+        Channel("fifo_0_w_acquire", "token", "take", word),
+        Channel("fifo_0_send", "peer", "drain", word),
     ];
     let mut state = fifo_state(16, "", &channels);
     let port = &mut state.design.tasks.get_mut("producer").unwrap().ports[0];
@@ -1048,13 +1032,7 @@ fn retained_input_does_not_share_the_routed_fifo_write_strobe() {
 
 #[test]
 fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
-    let channel = Channel {
-        fifo: "consumer[0]_",
-        output: "out",
-        input: "data",
-        element: ("int", 32),
-        pin_msb: 32,
-    };
+    let channel = Channel("consumer[0]_", "out", "data", token("int", 32));
     let mut state = fifo_state(2, "", &[channel]);
     let rtl = module_src("consumer", &[&stream_input("data", 32), "input wire write"]);
     replace_module(&mut state, &rtl);
@@ -1720,20 +1698,8 @@ fn test_generate_rtl_does_not_reemit_lower_modules() {
 #[test]
 fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
     let channels = [
-        Channel {
-            fifo: "small_fifo",
-            output: "small",
-            input: "small_in",
-            element: ("uint8_t", 8),
-            pin_msb: 8,
-        },
-        Channel {
-            fifo: "wide_fifo",
-            output: "wide",
-            input: "wide_in",
-            element: ("uint32_t", 32),
-            pin_msb: 32,
-        },
+        Channel("small_fifo", "small", "small_in", token("uint8_t", 8)),
+        Channel("wide_fifo", "wide", "wide_in", token("uint32_t", 32)),
     ];
     let manifest = generate_manifest(&mut fifo_state(2, "_s", &channels));
     rtl_file(&manifest, "top.v").assert_contains(&[
