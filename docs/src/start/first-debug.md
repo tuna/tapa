@@ -1,90 +1,95 @@
-# Your First Debug Cycle
+<a id="your-first-debug-cycle"></a>
 
-Diagnose and fix failures in TAPA software simulation.
+# Debug a simulation
+
+Trace a single wrong value from the inputs to the output. Start with
+the unmodified [vector addition example](first-run.md) so you know what
+a correct trace looks like.
 
 ## Prerequisites
 
-- TAPA installed — see [Installation](installation.md)
-- A simulation binary built with `tapa g++` — see [Your First Run](first-run.md)
-
-## Symptom
-
-The simulation hangs without producing output, crashes with an error, or
-prints `FAIL!` instead of `PASS!`.
+Stay in the directory containing the `vadd` executable. The example takes
+a vector length as its first positional argument, so four elements are
+enough for a readable trace.
 
 ## Reduce scheduling concurrency
 
-By default TAPA schedules task coroutines over a thread pool sized to the
-number of physical CPU cores. Using one worker makes scheduling more
-reproducible and simplifies debugging:
+```bash
+TAPA_CONCURRENCY=1 ./vadd 4
+```
+
+Expect `PASS!`. One worker still switches between tasks at blocking
+operations. If a failure changes with the worker count, inspect your ordering
+assumptions. The program must express dependencies through handshakes.
+Changing the schedule alone cannot establish that an ordering is correct.
+
+<a id="fix-patterns"></a>
+
+## Dump stream contents
 
 ```bash
-TAPA_CONCURRENCY=1 ./vadd
+mkdir -p logs
+TAPA_CONCURRENCY=1 TAPA_STREAM_LOG_DIR="$PWD/logs" ./vadd 4
+paste logs/a.txt logs/b.txt logs/c.txt
 ```
 
-One worker still interleaves tasks at blocking points; it does not run each
-task to completion. If changing the worker count changes the failure, treat
-that as a clue about ordering or timing sensitivity, not as proof of a runtime
-race. Check that every ordering assumption is enforced by stream or memory
-handshakes.
+Each column contains the values written to one named stream. The constructor
+`tapa::stream<float> a_q("a")` gives `a_q` its log name, `a`.
 
-## Fix patterns
-
-### Attach GDB
-
-Software simulation runs as a normal CPU process, so a debugger works without
-any special setup:
-
-```bash
-gdb ./vadd
+```text
+0   0   0
+1   2   3
+2   4   6
+3   6   9
 ```
 
-Set a breakpoint on any TAPA task function by name and run:
+Read across a row to check that the third value equals the sum of the
+first two. Rows show element order within each FIFO. They carry no cycle
+or wall-clock timestamps. For nested tasks and custom types, see
+[stream logging](../howto/software-simulation.md#stream-logging).
 
-```
-(gdb) b VecAdd
-(gdb) run
-```
-
-You can set breakpoints on any leaf task (`Add`, `Mmap2Stream`, `Stream2Mmap`,
-etc.) and step through the code exactly as you would for a regular C++
-program.
-
-### Dump stream contents
-
-Set `TAPA_STREAM_LOG_DIR` to an existing directory before running. TAPA writes
-one log file per named stream under that directory, recording every value
-written to the stream, and names each file after where its stream sits in
-the design ([Stream logging](../howto/software-simulation.md#stream-logging)):
-
-```bash
-mkdir -p /tmp/tapa-stream-logs
-TAPA_STREAM_LOG_DIR=/tmp/tapa-stream-logs ./vadd
-```
-
-The log format depends on the element type — see
-[Stream logging](../howto/software-simulation.md#stream-logging). After the
-run, inspect the files under `/tmp/tapa-stream-logs/` to trace data as it
-flows through each stream and locate where incorrect values first appear.
+<a id="symptom"></a>
 
 ## Common mistakes to check
 
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| Hangs forever | Deadlock or backpressure — a stream is full or empty and no task can make progress | [Deadlocks & Hangs](../troubleshoot/deadlocks-and-hangs.md) |
-| Wrong output (`FAIL!`) | Logic error in a leaf task | Attach GDB or dump stream contents (above) |
-| Build fails with template errors | Pass-by-value/reference mismatch on streams or mmaps | [Common Errors](../troubleshoot/common-errors.md) |
+| Observation | Next check |
+|---|---|
+| The first or second column is wrong | Inspect the host inputs and the matching `Mmap2Stream` reader. |
+| Both inputs look right but the sum is wrong | Inspect `Add` and how its inputs are connected. |
+| The sums look right but the host reports `FAIL!` | Check `Stream2Mmap`, the output buffer and the host's comparison. |
+| A column stops early and the process hangs | Count reads and writes and look for a [blocked task](../troubleshoot/deadlocks-and-hangs.md). |
+| The build fails before any logs appear | Start with the [first compiler diagnostic](../troubleshoot/common-errors.md). |
 
-```admonish tip
-Always pass your design through software simulation before attempting RTL
-synthesis or hardware simulation. Software simulation compiles in seconds,
-and standard tools like GDB and AddressSanitizer work without modification.
+## Attach GDB
 
-To catch memory errors, compile with sanitizers:
+Include debug information when rebuilding the host. Start GDB with a small
+input, then enter the debugger commands at the GDB prompt.
 
-    tapa g++ -- vadd.cpp vadd-host.cpp -fsanitize=address -g -o vadd
+```bash
+tapa g++ -- -g -O0 vadd.cpp vadd-host.cpp -o vadd-debug
+gdb --args ./vadd-debug 4
 ```
+
+```text
+break Add
+run
+bt
+next
+continue
+```
+
+For suspected out-of-bounds accesses, rebuild with AddressSanitizer.
+
+```bash
+tapa g++ -- -g -fsanitize=address vadd.cpp vadd-host.cpp -o vadd-asan
+./vadd-asan 4
+```
+
+AddressSanitizer can warn that it has limited support for
+`makecontext` and `swapcontext`. Check suspect reports against a small
+reproducer and a debugger trace.
 
 ## Next step
 
-[Full FPGA Compilation](full-compilation.md)
+Repeat the original run after the fix, with the normal worker count and
+input size. Then [check the generated RTL](full-compilation.md).

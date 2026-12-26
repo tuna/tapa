@@ -1,17 +1,25 @@
-# Lab 3: Migrating from Vitis HLS
+<a id="lab-3-migrating-from-vitis-hls"></a>
 
-**Goal:** Port an existing Vitis HLS kernel to TAPA by replacing HLS-specific constructs with their TAPA equivalents.
+# Lab 3 — Migrate from Vitis HLS
 
-**Prerequisites:** [Lab 1: Vector Addition](lab-01-vadd.md) and familiarity with the TAPA task model.
+Port a 512-bit vector addition kernel and check its extracted task graph.
+You need [TAPA](../start/installation.md) to analyze the result. You can
+read the Vitis input files without installing the vendor headers.
 
-After this lab you will understand:
-- The mechanical substitutions that cover most Vitis HLS kernels
-- Why the dataflow-in-a-loop pattern must be restructured in TAPA
-- How `tapa::hls::stream` supports incremental migration of large codebases
+## Set a baseline
 
----
+Download [the first input](code/vitis-hls/example_1_before.cpp).
+Open `vadd`. Write down the producer, consumer and number of transfers
+for each local stream before editing anything. One value here contains
+**16 unsigned 32-bit integers**. `size` in this example counts vectors.
+The second example uses a different convention.
 
-## Quick reference: Vitis HLS → TAPA
+Use the tables as a reference or [follow the edits](#example-1-a-vector-adder)
+directly.
+
+<a id="quick-reference-vitis-hls--tapa"></a>
+
+## Translate the interfaces
 
 | Vitis HLS | TAPA | Notes |
 |-----------|------|-------|
@@ -20,29 +28,28 @@ After this lab you will understand:
 | `hls::stream<T>&` | `tapa::istream<T>&` or `tapa::ostream<T>&` | Direction is explicit in TAPA |
 | `#pragma HLS dataflow` + direct calls | `tapa::task().invoke(...)` | Tasks run concurrently |
 | Top function contains computation | Move computation into child tasks | TAPA upper-level tasks are orchestration-only |
-| `hls::stream<T>` local variable | `tapa::stream<T>` local variable | Same syntax; depth is enforced during software simulation (default depth: 2) |
+| `hls::stream<T>` local variable | `tapa::stream<T>` local variable | Software simulation enforces the declared depth (default 2) |
 
 ### Types, waits and registers
 
 | Vitis HLS | TAPA | Notes |
 |-----------|------|-------|
-| `#include <ap_int.h>` | `#include <tapa.h>` | Not needed at all in software simulation |
-| `ap_uint<W>` / `ap_int<W>` | `tapa::u<W>` / `tapa::i<W>` | Self-implemented for the host; aliases the vendor type when synthesizing |
-| `ap_fixed<W, I, Q, O, N>` / `ap_ufixed<...>` | `tapa::fixed<W, I, Q, O, N>` / `tapa::ufixed<...>` | Same for the modes: `AP_RND` is `tapa::q_mode::rnd`, `AP_SAT` is `tapa::o_mode::sat` |
+| `#include <ap_int.h>` | `#include <tapa.h>` | Host simulation uses TAPA’s implementation |
+| `ap_uint<W>` / `ap_int<W>` | `tapa::u<W>` / `tapa::i<W>` | TAPA supplies the host implementation and uses vendor types for synthesis |
+| `ap_fixed<W, I, Q, O, N>` / `ap_ufixed<...>` | `tapa::fixed<W, I, Q, O, N>` / `tapa::ufixed<...>` | Map `AP_RND` to `tapa::q_mode::rnd` and `AP_SAT` to `tapa::o_mode::sat` |
 | `ap_axiu<W, U, I, D>` / `ap_axis<...>` | `tapa::axis<tapa::u<W>, U, I, D>` / `tapa::axis<tapa::i<W>, ...>` | Parameterized by payload type, as the vendor's own `hls::axis` is |
-| `hls_vector.h`, `hls::vector<T, N>` | `tapa::vec_t<T, N>` | |
-| `ap_wait()` | `tapa::wait()` | |
-| `ap_wait_n(n)` | `tapa::wait(n)` | |
+| `hls_vector.h`, `hls::vector<T, N>` | `tapa::vec_t<T, N>` | Check units at the host boundary. |
+| `ap_wait()` | `tapa::wait()` | Single wait |
+| `ap_wait_n(n)` | `tapa::wait(n)` | Counted wait |
 | a hand-rolled `HLS_REG` helper | `tapa::reg(x)`, `tapa::reg<T, Depth>(x)` | A real pipeline register — see the note in the [API reference](../reference/api.md) if yours registered only the return interface |
 
 ### Pragmas
 
-Every directive below becomes a C++ attribute; the full grammar is in the
-[API reference](../reference/api.md). `tapa analyze` reports a remark for
-each vendor pragma it still sees and names the portable form. For example,
-`#pragma HLS stream variable = handoff depth = 8` maps to
-`tapa::stream<T, 8>`. Only a separate `off` qualifier changes that
-recommendation.
+Use `tapa analyze` to locate remaining vendor pragmas. Read the remarks
+for their portable forms and consult the [attribute reference](../reference/api.md)
+for the full grammar. For example, `#pragma HLS stream variable = handoff depth = 8`
+selects `tapa::stream<T, 8>`. Only a separate `off` qualifier changes
+that recommendation.
 
 | Vitis HLS | TAPA |
 |-----------|------|
@@ -64,27 +71,20 @@ recommendation.
 | `#pragma HLS inline` on a helper | the `inline` keyword on that helper |
 | `#pragma HLS inline off` on a helper | *omit* the `inline` keyword |
 | `#pragma HLS inline region` at a call site | mark the **callee** `inline` |
-| `#pragma HLS interface ...` | nothing — TAPA synthesizes the top interface |
+| `#pragma HLS interface ...` | Remove this directive. TAPA synthesizes the top interface. |
 | `#pragma HLS stream variable = q depth = N` | the depth template argument, `tapa::stream<T, N>` |
 
-```admonish note
-`inline region` names a region rather than a function, so there is no
-attribute for it. Where the region is exactly one call — the usual case —
-marking the callee `inline` is equivalent: the callee is inlined into that
-call site, which is what the region asked for. Where the region spans more
-than one call, split it or accept the wider scope.
+`inline region` covers a region. When it covers exactly one call, mark the
+callee `inline`. For several calls, split the region or account for the
+wider scope.
+
+```admonish warning title="Check directives with no portable form"
+A stream with `off`, a `dataflow` region inside a leaf, and vendor
+directives outside the table can still tie the design to Vitis. Check
+the analyzer's remarks. Unsupported directives pass through to the vendor.
 ```
 
-```admonish warning
-Some vendor constructs have no portable form, and `tapa analyze` says so
-rather than suggesting one: `#pragma HLS stream ... off` (a stream that is
-not a FIFO), `#pragma HLS dataflow` *inside* a leaf task, and every
-`#pragma HLS` directive absent from the table above, which passes to the
-vendor as-is. They must remain vendor-specific, so portability is limited;
-expect the remark.
-```
-
-```admonish note title="An unqualified `reg` becomes ambiguous"
+```admonish note title="Qualify register helpers"
 Vitis declares `reg` at global scope in `utils/x_hls_utils.h`, and TAPA
 declares `tapa::reg`. While the argument is an `ap_*` type, an unqualified
 `reg(x)` finds only the vendor's. Once the argument moves into namespace
@@ -99,13 +99,17 @@ Qualify the call to select the intended function. Switching functions can
 change the hardware.
 ```
 
----
+<a id="example-1-basic-vecadd-migration"></a>
 
-## Example 1: Basic VecAdd migration
+## Example 1. A vector adder
 
-The full before and after files are at [example_1_before.cpp](code/vitis-hls/example_1_before.cpp) and [example_1_after.cpp](code/vitis-hls/example_1_after.cpp).
+Save a working copy of [the Vitis kernel](code/vitis-hls/example_1_before.cpp)
+as `example_1_after.cpp`. Follow the changes below, including the pragmas
+on the loops. Compare the result to the [complete port](code/vitis-hls/example_1_after.cpp).
 
-### Step 1: Replace the include
+<a id="step-1-replace-the-include"></a>
+
+### Step 1. Replace the includes
 
 ```diff
 -#include <hls_stream.h>
@@ -116,12 +120,12 @@ The full before and after files are at [example_1_before.cpp](code/vitis-hls/exa
 The migrated example uses `tapa::vec_t` and TAPA streams, so it builds for
 both synthesis and self-contained software simulation. Vendor headers remain
 available to Vitis HLS, but using them prevents the host build from being
-vendor-independent; `tapa analyze` reports recognized vendor constructs as
+vendor-independent. `tapa analyze` reports recognized vendor constructs as
 remarks.
 
-### Step 2: Replace pointer arguments with `tapa::mmap<T>`
+### Step 2. Replace pointer arguments with `tapa::mmap<T>`
 
-Vitis HLS uses raw pointers annotated with `#pragma HLS INTERFACE m_axi` to indicate off-chip memory. TAPA replaces this with `tapa::mmap<T>` passed by value, and no pragma is needed:
+Change the function signatures at both ends of each memory connection.
 
 ```diff
 -void load_input(hls::vector<uint32_t, NUM_WORDS>* in,
@@ -142,10 +146,9 @@ Vitis HLS uses raw pointers annotated with `#pragma HLS INTERFACE m_axi` to indi
 
 `tapa::mmap<T>` supports element-indexed reads and writes (`mem[i]`) just like a pointer, so the body of each task usually does not need to change.
 
-### Step 3: Replace `hls::stream<T>&` with directional TAPA streams
+### Step 3. Replace `hls::stream<T>&` with directional TAPA streams
 
-Vitis HLS `hls::stream<T>&` is direction-agnostic—the same type is used for
-a producer or consumer parameter. TAPA makes the endpoint direction explicit:
+Choose the direction from the operations performed by each task.
 
 ```diff
 -void compute_add(hls::stream<hls::vector<uint32_t, NUM_WORDS>>& in1_stream,
@@ -158,9 +161,9 @@ a producer or consumer parameter. TAPA makes the endpoint direction explicit:
 
 Use `tapa::istream<T>&` for streams the task reads from, and `tapa::ostream<T>&` for streams the task writes to. The `read()` and `<<` operators work the same as in Vitis HLS.
 
-### Step 4: Replace local `hls::stream<T>` declarations
+### Step 4. Replace local `hls::stream<T>` declarations
 
-Local streams declared inside the top-level function become `tapa::stream<T>`:
+Declare a FIFO for each edge in the top task.
 
 ```diff
 -  hls::stream<hls::vector<uint32_t, NUM_WORDS>> in1_stream("input_stream_1");
@@ -177,9 +180,9 @@ Local streams declared inside the top-level function become `tapa::stream<T>`:
 The default stream depth in TAPA is 2, matching the Vitis HLS default. Unlike Vitis HLS, TAPA enforces the depth during software simulation, which helps catch backpressure bugs before synthesis.
 ```
 
-### Step 5: Replace `#pragma HLS dataflow` with `tapa::task().invoke(...)`
+### Step 5. Replace `#pragma HLS dataflow` with `tapa::task().invoke(...)`
 
-Vitis HLS uses `#pragma HLS dataflow` to signal that a sequence of direct function calls should run as concurrent processes. TAPA replaces this with an explicit task graph:
+Replace the dataflow region with four task instances.
 
 ```diff
 -#pragma HLS dataflow
@@ -194,15 +197,29 @@ Vitis HLS uses `#pragma HLS dataflow` to signal that a sequence of direct functi
 +      .invoke(store_result, out, out_stream, size);
 ```
 
-All tasks in a `tapa::task().invoke(...)` chain run concurrently. The top-level function becomes pure orchestration — it declares streams, then hands everything off to child tasks.
+The readers, adder and writer can now make progress independently.
+Before checking the result, replace the three loop pragmas with
+`[[tapa::pipeline(1)]]` immediately before the corresponding `for` loops.
 
----
+### Check your graph
 
-## Example 2: Dataflow-in-a-loop
+```bash
+tapa -w work.1 analyze --top vadd -f example_1_after.cpp
+ls work.1/tapa.json
+```
 
-The full before and after files are at [example_2_before.cpp](code/vitis-hls/example_2_before.cpp) and [example_2_after.cpp](code/vitis-hls/example_2_after.cpp).
+The name `vadd` is lowercase here. In `work.1/tapa.json`, inspect the
+`tasks` field of the `vadd` entry. Expect two `load_input` instances,
+one `compute_add` and one `store_result`. The three FIFOs carry 512-bit
+vectors. Check that each endpoint has the direction you wrote down.
 
-Vitis HLS permits `#pragma HLS dataflow` inside a for loop. Each iteration starts a new concurrent dataflow region:
+<a id="example-2-dataflow-in-a-loop"></a>
+
+## Example 2 — A dataflow region inside a loop
+
+Open [the second Vitis kernel](code/vitis-hls/example_2_before.cpp).
+Here `size` counts scalar words. The code divides by `NUM_WORDS` before
+starting a dataflow region for each vector.
 
 ```cpp
 // Vitis HLS: dataflow region restarts each iteration
@@ -219,7 +236,7 @@ for (int i = 0; i < size; i++) {
 TAPA does not allow computation in upper-level tasks. When the top is an
 upper-level task, as required by `xilinx-vitis`, it cannot contain the loop
 or `size /= NUM_WORDS`. Move the loop and the size calculation into each child
-task:
+task. This is the reader.
 
 ```cpp
 // TAPA: loop lives in the child tasks
@@ -234,27 +251,24 @@ void load_input(tapa::mmap<tapa::vec_t<uint32_t, NUM_WORDS>> in,
 }
 ```
 
-The top-level task then becomes:
+Keep the same four `.invoke` calls as in example 1 and pass the original
+scalar count to each. All four children must agree on the number of
+iterations. For `size = 64` they each process **four** vectors. The
+integer division drops any incomplete tail. Pad inputs or handle the
+remainder explicitly when adapting this example.
 
-```cpp
-void vadd(...) {
-  tapa::stream<...> in1_stream(...);
-  tapa::stream<...> in2_stream(...);
-  tapa::stream<...> out_stream(...);
+Download [the second port](code/vitis-hls/example_2_after.cpp) and
+compare the two graphs.
 
-  tapa::task()
-      .invoke(load_input, in1, in1_stream, size)
-      .invoke(load_input, in2, in2_stream, size)
-      .invoke(compute_add, in1_stream, in2_stream, out_stream, size)
-      .invoke(store_result, out, out_stream, size);
-}
+```bash
+tapa -w work.2 analyze --top vadd -f example_2_after.cpp
+diff -u example_1_after.cpp example_2_after.cpp
 ```
 
-Each child runs its own loop for the full transaction, so there is no
-outer-loop barrier to reproduce. Stream handshakes still synchronize data
-production and consumption.
-
----
+The graph has the same four instances. The source diff should show the
+size conversion inside the leaf tasks. Handshakes control progress.
+If your original loop depended on a barrier between iterations, check
+that dependency explicitly before using this transformation.
 
 ## HLS-compat helpers for incremental migration
 
@@ -276,6 +290,8 @@ This alias does not relax task-port rules. A TAPA task boundary still uses
 channels before synthesis. To test hardware backpressure during software
 simulation, change them to `tapa::stream<T, N>` so the simulation enforces `N`.
 
----
+**Check a real input before synthesis.** Compare the port with a known
+result using the [same host pattern as Lab 1](lab-01-vadd.md#host-code).
+Graph extraction alone cannot detect arithmetic differences.
 
-**Next step:** [Lab 4: Custom RTL Modules](lab-04-custom-rtl.md)
+Continue to [Lab 4](lab-04-custom-rtl.md) to replace a task with RTL.

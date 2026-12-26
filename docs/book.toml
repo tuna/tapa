@@ -7,7 +7,7 @@ src = "src"
 [output.html]
 site-url = "/tapa/"
 git-repository-url = "https://github.com/tuna/tapa"
-edit-url-template = "https://github.com/tuna/tapa/edit/main/docs/src/{path}"
+edit-url-template = "https://github.com/tuna/tapa/edit/main/docs/{path}"
 
 [preprocessor.admonish]
 command = "mdbook-admonish"
