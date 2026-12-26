@@ -254,18 +254,12 @@ fn invocation(job: &VitisLinkJob, action: &str, output: &Utf8Path) -> ToolInvoca
     inv
 }
 
-fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 4], &'static str> {
+fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 3], &'static str> {
     let parent = xo.parent().ok_or("XO path has no parent directory")?;
     let stem = xo.file_stem().ok_or("XO path has no file stem")?;
     // Append to the literal stem: replacing the extension of "..xo"
     // can otherwise produce the parent directory "..".
-    Ok([
-        ".libadf.a",
-        ".aie.cfg",
-        ".aie_control.xo",
-        ".aie_control.so",
-    ]
-    .map(|suffix| {
+    Ok([".libadf.a", ".aie.cfg", ".aie_control.xo"].map(|suffix| {
         let mut name = stem.to_owned();
         name.push(suffix);
         parent.join(name)
@@ -275,11 +269,11 @@ fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 4], &'static str> {
 /// Clear the previous graph and controller after publishing a new XO.
 /// Return the graph, connectivity and PL controller paths the linker reads.
 pub fn reset_aie_sidecars(xo: &Path) -> std::io::Result<[PathBuf; 3]> {
-    let [graph, config, controller, legacy] = aie_sidecars(xo).map_err(std::io::Error::other)?;
-    for path in [&graph, &config, &controller, &legacy] {
+    let paths = aie_sidecars(xo).map_err(std::io::Error::other)?;
+    for path in &paths {
         remove_stale_output(path)?;
     }
-    Ok([graph, config, controller])
+    Ok(paths)
 }
 
 fn discover_aie_inputs(
@@ -287,7 +281,7 @@ fn discover_aie_inputs(
     platform: &str,
     files: &mut LinkFiles,
 ) -> Result<Option<AieInputs>> {
-    let [libadf, config, pl_control, _] = aie_sidecars(xo.as_std_path())
+    let [libadf, config, pl_control] = aie_sidecars(xo.as_std_path())
         .map_err(|message| XilinxError::VitisLink(message.into()))?
         .map(crate::util::utf8);
     if !libadf.exists() && !config.exists() && !pl_control.exists() {

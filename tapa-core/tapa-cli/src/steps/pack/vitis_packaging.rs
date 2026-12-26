@@ -745,7 +745,9 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let xo = dir.path().join("..xo");
-            let paths = ["libadf.a", "aie.cfg", "aie_control.xo", "aie_control.so"]
+            let library = dir.path().join("..aie_control.so");
+            fs_err::write(&library, "unrelated").unwrap();
+            let paths = ["libadf.a", "aie.cfg", "aie_control.xo"]
                 .map(|suffix| dir.path().join(format!("..{suffix}")));
             for path in &paths {
                 fs_err::write(path, "stale").unwrap();
@@ -757,6 +759,7 @@ mod tests {
                 assert!(result.unwrap().is_none());
             }
             assert!(paths.iter().all(|p| !p.exists()));
+            assert_eq!(fs_err::read(library).unwrap(), b"unrelated");
         }
     }
 
