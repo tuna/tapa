@@ -50,7 +50,7 @@ struct Pump {
     gmio: HostStream,
     name: CString,
     frames: FrameQueue,
-    /// Output frames delivered so far, over every run.
+    /// Output frames delivered during this invocation.
     delivered: AtomicU64,
     /// The next output frame is a drain run's, to discard.
     drain: AtomicBool,
@@ -232,12 +232,11 @@ impl Device for XrtAieTopDevice {
         let graph = Arc::clone(&self.graph);
         graph.set_drains(false)?;
         update_rtps(&graph.native, &self.rtps, &self.scalars)?;
-        // Snapshot every output before waking any of them.
-        let before: Vec<_> = graph
-            .outputs
-            .iter()
-            .map(|(pump, _)| pump.delivered.load(Ordering::Acquire))
-            .collect();
+        // Each count belongs to this invocation. Reset all of them before
+        // waking any output, including when retrying a failed launch.
+        for (pump, _) in &graph.outputs {
+            pump.delivered.swap(0, Ordering::AcqRel);
+        }
         for (pump, _) in &graph.outputs {
             pump.idle.store(false, Ordering::Release);
         }
@@ -248,7 +247,7 @@ impl Device for XrtAieTopDevice {
             let native = &graph.native;
             check(native.wait(0), "wait for the AI Engine graph")?;
             let outputs = &graph.outputs;
-            for ((pump, alias), before) in outputs.iter().zip(before) {
+            for (pump, alias) in outputs {
                 let mut frames = [0u8; 4];
                 // SAFETY: live graph handle; the buffer holds 4 bytes.
                 let rc = unsafe {
@@ -263,7 +262,7 @@ impl Device for XrtAieTopDevice {
                 check(rc, format_args!("read the frame count of `{name}`"))?;
                 let frames = u64::from(u32::from_le_bytes(frames));
                 pump.frames
-                    .wait_for(|| Ok(pump.delivered.load(Ordering::Acquire) - before >= frames))?;
+                    .wait_for(|| Ok(pump.delivered.load(Ordering::Acquire) >= frames))?;
             }
             let elapsed = crate::elapsed_ns(started);
             // The drain run fills the transfer each output left
