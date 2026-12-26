@@ -545,7 +545,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const auto& base = parent  ? uc.task.ports.at(*parent).name
                      : named ? std::get<std::string>(named->declaration)
                              : unnamed;
-  NamedArg bound{base, named ? named->lane : std::nullopt};
+  const bool indexed = named && named->lane;
+  NamedArg bound = indexed ? NamedArg{base, *named->lane, 1} : NamedArg{base};
   if (named && named->channels == 0u && param.channels != 0) {
     ErrorAt(uc.ctx, loc,
             "empty channel array '%0' has no element for task port '%1'")
@@ -553,7 +554,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     return;
   }
   if (!stream) {
-    const bool direct = parent && !bound.first;
+    const bool direct = parent && !indexed;
     if (!IsMmapInterface(kind))
       return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
                         direct, lane);
@@ -574,7 +575,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     uc.MarkHandedOn(*parent, loc);
   }
 
-  if (named && named->channels.value_or(0) && !bound.first) {
+  if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;
     if (!whole) {
       auto& access = named->cursor.empty() ? uc.accesses[named->declaration]

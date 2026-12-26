@@ -100,14 +100,14 @@ struct ConstantArg {
   uint32_t width;
 };
 struct NamedArg {
-  // The port or indexed call owns the spelling. A fixed lane keeps
-  // its index. A slice wraps within the source array.
+  // The port or indexed call owns the spelling. A scalar has no lane,
+  // a subscript selects one, and a slice wraps through the source array.
   const std::string& base;
-  std::optional<uint32_t> first;
-  uint32_t channels = 0;
+  uint32_t first = 0, channels = 0;
   std::optional<uint32_t> IndexAt(uint32_t lane) const {
-    if (!channels) return first;
-    return (uint64_t{first.value_or(0)} + lane) % channels;
+    if (!channels) return std::nullopt;
+    if (channels == 1) return first;
+    return (uint64_t{first} + lane) % channels;
   }
   std::string NameAt(uint32_t lane = 0) const {
     if (const auto index = IndexAt(lane)) return ArrayNameAt(base, *index);
