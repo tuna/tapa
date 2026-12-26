@@ -37,6 +37,12 @@ impl ToolInvocation {
         self
     }
 
+    /// A two-argument option preserves its value's path metadata.
+    #[must_use]
+    pub(crate) fn option(self, name: &str, value: impl Into<ToolValue>) -> Self {
+        self.arg(name).arg(value)
+    }
+
     /// Stage every path embedded in an input argument, including paths
     /// following literal option prefixes.
     #[must_use]
@@ -45,11 +51,11 @@ impl ToolInvocation {
         self.arg(value)
     }
 
-    /// Collect the output paths named by this argument.
+    /// Collect the output paths named by this option.
     #[must_use]
-    pub(crate) fn output_arg(mut self, value: ToolValue) -> Self {
+    pub(crate) fn output_option(mut self, name: &str, value: ToolValue) -> Self {
         self.downloads.extend(value.paths().cloned());
-        self.arg(value)
+        self.option(name, value)
     }
 
     #[must_use]

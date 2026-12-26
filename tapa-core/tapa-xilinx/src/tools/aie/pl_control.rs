@@ -8,9 +8,9 @@ use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
-use crate::runtime::process::{ToolInvocation, ToolRunner};
+use crate::runtime::process::ToolRunner;
 use crate::tools::aie::report::{read_report, read_report_with_control, AieTile};
-use crate::tools::run_checked;
+use crate::tools::{requested_hz, run_checked, vitis};
 use crate::ToolValue;
 
 const SOURCE: &str = include_str!("pl_control.cpp");
@@ -458,19 +458,13 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
     fs_err::write(&source, SOURCE)?;
     let header = work_dir.join(TILES_HEADER);
     fs_err::write(&header, table)?;
-    let mut inv = ToolInvocation::new("v++")
-        .arg("--compile")
-        .arg("--target")
-        .arg("hw")
-        .arg("--platform")
-        .arg(job.platform.clone())
-        .arg("--clock.defaultFreqHz")
-        .arg((u64::from(job.target_mhz) * 1_000_000).to_string())
-        .arg("--kernel")
-        .arg(KERNEL_NAME)
+    let hz = requested_hz(job.target_mhz);
+    let mut inv = vitis::vpp("v++", "--compile", false)
+        .option("--platform", job.platform.clone())
+        .option("--clock.defaultFreqHz", hz.to_string())
+        .option("--kernel", KERNEL_NAME)
         .input_arg(ToolValue::path(source))
-        .arg("--output")
-        .output_arg(ToolValue::path(output))
+        .output_option("--output", ToolValue::path(output))
         .with_cwd_and_home(work_dir);
     inv.uploads.push(header);
     run_checked(runner, &inv)?;

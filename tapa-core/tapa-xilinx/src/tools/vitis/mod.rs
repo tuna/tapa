@@ -16,8 +16,8 @@ pub mod timing;
 
 use self::timing::{parse_kernel_timing_summary, TimingSummary};
 use super::{
-    aie::link as aie_link, remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput,
-    RoutedTiming,
+    aie::link as aie_link, remove_stale_output, requested_hz, stage_file, validate_input,
+    LinkFiles, LinkOutput, RoutedTiming,
 };
 
 const TIMING_REPORT_NAME: &str = "timing_summary.rpt";
@@ -240,8 +240,7 @@ fn xsa_link(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<XsaLink>
 pub(super) fn vpp(program: &str, action: &str, emulation: bool) -> ToolInvocation {
     ToolInvocation::new(program)
         .arg(action)
-        .arg("--target")
-        .arg(if emulation { "hw_emu" } else { "hw" })
+        .option("--target", if emulation { "hw_emu" } else { "hw" })
 }
 
 fn invocation(job: &VitisLinkJob, action: &str, output: &Utf8Path) -> ToolInvocation {
@@ -367,7 +366,7 @@ pub(super) fn vivado_args(inv: ToolInvocation, emulation: bool, jobs: u32) -> To
     if emulation {
         inv.arg(XSIM_CLANG)
     } else {
-        inv.arg("--vivado.synth.jobs").arg(jobs.to_string())
+        inv.option("--vivado.synth.jobs", jobs.to_string())
     }
 }
 
@@ -382,50 +381,37 @@ fn run_link(
     let aie = xsa.and_then(|target| target.aie.as_ref());
     let mut inv = invocation(job, "--link", output).arg("--save-temps");
     if job.mode == VitisLinkMode::PostRouteTiming {
-        inv = inv
-            .arg("--to_step")
-            .arg("vpl.impl.post_route_phys_opt_design");
+        inv = inv.option("--to_step", "vpl.impl.post_route_phys_opt_design");
     }
     inv = inv
-        .arg("--platform")
-        .arg(job.platform.clone())
-        .arg("--output")
-        .arg(ToolValue::path(output))
-        .arg("--report_dir")
-        .arg(ToolValue::path(&job.report_dir))
-        .arg("--log_dir")
-        .arg(ToolValue::path(&job.log_dir))
-        .arg("--temp_dir")
-        .arg(ToolValue::path(&job.temp_dir));
+        .option("--platform", job.platform.clone())
+        .option("--output", ToolValue::path(output))
+        .option("--report_dir", ToolValue::path(&job.report_dir))
+        .option("--log_dir", ToolValue::path(&job.log_dir))
+        .option("--temp_dir", ToolValue::path(&job.temp_dir));
     if !emulation {
-        inv = inv.arg("--optimize").arg("3");
+        inv = inv.option("--optimize", "3");
     }
     // On Versal, `--kernel_frequency` 300 lands at 303.03 MHz, which the
     // timing summary then lacks; the default-clock flag lands on target.
     let versal = xsa.is_some();
     if versal {
-        inv = inv
-            .arg("--clock.defaultFreqHz")
-            .arg((u64::from(job.target_mhz) * 1_000_000).to_string());
+        let hz = requested_hz(job.target_mhz);
+        inv = inv.option("--clock.defaultFreqHz", hz.to_string());
     } else {
-        inv = inv
-            .arg("--kernel_frequency")
-            .arg(job.target_mhz.to_string());
+        inv = inv.option("--kernel_frequency", job.target_mhz.to_string());
     }
-    inv = inv
-        .arg("--connectivity.nk")
-        .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name));
+    let kernel = &job.kernel_name;
+    inv = inv.option("--connectivity.nk", format!("{kernel}:1:{kernel}"));
     inv = vivado_args(inv, emulation, job.vivado_threads);
     if !emulation {
         for (key, value) in impl_step_props(versal) {
             inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
         }
     }
-    if let Some(aie) = aie {
-        inv = inv.arg("--config").arg(ToolValue::path(&aie.config));
-    }
-    if let Some(config) = &job.connectivity_config {
-        inv = inv.arg("--config").arg(ToolValue::path(config));
+    let aie_config = aie.map(|inputs| &inputs.config);
+    for config in aie_config.into_iter().chain(&job.connectivity_config) {
+        inv = inv.option("--config", ToolValue::path(config));
     }
     if let Some(xdc) = &job.floorplan_xdc {
         inv = inv.arg(ToolValue::prefixed_path(
@@ -479,12 +465,11 @@ fn run_link(
 
 fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocation {
     let aie = target.aie.as_ref();
+    let temp = format!("{}.package", job.temp_dir);
     let mut inv = invocation(job, "--package", &job.output_xclbin)
-        .arg("--platform")
-        .arg(job.platform.clone())
+        .option("--platform", job.platform.clone())
         .arg("--save-temps")
-        .arg("--temp_dir")
-        .arg(ToolValue::path(format!("{}.package", job.temp_dir)));
+        .option("--temp_dir", ToolValue::path(temp));
     if job.mode == VitisLinkMode::HardwareEmulation {
         inv = aie_link::sd_package(inv, &job.work_dir);
     } else if aie.is_some() {
@@ -493,8 +478,7 @@ fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocat
         inv = inv.arg("--package.defer_aie_run");
     }
     inv = inv
-        .arg("--output")
-        .arg(ToolValue::path(&job.output_xclbin))
+        .option("--output", ToolValue::path(&job.output_xclbin))
         .input_arg(ToolValue::path(&target.path));
     if let Some(aie) = aie {
         inv = inv.input_arg(ToolValue::path(&aie.libadf));

@@ -158,11 +158,12 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     let metadata = package::extract_package(&package, &ip, &hls_data)?;
 
     let input_config_text = fs_err::read_to_string(&input_config)?;
+    let clock_hz = super::requested_hz(job.target_mhz);
     let (bindings, mut config_text) = crate::connectivity::prepare_slash_config(
         &input_config_text,
         &metadata.top_name,
         &metadata.ports,
-        requested_hz(job.target_mhz),
+        clock_hz,
         job.platform,
     )
     .map_err(XilinxError::SlashLink)?;
@@ -192,20 +193,14 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
         ..ToolInvocation::new(job.slashkit.clone())
     }
     .arg("link")
-    .arg("-p")
-    .arg(job.mode.slashkit_name())
-    .arg("--vivado")
-    .arg(resolve_tool_host_program(runner, &job.vivado)?)
-    .arg("--jobs")
-    .arg(job.jobs.to_string())
+    .option("-p", job.mode.slashkit_name())
+    .option("--vivado", resolve_tool_host_program(runner, &job.vivado)?)
+    .option("--jobs", job.jobs.to_string())
     .arg("-c")
     .input_arg(ToolValue::path(config))
-    .arg("-k")
-    .arg(ToolValue::path(component))
-    .arg("-o")
-    .output_arg(ToolValue::path(&output))
-    .arg("--clock-hz")
-    .arg(requested_hz(job.target_mhz).to_string())
+    .option("-k", ToolValue::path(component))
+    .output_option("-o", ToolValue::path(&output))
+    .option("--clock-hz", clock_hz.to_string())
     .arg("--pre-synth-tcls")
     .input_arg(ToolValue::path(hook));
     invocation.uploads.push(place_hook);
@@ -249,7 +244,7 @@ fn finish_link(
     tool_output: ToolOutput,
 ) -> Result<LinkOutput> {
     let vbin_hz = validate_vbin(job, &output)?;
-    let requested_hz = requested_hz(job.target_mhz);
+    let requested_hz = super::requested_hz(job.target_mhz);
     let (timing, recorded_hz) = if let Some(timing_report) = timing_report {
         validate_input(
             &timing_report,
@@ -304,10 +299,6 @@ fn finish_link(
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
     })
-}
-
-fn requested_hz(target_mhz: u32) -> u64 {
-    u64::from(target_mhz) * 1_000_000
 }
 
 fn validate_job(job: &SlashLinkJob) -> Result<()> {

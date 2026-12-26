@@ -90,12 +90,10 @@ pub fn archive_work_dir_with_inputs<'a>(
 /// The embedded host starts the graph after writing its runtime parameters.
 /// The caller can package a boot image later with the matching XSA and host.
 pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> ToolInvocation {
-    inv.arg("--package.boot_mode")
-        .arg("sd")
+    inv.option("--package.boot_mode", "sd")
         .arg("--package.defer_aie_run")
         .arg("--package.no_image")
-        .arg("--package.out_dir")
-        .arg(ToolValue::path(work.join("package")))
+        .option("--package.out_dir", ToolValue::path(work.join("package")))
 }
 
 /// Links, packages and annotates the graph, returning the xclbin.
@@ -116,21 +114,16 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     }
     let vpp = |step| {
         vitis::vpp(&job.vpp, step, job.emulation)
-            .arg("--platform")
-            .arg(job.platform.clone())
+            .option("--platform", job.platform.clone())
             .arg("--save-temps")
     };
     let link = vitis::vivado_args(vpp("--link"), job.emulation, job.vivado_threads)
-        .arg("--temp_dir")
-        .arg(ToolValue::path(work.join("link.tmp")))
-        .arg("--output")
-        .output_arg(ToolValue::path(&xsa))
+        .option("--temp_dir", ToolValue::path(work.join("link.tmp")))
+        .output_option("--output", ToolValue::path(&xsa))
         .input_arg(ToolValue::path(&libadf));
     let package = sd_package(vpp("--package"), &work)
-        .arg("--temp_dir")
-        .arg(ToolValue::path(work.join("package.tmp")))
-        .arg("--output")
-        .output_arg(ToolValue::path(&packaged))
+        .option("--temp_dir", ToolValue::path(work.join("package.tmp")))
+        .output_option("--output", ToolValue::path(&packaged))
         .input_arg(ToolValue::path(&xsa))
         .input_arg(ToolValue::path(libadf));
     let annotate = ToolInvocation::new("xclbinutil")
@@ -138,8 +131,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
         .input_arg(ToolValue::path(&packaged))
         .arg("--add-section")
         .input_arg(ToolValue::prefixed_path("USER_METADATA:RAW:", arguments))
-        .arg("--output")
-        .output_arg(ToolValue::path(&output))
+        .output_option("--output", ToolValue::path(&output))
         .arg("--force");
     let (mut stdout, mut stderr) = (String::new(), String::new());
     for (inv, product, label) in [

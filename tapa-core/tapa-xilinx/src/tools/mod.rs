@@ -15,6 +15,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 use vitis::timing::KernelTiming;
 
+fn requested_hz(target_mhz: u32) -> u64 {
+    u64::from(target_mhz) * 1_000_000
+}
+
 /// Packaged `kernel.xml` declarations shared by the Vitis and SLASH linkers.
 #[derive(Debug, Deserialize)]
 struct KernelDocument<'a> {

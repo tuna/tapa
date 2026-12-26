@@ -59,8 +59,7 @@ pub fn run_vivado(runner: &dyn ToolRunner, job: &VivadoJob) -> Result<VivadoOutp
         downloads: job.downloads.clone(),
         ..ToolInvocation::new("vivado")
     }
-    .arg("-mode")
-    .arg("batch")
+    .option("-mode", "batch")
     .arg("-source")
     .input_arg(ToolValue::path(tmp_path))
     .arg("-nojournal")
