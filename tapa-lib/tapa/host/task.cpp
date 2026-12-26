@@ -401,6 +401,7 @@ std::vector<recorded_invoke> record_invokes(
     std::reverse(pending.begin() + first, pending.end());
   }
   CHECK(pending.empty()) << "incomplete compiler host plan; rebuild the kernel";
+  software.reserve(software.size() + added.size());
   std::move(added.begin(), added.end(), std::back_inserter(software));
   return software;
 }
