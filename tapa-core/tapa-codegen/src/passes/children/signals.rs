@@ -154,34 +154,23 @@ impl LocalControl<'_> {
         );
         controller.params.push(ParamArg::int("DISTRIBUTED", false));
         self.fsm.add_instance(controller);
-        // Register each control value for one cycle in the FSM module.
+        // Use the same range in the parent and the one-cycle FSM stage.
         source.drive(interfaces, inst.child_name, sig, |output, driver, width| {
             let width = width.local();
             if let Some(module) = parent.as_deref_mut() {
                 module.add_signal(Signal::new(&output, Wire, width.clone()))?;
             }
-            self.add_pipeline_stage(sig, output, driver, width)
+            let input = sig.private_name([output.as_str(), "_in"].concat());
+            let storage = sig.private_name([output.as_str(), "_reg"].concat());
+            self.fsm
+                .add_port(Port::new(&input, Direction::Input, width.clone()))?;
+            self.instance.ports.push(PortArg::new(&input, driver));
+            self.forward(Port::new(&output, Direction::Output, width.clone()))?;
+            self.fsm.add_signal(Signal::new(&storage, Reg, width))?;
+            self.fsm.add_always(register(&storage, Expr::ident(input)));
+            self.fsm.drive(output, Expr::ident(storage));
+            Ok(())
         })
-    }
-
-    /// The parent and all three FSM declarations use the same range.
-    fn add_pipeline_stage(
-        &mut self,
-        signals: &InstanceSignals,
-        output: String,
-        driver: Expr,
-        width: Option<Width>,
-    ) -> Result<(), CodegenError> {
-        let input = signals.private_name([output.as_str(), "_in"].concat());
-        let storage = signals.private_name([output.as_str(), "_reg"].concat());
-        self.fsm
-            .add_port(Port::new(&input, Direction::Input, width.clone()))?;
-        self.instance.ports.push(PortArg::new(&input, driver));
-        self.forward(Port::new(&output, Direction::Output, width.clone()))?;
-        self.fsm.add_signal(Signal::new(&storage, Reg, width))?;
-        self.fsm.add_always(register(&storage, Expr::ident(input)));
-        self.fsm.drive(output, Expr::ident(storage));
-        Ok(())
     }
 }
 
