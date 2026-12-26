@@ -172,8 +172,11 @@ elements without relying on how hardware or simulation groups them.
   `async_mmap`. (Ports sharing one `async_mmap` would share its channels in
   software simulation but each get their own on hardware, so `tapa analyze`
   rejects it.)
-- An `mmap<T>` argument can be passed to an `async_mmap<T>&` parameter — mmap
-  is automatically promoted.
+- An `mmap<T>` or the next region of an `mmaps<T, N>` can supply an
+  `async_mmap<T>&`. The handle must be mutable and the element type must
+  match exactly. The channels transfer values in both directions, so an
+  `async_mmap` element cannot be `const` or `volatile`. An `hmap` has no
+  such conversion.
 - In the two-counter pipelined pattern, use non-blocking `try_read` and
   `try_write` on the five channels so a stall on one channel does not prevent
   progress on another.

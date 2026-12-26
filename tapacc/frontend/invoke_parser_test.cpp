@@ -1128,6 +1128,32 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   EXPECT_EQ(BoundArg(p.Instances("Top", "Fill").at(0), "m"), "a[0]");
 }
 
+TEST(InvokeParser, MemoryRegionsKeepTheirElementTypeAndAccess) {
+  const auto run = Analyze("memory_type", R"cpp(
+    using Word = int;
+    void Copy(tapa::mmap<const Word> in, tapa::mmap<int> out) {}
+    void Other(tapa::mmap<float> bits, tapa::mmap<long long> wide,
+               tapa::async_mmap<Word>& async) {}
+    void Channels(tapa::async_mmap<const int>& read_only,
+                  tapa::async_mmap<volatile int>& mapped) {}
+    void Top(tapa::mmap<const int> src, tapa::mmap<Word> dst,
+             tapa::mmaps<int, 2> regions, tapa::mmap<volatile int> io) {
+      tapa::task()
+          .invoke(Copy, dst, dst)
+          .invoke(Copy, regions, src)
+          .invoke(Other, dst, regions, src)
+          .invoke(Channels, src, io);
+    }
+  )cpp");
+  EXPECT_THAT(run.diags,
+              MessageSubstrings("cannot bind to task port 'out'",
+                                "cannot bind to task port 'bits'",
+                                "cannot bind to task port 'wide'",
+                                "cannot bind to task port 'async'",
+                                "cannot bind to task port 'read_only'",
+                                "cannot bind to task port 'mapped'"));
+}
+
 TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
   const auto run = Analyze("whole_memory", R"cpp(
     void Fill(tapa::mmap<int> m) {}

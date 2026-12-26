@@ -337,7 +337,9 @@ plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
 arithmetic on it. A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
 an `mmaps<T, N>` region or a host's writable wrapper, as `T*` converts to
 `const T*`. This conversion also works when a task calls a read-only C++
-helper with a writable memory handle.
+helper with a writable memory handle. The element types must otherwise
+match. Analysis rejects dropping `const` or substituting another type,
+even one with the same width.
 
 ### `tapa::async_mmap<T>`
 

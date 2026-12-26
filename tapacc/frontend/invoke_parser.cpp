@@ -577,6 +577,24 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   }
 }
 
+// The host selects a region before converting its handle. Only a plain
+// mmap view can add const. An mmaps cursor and async channels need a
+// mutable handle, and hmap has no async accessor.
+bool CanBindRegion(const clang::ASTContext& ctx, TapaKind source,
+                   clang::QualType actual, TapaKind target,
+                   clang::QualType expected) {
+  if (!IsMmapInterface(source) || actual.isVolatileQualified()) return false;
+  const auto from = TemplateArgType(ElementArgument(actual));
+  const auto to = TemplateArgType(ElementArgument(expected));
+  if (from.isNull() || to.isNull()) return false;
+  if (IsAsyncMmap(target))
+    return source != TapaKind::kHmap && !actual.isConstQualified() &&
+           !to.isConstQualified() && !to.isVolatileQualified() &&
+           ctx.hasSameType(from, to);
+  return (source != TapaKind::kMmaps || !actual.isConstQualified()) &&
+         (ctx.hasSameType(from, to) || ctx.hasSameType(from.withConst(), to));
+}
+
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
               clang::QualType type, const clang::Expr* arg) {
   const auto& binding = instance.invoke.ports.at(endpoint.port.first);
@@ -620,6 +638,14 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
           << (whole ? " of type '" +
                           expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
                     : "");
+      return;
+    }
+    if (!whole && !CanBindRegion(uc.ctx, uc.task.ports.at(*parent).kind, actual,
+                                 kind, expected)) {
+      ErrorAt(uc.ctx, loc,
+              "memory argument '%0' of type %1 cannot bind to task port "
+              "'%2' of type %3")
+          << base << actual << port << type;
       return;
     }
     uc.MarkHandedOn(*parent, loc);
