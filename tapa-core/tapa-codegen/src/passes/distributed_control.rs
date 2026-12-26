@@ -39,9 +39,7 @@ struct ChildControlPlan<'a> {
     payload: Vec<PayloadField>,
     // A routed channel has a Head and Tail even with no Body cells.
     // Absence means a direct connection.
-    launch: Option<&'a PipelineRoute>,
-    reset: Option<&'a PipelineRoute>,
-    completion: Option<&'a PipelineRoute>,
+    routes: [Option<&'a PipelineRoute>; ControlChannel::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -329,7 +327,7 @@ impl<'a> DistributedControlPlan<'a> {
 
         module.add_instance(child.controller(&launch_output, &reset_n, &local_completion));
         if let Some(done) = completion {
-            child.connect(module, Completion, &local_completion, &done);
+            child.connect(module, Completion, &done, &local_completion);
         }
         Ok(reset_n)
     }
@@ -469,12 +467,7 @@ fn route_children<'a>(
                 "control route names unknown child instance `{instance}`",
             ))
         })?;
-        let slot = match channel {
-            Launch => &mut child.launch,
-            Reset => &mut child.reset,
-            Completion => &mut child.completion,
-        };
-        if slot.replace(route).is_some() {
+        if child.routes[*channel as usize].replace(route).is_some() {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` has more than one {channel:?} route",
             )));
@@ -486,25 +479,25 @@ fn route_children<'a>(
     let mut max_reset_latency = 0;
     for (instance, child) in children {
         let child_slot = child_placement_slot(floorplan, instance)?;
-        let (launch, reset, completion) = (child.launch, child.reset, child.completion);
-        let outward = (global_slot, child_slot);
-        validate_control_route(instance, Launch, launch, outward)?;
-        validate_control_route(instance, Reset, reset, outward)?;
-        if !child.signals.is_autorun {
-            validate_control_route(instance, Completion, completion, (child_slot, global_slot))?;
-        } else if completion.is_some() {
+        let invocation = child.signals.invocation;
+        let route = |channel: ControlChannel| child.routes[channel as usize];
+        for channel in invocation.control_channels() {
+            let (src, dst, _) = channel.connection(global_slot, child_slot, child.launch_width);
+            validate_control_route(instance, channel, route(channel), (src, dst))?;
+        }
+        if invocation.is_autorun() && route(Completion).is_some() {
             return Err(invalid_floorplan(format!(
                 "autorun child `{instance}` must not have a Completion route",
             )));
         }
-        if launch.map(path) != reset.map(path) {
+        if route(Launch).map(path) != route(Reset).map(path) {
             return Err(invalid_floorplan(format!(
                 "child `{instance}` Launch and Reset routes must be identical",
             )));
         }
 
-        let reset_latency = pipeline_latency(reset)?;
-        let completion_latency = pipeline_latency(completion)?;
+        let reset_latency = pipeline_latency(route(Reset))?;
+        let completion_latency = pipeline_latency(route(Completion))?;
         max_reset_latency = max_reset_latency.max(reset_latency);
         flush_cycles = flush_cycles.max(reset_latency.checked_add(completion_latency).ok_or_else(
             || {
@@ -637,7 +630,7 @@ fn build_child_plan<'a>(
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
-    let mut next_lsb: u32 = if signals.is_autorun { 1 } else { 2 };
+    let mut next_lsb = invocation.launch_header_width();
     let mut fields = Vec::new();
     source.drive(interfaces, child_name, &signals, |output, source, width| {
         let width = width.launch(child_name)?;
@@ -659,9 +652,7 @@ fn build_child_plan<'a>(
         signals,
         launch_width: next_lsb,
         payload: fields,
-        launch: None,
-        reset: None,
-        completion: None,
+        routes: Default::default(),
     })
 }
 
@@ -704,15 +695,11 @@ impl ChildControlPlan<'_> {
         &self,
         module: &mut Declarations<'_>,
         channel: ControlChannel,
-        input: &str,
-        output: &str,
+        global: &str,
+        local: &str,
     ) {
-        let (route, width) = match channel {
-            ControlChannel::Launch => (self.launch, self.launch_width),
-            ControlChannel::Reset => (self.reset, 1),
-            ControlChannel::Completion => (self.completion, 1),
-        };
-        let Some(route) = route else {
+        let (input, output, width) = channel.connection(global, local, self.launch_width);
+        let Some(route) = self.routes[channel as usize] else {
             module.drive(output, Expr::ident(input));
             return;
         };

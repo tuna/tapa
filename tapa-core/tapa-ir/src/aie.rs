@@ -1393,7 +1393,8 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         };
                         // Inlining propagates detach to every lifted child.
                         // Only a call reaching the array affects its lifetime.
-                        expanded.run_forever |= child.aie && calls.iter().any(|c| c.step < 0);
+                        expanded.run_forever |=
+                            child.aie && calls.iter().any(TaskInstance::is_autorun);
                         empty = empty && calls.iter().all(|c| c.step <= 0 && child.skips_body(c));
                         below.pl |= child.pl;
                         below.aie |= child.aie;

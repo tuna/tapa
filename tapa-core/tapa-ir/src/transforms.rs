@@ -479,7 +479,7 @@ fn expand(
                 .push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
                     args: scoped_args(inner_instance, global, &instance.args, |_, _| true)?,
-                    step: if instance.step < 0 {
+                    step: if instance.is_autorun() {
                         -1
                     } else {
                         inner_instance.step

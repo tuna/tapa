@@ -17,7 +17,6 @@ use crate::graph::floor_graph::{
     PlacementEdge, Stream, Vertex,
 };
 
-use super::control_channels;
 use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus};
 
 /// Share declaration lookups across stream, memory and control connections.
@@ -335,12 +334,8 @@ impl FloorGraphBuilder<'_> {
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
             let canonical = &self.vertices[child].name;
             let launch_width = self.control_launch_width(definition, instance, canonical)?;
-            for channel in control_channels(instance) {
-                let (src, dst, width) = match channel {
-                    ControlChannel::Launch => (global, child, launch_width),
-                    ControlChannel::Reset => (global, child, 1),
-                    ControlChannel::Completion => (child, global, 1),
-                };
+            for channel in instance.control_channels() {
+                let (src, dst, width) = channel.connection(global, child, launch_width);
                 self.add_placement_width(src, dst, width).ok_or_else(|| {
                     GraphError::ControlWidthOverflow {
                         instance: self.vertices[child].name.clone(),
@@ -385,7 +380,7 @@ impl FloorGraphBuilder<'_> {
         instance: &tapa_ir::TaskInstance,
         instance_name: &str,
     ) -> Result<u32, GraphError> {
-        let mut width = if instance.step < 0 { 1_u32 } else { 2_u32 };
+        let mut width = instance.launch_header_width();
         let metadata = |port: &str, detail| GraphError::ScalarMetadata {
             instance: instance_name.to_owned(),
             port: port.to_owned(),

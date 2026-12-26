@@ -8,6 +8,7 @@ use serde::de::{self, value};
 use serde::{Deserialize, Serialize};
 
 use crate::port::ArgCategory;
+use crate::ControlChannel;
 
 /// A constant's converted bits, sized to the child port's width.
 ///
@@ -147,6 +148,26 @@ pub struct TaskInstance {
 }
 
 impl TaskInstance {
+    /// A negative invocation step selects a detached child.
+    #[must_use]
+    pub const fn is_autorun(&self) -> bool {
+        self.step < 0
+    }
+
+    /// Launch always carries start. A joined child also receives release.
+    #[must_use]
+    pub fn launch_header_width(&self) -> u32 {
+        1 + u32::from(!self.is_autorun())
+    }
+
+    /// Forward channels in placement order, followed by a joined child's return.
+    pub fn control_channels(&self) -> impl Iterator<Item = ControlChannel> {
+        let joined = !self.is_autorun();
+        ControlChannel::ALL
+            .into_iter()
+            .filter(move |&channel| joined || channel != ControlChannel::Completion)
+    }
+
     /// Return the explicit instance name, or `{definition_name}_{index}`
     /// when the invoke was written without a name.
     #[must_use]

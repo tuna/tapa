@@ -25,14 +25,14 @@ impl InstanceSignals<'_> {
         completion: Expr,
     ) -> ModuleInstance {
         let joined = |value| {
-            if self.is_autorun {
+            if self.invocation.is_autorun() {
                 Expr::lit("1'b0")
             } else {
                 value
             }
         };
         ModuleInstance::new("tapa_local_controller", name)
-            .with_params(vec![ParamArg::int("AUTORUN", self.is_autorun)])
+            .with_params(vec![ParamArg::int("AUTORUN", self.invocation.is_autorun())])
             .with_ports(vec![
                 passthrough(HANDSHAKE_CLK),
                 PortArg::signal("reset_n", reset_n),

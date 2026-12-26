@@ -460,7 +460,7 @@ impl ControlSource<'_, '_> {
         mut emit: impl FnMut(String, Expr, ControlWidth<'_>) -> Result<(), CodegenError>,
     ) -> Result<(), CodegenError> {
         let pins = interfaces.get(child);
-        for (port, arg) in instance.args {
+        for (port, arg) in &instance.invocation.args {
             let declaration = interfaces.declarations.port(child, port);
             if arg.cat.is_scalar() {
                 let driver = match &arg.arg {

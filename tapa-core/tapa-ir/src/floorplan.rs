@@ -512,6 +512,20 @@ pub enum ControlChannel {
 }
 
 impl ControlChannel {
+    /// All control channels in placement order.
+    pub const ALL: [Self; 3] = [Self::Launch, Self::Reset, Self::Completion];
+
+    /// Source, destination and bit count for a pair of vertices, slots or RTL signals.
+    /// The Launch width includes the invocation header and all payload fields.
+    #[must_use]
+    pub fn connection<T>(self, global: T, child: T, launch_width: u32) -> (T, T, u32) {
+        match self {
+            Self::Launch => (global, child, launch_width),
+            Self::Reset => (global, child, 1),
+            Self::Completion => (child, global, 1),
+        }
+    }
+
     /// Stable short name used in generated control-pipeline hierarchy.
     #[must_use]
     pub const fn rtl_name(self) -> &'static str {

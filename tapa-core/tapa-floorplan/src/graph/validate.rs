@@ -13,7 +13,6 @@ use tapa_ir::{
     scope_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, PortBinding,
 };
 
-use super::control_channels;
 use crate::graph::floor_graph::{
     CoLocatedInstance, ControlInterface, ExpectedMemoryEndpoint, GraphError, MemoryInterface,
     Vertex, CONTROL_S_AXI_INSTANCE,
@@ -74,7 +73,7 @@ pub(super) fn generated_aliases(
         let local = local_controller_instance_name(canonical);
         occupied.claim(local.clone(), NameOwner::Local(canonical))?;
         alias(local, child);
-        for channel in control_channels(instance) {
+        for channel in instance.control_channels() {
             occupied.claim(
                 control_pipeline_instance_name(canonical, channel),
                 NameOwner::Control(channel, canonical),

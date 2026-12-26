@@ -15,14 +15,3 @@ pub use floor_graph::{
     AxiNet, ControlInterface, ControlNet, FloorGraph, GraphError, MemoryInterface, PlacementEdge,
     Stream, Vertex,
 };
-
-/// The control routes in placement order. A detached task never reports
-/// completion, so it has neither a return net nor a pipeline of that name.
-fn control_channels(
-    instance: &tapa_ir::TaskInstance,
-) -> impl Iterator<Item = tapa_ir::ControlChannel> {
-    use tapa_ir::ControlChannel::{Completion, Launch, Reset};
-    [Launch, Reset]
-        .into_iter()
-        .chain((instance.step >= 0).then_some(Completion))
-}

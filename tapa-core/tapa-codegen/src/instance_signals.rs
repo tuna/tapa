@@ -1,8 +1,6 @@
 //! Handshake and control signals for task instances.
 
-use std::collections::BTreeMap;
-
-use tapa_ir::{Arg, TaskInstance};
+use tapa_ir::TaskInstance;
 use tapa_protocol::{HANDSHAKE, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::port::{Direction, Port};
@@ -18,12 +16,10 @@ pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
 pub struct InstanceSignals<'a> {
     instance_name: String,
     wire_base: String,
-    pub is_autorun: bool,
-    pub(crate) args: &'a BTreeMap<String, Arg>,
+    pub invocation: &'a TaskInstance,
 }
 
 impl<'a> InstanceSignals<'a> {
-    /// A negative invocation step selects a detached child.
     pub fn for_invocation(logical_name: &str, invocation: &'a TaskInstance, prefix: &str) -> Self {
         let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
@@ -36,8 +32,7 @@ impl<'a> InstanceSignals<'a> {
         Self {
             instance_name,
             wire_base,
-            is_autorun: invocation.step < 0,
-            args: &invocation.args,
+            invocation,
         }
     }
 
@@ -46,7 +41,7 @@ impl<'a> InstanceSignals<'a> {
     pub fn private_name(&self, mut name: String) -> String {
         while name
             .strip_prefix(&self.wire_base)
-            .and_then(|key| self.args.get(key))
+            .and_then(|key| self.invocation.args.get(key))
             .is_some_and(|arg| arg.cat.is_scalar())
         {
             name.push('_');
@@ -79,11 +74,11 @@ impl<'a> InstanceSignals<'a> {
 
     /// Only a joined invocation reports completion to its parent.
     pub fn completion(&self) -> Option<String> {
-        (!self.is_autorun).then(|| self.name("is_done"))
+        (!self.invocation.is_autorun()).then(|| self.name("is_done"))
     }
 
     pub fn handshake(&self) -> &'static [&'static str] {
-        if self.is_autorun {
+        if self.invocation.is_autorun() {
             &[HANDSHAKE_START, HANDSHAKE_READY]
         } else {
             &HANDSHAKE
@@ -117,16 +112,16 @@ mod tests {
 
     impl InstanceSignals<'static> {
         pub fn new(logical_name: &str, is_autorun: bool) -> Self {
-            static EMPTY: TaskInstance = TaskInstance {
-                name: None,
-                args: BTreeMap::new(),
-                step: 0,
-                position: 0,
-            };
-            Self {
-                is_autorun,
-                ..Self::for_invocation(logical_name, &EMPTY, "")
+            const fn call(step: i64) -> TaskInstance {
+                TaskInstance {
+                    name: None,
+                    args: std::collections::BTreeMap::new(),
+                    step,
+                    position: 0,
+                }
             }
+            static CALLS: [TaskInstance; 2] = [call(0), call(-1)];
+            Self::for_invocation(logical_name, &CALLS[usize::from(is_autorun)], "")
         }
     }
 
