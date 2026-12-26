@@ -12,10 +12,9 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use super::instance::{child_memory_lanes, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
-use crate::passes::fifos::fifo_base;
 use crate::passes::{
     add_wire, controllers::GlobalController, passthrough, register, AxiPipeline, ControlSource,
-    LocalControl, TaskControl, WirePrefixes,
+    LocalControl, TaskControl, WireNames,
 };
 use crate::rtl_state::MMapConnection;
 use crate::state::Interfaces;
@@ -23,7 +22,7 @@ use crate::state::Interfaces;
 /// Wire the child instances and finish the local FSM when present.
 pub fn connect(
     interfaces: &Interfaces<'_>,
-    (task_name, wires): (&str, &WirePrefixes),
+    (task_name, wires): (&str, &WireNames),
     connections: &BTreeMap<String, MMapConnection>,
     mut parent: Option<&mut Declarations<'_>>,
     mut control: TaskControl<'_>,
@@ -39,7 +38,7 @@ pub fn connect(
         .values()
         .flat_map(MMapConnection::slave_bindings)
         .collect();
-    for (child_name, idx, instance) in task.invocations() {
+    for (ordinal, (child_name, idx, instance)) in task.invocations().enumerate() {
         let name = instance.canonical_name(child_name, idx);
         let local;
         let bind = |sig| ChildInstance {
@@ -54,24 +53,16 @@ pub fn connect(
                 (bind(signals), reset_n)
             }
             TaskControl::Local(controller) => {
-                local = InstanceSignals::for_invocation(&name, instance, &wires.child);
+                local = InstanceSignals::for_invocation(&name, instance, (&wires.prefix, ordinal));
                 let inst = bind(&local);
                 controller.wire_child(parent.as_deref_mut(), &inst, source, interfaces)?;
                 (inst, None)
             }
         };
         if let Some((parent, ports)) = parent.as_deref_mut().zip(ports) {
-            let source = |name: &str, frame: bool| {
-                if let Some(fifo) = task
-                    .fifos
-                    .get(name)
-                    .filter(|f| interfaces.owns_fifo(task_name, f))
-                {
-                    StreamSource::Fifo(match wires.streams.get(name) {
-                        Some(private) => private.stream.clone(),
-                        None if frame => name.to_owned(),
-                        None => fifo_base(ports, name, fifo),
-                    })
+            let source = |name: &str| {
+                if let Some(channel) = wires.streams.get(name) {
+                    StreamSource::Fifo(&channel.stream)
                 } else if task_name == graph.top {
                     StreamSource::Kernel(ports)
                 } else {
@@ -144,8 +135,8 @@ impl LocalControl<'_> {
             if let Some(module) = parent.as_deref_mut() {
                 module.add_signal(Signal::new(&output, Wire, width.clone()))?;
             }
-            let input = sig.private_name([output.as_str(), "_in"].concat());
-            let storage = sig.private_name([output.as_str(), "_reg"].concat());
+            let input = [output.as_str(), "_in"].concat();
+            let storage = [output.as_str(), "_reg"].concat();
             self.fsm
                 .add_port(Port::new(&input, Direction::Input, width.clone()))?;
             self.instance.ports.push(PortArg::new(&input, driver));

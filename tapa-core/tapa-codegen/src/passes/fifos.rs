@@ -118,20 +118,19 @@ pub(super) fn add_plio_adapter<'a>(
     mm: &mut Declarations<'_>,
     source: &ModulePorts<'_>,
     name: &'a str,
-    wires: &'a super::WirePrefixes,
+    wires: &'a super::WireNames,
 ) -> Result<&'a str, CodegenError> {
     let port = source
         .declaration(name)
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let input = port.cat.is_input_stream();
-    let private = wires.streams.get(name);
-    let stream = private.map_or(name, |p| p.stream.as_str());
+    let stream = wires.streams.get(name).map_or(name, |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
     for (wire, bits) in stream_wires(stream, width, stream_ports(!input)) {
         mm.require_wire(wire, bits)?;
     }
     let beat = port.plio_axis_width();
-    let adapter = axis_adapter(mm, (name, private), port.width, input, beat)?;
+    let adapter = axis_adapter(mm, (name, stream), port.width, input, beat)?;
     mm.add_private_instance(adapter);
     Ok(stream)
 }
@@ -140,7 +139,7 @@ pub(super) fn add_plio_adapter<'a>(
 /// order. The adapter's FIFO carries payload bits plus end-of-transmission.
 fn axis_adapter(
     mm: &mut Declarations<'_>,
-    (name, private): (&str, Option<&super::PrivateStream>),
+    (name, stream_base): (&str, &str),
     width: u32,
     input: bool,
     plio_beat: Option<u32>,
@@ -187,9 +186,8 @@ fn axis_adapter(
             Expr::lit(format!("{bytes}'b{}", "1".repeat(bytes as usize))),
         );
     }
-    let stream = private.map_or(name, |p| p.stream.as_str());
     let stream = stream_signals(stream_prefix, stream_ports(!input)).map(|(name, pin)| {
-        let signal = Expr::ident(format!("{stream}{}", pin.suffix));
+        let signal = Expr::ident(format!("{stream_base}{}", pin.suffix));
         // Mark every outgoing PLIO element in the adapter FIFO so TLAST
         // fires on its final beat. Earlier TLAST halts a 128-bit core read.
         let value = if plio && !input && pin.is_data {
@@ -204,9 +202,7 @@ fn axis_adapter(
     if axis_width < width {
         params.push(ParamArg::int("AXIS_WIDTH", axis_width));
     }
-    let adapter = private
-        .and_then(|p| p.adapter.clone())
-        .unwrap_or_else(|| format!("{}{name}", super::AXIS_ADAPTER));
+    let adapter = format!("{stream_base}_axis");
     let mut adapter = super::clocked(module, adapter, "reset").with_params(params);
     if input {
         adapter.ports.extend(axis);
@@ -224,7 +220,7 @@ fn axis_adapter(
 pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
-    (task_name, aliases): (&str, &super::WirePrefixes),
+    (task_name, aliases): (&str, &super::WireNames),
     streams: super::Streams<'a>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
@@ -269,7 +265,7 @@ pub(super) fn instantiate_fifos<'a>(
         if let Some(mm) = parent.as_deref_mut() {
             let alias = private.map(|p| p.stream.as_str());
             let owner = private
-                .filter(|p| p.storage)
+                .filter(|p| p.rename_storage)
                 .map_or(name, |p| p.stream.as_str());
             let names = (owner, alias);
             if let Some(channel) = &frame {
@@ -390,10 +386,10 @@ pub(super) fn stream_wires<'a>(
     stream_signals(name, pins).map(move |(wire, pin)| (wire, pin.width(width)))
 }
 
-/// Connect a reported group directly. Without a report, local wires
-/// are safe unless HLS collapsed an array or occupied the same stem.
-/// Otherwise `q[0]` and `q_0` can both end up on the `q_0` wires.
-pub(super) fn fifo_base(
+/// Prefer the reported group. Resolve collapsed arrays or occupied stems
+/// by the data pin. Otherwise preserve the graph-width wires between
+/// the child and an HLS group with an infix such as `_s`.
+fn fifo_base(
     source: &ModulePorts<'_>,
     name: &str,
     fifo: &tapa_ir::InterconnectDefinition,
@@ -404,7 +400,7 @@ pub(super) fn fifo_base(
     let base = tapa_ir::port::sanitize_array_name(name);
     let pins = stream_ports(fifo.consumed_by.is_none());
     let occupied = || stream_signals(&base, pins).any(|(wire, _)| source.pin(&wire).is_some());
-    if fifo.depth.is_some() || (source.singleton(name).is_none() && !occupied()) {
+    if source.singleton(name).is_none() && !occupied() {
         return base;
     }
     let data = pins[0].suffix;
@@ -412,6 +408,23 @@ pub(super) fn fifo_base(
         .stream(name, data, false)
         .and_then(|pin| identifier(&pin.name).strip_suffix(data))
         .map_or(base, str::to_owned)
+}
+
+/// Only a complete group can serve as the child wires. A mixed or
+/// partial group can leave a scalar on one of the natural spellings.
+pub(super) fn direct_port(
+    source: &ModulePorts<'_>,
+    name: &str,
+    fifo: &tapa_ir::InterconnectDefinition,
+) -> bool {
+    let base = fifo_base(source, name, fifo);
+    let pins = stream_ports(fifo.consumed_by.is_none());
+    pins.iter().all(|pin| {
+        source
+            .stream(name, pin.suffix, false)
+            .and_then(|port| identifier(&port.name).strip_suffix(pin.suffix))
+            == Some(base.as_str())
+    })
 }
 
 /// Bind the element side of an external stream to its HLS spelling and,
@@ -432,7 +445,9 @@ fn connect_external(
         return Ok(None);
     };
     let physical = fifo_base(source, name, fifo.definition);
-    let base = private.map_or(physical.as_str(), |p| p.stream.as_str());
+    let base = private
+        .filter(|p| !p.direct_port)
+        .map_or(physical.as_str(), |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
     // A forwarded port still checks the original HLS pins, but its child
@@ -456,7 +471,7 @@ fn connect_external(
     }
     let beat = port.plio_axis_width();
     let adapter = axis
-        .then(|| axis_adapter(mm, (&physical, private), port.width, input, beat))
+        .then(|| axis_adapter(mm, (&physical, base), port.width, input, beat))
         .transpose()?;
     if fifo.frame.is_some() {
         let frame = rtl_array_name(private.map_or(name, |p| p.stream.as_str()));
@@ -560,7 +575,7 @@ mod tests {
         let mut mm = MutableModule::from_parsed(
             tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
         );
-        axis_adapter(&mut mm.declarations(), (name, None), width, input, None)
+        axis_adapter(&mut mm.declarations(), (name, name), width, input, None)
             .unwrap()
             .to_string()
     }
@@ -570,10 +585,10 @@ mod tests {
         let header = r"module m #(parameter W=40)(input [W-1:0] \data_TDATA ); endmodule";
         let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
         let mut pins = mm.declarations();
-        axis_adapter(&mut pins, ("data", None), 33, true, None).unwrap();
+        axis_adapter(&mut pins, ("data", "data"), 33, true, None).unwrap();
         for (width, input) in [(41, true), (33, false)] {
             assert!(matches!(
-                axis_adapter(&mut pins, ("data", None), width, input, None),
+                axis_adapter(&mut pins, ("data", "data"), width, input, None),
                 Err(CodegenError::RtlBuilder(
                     BuilderError::ConflictingDeclaration { .. }
                 ))

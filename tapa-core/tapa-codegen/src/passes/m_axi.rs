@@ -15,7 +15,7 @@ use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
 
-use super::{child_memory_interface, ModulePorts, WirePrefixes};
+use super::{child_memory_interface, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
 
@@ -112,64 +112,9 @@ pub(crate) fn wire_prefix(name: &str) -> String {
     master_pin(&rtl_array_name(name), "")
 }
 
-const RAW_ADDRESS_SUFFIX: &str = "_raw";
-const PRIVATE_SUFFIX: &str = "_tapa";
-
-impl WirePrefixes {
-    // Indexed masters end in `_<index>`, never `_s<index>` or `_ring`.
-    pub(super) fn reserve_master(&mut self, name: &str) {
-        if name.contains("_s") || name.ends_with("_ring") {
-            self.reserved_axi.insert(wire_prefix(name));
-        }
-    }
-
-    // A raw address or bridge instance can move independently. For a
-    // compact pin, reserve its entire bus so all related names move.
-    pub(super) fn reserve_axi(&mut self, name: &str) {
-        let slave = name.contains("_s");
-        if !slave && !name.ends_with(RAW_ADDRESS_SUFFIX) && !name.ends_with(PRIVATE_SUFFIX) {
-            return;
-        }
-        let stem = name.trim_end_matches(PRIVATE_SUFFIX);
-        let claim = if stem.ends_with("__m_axi") || stem.ends_with(RAW_ADDRESS_SUFFIX) {
-            Some(name)
-        } else if slave && name.starts_with(M_AXI_PREFIX) {
-            tapa_protocol::m_axi_compact_suffixes().find_map(|s| name.strip_suffix(s))
-        } else {
-            None
-        };
-        self.reserved_axi.extend(claim.map(str::to_owned));
-    }
-
-    pub(super) fn private_axi(&self, mut name: String) -> String {
-        while self.reserved_axi.contains(&name) {
-            name.push_str(PRIVATE_SUFFIX);
-        }
-        name
-    }
-
+impl WireNames {
     pub(super) fn slave(&self, arg: &str, idx: usize) -> String {
-        self.private_axi(format!("{M_AXI_PREFIX}{}_s{idx}", rtl_array_name(arg)))
-    }
-
-    /// Resolve each bus once for master, crossbar and child wiring. The catalog
-    /// and connection keys retain logical argument names.
-    pub(super) fn lower_masters(
-        &mut self,
-        connections: &mut BTreeMap<String, MMapConnection>,
-        source: &ModulePorts<'_>,
-    ) {
-        for conn in connections.values_mut() {
-            let bus = source.controls.memory(&conn.arg_name);
-            if bus != conn.arg_name {
-                conn.arg_name = bus.into_owned();
-            }
-            // A sparse graph can infer this public master from the child
-            // even when neither the signature nor the shell declares it.
-            if !conn.geometry.is_hmap() {
-                self.reserve_master(&conn.arg_name);
-            }
-        }
+        format!("{}bus_slave_{}_s{idx}", self.prefix, rtl_array_name(arg))
     }
 }
 
@@ -237,7 +182,7 @@ fn add_crossbar(
     conn: &MMapConnection,
     masters: &[Cow<'_, str>],
     controls: Option<&ModulePorts<'_>>,
-    wires: &WirePrefixes,
+    wires: &WireNames,
 ) -> Result<(), BuilderError> {
     let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
     let mut core =
@@ -249,7 +194,7 @@ fn add_crossbar(
         let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
             return Ok(signal);
         };
-        let raw = wires.private_axi([signal.as_str(), RAW_ADDRESS_SUFFIX].concat());
+        let raw = format!("{}bus_raw_{signal}", wires.prefix);
         super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
         let wire = Expr::ident(&raw);
         let local = if width < AXI_ADDR_WIDTH {
@@ -386,7 +331,7 @@ pub(super) fn add_m_axi_and_crossbars(
     module: &mut Declarations<'_>,
     mmap_conns: &BTreeMap<String, MMapConnection>,
     controls: Option<&ModulePorts<'_>>,
-    wires: &WirePrefixes,
+    wires: &WireNames,
 ) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
         let masters = master_ports(conn);
@@ -439,8 +384,11 @@ mod tests {
     fn check_crossbar(conn: &MMapConnection, expected: &[&str]) -> String {
         let mut module = empty_module();
         let masters = master_ports(conn);
-        let reserved = WirePrefixes::default();
-        add_crossbar(&mut module.declarations(), conn, &masters, None, &reserved).unwrap();
+        let wires = WireNames {
+            prefix: "__tapa_".into(),
+            ..WireNames::default()
+        };
+        add_crossbar(&mut module.declarations(), conn, &masters, None, &wires).unwrap();
         let text = module.emit().unwrap();
         for field in expected {
             assert!(text.contains(field), "{field} missing from {text}");
@@ -526,11 +474,11 @@ mod tests {
         check_crossbar(
             &conn,
             &[
-                "wire [63:0] m_axi_mem_s0_ARADDR;",
-                "wire [63:0] m_axi_mem_s0_AWADDR;",
-                "wire [511:0] m_axi_mem_s0_WDATA;",
-                "wire [63:0] m_axi_mem_s0_WSTRB;",
-                "wire m_axi_mem_s0_RID;",
+                "wire [63:0] __tapa_bus_slave_mem_s0_ARADDR;",
+                "wire [63:0] __tapa_bus_slave_mem_s0_AWADDR;",
+                "wire [511:0] __tapa_bus_slave_mem_s0_WDATA;",
+                "wire [63:0] __tapa_bus_slave_mem_s0_WSTRB;",
+                "wire __tapa_bus_slave_mem_s0_RID;",
             ],
         );
     }
@@ -541,10 +489,10 @@ mod tests {
         check_crossbar(
             &conn,
             &[
-                "wire [1:0] m_axi_mem_s1_ARID;",
-                "wire m_axi_mem_s1_ARVALID;",
-                "wire m_axi_mem_s1_AWVALID;",
-                "wire [31:0] m_axi_mem_s1_WDATA;",
+                "wire [1:0] __tapa_bus_slave_mem_s1_ARID;",
+                "wire __tapa_bus_slave_mem_s1_ARVALID;",
+                "wire __tapa_bus_slave_mem_s1_AWVALID;",
+                "wire [31:0] __tapa_bus_slave_mem_s1_WDATA;",
             ],
         );
     }
@@ -597,9 +545,9 @@ mod tests {
         check_crossbar(
             &conn,
             &[
-                ".m_axi_araddr({m_axi_mat_a_1_ARADDR_raw, m_axi_mat_a_0_ARADDR_raw})",
+                ".m_axi_araddr({__tapa_bus_raw_m_axi_mat_a_1_ARADDR, __tapa_bus_raw_m_axi_mat_a_0_ARADDR})",
                 ".M_BASE_ADDR({64'd65536, 64'd0})",
-                ".s_axi_araddr({m_axi_mat_a_s1_ARADDR, m_axi_mat_a_s0_ARADDR})",
+                ".s_axi_araddr({__tapa_bus_slave_mat_a_s1_ARADDR, __tapa_bus_slave_mat_a_s0_ARADDR})",
             ],
         );
     }
@@ -628,7 +576,7 @@ mod tests {
             &[
                 "axi_crossbar #(",
                 ".M_ADDR_WIDTH({1{32'd64}})",
-                ".s_axi_araddr({m_axi_mem_s1_ARADDR, m_axi_mem_s0_ARADDR})",
+                ".s_axi_araddr({__tapa_bus_slave_mem_s1_ARADDR, __tapa_bus_slave_mem_s0_ARADDR})",
                 ".m_axi_araddr(m_axi_mem_ARADDR)",
             ],
         );
@@ -651,7 +599,7 @@ mod tests {
             &[
                 ".M_ADDR_WIDTH({2{32'd12}})",
                 ".M_BASE_ADDR({64'd4096, 64'd0})",
-                ".m_axi_araddr({m_axi_mem_1_ARADDR_raw, m_axi_mem_0_ARADDR_raw})",
+                ".m_axi_araddr({__tapa_bus_raw_m_axi_mem_1_ARADDR, __tapa_bus_raw_m_axi_mem_0_ARADDR})",
             ],
         );
     }

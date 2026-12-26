@@ -17,7 +17,7 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
 use crate::passes::{
-    async_mmap, child_memory_interface, m_axi, passthrough, unused_peek, WirePrefixes,
+    async_mmap, child_memory_interface, m_axi, passthrough, unused_peek, WireNames,
 };
 use crate::rtl_state::{MMapConnection, MMapSlave};
 use crate::state::ModulePorts;
@@ -26,7 +26,7 @@ use crate::state::ModulePorts;
 /// validated M-AXI connection. Only shared buses need ID adaptation.
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
-    wires: &'a WirePrefixes,
+    wires: &'a WireNames,
     interface: Cow<'a, str>,
     prefix: String,
     data_width: u32,
@@ -36,7 +36,7 @@ pub(super) struct ChildMmap<'a> {
 pub(super) fn child_memory_lanes<'a, 'rtl>(
     (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
-    wires: &'a WirePrefixes,
+    wires: &'a WireNames,
     child: Option<&'a ModulePorts<'rtl>>,
 ) -> impl Iterator<Item = ChildMmap<'a>> + use<'a, 'rtl> {
     let parent = conn.arg_name.as_str();
@@ -70,7 +70,7 @@ pub(super) struct ChildInstance<'a, 'rtl> {
 /// Only a stream forwarded through an upper task can expose separate
 /// peek ports. A FIFO and a kernel input present one front element.
 pub(super) enum StreamSource<'a, 'rtl> {
-    Fifo(String),
+    Fifo(&'a str),
     Kernel(&'a ModulePorts<'rtl>),
     Forwarded(&'a ModulePorts<'rtl>),
 }
@@ -80,7 +80,7 @@ impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
         &self,
         parent: &mut Declarations<'_>,
         mut mmaps: impl FnMut(&'a str, &'a str) -> I,
-        source: impl Fn(&str, bool) -> StreamSource<'a, 'rtl>,
+        source: impl Fn(&'a str) -> StreamSource<'a, 'rtl>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
     ) -> Result<ModuleInstance, tapa_rtl::BuilderError> {
@@ -106,7 +106,7 @@ impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
                         port,
                         wire,
                         arg.cat,
-                        &source(wire, frame),
+                        &source(wire),
                         self.ports,
                         frame,
                     );
@@ -147,7 +147,7 @@ fn add_stream_portargs(
     for pin in stream_ports(output) {
         let suffix = pin.suffix;
         let signal = match source {
-            StreamSource::Fifo(base) => format!("{base}{suffix}"),
+            StreamSource::Fifo(base) => format!("{}{suffix}", rtl_array_name(base)),
             StreamSource::Kernel(module) | StreamSource::Forwarded(module) => {
                 stream_signal(Some(module), parent, suffix)
             }
@@ -214,8 +214,7 @@ impl ChildMmap<'_> {
                 let Some(module) = child.ports else {
                     return Ok(());
                 };
-                let base = async_mmap::bridge_base_from_m_axi_prefix(&self.prefix);
-                let wires = self.wires.bridge_base(base, false);
+                let wires = async_mmap::bridge_wires(&self.prefix, &self.wires.prefix);
                 if let Some(bridge) = async_mmap::connect_child(
                     module,
                     child_port,
@@ -226,19 +225,24 @@ impl ChildMmap<'_> {
                 ) {
                     // Shared slaves own a bridge each. Direct bridges keep the
                     // top port's identity even when their wires are routed.
-                    let (bus, width) = self
-                        .shared_ids
-                        .map_or((self.parent, tapa_protocol::AXI_ID_WIDTH), |(wire, _)| {
-                            (base, wire)
-                        });
-                    let mut name = tapa_ir::async_mmap_bridge_instance_name(bus);
-                    if self.shared_ids.is_some() {
-                        name = self.wires.private_axi(name);
-                    }
+                    let (bus, direct, width) = if let Some((wire, _)) = self.shared_ids {
+                        (
+                            self.prefix.as_str(),
+                            Cow::Borrowed(self.prefix.as_str()),
+                            wire,
+                        )
+                    } else {
+                        (
+                            self.parent,
+                            Cow::Owned(m_axi::wire_prefix(self.parent)),
+                            tapa_protocol::AXI_ID_WIDTH,
+                        )
+                    };
+                    let name = tapa_ir::async_mmap_bridge_instance_name(bus);
                     bridge.instantiate(
                         parent,
                         &wires,
-                        bus,
+                        &direct,
                         Some((&self.prefix, width)),
                         name,
                         reset.clone(),

@@ -169,13 +169,11 @@ from proving a tie-off. Missing activity pins keep the channel live.
 Editing a local copy of each upper task keeps wiring independent of
 emission order and repeated generation.
 
-A bridge normally connects to its user through wires such as
-`mem_read_addr__din`. A scalar, child instance or local stream can
-already own those names. In that case the compiler moves the whole
-FIFO bundle to a private prefix shared by both ends. A ring mover also
-gets separate FIFO wires when an ordinary memory has the same name
-as the mover, such as `out_ring` for a ring on `out`. The public AXI
-interfaces and bridge instance names stay unchanged.
+Each async bridge and its user share one set of private FIFO wires.
+An ordinary memory named `out_ring` and the ring mover for `out` have
+separate bundles. A direct bridge keeps the instance name used by XDC,
+even when the AXI data path goes through a pipeline. On a shared master,
+each bridge takes its crossbar slave's private name.
 
 The `async_mmap` bridge transfers one element per AXI beat. The three-bit
 `ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
@@ -283,8 +281,10 @@ the expected directions can replace the original FIFO. In native HLS,
 the primary for `q[0]` prefers the bare indexed stem `q_0`.
 A separate stream named `q_0` uses `q_0_s`, in either declaration order.
 A one-channel array uses the unindexed group when present. External
-streams use their physical group directly for these collapsed arrays
-or when a header pin occupies a local wire name. Peek lookup prefers
+streams can use a complete physical group directly. When HLS supplies
+`in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
+through private wires. A scalar called `in_read` stays independent.
+Peek lookup prefers
 the stream's own name before aliases such as `q_s_peek`, which can
 belong to a stream named `q_s`.
 The peek for `q[0]` and the primary for `q_peek[0]` can both request
@@ -292,36 +292,33 @@ The peek for `q[0]` and the primary for `q_peek[0]` can both request
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also
 serve as another stream's peek.
 
-Private child, control and AXI wires use distinct prefixes when their names
-overlap each other or source declarations. Physical instance names must
-be nonempty and match the floorplan and XDC. Omit a saved call's `name`
-to use the default instance name. RTL uses escaped identifiers for instance
-names that begin with `$` or match a literal token in the SystemVerilog
-grammar. Escaping preserves the physical name. A conflicting declaration
-is an RTL error.
+Each parent reserves one prefix for private RTL names. It starts with
+`__tapa_` and adds underscores until it is distinct from declarations,
+child bindings and instance names. Separate roles identify child signals,
+distributed controls, buses, FIFO bundles and ring completion. For
+example, `__tapa_i0_ap_start` starts the first invocation. The ordinal
+follows invocation order or, in a flattened hierarchy, the original
+non-root occurrences. Scalar and address wires have distinct suffixes.
+Private names may change when an unrelated declaration changes.
 
-A local stream keeps its storage instance name, such as `q_0_fifo` for
-`q[0]`. If a task input, retained declaration or child instance already
-owns a stream pin such as `q_0_write`, both ends and the storage use a
-private prefix for all six data and handshake wires. For a frame channel,
-the same rule covers its frame views and any copy stream between routed
-banks. A separate FIFO such as `q_w_acquire` cannot share the writer's
-bank tokens. A FIFO named `q_send` keeps its own data and handshake even
-when `q` uses a routed copy. These groups remain distinct when both
-already need private wires. The placement targets `q_send`, `q_recv`
-and `q_send_fifo` keep their names. A top-level stream named `q_send`
-also keeps a separate data path, even when HLS spells its pins
-`q_send_s_*`. On an HLS frame port, the public element interface only
-supplies its own side of the channel. A scalar named `out_w_buf_we0`
-can coexist with the writer's private frame strobe. The storage keeps
-its placement name `out_fifo` when only wires need to move.
+Physical instance names must be nonempty and match the floorplan and
+XDC. Omit a saved call's `name` for the default. RTL escapes names that
+start with `$` or match a literal token in the SystemVerilog grammar.
+Escaping preserves identity. A conflicting fixed declaration is an error.
 
-The local channel of a Vitis ring follows the same rule. The mover,
-storage and child use the same private wires for each element or frame
-release. If a scalar or child owns `out_drained`, the mover and controller
-share a private completion signal. An AI Engine ring also keeps its
-data and count PLIOs separate. The storage, mover, counter and public
-ports keep their names.
+Private FIFO bundles have their own ordinals in graph key order.
+For example, `__tapa_q0_read` reads the first private queue. Both
+endpoints and the storage share the bundle, including frame views and routed copy
+streams. A queue named `q_send` keeps its own handshake when `q` uses a
+routed copy. The placement targets `q_send`, `q_recv` and `q_send_fifo`
+keep their names. A frame port exposes only the element side of its
+channel. A scalar named `out_w_buf_we0` can coexist with the writer's
+private frame strobe and storage called `out_fifo`.
+
+A Vitis ring uses the same private signals for the mover, storage and
+child. The mover and controller share the completion wire even when a
+scalar or child owns `out_drained`. AI Engine rings also keep their data
+and count PLIOs separate.
 
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
@@ -332,16 +329,11 @@ streams but lacks that distinction for co-located storage.
 Each parent memory lists its child ports in graph argument order.
 Wiring follows that order and checks each instance and port against
 the plan. An `hmap` port consumes consecutive crossbar lanes.
-A public master, declared pin or task instance can already occupy a
-private slave name such as `mem_s0`. The slave appends `_tapa` until
-its whole bus is free. Its async bridge follows the bus name and adds
-its own suffix if its instance name is also taken. Each private `hmap`
-address wire, such as `m_axi_mem_0_ARADDR_raw`, follows the same suffix
-rule independently of the public master. This keeps scalar controls and
-the crossbar's unadjusted addresses on separate wires. Child bindings
-reserve generated masters even when the parent signature and original
-shell omit their declarations. Child scalars that would overlap a
-generated bus use the private child prefix.
+Each crossbar slave, pipeline and raw `hmap` address has a private name.
+For example, a scalar `m_axi_mem_0_ARADDR_raw` cannot drive the crossbar's
+address before the base offset is added. An implicit master introduced
+by a child binding keeps its public name even when the original shell
+omits it.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low
@@ -978,18 +970,10 @@ public arguments, including individual memory lanes.
 
 A lifted PLIO and a local queue can have distinct graph names but the
 same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become
-`x_0_mid`. Keep the AXIS interface and local queue names. In that case
-the adapter uses a private set of data and handshake wires shared with
-its child port or frame channel. For both ordinary AXIS ports and lifted
-PLIOs, a scalar or child instance can claim a data wire, a frame signal
-or the adapter instance name. The compiler resolves the FIFO bindings
-once to identify those signals. The RTL builder checks the final
-declarations and instances together. Only instances added through
-`Declarations::add_private_instance` can take another name. Codegen
-uses this for AXIS adapters without placement constraints. For example,
-storage for `tapa_axis_q` keeps `tapa_axis_q_fifo` when an AXIS port
-named `q_fifo` would give its adapter the same name. Child instances
-keep their graph names, regardless of emission order.
+`x_0_mid`. The PLIO retains its AXIS interface and the local queue keeps
+its storage instance. The adapter and its child or frame channel share
+a private FIFO bundle. The adapter's instance name comes from that bundle.
+The RTL builder checks the final declarations and instances together.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

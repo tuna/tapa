@@ -33,7 +33,10 @@ fn check_instance(
     let ports = child_rtl
         .as_ref()
         .map(|module| ModulePorts::new(module, None, None));
-    let wires = WirePrefixes::default();
+    let wires = WireNames {
+        prefix: "__tapa_".into(),
+        ..WireNames::default()
+    };
     let text = ChildInstance {
         child_name,
         ports: ports.as_ref(),
@@ -53,11 +56,10 @@ fn check_instance(
                 shared_ids: None,
             }]
         },
-        |name, _| {
-            parent.as_ref().map_or_else(
-                || StreamSource::Fifo(sanitize_array_name(name)),
-                StreamSource::Forwarded,
-            )
+        |name| {
+            parent
+                .as_ref()
+                .map_or_else(|| StreamSource::Fifo(name), StreamSource::Forwarded)
         },
         |_| false,
         (
@@ -84,9 +86,9 @@ fn build_child_instance_has_handshake_and_args() {
         None,
         &[
             "worker worker_0",
-            ".ap_start(worker_0__ap_start)",
-            ".ap_done(worker_0__ap_done)",
-            ".size(worker_0__size)",
+            ".ap_start(__tapa_i0_ap_start)",
+            ".ap_done(__tapa_i0_ap_done)",
+            ".size(__tapa_i0_size_arg)",
             "data_in_s_dout",
         ],
         &[],
@@ -296,12 +298,12 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
         ]),
         None,
         &[
-            ".mem_read_addr_s_din(chan_0_read_addr__din)",
-            ".mem_read_data_s_dout({1'b0, chan_0_read_data__dout})",
-            ".mem_read_data_peek_dout({1'b0, chan_0_read_data__dout})",
-            ".mem_write_resp_s_dout({1'b0, chan_0_write_resp__dout})",
-            ".mem_read_addr_offset(copy_0__mem_offset)",
-            ".mem_write_addr_offset(copy_0__mem_offset)",
+            ".mem_read_addr_s_din(__tapa_bus_async_chan_0_read_addr__din)",
+            ".mem_read_data_s_dout({1'b0, __tapa_bus_async_chan_0_read_data__dout})",
+            ".mem_read_data_peek_dout({1'b0, __tapa_bus_async_chan_0_read_data__dout})",
+            ".mem_write_resp_s_dout({1'b0, __tapa_bus_async_chan_0_write_resp__dout})",
+            ".mem_read_addr_offset(__tapa_i0_mem_offset)",
+            ".mem_write_addr_offset(__tapa_i0_mem_offset)",
         ],
         &[".m_axi_mem_"],
     );
@@ -316,7 +318,7 @@ fn build_child_instance_connects_async_mmap_slot_axi_ports() {
             Some(&[&format!("input wire [63:0] {pin}")]),
             None,
             &[
-                &format!(".{pin}(SLOT_X0Y2_SLOT_X0Y2_0__mem_Copy_0_offset)"),
+                &format!(".{pin}(__tapa_i0_mem_Copy_0_offset)"),
                 ".m_axi_mem_Copy_0_AWADDR(m_axi_chan_0_AWADDR)",
                 ".m_axi_mem_Copy_0_AWVALID(m_axi_chan_0_AWVALID)",
             ],
@@ -336,7 +338,7 @@ fn build_child_instance_uses_vitis_2025_offset_spelling_when_present() {
             "output wire [63:0] m_axi_mmap_AWADDR",
         ]),
         None,
-        &[".mmap_r(Mmap2Stream_0__mmap_offset)"],
+        &[".mmap_r(__tapa_i0_mmap_offset)"],
         &[".mmap_offset("],
     );
 }
@@ -368,7 +370,7 @@ fn build_child_instance_keeps_conventional_offset_spelling() {
             "output wire [63:0] m_axi_mmap_AWADDR",
         ]),
         None,
-        &[".mmap_offset(Mmap2Stream_0__mmap_offset)"],
+        &[".mmap_offset(__tapa_i0_mmap_offset)"],
         &[],
     );
 }

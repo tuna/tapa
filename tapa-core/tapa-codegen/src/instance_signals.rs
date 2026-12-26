@@ -20,15 +20,16 @@ pub struct InstanceSignals<'a> {
 }
 
 impl<'a> InstanceSignals<'a> {
-    pub fn for_invocation(logical_name: &str, invocation: &'a TaskInstance, prefix: &str) -> Self {
+    pub fn for_invocation(
+        logical_name: &str,
+        invocation: &'a TaskInstance,
+        (prefix, ordinal): (&str, usize),
+    ) -> Self {
         let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
-        let wire_base = if prefix.is_empty() {
-            [instance_name.as_str(), "__"].concat()
-        } else {
-            // Escaped bases must be prefix-free even for overlapping names.
-            format!("{prefix}{}_{instance_name}__", instance_name.len())
-        };
+        // Ordinals separate instances. The final suffix distinguishes
+        // handshake signals, scalar values, addresses and FSM stages.
+        let wire_base = [prefix, "i", &ordinal.to_string(), "_"].concat();
         Self {
             instance_name,
             wire_base,
@@ -36,36 +37,21 @@ impl<'a> InstanceSignals<'a> {
         }
     }
 
-    /// Scalar pins keep their declared spelling. Check each generated
-    /// suffix against the invocation itself, including any added underscores.
-    pub fn private_name(&self, mut name: String) -> String {
-        while name
-            .strip_prefix(&self.wire_base)
-            .and_then(|key| self.invocation.args.get(key))
-            .is_some_and(|arg| arg.cat.is_scalar())
-        {
-            name.push('_');
-        }
-        name
-    }
-
     /// The sanitized hierarchy name used by floorplans and constraints.
     pub fn instance_name(&self) -> &str {
         &self.instance_name
     }
 
-    /// A scalar such as `data_offset` owns its name even when the child
-    /// also has a memory interface named `data`.
     pub fn offset(&self, interface: &str) -> String {
-        self.private_name([self.wire_base.as_str(), interface, "_offset"].concat())
+        [self.wire_base.as_str(), interface, "_offset"].concat()
     }
 
     pub fn scalar_name(&self, port: &str) -> String {
-        [self.wire_base.as_str(), port].concat()
+        [self.wire_base.as_str(), port, "_arg"].concat()
     }
 
     pub fn name(&self, pin: &str) -> String {
-        self.private_name(self.scalar_name(pin))
+        [self.wire_base.as_str(), pin].concat()
     }
 
     pub fn expr(&self, pin: &str) -> Expr {
@@ -121,7 +107,11 @@ mod tests {
                 }
             }
             static CALLS: [TaskInstance; 2] = [call(0), call(-1)];
-            Self::for_invocation(logical_name, &CALLS[usize::from(is_autorun)], "")
+            Self::for_invocation(
+                logical_name,
+                &CALLS[usize::from(is_autorun)],
+                ("__tapa_", 0),
+            )
         }
     }
 

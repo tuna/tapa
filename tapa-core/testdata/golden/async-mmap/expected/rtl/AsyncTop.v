@@ -69,28 +69,28 @@ module AsyncTop #(
 );
 
 wire ap_rst;
-wire AsyncReader_0__ap_start;
-wire AsyncReader_0__ap_ready;
-wire AsyncReader_0__ap_done;
-wire AsyncReader_0__ap_idle;
-wire AsyncReader_0__is_done;
-wire [63:0] AsyncReader_0__mem_offset;
-wire [63:0] AsyncReader_0__n;
-wire [63:0] mem_read_addr__din;
-wire mem_read_addr__full_n;
-wire mem_read_addr__write;
-wire [31:0] mem_read_data__dout;
-wire mem_read_data__empty_n;
-wire mem_read_data__read;
-wire [63:0] mem_write_addr__din;
-wire mem_write_addr__full_n;
-wire mem_write_addr__write;
-wire [32:0] mem_write_data__din;
-wire mem_write_data__full_n;
-wire mem_write_data__write;
-wire [7:0] mem_write_resp__dout;
-wire mem_write_resp__empty_n;
-wire mem_write_resp__read;
+wire __tapa_i0_ap_start;
+wire __tapa_i0_ap_ready;
+wire __tapa_i0_ap_done;
+wire __tapa_i0_ap_idle;
+wire __tapa_i0_is_done;
+wire [63:0] __tapa_i0_mem_offset;
+wire [63:0] __tapa_i0_n_arg;
+wire [63:0] __tapa_bus_async_mem_read_addr__din;
+wire __tapa_bus_async_mem_read_addr__full_n;
+wire __tapa_bus_async_mem_read_addr__write;
+wire [31:0] __tapa_bus_async_mem_read_data__dout;
+wire __tapa_bus_async_mem_read_data__empty_n;
+wire __tapa_bus_async_mem_read_data__read;
+wire [63:0] __tapa_bus_async_mem_write_addr__din;
+wire __tapa_bus_async_mem_write_addr__full_n;
+wire __tapa_bus_async_mem_write_addr__write;
+wire [32:0] __tapa_bus_async_mem_write_data__din;
+wire __tapa_bus_async_mem_write_data__full_n;
+wire __tapa_bus_async_mem_write_data__write;
+wire [7:0] __tapa_bus_async_mem_write_resp__dout;
+wire __tapa_bus_async_mem_write_resp__empty_n;
+wire __tapa_bus_async_mem_write_resp__read;
 wire [63:0] mem_offset;
 wire [63:0] n;
 
@@ -144,46 +144,46 @@ async_mmap #(
   .m_axi_RREADY(m_axi_mem_RREADY),
   .m_axi_RRESP(m_axi_mem_RRESP),
   .m_axi_RVALID(m_axi_mem_RVALID),
-  .read_addr_din(mem_read_addr__din),
-  .read_addr_full_n(mem_read_addr__full_n),
-  .read_addr_write(mem_read_addr__write),
-  .read_data_dout(mem_read_data__dout),
-  .read_data_empty_n(mem_read_data__empty_n),
-  .read_data_read(mem_read_data__read),
-  .write_addr_din(mem_write_addr__din),
-  .write_addr_full_n(mem_write_addr__full_n),
-  .write_addr_write(mem_write_addr__write),
-  .write_data_din(mem_write_data__din[31:0]),
-  .write_data_full_n(mem_write_data__full_n),
-  .write_data_write(mem_write_data__write),
-  .write_resp_dout(mem_write_resp__dout),
-  .write_resp_empty_n(mem_write_resp__empty_n),
-  .write_resp_read(mem_write_resp__read)
+  .read_addr_din(__tapa_bus_async_mem_read_addr__din),
+  .read_addr_full_n(__tapa_bus_async_mem_read_addr__full_n),
+  .read_addr_write(__tapa_bus_async_mem_read_addr__write),
+  .read_data_dout(__tapa_bus_async_mem_read_data__dout),
+  .read_data_empty_n(__tapa_bus_async_mem_read_data__empty_n),
+  .read_data_read(__tapa_bus_async_mem_read_data__read),
+  .write_addr_din(__tapa_bus_async_mem_write_addr__din),
+  .write_addr_full_n(__tapa_bus_async_mem_write_addr__full_n),
+  .write_addr_write(__tapa_bus_async_mem_write_addr__write),
+  .write_data_din(__tapa_bus_async_mem_write_data__din[31:0]),
+  .write_data_full_n(__tapa_bus_async_mem_write_data__full_n),
+  .write_data_write(__tapa_bus_async_mem_write_data__write),
+  .write_resp_dout(__tapa_bus_async_mem_write_resp__dout),
+  .write_resp_empty_n(__tapa_bus_async_mem_write_resp__empty_n),
+  .write_resp_read(__tapa_bus_async_mem_write_resp__read)
 );
 
 AsyncReader AsyncReader_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(AsyncReader_0__ap_start),
-  .ap_done(AsyncReader_0__ap_done),
-  .ap_idle(AsyncReader_0__ap_idle),
-  .ap_ready(AsyncReader_0__ap_ready),
+  .ap_start(__tapa_i0_ap_start),
+  .ap_done(__tapa_i0_ap_done),
+  .ap_idle(__tapa_i0_ap_idle),
+  .ap_ready(__tapa_i0_ap_ready),
   .data_q_din(data_q_din),
   .data_q_full_n(data_q_full_n),
   .data_q_write(data_q_write),
-  .mem_read_addr_s_din(mem_read_addr__din),
-  .mem_read_addr_s_full_n(mem_read_addr__full_n),
-  .mem_read_addr_s_write(mem_read_addr__write),
-  .mem_read_addr_offset(AsyncReader_0__mem_offset),
-  .mem_read_data_s_dout({1'b0, mem_read_data__dout}),
-  .mem_read_data_peek_dout({1'b0, mem_read_data__dout}),
-  .mem_read_data_s_empty_n(mem_read_data__empty_n),
-  .mem_read_data_peek_empty_n(mem_read_data__empty_n),
-  .mem_read_data_s_read(mem_read_data__read),
-  .mem_write_addr_s_write(mem_write_addr__write),
-  .mem_write_data_s_write(mem_write_data__write),
-  .mem_write_resp_s_read(mem_write_resp__read),
-  .n(AsyncReader_0__n)
+  .mem_read_addr_s_din(__tapa_bus_async_mem_read_addr__din),
+  .mem_read_addr_s_full_n(__tapa_bus_async_mem_read_addr__full_n),
+  .mem_read_addr_s_write(__tapa_bus_async_mem_read_addr__write),
+  .mem_read_addr_offset(__tapa_i0_mem_offset),
+  .mem_read_data_s_dout({1'b0, __tapa_bus_async_mem_read_data__dout}),
+  .mem_read_data_peek_dout({1'b0, __tapa_bus_async_mem_read_data__dout}),
+  .mem_read_data_s_empty_n(__tapa_bus_async_mem_read_data__empty_n),
+  .mem_read_data_peek_empty_n(__tapa_bus_async_mem_read_data__empty_n),
+  .mem_read_data_s_read(__tapa_bus_async_mem_read_data__read),
+  .mem_write_addr_s_write(__tapa_bus_async_mem_write_addr__write),
+  .mem_write_data_s_write(__tapa_bus_async_mem_write_data__write),
+  .mem_write_resp_s_read(__tapa_bus_async_mem_write_resp__read),
+  .n(__tapa_i0_n_arg)
 );
 
 AsyncTop_fsm __tapa_fsm_unit (
@@ -193,15 +193,15 @@ AsyncTop_fsm __tapa_fsm_unit (
   .ap_done(ap_done),
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
-  .AsyncReader_0__ap_start(AsyncReader_0__ap_start),
-  .AsyncReader_0__ap_ready(AsyncReader_0__ap_ready),
-  .AsyncReader_0__ap_done(AsyncReader_0__ap_done),
-  .AsyncReader_0__ap_idle(AsyncReader_0__ap_idle),
-  .AsyncReader_0__is_done(AsyncReader_0__is_done),
-  .AsyncReader_0__mem_offset_in(mem_offset),
-  .AsyncReader_0__mem_offset(AsyncReader_0__mem_offset),
-  .AsyncReader_0__n_in(n),
-  .AsyncReader_0__n(AsyncReader_0__n)
+  .__tapa_i0_ap_start(__tapa_i0_ap_start),
+  .__tapa_i0_ap_ready(__tapa_i0_ap_ready),
+  .__tapa_i0_ap_done(__tapa_i0_ap_done),
+  .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
+  .__tapa_i0_is_done(__tapa_i0_is_done),
+  .__tapa_i0_mem_offset_in(mem_offset),
+  .__tapa_i0_mem_offset(__tapa_i0_mem_offset),
+  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg(__tapa_i0_n_arg)
 );
 
 AsyncTop_control_s_axi #(

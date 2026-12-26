@@ -53,41 +53,41 @@ module Drain (
 );
 
 wire ap_rst;
-wire Store_0__ap_start;
-wire Store_0__ap_ready;
-wire Store_0__ap_done;
-wire Store_0__ap_idle;
-wire Store_0__is_done;
-wire [63:0] Store_0__dst_offset;
-wire [31:0] Store_0__n;
-wire TurnIn_0__ap_start;
-wire TurnIn_0__ap_ready;
-wire TurnIn_0__ap_done;
-wire TurnIn_0__ap_idle;
-wire TurnIn_0__is_done;
-wire [31:0] TurnIn_0__n;
-wire [17:0] cols_w_buf_address0;
-wire cols_w_buf_ce0;
-wire cols_w_buf_we0;
-wire [31:0] cols_w_buf_d0;
-wire [7:0] cols_w_acquire_dout;
-wire cols_w_acquire_empty_n;
-wire cols_w_acquire_read;
-wire cols_w_release_din;
-wire cols_w_release_full_n;
-wire cols_w_release_write;
-wire [32:0] cols_dout;
-wire cols_empty_n;
-wire cols_read;
+wire __tapa_i0_ap_start;
+wire __tapa_i0_ap_ready;
+wire __tapa_i0_ap_done;
+wire __tapa_i0_ap_idle;
+wire __tapa_i0_is_done;
+wire [63:0] __tapa_i0_dst_offset;
+wire [31:0] __tapa_i0_n_arg;
+wire __tapa_i1_ap_start;
+wire __tapa_i1_ap_ready;
+wire __tapa_i1_ap_done;
+wire __tapa_i1_ap_idle;
+wire __tapa_i1_is_done;
+wire [31:0] __tapa_i1_n_arg;
+wire [17:0] __tapa_q0_w_buf_address0;
+wire __tapa_q0_w_buf_ce0;
+wire __tapa_q0_w_buf_we0;
+wire [31:0] __tapa_q0_w_buf_d0;
+wire [7:0] __tapa_q0_w_acquire_dout;
+wire __tapa_q0_w_acquire_empty_n;
+wire __tapa_q0_w_acquire_read;
+wire __tapa_q0_w_release_din;
+wire __tapa_q0_w_release_full_n;
+wire __tapa_q0_w_release_write;
+wire [32:0] __tapa_q0_dout;
+wire __tapa_q0_empty_n;
+wire __tapa_q0_read;
 
 Store Store_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(Store_0__ap_start),
-  .ap_done(Store_0__ap_done),
-  .ap_idle(Store_0__ap_idle),
-  .ap_ready(Store_0__ap_ready),
-  .dst_r(Store_0__dst_offset),
+  .ap_start(__tapa_i0_ap_start),
+  .ap_done(__tapa_i0_ap_done),
+  .ap_idle(__tapa_i0_ap_idle),
+  .ap_ready(__tapa_i0_ap_ready),
+  .dst_r(__tapa_i0_dst_offset),
   .m_axi_dst_ARADDR(m_axi_dst_ARADDR),
   .m_axi_dst_ARBURST(m_axi_dst_ARBURST),
   .m_axi_dst_ARID(m_axi_dst_ARID),
@@ -117,37 +117,37 @@ Store Store_0 (
   .m_axi_dst_WREADY(m_axi_dst_WREADY),
   .m_axi_dst_WSTRB(m_axi_dst_WSTRB),
   .m_axi_dst_WVALID(m_axi_dst_WVALID),
-  .in_s_dout(cols_dout),
-  .in_peek_dout(cols_dout),
-  .in_s_empty_n(cols_empty_n),
-  .in_peek_empty_n(cols_empty_n),
-  .in_s_read(cols_read),
-  .n(Store_0__n)
+  .in_s_dout(__tapa_q0_dout),
+  .in_peek_dout(__tapa_q0_dout),
+  .in_s_empty_n(__tapa_q0_empty_n),
+  .in_peek_empty_n(__tapa_q0_empty_n),
+  .in_s_read(__tapa_q0_read),
+  .n(__tapa_i0_n_arg)
 );
 
 TurnIn TurnIn_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(TurnIn_0__ap_start),
-  .ap_done(TurnIn_0__ap_done),
-  .ap_idle(TurnIn_0__ap_idle),
-  .ap_ready(TurnIn_0__ap_ready),
+  .ap_start(__tapa_i1_ap_start),
+  .ap_done(__tapa_i1_ap_done),
+  .ap_idle(__tapa_i1_ap_idle),
+  .ap_ready(__tapa_i1_ap_ready),
   .in_s_dout(turned_s_dout),
   .in_peek_dout(turned_peek_dout),
   .in_s_empty_n(turned_s_empty_n),
   .in_peek_empty_n(turned_peek_empty_n),
   .in_s_read(turned_s_read),
-  .n(TurnIn_0__n),
-  .out_buf_address0(cols_w_buf_address0),
-  .out_buf_ce0(cols_w_buf_ce0),
-  .out_buf_we0(cols_w_buf_we0),
-  .out_buf_d0(cols_w_buf_d0),
-  .out_acquire_dout(cols_w_acquire_dout),
-  .out_acquire_empty_n(cols_w_acquire_empty_n),
-  .out_acquire_read(cols_w_acquire_read),
-  .out_release_din(cols_w_release_din),
-  .out_release_full_n(cols_w_release_full_n),
-  .out_release_write(cols_w_release_write)
+  .n(__tapa_i1_n_arg),
+  .out_buf_address0(__tapa_q0_w_buf_address0),
+  .out_buf_ce0(__tapa_q0_w_buf_ce0),
+  .out_buf_we0(__tapa_q0_w_buf_we0),
+  .out_buf_d0(__tapa_q0_w_buf_d0),
+  .out_acquire_dout(__tapa_q0_w_acquire_dout),
+  .out_acquire_empty_n(__tapa_q0_w_acquire_empty_n),
+  .out_acquire_read(__tapa_q0_w_acquire_read),
+  .out_release_din(__tapa_q0_w_release_din),
+  .out_release_full_n(__tapa_q0_w_release_full_n),
+  .out_release_write(__tapa_q0_w_release_write)
 );
 
 Drain_fsm __tapa_fsm_unit (
@@ -157,22 +157,22 @@ Drain_fsm __tapa_fsm_unit (
   .ap_done(ap_done),
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
-  .Store_0__ap_start(Store_0__ap_start),
-  .Store_0__ap_ready(Store_0__ap_ready),
-  .Store_0__ap_done(Store_0__ap_done),
-  .Store_0__ap_idle(Store_0__ap_idle),
-  .Store_0__is_done(Store_0__is_done),
-  .Store_0__dst_offset_in(dst_offset),
-  .Store_0__dst_offset(Store_0__dst_offset),
-  .Store_0__n_in(n),
-  .Store_0__n(Store_0__n),
-  .TurnIn_0__ap_start(TurnIn_0__ap_start),
-  .TurnIn_0__ap_ready(TurnIn_0__ap_ready),
-  .TurnIn_0__ap_done(TurnIn_0__ap_done),
-  .TurnIn_0__ap_idle(TurnIn_0__ap_idle),
-  .TurnIn_0__is_done(TurnIn_0__is_done),
-  .TurnIn_0__n_in(n),
-  .TurnIn_0__n(TurnIn_0__n)
+  .__tapa_i0_ap_start(__tapa_i0_ap_start),
+  .__tapa_i0_ap_ready(__tapa_i0_ap_ready),
+  .__tapa_i0_ap_done(__tapa_i0_ap_done),
+  .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
+  .__tapa_i0_is_done(__tapa_i0_is_done),
+  .__tapa_i0_dst_offset_in(dst_offset),
+  .__tapa_i0_dst_offset(__tapa_i0_dst_offset),
+  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg(__tapa_i0_n_arg),
+  .__tapa_i1_ap_start(__tapa_i1_ap_start),
+  .__tapa_i1_ap_ready(__tapa_i1_ap_ready),
+  .__tapa_i1_ap_done(__tapa_i1_ap_done),
+  .__tapa_i1_ap_idle(__tapa_i1_ap_idle),
+  .__tapa_i1_is_done(__tapa_i1_is_done),
+  .__tapa_i1_n_arg_in(n),
+  .__tapa_i1_n_arg(__tapa_i1_n_arg)
 );
 
 frame_channel #(
@@ -186,24 +186,24 @@ frame_channel #(
 ) cols_fifo (
   .clk(ap_clk),
   .reset(ap_rst),
-  .w_buf_address0(cols_w_buf_address0),
-  .w_buf_ce0(cols_w_buf_ce0),
-  .w_buf_we0(cols_w_buf_we0),
-  .w_buf_d0(cols_w_buf_d0),
-  .w_acquire_dout(cols_w_acquire_dout),
-  .w_acquire_empty_n(cols_w_acquire_empty_n),
-  .w_acquire_read(cols_w_acquire_read),
-  .w_release_full_n(cols_w_release_full_n),
-  .w_release_write(cols_w_release_write),
+  .w_buf_address0(__tapa_q0_w_buf_address0),
+  .w_buf_ce0(__tapa_q0_w_buf_ce0),
+  .w_buf_we0(__tapa_q0_w_buf_we0),
+  .w_buf_d0(__tapa_q0_w_buf_d0),
+  .w_acquire_dout(__tapa_q0_w_acquire_dout),
+  .w_acquire_empty_n(__tapa_q0_w_acquire_empty_n),
+  .w_acquire_read(__tapa_q0_w_acquire_read),
+  .w_release_full_n(__tapa_q0_w_release_full_n),
+  .w_release_write(__tapa_q0_w_release_write),
   .if_din('d0),
   .if_write('d0),
   .r_buf_address0('d0),
   .r_buf_ce0('d0),
   .r_acquire_read('d0),
   .r_release_write('d0),
-  .if_dout(cols_dout),
-  .if_empty_n(cols_empty_n),
-  .if_read(cols_read)
+  .if_dout(__tapa_q0_dout),
+  .if_empty_n(__tapa_q0_empty_n),
+  .if_read(__tapa_q0_read)
 );
 
 assign ap_rst = !ap_rst_n;

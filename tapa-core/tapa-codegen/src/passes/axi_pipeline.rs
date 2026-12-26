@@ -110,7 +110,10 @@ impl<'a> AxiPipeline<'a> {
             }
             let bus = super::ModulePorts::memory(source, &endpoint.top_port);
             routed.push(Self {
-                child_prefix: format!("{wire_prefix}{}_child", sanitize_identifier_name(&bus)),
+                child_prefix: format!(
+                    "{wire_prefix}bus_pipe_{}_child",
+                    sanitize_identifier_name(&bus)
+                ),
                 bus,
                 interface,
                 body_levels,

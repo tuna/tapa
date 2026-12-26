@@ -58,7 +58,7 @@ pub(super) fn instantiate_rings(
     interfaces: &Interfaces<'_>,
     mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     channels: &BTreeMap<&str, RingChannel>,
-    wires: &super::WirePrefixes,
+    wires: &super::WireNames,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.graph;
     for RingPins { ring, drained } in &wires.rings {
@@ -91,12 +91,12 @@ pub(super) fn instantiate_rings(
             mm.require_port(pin)?;
         }
         let mut mover = super::clocked("frame_ring", format!("{name}_ring"), "rst");
-        let bridge = wires.bridge_base(&mover.instance_name, true);
+        let bridge = format!("{}bus_ring_{name}", wires.prefix);
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);
         interface.instantiate(
             mm,
             &bridge,
-            &memory,
+            &super::m_axi::wire_prefix(&memory),
             None,
             format!("{}_mmap", mover.instance_name),
             Expr::ident(HANDSHAKE_RST),
@@ -175,7 +175,7 @@ fn add_ring_count(
     ring: &Ring,
     kernel_frames: &str,
     drained: &str,
-    wires: &super::WirePrefixes,
+    wires: &super::WireNames,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
     let count = super::fifos::add_plio_adapter(mm, source, &count, wires)?;

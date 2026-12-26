@@ -102,69 +102,69 @@ module CornerTurn #(
 );
 
 wire ap_rst;
-wire Drain_0__ap_start;
-wire Drain_0__ap_ready;
-wire Drain_0__ap_done;
-wire Drain_0__ap_idle;
-wire Drain_0__is_done;
-wire [63:0] Drain_0__dst_offset;
-wire [31:0] Drain_0__n;
-wire Emit_0__ap_start;
-wire Emit_0__ap_ready;
-wire Emit_0__ap_done;
-wire Emit_0__ap_idle;
-wire Emit_0__is_done;
-wire [31:0] Emit_0__n;
-wire Load_0__ap_start;
-wire Load_0__ap_ready;
-wire Load_0__ap_done;
-wire Load_0__ap_idle;
-wire Load_0__is_done;
-wire [31:0] Load_0__n;
-wire [63:0] Load_0__src_offset;
-wire Turn_0__ap_start;
-wire Turn_0__ap_ready;
-wire Turn_0__ap_done;
-wire Turn_0__ap_idle;
-wire Turn_0__is_done;
-wire [31:0] Turn_0__n;
-wire [17:0] once_w_buf_address0;
-wire once_w_buf_ce0;
-wire once_w_buf_we0;
-wire [31:0] once_w_buf_d0;
-wire [7:0] once_w_acquire_dout;
-wire once_w_acquire_empty_n;
-wire once_w_acquire_read;
-wire once_w_release_din;
-wire once_w_release_full_n;
-wire once_w_release_write;
-wire [17:0] once_r_buf_address0;
-wire once_r_buf_ce0;
-wire [31:0] once_r_buf_q0;
-wire [7:0] once_r_acquire_dout;
-wire once_r_acquire_empty_n;
-wire once_r_acquire_read;
-wire once_r_release_din;
-wire once_r_release_full_n;
-wire once_r_release_write;
-wire [32:0] rows_din;
-wire rows_full_n;
-wire rows_write;
-wire [17:0] rows_r_buf_address0;
-wire rows_r_buf_ce0;
-wire [31:0] rows_r_buf_q0;
-wire [7:0] rows_r_acquire_dout;
-wire rows_r_acquire_empty_n;
-wire rows_r_acquire_read;
-wire rows_r_release_din;
-wire rows_r_release_full_n;
-wire rows_r_release_write;
-wire [32:0] twice_dout;
-wire twice_empty_n;
-wire twice_read;
-wire [32:0] twice_din;
-wire twice_full_n;
-wire twice_write;
+wire __tapa_i0_ap_start;
+wire __tapa_i0_ap_ready;
+wire __tapa_i0_ap_done;
+wire __tapa_i0_ap_idle;
+wire __tapa_i0_is_done;
+wire [63:0] __tapa_i0_dst_offset;
+wire [31:0] __tapa_i0_n_arg;
+wire __tapa_i1_ap_start;
+wire __tapa_i1_ap_ready;
+wire __tapa_i1_ap_done;
+wire __tapa_i1_ap_idle;
+wire __tapa_i1_is_done;
+wire [31:0] __tapa_i1_n_arg;
+wire __tapa_i2_ap_start;
+wire __tapa_i2_ap_ready;
+wire __tapa_i2_ap_done;
+wire __tapa_i2_ap_idle;
+wire __tapa_i2_is_done;
+wire [31:0] __tapa_i2_n_arg;
+wire [63:0] __tapa_i2_src_offset;
+wire __tapa_i3_ap_start;
+wire __tapa_i3_ap_ready;
+wire __tapa_i3_ap_done;
+wire __tapa_i3_ap_idle;
+wire __tapa_i3_is_done;
+wire [31:0] __tapa_i3_n_arg;
+wire [17:0] __tapa_q0_w_buf_address0;
+wire __tapa_q0_w_buf_ce0;
+wire __tapa_q0_w_buf_we0;
+wire [31:0] __tapa_q0_w_buf_d0;
+wire [7:0] __tapa_q0_w_acquire_dout;
+wire __tapa_q0_w_acquire_empty_n;
+wire __tapa_q0_w_acquire_read;
+wire __tapa_q0_w_release_din;
+wire __tapa_q0_w_release_full_n;
+wire __tapa_q0_w_release_write;
+wire [17:0] __tapa_q0_r_buf_address0;
+wire __tapa_q0_r_buf_ce0;
+wire [31:0] __tapa_q0_r_buf_q0;
+wire [7:0] __tapa_q0_r_acquire_dout;
+wire __tapa_q0_r_acquire_empty_n;
+wire __tapa_q0_r_acquire_read;
+wire __tapa_q0_r_release_din;
+wire __tapa_q0_r_release_full_n;
+wire __tapa_q0_r_release_write;
+wire [32:0] __tapa_q1_din;
+wire __tapa_q1_full_n;
+wire __tapa_q1_write;
+wire [17:0] __tapa_q1_r_buf_address0;
+wire __tapa_q1_r_buf_ce0;
+wire [31:0] __tapa_q1_r_buf_q0;
+wire [7:0] __tapa_q1_r_acquire_dout;
+wire __tapa_q1_r_acquire_empty_n;
+wire __tapa_q1_r_acquire_read;
+wire __tapa_q1_r_release_din;
+wire __tapa_q1_r_release_full_n;
+wire __tapa_q1_r_release_write;
+wire [32:0] __tapa_q2_dout;
+wire __tapa_q2_empty_n;
+wire __tapa_q2_read;
+wire [32:0] __tapa_q2_din;
+wire __tapa_q2_full_n;
+wire __tapa_q2_write;
 wire [63:0] src_offset;
 wire [63:0] dst_offset;
 wire [31:0] n;
@@ -172,11 +172,11 @@ wire [31:0] n;
 Drain Drain_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(Drain_0__ap_start),
-  .ap_done(Drain_0__ap_done),
-  .ap_idle(Drain_0__ap_idle),
-  .ap_ready(Drain_0__ap_ready),
-  .dst_offset(Drain_0__dst_offset),
+  .ap_start(__tapa_i0_ap_start),
+  .ap_done(__tapa_i0_ap_done),
+  .ap_idle(__tapa_i0_ap_idle),
+  .ap_ready(__tapa_i0_ap_ready),
+  .dst_offset(__tapa_i0_dst_offset),
   .m_axi_dst_ARADDR(m_axi_dst_ARADDR),
   .m_axi_dst_ARBURST(m_axi_dst_ARBURST),
   .m_axi_dst_ARID(m_axi_dst_ARID),
@@ -206,50 +206,50 @@ Drain Drain_0 (
   .m_axi_dst_WREADY(m_axi_dst_WREADY),
   .m_axi_dst_WSTRB(m_axi_dst_WSTRB),
   .m_axi_dst_WVALID(m_axi_dst_WVALID),
-  .n(Drain_0__n),
-  .turned_s_dout(twice_dout),
-  .turned_peek_dout(twice_dout),
-  .turned_s_empty_n(twice_empty_n),
-  .turned_peek_empty_n(twice_empty_n),
-  .turned_s_read(twice_read)
+  .n(__tapa_i0_n_arg),
+  .turned_s_dout(__tapa_q2_dout),
+  .turned_peek_dout(__tapa_q2_dout),
+  .turned_s_empty_n(__tapa_q2_empty_n),
+  .turned_peek_empty_n(__tapa_q2_empty_n),
+  .turned_s_read(__tapa_q2_read)
 );
 
 Emit Emit_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(Emit_0__ap_start),
-  .ap_done(Emit_0__ap_done),
-  .ap_idle(Emit_0__ap_idle),
-  .ap_ready(Emit_0__ap_ready),
-  .n(Emit_0__n),
-  .once_buf_address0(once_r_buf_address0),
-  .once_buf_ce0(once_r_buf_ce0),
-  .once_buf_q0(once_r_buf_q0),
-  .once_acquire_dout(once_r_acquire_dout),
-  .once_acquire_empty_n(once_r_acquire_empty_n),
-  .once_acquire_read(once_r_acquire_read),
-  .once_release_din(once_r_release_din),
-  .once_release_full_n(once_r_release_full_n),
-  .once_release_write(once_r_release_write),
-  .twice_s_din(twice_din),
-  .twice_s_full_n(twice_full_n),
-  .twice_s_write(twice_write),
+  .ap_start(__tapa_i1_ap_start),
+  .ap_done(__tapa_i1_ap_done),
+  .ap_idle(__tapa_i1_ap_idle),
+  .ap_ready(__tapa_i1_ap_ready),
+  .n(__tapa_i1_n_arg),
+  .once_buf_address0(__tapa_q0_r_buf_address0),
+  .once_buf_ce0(__tapa_q0_r_buf_ce0),
+  .once_buf_q0(__tapa_q0_r_buf_q0),
+  .once_acquire_dout(__tapa_q0_r_acquire_dout),
+  .once_acquire_empty_n(__tapa_q0_r_acquire_empty_n),
+  .once_acquire_read(__tapa_q0_r_acquire_read),
+  .once_release_din(__tapa_q0_r_release_din),
+  .once_release_full_n(__tapa_q0_r_release_full_n),
+  .once_release_write(__tapa_q0_r_release_write),
+  .twice_s_din(__tapa_q2_din),
+  .twice_s_full_n(__tapa_q2_full_n),
+  .twice_s_write(__tapa_q2_write),
   .twice_peek(33'd0)
 );
 
 Load Load_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(Load_0__ap_start),
-  .ap_done(Load_0__ap_done),
-  .ap_idle(Load_0__ap_idle),
-  .ap_ready(Load_0__ap_ready),
-  .n(Load_0__n),
-  .out_s_din(rows_din),
-  .out_s_full_n(rows_full_n),
-  .out_s_write(rows_write),
+  .ap_start(__tapa_i2_ap_start),
+  .ap_done(__tapa_i2_ap_done),
+  .ap_idle(__tapa_i2_ap_idle),
+  .ap_ready(__tapa_i2_ap_ready),
+  .n(__tapa_i2_n_arg),
+  .out_s_din(__tapa_q1_din),
+  .out_s_full_n(__tapa_q1_full_n),
+  .out_s_write(__tapa_q1_write),
   .out_peek(33'd0),
-  .src_r(Load_0__src_offset),
+  .src_r(__tapa_i2_src_offset),
   .m_axi_src_ARADDR(m_axi_src_ARADDR),
   .m_axi_src_ARBURST(m_axi_src_ARBURST),
   .m_axi_src_ARID(m_axi_src_ARID),
@@ -284,30 +284,30 @@ Load Load_0 (
 Turn Turn_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(Turn_0__ap_start),
-  .ap_done(Turn_0__ap_done),
-  .ap_idle(Turn_0__ap_idle),
-  .ap_ready(Turn_0__ap_ready),
-  .in_buf_address0(rows_r_buf_address0),
-  .in_buf_ce0(rows_r_buf_ce0),
-  .in_buf_q0(rows_r_buf_q0),
-  .in_acquire_dout(rows_r_acquire_dout),
-  .in_acquire_empty_n(rows_r_acquire_empty_n),
-  .in_acquire_read(rows_r_acquire_read),
-  .in_release_din(rows_r_release_din),
-  .in_release_full_n(rows_r_release_full_n),
-  .in_release_write(rows_r_release_write),
-  .n(Turn_0__n),
-  .out_buf_address0(once_w_buf_address0),
-  .out_buf_ce0(once_w_buf_ce0),
-  .out_buf_we0(once_w_buf_we0),
-  .out_buf_d0(once_w_buf_d0),
-  .out_acquire_dout(once_w_acquire_dout),
-  .out_acquire_empty_n(once_w_acquire_empty_n),
-  .out_acquire_read(once_w_acquire_read),
-  .out_release_din(once_w_release_din),
-  .out_release_full_n(once_w_release_full_n),
-  .out_release_write(once_w_release_write)
+  .ap_start(__tapa_i3_ap_start),
+  .ap_done(__tapa_i3_ap_done),
+  .ap_idle(__tapa_i3_ap_idle),
+  .ap_ready(__tapa_i3_ap_ready),
+  .in_buf_address0(__tapa_q1_r_buf_address0),
+  .in_buf_ce0(__tapa_q1_r_buf_ce0),
+  .in_buf_q0(__tapa_q1_r_buf_q0),
+  .in_acquire_dout(__tapa_q1_r_acquire_dout),
+  .in_acquire_empty_n(__tapa_q1_r_acquire_empty_n),
+  .in_acquire_read(__tapa_q1_r_acquire_read),
+  .in_release_din(__tapa_q1_r_release_din),
+  .in_release_full_n(__tapa_q1_r_release_full_n),
+  .in_release_write(__tapa_q1_r_release_write),
+  .n(__tapa_i3_n_arg),
+  .out_buf_address0(__tapa_q0_w_buf_address0),
+  .out_buf_ce0(__tapa_q0_w_buf_ce0),
+  .out_buf_we0(__tapa_q0_w_buf_we0),
+  .out_buf_d0(__tapa_q0_w_buf_d0),
+  .out_acquire_dout(__tapa_q0_w_acquire_dout),
+  .out_acquire_empty_n(__tapa_q0_w_acquire_empty_n),
+  .out_acquire_read(__tapa_q0_w_acquire_read),
+  .out_release_din(__tapa_q0_w_release_din),
+  .out_release_full_n(__tapa_q0_w_release_full_n),
+  .out_release_write(__tapa_q0_w_release_write)
 );
 
 CornerTurn_fsm __tapa_fsm_unit (
@@ -317,38 +317,38 @@ CornerTurn_fsm __tapa_fsm_unit (
   .ap_done(ap_done),
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
-  .Drain_0__ap_start(Drain_0__ap_start),
-  .Drain_0__ap_ready(Drain_0__ap_ready),
-  .Drain_0__ap_done(Drain_0__ap_done),
-  .Drain_0__ap_idle(Drain_0__ap_idle),
-  .Drain_0__is_done(Drain_0__is_done),
-  .Drain_0__dst_offset_in(dst_offset),
-  .Drain_0__dst_offset(Drain_0__dst_offset),
-  .Drain_0__n_in(n),
-  .Drain_0__n(Drain_0__n),
-  .Emit_0__ap_start(Emit_0__ap_start),
-  .Emit_0__ap_ready(Emit_0__ap_ready),
-  .Emit_0__ap_done(Emit_0__ap_done),
-  .Emit_0__ap_idle(Emit_0__ap_idle),
-  .Emit_0__is_done(Emit_0__is_done),
-  .Emit_0__n_in(n),
-  .Emit_0__n(Emit_0__n),
-  .Load_0__ap_start(Load_0__ap_start),
-  .Load_0__ap_ready(Load_0__ap_ready),
-  .Load_0__ap_done(Load_0__ap_done),
-  .Load_0__ap_idle(Load_0__ap_idle),
-  .Load_0__is_done(Load_0__is_done),
-  .Load_0__n_in(n),
-  .Load_0__n(Load_0__n),
-  .Load_0__src_offset_in(src_offset),
-  .Load_0__src_offset(Load_0__src_offset),
-  .Turn_0__ap_start(Turn_0__ap_start),
-  .Turn_0__ap_ready(Turn_0__ap_ready),
-  .Turn_0__ap_done(Turn_0__ap_done),
-  .Turn_0__ap_idle(Turn_0__ap_idle),
-  .Turn_0__is_done(Turn_0__is_done),
-  .Turn_0__n_in(n),
-  .Turn_0__n(Turn_0__n)
+  .__tapa_i0_ap_start(__tapa_i0_ap_start),
+  .__tapa_i0_ap_ready(__tapa_i0_ap_ready),
+  .__tapa_i0_ap_done(__tapa_i0_ap_done),
+  .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
+  .__tapa_i0_is_done(__tapa_i0_is_done),
+  .__tapa_i0_dst_offset_in(dst_offset),
+  .__tapa_i0_dst_offset(__tapa_i0_dst_offset),
+  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg(__tapa_i0_n_arg),
+  .__tapa_i1_ap_start(__tapa_i1_ap_start),
+  .__tapa_i1_ap_ready(__tapa_i1_ap_ready),
+  .__tapa_i1_ap_done(__tapa_i1_ap_done),
+  .__tapa_i1_ap_idle(__tapa_i1_ap_idle),
+  .__tapa_i1_is_done(__tapa_i1_is_done),
+  .__tapa_i1_n_arg_in(n),
+  .__tapa_i1_n_arg(__tapa_i1_n_arg),
+  .__tapa_i2_ap_start(__tapa_i2_ap_start),
+  .__tapa_i2_ap_ready(__tapa_i2_ap_ready),
+  .__tapa_i2_ap_done(__tapa_i2_ap_done),
+  .__tapa_i2_ap_idle(__tapa_i2_ap_idle),
+  .__tapa_i2_is_done(__tapa_i2_is_done),
+  .__tapa_i2_n_arg_in(n),
+  .__tapa_i2_n_arg(__tapa_i2_n_arg),
+  .__tapa_i2_src_offset_in(src_offset),
+  .__tapa_i2_src_offset(__tapa_i2_src_offset),
+  .__tapa_i3_ap_start(__tapa_i3_ap_start),
+  .__tapa_i3_ap_ready(__tapa_i3_ap_ready),
+  .__tapa_i3_ap_done(__tapa_i3_ap_done),
+  .__tapa_i3_ap_idle(__tapa_i3_ap_idle),
+  .__tapa_i3_is_done(__tapa_i3_is_done),
+  .__tapa_i3_n_arg_in(n),
+  .__tapa_i3_n_arg(__tapa_i3_n_arg)
 );
 
 frame_channel #(
@@ -362,25 +362,25 @@ frame_channel #(
 ) once_fifo (
   .clk(ap_clk),
   .reset(ap_rst),
-  .w_buf_address0(once_w_buf_address0),
-  .w_buf_ce0(once_w_buf_ce0),
-  .w_buf_we0(once_w_buf_we0),
-  .w_buf_d0(once_w_buf_d0),
-  .w_acquire_dout(once_w_acquire_dout),
-  .w_acquire_empty_n(once_w_acquire_empty_n),
-  .w_acquire_read(once_w_acquire_read),
-  .w_release_full_n(once_w_release_full_n),
-  .w_release_write(once_w_release_write),
+  .w_buf_address0(__tapa_q0_w_buf_address0),
+  .w_buf_ce0(__tapa_q0_w_buf_ce0),
+  .w_buf_we0(__tapa_q0_w_buf_we0),
+  .w_buf_d0(__tapa_q0_w_buf_d0),
+  .w_acquire_dout(__tapa_q0_w_acquire_dout),
+  .w_acquire_empty_n(__tapa_q0_w_acquire_empty_n),
+  .w_acquire_read(__tapa_q0_w_acquire_read),
+  .w_release_full_n(__tapa_q0_w_release_full_n),
+  .w_release_write(__tapa_q0_w_release_write),
   .if_din('d0),
   .if_write('d0),
-  .r_buf_address0(once_r_buf_address0),
-  .r_buf_ce0(once_r_buf_ce0),
-  .r_buf_q0(once_r_buf_q0),
-  .r_acquire_dout(once_r_acquire_dout),
-  .r_acquire_empty_n(once_r_acquire_empty_n),
-  .r_acquire_read(once_r_acquire_read),
-  .r_release_full_n(once_r_release_full_n),
-  .r_release_write(once_r_release_write),
+  .r_buf_address0(__tapa_q0_r_buf_address0),
+  .r_buf_ce0(__tapa_q0_r_buf_ce0),
+  .r_buf_q0(__tapa_q0_r_buf_q0),
+  .r_acquire_dout(__tapa_q0_r_acquire_dout),
+  .r_acquire_empty_n(__tapa_q0_r_acquire_empty_n),
+  .r_acquire_read(__tapa_q0_r_acquire_read),
+  .r_release_full_n(__tapa_q0_r_release_full_n),
+  .r_release_write(__tapa_q0_r_release_write),
   .if_read('d0)
 );
 
@@ -401,17 +401,17 @@ frame_channel #(
   .w_buf_d0('d0),
   .w_acquire_read('d0),
   .w_release_write('d0),
-  .if_din(rows_din),
-  .if_full_n(rows_full_n),
-  .if_write(rows_write),
-  .r_buf_address0(rows_r_buf_address0),
-  .r_buf_ce0(rows_r_buf_ce0),
-  .r_buf_q0(rows_r_buf_q0),
-  .r_acquire_dout(rows_r_acquire_dout),
-  .r_acquire_empty_n(rows_r_acquire_empty_n),
-  .r_acquire_read(rows_r_acquire_read),
-  .r_release_full_n(rows_r_release_full_n),
-  .r_release_write(rows_r_release_write),
+  .if_din(__tapa_q1_din),
+  .if_full_n(__tapa_q1_full_n),
+  .if_write(__tapa_q1_write),
+  .r_buf_address0(__tapa_q1_r_buf_address0),
+  .r_buf_ce0(__tapa_q1_r_buf_ce0),
+  .r_buf_q0(__tapa_q1_r_buf_q0),
+  .r_acquire_dout(__tapa_q1_r_acquire_dout),
+  .r_acquire_empty_n(__tapa_q1_r_acquire_empty_n),
+  .r_acquire_read(__tapa_q1_r_acquire_read),
+  .r_release_full_n(__tapa_q1_r_release_full_n),
+  .r_release_write(__tapa_q1_r_release_write),
   .if_read('d0)
 );
 
@@ -422,13 +422,13 @@ fifo #(
 ) twice_fifo (
   .clk(ap_clk),
   .reset(ap_rst),
-  .if_dout(twice_dout),
-  .if_empty_n(twice_empty_n),
-  .if_read(twice_read),
+  .if_dout(__tapa_q2_dout),
+  .if_empty_n(__tapa_q2_empty_n),
+  .if_read(__tapa_q2_read),
   .if_read_ce(1'b1),
-  .if_din(twice_din),
-  .if_full_n(twice_full_n),
-  .if_write(twice_write),
+  .if_din(__tapa_q2_din),
+  .if_full_n(__tapa_q2_full_n),
+  .if_write(__tapa_q2_write),
   .if_write_ce(1'b1)
 );
 

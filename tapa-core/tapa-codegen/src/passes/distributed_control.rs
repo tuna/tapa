@@ -19,7 +19,7 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
 use super::controllers::GlobalController;
-use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
+use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WireNames};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::state::Interfaces;
@@ -66,7 +66,7 @@ pub struct DistributedControlPlan<'a> {
 impl<'a> DistributedControlPlan<'a> {
     pub(super) fn from_floorplan(
         interfaces: &Interfaces<'a>,
-        wires: &WirePrefixes,
+        wires: &WireNames,
     ) -> Result<Option<Self>, CodegenError> {
         let Some(floorplan) = interfaces.floorplan else {
             return if interfaces.projection.is_some() {
@@ -113,12 +113,9 @@ impl<'a> DistributedControlPlan<'a> {
 
     /// Build each child's payload from its original invocation exactly once.
     /// Physical routes supply only the pipeline depths.
-    fn from_topology(
-        interfaces: &Interfaces<'a>,
-        wires: &WirePrefixes,
-    ) -> Result<Self, CodegenError> {
+    fn from_topology(interfaces: &Interfaces<'a>, wires: &WireNames) -> Result<Self, CodegenError> {
         let mut plan = Self {
-            prefix: wires.control.clone(),
+            prefix: format!("{}ctl_", wires.prefix),
             children: BTreeMap::new(),
             scopes: BTreeMap::new(),
             root_completion_signals: Vec::new(),
@@ -127,9 +124,11 @@ impl<'a> DistributedControlPlan<'a> {
         let graph = interfaces.graph;
         let source = ControlSource::Parent(interfaces.get(&graph.top));
         if let Some(projection) = interfaces.projection {
-            plan.retain_scopes(interfaces, projection, source, &wires.child)?;
+            plan.retain_scopes(interfaces, projection, source, &wires.prefix)?;
         } else {
-            for (definition, index, invocation) in graph.tasks[&graph.top].invocations() {
+            for (ordinal, (definition, index, invocation)) in
+                graph.tasks[&graph.top].invocations().enumerate()
+            {
                 let instance = invocation.canonical_name(definition, index);
                 let child = build_child_plan(
                     interfaces,
@@ -137,7 +136,7 @@ impl<'a> DistributedControlPlan<'a> {
                     &instance,
                     invocation,
                     source,
-                    &wires.child,
+                    (&wires.prefix, ordinal),
                 )?;
                 plan.root_completion_signals
                     .extend(child.signals.completion());
@@ -206,7 +205,7 @@ impl<'a> DistributedControlPlan<'a> {
                 instance,
                 invocation,
                 source,
-                wire_prefix,
+                (wire_prefix, index - 1),
             )?;
             completions.extend(child.signals.completion());
             child.owner = owner;
@@ -570,7 +569,7 @@ fn build_child_plan<'a>(
     instance: &str,
     invocation: &'a TaskInstance,
     source: ControlSource<'_, '_>,
-    wire_prefix: &str,
+    wire_prefix: (&str, usize),
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);

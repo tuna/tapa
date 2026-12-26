@@ -32,22 +32,22 @@ module ShellTop #(
 );
 
 wire ap_rst;
-wire CustomShell_0__ap_start;
-wire CustomShell_0__ap_ready;
-wire CustomShell_0__ap_done;
-wire CustomShell_0__ap_idle;
-wire CustomShell_0__is_done;
-wire [63:0] CustomShell_0__n;
+wire __tapa_i0_ap_start;
+wire __tapa_i0_ap_ready;
+wire __tapa_i0_ap_done;
+wire __tapa_i0_ap_idle;
+wire __tapa_i0_is_done;
+wire [63:0] __tapa_i0_n_arg;
 wire [63:0] n;
 
 CustomShell CustomShell_0 (
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
-  .ap_start(CustomShell_0__ap_start),
-  .ap_done(CustomShell_0__ap_done),
-  .ap_idle(CustomShell_0__ap_idle),
-  .ap_ready(CustomShell_0__ap_ready),
-  .n(CustomShell_0__n),
+  .ap_start(__tapa_i0_ap_start),
+  .ap_done(__tapa_i0_ap_done),
+  .ap_idle(__tapa_i0_ap_idle),
+  .ap_ready(__tapa_i0_ap_ready),
+  .n(__tapa_i0_n_arg),
   .out_s_din(out_din),
   .out_s_full_n(out_full_n),
   .out_s_write(out_write),
@@ -61,13 +61,13 @@ ShellTop_fsm __tapa_fsm_unit (
   .ap_done(ap_done),
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
-  .CustomShell_0__ap_start(CustomShell_0__ap_start),
-  .CustomShell_0__ap_ready(CustomShell_0__ap_ready),
-  .CustomShell_0__ap_done(CustomShell_0__ap_done),
-  .CustomShell_0__ap_idle(CustomShell_0__ap_idle),
-  .CustomShell_0__is_done(CustomShell_0__is_done),
-  .CustomShell_0__n_in(n),
-  .CustomShell_0__n(CustomShell_0__n)
+  .__tapa_i0_ap_start(__tapa_i0_ap_start),
+  .__tapa_i0_ap_ready(__tapa_i0_ap_ready),
+  .__tapa_i0_ap_done(__tapa_i0_ap_done),
+  .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
+  .__tapa_i0_is_done(__tapa_i0_is_done),
+  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg(__tapa_i0_n_arg)
 );
 
 ShellTop_control_s_axi #(

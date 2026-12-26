@@ -4,7 +4,6 @@
 //! (`mem_read_addr_s_din`, `mem_read_data_s_dout`, etc.).  Parent tasks
 //! connect those channels to the shared AXI fabric through `async_mmap`.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::ArgCategory;
@@ -139,28 +138,9 @@ impl EnabledAxiDirections {
     }
 }
 
-pub(super) fn bridge_owner(name: &str) -> Option<&str> {
-    fifo_channels().find_map(|ch| name.strip_suffix(channel_info(ch).fifo)?.strip_suffix('_'))
-}
-
-// The routed AXI prefix is already private. Its routed FIFO bases end in
-// `_child`, so the other two suffixes cannot collide with those or each other.
-impl super::WirePrefixes {
-    pub(super) fn bridge_base<'a>(&self, base: &'a str, ring: bool) -> Cow<'a, str> {
-        if self.reserved_bridges.contains(base)
-            || ring && self.reserved_axi.contains(&super::m_axi::wire_prefix(base))
-        {
-            let owner = if ring { "ring" } else { "async" };
-            Cow::Owned(format!("{}{base}_{owner}", self.axi))
-        } else {
-            Cow::Borrowed(base)
-        }
-    }
-}
-
 // The ring and AXI passes already supply a physical wire prefix.
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
-    format!("{base}_{}_{suffix}", channel_info(channel).fifo)
+    [base, "_", channel_info(channel).fifo, "_", suffix].concat()
 }
 
 /// The bridge and its user have opposite FIFO port directions.
@@ -176,8 +156,13 @@ fn fifo_portargs(
     })
 }
 
-pub fn bridge_base_from_m_axi_prefix(prefix: &str) -> &str {
-    prefix.strip_prefix(M_AXI_PREFIX).unwrap_or(prefix)
+/// A routed or shared interface already has a private prefix. On a
+/// public master only the FIFO side needs a new base.
+pub(super) fn bridge_wires<'a>(bus: &'a str, private: &str) -> std::borrow::Cow<'a, str> {
+    match bus.strip_prefix(M_AXI_PREFIX) {
+        Some(port) => [private, "bus_async_", port].concat().into(),
+        None => bus.into(),
+    }
 }
 
 /// Floorplanning and child wiring must agree on which interface owns the
@@ -407,7 +392,7 @@ impl Bridge {
         &self,
         module: &mut Declarations<'_>,
         bridge_base: &str,
-        bus: &str,
+        direct: &str,
         child: Option<(&str, u32)>,
         instance_name: String,
         reset: Expr,
@@ -415,9 +400,8 @@ impl Bridge {
         for (wire, bits) in self.signals(bridge_base) {
             module.require_wire(wire, bits)?;
         }
-        let direct = super::m_axi::wire_prefix(bus);
         let ring = child.is_none();
-        let (active, wire_id_width) = child.unwrap_or((&direct, AXI_ID_WIDTH));
+        let (active, wire_id_width) = child.unwrap_or((direct, AXI_ID_WIDTH));
         let data_width = self.data_width;
         let request_width = self.request_width;
         let max_burst_len = 8192_u32
@@ -449,7 +433,7 @@ impl Bridge {
             let channel_prefix = if self.enabled.contains(channel) {
                 active
             } else {
-                &direct
+                direct
             };
             for port in channel_info(channel).ports {
                 let connection = if port.is_compact || ring {
@@ -700,7 +684,7 @@ mod tests {
             .instantiate(
                 &mut mm.declarations(),
                 "chan",
-                "chan",
+                "m_axi_chan",
                 Some((prefix, AXI_ID_WIDTH)),
                 "chan__m_axi".into(),
                 Expr::ident("bridge_reset"),
@@ -782,8 +766,11 @@ mod tests {
     }
 
     #[test]
-    fn bridge_base_from_prefix_strips_m_axi() {
-        assert_eq!(bridge_base_from_m_axi_prefix("m_axi_mem"), "mem");
-        assert_eq!(bridge_base_from_m_axi_prefix("mem"), "mem");
+    fn only_public_masters_need_private_bridge_wires() {
+        assert_eq!(bridge_wires("m_axi_mem", "__tapa_"), "__tapa_bus_async_mem");
+        assert_eq!(
+            bridge_wires("bus_slave_mem_s0", "__tapa_"),
+            "bus_slave_mem_s0"
+        );
     }
 }

@@ -15,12 +15,11 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::{ArgSource, FifoBindings, Task};
-use tapa_protocol::{frame_signals, stream_ports};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
@@ -49,9 +48,8 @@ struct Streams<'a> {
 fn plan_children<'a>(
     interfaces: &'a Interfaces<'_>,
     task_name: &str,
-    connections: &BTreeMap<String, MMapConnection>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
-) -> Result<(WirePrefixes, Streams<'a>), CodegenError> {
+) -> Result<(WireNames, Streams<'a>), CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
@@ -114,329 +112,104 @@ fn plan_children<'a>(
     }
     let source = interfaces.get(task_name);
     let rings = if top { graph.rings() } else { Vec::new() };
-    let wires = wire_prefixes(task, source, connections, instances, &streams, rings);
+    let wires = wire_names(task, source, &instances, &streams, rings);
     Ok((wires, streams))
 }
 
 /// Private nets can move. Task ports, retained declarations and physical
 /// instance names must keep their spelling for RTL users and the floorplan.
 #[derive(Default)]
-struct WirePrefixes {
-    child: String,
-    control: String,
-    axi: String,
-    reserved_axi: HashSet<String>,
-    reserved_bridges: HashSet<String>,
+struct WireNames {
+    prefix: String,
     streams: BTreeMap<String, PrivateStream>,
     rings: Vec<rings::RingPins>,
 }
 
-const AXIS_ADAPTER: &str = "tapa_axis_";
-
 struct PrivateStream {
     stream: String,
-    adapter: Option<String>,
-    storage: bool,
+    rename_storage: bool,
+    direct_port: bool,
 }
 
-// A generated prefix can overlap a child only at a double underscore.
-// Keep the separator so `q_` reserves `q__`, and a prefix such as
-// `q__write_` cannot be mistaken for an actual `q__write` pin.
-fn child_overlap(mut base: Cow<'_, str>) -> Option<Cow<'_, str>> {
-    if !base.ends_with('_') && !base.contains("__") {
-        return None;
-    }
-    base.to_mut().push('_');
-    Some(base)
-}
-
-// Keep claims sparse on modules with thousands of unrelated AXI pins.
-fn stream_claim(name: &str, frames: bool, axis: bool) -> bool {
-    axis && name.starts_with(AXIS_ADAPTER)
-        || [false, true].into_iter().any(|out| {
-            stream_ports(out).iter().any(|p| name.ends_with(p.suffix))
-                || frames
-                    && frame_signals(out)
-                        .iter()
-                        .any(|(suffix, ..)| name.ends_with(suffix))
-        })
-}
-
-impl WirePrefixes {
-    fn child_conflict(&self, mut bases: Vec<String>, fixed: &[Cow<'_, str>]) -> bool {
-        // Check whole wire bases. `worker`'s `_x` and `worker_`'s `x` otherwise
-        // name the same net. For disjoint bases only the last one preceding
-        // a fixed name in lexical order could be its prefix.
-        for name in &mut bases {
-            name.push_str("__");
-        }
-        bases.sort_unstable();
-        bases.windows(2).any(|pair| pair[1].starts_with(&pair[0]))
-            || bases.iter().any(|base| {
-                base.starts_with('$')
-                    || base.starts_with(&self.control)
-                    || base.starts_with(&self.axi)
-            })
-            || fixed.iter().any(|name| {
-                let end = bases.partition_point(|base| base.as_str() <= name.as_ref());
-                bases[..end]
-                    .last()
-                    .is_some_and(|base| name.starts_with(base))
-            })
-    }
-
-    // A child base or private prefix contains "__". Retain ordinary
-    // stream pin names too when a local queue can claim them.
-    fn fixed_names<'a>(
-        &mut self,
-        task: &'a Task,
-        module: Option<&'a VerilogModule>,
-        connections: &BTreeMap<String, MMapConnection>,
-        instances: &[String],
-        stream_pin: impl Fn(&str) -> bool,
-    ) -> Vec<Cow<'a, str>> {
-        let mut fixed = Vec::new();
-        for port in &task.ports {
-            let pin = rtl_array_name(&port.name);
-            if port.cat.is_scalar() {
-                self.reserve_axi(&pin);
-            } else if port.has_base_address()
-                && (!port.cat.is_mmap_like() || port.chan_count.is_none())
-            {
-                self.reserve_master(&pin);
-            }
-            if pin.contains("__") || port.cat.is_scalar() && stream_pin(&pin) {
-                fixed.push(pin);
-            }
-        }
-        for name in module.into_iter().flat_map(VerilogModule::declared_names) {
-            self.reserve_axi(name);
-            if name.contains("__") || stream_pin(name) {
-                fixed.push(Cow::Borrowed(name));
-            }
-        }
-        // A generated bus may own a child prefix even when the original
-        // header or graph omits the port.
-        let mut check_buses = false;
-        for name in instances {
-            self.reserve_axi(name);
-            check_buses |= name.starts_with(tapa_protocol::M_AXI_PREFIX.trim_end_matches('_'));
-        }
-        if check_buses {
-            let rings = task
-                .ports
-                .iter()
-                .filter_map(|p| p.ring.as_ref().map(|_| &p.name));
-            let buses = connections
-                .keys()
-                .chain(rings)
-                .map(|name| Cow::Owned(m_axi::wire_prefix(name)));
-            fixed.extend(buses.filter_map(child_overlap));
-        }
-        let fifos = task.fifos.keys().map(|name| rtl_array_name(name));
-        fixed.extend(fifos.filter_map(child_overlap));
-        let children = instances.iter().map(String::as_str);
-        let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
-        // A pin, child or local queue can own part of `<base>_<channel>__<pin>`.
-        self.reserved_bridges = names
-            .filter_map(|name| name.rsplit_once("__").map(|(base, _)| base))
-            .chain(children)
-            .filter_map(async_mmap::bridge_owner)
-            .map(sanitize_array_name)
-            .collect();
-
-        fixed
-    }
-}
-
-/// Probe all active pins with one buffer. Every complete side includes
-/// its data wire, so only that wire needs to survive for peer checks.
-fn channel_wires(
-    (wire, peers): &mut (String, Vec<String>),
-    base: &str,
-    (shape, split): (Option<tapa_ir::FrameChannel>, bool),
-    external: Option<bool>,
-    hls: Option<&ModulePorts<'_>>,
-    pins: &HashSet<&str>,
-    claimed: &HashMap<String, &str>,
-) -> bool {
-    let mut occupied = false;
-    peers.clear();
-    let mut test = |parts: &[&str], data: bool, public: Option<&ModulePorts<'_>>| {
-        let peer = data && (shape.is_some() || !claimed.is_empty());
-        if !peer && pins.is_empty() {
-            return;
-        }
-        wire.clear();
-        wire.extend(parts.iter().copied());
-        if public.is_none_or(|s| s.pin(wire).is_none()) {
-            occupied |= pins.contains(wire.as_str());
-            // Only frames reserve names. Ordinary queues need to retain
-            // a name only when a frame has already claimed it.
-            if peer && (shape.is_some() || claimed.contains_key(wire)) {
-                peers.push(wire.clone());
-            }
-        }
-    };
-    let halves = LazyCell::new(|| tapa_ir::frame_channel_half_instance_names(base));
-    let views = shape.map_or([false; 2], |f| [f.producer_view, f.consumer_view]);
-    for (view, writes) in views.into_iter().zip([true, false]) {
-        // PLIO adapters need an element side even on views. Only the
-        // external side can be supplied by existing HLS pins.
-        if external.map_or(!view || split, |out| out == writes || shape.is_some()) {
-            let public = hls.filter(|_| external == Some(writes));
-            for pin in stream_ports(writes) {
-                test(&[base, pin.suffix], pin.is_data, public);
-            }
-        }
-        if view {
-            let data = [true, false].map(|out| stream_ports(out)[0].suffix);
-            for &(suffix, ..) in frame_signals(writes) {
-                let token = data.iter().any(|s| suffix.ends_with(s));
-                test(&frames::frame_wire(base, writes, suffix), token, None);
-            }
-            if split {
-                let half = &halves[usize::from(!writes)];
-                for pin in stream_ports(!writes) {
-                    test(&[half, pin.suffix], pin.is_data, None);
-                }
-            }
-        }
-    }
-    occupied
-}
-
-impl Streams<'_> {
-    fn local(&self, fifo: &FifoBindings<'_>) -> bool {
-        fifo.definition.depth.is_some() || self.top && fifo.port.is_some_and(|p| p.ring.is_some())
-    }
-
-    /// Frame groups claim token and copy streams before the element queues.
-    /// A ring on an AI Engine graph has only the data and count PLIOs.
-    fn channels<'a>(
-        &'a self,
-        task: &'a Task,
-        rings: bool,
-    ) -> impl Iterator<Item = (&'a str, Option<tapa_ir::FrameChannel>, Option<bool>)> {
-        let bindings = self.bindings.iter();
-        let views = bindings.clone().filter(|(_, f)| f.frame.is_some());
-        let plain = bindings.filter(|(_, f)| f.frame.is_none());
-        let channels = views.chain(plain).filter_map(|(&name, fifo)| {
-            let external = if self.local(fifo) {
-                None
-            } else {
-                Some(fifo.port.filter(|_| self.top)?.cat.is_output_stream())
-            };
-            Some((name, fifo.frame, external))
-        });
-        let plios = task
-            .ports
-            .iter()
-            .filter(move |p| {
-                rings && p.aie_plio.is_some() && !self.bindings.contains_key(p.name.as_str())
-            })
-            .map(|p| (p.name.as_str(), None, Some(p.cat.is_output_stream())));
-        channels.chain(plios)
-    }
-}
-
-fn wire_prefixes(
+/// Children and queues have independent, deterministic ordinals within
+/// the private namespace. Neither depends on the length or spelling of
+/// identifiers in the source.
+fn wire_names(
     task: &Task,
     source: Option<&ModulePorts<'_>>,
-    connections: &BTreeMap<String, MMapConnection>,
-    bases: Vec<String>,
+    instances: &[String],
     streams: &Streams<'_>,
     rings: Vec<tapa_ir::Ring>,
-) -> WirePrefixes {
-    let mut wires = WirePrefixes::default();
-    let has_rings = !rings.is_empty();
-    let mut channels = streams.channels(task, has_rings).peekable();
-    let generated = channels.peek().is_some();
-    let frames = channels.peek().is_some_and(|(_, f, _)| f.is_some());
-    let stream_pin = |name: &str| {
-        generated && stream_claim(name, frames, streams.axis)
-            || has_rings && name.ends_with("_drained")
+) -> WireNames {
+    let declared = task
+        .ports
+        .iter()
+        .map(|p| p.name.as_str())
+        .chain(task.fifos.keys().map(String::as_str))
+        // Child bindings can introduce masters absent from the shell.
+        .chain(task.arguments().filter_map(|(_, _, arg)| arg.name()))
+        .map(rtl_array_name);
+    let fixed = source
+        .map(|s| s.module)
+        .into_iter()
+        .flat_map(VerilogModule::declared_names)
+        .chain(instances.iter().map(String::as_str));
+    let prefix = tapa_ir::port::private_prefix("__tapa_", declared.chain(fixed.map(Cow::Borrowed)));
+    let mut wires = WireNames {
+        prefix,
+        ..WireNames::default()
     };
-    let module = source.map(|s| s.module);
-    let mut fixed = wires.fixed_names(task, module, connections, &bases, stream_pin);
-    let hls = source.filter(|_| !streams.axis);
-    let children = bases.iter().map(String::as_str);
-    let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
-    let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
-    wires.control = fresh("__tapa_control_");
-    wires.axi = fresh("__tapa_axi_");
-    let locals = streams.bindings.iter().filter(|(_, f)| streams.local(f));
-    let stems = locals.map(|(name, _)| rtl_array_name(name));
-    let queued = LazyCell::new(|| stems.collect::<HashSet<_>>());
-    let reserved = names.clone().filter(|name| stream_pin(name));
-    let pins = LazyCell::new(|| reserved.collect::<HashSet<_>>());
-    let instances = LazyCell::new(|| children.collect::<HashSet<_>>());
-    let internal = LazyCell::new(|| fresh("__tapa_fifo_"));
-    let projected = LazyCell::new(|| fresh("__tapa_plio_"));
-    let crossings = streams.crossings.as_ref().ok();
-    for ring in rings {
-        let drained = (!ring.input).then(|| {
-            let mut name = format!("{}_drained", rtl_array_name(&ring.port));
-            if pins.contains(name.as_str()) {
-                name.insert_str(0, &internal);
-            }
-            name
-        });
-        wires.rings.push(rings::RingPins { ring, drained });
-    }
-    let mut scratch = (String::new(), Vec::new());
-    let mut claimed = HashMap::<String, &str>::new();
-    let isolated = LazyCell::new(|| fresh("__tapa_channel_"));
-    for (index, (name, frame, external)) in channels.enumerate() {
-        let local = external.is_none();
-        if local && !frames && pins.is_empty() {
-            continue;
-        }
-        let pin = &*rtl_array_name(name);
-        let displaced = !local
-            && (queued.contains(pin)
-                || !streams.axis
-                    && frame.is_some()
-                    && instances.contains(format!("{pin}_fifo").as_str()));
-        let mut adapter = (!local && streams.axis).then(|| format!("{AXIS_ADAPTER}{pin}"));
-        let occupied = adapter.as_deref().is_some_and(|a| pins.contains(a));
-        let view = (frame, crossings.is_some_and(|c| c.contains_key(name)));
-        let mut project =
-            |base: &str| channel_wires(&mut scratch, base, view, external, hls, &pins, &claimed);
-        // A relocated stream still needs its group checked against other frames.
-        let mut private = (occupied || displaced || project(pin)).then(|| {
-            let prefix = if local { &*internal } else { &*projected };
-            let stream = format!("{prefix}{pin}");
-            if frames {
-                project(&stream);
-            }
-            stream
-        });
-        // Equal queue stems still go through the storage instance check.
-        let (_, group) = &mut scratch;
-        let mut owners = group.iter().filter_map(|wire| claimed.get(wire));
-        if owners.any(|peer| rtl_array_name(peer) != pin) {
-            // A peer may already have moved to the same private prefix.
-            private = Some(format!("{}{index}_{pin}", *isolated));
-        } else if frame.is_some() {
-            claimed.extend(group.drain(..).map(|wire| (wire, name)));
-        }
-        if let Some(stream) = private {
-            if occupied {
-                adapter = Some(format!("{stream}_axis"));
-            }
-            let route = PrivateStream {
-                storage: displaced || adapter.is_some(),
+    // External frame storage normally keeps the same placement name as
+    // a local queue. Give a local instance priority over that spelling.
+    let local = |fifo: &FifoBindings<'_>| {
+        fifo.definition.depth.is_some()
+            || streams.top && fifo.port.is_some_and(|p| p.ring.is_some())
+    };
+    let storage = LazyCell::new(|| {
+        streams
+            .bindings
+            .iter()
+            .filter(|(_, f)| local(f))
+            .map(|(name, _)| format!("{}_fifo", rtl_array_name(name)))
+            .chain(instances.iter().cloned())
+            .collect::<HashSet<_>>()
+    });
+    let mut add = |name: &str, external_frame: bool, direct_port: bool| {
+        let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
+        let rename_storage =
+            external_frame && storage.contains(&format!("{}_fifo", rtl_array_name(name)));
+        wires.streams.insert(
+            name.to_owned(),
+            PrivateStream {
                 stream,
-                adapter,
-            };
-            wires.streams.insert(name.to_owned(), route);
+                rename_storage,
+                direct_port,
+            },
+        );
+    };
+    for (&name, fifo) in &streams.bindings {
+        if local(fifo) {
+            add(name, false, false);
+        } else if streams.top {
+            let direct = !streams.axis
+                && source.is_some_and(|s| fifos::direct_port(s, name, fifo.definition));
+            if !direct || fifo.frame.is_some() {
+                add(name, fifo.frame.is_some(), direct);
+            }
         }
     }
-    let child = fresh("__tapa_child_");
-    fixed.extend(wires.streams.values().map(|p| Cow::from(&p.stream)));
-    if wires.child_conflict(bases, &fixed) {
-        wires.child = child;
+    if !rings.is_empty() {
+        // AI Engine rings have PLIO adapters without corresponding FIFOs.
+        for port in &task.ports {
+            if port.aie_plio.is_some() && !streams.bindings.contains_key(port.name.as_str()) {
+                add(&port.name, false, false);
+            }
+        }
+    }
+    for ring in rings {
+        let drained = (!ring.input)
+            .then(|| format!("{}drained_{}", wires.prefix, rtl_array_name(&ring.port)));
+        wires.rings.push(rings::RingPins { ring, drained });
     }
     wires
 }
@@ -465,7 +238,7 @@ pub fn instrument_task(
     let graph = interfaces.graph;
     let task = &graph.tasks[name];
     let top = name == graph.top;
-    let (mut wires, streams) = plan_children(interfaces, name, &connections, views)?;
+    let (wires, streams) = plan_children(interfaces, name, views)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
@@ -474,7 +247,7 @@ pub fn instrument_task(
     let pipelines = match interfaces.floorplan {
         Some(floorplan) if top => {
             catalog = interfaces.catalog_direct_interfaces(name, &connections)?;
-            AxiPipeline::plan(&catalog, floorplan, &wires.axi, source)?
+            AxiPipeline::plan(&catalog, floorplan, &wires.prefix, source)?
         }
         _ => Vec::new(),
     };
@@ -485,7 +258,13 @@ pub fn instrument_task(
     };
     let mut parent = None;
     let mut pins = if let Some(source) = source {
-        wires.lower_masters(&mut connections, source);
+        // Only the physical bus base changes. Connections stay keyed by graph argument.
+        for conn in connections.values_mut() {
+            let bus = source.controls.memory(&conn.arg_name);
+            if bus != conn.arg_name {
+                conn.arg_name = bus.into_owned();
+            }
+        }
         let module = parent.insert(MutableModule::from_interface(source.module.clone()));
         let reset_n = distributed
             .as_ref()
