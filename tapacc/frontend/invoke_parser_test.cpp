@@ -127,10 +127,10 @@ TEST(InvokeParser, ProducerConsumerEndpoints) {
 // A named overload must preserve both the selected mode and every lane.
 template <typename... Names>
 auto WorkerInstances(int64_t step, Names... names) {
-  using ::testing::Field;
+  using ::testing::Property;
   return ::testing::AllOf(
-      Each(Field(&Instance::step, step)),
-      ::testing::ElementsAre(Field(&Instance::name, names)...));
+      Each(Property(&Instance::Step, step)),
+      ::testing::ElementsAre(Property(&Instance::Name, names)...));
 }
 
 TEST(InvokeParser, ReplicatedExplicitNameIsUniquePerLane) {
@@ -283,7 +283,7 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
     }
   )cpp");
   const Instance& source = p.Instances("Top", "Source").at(0);
-  EXPECT_EQ(source.name, "source");
+  EXPECT_EQ(source.Name(), "source");
   EXPECT_EQ(BoundArg(source, "out"), "q[0]");
   EXPECT_EQ(BoundArg(source, "n"), "n");
   const Instance& sink = p.Instances("Top", "Sink").at(0);
@@ -569,7 +569,7 @@ TEST(InvokeParser, InstancesAndArgs) {
 
   ASSERT_EQ(p.Instances("Top", "Adder").size(), 1u);
   const Instance& adder = p.Instances("Top", "Adder")[0];
-  EXPECT_EQ(adder.step, 0);  // join
+  EXPECT_EQ(adder.Step(), 0);  // join
   EXPECT_EQ(BoundArg(adder, "a"), "q1");
   EXPECT_EQ(BoundArg(adder, "b"), "q2");
   EXPECT_EQ(BoundArg(adder, "c"), "qc");

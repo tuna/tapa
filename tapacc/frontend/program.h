@@ -30,6 +30,7 @@ enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
 using SynthTarget = clang::TapaTargetAttr::TargetType;
 
 struct TaskModel;
+struct InvokeArguments;
 struct AieMemory;
 
 // One port per C++ parameter, indexed by position even across declarations
@@ -121,15 +122,15 @@ struct Arg {
   std::variant<NamedArg, ConstantArg> source;
 };
 
-// One instantiation of a child task within an upper task (post vec-expansion).
+// Each replica keeps only its lane, global position and bindings.
+// The indexed invoke owns the common step and unexpanded name.
 struct Instance {
-  int64_t step = 0;                 // join=0, detach=-1, sequential>=1
-  std::optional<std::string> name;  // explicit invoke("name", ...)
-  // One binding per parameter, including whole arrays and slices.
+  const InvokeArguments& invoke;
+  int64_t lane;
+  uint32_t position;  // Ordinal in the parent, counting every replica.
   std::vector<Arg> args;
-  // Where the invoke sits in the parent's chain of invokes, counting each
-  // lane of a vectorized invoke: the order the host program makes them in.
-  uint32_t position = 0;
+  int64_t Step() const;  // join=0, detach=-1, sequential>=1
+  std::optional<std::string> Name() const;
 };
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`

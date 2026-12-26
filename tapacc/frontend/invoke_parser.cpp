@@ -29,6 +29,13 @@ namespace tapa::cc {
 
 const Port& Endpoint::Formal() const { return task->ports.at(port.first); }
 
+int64_t Instance::Step() const { return invoke.step; }
+
+std::optional<std::string> Instance::Name() const {
+  if (!invoke.name || !invoke.repeat) return invoke.name;
+  return *invoke.name + "_" + std::to_string(lane);
+}
+
 struct InvokeArguments::Error {
   llvm::StringLiteral format;
   bool show_expr_kind = false;
@@ -482,7 +489,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 const Port& param, clang::QualType type, const clang::Expr* arg,
                 const InvokeArguments::Binding& binding, NamedArg source,
-                bool parent_param, int64_t lane) {
+                bool parent_param) {
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
@@ -498,12 +505,12 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
     auto bits = value->bits;
     for (const auto& seq : value->sequences) {
       const auto next = ScalarType(ctx, type).Convert(
-          llvm::APSInt::get(seq.first + lane * seq.stride));
+          llvm::APSInt::get(seq.first + instance.lane * seq.stride));
       if (bits && *bits != next) {
         ErrorAt(ctx, loc,
                 "shared invoke supplies different sequence values "
                 "for task port '%0' in replica %1")
-            << port << lane;
+            << port << instance.lane;
         return;
       }
       bits = next;
@@ -533,8 +540,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
 }
 
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
-              clang::QualType type, const InvokeArguments::Binding& binding,
-              const clang::Expr* arg, int64_t lane) {
+              clang::QualType type, const clang::Expr* arg) {
+  const auto& binding = instance.invoke.ports.at(endpoint.port.first);
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
@@ -562,7 +569,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     const bool direct = parent && !indexed;
     if (!IsMmapInterface(kind))
       return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
-                        direct, lane);
+                        direct);
     const auto expected = type.getNonReferenceType();
     const auto actual =
         arg->IgnoreParenImpCasts()->getType().getNonReferenceType();
@@ -635,15 +642,12 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   auto& instances = uc.body.instances[&child];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());
-    Instance& instance = instances.emplace_back(
-        Instance{args.step, args.name, {}, uc.position++});
+    Instance& instance =
+        instances.emplace_back(Instance{args, lane, uc.position++, {}});
     instance.args.reserve(args.ports.size());
-    if (instance.name && args.repeat)
-      *instance.name += "_" + std::to_string(lane);
     for (unsigned i = 0; i < args.ports.size(); ++i) {
       BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), args.ports[i], operands[i],
-               lane);
+               task_fn->getParamDecl(i)->getType(), operands[i]);
       if (uc.HasFatalError()) return;
     }
   }

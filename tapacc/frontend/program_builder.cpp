@@ -1001,9 +1001,9 @@ static void to_json(json& j, const ConstantArg& arg) {
 }
 
 static void to_json(json& j, const Instance& inst) {
-  j["step"] = inst.step;
+  j["step"] = inst.Step();
   j["position"] = inst.position;
-  if (inst.name) j["name"] = *inst.name;
+  if (auto name = inst.Name()) j["name"] = std::move(*name);
   auto& args = j["args"] = json::object();
   for (const auto& binding : inst.args) {
     const auto& formal = binding.formal;
