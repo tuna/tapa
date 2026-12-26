@@ -21,13 +21,13 @@ menu.addEventListener("click", () => {
 });
 document.addEventListener("focusin", event => {
   if (event.target !== menu && !event.target.closest("#primary")) setMenu(false);
+  const panel = one(".manual-tools details[open]");
+  if (panel && !panel.contains(event.target)) panel.open = false;
 });
 document.addEventListener("click", event => {
   if (!menu.contains(event.target)) setMenu(false);
-  const chapters = one(".chapter-menu[open]");
-  if (chapters && (!chapters.contains(event.target) || event.target.closest("a"))) {
-    chapters.open = false;
-  }
+  const panel = one(".manual-tools details[open]");
+  if (panel && (!panel.contains(event.target) || event.target.closest("a"))) panel.open = false;
 });
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
@@ -35,10 +35,10 @@ document.addEventListener("keydown", event => {
     setMenu(false);
     menu.focus();
   }
-  const chapters = one(".chapter-menu[open]");
-  if (chapters) {
-    chapters.open = false;
-    one("summary", chapters).focus();
+  const panel = one(".manual-tools details[open]");
+  if (panel) {
+    panel.open = false;
+    one("summary", panel).focus();
   }
 });
 
@@ -108,15 +108,27 @@ if (rail) {
   if (current.offsetTop > rail.clientHeight - 60) {
     rail.scrollTop = current.offsetTop - rail.clientHeight / 3;
   }
+  for (const panel of all(".manual-tools details")) {
+    panel.addEventListener("toggle", () => {
+      if (!panel.open) return;
+      const nav = one("nav", panel);
+      const item = one("[aria-current]", nav);
+      nav.scrollTop = item ? item.offsetTop - nav.clientHeight / 3 : 0;
+    });
+  }
   const anchors = [...all(".on-page nav a")];
+  const compact = all(".page-menu a");
   const headings = anchors.map(a => document.getElementById(decodeURIComponent(a.hash.slice(1))));
   let active;
   function updateContents() {
-    const i = headings.findLastIndex(h => h && h.getBoundingClientRect().top < 135);
+    const offset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    const i = headings.findLastIndex(h => h && h.getBoundingClientRect().top <= offset + 10);
     if (i === active) return;
     anchors[active]?.removeAttribute("aria-current");
+    compact[active]?.removeAttribute("aria-current");
     active = i;
     if (i < 0) return;
+    compact[i]?.setAttribute("aria-current", "location");
     anchors[i].setAttribute("aria-current", "location");
     const bounds = anchors[i].getBoundingClientRect();
     const contents = one(".on-page");
@@ -124,6 +136,7 @@ if (rail) {
       contents.scrollTop = anchors[i].offsetTop - contents.clientHeight / 3;
     }
   }
+  addEventListener("resize", updateContents);
   addEventListener("scroll", updateContents, { passive: true });
   updateContents();
 }
