@@ -1,0 +1,38 @@
+{% macro icon(name, size=18) -%}
+<svg class="icon icon-{{ name }}" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24"
+     fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{% if name == 'search' %}<circle cx="10.5" cy="10.5" r="6.9"/><path d="m16 16 5 5"/>
+{% elif name == 'sun' %}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+{% elif name == 'moon' %}<path d="M20.8 14.2A9 9 0 0 1 9.8 3.2a9 9 0 1 0 11 11Z"/>
+{% elif name == 'menu' %}<path d="M3 6h18M3 12h18M3 18h18"/>
+{% elif name == 'close' %}<path d="M6 6l12 12M6 18 18 6"/>
+{% elif name == 'arrow' %}<path d="M4 12h16m-6-6 6 6-6 6"/>
+{% elif name == 'left' %}<path d="M20 12H4m6 6-6-6 6-6"/>
+{% elif name == 'down' %}<path d="m6 9 6 6 6-6"/>
+{% elif name == 'external' %}<path d="M5 19 19 5M6 5h13v13"/>
+{% elif name == 'copy' %}<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
+{% elif name == 'check' %}<path d="m4 12 5 5L20 6"/>
+{% elif name == 'book' %}<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14"/>
+{% elif name == 'terminal' %}<path d="m4 5 7 7-7 7m9 0h7"/>
+{% elif name == 'graph' %}<rect x="2" y="3" width="6" height="6" rx="1"/><rect x="2" y="15" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M8 6h2q2 0 2 2v8q0 2-2 2H8m4-6h4"/>
+{% elif name == 'chip' %}<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>
+{% elif name == 'box' %}<path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12l9-5M3 7l9 5m-4.5-7.5 9 5"/>
+{% elif name == 'tag' %}<path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1"/>
+{% elif name == 'code' %}<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>
+{% elif name == 'download' %}<path d="M12 3v12m-5-5 5 5 5-5M3 16v4h18v-4"/>
+{% elif name == 'file' %}<path d="M5 2h10l4 4v16H5ZM14 2v5h5M9 12h6m-6 4h4"/>
+{% elif name == 'layers' %}<path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/>
+{% elif name == 'github' %}<path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.42c.58.1.79-.25.79-.56v-2.14c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.11-.74.41-1.25.73-1.54-2.56-.29-5.24-1.27-5.24-5.69 0-1.26.44-2.28 1.18-3.09-.12-.29-.51-1.46.12-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.43-2.69 5.39-5.25 5.68.42.36.78 1.06.78 2.14v3.15c0 .31.21.67.79.56A11.5 11.5 0 0 0 12 .8Z"/>
+{% endif %}
+</svg>
+{%- endmacro %}
+
+{% macro copy(label='Copy command') -%}
+<button class="icon-button copy" type="button" aria-label="{{ label }}" title="{{ label }}" hidden>
+  {{ icon('copy', 17) }}{{ icon('check', 17) }}
+</button>
+{%- endmacro %}
+
+{% macro command(text) -%}
+<div class="command"><span aria-hidden="true">$</span><code>{{ text }}</code>{{ copy() }}</div>
+{%- endmacro %}
