@@ -9,7 +9,7 @@ use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use tar::{Archive, EntryType};
 use tempfile::TempDir;
@@ -190,25 +190,20 @@ impl Vbin {
         let system_map = named("system_map.xml")?.ok_or_else(|| {
             FrtError::Vrt(format!("{} contains no system_map.xml", path.display()))
         })?;
-        // Defer an ambiguous simulator error until the system map has been validated.
-        let simulation_executable = named("vpp_sim");
+        let xml = std::fs::read_to_string(&system_map)
+            .map_err(io_error("cannot read extracted", &system_map))?;
+        let metadata = parse_system_map(&xml)?;
+        let simulation_executable = named("vpp_sim")?;
         let pdi_paths = files
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "pdi"))
             .map(|path| temp_dir.path().join(path))
             .collect();
-        let xml = std::fs::read_to_string(&system_map).map_err(|error| {
-            FrtError::Vrt(format!(
-                "cannot read extracted `{}`: {error}",
-                system_map.display()
-            ))
-        })?;
-        let metadata = parse_system_map(&xml)?;
         Ok(Self {
             temp_dir,
             metadata,
             pdi_paths,
-            simulation_executable: simulation_executable?,
+            simulation_executable,
         })
     }
 
@@ -218,13 +213,16 @@ impl Vbin {
     }
 }
 
+fn io_error<'a>(action: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> FrtError + 'a {
+    move |error| FrtError::Vrt(format!("{action} `{}`: {error}", path.display()))
+}
+
 fn extract(path: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>> {
-    let file = File::open(path)
-        .map_err(|error| FrtError::Vrt(format!("cannot open `{}`: {error}", path.display())))?;
+    let file = File::open(path).map_err(io_error("cannot open", path))?;
     let mut reader = BufReader::new(file);
     let gzip = reader
         .fill_buf()
-        .map_err(|error| FrtError::Vrt(format!("cannot inspect `{}`: {error}", path.display())))?
+        .map_err(io_error("cannot inspect", path))?
         .starts_with(&[0x1f, 0x8b]);
     let input: Box<dyn Read> = if gzip {
         Box::new(GzDecoder::new(reader))
@@ -232,18 +230,13 @@ fn extract(path: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>> {
         Box::new(reader)
     };
     let mut archive = Archive::new(input);
-    let entries = archive.entries().map_err(|error| {
-        FrtError::Vrt(format!(
-            "cannot read VBIN tar `{}`: {error}",
-            path.display()
-        ))
-    })?;
+    let entries = archive
+        .entries()
+        .map_err(io_error("cannot read VBIN tar", path))?;
     let mut files = BTreeSet::new();
 
     for entry in entries {
-        let mut entry = entry.map_err(|error| {
-            FrtError::Vrt(format!("invalid VBIN tar `{}`: {error}", path.display()))
-        })?;
+        let mut entry = entry.map_err(io_error("invalid VBIN tar", path))?;
         let entry_type = entry.header().entry_type();
         if entry_type != EntryType::Regular && entry_type != EntryType::Directory {
             return Err(FrtError::Vrt(format!(
@@ -251,9 +244,7 @@ fn extract(path: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>> {
                 entry.path().map_or_else(|_| "<invalid>".into(), |p| p.display().to_string())
             )));
         }
-        let entry_path = entry.path().map_err(|error| {
-            FrtError::Vrt(format!("invalid path in `{}`: {error}", path.display()))
-        })?;
+        let entry_path = entry.path().map_err(io_error("invalid path in", path))?;
         let Some(relative) = safe_relative_path(&entry_path)? else {
             continue;
         };
@@ -266,12 +257,9 @@ fn extract(path: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>> {
         entry.set_preserve_permissions(false);
         entry.set_preserve_mtime(false);
         entry.set_unpack_xattrs(false);
-        let unpacked = entry.unpack_in(destination).map_err(|error| {
-            FrtError::Vrt(format!(
-                "cannot extract VBIN entry `{}`: {error}",
-                relative.display()
-            ))
-        })?;
+        let unpacked = entry
+            .unpack_in(destination)
+            .map_err(io_error("cannot extract VBIN entry", &relative))?;
         if !unpacked {
             return Err(FrtError::Vrt(format!(
                 "VBIN entry `{}` escapes the extraction directory",
