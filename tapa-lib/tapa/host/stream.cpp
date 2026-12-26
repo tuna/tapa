@@ -7,6 +7,8 @@
 #include <climits>
 #include <cstdlib>
 
+#include <array>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -41,6 +43,20 @@ int GetLeftoverLogCount() {
 }
 
 }  // namespace
+
+// Delegating to a complete object closes the queue even if copying its
+// path throws. Check the depth before narrowing it for the C interface.
+shared_queue_storage::shared_queue_storage(uint64_t depth, uint32_t bytes)
+    : shared_queue_storage() {
+  CHECK_LE(depth, std::numeric_limits<uint32_t>::max())
+      << "a stream of depth " << depth
+      << " is deeper than a shared-memory queue holds";
+  std::array<char, 4096> path_buf;
+  handle_ = frt_shmq_create(static_cast<uint32_t>(depth), bytes,
+                            path_buf.data(), path_buf.size());
+  CHECK(handle_ != nullptr) << "failed to create shared-memory stream";
+  path_ = path_buf.data();
+}
 
 std::unique_ptr<type_erased_queue::LogContext>
 type_erased_queue::LogContext::New(std::string_view name) {

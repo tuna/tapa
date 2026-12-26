@@ -58,7 +58,6 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/host/coroutine.h",
     "tapa/host/frt/c_api.h",
     "tapa/host/frt/instance.h",
-    "tapa/host/frt/stream.h",
     "tapa/host/frt/types.h",
     "tapa/host/logging.h",
     "tapa/host/mmap.h",

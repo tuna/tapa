@@ -294,7 +294,7 @@ void CheckStreamFrame() {
   EXPECT_TRUE(decoded.eot);
 
   // Exercise the queue's allocation size, peek and both transfer directions.
-  internal::frt::Stream<internal::elem_t<T>> queue(2);
+  internal::frt_queue<T> queue(2, "");
   token.eot = false;
   queue.push(token);
   queue.push({T{}, true});

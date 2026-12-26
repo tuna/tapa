@@ -145,8 +145,7 @@ TEST(StreamAllocTest, BlockingDoesNotAllocatePerPoll) {
 
 template <typename T>
 void CheckWideStreamAllocations(const T& value) {
-  using Token = tapa::internal::elem_t<T>;
-  tapa::internal::frt::Stream<Token> queue(1);
+  tapa::internal::frt_queue<T> queue(1, "");
   bool matched = true;
   AllocationScope scope;
   for (int i = 0; i < kElements; ++i) {
@@ -173,9 +172,9 @@ TEST(StreamAllocTest, WideTransfersDoNotAllocatePerElement) {
 }
 
 TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
-  using Queue = tapa::internal::frt::Stream<int>;
-  const Queue sample(1);
-  const auto& path = sample.path();
+  using Queue = tapa::internal::frt_queue<int>;
+  const Queue sample(1, "");
+  const auto& path = sample.frt_path();
   if (path.size() <= std::string().capacity()) GTEST_SKIP() << "inline path";
 
   // Linux queues share a literal /dev/shm prefix up to the final nonce.
@@ -191,7 +190,7 @@ TEST(StreamAllocTest, PathAllocationFailureReleasesTheQueue) {
     return count;
   };
   const auto before = live();
-  EXPECT_TRUE(ConstructionFailsAt<Queue>(1, 1));
+  EXPECT_TRUE(ConstructionFailsAt<Queue>(1, 1, ""));
   EXPECT_EQ(live(), before);
 }
 

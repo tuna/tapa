@@ -25,8 +25,9 @@
 
 #include "tapa/base/stream.h"
 #include "tapa/host/coroutine.h"
+#include "tapa/host/frt/c_api.h"
 #include "tapa/host/frt/instance.h"
-#include "tapa/host/frt/stream.h"
+#include "tapa/host/frt/types.h"
 #include "tapa/host/util.h"
 
 namespace tapa {
@@ -242,44 +243,81 @@ class locked_queue : public base_queue<T> {
   ~locked_queue() { this->check_leftover(); }
 };
 
-// `base_queue` backed by `frt::Stream`
+// The Rust queue owns its mapping. Its handle and path live together,
+// independently of the C++ type that encodes an element.
+class shared_queue_storage {
+ protected:
+  shared_queue_storage(uint64_t depth, uint32_t bytes);
+  ~shared_queue_storage() { frt_shmq_destroy(handle_); }
+  shared_queue_storage(const shared_queue_storage&) = delete;
+  shared_queue_storage& operator=(const shared_queue_storage&) = delete;
+
+  std::string path_;
+  void* handle_ = nullptr;
+
+ private:
+  shared_queue_storage() = default;
+};
+
 template <typename T>
-class frt_queue : public base_queue<T> {
+class frt_queue : public base_queue<T>, private shared_queue_storage {
+  using Codec = frt::StreamCodec<elem_t<T>>;
+
  public:
   explicit frt_queue(uint64_t depth, const std::string& name)
       : frt_queue(depth, name, name) {}
   frt_queue(uint64_t depth, const std::string& name,
             const std::string& log_name)
-      : base_queue<T>(name, log_name), stream_(depth) {}
+      : base_queue<T>(name, log_name),
+        shared_queue_storage(depth, Codec::kBytes) {}
 
   ~frt_queue() override { this->check_leftover(); }
 
-  bool empty() const override { return poll(stream_.empty()); }
-  bool full() const override { return poll(stream_.full()); }
+  bool empty() const override { return poll(/*reads=*/true); }
+  bool full() const override { return poll(/*reads=*/false); }
   void push(const elem_t<T>& val) override {
     this->observe(val);
-    stream_.push(val);
+    const auto bytes = Codec::Encode(val);
+    CHECK_EQ(
+        frt_shmq_push(handle_, reinterpret_cast<const uint8_t*>(bytes.data()),
+                      bytes.size()),
+        0)
+        << "frt_shmq_push failed";
   }
   elem_t<T> pop() override {
-    auto val = stream_.pop();
+    auto val = read(/*consume=*/true);
     this->observe_pop(val);
     return val;
   }
-  elem_t<T> front() const override { return stream_.front(); }
+  elem_t<T> front() const override { return read(/*consume=*/false); }
 
-  const std::string& frt_path() const override { return stream_.path(); }
+  const std::string& frt_path() const override { return path_; }
 
  private:
-  // Give the serving instance time to run when its stream is blocked.
-  bool poll(bool blocked) const {
-    if (blocked && this->peer_.load(std::memory_order_relaxed) ==
-                       type_erased_queue::Peer::kKernel) {
-      std::this_thread::yield();
+  elem_t<T> read(bool consume) const {
+    std::array<char, Codec::kBytes> bytes;
+    auto* data = reinterpret_cast<uint8_t*>(bytes.data());
+    if (consume) {
+      CHECK_EQ(frt_shmq_pop(handle_, data, bytes.size()), 0)
+          << "frt_shmq_pop failed";
+    } else {
+      CHECK_EQ(frt_shmq_front(handle_, data, bytes.size()), 0)
+          << "frt_shmq_front failed";
     }
-    return blocked;
+    return Codec::Decode(bytes);
   }
 
-  frt::Stream<elem_t<T>> stream_;
+  // Give the serving instance time to run when its stream is blocked.
+  bool poll(bool reads) const {
+    const int ret = reads ? frt_shmq_empty(handle_) : frt_shmq_full(handle_);
+    CHECK_GE(ret, 0) << (reads ? "frt_shmq_empty failed"
+                               : "frt_shmq_full failed");
+    if (ret && this->peer_.load(std::memory_order_relaxed) ==
+                   type_erased_queue::Peer::kKernel) {
+      std::this_thread::yield();
+    }
+    return ret != 0;
+  }
 };
 
 template <typename T, typename U>
