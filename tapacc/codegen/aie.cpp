@@ -58,9 +58,8 @@ bool PipelineEnabled(const clang::TapaPipelineAttr* pipeline) {
 }
 
 void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
-  ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Remark,
-                   attr.getRange().getBegin(),
-                   "[[tapa::%0]] is ignored for the AI Engine")
+  RemarkAt(edits.getASTContext(), attr.getRange().getBegin(),
+           "[[tapa::%0]] is ignored for the AI Engine")
       << attr.getSpelling();
 }
 
@@ -87,11 +86,9 @@ void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
                     PragmaRegion region, EditSink& edits) {
   if (const auto* pipeline = llvm::dyn_cast<clang::TapaPipelineAttr>(&attr)) {
     if (region == PragmaRegion::kFunction) {
-      ReportCustomDiag(
-          edits.getASTContext(), clang::DiagnosticsEngine::Remark,
-          body.getBeginLoc(),
-          "function-level [[tapa::pipeline]] is ignored for the AI "
-          "Engine; put it on the loop to pipeline the loop there");
+      RemarkAt(edits.getASTContext(), body.getBeginLoc(),
+               "function-level [[tapa::pipeline]] is ignored for the AI "
+               "Engine; put it on the loop to pipeline the loop there");
     } else if (!PipelineEnabled(pipeline)) {
       edits.InsertTextBefore(body.getBeginLoc(),
                              "chess_no_prepare_for_pipelining ");
@@ -136,11 +133,10 @@ void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
   }
   // chess has no loop-nest merge. Pipelining unrolls nested loops instead.
   if (attr.getKind() == clang::attr::TapaFlatten) {
-    ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Remark,
-                     attr.getRange().getBegin(),
-                     "[[tapa::flatten]] is ignored for the AI Engine; a loop "
-                     "nested in a pipelined loop is fully unrolled there "
-                     "unless it carries [[tapa::unroll(k)]]");
+    RemarkAt(edits.getASTContext(), attr.getRange().getBegin(),
+             "[[tapa::flatten]] is ignored for the AI Engine; a loop "
+             "nested in a pipelined loop is fully unrolled there "
+             "unless it carries [[tapa::unroll(k)]]");
     return;
   }
   ReportUnsupportedAttr(attr, edits);

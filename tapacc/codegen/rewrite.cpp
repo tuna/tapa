@@ -299,10 +299,9 @@ std::vector<SkippedAttr> StripSkippedAttrs(EditSink& edits) {
               continue;
             }
             changed = true;
-            ReportCustomDiag(
-                ctx, clang::DiagnosticsEngine::Remark, at,
-                "[[tapa::%0]] is in code the preprocessor skips and "
-                "takes no effect")
+            RemarkAt(ctx, at,
+                     "[[tapa::%0]] is in code the preprocessor skips and "
+                     "takes no effect")
                 << entry.name;
           }
           if (!changed) return;

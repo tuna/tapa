@@ -19,6 +19,7 @@ tapacc_test(
 
 tapacc_library(
     name = "vendor_scan",
+    deps = [":diag"],
 )
 
 tapacc_library(

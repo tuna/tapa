@@ -5,7 +5,6 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
-#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Pragma.h"
@@ -13,6 +12,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+
+#include "diag.h"
 
 namespace tapa::cc {
 namespace {
@@ -25,13 +26,12 @@ const char* HeaderSuggestion(llvm::StringRef included) {
   const llvm::StringRef name =
       included.substr(included.rfind('/') + 1);  // npos+1 == 0: whole string
   return llvm::StringSwitch<const char*>(name)
-      .Case("ap_int.h", "tapa::u<W>/tapa::i<W> from <tapa.h>")
-      .Case("ap_fixed.h",
-            "tapa::fixed<W, I, Q, O, N>/tapa::ufixed<...> from <tapa.h>")
-      .Case("ap_axi_sdata.h", "tapa::axis<T, WUser, WId, WDest> from <tapa.h>")
-      .Case("ap_utils.h", "tapa::wait() from <tapa.h>")
-      .Case("hls_stream.h", "tapa::stream<T, depth> from <tapa.h>")
-      .Case("hls_vector.h", "tapa::vec_t<T, N> from <tapa.h>")
+      .Case("ap_int.h", "tapa::u<W>/tapa::i<W>")
+      .Case("ap_fixed.h", "tapa::fixed<W, I, Q, O, N>/tapa::ufixed<...>")
+      .Case("ap_axi_sdata.h", "tapa::axis<T, WUser, WId, WDest>")
+      .Case("ap_utils.h", "tapa::wait()")
+      .Case("hls_stream.h", "tapa::stream<T, depth>")
+      .Case("hls_vector.h", "tapa::vec_t<T, N>")
       .Default(nullptr);
 }
 
@@ -87,24 +87,12 @@ const char* PragmaSuggestion(llvm::StringRef name, clang::Preprocessor& pp,
       .Default(nullptr);
 }
 
-// An unmapped pragma has no portable form; it passes through to the vendor
-// verbatim. Say so once per pragma, or the handler's registration would
-// hide even Clang's unknown-pragma warning from a migrating user.
-void ReportUnmappedPragma(clang::DiagnosticsEngine& diags,
-                          clang::SourceLocation loc, llvm::StringRef name) {
-  const unsigned remark = diags.getCustomDiagID(
-      clang::DiagnosticsEngine::Remark,
-      "'#pragma HLS %0' is vendor-specific and has no portable TAPA form; it "
-      "is passed to the vendor as-is");
-  diags.Report(loc, remark) << name;
-}
-
-void ReportVendorUse(clang::DiagnosticsEngine& diags, clang::SourceLocation loc,
-                     llvm::StringRef construct, llvm::StringRef suggestion) {
-  const unsigned remark = diags.getCustomDiagID(
-      clang::DiagnosticsEngine::Remark,
-      "'%0' is vendor-specific; the portable TAPA form is %1");
-  diags.Report(loc, remark) << construct << suggestion;
+template <typename Source>
+void ReportVendorUse(const Source& source, clang::SourceLocation loc,
+                     const llvm::Twine& construct,
+                     const llvm::Twine& suggestion) {
+  RemarkAt(source, loc, "'%0' is vendor-specific; the portable TAPA form is %1")
+      << construct << suggestion;
 }
 
 class VendorPragmaScan : public clang::PragmaHandler {
@@ -122,10 +110,12 @@ class VendorPragmaScan : public clang::PragmaHandler {
     if (!id || pp.getSourceManager().isInSystemHeader(loc)) return;
     const auto name = id->getName().lower();
     if (const char* suggestion = PragmaSuggestion(name, pp, tok))
-      ReportVendorUse(pp.getDiagnostics(), loc, "#pragma HLS " + name,
-                      suggestion);
-    else
-      ReportUnmappedPragma(pp.getDiagnostics(), loc, id->getName());
+      return ReportVendorUse(pp, loc, "#pragma HLS " + name, suggestion);
+    // Registering the handler suppresses Clang's unknown-pragma warning.
+    RemarkAt(pp, loc,
+             "'#pragma HLS %0' is vendor-specific and has no portable "
+             "TAPA form; it is passed to the vendor as-is")
+        << id->getName();
   }
 };
 
@@ -139,8 +129,8 @@ void ScanVendorInclude(const clang::SourceManager& sm,
                        clang::SourceLocation loc, llvm::StringRef name) {
   if (sm.isInSystemHeader(loc)) return;
   if (const auto* suggestion = HeaderSuggestion(name))
-    ReportVendorUse(sm.getDiagnostics(), loc,
-                    (llvm::Twine("<") + name + ">").str(), suggestion);
+    ReportVendorUse(sm, loc, llvm::Twine("<") + name + ">",
+                    llvm::Twine(suggestion) + " from <tapa.h>");
 }
 
 void ScanVendorCall(const clang::CallExpr& call) {
@@ -149,9 +139,10 @@ void ScanVendorCall(const clang::CallExpr& call) {
   if (!callee || !callee->getDeclName().isIdentifier()) return;
   const auto name = callee->getName();
   if (name != "ap_wait" && name != "ap_wait_n") return;
-  auto& diags = callee->getASTContext().getDiagnostics();
-  if (!diags.getSourceManager().isInSystemHeader(call.getBeginLoc()))
-    ReportVendorUse(diags, call.getBeginLoc(), name,
+  const auto& ctx = callee->getASTContext();
+  if (!ctx.getDiagnostics().getSourceManager().isInSystemHeader(
+          call.getBeginLoc()))
+    ReportVendorUse(ctx, call.getBeginLoc(), name,
                     name == "ap_wait_n" ? "tapa::wait(n)" : "tapa::wait()");
 }
 

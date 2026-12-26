@@ -616,12 +616,11 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // Hardware starts a detached task once per invocation of its parent, so
   // one that returns does not keep running.
   if (args.step < 0 && returning_pl_leaf) {
-    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning,
-                     invoke->getArg(0)->getBeginLoc(),
-                     "detached task '%0' can return: in hardware it runs "
-                     "once per invocation of '%1', which does not wait for "
-                     "it to finish; a task meant to run continuously must "
-                     "never return")
+    WarningAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
+              "detached task '%0' can return: in hardware it runs "
+              "once per invocation of '%1', which does not wait for "
+              "it to finish; a task meant to run continuously must "
+              "never return")
         << task_fn->getNameAsString() << uc.func->getNameAsString();
   }
   if (args.name_error) args.name_error->Report(uc.ctx, invoke->getArg(1));
@@ -655,9 +654,7 @@ void ValidateStreams(UpperTaskContext& uc) {
     }
     const auto loc = uc.stream_locs.lookup(&stream);
     if (!stream.produced_by && !stream.consumed_by) {
-      ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Warning, loc,
-                       "stream '%0' is declared but never used")
-          << name;
+      WarningAt(uc.ctx, loc, "stream '%0' is declared but never used") << name;
       it = uc.body.streams.erase(it);
       continue;
     }

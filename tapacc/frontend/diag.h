@@ -9,22 +9,22 @@
 
 namespace tapa::cc {
 
-// Register literal formats in the current AST, including diagnostics
-// deferred from the index pass. The builder accepts Clang format arguments.
-inline clang::DiagnosticBuilder ReportCustomDiag(
-    const clang::ASTContext& ctx, clang::DiagnosticsEngine::Level level,
-    clang::SourceLocation loc, llvm::StringLiteral fmt) {
-  auto& diags = ctx.getDiagnostics();
-  return diags.Report(
-      loc, diags.getDiagnosticIDs()->getCustomDiagID(
-               static_cast<clang::DiagnosticIDs::Level>(level), fmt));
-}
-
-inline clang::DiagnosticBuilder ErrorAt(const clang::ASTContext& ctx,
-                                        clang::SourceLocation loc,
-                                        llvm::StringLiteral format) {
-  return ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc, format);
-}
+// Keep each ID in the diagnostics engine that reports it. The source
+// can be an AST context, a preprocessor or a source manager.
+struct DiagnosticAt {
+  clang::DiagnosticIDs::Level level;
+  template <typename Source>
+  clang::DiagnosticBuilder operator()(const Source& source,
+                                      clang::SourceLocation loc,
+                                      llvm::StringLiteral format) const {
+    auto& diags = source.getDiagnostics();
+    return diags.Report(
+        loc, diags.getDiagnosticIDs()->getCustomDiagID(level, format));
+  }
+};
+inline constexpr DiagnosticAt ErrorAt{clang::DiagnosticIDs::Error};
+inline constexpr DiagnosticAt WarningAt{clang::DiagnosticIDs::Warning};
+inline constexpr DiagnosticAt RemarkAt{clang::DiagnosticIDs::Remark};
 
 inline clang::DiagnosticBuilder DeclError(const clang::Decl* decl,
                                           llvm::StringLiteral format) {
