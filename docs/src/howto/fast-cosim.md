@@ -1,78 +1,78 @@
-# Fast Hardware Simulation
+<a id="fast-hardware-simulation"></a>
 
-**Purpose:** Validate RTL correctness faster than Vitis cosimulation using TAPA's fast cosim.
+# Fast RTL cosimulation
 
-**When to use this:** After `tapa compile` produces an RTL archive and before
-the multi-hour `v++ --link` step. For small designs, fast cosim checks the
-generated RTL in seconds; Vitis hardware emulation takes much longer to set
-up and run.
+Run the packaged RTL with the same inputs and host check used in
+[software simulation](software-simulation.md). You can test RTL logic
+and stream handshakes before spending time on a hardware link. The
+simulator models external memory and interconnect functionally. Use
+[Vitis hardware emulation](vitis-cosim.md) for a platform-level check.
 
 ## What you need
 
-- A `.xo` kernel object from `tapa compile` (or a `.zip` for `xilinx-hls` or
-  `xilinx-slash`)
-- A host executable built against the same kernel interface
-- One of these backends:
-  - **xsim**: Requires Vivado on Linux.
-  - **verilator**: Open-source, works on Linux and macOS, and does not require
-    Vivado. **Must be 5.044 or newer**.
+Start with `vecadd.xo` and the matching `vadd` host from
+[compile for an FPGA](../start/full-compilation.md). For a different
+kernel, use the host built for its interface.
+
+| Backend | Requirements | Check first |
+|---|---|---|
+| xsim (default) | Vivado on Linux | `command -v vivado xsim` |
+| Verilator | Verilator 5.044 or later on Linux or macOS, plus build tools | `verilator --version` |
+
+You can run a supported RTL archive with Verilator on a machine without
+Vivado. Synthesizing a new archive still requires the appropriate HLS tools.
 
 ## Commands
 
 ### Basic run
 
-Pass the `.xo` file as the `--bitstream` argument:
+Compare a short CPU run with a run of the XO. Keep the input size the same.
 
 ```bash
-./vadd --bitstream vecadd.xo 1000
+./vadd 1000
+./vadd --bitstream=vecadd.xo 1000
 ```
 
-For the `xilinx-hls` and `xilinx-slash` targets, pass the `.zip` instead:
-
-```bash
-./vadd --bitstream vecadd.zip 1000
-```
+Check for `PASS!` in **both** runs. The RTL run also launches the
+simulator. The first launch can spend minutes generating and compiling
+models. For `xilinx-hls` and `xilinx-slash` pass the corresponding RTL
+ZIP, for example `./vadd --bitstream=vecadd.zip 1000`.
 
 ### Choosing a simulator backend
 
-The default backend is `xsim`. To switch to Verilator:
+To repeat the same test with Verilator, change one host flag.
 
 ```bash
-./vadd --bitstream vecadd.xo -cosim_simulator verilator 1000
+./vadd --bitstream=vecadd.xo -cosim_simulator verilator 1000
 ```
 
-Verilator must be 5.044 or newer: older releases reject the AXI master that
+If several installations share the machine, set `VERILATOR_BIN` to the
+full path of the intended executable. Older releases can reject the AXI master that
 Vitis HLS generates for an `mmap` port, and the failure surfaces as a
 misleading Verilog parsing error. See [Cosimulation
 Issues](../troubleshoot/cosim-issues.md) for the full diagnosis.
 
-Verilator generates models for supported HLS floating-point and unsigned
-divider IP from the packaged Tcl configuration, including the declared
-latency and clock enable. A shared add/subtract unit selects subtraction
-with bit 0 of the operation input. Single-precision unfused multiply-add
-rounds the product before addition. For the nonblocking Vitis HLS
-`Fixed_to_Float` pipeline with an explicit latency and one input per
-enabled clock, signed 32-bit and 64-bit integers convert directly to
-single precision. This model requires zero fractional input bits and
-has no reset or output backpressure. For unsigned division, the quotient
-occupies the high bits and the remainder occupies the low bits. The
-divider requires positive operand widths and latency. Cosim reports an
-error if the combined output width overflows.
+**Check the recorded part.** Both XO and HLS ZIP packages carry it in
+`tapa.json`. Use `-xsim_part_num` only if you need to override that part.
+Using another family can select the wrong model for a primitive, including
+a V80 floating-point operator.
 
-Cosim reads the target part from the archive's `tapa.json` for both XO and
-HLS ZIP inputs, so `-xsim_part_num` is usually unnecessary. Pass it only to
-override the recorded part; a different device family can select incorrect
-models for device-specific primitives, including V80 floating-point
-operators.
+### Which vendor IP can Verilator model?
 
-```bash
-./vadd --bitstream VecAdd.xo \
-    -xsim_part_num xcv80-lsva4737-2MHP-e-S 1000
-```
+TAPA reads the packaged Tcl configuration for supported floating-point
+and unsigned divider IP, including the latency and clock enable.
+
+| Unit | Modeling detail |
+|---|---|
+| Shared add/subtract | Operation bit 0 selects subtraction. |
+| Single-precision unfused multiply-add | The product rounds before the addition. |
+| Nonblocking `Fixed_to_Float` | Signed 32- or 64-bit integer input with zero fractional bits converts directly to single precision. Requires explicit latency, one input per enabled clock, no reset and no output backpressure. |
+| Unsigned divider | Quotient in the high bits, remainder in the low bits. Widths and latency must be positive. An overflowing combined width is an error. |
 
 ### Saving waveforms
 
-Specify a persistent work directory and enable waveform saving:
+Choose a fresh persistent directory for this run. Without one the
+simulator deletes the temporary directory on exit, including the waveform.
 
 ```bash
 ./vadd --bitstream vecadd.xo \
@@ -81,15 +81,15 @@ Specify a persistent work directory and enable waveform saving:
     1000
 ```
 
-```admonish warning
-Strongly recommended: pair `-xsim_save_waveform` with `-cosim_work_dir`. Without a persistent work directory, fast cosim uses a temporary directory that is deleted at exit, removing any saved waveforms with it.
-```
+Look for a `.wdb` file under `cosim_work/`. Use
+[the waveform checklist](../troubleshoot/cosim-issues.md) to find the
+first handshake that fails.
 
 ### Setup, manual xsim run, and resume
 
 Use this workflow when you need to inspect or modify the generated xsim
-environment before running it. The resume step does not simulate by itself:
-you must run the simulator between setup and resume.
+environment before running it. Keep the archive, host, inputs and work
+directory the same across all three steps. Step 2 performs the simulation.
 
 ```bash
 cosim="$PWD/cosim_work"
@@ -120,60 +120,56 @@ the application check the results.
 
 ### Parallel runs
 
-A pipeline split into separately compiled kernels can run one cosim process
-per kernel. Launch those kernels as children of a software-simulated upper
-task and pass each archive through `tapa::executable`:
+For multiple kernels, run the upper task in software. Pass a
+`tapa::executable` after the child function in each `.invoke` that
+should run RTL. Sequential calls to `tapa::invoke` in `main` would run
+one at a time. With a persistent work directory, add
+`-cosim_work_dir_parallel` to prevent collisions. Follow
+[Lab 5](../tutorials/lab-05-parallel-cosim.md) for the working example.
 
-```cpp
-DEFINE_string(producer_bitstream, "", "XO for Producer kernel");
-DEFINE_string(consumer_bitstream, "", "XO for Consumer kernel");
+## Check Verilator without Vitis
 
-void Top(/* kernel arguments */) {
-  // Declare inter-kernel streams here.
-  tapa::task()
-      .invoke(Producer, tapa::executable(FLAGS_producer_bitstream), ...)
-      .invoke(Consumer, tapa::executable(FLAGS_consumer_bitstream), ...);
-}
-```
+The repository includes [hand-written RTL fixtures](https://github.com/tuna/tapa/tree/main/tests/apps/vadd/hls-fixtures/PROVENANCE.md)
+for the vector adder. Use them to check TAPA's graph extraction, RTL
+assembly, packaging and Verilator runner on a machine without vendor
+tools. They stand in for HLS output. Their report numbers are illustrative.
+Changing the C++ arithmetic will **not** change these modules.
 
-Run the upper task through `tapa::invoke(Top, "", ...)`; the empty path
-keeps the orchestration in software while each non-empty executable path
-starts RTL cosimulation. Ordinary sequential `tapa::invoke` calls in `main`
-do not run concurrently. See [Parallel RTL Emulation](parallel-rtl-emulation.md)
-for the complete pattern and leaf-top target requirements.
+From the repository root, use a fresh `work.fixture` directory. The part
+and clock must match the fixture reports.
 
 ```bash
-./app --producer_bitstream=producer.xo --consumer_bitstream=consumer.xo
+cd tests/apps/vadd
+tapa g++ -- vadd.cpp vadd-host.cpp -o vadd
+tapa -w work.fixture analyze --top VecAdd --target xilinx-hls -f vadd.cpp
+mkdir work.fixture/hls
+cp -R hls-fixtures/*/ work.fixture/hls/
+tapa -w work.fixture synth --part-num xcu55c-fsvh2892-2L-e \
+  --clock-period 3.33 --hls-fixtures
+tapa -w work.fixture pack -o fixture.zip
+./vadd --bitstream=fixture.zip -cosim_simulator verilator 1000
 ```
 
-If all instances share the same `-cosim_work_dir`, their simulation environments collide. Pass `-cosim_work_dir_parallel` to give each instance its own uniquely named subdirectory:
-
-```bash
-./app \
-    --producer_bitstream=producer.xo \
-    --consumer_bitstream=consumer.xo \
-    -cosim_work_dir ./cosim_work \
-    -cosim_work_dir_parallel
-```
-
-TAPA creates `./cosim_work/<pid>_<nanoseconds>/` (a unique name per instance) so that the simulations run without interfering with each other's build artifacts.
+Expect `PASS!`. To check your own changes to a kernel, generate fresh
+RTL with [the regular synthesis flow](../start/full-compilation.md).
 
 ## Runtime flags reference
 
-The flags controlling fast cosim behavior are documented in the canonical
-[Runtime Flags](../reference/runtime-flags.md#host-executable-flags-fast-cosim)
-reference.
+The [host flags](../reference/runtime-flags.md#host-executable-flags-fast-cosim)
+control simulator selection, timeouts and output directories. Supply
+them to the host executable.
 
 ## Expected output
 
-Fast cosim completes in seconds for simple designs. A successful run prints the application's correctness result (e.g., `PASS!`) after the simulation finishes.
+A completed run returns control to the host. For `vadd` look for
+`PASS!` and exit status zero. A clean simulator exit alone does not
+establish that the output values agree. Compare the host result.
 
 ## If something goes wrong
 
-```admonish warning
-See [Cosimulation Issues](../troubleshoot/cosim-issues.md) for diagnosis steps covering frozen or never-ending runs, xsim hangs, Verilator build errors, HBM limitations, and waveform debugging.
-```
-
----
-
-**Next step:** [Vitis Cosimulation](vitis-cosim.md)
+- **No simulator launches** — check the bitstream path and unset
+  `FRT_COSIM_SETUP_ONLY` if you previously used setup mode.
+- **The simulator never finishes** — set `-cosim_timeout_seconds` to
+  a budget that includes the simulator build and keep the work directory.
+- **Wrong values or a tool error** — follow
+  [cosimulation issues](../troubleshoot/cosim-issues.md) before linking.
