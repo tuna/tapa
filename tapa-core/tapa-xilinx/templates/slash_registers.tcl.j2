@@ -1,0 +1,14 @@
+set tapa_control_block [ipx::get_address_blocks reg0 -of_objects [ipx::get_memory_maps {{ self::S_AXI_NAME }} -of_objects [ipx::current_core]]]
+foreach tapa_register_entry {% raw %}{{CTRL 0} {GIER 4} {IP_IER 8} {IP_ISR 12}{% endraw %}
+{%- for (arg, label) in args %}
+  {%- for (name, offset) in arg.register_words(label) %} { {{- name }} {{ offset }}}
+  {%- endfor %}
+{%- endfor %}} {
+  lassign $tapa_register_entry tapa_register_name tapa_register_offset
+  set tapa_register [ipx::add_register $tapa_register_name $tapa_control_block]
+  set_property address_offset $tapa_register_offset $tapa_register
+  set_property display_name $tapa_register_name $tapa_register
+  set_property size 32 $tapa_register
+  set_property access read-write $tapa_register
+}
+{# package_xo.tcl.j2 appends the bus commands immediately after this newline. #}

@@ -103,7 +103,8 @@ fn run_vivado_packaging(
     let (registers, hls_data) = if package_xo {
         (String::new(), String::new())
     } else {
-        abi.slash_registers_and_hls_data()?
+        let slash = abi.slash_abi()?;
+        (slash.to_string(), slash.hls_data()?)
     };
     let tcl = PackageScript {
         inputs,
