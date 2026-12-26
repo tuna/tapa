@@ -493,50 +493,48 @@ fn candidate_domains(
     let mut domains = Vec::with_capacity(graph.vertices().len());
     for (index, vertex) in graph.vertices().iter().enumerate() {
         let parent = parents.map(|assignments| &assignments[index]);
-        let tag = vertex.required_tag.as_deref();
-        // The budget map is already unique and in x-major candidate order.
-        let candidates: Vec<_> = budgets
-            .iter()
-            .filter(|(region, budget)| {
-                parent.is_none_or(|parent| region.is_inside(parent))
-                    && tag.is_none_or(|tag| region_has_tag(device, region, tag))
-                    && budget.fits(device, vertex)
-            })
-            .map(|(&region, _)| region)
-            .collect();
-        if candidates.is_empty() {
-            let Some(tag) = tag else {
+        let fits = |region: &Coor, budget: &RegionBudget| {
+            parent.is_none_or(|parent| region.is_inside(parent)) && budget.fits(device, vertex)
+        };
+        let candidates = if let Some(tag) = &vertex.required_tag {
+            let mut regions = Vec::new();
+            for slot in device.slots_with_tag(tag) {
+                regions.extend(budgets.keys().copied().filter(|r| slot.coor().is_inside(r)));
+            }
+            let present = !regions.is_empty();
+            regions.retain(|r| fits(r, &budgets[r]));
+            if regions.is_empty() {
+                let reason = if present {
+                    "but no tagged region satisfies the placement and resource constraints"
+                } else {
+                    "which no region carries; the device table must declare that tag, or tag \
+                     the slot that borders the interface instead"
+                };
+                return Err(IlpError::AnchorUnplaceable(format!(
+                    "`{}` is anchored to `{tag}`, {reason}",
+                    vertex.name
+                )));
+            }
+            // Several tagged slots can map to the same row. Keep solver order.
+            regions.sort_unstable();
+            regions.dedup();
+            regions
+        } else {
+            let all: Vec<_> = budgets
+                .iter()
+                .filter_map(|(&r, b)| fits(&r, b).then_some(r))
+                .collect();
+            if all.is_empty() {
                 return Err(IlpError::NoCandidates {
                     vertex: vertex.name.clone(),
                 });
-            };
-            // Only bank terminals and the global controller carry tags.
-            // Both are weightless, and plan preparation requires each tag
-            // to identify one fabric slot in both the row and atomic pass.
-            let reason = if budgets
-                .keys()
-                .any(|region| region_has_tag(device, region, tag))
-            {
-                "but no tagged region satisfies the placement and resource constraints"
-            } else {
-                "which no region carries; the device table must declare that tag, or tag \
-                 the slot that borders the interface instead"
-            };
-            return Err(IlpError::AnchorUnplaceable(format!(
-                "`{}` is anchored to `{tag}`, {reason}",
-                vertex.name
-            )));
-        }
+            }
+            all
+        };
         domains.push(candidates);
     }
 
     Ok(domains)
-}
-
-fn region_has_tag(device: &Device, region: &Coor, required: &str) -> bool {
-    device
-        .slots_with_tag(required)
-        .any(|slot| slot.coor().is_inside(region))
 }
 
 /// Placement and post-routing checks use the same split and rounding.
