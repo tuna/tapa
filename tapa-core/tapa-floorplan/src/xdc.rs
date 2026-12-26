@@ -74,7 +74,7 @@ pub enum XdcError {
 /// A hierarchy match relative to any platform prefix. All stages
 /// of a pipeline share the same escaped instance path.
 enum CellMatch<'a> {
-    Instance(&'a str, String),
+    Instance(&'a str, Box<str>, Option<bool>),
     Head(&'a RoutedChannel, Rc<str>),
     Body(&'a PipelineRoute, Rc<str>, usize),
     Tail(&'a RoutedChannel, Rc<str>),
@@ -83,7 +83,7 @@ enum CellMatch<'a> {
 impl fmt::Display for CellMatch<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Instance(_, path) => f.write_str(path),
+            Self::Instance(_, stem, fifo) => cell_path(stem, *fifo).fmt(f),
             // The combinational gate may retain its own hierarchy.
             Self::Head(_, path) => write!(f, "{path}/TAPA_HS_HEAD(_GATE)?"),
             // Vivado separates a named generate scope with `/` or `.`.
@@ -110,7 +110,7 @@ impl CellMatch<'_> {
     /// Batch checks only need paths. Format labels for individual queries.
     fn diagnostic_name(&self) -> String {
         let (channel, stage) = match self {
-            Self::Instance(name, _) => return tcl_double_quote_escape(name),
+            Self::Instance(name, ..) => return tcl_double_quote_escape(name),
             Self::Head(channel, _) => (*channel, format_args!("Head")),
             Self::Body(route, _, index) => (&route.channel, format_args!("Body {}", *index)),
             Self::Tail(channel, _) => (*channel, format_args!("Tail")),
@@ -150,7 +150,7 @@ fn region_matches<'a>(
     let mut owners = HashMap::with_capacity(stems.len());
     let mut exact_fifo = HashMap::new();
     for (key, stem) in result.regions.keys().zip(&stems) {
-        if let Some(previous) = owners.insert(stem, key) {
+        if let Some(previous) = owners.insert(stem.as_str(), key) {
             let (prior, current) = (is_fifo(previous), is_fifo(key));
             if prior != current {
                 exact_fifo.extend([(previous, prior), (key, current)]);
@@ -160,7 +160,7 @@ fn region_matches<'a>(
     // Conflicts are ordered by stem. The suffixed names can sort differently.
     let conflicts = owners.iter().filter_map(|(&name, &second)| {
         let stem = name.strip_suffix("_fifo")?;
-        Some((stem, *owners.get(&stem.to_owned())?, second))
+        Some((stem, *owners.get(stem)?, second))
     });
     if let Some((_, first, second)) = conflicts.min() {
         return Err(XdcError::AmbiguousFifoSuffix {
@@ -177,8 +177,10 @@ fn region_matches<'a>(
         if routed_streams.contains(instance.as_str()) {
             continue;
         }
-        let path = cell_path(&stem, exact_fifo.remove(instance));
-        add(*region, CellMatch::Instance(instance, path));
+        add(
+            *region,
+            CellMatch::Instance(instance, stem.into(), exact_fifo.remove(instance)),
+        );
     }
 
     let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
@@ -192,7 +194,9 @@ fn region_matches<'a>(
                 (control_pipeline_instance_name(instance, *channel), false)
             }
         };
-        let path: Rc<str> = cell_path(&instance, Some(stream)).into();
+        let mut path = String::with_capacity(instance.len() + "_fifo".len());
+        write!(path, "{}", cell_path(&instance, Some(stream))).expect("String write is infallible");
+        let path: Rc<str> = path.into();
         let (head, tail) = route
             .route
             .first()
@@ -522,24 +526,24 @@ fn tcl_double_quote_escape(text: &str) -> String {
 
 /// Escape the literal RTL stem before appending its suffix pattern.
 /// Pipelines and known task/FIFO collisions require an exact suffix.
-fn cell_path(stem: &str, is_fifo: Option<bool>) -> String {
+fn cell_path(stem: &str, is_fifo: Option<bool>) -> impl fmt::Display + '_ {
     let suffix = match is_fifo {
         Some(true) => "_fifo",
         Some(false) => "",
         None => "(_fifo)?",
     };
-    let mut out = String::with_capacity(stem.len() + suffix.len() + 1);
-    for c in stem.chars() {
-        if matches!(
-            c,
-            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
-        ) {
-            out.push('\\');
+    fmt::from_fn(move |f| {
+        for c in stem.chars() {
+            if matches!(
+                c,
+                '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+            ) {
+                f.write_char('\\')?;
+            }
+            f.write_char(c)?;
         }
-        out.push(c);
-    }
-    out.push_str(suffix);
-    out
+        f.write_str(suffix)
+    })
 }
 
 fn add_slot_ranges(xdc: &mut String, region: &str, coor: Coor, device: &Device) {
