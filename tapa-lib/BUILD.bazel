@@ -160,16 +160,33 @@ cc_library(
     deps = _TAPA_DEPS,
 )
 
+_GTEST = [
+    "@googletest//:gtest",
+    "@googletest//:gtest_main",
+]
+
+_HOST_TEST_DEPS = [":tapa"] + _GTEST
+
+_FLAGS_TEST = ["tapa/host/frt/flags_test.cpp"]
+
+_FENCE_TEST = ["tapa/xilinx/hls/fence_test.cpp"]
+
+_STALL_TEST = ["tapa/host/stall_test.cpp"]
+
+_STREAM_ALLOC_TEST = ["tapa/host/stream_alloc_test.cpp"]
+
+_VENDOR_TESTS = [
+    "tapa/vendor_parity_test.cpp",
+    "tapa/vendor_stream_test.cpp",
+    "tapa/vendor_vec_test.cpp",
+]
+
 cc_test(
     name = "tapa-sim-test",
     size = "small",
     srcs = ["tapa/host/sim_test.cpp"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":tapa-sim",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    deps = [":tapa-sim"] + _GTEST,
 )
 
 cc_library(
@@ -191,26 +208,13 @@ cc_library(
     ],
 )
 
+# Keep tests that need their own process, environment or headers separate.
 cc_test(
     name = "tapa-lib-test",
     size = "small",
-    # `flags_test.cpp` has its own focused target (`:frt-flags-test`) so it is
-    # not swept into this catch-all test. `stream_alloc_test.cpp` replaces the
-    # global allocation functions, which is process-wide, so it gets its own
-    # target too (`:stream-alloc-test`), as does `stall_test.cpp`, which needs
-    # the stall threshold in the environment before the first blocked poll
-    # reads it (`:stall-test`).
     srcs = glob(
         ["tapa/**/*_test.cpp"],
-        exclude = [
-            "tapa/host/frt/flags_test.cpp",
-            "tapa/host/stall_test.cpp",
-            "tapa/host/stream_alloc_test.cpp",
-            "tapa/vendor_parity_test.cpp",
-            "tapa/vendor_stream_test.cpp",
-            "tapa/vendor_vec_test.cpp",
-            "tapa/xilinx/hls/fence_test.cpp",
-        ],
+        exclude = _FLAGS_TEST + _FENCE_TEST + _STALL_TEST + _STREAM_ALLOC_TEST + _VENDOR_TESTS,
     ),
     linkopts = ["-lstdc++fs"],
     target_compatible_with = ["@platforms//os:linux"],
@@ -218,25 +222,15 @@ cc_test(
     deps = [
         ":scoped_log_sink_mock",
         ":scoped_set_env",
-        ":tapa",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    ] + _HOST_TEST_DEPS,
 )
 
-# `tapa/xilinx/hls/fence.h` against a stand-in for the vendor's
-# `hls_fence.h`, so the frame release's fence is checked with or without
-# Xilinx installed.
+# Check the frame release fence even without the vendor headers installed.
 cc_test(
     name = "hls-fence-test",
     size = "small",
-    srcs = ["tapa/xilinx/hls/fence_test.cpp"],
-    deps = [
-        ":hls-fence-stand-in",
-        ":tapa",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    srcs = _FENCE_TEST,
+    deps = [":hls-fence-stand-in"] + _HOST_TEST_DEPS,
 )
 
 cc_library(
@@ -246,80 +240,46 @@ cc_library(
     includes = ["testdata/hls-fence"],
 )
 
-# The vendor headers are an optional dependency, and where Xilinx is not
-# installed `@vitis_hls//:include` is an EMPTY cc_library -- the test would
-# compile, run nothing, and report PASSED, which is indistinguishable from
-# having checked. So the target declares itself incompatible instead and
-# Bazel reports it as SKIPPED, which is what actually happened.
-#
-# Kept out of `:tapa-lib-test` so the catch-all target does not grow a
-# vendor dep.
+# Without Vitis the include target is empty. Report SKIPPED instead of
+# compiling a test that exercises nothing.
 cc_test(
     name = "vendor-parity-test",
     size = "small",
-    srcs = [
-        "tapa/vendor_parity_test.cpp",
-        "tapa/vendor_stream_test.cpp",
-        "tapa/vendor_vec_test.cpp",
-    ],
+    srcs = _VENDOR_TESTS,
     target_compatible_with = ["@platforms//os:linux"] if VITIS_HLS_AVAILABLE else ["@platforms//:incompatible"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":tapa",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        "@vitis_hls//:include",
-    ],
+    deps = _HOST_TEST_DEPS + ["@vitis_hls//:include"],
 )
 
-# The first blocked poll caches the threshold for this process.
-# Install it before any test can trigger a poll.
+# Install the threshold before the first blocked poll caches it.
 cc_test(
     name = "stall-test",
     size = "small",
-    srcs = ["tapa/host/stall_test.cpp"],
+    srcs = _STALL_TEST,
     env = {"TAPA_STALL_WARN_SECONDS": "0.05"},
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":scoped_log_sink_mock",
-        ":tapa",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    deps = [":scoped_log_sink_mock"] + _HOST_TEST_DEPS,
 )
 
+# Global allocation overrides require a separate process. Check both the
+# coroutine and thread schedulers. Wall-clock bounds on backoff need an
+# idle CPU, so avoid racing the Cargo build and retry for outside load.
 cc_test(
     name = "stream-alloc-test",
     size = "small",
-    srcs = ["tapa/host/stream_alloc_test.cpp"],
-    # Wall-clock bounds on scheduler backoff are load-sensitive: under CPU
-    # saturation a blocked poll legitimately reaches the 1 ms rung. Run
-    # exclusively so the assertion never races the concurrent Cargo build
-    # (Bazel runs exclusive tests after all build activity); retrying could
-    # not help because every attempt lands in the same saturated window.
-    # flaky stays for load on the runner from outside the build.
+    srcs = _STREAM_ALLOC_TEST,
     flaky = True,
     tags = ["exclusive"],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":scoped_set_env",
-        ":tapa",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    deps = [":scoped_set_env"] + _HOST_TEST_DEPS,
 )
 
-# The same guard against `:tapa-sim`, which builds without coroutines and so
-# takes the thread-per-task scheduler -- the default on macOS, and the
-# configuration where a blocked poll used to sleep a millisecond.
 cc_test(
     name = "stream-alloc-test-sim",
     size = "small",
-    srcs = ["tapa/host/stream_alloc_test.cpp"],
-    # Same load sensitivity as stream-alloc-test, in the non-coroutine
-    # scheduler where the backoff matters most.
+    srcs = _STREAM_ALLOC_TEST,
     flaky = True,
     tags = ["exclusive"],
     target_compatible_with = ["@platforms//os:linux"],
@@ -327,24 +287,20 @@ cc_test(
     deps = [
         ":scoped_set_env",
         ":tapa-sim",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    ] + _GTEST,
 )
 
 cc_test(
     name = "frt-flags-test",
     size = "small",
-    srcs = ["tapa/host/frt/flags_test.cpp"],
+    srcs = _FLAGS_TEST,
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
         ":scoped_set_env",
         ":tapa",
         "@gflags",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
+    ] + _GTEST,
 )
 
 filegroup(
