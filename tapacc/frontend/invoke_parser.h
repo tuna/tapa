@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <variant>
@@ -11,6 +10,7 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ExprCXX.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include "program.h"
@@ -21,7 +21,7 @@ namespace tapa::cc {
 // shift the source positions between TUs. Only replay needs the original
 // expressions for type checks and diagnostics.
 struct InvokeArguments {
-  using Positions = std::map<const clang::VarDecl*, int64_t>;
+  using Positions = llvm::SmallDenseMap<const clang::VarDecl*, int64_t>;
   using Operands = llvm::SmallVector<const clang::Expr*>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,

@@ -1,7 +1,6 @@
 #include "program_builder.h"
 
 #include <algorithm>
-#include <queue>
 #include <set>
 #include <tuple>
 #include <variant>
@@ -11,6 +10,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include "nlohmann/json.hpp"
@@ -38,9 +38,10 @@ std::string PresumedLocString(const clang::ASTContext& ctx,
   const clang::PresumedLoc presumed =
       ctx.getSourceManager().getPresumedLoc(loc);
   if (!presumed.isValid()) return "<unknown location>";
-  return std::string(presumed.getFilename()) + ":" +
-         std::to_string(presumed.getLine()) + ":" +
-         std::to_string(presumed.getColumn());
+  return (llvm::Twine(presumed.getFilename()) + ":" +
+          llvm::Twine(presumed.getLine()) + ":" +
+          llvm::Twine(presumed.getColumn()))
+      .str();
 }
 
 // The definition's canonical path + file offset: the site identity behind
@@ -52,9 +53,8 @@ std::string DefinitionSite(const clang::FunctionDecl* func) {
   const clang::SourceLocation loc = sm.getExpansionLoc(func->getLocation());
   const clang::FileID file = sm.getFileID(loc);
   const clang::OptionalFileEntryRef entry = sm.getFileEntryRefForID(file);
-  const std::string path = entry ? CanonicalPath(entry->getName())
-                                 : CanonicalPath(sm.getFilename(loc));
-  return path + ":" + std::to_string(sm.getFileOffset(loc));
+  return CanonicalPath(entry ? entry->getName() : sm.getFilename(loc)) + ":" +
+         std::to_string(sm.getFileOffset(loc));
 }
 
 const char* LevelStr(TaskLevel level) {
@@ -238,6 +238,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
     if (!source.Bind(func)) continue;
     std::vector<InvokeEdge> invokes;
+    if (index_) invokes.reserve(source.calls.size());
     InvokeArguments::Positions positions;
     // A mapping can re-enable a source-ignored upper, including a template
     // that instantiates another task.
@@ -335,18 +336,18 @@ bool ProgramBuilder::PropagateAie(Function& top) {
   // A task with an explicit target keeps it and passes it down. The top
   // can set a default even if it needs the PL control interface itself.
   // Visit the nearest explicit defaults first for a stable conflict site.
-  std::queue<const Function*> work;
+  llvm::SmallVector<const Function*, 8> work;
   for (const Function& task : tasks_)
-    if (task.issues_calls && task.target == SynthTarget::Aie) work.push(&task);
-  while (!work.empty()) {
-    const auto& parent = *work.front();
-    work.pop();
+    if (task.issues_calls && task.target == SynthTarget::Aie)
+      work.push_back(&task);
+  for (size_t i = 0; i < work.size(); ++i) {
+    const auto& parent = *work[i];
     for (const auto& edge : parent.Calls()) {
       auto& child = edge.callee;
       if (child.target_owner) continue;
       child.target = parent.target;
       child.target_owner = &parent;
-      if (child.issues_calls) work.push(&child);
+      if (child.issues_calls) work.push_back(&child);
     }
   }
   // One task runs on one fabric. Check inherited defaults against every
@@ -373,10 +374,9 @@ bool ProgramBuilder::PropagateAie(Function& top) {
   // PL and it takes no memory, which only PL movers serve: it stays on the
   // AI Engine, its stream arguments GMIOs and its scalars runtime
   // parameters.
-  const auto& parameters = top.ports;
-  if (pl_below ||
-      std::any_of(parameters.begin(), parameters.end(),
-                  [](const auto& p) { return IsMmapInterface(p.kind); }))
+  if (pl_below || llvm::any_of(top.ports, [](const auto& p) {
+        return IsMmapInterface(p.kind);
+      }))
     top.target = SynthTarget::HLS;
   return true;
 }
@@ -405,7 +405,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
     Function& task;
     size_t next = 0;
   };
-  std::vector<Cursor> stack;
+  llvm::SmallVector<Cursor, 8> stack;
   llvm::SmallPtrSet<const Function*, 8> path;
   const auto enter = [&](Function& task) {
     if (task.level == TaskLevel::kLower || task.body) return true;

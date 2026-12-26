@@ -20,11 +20,12 @@ std::string ProgramBuilder::CanonicalSignature(
   clang::PrintingPolicy policy(ctx.getPrintingPolicy());
   policy.SuppressTagKeyword = true;
   std::string signature;
+  llvm::raw_string_ostream out(signature);
   for (const auto* param : func->parameters()) {
-    if (!signature.empty()) signature += ",";
+    if (!signature.empty()) out << ',';
     // A by-value parameter's top-level qualifiers belong to the body.
     const clang::QualType type = ctx.getCanonicalParamType(param->getType());
-    signature += type.getAsString(policy);
+    type.print(out, policy);
   }
   return signature;
 }

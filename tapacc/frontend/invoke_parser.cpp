@@ -3,7 +3,6 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +14,7 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/JSON.h"
 
@@ -101,7 +101,7 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
     const clang::Expr* arg, const clang::FunctionDecl* caller) {
   auto& ctx = caller->getASTContext();
   const clang::VarDecl* object = nullptr;
-  std::set<const clang::VarDecl*> seen;
+  llvm::SmallPtrSet<const clang::VarDecl*, 4> seen;
   while (arg && !arg->isValueDependent()) {
     arg = arg->IgnoreImplicit()->IgnoreParenNoopCasts(ctx);
     if (const auto* moved = MoveOperand(arg)) {
@@ -142,7 +142,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
                                         clang::QualType type) {
   auto& ctx = caller->getASTContext();
   InvokeArguments::Named binding;
-  std::set<const clang::ValueDecl*> aliases;
+  llvm::SmallPtrSet<const clang::VarDecl*, 4> aliases;
   auto source = GetNamedSource(arg);
   while (source) {
     if (source->indexed) {
@@ -257,7 +257,8 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
       name.reset();
   }
-  std::map<const clang::VarDecl*, std::vector<Sequence*>> uses;
+  llvm::SmallDenseMap<const clang::VarDecl*, llvm::SmallVector<Sequence*, 1>>
+      uses;
   // Keep sequence pointers stable even if the call has too many arguments.
   ports.reserve(arity - first);
   for (unsigned i = first; i < arity; ++i) {
