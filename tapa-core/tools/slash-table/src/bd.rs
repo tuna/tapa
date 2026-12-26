@@ -1,5 +1,6 @@
 //! Read the RM boundary in the static top-level BD, not the RM's placeholder BD.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::fs;
@@ -75,6 +76,10 @@ struct Port {
     parameters: BTreeMap<String, Parameter>,
 }
 
+// (DCP direction, BD direction) by physical pin. Only names missing
+// from the DCP need an owned key.
+pub type Pins<'a> = HashMap<Cow<'a, str>, (Option<&'a str>, Option<&'static str>)>;
+
 pub struct Bd {
     pub part: String,
     pub version: String,
@@ -123,6 +128,10 @@ pub fn read(path: &Path) -> Result<Bd> {
 }
 
 impl Bd {
+    fn clocks(&self) -> impl Iterator<Item = (&String, &Port)> {
+        self.rm.ports.iter().filter(|(_, p)| p.kind == "clk")
+    }
+
     pub fn write_requests(&self, output: &Path) -> Result<()> {
         let mut requests = String::new();
         for (name, bus) in &self.rm.interface_ports {
@@ -131,44 +140,50 @@ impl Bd {
                     .port_maps
                     .get("ARADDR")
                     .ok_or("HBM interface has no ARADDR")?;
-                let (first, _) = pin
-                    .pins(&pin.physical_name)?
-                    .into_iter()
-                    .min()
-                    .ok_or("empty ARADDR")?;
+                let mut first = None;
+                pin.each_pin(&pin.physical_name, |name, _| {
+                    if first.as_deref().is_none_or(|old| name < old) {
+                        first = Some(name.to_owned());
+                    }
+                })?;
+                let first = first.ok_or("empty ARADDR")?;
                 writeln!(requests, "hbm\t{name}\t{first}")?;
             }
         }
-        for (name, port) in &self.rm.ports {
-            if port.kind == "clk" {
-                writeln!(requests, "clock\t{name}\t{name}")?;
-            }
+        for (name, _) in self.clocks() {
+            writeln!(requests, "clock\t{name}\t{name}")?;
         }
         fs::write(output.join("requests.tsv"), requests)?;
         Ok(())
     }
 
-    pub fn check_pins(&self, pins: &HashMap<&str, &str>) -> Result<()> {
-        let mut expected = HashMap::with_capacity(pins.len());
+    pub fn check_pins(&self, mut pins: Pins<'_>) -> Result<()> {
+        let found = pins.len();
+        let mut expected = 0;
+        let mut expect = |name: &str, direction| {
+            let (_, want) = match pins.get_mut(name) {
+                Some(row) => row,
+                None => pins.entry(Cow::Owned(name.to_owned())).or_default(),
+            };
+            expected += usize::from(want.replace(direction).is_none());
+        };
         for bus in self.rm.interface_ports.values() {
             for port in bus.port_maps.values() {
-                expected.extend(port.pins(&port.physical_name)?);
+                port.each_pin(&port.physical_name, &mut expect)?;
             }
         }
         for (name, port) in &self.rm.ports {
-            expected.extend(port.pins(name)?);
+            port.each_pin(name, &mut expect)?;
         }
-        let different = expected
+        let different = pins
             .iter()
-            .filter(|(pin, dir)| pins.get(pin.as_str()) != Some(*dir))
+            .filter(|(_, (actual, want))| actual != want)
+            .filter_map(|(name, &(_, want))| want.map(|dir| (name, dir)))
             .min();
-        if different.is_some() || expected.len() != pins.len() {
+        if different.is_some() || expected != found {
             return Err(format!(
-                "BD/DCP pin mismatch: expected {}, found {}; first mismatch {different:?}",
-                expected.len(),
-                pins.len()
-            )
-            .into());
+                "BD/DCP pin mismatch: expected {expected}, found {found}; first mismatch {different:?}"
+            ).into());
         }
         Ok(())
     }
@@ -203,10 +218,7 @@ impl Bd {
             })
             .collect::<Result<Vec<_>>>()?;
         let clocks = self
-            .rm
-            .ports
-            .iter()
-            .filter(|(_, port)| port.kind == "clk")
+            .clocks()
             .map(|(name, port)| {
                 let frequency_hz =
                     number(&port.parameters, "FREQ_HZ")?.ok_or("clock missing FREQ_HZ")?;
@@ -257,7 +269,7 @@ impl Bus {
 }
 
 impl Port {
-    fn pins(&self, name: &str) -> Result<Vec<(String, &'static str)>> {
+    fn each_pin(&self, name: &str, mut add: impl FnMut(&str, &'static str)) -> Result<()> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(format!("unsupported boundary pin name {name:?}").into());
         }
@@ -274,13 +286,18 @@ impl Port {
                 if left.abs_diff(right) > 4096 {
                     return Err("unsupported boundary bus width".into());
                 }
-                Ok((left.min(right)..=left.max(right))
-                    .map(|i| (format!("{name}[{i}]"), direction))
-                    .collect())
+                let mut pin = String::with_capacity(name.len() + 12); // brackets and a u32 index
+                pin.push_str(name);
+                for i in left.min(right)..=left.max(right) {
+                    pin.truncate(name.len());
+                    write!(pin, "[{i}]")?;
+                    add(&pin, direction);
+                }
             }
-            (None, None) => Ok(vec![(name.to_owned(), direction)]),
-            _ => Err("boundary bus has only one bound".into()),
+            (None, None) => add(name, direction),
+            _ => return Err("boundary bus has only one bound".into()),
         }
+        Ok(())
     }
 }
 

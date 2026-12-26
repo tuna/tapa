@@ -1,6 +1,6 @@
 //! Convert Vivado's physical census into the existing floorplan device model.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use tapa_floorplan::device::model::{
 use tapa_ir::Area;
 use tapa_xilinx::SlashPlatform;
 
-use crate::bd::{Bd, Interface};
+use crate::bd::{Bd, Interface, Pins};
 use crate::Result;
 
 #[derive(Clone, Serialize)]
@@ -66,10 +66,10 @@ pub fn read(output: &Path, bd: &Bd) -> Result<Census> {
         return Err("incomplete Vivado census".into());
     }
     let text = fs::read_to_string(output.join("pins.tsv"))?;
-    let mut pins = HashMap::with_capacity(text.lines().count());
+    let mut pins = Pins::with_capacity(text.lines().count());
     for line in text.lines() {
         let (name, direction) = line.split_once('\t').ok_or("invalid pin record")?;
-        if pins.insert(name, direction).is_some() {
+        if pins.insert(name.into(), (Some(direction), None)).is_some() {
             return Err(format!("duplicate DCP pin {name}").into());
         }
     }
@@ -87,7 +87,7 @@ pub fn read(output: &Path, bd: &Bd) -> Result<Census> {
     if census.part != bd.part {
         return Err(format!("DCP part {} differs from BD part {}", census.part, bd.part).into());
     }
-    bd.check_pins(&pins)?;
+    bd.check_pins(pins)?;
     Ok(census)
 }
 
