@@ -924,8 +924,13 @@ the adapter uses a private set of data and handshake wires shared with
 its child port or frame channel. For both ordinary AXIS ports and lifted
 PLIOs, a scalar or child instance can claim a data wire, a frame signal
 or the adapter instance name. The compiler resolves the FIFO bindings
-once to identify those signals and chooses private names for the adapter
-as needed. Child instances keep their graph names.
+once to identify those signals. The RTL builder checks the final
+declarations and instances together. Only instances added through
+`Declarations::add_private_instance` can take another name. Codegen
+uses this for AXIS adapters without placement constraints. For example,
+storage for `tapa_axis_q` keeps `tapa_axis_q_fifo` when an AXIS port
+named `q_fifo` would give its adapter the same name. Child instances
+keep their graph names, regardless of emission order.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

@@ -767,39 +767,45 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
 /// (the top's C++ never named it). For a 512-bit element on a 64-bit PLIO,
 /// mark only the final beat and keep all eight bytes of every beat.
 /// The incoming PLIO and a local queue share the RTL spelling `c_0_q`.
+/// Storage for `tapa_axis_a` owns the outgoing adapter's preferred name.
 /// The children claim one adapter name and the outgoing data wire.
 #[test]
 fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "ostream", "name": "a_q", "type": "vec16i", "width": 512, "aie_plio": 64},
+            {"cat": "ostream", "name": "a_fifo", "type": "vec16i", "width": 512, "aie_plio": 64},
             {"cat": "istream", "name": "c[0]_q", "type": "float", "width": 32, "aie_plio": 32}
         ]);
         t["tasks"] = json!({
             "load": [{"name": "tapa_axis_c_0_q", "args": {
-                "out": {"arg": "a_q", "cat": "ostream"},
+                "out": {"arg": "a_fifo", "cat": "ostream"},
+                "link": {"arg": "tapa_axis_a", "cat": "ostream"},
                 "side": {"arg": "c_0_q", "cat": "ostream"}
             }}],
-            "store": [{"name": "a_q_din", "args": {
+            "store": [{"name": "a_fifo_din", "args": {
                 "in": {"arg": "c[0]_q", "cat": "istream"},
+                "link": {"arg": "tapa_axis_a", "cat": "istream"},
                 "side": {"arg": "c_0_q", "cat": "istream"}
             }}]
         });
         t["fifos"] = json!({
-            "a_q": {"produced_by": ["load", 0]},
+            "a_fifo": {"produced_by": ["load", 0]},
             "c[0]_q": {"consumed_by": ["store", 0]},
+            "tapa_axis_a": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2},
             "c_0_q": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2}
         });
     });
     let load = task("load", "lower", |t| {
         t["ports"] = json!([
             {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512},
+            {"cat": "ostream", "name": "link", "type": "float", "width": 32},
             {"cat": "ostream", "name": "side", "type": "float", "width": 32}
         ]);
     });
     let store = task("store", "lower", |t| {
         t["ports"] = json!([
             {"cat": "istream", "name": "in", "type": "float", "width": 32},
+            {"cat": "istream", "name": "link", "type": "float", "width": 32},
             {"cat": "istream", "name": "side", "type": "float", "width": 32}
         ]);
     });
@@ -812,12 +818,17 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
                 "load",
                 &[
                     &stream_output("out_s", 512, WritePin::Wire),
+                    &stream_output("link_s", 32, WritePin::Wire),
                     &stream_output("side_s", 32, WritePin::Wire),
                 ],
             ),
             &module_src(
                 "store",
-                &[&stream_input("in_s", 32), &stream_input("side_s", 32)],
+                &[
+                    &stream_input("in_s", 32),
+                    &stream_input("link_s", 32),
+                    &stream_input("side_s", 32),
+                ],
             ),
         ],
     );
@@ -825,24 +836,25 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
     check(
         top_v,
         &[
-            "output wire [63:0] a_q_TDATA",
-            "input wire a_q_TREADY",
-            "output wire a_q_TLAST",
-            "output wire [7:0] a_q_TKEEP",
-            "assign a_q_TKEEP = 8'b11111111;",
+            "output wire [63:0] a_fifo_TDATA",
+            "input wire a_fifo_TREADY",
+            "output wire a_fifo_TLAST",
+            "output wire [7:0] a_fifo_TKEEP",
+            "assign a_fifo_TKEEP = 8'b11111111;",
             "input wire [31:0] c_0_q_TDATA",
             "output wire c_0_q_TREADY",
             "load tapa_axis_c_0_q (",
-            "store a_q_din (",
+            ") tapa_axis_a_fifo (\n  .clk(ap_clk),\n  .reset(ap_rst),\n  .if_dout(tapa_axis_a_dout)",
+            "store a_fifo_din (",
             ".m_stream_dout(__tapa_plio_c_0_q_dout)",
             ".in_s_read(__tapa_plio_c_0_q_read)",
             ".if_dout(c_0_q_dout)",
             ".side_s_read(c_0_q_read)",
-            ".s_stream_din({1'b1, __tapa_plio_a_q_din[511:0]})",
-            ".m_axis_tlast(a_q_TLAST)",
+            ".s_stream_din({1'b1, __tapa_plio_a_fifo_din[511:0]})",
+            ".m_axis_tlast(a_fifo_TLAST)",
             ".s_axis_tlast(1'b0)",
         ],
-        &["assign a_q_TLAST", ".s_axis_tlast(c_0_q_TLAST)"],
+        &["assign a_fifo_TLAST", ".s_axis_tlast(c_0_q_TLAST)"],
     );
 }
 

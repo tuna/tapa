@@ -132,7 +132,7 @@ pub(super) fn add_plio_adapter<'a>(
     }
     let beat = port.plio_axis_width();
     let adapter = axis_adapter(mm, (name, private), port.width, input, beat)?;
-    mm.add_instance(adapter);
+    mm.add_private_instance(adapter);
     Ok(stream)
 }
 
@@ -304,7 +304,7 @@ pub(super) fn instantiate_fifos<'a>(
             mm.require_port(port)?;
         }
         for adapter in adapters {
-            mm.add_instance(adapter);
+            mm.add_private_instance(adapter);
         }
     }
     Ok(rings)

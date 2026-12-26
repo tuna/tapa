@@ -30,8 +30,8 @@ pub struct MutableModule {
     pub inner: VerilogModule,
     /// Raw body text between port declarations and `endmodule`.
     pub body_text: String,
-    /// New module instances to append to the body.
-    added_instances: Vec<ModuleInstance>,
+    /// New instances in emission order and whether each may move.
+    added_instances: Vec<(ModuleInstance, bool)>,
     /// New continuous assigns to append.
     added_assigns: Vec<ContinuousAssign>,
     /// New always blocks to append.
@@ -98,6 +98,12 @@ impl Declarations<'_> {
     /// Append an instance without ending the declaration batch.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
         self.module.add_instance(instance);
+    }
+
+    /// Permit the emitter to rename this instance on collision. Only
+    /// use this for instances without hierarchical references.
+    pub fn add_private_instance(&mut self, instance: ModuleInstance) {
+        self.module.added_instances.push((instance, true));
     }
 
     /// Append a continuous assignment without ending the declaration batch.
@@ -287,7 +293,7 @@ impl MutableModule {
 
     /// Add a module instance to the body.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
-        self.added_instances.push(instance);
+        self.added_instances.push((instance, false));
     }
 
     /// Add a continuous assign to the body.
@@ -348,7 +354,8 @@ impl MutableModule {
 
     /// Emit the complete module as Verilog text.
     ///
-    /// Check added instances against each other and the declared names.
+    /// Check fixed instances against each other and the declared names.
+    /// Rename only those explicitly added as private when their name is taken.
     /// Reject preserved module-scope declarations emitted a second time.
     pub fn emit(&self) -> Result<String, BuilderError> {
         self.emit_with_instance_attribute(None)
@@ -360,12 +367,12 @@ impl MutableModule {
         &self,
         attribute: Option<&str>,
     ) -> Result<String, BuilderError> {
-        if let Some(name) = self.instance_conflict() {
-            return Err(BuilderError::ConflictingInstance {
-                module: self.inner.name.clone(),
-                name: name.to_owned(),
-            });
-        }
+        let aliases =
+            self.instance_aliases()
+                .map_err(|name| BuilderError::ConflictingInstance {
+                    module: self.inner.name.clone(),
+                    name: name.to_owned(),
+                })?;
         if let Some(name) = self.declared_in_body() {
             return Err(BuilderError::DeclaredInBody {
                 module: self.inner.name.clone(),
@@ -377,11 +384,12 @@ impl MutableModule {
         if !body.is_empty() {
             let _ = writeln!(out, "{body}\n");
         }
-        for inst in &self.added_instances {
+        for (i, (inst, _)) in self.added_instances.iter().enumerate() {
+            let name = aliases.get(&i).unwrap_or(&inst.instance_name);
             if let Some(attribute) = attribute {
                 let _ = write!(out, "(* {attribute} *) ");
             }
-            let _ = writeln!(out, "{inst}");
+            let _ = writeln!(out, "{}", inst.named(name));
         }
         for assign in &self.added_assigns {
             let _ = writeln!(out, "{assign}");
@@ -398,22 +406,36 @@ impl MutableModule {
         Ok(out)
     }
 
-    // Ports and their backing storage can share a name. Instances cannot.
-    // Index only new instances, even for a large retained HLS header.
-    fn instance_conflict(&self) -> Option<&str> {
+    // Track only instance names. A fixed owner (None) always wins. Keep
+    // the first private owner until a fixed instance or declaration arrives.
+    fn instance_aliases(&self) -> Result<HashMap<usize, String>, &str> {
+        let mut aliases = HashMap::new();
         if self.added_instances.is_empty() {
-            return None;
+            return Ok(aliases);
         }
-        let mut instances = BTreeSet::new();
-        for instance in &self.added_instances {
-            let name = identifier(&instance.instance_name);
-            if !instances.insert(name) {
-                return Some(name);
+        let mut owners = HashMap::new();
+        let mut moved = Vec::new();
+        for (i, (inst, private)) in self.added_instances.iter().enumerate() {
+            let name = identifier(&inst.instance_name);
+            if *private && owners.contains_key(name) {
+                moved.push(i);
+            } else if let Some(old) = owners.insert(name, private.then_some(i)) {
+                moved.push(old.ok_or(name)?);
             }
         }
-        self.inner
-            .declared_names()
-            .find(|name| instances.contains(name))
+        for name in self.inner.declared_names() {
+            if let Some(old) = owners.remove(name) {
+                moved.push(old.ok_or(name)?);
+            }
+        }
+        if !moved.is_empty() {
+            let names = self.inner.declared_names().chain(owners.into_keys());
+            let prefix = tapa_ir::port::private_prefix("__tapa_instance_", names);
+            for i in moved {
+                aliases.insert(i, format!("{prefix}{i}"));
+            }
+        }
+        Ok(aliases)
     }
 
     /// A name `inner` declares that the body also declares at module scope,

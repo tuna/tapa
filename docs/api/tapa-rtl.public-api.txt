@@ -562,6 +562,7 @@ pub fn tapa_rtl::mutation::Declarations<'_>::add_always(&mut self, tapa_rtl::bui
 pub fn tapa_rtl::mutation::Declarations<'_>::add_assign(&mut self, tapa_rtl::builder::ContinuousAssign)
 pub fn tapa_rtl::mutation::Declarations<'_>::add_instance(&mut self, tapa_rtl::builder::ModuleInstance)
 pub fn tapa_rtl::mutation::Declarations<'_>::add_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::Declarations<'_>::add_private_instance(&mut self, tapa_rtl::builder::ModuleInstance)
 pub fn tapa_rtl::mutation::Declarations<'_>::add_signal(&mut self, tapa_rtl::signal::Signal) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::Declarations<'_>::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::Declarations<'_>::has_port(&self, &str) -> bool
