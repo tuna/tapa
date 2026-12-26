@@ -2,24 +2,20 @@
 
 // first-word fall-through (FWFT) FIFO with latency=0 and depth=1
 module fifo_fwd #(
-  parameter MEM_STYLE  = "",  // ignored
+  parameter MEM_STYLE = "",  // ignored
   parameter DATA_WIDTH = 32,
-  parameter ADDR_WIDTH = 0,   // ignored
-  parameter DEPTH      = 1    // ignored
+  parameter ADDR_WIDTH = 0, DEPTH = 1  // ignored
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
   reg [DATA_WIDTH-1:0] mem;

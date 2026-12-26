@@ -8,24 +8,20 @@
 // that absorbs the resulting in-flight transactions.
 (* keep_hierarchy = "yes" *)
 module tapa_hs_pipeline #(
-  parameter DATA_WIDTH = 32,
-  parameter DEPTH = 24,
+  parameter DATA_WIDTH = 32, DEPTH = 24,
   parameter BODY_LEVEL = 2,
   parameter GRACE_PERIOD = BODY_LEVEL * 2 + 2,
   parameter REAL_DEPTH = GRACE_PERIOD + DEPTH + 4,
   parameter REAL_ADDR_WIDTH = $clog2(REAL_DEPTH)
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
@@ -114,8 +110,7 @@ endmodule
 module tapa_hs_pipeline_head #(
   parameter DATA_WIDTH = 32
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
   (* keep = "true" *) output reg                   if_full_n,
   input  wire                  if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
@@ -133,8 +128,7 @@ endmodule
 module tapa_hs_pipeline_body #(
   parameter DATA_WIDTH = 32
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
   output wire                  if_full_n,
   input  wire                  if_write,
   input  wire [DATA_WIDTH-1:0] if_din,

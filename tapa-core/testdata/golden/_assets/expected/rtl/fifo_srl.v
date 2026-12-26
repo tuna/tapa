@@ -3,26 +3,20 @@
 // first-word fall-through (FWFT) FIFO using shift register LUT
 // based on HLS generated code
 module fifo_srl #(
-  parameter MEM_STYLE  = "shiftreg",
-  parameter DATA_WIDTH = 32,
-  parameter ADDR_WIDTH = 5,
-  parameter DEPTH      = 32,
-  parameter EARLY_BACKPRESSURE = 0,
-  parameter GRACE_PERIOD = 0
+  parameter MEM_STYLE = "shiftreg",
+  parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 32,
+  parameter EARLY_BACKPRESSURE = 0, GRACE_PERIOD = 0
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
@@ -106,9 +100,7 @@ module fifo_srl #(
 endmodule  // fifo_srl
 
 module fifo_srl_almost_full_internal #(
-  parameter DATA_WIDTH = 32'd32,
-  parameter ADDR_WIDTH = 32'd4,
-  parameter DEPTH      = 5'd16
+  parameter DATA_WIDTH = 32'd32, ADDR_WIDTH = 32'd4, DEPTH = 5'd16
 ) (
   input  wire                  clk,
   input  wire [DATA_WIDTH-1:0] data,

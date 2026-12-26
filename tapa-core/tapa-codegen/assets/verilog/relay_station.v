@@ -2,25 +2,20 @@
 
 // first-word fall-through (FWFT) FIFO that is friendly for floorplanning
 module relay_station #(
-    parameter DATA_WIDTH = 32,
-    parameter ADDR_WIDTH = 5,
-    parameter DEPTH      = 2,
-    parameter LEVEL      = 2,
-    parameter CONNECT    = 1   // add api to disconnect the relay station
+    parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 2,
+    parameter LEVEL = 2,
+    parameter CONNECT = 1  // set to zero to disconnect the relay station
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
@@ -86,21 +81,18 @@ endmodule   // relay_station
 module fifo_reg #(
   parameter DATA_WIDTH = 32
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   (* keep = "true" *)
   output reg                   if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   (* keep = "true" *)
   output reg                   if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   (* keep = "true" *)
   output reg  [DATA_WIDTH-1:0] if_dout
 );
@@ -129,24 +121,19 @@ endmodule
 
 // first-word fall-through (FWFT) FIFO
 module fifo_almost_full #(
-  parameter DATA_WIDTH = 32,
-  parameter ADDR_WIDTH = 5,
-  parameter DEPTH      = 32,
+  parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 32,
   parameter GRACE_PERIOD = 2
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
@@ -158,25 +145,20 @@ endmodule  // fifo_almost_full
 /////////////////////////////////////////////////////////////////
 
 module fifo_srl_almost_full #(
-  parameter MEM_STYLE    = "shiftreg",
-  parameter DATA_WIDTH   = 32,
-  parameter ADDR_WIDTH   = 4,
-  parameter DEPTH        = 16,
+  parameter MEM_STYLE = "shiftreg",
+  parameter DATA_WIDTH = 32, ADDR_WIDTH = 4, DEPTH = 16,
   parameter GRACE_PERIOD = 2
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
@@ -191,25 +173,20 @@ endmodule  // fifo_srl_almost_full
 // first-word fall-through (FWFT) FIFO using block RAM
 // based on HLS generated code
 module fifo_bram_almost_full #(
-  parameter MEM_STYLE  = "auto",
-  parameter DATA_WIDTH = 32,
-  parameter ADDR_WIDTH = 5,
-  parameter DEPTH      = 32,
+  parameter MEM_STYLE = "auto",
+  parameter DATA_WIDTH = 32, ADDR_WIDTH = 5, DEPTH = 32,
   parameter GRACE_PERIOD = 2
 ) (
-  input wire clk,
-  input wire reset,
+  input wire clk, reset,
 
   // write
   output wire                  if_full_n,
-  input  wire                  if_write_ce,
-  input  wire                  if_write,
+  input  wire                  if_write_ce, if_write,
   input  wire [DATA_WIDTH-1:0] if_din,
 
   // read
   output wire                  if_empty_n,
-  input  wire                  if_read_ce,
-  input  wire                  if_read,
+  input  wire                  if_read_ce, if_read,
   output wire [DATA_WIDTH-1:0] if_dout
 );
 
