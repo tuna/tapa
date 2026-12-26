@@ -65,19 +65,21 @@ class scoped_frt_sigint_handler {
   void (*previous_sigint_)(int) = SIG_DFL;
 };
 
-// Hardware forwards matching integer ports as bits. An implicit conversion
-// between integer families can lose the high limbs or be ambiguous.
+// A matching integer source already has the wire bits. Only software
+// needs to decode them into the parameter's integer family.
+template <typename To, typename From, int W = IntegerWidth<To>::value>
+using scalar_wire =
+    std::conditional_t<W && W == IntegerWidth<From>::value, From, To>;
+
 template <typename Param, typename Arg>
 decltype(auto) forward_scalar(Arg&& arg) {
   using To = std::remove_cv_t<Param>;
-  using From = std::decay_t<Arg>;
-  constexpr int width = frt::IntegerWidth<To>::value;
-  if constexpr (width && width == frt::IntegerWidth<From>::value &&
-                !std::is_same_v<From, To>) {
-    const From source(arg);
-    return frt::StreamCodec<To>::Decode(frt::StreamCodec<From>::Encode(source));
-  } else {
+  using Wire = scalar_wire<To, std::decay_t<Arg>>;
+  if constexpr (std::is_same_v<Wire, To>) {
     return std::forward<Arg>(arg);
+  } else {
+    const Wire source(arg);
+    return frt::StreamCodec<To>::Decode(frt::StreamCodec<Wire>::Encode(source));
   }
 }
 
@@ -93,9 +95,9 @@ struct accessor {
                   "a kernel's memory parameter takes a tapa::read_only_mmap, "
                   "write_only_mmap, read_write_mmap or placeholder_mmap of its "
                   "element type (or mmaps of its count)");
-    using Value = std::remove_cv_t<std::remove_reference_t<Param>>;
-    const auto bytes = frt::StreamCodec<Value>::Encode(
-        static_cast<Param>(forward_scalar<Param>(arg)));
+    using Wire = scalar_wire<std::remove_cv_t<Param>, std::decay_t<Arg>>;
+    using Value = std::remove_cv_t<std::remove_reference_t<Wire>>;
+    const auto bytes = frt::StreamCodec<Value>::Encode(static_cast<Wire>(arg));
     instance.SetScalarArg(idx++, bytes.data(), bytes.size());
   }
 };
