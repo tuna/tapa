@@ -510,8 +510,11 @@ impl TaskGraph {
                         (base, edges, changed.is_some())
                     });
                     let start = edges.partition_point(|(source, ..)| source.as_ref() < port);
-                    let end = edges.partition_point(|(source, ..)| source.as_ref() <= port);
-                    let Some(((_, _, link), others)) = edges[start..end].split_first() else {
+                    let mut hits = edges[start..]
+                        .iter()
+                        .take_while(|(s, ..)| s.as_ref() == port)
+                        .map(|(_, _, link)| link);
+                    let Some(link) = hits.next() else {
                         continue;
                     };
                     // Bound projected lanes resolve their own declarations. A ring
@@ -528,8 +531,11 @@ impl TaskGraph {
                         resolved[index] = Some(None);
                         path.push(index);
                         next = Some(link.clone());
-                        linear &= others.is_empty();
-                        pending.extend(others.iter().rev().map(|(_, _, link)| link.clone()));
+                        // Pop siblings in declaration order, before older branches.
+                        let first = pending.len();
+                        pending.extend(hits.cloned());
+                        linear &= pending.len() == first;
+                        pending[first..].reverse();
                     }
                 }
                 if frame.is_some() {
@@ -830,11 +836,13 @@ impl Task {
         &'a self,
         keep: impl Fn(&'a str) -> K,
     ) -> Vec<(K, usize, (K, K))> {
-        let mut links = Vec::with_capacity(self.tasks.len());
-        for ((child, ..), port, arg) in self.arguments() {
-            if let Some(source) = arg.name() {
-                links.push((keep(source), links.len(), (keep(child), keep(port))));
-            }
+        let named = || {
+            self.arguments()
+                .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
+        };
+        let mut links = Vec::with_capacity(named().count());
+        for (index, (source, child, port)) in named().enumerate() {
+            links.push((keep(source), index, (keep(child), keep(port))));
         }
         links.sort_unstable();
         links.dedup_by(|(s, _, (c, _)), (t, _, (d, _))| s == t && c == d);
