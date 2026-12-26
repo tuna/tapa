@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use super::tree_sitter::{children_of, modules, signal_kind_of, sv_parser, text_of, walk};
+use super::tree_sitter::{children_of, modules, parse_tree, signal_kind_of, text_of, walk, ALL};
 use crate::module::{identifier, is_handshake_output};
 
 pub fn is_hls_signal(name: &str) -> bool {
@@ -22,16 +22,16 @@ pub fn is_hls_signal(name: &str) -> bool {
             .is_some_and(|(_, ch)| tapa_protocol::m_axi_channel(ch).is_some())
 }
 
-fn hls_artifact(node: Node, src: &[u8]) -> bool {
-    walk(node, |parent, child| match parent.kind() {
+fn hls_artifact(node: Node, src: &str) -> bool {
+    walk(node, |parent| match parent.kind() {
         "attribute_instance"
         | "generate_region"
         | "conditional_generate_construct"
-        | "loop_generate_construct" => false,
-        "named_port_connection" => child.kind() == "expression",
-        _ => true,
+        | "loop_generate_construct" => None,
+        "named_port_connection" => Some(|child| child.kind() == "expression"),
+        _ => Some(ALL),
     })
-    .any(|node| {
+    .any(|(_, node)| {
         let first = || node.named_child(0).map_or("", |n| text_of(n, src));
         match node.kind() {
             "simple_identifier" | "escaped_identifier" => is_hls_signal(text_of(node, src)),
@@ -55,14 +55,13 @@ pub fn clean_hls_body(body: &str) -> Option<String> {
         return None;
     }
     let source = format!("{HEADER}{body}\nendmodule");
-    let src = source.as_bytes();
-    let tree = sv_parser().parse(src, None)?;
+    let tree = parse_tree(&source).ok()?;
     let module = modules(tree.root_node()).next()?;
     let mut result = String::new();
     let mut start = HEADER.len();
     let end = start + body.len();
     for item in children_of(module).filter(|n| n.kind() == "module_item") {
-        if item.end_byte() > end || !hls_artifact(item, src) {
+        if item.end_byte() > end || !hls_artifact(item, &source) {
             continue;
         }
         result.push_str(&source[start..item.start_byte()]);
@@ -77,8 +76,8 @@ pub fn clean_hls_body(body: &str) -> Option<String> {
             )
         }) {
             let kept = children_of(list)
-                .filter(|n| n.kind().ends_with("_assignment") && !hls_artifact(*n, src))
-                .map(|n| text_of(n, src))
+                .filter(|n| n.kind().ends_with("_assignment") && !hls_artifact(*n, &source))
+                .map(|n| text_of(n, &source))
                 .collect::<Vec<_>>();
             if !kept.is_empty() {
                 result.push_str(&source[item.start_byte()..list.start_byte()]);
@@ -94,7 +93,7 @@ pub fn clean_hls_body(body: &str) -> Option<String> {
 
 /// Plain zero literals, with optional parentheses. Each wrapper must
 /// enclose exactly one expression, so an operator can never prove zero.
-fn is_zero_expression(mut node: Node, src: &[u8]) -> bool {
+fn is_zero_expression(mut node: Node, src: &str) -> bool {
     loop {
         match node.kind() {
             "unbased_unsized_literal" => return text_of(node, src) == "'0",
@@ -135,16 +134,18 @@ fn driver_use(node: Node) -> bool {
 
 /// Collect names with only plain module-scope zero assignments. Other lvalues,
 /// initializers, instance connections and subroutine arguments stay ambiguous.
-pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
+pub(super) fn zero_driven(module: Node, src: &str) -> BTreeSet<String> {
     if module.has_error() {
         return BTreeSet::new();
     }
 
     let mut names = BTreeMap::new();
-    let mut pending = vec![(module, true)];
     let mut guard_depth = 0_usize;
-    let mut cursor = module.walk();
-    while let Some((node, direct)) = pending.pop() {
+    let uses = walk(module, |node| {
+        (node.kind() != "conditional_compilation_directive" && !driver_use(node))
+            .then_some(|child| child.child_count() != 0)
+    });
+    for (parent, node) in uses {
         // The grammar emits preprocessing directives as siblings of
         // the items they guard. Neither branch can prove a tie-off.
         if node.kind() == "conditional_compilation_directive" {
@@ -155,44 +156,38 @@ pub(super) fn zero_driven(module: Node, src: &[u8]) -> BTreeSet<String> {
             }
             continue;
         }
+        if !driver_use(node) {
+            continue;
+        }
         // Only a plain continuous assignment in the module can prove zero.
-        let plain = direct
-            && match node.kind() {
-                "module_item" | "list_of_net_assignments" => true,
-                "continuous_assign" => node.named_child_count() == 1,
-                _ => node == module,
-            };
-        let zero = direct
-            && node.kind() == "net_assignment"
-            && node
+        let plain = parent.kind() == "net_assignment"
+            && parent
                 .named_child(1)
-                .is_some_and(|rhs| is_zero_expression(rhs, src));
-        let start = pending.len();
-        for driver in node.children(&mut cursor).filter(|n| n.child_count() > 0) {
-            if !driver_use(driver) {
-                pending.push((driver, plain));
-                continue;
-            }
-            // All identifiers under the outermost driver share its ambiguity.
-            let zero = zero.then(|| identifier(text_of(driver, src)));
-            for node in walk(driver, |_, _| true) {
-                match node.kind() {
-                    // Without the child interface, any pin might be connected.
-                    ".*" => return BTreeSet::new(),
-                    "simple_identifier" | "escaped_identifier" => {
-                        let name = identifier(text_of(node, src));
-                        if zero != Some(name) {
-                            names.insert(name, false);
-                        } else if guard_depth == 0 {
-                            names.entry(name).or_insert(true);
-                        }
+                .is_some_and(|rhs| is_zero_expression(rhs, src))
+            && std::iter::successors(parent.parent(), Node::parent)
+                .take_while(|&ancestor| ancestor != module)
+                .all(|node| match node.kind() {
+                    "module_item" | "list_of_net_assignments" => true,
+                    "continuous_assign" => node.named_child_count() == 1,
+                    _ => false,
+                });
+        // All identifiers under the outermost driver share its ambiguity.
+        let zero = plain.then(|| identifier(text_of(node, src)));
+        for (_, node) in walk(node, |_| Some(ALL)) {
+            match node.kind() {
+                // Without the child interface, any pin might be connected.
+                ".*" => return BTreeSet::new(),
+                "simple_identifier" | "escaped_identifier" => {
+                    let name = identifier(text_of(node, src));
+                    if zero != Some(name) {
+                        names.insert(name, false);
+                    } else if guard_depth == 0 {
+                        names.entry(name).or_insert(true);
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
-        // Visit directives and assignments in source order.
-        pending[start..].reverse();
     }
     names
         .into_iter()

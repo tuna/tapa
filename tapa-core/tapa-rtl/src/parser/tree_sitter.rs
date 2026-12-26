@@ -21,11 +21,12 @@ use crate::VerilogModule;
 
 static LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_systemverilog::LANGUAGE.into());
 
-pub(super) fn sv_parser() -> Parser {
-    let mut p = Parser::new();
-    p.set_language(&LANGUAGE)
+pub(super) fn parse_tree(source: &str) -> Result<tree_sitter::Tree, ParseError> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&LANGUAGE)
         .expect("systemverilog grammar loads");
-    p
+    parser.parse(source, None).ok_or(ParseError::NoModuleFound)
 }
 
 /// Escape literal tokens, including contextual keywords, in instance
@@ -47,38 +48,52 @@ pub fn is_literal_token(name: &str) -> bool {
 
 // ── Text helpers ────────────────────────────────────────────────────
 
-pub(super) fn text_of<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
-    std::str::from_utf8(&src[node.byte_range()]).unwrap_or("")
+pub(super) fn text_of<'a>(node: Node<'_>, src: &'a str) -> &'a str {
+    src.get(node.byte_range()).unwrap_or("")
 }
 
 /// A node's children, without the cursor tree-sitter's `children` needs.
-pub(super) fn children_of(node: Node<'_>) -> impl DoubleEndedIterator<Item = Node<'_>> {
+pub(super) fn children_of(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     (0..node.child_count()).map(move |i| node.child(i).unwrap())
 }
 
-/// Preorder walk, pruning at scope boundaries chosen by the caller. Defer
-/// expansion until the next item so finding a module need not scan its body.
+pub(super) const ALL: fn(Node) -> bool = |_| true;
+
+/// Parent and child in preorder, with the root as its own parent.
+/// Choose which children to visit, or return None to stop at this node.
 pub(super) fn walk<'t>(
-    mut node: Node<'t>,
-    descend: impl Fn(Node<'t>, Node<'t>) -> bool,
-) -> impl Iterator<Item = Node<'t>> {
-    let mut pending = Vec::new();
-    std::iter::once(node).chain(std::iter::from_fn(move || {
-        for child in children_of(node).rev() {
-            if descend(node, child) {
-                pending.push(child);
+    root: Node<'t>,
+    children: impl Fn(Node<'t>) -> Option<fn(Node) -> bool>,
+) -> impl Iterator<Item = (Node<'t>, Node<'t>)> {
+    let mut cursor = root.walk();
+    let mut parents = vec![(root, ALL)];
+    std::iter::from_fn(move || loop {
+        let (parent, visit) = *parents.last()?;
+        let node = cursor.node();
+        let selected = visit(node);
+        let filter = if selected { children(node) } else { None };
+        match filter {
+            Some(test) if cursor.goto_first_child() => parents.push((node, test)),
+            _ => {
+                while !cursor.goto_next_sibling() {
+                    parents.pop();
+                    if !cursor.goto_parent() {
+                        break;
+                    }
+                }
             }
         }
-        node = pending.pop()?;
-        Some(node)
-    }))
+        if selected {
+            return Some((parent, node));
+        }
+    })
 }
 
 fn first_node<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
-    walk(node, |_, _| true).find(|node| node.kind() == kind)
+    walk(node, |_| Some(ALL)).find_map(|(_, n)| (n.kind() == kind).then_some(n))
 }
 
-fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
+fn extract_width(node: Node, src: &str) -> Option<Width> {
     let dimension = first_node(node, "packed_dimension")?;
     let range = children_of(dimension).find(|child| child.kind() == "constant_range")?;
     let mut bounds = children_of(range)
@@ -91,7 +106,7 @@ fn extract_width(node: Node, src: &[u8]) -> Option<Width> {
 
 /// Only immediate identifier children declare names. References in
 /// dimensions and initializers belong to their own expression nodes.
-fn identifiers<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = &'a str> + 'a {
+fn identifiers<'a>(node: Node<'a>, src: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     children_of(node)
         .filter(|child| matches!(child.kind(), "simple_identifier" | "escaped_identifier"))
         .map(move |child| text_of(child, src))
@@ -111,14 +126,16 @@ fn supply_high(module: &mut VerilogModule, name: &str) {
 /// initializers cannot introduce ports.
 fn port_fields<'a>(
     node: Node<'a>,
-    src: &'a [u8],
-) -> impl Iterator<Item = (Direction, Option<Node<'a>>, Node<'a>)> + 'a {
-    let fields = walk(node, |parent, child| match parent.kind() {
-        "list_of_port_declarations" => child.kind() == "ansi_port_declaration",
-        "port_declaration" => matches!(
-            child.kind(),
-            "input_declaration" | "output_declaration" | "inout_declaration"
-        ),
+    src: &'a str,
+) -> impl Iterator<Item = (Direction, Option<Node<'a>>, Node<'a>, Node<'a>)> + 'a {
+    let fields = walk(node, |parent| match parent.kind() {
+        "list_of_port_declarations" => Some(|child| child.kind() == "ansi_port_declaration"),
+        "port_declaration" => Some(|child| {
+            matches!(
+                child.kind(),
+                "input_declaration" | "output_declaration" | "inout_declaration"
+            )
+        }),
         "input_declaration"
         | "output_declaration"
         | "inout_declaration"
@@ -126,12 +143,12 @@ fn port_fields<'a>(
         | "net_port_header"
         | "variable_port_header"
         | "list_of_port_identifiers"
-        | "list_of_variable_port_identifiers" => true,
-        _ => false,
+        | "list_of_variable_port_identifiers" => Some(ALL),
+        _ => None,
     });
     let mut direction = Direction::Input;
     let mut ty = None;
-    fields.filter_map(move |field| {
+    fields.filter_map(move |(parent, field)| {
         match field.kind() {
             "input" | "output" | "inout" | "port_direction" => {
                 direction = match text_of(field, src).trim() {
@@ -143,7 +160,7 @@ fn port_fields<'a>(
             }
             "net_port_type" | "variable_port_type" | "data_type_or_implicit" => ty = Some(field),
             "port_identifier" | "simple_identifier" | "escaped_identifier" => {
-                return Some((direction, ty, field))
+                return Some((direction, ty, parent, field))
             }
             _ => {}
         }
@@ -151,8 +168,8 @@ fn port_fields<'a>(
     })
 }
 
-fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
-    for (direction, ty, field) in port_fields(node, src) {
+fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
+    for (direction, ty, _, field) in port_fields(node, src) {
         let name = text_of(field, src);
         module.ports.push(Port::new(
             name,
@@ -175,7 +192,7 @@ fn extract_ports(node: Node, src: &[u8], module: &mut VerilogModule) {
 
 // ── Parameter extraction ────────────────────────────────────────────
 
-fn extract_parameters(declaration: Node, list: Node, src: &[u8], out: &mut Vec<Parameter>) {
+fn extract_parameters(declaration: Node, list: Node, src: &str, out: &mut Vec<Parameter>) {
     let width = children_of(declaration)
         .filter(|child| matches!(child.kind(), "data_type_or_implicit" | "data_type"))
         .find_map(|child| extract_width(child, src));
@@ -199,11 +216,11 @@ fn extract_parameters(declaration: Node, list: Node, src: &[u8], out: &mut Vec<P
 
 /// Error recovery may swallow a malformed declaration. Only port and
 /// parameter errors are fatal here. Procedural bodies stay opaque.
-fn interface_issue(node: Node, src: &[u8]) -> Option<&'static str> {
-    let errors = walk(node, |parent, child| {
-        !parent.is_error() && child.has_error()
+fn interface_issue(node: Node, src: &str) -> Option<&'static str> {
+    let errors = walk(node, |node| {
+        (!node.is_error()).then_some(|child| child.has_error())
     });
-    for error in errors.filter(Node::is_error) {
+    for (_, error) in errors.filter(|(_, node)| node.is_error()) {
         let text = text_of(error, src).trim_start();
         if text.starts_with("parameter") {
             return Some("malformed parameter");
@@ -235,7 +252,7 @@ pub(super) fn signal_kind_of(node: Node) -> Option<SignalKind> {
 }
 
 /// `ParseFailed` for a malformed wire/reg declaration node.
-fn malformed_signal(module: &str, node: Node, src: &[u8]) -> ParseError {
+fn malformed_signal(module: &str, node: Node, src: &str) -> ParseError {
     let line = text_of(node, src).trim_start().lines().next().unwrap_or("");
     ParseError::ParseFailed {
         module: module.to_owned(),
@@ -245,7 +262,7 @@ fn malformed_signal(module: &str, node: Node, src: &[u8]) -> ParseError {
 
 /// Extract signals from a wire/reg declaration, rejecting malformed
 /// declarations.
-fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result<(), ParseError> {
+fn extract_signals(node: Node, src: &str, module: &mut VerilogModule) -> Result<(), ParseError> {
     let list_kind = if node.kind() == "net_declaration" {
         "list_of_net_decl_assignments"
     } else {
@@ -283,25 +300,20 @@ fn extract_signals(node: Node, src: &[u8], module: &mut VerilogModule) -> Result
 /// Visit the target module's declarations in source order. Descend only
 /// through declaration wrappers. Nested modules, generate regions,
 /// procedural blocks, functions and tasks have separate scopes.
-fn visit_declarations<'a>(
-    parent: Node<'a>,
-    visit: &mut impl FnMut(Node<'a>, Node<'a>) -> Result<(), ParseError>,
-) -> Result<(), ParseError> {
-    for node in children_of(parent) {
-        match node.kind() {
-            "module_item"
-            | "module_ansi_header"
-            | "module_nonansi_header"
-            | "parameter_port_list"
-            | "parameter_port_declaration"
-            | "parameter_declaration" => visit_declarations(node, visit)?,
-            _ => visit(parent, node)?,
-        }
-    }
-    Ok(())
+fn declarations(module: Node) -> impl Iterator<Item = (Node, Node)> {
+    walk(module, move |node| match node.kind() {
+        "module_item"
+        | "module_ansi_header"
+        | "module_nonansi_header"
+        | "parameter_port_list"
+        | "parameter_port_declaration"
+        | "parameter_declaration" => Some(ALL),
+        _ if node == module => Some(ALL),
+        _ => None,
+    })
 }
 
-fn header_ports<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = &'a str> {
+fn header_ports<'a>(node: Node<'a>, src: &'a str) -> impl Iterator<Item = &'a str> {
     children_of(node)
         .filter(|entry| entry.kind() == "port")
         .flat_map(|entry| identifiers(entry, src))
@@ -311,8 +323,10 @@ fn header_ports<'a>(node: Node<'a>, src: &'a [u8]) -> impl Iterator<Item = &'a s
 
 /// Visit modules in document order without searching their bodies.
 pub(super) fn modules(root: Node) -> impl Iterator<Item = Node> {
-    walk(root, |parent, _| parent.kind() != "module_declaration")
-        .filter(|node| node.kind() == "module_declaration")
+    walk(root, |node| {
+        (node.kind() != "module_declaration").then_some(ALL)
+    })
+    .filter_map(|(_, node)| (node.kind() == "module_declaration").then_some(node))
 }
 
 fn module_header(module: Node) -> Option<Node> {
@@ -325,7 +339,7 @@ fn module_header(module: Node) -> Option<Node> {
 /// Whether a node sitting before the module is trivia the module scan
 /// may skip: comments, attributes, and compiler directives. Any other
 /// leading token rejects the parse.
-fn is_preamble_trivia(node: Node, src: &[u8]) -> bool {
+fn is_preamble_trivia(node: Node, src: &str) -> bool {
     let text = text_of(node, src).trim_start();
     matches!(
         node.kind(),
@@ -337,7 +351,7 @@ fn is_preamble_trivia(node: Node, src: &[u8]) -> bool {
 /// Name from a header too broken for tree-sitter to recover a
 /// `module_declaration`: the first non-trivia node must begin with the
 /// `module` keyword.
-fn broken_header_name<'a>(root: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+fn broken_header_name<'a>(root: Node<'a>, src: &'a str) -> Option<&'a str> {
     let first = children_of(root).find(|node| !is_preamble_trivia(*node, src))?;
     let rest = text_of(first, src).trim_start().strip_prefix("module")?;
     if rest
@@ -352,12 +366,6 @@ fn broken_header_name<'a>(root: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
         .map(|name| name.trim_end_matches('('))
 }
 
-fn parse_tree(src: &[u8]) -> Result<tree_sitter::Tree, ParseError> {
-    sv_parser()
-        .parse(src, None)
-        .ok_or(ParseError::NoModuleFound)
-}
-
 fn parse_failure(name: Option<&str>, message: impl Into<String>) -> ParseError {
     ParseError::ParseFailed {
         module: name.unwrap_or("<unknown>").into(),
@@ -366,12 +374,11 @@ fn parse_failure(name: Option<&str>, message: impl Into<String>) -> ParseError {
 }
 
 /// Parse a TAPA-generated Verilog module, extracting all interface elements.
-pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModule, ParseError> {
+pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule, ParseError> {
     const BAD_HEADER: &str = "module header: tree-sitter failed to extract header";
-    if source.trim().is_empty() {
+    if src.trim().is_empty() {
         return Err(ParseError::EmptyInput);
     }
-    let src = source.as_bytes();
     let tree = parse_tree(src)?;
     let root = tree.root_node();
     let mut modules = modules(root).peekable();
@@ -402,12 +409,12 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
         return Err(parse_failure(name, BAD_HEADER));
     };
 
-    let (body, tail_start) = super::inspection::source_ranges(root, module, header, source)
+    let (body, tail_start) = super::inspection::source_ranges(root, module, header, src)
         .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
     // Keep helper modules, attributes and lifetime qualifiers up to the
     // selected name. An ordinary interface parse writes a fresh header.
     let start = selected
-        .and_then(|_| source.substr_range(name))
+        .and_then(|_| src.substr_range(name))
         .map_or(0, |span| span.start);
     let mut parsed = VerilogModule {
         name: name.into(),
@@ -418,14 +425,14 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
         signals: Vec::new(),
         port_regs: BTreeSet::new(),
         original: OriginalSource {
-            text: source.into(),
+            text: src.into(),
             body,
             declaration: start..tail_start,
             zero_driven: super::inspection::zero_driven(module, src),
         }
         .into(),
     };
-    visit_declarations(module, &mut |parent, node| {
+    for (parent, node) in declarations(module) {
         match node.kind() {
             "list_of_param_assignments" => {
                 extract_parameters(parent, node, src, &mut parsed.parameters);
@@ -439,9 +446,7 @@ pub fn parse_module(source: &str, preferred: Option<&str>) -> Result<VerilogModu
             }
             _ => {}
         }
-
-        Ok(())
-    })?;
+    }
     // Non-ANSI headers list names whose declarations follow in the body.
     let ports = parsed.ports.iter().map(|p| identifier(&p.name));
     let declared = LazyCell::new(|| ports.collect::<HashSet<_>>());
@@ -479,40 +484,39 @@ impl VerilogModule {
         &self,
         alias: impl Fn(&str) -> Option<String>,
     ) -> Result<String, ParseError> {
-        let source = self.source();
-        let src = source.as_bytes();
+        let src = self.source();
         let tree = parse_tree(src)?;
         let selected = modules(tree.root_node())
             .find(|m| m.byte_range().contains(&self.original.body.end))
             .ok_or(ParseError::NoModuleFound)?;
         let existing: HashSet<_> = self.signals.iter().map(|s| identifier(&s.name)).collect();
-        let mut out = String::with_capacity(source.len());
+        let mut out = String::with_capacity(src.len());
         let mut assigns = String::new();
         let mut end = 0;
-        visit_declarations(selected, &mut |parent, item| {
+        for (parent, item) in declarations(selected) {
             let ansi = match item.kind() {
                 "list_of_ports" => {
                     for name in header_ports(item, src) {
                         if let Some(alias) = alias(identifier(name)) {
-                            let span = source.substr_range(name).unwrap();
-                            out.push_str(&source[end..span.start]);
+                            let span = src.substr_range(name).unwrap();
+                            out.push_str(&src[end..span.start]);
                             let _ = write!(out, "{}", ident(&alias));
                             end = span.end;
                         }
                     }
-                    return Ok(());
+                    continue;
                 }
                 "list_of_port_declarations" => true,
                 "port_declaration" => false,
-                _ => return Ok(()),
+                _ => continue,
             };
             let mut wires = String::new();
             let mut split = false;
-            for (i, (direction, ty, name)) in port_fields(item, src).enumerate() {
+            for (i, (direction, ty, declaration, name)) in port_fields(item, src).enumerate() {
                 let logical = text_of(name, src);
                 let replacement = alias(identifier(logical));
                 let start = match (ansi, i) {
-                    (true, _) => name.parent().unwrap().start_byte(),
+                    (true, _) => declaration.start_byte(),
                     (false, 0) => item.start_byte(),
                     (false, _) => name.start_byte(),
                 };
@@ -531,18 +535,18 @@ impl VerilogModule {
                         .ok_or_else(|| {
                             parse_failure(Some(&self.name), "missing port list separator")
                         })?;
-                    out.push_str(&source[end..comma.start_byte()]);
+                    out.push_str(&src[end..comma.start_byte()]);
                     out.push(';');
                     end = comma.end_byte();
                 }
-                out.push_str(&source[end..start]);
+                out.push_str(&src[end..start]);
                 let raw = ty.map_or("", |t| text_of(t, src));
                 let Some(alias) = replacement else {
                     let _ = write!(out, "{direction} {raw} ");
                     end = start;
                     continue;
                 };
-                let suffix = declarator(name, source);
+                let suffix = declarator(name, src);
                 end = name.end_byte() + suffix.len();
                 let pin = ident(logical);
                 let port = Port::new(&alias, direction, ty.and_then(|n| extract_width(n, src)));
@@ -561,21 +565,20 @@ impl VerilogModule {
             // leading wire initializer can read it. Assignments can wait for
             // any separate backing declarations to appear.
             let stop = parent.end_byte();
-            out.push_str(&source[end..stop]);
+            out.push_str(&src[end..stop]);
             end = stop;
             if !wires.is_empty() {
                 out.push('\n');
                 out.push_str(&wires);
             }
-            Ok(())
-        })?;
+        }
         if !assigns.is_empty() {
-            out.push_str(&source[end..self.original.body.end]);
+            out.push_str(&src[end..self.original.body.end]);
             out.push('\n');
             out.push_str(&assigns);
             end = self.original.body.end;
         }
-        out.push_str(&source[end..]);
+        out.push_str(&src[end..]);
         Ok(out)
     }
 
