@@ -282,21 +282,15 @@ impl XrtDevice {
 fn va_scalar(id: u32, host_type: &str, width: u32, bytes: [u8; 8]) -> Result<VaArg<'static>> {
     let word = u64::from_le_bytes(bytes);
     let low = word as u32;
-    Ok(match host_type {
-        "int" | "uint" => VaArg::U32(low),
-        "float" => VaArg::Double(f64::from(f32::from_bits(low))),
-        "double" => VaArg::Double(f64::from_bits(word)),
-        _ => match width.div_ceil(8) {
-            4 => VaArg::U32(low),
-            n if n <= 8 => VaArg::U64(word),
-            n => {
-                return Err(FrtError::Xrt(format!(
-                    "scalar argument {id} is {n} bytes wide; XRT passes scalars of at \
-                     most 8 bytes"
-                )))
-            }
-        },
-    })
+    match (host_type, width.div_ceil(8)) {
+        ("float", _) => Ok(VaArg::Double(f64::from(f32::from_bits(low)))),
+        ("double", _) => Ok(VaArg::Double(f64::from_bits(word))),
+        ("int" | "uint", _) | (_, 4) => Ok(VaArg::U32(low)),
+        (_, 0..=8) => Ok(VaArg::U64(word)),
+        (_, n) => Err(FrtError::Xrt(format!(
+            "scalar argument {id} is {n} bytes wide; XRT passes scalars of at most 8 bytes"
+        ))),
+    }
 }
 
 /// One-shot process-env bootstrap for XRT emulation.
