@@ -452,21 +452,28 @@ mod tests {
     // Some CI hosts mount their temp directories with noexec.
     #[cfg(unix)]
     fn install_tool(root: &Path, program: &str, body: &str) -> bool {
-        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(
             root.join("settings64.sh"),
-            format!(
-                "export TAPA_SETTINGS_MARKER=activated\nexport PATH='{}':\"$PATH\"\n",
-                bin.display()
-            ),
+            r#"export TAPA_SETTINGS_MARKER=activated
+export PATH="${BASH_SOURCE[0]%/*}/bin:$PATH"
+"#,
         )
         .unwrap();
         let tool = bin.join(program);
-        std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        match std::process::Command::new(&tool).output() {
+        // Open the script for writing only in the installer. Otherwise a
+        // concurrent fork can inherit the writer and block exec (ETXTBSY).
+        let install = r#"printf '%s\n' '#!/bin/sh' "$1" > "$0" && chmod 755 "$0""#;
+        let status = Command::new("sh")
+            .args(["-c", install])
+            .arg(&tool)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        match Command::new(&tool).output() {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 eprintln!("skipping: temp dir does not allow executing scripts");
                 false
@@ -541,7 +548,7 @@ mod tests {
             ("v++", "XILINX_VITIS"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path().join("Xilinx Tools");
+            let root = tmp.path().join("user's Xilinx Tools");
             if !install_tool(
                 &root,
                 tool,
