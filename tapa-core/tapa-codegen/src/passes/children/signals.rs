@@ -172,8 +172,8 @@ impl LocalControl<'_> {
         driver: Expr,
         width: Option<Width>,
     ) -> Result<(), CodegenError> {
-        let input = signals.private_name(format!("{output}_in"));
-        let storage = signals.private_name(format!("{output}_reg"));
+        let input = signals.private_name([output.as_str(), "_in"].concat());
+        let storage = signals.private_name([output.as_str(), "_reg"].concat());
         self.fsm
             .add_port(Port::new(&input, Direction::Input, width.clone()))?;
         self.instance.ports.push(PortArg::new(&input, driver));

@@ -230,14 +230,14 @@ fn validate_compact_m_axi_ports(
     data_width: u32,
 ) -> Result<u32, CodegenError> {
     let invalid = |reason: String| invalid_direct_mmap(interface, &reason);
-    let prefix = crate::m_axi::wire_prefix(port);
+    let master = tapa_ir::port::rtl_array_name(port);
     let child = &ports.module.name;
     let mut id_width = None;
-    for (entry, port) in crate::m_axi::declared_axi(ports, &prefix) {
-        let suffix = entry.suffix;
+    for (entry, port) in crate::m_axi::declared_axi(ports, &master) {
         let port = port.ok_or_else(|| {
+            let pin = crate::m_axi::master_pin(&master, entry.suffix);
             invalid(format!(
-                "is missing required child RTL port `{child}.{prefix}{suffix}`"
+                "is missing required child RTL port `{child}.{pin}`"
             ))
         })?;
         let expected = Direction::from(entry.direction);

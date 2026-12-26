@@ -658,20 +658,6 @@ fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
     }
 }
 
-/// The optional AXI address-channel outputs (AW/AR LOCK/CACHE/PROT/QOS) and
-/// the constants they tie off to, keyed by lowercase signal stem; use sites
-/// adjust the case to their port spelling.
-const OPTIONAL_AXI_ADDRESS_PORTS: [(&str, &str); 8] = [
-    ("awlock", "1'b0"),
-    ("awcache", "4'b0011"),
-    ("awprot", "3'b000"),
-    ("awqos", "4'b0000"),
-    ("arlock", "1'b0"),
-    ("arcache", "4'b0011"),
-    ("arprot", "3'b000"),
-    ("arqos", "4'b0000"),
-];
-
 /// A control argument comes either from this module's physical connections
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]

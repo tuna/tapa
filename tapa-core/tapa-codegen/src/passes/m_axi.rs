@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::{ModulePorts, WirePrefixes};
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
@@ -15,18 +14,31 @@ use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
 
-use super::{child_memory_interface, OPTIONAL_AXI_ADDRESS_PORTS};
+use super::{child_memory_interface, ModulePorts, WirePrefixes};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
+
+/// Keep the address attributes in the order emitted on the crossbar.
+/// The external master drives these same suffixes with HLS defaults.
+const AXI_ATTRIBUTES: [(&str, &str); 8] = [
+    ("_AWLOCK", "1'b0"),
+    ("_AWCACHE", "4'b0011"),
+    ("_AWPROT", "3'b000"),
+    ("_AWQOS", "4'b0000"),
+    ("_ARLOCK", "1'b0"),
+    ("_ARCACHE", "4'b0011"),
+    ("_ARPROT", "3'b000"),
+    ("_ARQOS", "4'b0000"),
+];
 
 /// One slot per compact protocol pin, in emission order, including
 /// missing declarations. A longer bundle name cannot fill a shorter one's slot.
 pub(crate) fn declared_axi<'m, 'a>(
-    module: &'m crate::state::ModulePorts<'a>,
-    prefix: &str,
+    module: &'m ModulePorts<'a>,
+    interface: &str,
 ) -> impl Iterator<Item = (&'static AxiPort, Option<&'a Port>)> + 'm {
-    let mut name = prefix.to_owned();
-    let len = prefix.len();
+    let mut name = master_pin(interface, "");
+    let len = name.len();
     m_axi_compact_ports().map(move |entry| {
         name.truncate(len);
         name.push_str(entry.suffix);
@@ -62,17 +74,22 @@ pub fn add_m_axi_ports_with_id_width(
         .try_for_each(|port| module.require_port(port))
 }
 
+/// The caller supplies a resolved physical interface, including HLS aliases.
+pub(crate) fn master_pin(interface: &str, suffix: &str) -> String {
+    [M_AXI_PREFIX, interface, suffix].concat()
+}
+
 /// The ordered AXI declarations shared by generated fabric and custom RTL shells.
 pub(crate) fn build_m_axi_ports(
     name: &str,
     data_width: u32,
     addr_width: u32,
     id_width: u32,
-) -> impl Iterator<Item = Port> {
-    let prefix = wire_prefix(name);
+) -> impl Iterator<Item = Port> + '_ {
+    let interface = rtl_array_name(name);
     m_axi_ports().map(move |entry| {
         Port::new(
-            format!("{prefix}{}", entry.suffix),
+            master_pin(&interface, entry.suffix),
             entry.direction.into(),
             Width::bits(entry.width(data_width, addr_width, id_width)),
         )
@@ -91,7 +108,7 @@ pub(crate) const fn channel_info(channel: AxiChannel) -> &'static AxiChannelInfo
 }
 
 pub(crate) fn wire_prefix(name: &str) -> String {
-    format!("{M_AXI_PREFIX}{}", rtl_array_name(name))
+    master_pin(&rtl_array_name(name), "")
 }
 
 const RAW_ADDRESS_SUFFIX: &str = "_raw";
@@ -223,11 +240,11 @@ fn master_signal(
     controls: Option<&ModulePorts<'_>>,
     wires: &WirePrefixes,
 ) -> Result<String, BuilderError> {
-    let signal = format!("{M_AXI_PREFIX}{name}{}", port.suffix);
+    let signal = master_pin(name, port.suffix);
     let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
         return Ok(signal);
     };
-    let raw = wires.private_axi(format!("{signal}{RAW_ADDRESS_SUFFIX}"));
+    let raw = wires.private_axi([signal.as_str(), RAW_ADDRESS_SUFFIX].concat());
     super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
     let wire = Expr::ident(&raw);
     let local = if width < AXI_ADDR_WIDTH {
@@ -263,7 +280,7 @@ fn add_crossbar(
         .map(|(i, _)| wires.slave(&conn.arg_name, i))
         .collect::<Vec<_>>();
     crossbar_side(&mut core, &slaves, false, |prefix, port| {
-        let wire = format!("{prefix}{}", port.suffix);
+        let wire = [prefix, port.suffix].concat();
         module.require_wire(
             &wire,
             port.width(conn.bus_width, AXI_ADDR_WIDTH, conn.slave_id_width()),
@@ -300,37 +317,40 @@ fn crossbar_side(
     master: bool,
     mut signal: impl FnMut(&str, &AxiPort) -> Result<String, BuilderError>,
 ) -> Result<(), BuilderError> {
-    let side = if master { "m" } else { "s" };
+    let side = if master { "m_axi" } else { "s_axi" };
+    let pin = |suffix| {
+        let mut name = [side, suffix].concat();
+        name.make_ascii_lowercase();
+        name
+    };
     let count = names.len();
     let args = &mut core.ports;
-    for (name, value) in OPTIONAL_AXI_ADDRESS_PORTS {
+    for (suffix, value) in AXI_ATTRIBUTES {
         let tie = if master {
             Expr::lit("")
         } else {
             replicate(count, value)
         };
-        args.push(PortArg::new(format!("{side}_axi_{name}"), tie));
+        args.push(PortArg::new(pin(suffix), tie));
     }
     for port in m_axi_compact_ports() {
         let mut fields = Vec::with_capacity(count);
         for name in names {
             fields.push(Expr::ident(signal(name, port)?));
         }
-        let mut pin = format!("{side}_axi{}", port.suffix);
-        pin.make_ascii_lowercase();
-        args.push(PortArg::new(pin, packed(fields)));
+        args.push(PortArg::new(pin(port.suffix), packed(fields)));
     }
     // USER follows the payload. Tie inputs low and leave outputs open.
     for channel in super::async_mmap::fifo_channels() {
-        let pin = |suffix| format!("{side}_axi_{}{suffix}", channel.rtl_name());
+        let field = |suffix| [side, "_", channel.rtl_name(), suffix].concat();
         let value = if channel.flows_to_memory() == master {
             Expr::lit("")
         } else {
             Expr::lit(format!("{count}'b0"))
         };
-        args.push(PortArg::new(pin("user"), value));
+        args.push(PortArg::new(field("user"), value));
         if master && matches!(channel, AxiChannel::WriteAddress | AxiChannel::ReadAddress) {
-            args.push(PortArg::new(pin("region"), Expr::lit("")));
+            args.push(PortArg::new(field("region"), Expr::lit("")));
         }
     }
     Ok(())
@@ -339,7 +359,7 @@ fn crossbar_side(
 /// Direct ports and FIFO bridges both use the low bits of a wider
 /// crossbar ID wire. Non-ID fields always span the full wire.
 pub(super) fn slave_signal(prefix: &str, port: &AxiPort, widths: Option<(u32, u32)>) -> Expr {
-    let wire = Expr::ident(format!("{prefix}{}", port.suffix));
+    let wire = Expr::ident([prefix, port.suffix].concat());
     match (port.width_rule(), widths) {
         (AxiWidth::Id, Some((target, child))) if child > 0 && child < target => {
             Expr::range(wire, Expr::int(u64::from(child - 1)), Expr::int(0))
@@ -361,29 +381,14 @@ pub(super) fn pad_slave_ids(
     for port in m_axi_compact_ports()
         .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
     {
-        let wire_name = format!("{wire_prefix}{}", port.suffix);
         module.add_assign(ContinuousAssign::new(
             Expr::range(
-                Expr::ident(wire_name),
+                Expr::ident([wire_prefix, port.suffix].concat()),
                 Expr::int(u64::from(target_width - 1)),
                 Expr::int(u64::from(child_width)),
             ),
             Expr::int_const(target_width - child_width, 0),
         ));
-    }
-}
-
-/// Drive the optional address-channel outputs of the M-AXI port `name`
-/// with the values a Vitis HLS `m_axi` adapter drives on a channel it uses.
-/// The compact interface a task's children connect leaves them out, so this
-/// is the one place every path to memory gets them.
-fn tie_optional_address_ports(module: &mut Declarations<'_>, name: &str) {
-    let prefix = wire_prefix(name);
-    for (stem, value) in OPTIONAL_AXI_ADDRESS_PORTS {
-        module.drive(
-            format!("{prefix}_{}", stem.to_ascii_uppercase()),
-            Expr::lit(value),
-        );
     }
 }
 
@@ -400,7 +405,10 @@ pub(super) fn add_m_axi_and_crossbars(
             for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width()) {
                 module.require_port(pin)?;
             }
-            tie_optional_address_ports(module, port);
+            // Optional outputs are absent from the compact child interface.
+            for (suffix, value) in AXI_ATTRIBUTES {
+                module.drive(master_pin(port, suffix), Expr::lit(value));
+            }
         }
         if conn.needs_crossbar() {
             add_crossbar(module, conn, &masters, controls, wires)?;

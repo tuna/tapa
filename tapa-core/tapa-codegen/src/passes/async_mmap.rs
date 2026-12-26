@@ -219,7 +219,7 @@ impl MmapPins {
         }
         let pins: Vec<_> = child
             .into_iter()
-            .flat_map(|child| super::m_axi::declared_axi(child, &format!("{M_AXI_PREFIX}{port}")))
+            .flat_map(|child| super::m_axi::declared_axi(child, port))
             .filter_map(|(entry, pin)| pin.map(|_| entry))
             .collect();
         if pins.is_empty() {
@@ -465,7 +465,7 @@ impl Bridge {
                 } else {
                     Expr::lit("")
                 };
-                ports.push(PortArg::new(format!("m_axi{}", port.suffix), connection));
+                ports.push(PortArg::new(["m_axi", port.suffix].concat(), connection));
             }
         }
 

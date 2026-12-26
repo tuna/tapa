@@ -199,7 +199,7 @@ impl ChildMmap<'_> {
         let (child_port, pins) = MmapPins::resolve(child.ports, &self.interface, category);
         let signal = |port: &AxiPort| {
             PortArg::new(
-                format!("m_axi_{child_port}{}", port.suffix),
+                m_axi::master_pin(child_port, port.suffix),
                 m_axi::slave_signal(&self.prefix, port, self.shared_ids),
             )
         };

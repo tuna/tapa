@@ -153,10 +153,10 @@ impl<'a> AxiPipeline<'a> {
                 interface.id_width,
             );
             let suffix = pin.suffix;
-            let wire = format!("{child_prefix}{suffix}");
+            let wire = [child_prefix, suffix].concat();
             if suffix != info.valid && suffix != info.ready {
                 child.push(Expr::ident(&wire));
-                top.push(Expr::ident(format!("{top_prefix}{suffix}")));
+                top.push(Expr::ident([top_prefix, suffix].concat()));
                 payload_width += u64::from(width);
             }
             add_wire(module, wire, width)?;
@@ -182,13 +182,13 @@ impl<'a> AxiPipeline<'a> {
         let name = channel.pipeline_instance_name(&self.bus);
         let mut pipeline = super::pipeline(name, expected_width, AXI_PIPELINE_DEPTH, body_level);
         pipeline.ports.extend([
-            PortArg::signal("if_full_n", format!("{source_prefix}{}", info.ready)),
+            PortArg::signal("if_full_n", [source_prefix, info.ready].concat()),
             PortArg::new("if_write_ce", Expr::lit("1'b1")),
-            PortArg::signal("if_write", format!("{source_prefix}{}", info.valid)),
+            PortArg::signal("if_write", [source_prefix, info.valid].concat()),
             PortArg::new("if_din", Expr::concat(din)),
-            PortArg::signal("if_empty_n", format!("{destination_prefix}{}", info.valid)),
+            PortArg::signal("if_empty_n", [destination_prefix, info.valid].concat()),
             PortArg::new("if_read_ce", Expr::lit("1'b1")),
-            PortArg::signal("if_read", format!("{destination_prefix}{}", info.ready)),
+            PortArg::signal("if_read", [destination_prefix, info.ready].concat()),
             PortArg::new("if_dout", Expr::concat(dout)),
         ]);
         module.add_instance(pipeline);

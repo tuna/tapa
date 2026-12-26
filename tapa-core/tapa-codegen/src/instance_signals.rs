@@ -24,7 +24,7 @@ impl<'a> InstanceSignals<'a> {
         let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
         let wire_base = if prefix.is_empty() {
-            format!("{instance_name}__")
+            [instance_name.as_str(), "__"].concat()
         } else {
             // Escaped bases must be prefix-free even for overlapping names.
             format!("{prefix}{}_{instance_name}__", instance_name.len())
@@ -57,11 +57,11 @@ impl<'a> InstanceSignals<'a> {
     /// A scalar such as `data_offset` owns its name even when the child
     /// also has a memory interface named `data`.
     pub fn offset(&self, interface: &str) -> String {
-        self.private_name(format!("{}{interface}_offset", self.wire_base))
+        self.private_name([self.wire_base.as_str(), interface, "_offset"].concat())
     }
 
     pub fn scalar_name(&self, port: &str) -> String {
-        format!("{}{port}", self.wire_base)
+        [self.wire_base.as_str(), port].concat()
     }
 
     pub fn name(&self, pin: &str) -> String {
