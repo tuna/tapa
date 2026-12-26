@@ -242,11 +242,11 @@ impl<'a> DistributedControlPlan<'a> {
         self.signal(None, "fabric_reset_n")
     }
 
-    fn signal(&self, owner: Option<&str>, name: impl std::fmt::Display) -> String {
-        let prefix = &self.prefix;
+    fn signal(&self, owner: Option<&str>, name: &str) -> String {
+        let prefix = self.prefix.as_str();
         match owner {
-            Some(instance) => format!("{prefix}{instance}__{name}"),
-            None => format!("{prefix}{name}"),
+            Some(instance) => [prefix, instance, "__", name].concat(),
+            None => [prefix, name].concat(),
         }
     }
 
@@ -295,7 +295,7 @@ impl<'a> DistributedControlPlan<'a> {
         // would otherwise shift every field above it.
         let mut launch_fields = Vec::new();
         for (index, field) in child.payload.iter().enumerate().rev() {
-            let sized = self.signal(Some(instance), format_args!("field{index}"));
+            let sized = wire(&format!("field{index}"));
             add_wire(module, &sized, field.width)?;
             module.drive(&sized, field.source.clone());
             launch_fields.push(Expr::ident(sized));
