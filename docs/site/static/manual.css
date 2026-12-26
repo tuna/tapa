@@ -42,7 +42,7 @@
 }
 .chapters a:hover { background: var(--paper); }
 .chapters a[aria-current] { color: var(--accent); background: var(--highlight); font-weight: 590; }
-.chapter-menu { display: none; }
+.manual-tools { display: none; }
 .reading { padding: 42px 0 80px; min-width: 0; }
 .breadcrumb, .doc-links, .siblings, .help { display: flex; align-items: center; color: var(--muted); gap: 12px; font-size: .87rem; }
 .breadcrumb { margin-bottom: 15px; font-weight: 510; color: var(--accent); }
@@ -143,24 +143,69 @@
 .admonition-title p, .admonition > div:last-child > :last-child { margin: 0; }
 @media (max-width: 1199px) {
   .manual { grid-template-columns: 224px minmax(0,1fr); }
-  .on-page { display: none; }
+  .on-page, .chapter-menu { display: none; }
+  .reading { padding-top: 0; }
+  .manual-tools {
+    display: block;
+    position: relative;
+    z-index: 4;
+    margin-bottom: 28px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--hair);
+    font-size: .9rem;
+  }
+  .manual-tools summary {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    gap: 8px;
+    cursor: pointer;
+    font-weight: 530;
+  }
+  .manual-tools summary::-webkit-details-marker { display: none; }
+  .manual-tools [open] summary { color: var(--accent); }
+  .manual-tools [open] .icon-down { transform: rotate(180deg); }
+  .manual-tools nav {
+    position: relative;
+    max-height: min(62dvh, 100dvh - 130px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--bg);
+    padding: 6px 0 12px;
+  }
+  .manual-tools h2 { padding-left: 10px; margin-top: 16px; }
+  .page-menu a {
+    display: block;
+    padding: 9px 10px;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+    font-weight: 560;
+    border-radius: 6px;
+  }
+  .page-menu .h3 { padding-left: 24px; font-weight: 430; color: var(--text); }
+  .page-menu a:hover, .page-menu a[aria-current] { color: var(--accent); background: var(--highlight); }
+  @media (scripting: enabled) {
+    .manual-tools { display: flex; align-items: center; justify-content: space-between; }
+    .manual-tools nav {
+      position: absolute;
+      top: 100%;
+      inset-inline: 0;
+      border: 1px solid var(--hair);
+      border-radius: 0 0 10px 10px;
+      box-shadow: 0 12px 22px #0001;
+      padding-inline: 6px;
+    }
+  }
+}
+@media (max-width: 1199px) and (min-height: 440px) and (scripting: enabled) {
+  html { scroll-padding-top: calc(var(--header) + 70px); }
+  .manual-tools { position: sticky; top: var(--header); }
 }
 @media (max-width: 900px) {
   .page-chapter { --header: 64px; --gutter: 5vw; }
   .manual { display: block; max-width: 730px; }
   .rail { display: none; }
-  .chapter-menu {
-    display: block;
-    background: var(--bg);
-    border-bottom: 1px solid var(--hair);
-    padding: 13px 0;
-    font-size: .91rem;
-  }
-  .chapter-menu summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 520; }
-  .chapter-menu summary::-webkit-details-marker { display: none; }
-  .chapter-menu[open] summary .icon-down { transform: rotate(180deg); }
-  .chapter-menu .chapters { max-height: 60vh; overflow: auto; overscroll-behavior: contain; }
-  .reading { padding-top: 28px; }
+  .chapter-menu { display: block; }
   .prose :is(h2,h3,h4) .permalink:hover::after { display: none; }
 }
 @media (max-width: 570px) {
@@ -202,7 +247,7 @@
   }
 }
 @media print {
-  .header, .on-page, .rail, .chapter-menu, .doc-links, .siblings, .copy { display: none; }
+  .header, .on-page, .rail, .manual-tools, .doc-links, .siblings, .copy { display: none; }
   .manual { display: block; width: 100%; }
   .prose { font-size: 11pt; }
   .prose pre { white-space: pre-wrap; overflow-wrap: anywhere; }

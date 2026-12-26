@@ -10,17 +10,32 @@
   {% endfor %}
 </nav>
 {% endmacro %}
+{% macro outline() %}
+<nav aria-label="On this page">
+  {% for id, label, level in toc %}
+  <a href="#{{ id }}" class="{{ level }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+{%- endmacro %}
 {% block content %}
 <div class="manual">
   <aside class="rail" aria-label="Documentation chapters">
     <div class="edition">Documentation <a href="{{ github }}/tree/main/docs/src" title="Manual source on GitHub">main {{ icon('external',12) }}</a></div>
     {{ contents() }}
   </aside>
-  <details class="chapter-menu">
-    <summary>{{ icon('book',17) }} All chapters {{ icon('down',15) }}</summary>
-    {{ contents() }}
-  </details>
   <div class="reading">
+    <div class="manual-tools">
+      <details class="chapter-menu" name="manual-menu">
+        <summary>{{ icon('book',17) }} All chapters {{ icon('down',15) }}</summary>
+        {{ contents() }}
+      </details>
+      {% if toc %}
+      <details class="page-menu" name="manual-menu">
+        <summary>On this page {{ icon('down',15) }}</summary>
+        {{ outline() }}
+      </details>
+      {% endif %}
+    </div>
     <div class="breadcrumb"><a href="{{ docs }}">Docs</a><span>/</span>{{ chapter.group }}</div>
     <article class="prose">
       {{ article }}
@@ -40,12 +55,8 @@
   </div>
   <aside class="on-page" aria-label="Page outline and support">
     {% if toc %}
-    <nav aria-label="On this page">
-      <h2>On this page</h2>
-      {% for id, label, level in toc %}
-      <a href="#{{ id }}" class="{{ level }}">{{ label }}</a>
-      {% endfor %}
-    </nav>
+    <h2>On this page</h2>
+    {{ outline() }}
     {% endif %}
     <div class="help">
       <a href="{{ github }}/issues">Get help on GitHub {{ icon('external',12) }}</a>

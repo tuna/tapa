@@ -54,8 +54,9 @@ build/site-env/bin/python -m http.server 8081 --bind 127.0.0.1 --directory build
   page and follow a chapter link. Read the Docs links should stay inside
   the same version and use `.html`. Public chapters use `/docs/…/`.
 - Search for `--clock-period` and `tapa::async_mmap`. Navigate with arrow
-  keys, Enter and Escape. Check the chapter menu on a narrow screen,
-  light and dark themes, and the command copy buttons.
+  keys, Enter and Escape. On a narrow screen, open **All chapters**,
+  choose **C++ API**, then use **On this page** to jump to **Streams**.
+  Check light and dark themes and the command copy buttons.
 - Open each task in the diagram. Download an example, unpack it into a
   fresh directory and follow the instructions with the published compiler.
 - Check the tag, archive size, source, installer hash and release checksum
