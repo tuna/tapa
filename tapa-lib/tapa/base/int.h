@@ -89,9 +89,22 @@ constexpr int object_bytes(int w) {
   return bytes;
 }
 
+// A fresh carry for each low-to-high pass. Subtraction adds ~y and
+// starts with a carry of one.
+template <bool Subtract>
+struct limb_sum {
+  uint64_t carry = Subtract;
+  uint64_t operator()(uint64_t x, uint64_t y) {
+    const uint64_t t = x + (Subtract ? ~y : y);
+    const uint64_t result = t + carry;
+    carry = uint64_t(t < x) | uint64_t(result < t);
+    return result;
+  }
+};
+
 // Little-endian two's-complement limbs. Use the smallest native word for
 // widths below 64, and widen reads to uint64_t for arithmetic and shifts.
-// Padding stays zero. Signed extension happens only on reads.
+// Arithmetic trims the last limb. Sign extension happens only on reads.
 template <int W>
 struct limbs {
   static_assert(W > 0, "integer width must be positive");
@@ -106,6 +119,23 @@ struct limbs {
   static constexpr uint64_t top_mask =
       W % 64 ? (uint64_t(1) << (W % 64)) - 1 : ~uint64_t(0);
 
+  // Number of bits in a nonnegative magnitude, ignoring leading zeros.
+  int bit_width() const {
+    for (int li = count - 1; li >= 0; --li) {
+      if (v[li]) return 64 * (li + 1) - __builtin_clzll(v[li]);
+    }
+    return 0;
+  }
+
+  // Keep or_reduce's full-limb rule once k reaches the top bit.
+  bool any_up_to(int64_t k = W - 1) const {
+    if (k < 0) return false;
+    const auto whole = k >= W - 1 ? count : k / 64;
+    for (int li = 0; li < whole; ++li)
+      if (v[li]) return true;
+    return whole < count && (uint64_t(v[whole]) << (63 - k % 64)) != 0;
+  }
+
   int compare(const limbs& b, int n = count) const {
     for (int li = n - 1; li >= 0; --li) {
       if (v[li] != b.v[li]) return v[li] < b.v[li] ? -1 : 1;
@@ -117,21 +147,82 @@ struct limbs {
     return li >= 0 && li < count ? v[li] : 0;
   }
 
+  // Read before writing so negation and division can reuse an operand.
+  // Division updates only the low n limbs of its remainder.
+  template <typename Op, typename A, typename B>
+  void apply(const A& a, const B& b, int n = count) {
+    Op op{};
+    for (int li = 0; li < n; ++li)
+      v[li] = op(a.extended_limb(li), b.extended_limb(li));
+  }
+
+  void negate() {
+    apply<limb_sum<true>>(limbs{}, *this);
+    trim();
+  }
+
+  template <typename A, typename B>
+  void mul_add(const A& a, const B& b) {
+    for (int bi = 0; bi < count; ++bi) {
+      const uint64_t y = b.extended_limb(bi);
+      if (y == 0) continue;
+      uint64_t carry = 0;
+      for (int ai = 0; ai + bi < count; ++ai) {
+        const uint64_t x = a.extended_limb(ai);
+#ifdef __SIZEOF_INT128__
+        const unsigned __int128 cur =
+            static_cast<unsigned __int128>(x) * y + v[ai + bi] + carry;
+        v[ai + bi] = static_cast<uint64_t>(cur);
+        carry = static_cast<uint64_t>(cur >> 64);
+#else
+        // Split the accumulator and carry too. Each partial sum is at most
+        // (2^32 - 1)^2 + 2 * (2^32 - 1) = 2^64 - 1.
+        const auto lo = [](uint64_t word) { return word & 0xffffffff; };
+        const uint64_t z = v[ai + bi];
+        const uint64_t ll = lo(x) * lo(y) + lo(z) + lo(carry);
+        const uint64_t hl = (x >> 32) * lo(y) + (z >> 32) + (ll >> 32);
+        const uint64_t lh = lo(x) * (y >> 32) + (carry >> 32) + lo(hl);
+        v[ai + bi] = (lh << 32) | lo(ll);
+        carry = (x >> 32) * (y >> 32) + (hl >> 32) + (lh >> 32);
+#endif
+      }
+    }
+  }
+
+  // Copy bits starting at `from` into [lo, hi]. Only slice writes can alias,
+  // as in x(hi, lo) = x. They copy toward higher bits, so start at the top.
+  template <typename A>
+  void copy_bits(int lo, int hi, const A& x, int64_t from) {
+    // Split even a negative offset into a whole number of limbs and a
+    // right shift of 0 to 63 bits. Read at most two extended limbs.
+    const auto offset = from - lo;
+    const int bits = static_cast<uint64_t>(offset) & 63;
+    const int whole = static_cast<int>((offset - bits) / 64);
+    const int first = lo >> 6, last = hi >> 6;
+    for (int li = last; li >= first; --li) {
+      const int src = li + whole;
+      uint64_t word = x.extended_limb(src) >> bits;
+      if (bits) word |= x.extended_limb(src + 1) << (64 - bits);
+      auto mask = ~uint64_t(0);
+      if (li == first) mask <<= lo & 63;
+      if (li == last) mask &= ~uint64_t(0) >> (63 - (hi & 63));
+      v[li] = (v[li] & ~mask) | (word & mask);
+    }
+  }
+
+  template <typename A>
+  static limbs read(const A& x, int64_t from) {
+    limbs out;
+    out.copy_bits(0, W - 1, x, from);
+    return out;
+  }
+
   void trim() { v[count - 1] &= top_mask; }
   native& operator[](int i) { return v[i]; }
   uint64_t operator[](int i) const { return v[i]; }
 
   native v[stored] = {};
 };
-
-// Number of bits in a nonnegative magnitude, ignoring leading zeros.
-template <int W>
-inline int bit_width(const limbs<W>& x) {
-  for (int li = limbs<W>::count - 1; li >= 0; --li) {
-    if (x[li]) return 64 * (li + 1) - __builtin_clzll(x[li]);
-  }
-  return 0;
-}
 
 // Detection also runs in C++14, before std::void_t.
 template <typename...>
@@ -194,113 +285,16 @@ struct slice_value : u<W> {
   u<W> value() const { return *this; }
 };
 
-// Read extended input limbs on demand. Each result is computed modulo
-// its width, so the caller only needs to trim the last limb once.
-template <bool Subtract, int W, typename A, typename B>
-inline void sum_limbs(const A& a, const B& b, limbs<W>& out,
-                      int count = limbs<W>::count) {
-  // Subtraction adds ~b with a carry-in of one. Read both inputs before
-  // writing as negation and division reuse one of their operands.
-  uint64_t carry = Subtract;
-  for (int li = 0; li < count; ++li) {
-    const uint64_t x = a.extended_limb(li);
-    const uint64_t y = b.extended_limb(li);
-    const uint64_t t = x + (Subtract ? ~y : y);
-    const uint64_t sum = t + carry;
-    carry = uint64_t(t < x) | uint64_t(sum < t);
-    out[li] = sum;
-  }
-}
-
-template <int W>
-inline void negate_limbs(limbs<W>& value) {
-  sum_limbs<true>(limbs<W>{}, value, value);
-  value.trim();
-}
-
-template <int W, typename A, typename B>
-inline void mul_add_limbs(const A& a, const B& b, limbs<W>& out) {
-  for (int bi = 0; bi < limbs<W>::count; ++bi) {
-    const uint64_t y = b.extended_limb(bi);
-    if (y == 0) continue;
-    uint64_t carry = 0;
-    for (int ai = 0; ai + bi < limbs<W>::count; ++ai) {
-      const uint64_t x = a.extended_limb(ai);
-#ifdef __SIZEOF_INT128__
-      const unsigned __int128 cur =
-          static_cast<unsigned __int128>(x) * y + out[ai + bi] + carry;
-      out[ai + bi] = static_cast<uint64_t>(cur);
-      carry = static_cast<uint64_t>(cur >> 64);
-#else
-      // Split the accumulator and carry too. Each partial sum is at most
-      // (2^32 - 1)^2 + 2 * (2^32 - 1) = 2^64 - 1.
-      constexpr uint64_t mask = 0xffffffff;
-      const uint64_t z = out[ai + bi];
-      const uint64_t ll = (x & mask) * (y & mask) + (z & mask) + (carry & mask);
-      const uint64_t hl = (x >> 32) * (y & mask) + (z >> 32) + (ll >> 32);
-      const uint64_t lh = (x & mask) * (y >> 32) + (carry >> 32) + (hl & mask);
-      out[ai + bi] = (lh << 32) | (ll & mask);
-      carry = (x >> 32) * (y >> 32) + (hl >> 32) + (lh >> 32);
-#endif
-    }
-  }
-}
-
-// Copy bits starting at `from` into [lo, hi]. Only slice writes can alias,
-// as in x(hi, lo) = x. They copy toward higher bits, so start at the top.
-template <int W, typename A>
-inline void copy_bits(limbs<W>& out, int lo, int hi, const A& x, int64_t from) {
-  // Split even a negative offset into a whole number of limbs and a
-  // right shift of 0 to 63 bits. Read at most two extended limbs.
-  const auto offset = from - lo;
-  const int bits = static_cast<uint64_t>(offset) & 63;
-  const int whole = static_cast<int>((offset - bits) / 64);
-  const int first = lo >> 6, last = hi >> 6;
-  for (int li = last; li >= first; --li) {
-    const int src = li + whole;
-    uint64_t word = x.extended_limb(src) >> bits;
-    if (bits) word |= x.extended_limb(src + 1) << (64 - bits);
-    auto mask = ~uint64_t(0);
-    if (li == first) mask <<= lo & 63;
-    if (li == last) mask &= ~uint64_t(0) >> (63 - (hi & 63));
-    out[li] = (out[li] & ~mask) | (word & mask);
-  }
-}
-
-template <int W, typename A>
-inline limbs<W> read_limbs(const A& x, int64_t from) {
-  limbs<W> out{};
-  copy_bits(out, 0, W - 1, x, from);
-  return out;
-}
-
-constexpr int clamp(int64_t value, int lo, int hi) {
-  return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
-}
-
-// Whether any bit in [0, k] is set. Beyond the width the sign bit
-// repeats, so the full-width reduction already includes it.
-template <int W, bool S>
-inline bool any_up_to(const int_base<W, S>& x, int k) {
-  if (k < 0) return false;
-  if (k >= W - 1) return x.or_reduce();
-  for (int li = 0; li < k / 64; ++li) {
-    if (x.raw()[li]) return true;
-  }
-  return (x.raw()[k / 64] << (63 - k % 64)) != 0;
-}
-
 // Write the value as a signed integer times a power of two. Keep a guard
 // bit and fold all lower bits into one sticky bit for the native cast.
 template <int W, bool S>
 inline std::pair<int64_t, int64_t> binary_parts(const int_base<W, S>& x,
                                                 int digits, int64_t min_shift) {
   const u<W> magnitude(x.magnitude());
-  const int normal = bit_width(magnitude.raw()) - digits;
+  const int normal = magnitude.raw().bit_width() - digits;
   const int64_t shift = std::max<int64_t>(normal, min_shift) - 2;
-  limbs<64> top;
-  copy_bits(top, 0, 63, magnitude, shift);
-  const int64_t bits = top[0] | any_up_to(magnitude, clamp(shift - 1, -1, W));
+  const auto top = limbs<64>::read(magnitude, shift);
+  const int64_t bits = top[0] | magnitude.raw().any_up_to(shift - 1);
   return {S && x.negative() ? -bits : bits, shift};
 }
 
@@ -324,12 +318,6 @@ inline F scaled_float(const int_base<W, S>& x) {
       result = std::copysign(std::abs(result) - static_cast<F>(bias), result);
     return std::ldexp(result, shift - Scale);
   }
-}
-
-template <typename Op, int W, typename A, typename B>
-inline void bitwise_limbs(const A& a, const B& b, limbs<W>& out) {
-  for (int li = 0; li < limbs<W>::count; ++li)
-    out[li] = Op{}(a.extended_limb(li), b.extended_limb(li));
 }
 
 }  // namespace internal
@@ -357,7 +345,7 @@ class int_base {
     // Fractional values fit in int64_t. Truncate them toward zero before
     // narrowing. Integral left shifts commute with truncation to W bits.
     set_int(shift < 0 ? static_cast<int64_t>(x) : bits);
-    if (shift > 0) v_ = internal::read_limbs<W>(*this, -shift);
+    if (shift > 0) v_ = storage::read(*this, -shift);
   }
   // Duck-typed bridge from vendor arbitrary-precision types and their slice
   // references (anything exposing to_uint64() and not already a tapa or
@@ -387,7 +375,7 @@ class int_base {
 
   // Truncating on narrowing, value-preserving on widening.
   template <int W2, bool S2>
-  int_base(const int_base<W2, S2>& x) : v_(internal::read_limbs<W>(x, 0)) {}
+  int_base(const int_base<W2, S2>& x) : v_(storage::read(x, 0)) {}
   template <int W2, bool S2>
   int_base(const range_ref<W2, S2>& x) : int_base(x.value()) {}
   template <int W2, bool S2>
@@ -411,11 +399,9 @@ class int_base {
 
   int_base& set_bit(int idx, bool value) {
     assert(idx >= 0 && idx < W);
-    if (value) {
-      v_[idx >> 6] |= uint64_t(1) << (idx & 63);
-    } else {
-      v_[idx >> 6] &= ~(uint64_t(1) << (idx & 63));
-    }
+    const auto mask = uint64_t{1} << (idx & 63);
+    auto& word = v_[idx >> 6];
+    word = value ? word | mask : word & ~mask;
     return *this;
   }
 
@@ -456,7 +442,7 @@ class int_base {
     internal::slice_value<W, S> bits;
     if (hi >= lo) {
       assert(lo >= 0 && hi < W);
-      internal::copy_bits(bits.raw(), 0, hi - lo, *this, lo);
+      bits.raw().copy_bits(0, hi - lo, *this, lo);
     }
     return bits;
   }
@@ -478,11 +464,7 @@ class int_base {
     return v_[storage::count - 1] == storage::top_mask;
   }
   bool nand_reduce() const { return !and_reduce(); }
-  bool or_reduce() const {
-    for (int li = 0; li < storage::count; ++li)
-      if (v_[li] != 0) return true;
-    return false;
-  }
+  bool or_reduce() const { return v_.any_up_to(); }
   bool nor_reduce() const { return !or_reduce(); }
   bool xor_reduce() const {
     uint64_t acc = v_[storage::count - 1] & storage::top_mask;
@@ -592,7 +574,7 @@ class int_base {
   // operators and to_string build on it).
   int_base magnitude() const {
     int_base result = *this;
-    if (S && negative()) internal::negate_limbs(result.v_);
+    if (S && negative()) result.v_.negate();
     return result;
   }
 
@@ -643,17 +625,16 @@ class int_base {
   int_base& shift(const int_base<W2, S2>& count, bool left) {
     // A left shift reads from below bit zero. Widen before negating.
     const int64_t n = count.shift_count();
-    v_ = internal::read_limbs<W>(*this,
-                                 left != (S2 && count.negative()) ? -n : n);
+    v_ = storage::read(*this, left != (S2 && count.negative()) ? -n : n);
     return *this;
   }
 
   int_base& rotate_(int64_t n) {
     const int count = (n % W + W) % W;
     v_ = u<W>(*this).raw();  // Keep the signed-to-unsigned padding rules.
-    const auto low = internal::read_limbs<W>(v_, count);
-    v_ = internal::read_limbs<W>(v_, count - W);
-    internal::bitwise_limbs<std::bit_or<>>(v_, low, v_);
+    const auto low = storage::read(v_, count);
+    v_ = storage::read(v_, count - W);
+    v_.template apply<std::bit_or<>>(v_, low);
     return *this;
   }
 };
@@ -691,7 +672,7 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
   std::pair<int_base<W, S>, int_base<W, S>> qr;
   // The unsigned magnitude of a signed divisor drops storage padding.
   const u<W> a(x.magnitude()), b(y.magnitude());
-  const int width = bit_width(b.raw());
+  const int width = b.raw().bit_width();
   if (width == 0) return qr;
   auto& q = qr.first;
   auto& r = qr.second;
@@ -710,13 +691,13 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
         r.raw()[i] = r.raw()[i] << 1 | r.raw()[i - 1] >> 63;
       r.raw()[0] = r.raw()[0] << 1 | a.get_bit(bit);
       if (carry || r.raw().compare(b.raw(), count) >= 0) {
-        sum_limbs<true>(r.raw(), b.raw(), r.raw(), count);
+        r.raw().template apply<limb_sum<true>>(r.raw(), b.raw(), count);
         q.set_bit(bit, true);
       }
     }
   }
-  if (S && x.negative() != y.negative()) negate_limbs(q.raw());
-  if (S && x.negative()) negate_limbs(r.raw());
+  if (S && x.negative() != y.negative()) q.raw().negate();
+  if (S && x.negative()) r.raw().negate();
   return qr;
 }
 
@@ -792,7 +773,7 @@ inline std::string vendor_text(const int_base<W, S>& x, radix format,
            std::string(parts.rbegin(), parts.rend());
   }
   if (x.is_zero()) return kWide ? "0" : std::string(format.prefix) + "0";
-  const int top = bit_width(rest.raw()) - 1;
+  const int top = rest.raw().bit_width() - 1;
   const int width = (top / step + 1) * step;
   std::string text = sign + format.prefix;
   if (!minus && width < W && (kWide || top == width - 1)) text += '0';
@@ -863,13 +844,13 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
     // Accumulate v * radix + digit. Bits above W can be dropped at the end.
     internal::limbs<W> next;
     next[0] = digit;
-    internal::mul_add_limbs(v, radix, next);
+    next.mul_add(v, radix);
     v = next;
   }
   if (pos == first) in.setstate(std::ios_base::failbit);
   v.trim();
   x.raw() = v;
-  if (sign == '-') internal::negate_limbs(x.raw());
+  if (sign == '-') x.raw().negate();
   return in;
 }
 
@@ -916,7 +897,7 @@ class range_ref {
   TAPA_INT_PROXY_ASSIGN(range_ref)
   template <int W2, bool S2>
   range_ref& operator=(const int_base<W2, S2>& x) {
-    internal::copy_bits(ref_.raw(), lo_, hi_, x, 0);
+    ref_.raw().copy_bits(lo_, hi_, x, 0);
     return *this;
   }
   template <int W2, bool S2>
@@ -1096,25 +1077,25 @@ struct mixed_result {
   TAPA_INT_BIN_OP(op, rt, lhs) {                                        \
     using R = typename rtype<W1, S1, W2, S2>::rt;                       \
     R r;                                                                \
-    internal::combine(a, b, r.raw());                                   \
+    r.raw().template combine(a, b);                                     \
     r.raw().trim();                                                     \
     return r;                                                           \
   }                                                                     \
   template <int W, bool S>                                              \
   inline int_base<W, S>& int_base<W, S>::operator op## = (int_base x) { \
     storage result;                                                     \
-    internal::combine(*this, x, result);                                \
+    result.template combine(*this, x);                                  \
     result.trim();                                                      \
     v_ = result;                                                        \
     return *this;                                                       \
   }
 
-TAPA_INT_LIMB_OP(+, plus, sum_limbs<false>)
-TAPA_INT_LIMB_OP(-, minus, sum_limbs<true>)
-TAPA_INT_LIMB_OP(*, mult, mul_add_limbs)
-TAPA_INT_LIMB_OP(&, logic, bitwise_limbs<std::bit_and<>>)
-TAPA_INT_LIMB_OP(|, logic, bitwise_limbs<std::bit_or<>>)
-TAPA_INT_LIMB_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
+TAPA_INT_LIMB_OP(+, plus, apply<internal::limb_sum<false>>)
+TAPA_INT_LIMB_OP(-, minus, apply<internal::limb_sum<true>>)
+TAPA_INT_LIMB_OP(*, mult, mul_add<>)
+TAPA_INT_LIMB_OP(&, logic, apply<std::bit_and<>>)
+TAPA_INT_LIMB_OP(|, logic, apply<std::bit_or<>>)
+TAPA_INT_LIMB_OP(^, logic, apply<std::bit_xor<>>)
 
 #undef TAPA_INT_LIMB_OP
 

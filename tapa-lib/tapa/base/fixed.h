@@ -75,23 +75,27 @@ namespace internal {
 template <int Wq, int Wm, bool Sm>
 inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
   i<Wq> result;
-  result.raw() = read_limbs<Wq>(m, -int64_t{shift});
+  result.raw() = limbs<Wq>::read(m, -int64_t{shift});
   const bool nearest = mode >= q_mode::rnd && mode <= q_mode::rnd_conv;
   if (shift >= 0 || (!nearest && mode != q_mode::trn_zero)) return result;
 
   const int guard = -(shift + 1);
   const bool negative = Sm && m.negative();
   if (mode == q_mode::trn_zero) {
-    if (negative && any_up_to(m, guard)) ++result;
+    if (negative && m.raw().any_up_to(guard)) ++result;
   } else if (bit_at(m, guard)) {
     // rnd_min_inf always keeps the floor on a tie.
     const bool tie_up = mode == q_mode::rnd ||
                         (mode == q_mode::rnd_zero && negative) ||
                         (mode == q_mode::rnd_inf && !negative) ||
                         (mode == q_mode::rnd_conv && result.get_bit(0));
-    if (tie_up || any_up_to(m, guard - 1)) ++result;
+    if (tie_up || m.raw().any_up_to(guard - 1)) ++result;
   }
   return result;
+}
+
+constexpr int clamp(int64_t value, int lo, int hi) {
+  return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
 }
 
 // Convert a raw integer by a binary scale, retaining the low `width` bits.
@@ -135,7 +139,7 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
       raw = ~raw;
   }
   if (kept < width)
-    copy_bits(raw.raw(), kept, width - 1, sign && negative ? lo : hi, kept);
+    raw.raw().copy_bits(kept, width - 1, sign && negative ? lo : hi, kept);
   return raw;
 }
 
