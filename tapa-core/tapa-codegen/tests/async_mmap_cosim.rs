@@ -17,32 +17,78 @@ mod common;
 
 use common::verilator::{run_cosim, run_seeded_cosim};
 
-const TESTBENCH: &str = r#"
+/// In these directed runs AW is always ready. Take W beats at the chosen
+/// interval, only after the corresponding burst has reached the slave.
+fn run_writes(params: &[(&str, u32)], scenario: &str) {
+    const SLAVE: &str = r#"
 #include <verilated.h>
 #include "Vasync_mmap.h"
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <memory>
 
-// Write N elements of 4 bytes from address 0, each address pushed with its
-// data, while the slave takes a W beat every `every` cycles. Every burst is
-// whole (256 beats), in order, and ends in a write response.
-static bool run(int every) {
-  const int n = 4096;
-  const int beats_per_burst = 256;
-  Vasync_mmap* dut = new Vasync_mmap;
-  dut->clk = 0;
-  dut->rst = 1;
-  for (int i = 0; i < 4; ++i) {
+struct WriteSlave {
+  std::unique_ptr<Vasync_mmap> dut = std::make_unique<Vasync_mmap>();
+  std::deque<int> pending;  // beats left of each accepted burst
+  int responses = 0, beats = 0, acked = 0;
+  long cycle = 0;
+
+  void tick() {
     dut->clk = 1; dut->eval();
     dut->clk = 0; dut->eval();
   }
-  dut->rst = 0;
+  WriteSlave() {
+    dut->clk = 0;
+    dut->rst = 1;
+    for (int i = 0; i < 4; ++i) tick();
+    dut->rst = 0;
+  }
+  void drive(int every) {
+    dut->m_axi_AWREADY = 1;
+    dut->m_axi_WREADY = !pending.empty() && cycle % every == 0;
+    dut->m_axi_BVALID = responses > 0;
+    dut->m_axi_BRESP = 0;
+    dut->m_axi_BID = 0;
+    dut->write_resp_read = 1;
+  }
+  template <class Check> void sample_writes(Check check) {
+    if (dut->m_axi_AWVALID) pending.push_back(dut->m_axi_AWLEN + 1);
+    if (dut->m_axi_WVALID && dut->m_axi_WREADY) {
+      check(pending.front() == 1);
+      ++beats;
+      if (--pending.front() == 0) {
+        pending.pop_front();
+        ++responses;
+      }
+    }
+    if (dut->m_axi_BVALID && dut->m_axi_BREADY) --responses;
+    if (dut->write_resp_empty_n) acked += dut->write_resp_dout + 1;
+  }
+  bool run(int every);
+};
+"#;
+    const MAIN: &str = r#"
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv);
+  for (int every : intervals) {
+    if (!WriteSlave{}.run(every)) { std::puts("FAIL"); return 1; }
+  }
+  std::puts("PASS");
+}
+"#;
+    run_cosim("async_mmap", params, &[], &[SLAVE, scenario, MAIN].concat());
+}
 
-  std::deque<int> bursts;  // beats left of each accepted burst
-  int responses = 0;       // write responses the slave owes
-  int pushed = 0, beats = 0, accepted = 0, acked = 0;
-  long cycle = 0;
+const TESTBENCH: &str = r#"
+// Write N elements of 4 bytes from address 0, each address pushed with its
+// data, while the slave takes a W beat every `every` cycles. Every burst is
+// whole (256 beats), in order, and ends in a write response.
+constexpr int intervals[] = {1, 8};
+bool WriteSlave::run(int every) {
+  const int n = 4096;
+  const int beats_per_burst = 256;
+  int pushed = 0, accepted = 0;
   bool ok = true;
   while (acked < n && cycle < 100000) {
     const bool push = pushed < n && dut->write_addr_full_n && dut->write_data_full_n;
@@ -50,13 +96,7 @@ static bool run(int every) {
     dut->write_data_din = pushed;
     dut->write_addr_write = push;
     dut->write_data_write = push;
-    dut->m_axi_AWREADY = 1;
-    const bool wready = !bursts.empty() && cycle % every == 0;
-    dut->m_axi_WREADY = wready;
-    dut->m_axi_BVALID = responses > 0;
-    dut->m_axi_BRESP = 0;
-    dut->m_axi_BID = 0;
-    dut->write_resp_read = 1;
+    drive(every);
     dut->eval();
 
     if (dut->m_axi_AWVALID) {
@@ -68,28 +108,17 @@ static bool run(int every) {
                     beats_per_burst, (unsigned long long)addr);
         ok = false;
       }
-      bursts.push_back(len);
       ++accepted;
     }
-    if (dut->m_axi_WVALID && wready) {
-      const bool last = bursts.front() == 1;
+    sample_writes([&](bool last) {
       if (dut->m_axi_WDATA != static_cast<uint32_t>(beats) || dut->m_axi_WLAST != last) {
         std::printf("every %d: beat %d carries %u, last %d\n", every, beats,
                     (unsigned)dut->m_axi_WDATA, (int)dut->m_axi_WLAST);
         ok = false;
       }
-      ++beats;
-      if (--bursts.front() == 0) {
-        bursts.pop_front();
-        ++responses;
-      }
-    }
-    if (dut->m_axi_BVALID && dut->m_axi_BREADY) --responses;
-    if (dut->write_resp_empty_n) acked += dut->write_resp_dout + 1;
+    });
     if (push) ++pushed;
-
-    dut->clk = 1; dut->eval();
-    dut->clk = 0; dut->eval();
+    tick();
     ++cycle;
   }
   // The slave's pace and the first burst's 256 addresses bound the run.
@@ -99,22 +128,13 @@ static bool run(int every) {
                 every, acked, n, cycle, budget);
     ok = false;
   }
-  delete dut;
   return ok;
-}
-
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
-  const bool ok = run(1) && run(8);
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
 }
 "#;
 
 #[test]
 fn element_writes_pushed_with_their_data_make_whole_bursts() {
-    run_cosim(
-        "async_mmap",
+    run_writes(
         &[
             ("DataWidth", 32),
             ("DataWidthBytesLog", 2),
@@ -124,17 +144,11 @@ fn element_writes_pushed_with_their_data_make_whole_bursts() {
             ("MaxBurstLen", 255),
             ("EnableReadChannel", 0),
         ],
-        &[],
         TESTBENCH,
     );
 }
 
 const BURST_TESTBENCH: &str = r#"
-#include <verilated.h>
-#include "Vasync_mmap.h"
-#include <cstdint>
-#include <cstdio>
-#include <deque>
 #include <map>
 #include <utility>
 #include <vector>
@@ -173,30 +187,20 @@ static const std::vector<std::pair<uint32_t, int>> kBursts = {
     {1024, 6},   {4096, 64},  {4160, 40},  {5000, 4},  {5004, 1},
 };
 
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
+constexpr int intervals[] = {1};
+bool WriteSlave::run(int every) {
   const std::vector<Request> requests = Requests();
   std::vector<uint32_t> elements;
   for (const auto& r : requests)
     for (uint32_t i = 0; i < r.count; ++i) elements.push_back(r.first + i);
   const int n = elements.size();
 
-  Vasync_mmap* dut = new Vasync_mmap;
-  dut->clk = 0;
-  dut->rst = 1;
-  for (int i = 0; i < 4; ++i) {
-    dut->clk = 1; dut->eval();
-    dut->clk = 0; dut->eval();
-  }
-  dut->rst = 0;
-
   std::vector<std::pair<uint32_t, int>> aw, ar;
   std::map<uint32_t, long> pushed, aw_at, ar_at;  // by first element
-  std::deque<int> w_left;                       // beats left of each AW burst
   std::deque<std::pair<uint32_t, int>> r_left;  // {next element, beats left}
   size_t req = 0;
-  int wdata = 0, wbeats = 0, rdata = 0, responses = 0, acked = 0;
-  long cycle = 0, next_push = 0;
+  int wdata = 0, rdata = 0;
+  long next_push = 0;
   bool ok = true;
   while ((rdata < n || acked < n) && cycle < 20000) {
     // Both channels take the same requests in the same cycles.
@@ -212,13 +216,8 @@ int main(int argc, char** argv) {
     dut->write_data_din[0] = push_d ? elements[wdata] : 0;
     dut->write_data_write = push_d;
 
-    dut->m_axi_AWREADY = 1;
+    drive(every);
     dut->m_axi_ARREADY = 1;
-    const bool wready = !w_left.empty();
-    dut->m_axi_WREADY = wready;
-    dut->m_axi_BVALID = responses > 0;
-    dut->m_axi_BRESP = 0;
-    dut->m_axi_BID = 0;
     dut->m_axi_RVALID = !r_left.empty();
     for (int i = 0; i < 4; ++i) dut->m_axi_RDATA[i] = 0;
     dut->m_axi_RDATA[0] = r_left.empty() ? 0 : r_left.front().first;
@@ -226,34 +225,26 @@ int main(int argc, char** argv) {
     dut->m_axi_RID = 0;
     dut->m_axi_RRESP = 0;
     dut->read_data_read = 1;
-    dut->write_resp_read = 1;
     dut->eval();
 
     if (dut->m_axi_AWVALID) {
       const uint32_t first = dut->m_axi_AWADDR / 16;
       aw.emplace_back(first, dut->m_axi_AWLEN + 1);
       aw_at[first] = cycle;
-      w_left.push_back(dut->m_axi_AWLEN + 1);
     }
     if (dut->m_axi_ARVALID) {
       const uint32_t first = dut->m_axi_ARADDR / 16;
       ar.emplace_back(first, dut->m_axi_ARLEN + 1);
       ar_at[first] = cycle;
     }
-    if (dut->m_axi_WVALID && wready) {
-      const bool last = w_left.front() == 1;
-      if (wbeats >= n || dut->m_axi_WDATA[0] != elements[wbeats] ||
+    sample_writes([&](bool last) {
+      if (beats >= n || dut->m_axi_WDATA[0] != elements[beats] ||
           dut->m_axi_WLAST != last) {
-        std::printf("W beat %d carries %u, last %d\n", wbeats,
+        std::printf("W beat %d carries %u, last %d\n", beats,
                     (unsigned)dut->m_axi_WDATA[0], (int)dut->m_axi_WLAST);
         ok = false;
       }
-      ++wbeats;
-      if (--w_left.front() == 0) {
-        w_left.pop_front();
-        ++responses;
-      }
-    }
+    });
     if (dut->m_axi_RVALID && dut->m_axi_RREADY) {
       auto& beat = r_left.front();
       ++beat.first;
@@ -262,8 +253,6 @@ int main(int argc, char** argv) {
     if (dut->m_axi_ARVALID) {
       r_left.emplace_back(dut->m_axi_ARADDR / 16, dut->m_axi_ARLEN + 1);
     }
-    if (dut->m_axi_BVALID && dut->m_axi_BREADY) --responses;
-    if (dut->write_resp_empty_n) acked += dut->write_resp_dout + 1;
     if (dut->read_data_empty_n) {
       if (rdata >= n || dut->read_data_dout[0] != elements[rdata]) {
         std::printf("read %d returns %u\n", rdata, (unsigned)dut->read_data_dout[0]);
@@ -277,9 +266,7 @@ int main(int argc, char** argv) {
       if (req < requests.size()) next_push = cycle + 1 + requests[req].gap;
     }
     if (push_d) ++wdata;
-
-    dut->clk = 1; dut->eval();
-    dut->clk = 0; dut->eval();
+    tick();
     ++cycle;
   }
   for (const auto* bursts : {&aw, &ar}) {
@@ -305,16 +292,13 @@ int main(int argc, char** argv) {
                 rdata, acked, n, cycle);
     ok = false;
   }
-  delete dut;
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
+  return ok;
 }
 "#;
 
 #[test]
 fn burst_requests_go_out_at_once_and_merge_back_to_back() {
-    run_cosim(
-        "async_mmap",
+    run_writes(
         &[
             ("DataWidth", 128),
             ("DataWidthBytesLog", 4),
@@ -324,7 +308,6 @@ fn burst_requests_go_out_at_once_and_merge_back_to_back() {
             ("MaxBurstLen", 63),
             ("ReqLenWidth", 32),
         ],
-        &[],
         BURST_TESTBENCH,
     );
 }
