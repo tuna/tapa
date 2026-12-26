@@ -109,15 +109,17 @@ const clang::Expr* ReferenceOperand(const clang::Expr* expr,
   }
   const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
   if (!call || call->getNumArgs() != 1) return nullptr;
-  namespace builtin = clang::Builtin;
-  const auto id = call->getBuiltinCallee();
-  if (deref)
-    return id == builtin::BIaddressof || id == builtin::BI__builtin_addressof
-               ? call->getArg(0)
-               : nullptr;
-  if (id == builtin::BImove || id == builtin::BIforward ||
-      id == builtin::BIforward_like || id == builtin::BIas_const ||
-      id == builtin::BImove_if_noexcept)
+  const auto* fn = call->getDirectCallee();
+  if (!fn) return nullptr;
+  if (deref && fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof)
+    return call->getArg(0);
+  // -ffreestanding and -fno-builtin hide std::move's builtin ID.
+  if (!fn->isInStdNamespace() || !fn->getIdentifier() || fn->isVariadic())
+    return nullptr;
+  const auto name = fn->getName();
+  if (deref ? name == "addressof"
+            : name == "move" || name == "forward" || name == "forward_like" ||
+                  name == "as_const" || name == "move_if_noexcept")
     return call->getArg(0);
   return nullptr;
 }

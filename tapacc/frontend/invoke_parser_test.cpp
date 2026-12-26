@@ -233,9 +233,13 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
       return "#define START " + std::to_string(start) +
              "\n#include \"shared.h\"\n";
     };
+    // Builtin recognition must not change which sequence an alias selects.
     return test_support::RunTreePipeline(
-        {{"/proj/a.cpp", source(3)}, {"/proj/b.cpp", source(other)}}, "Top", {},
-        {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeader}});
+        {{"/proj/a.cpp", source(3)},
+         {"/proj/b.cpp",
+          source(other),
+          {"-std=c++17", "-I/proj", "-fno-builtin"}}},
+        "Top", {}, {"-std=c++17", "-I/proj"}, {{"/proj/shared.h", kHeader}});
   };
   // Distinct starts agree after conversion to the worker's port type.
   const auto run = inspect(259);
