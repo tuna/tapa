@@ -113,6 +113,10 @@ struct limbs {
     return 0;
   }
 
+  uint64_t extended_limb(int li) const {
+    return li >= 0 && li < count ? v[li] : 0;
+  }
+
   void trim() { v[count - 1] &= top_mask; }
   native& operator[](int i) { return v[i]; }
   uint64_t operator[](int i) const { return v[i]; }
@@ -206,6 +210,12 @@ inline void sum_limbs(const A& a, const B& b, limbs<W>& out,
     carry = uint64_t(t < x) | uint64_t(sum < t);
     out[li] = sum;
   }
+}
+
+template <int W>
+inline void negate_limbs(limbs<W>& value) {
+  sum_limbs<true>(limbs<W>{}, value, value);
+  value.trim();
 }
 
 template <int W, typename A, typename B>
@@ -479,9 +489,7 @@ class int_base {
   bool xor_reduce() const {
     uint64_t acc = 0;
     for (int li = 0; li < storage::count; ++li) acc ^= v_[li];
-    // Bits above W are zero. Fold the combined limb to one parity bit.
-    for (int n = 32; n; n >>= 1) acc ^= acc >> n;
-    return acc & 1;
+    return __builtin_parityll(acc);
   }
   bool xnor_reduce() const { return !xor_reduce(); }
 
@@ -583,10 +591,8 @@ class int_base {
   // The absolute value (as an unsigned-pattern copy; public: free
   // operators and to_string build on it).
   int_base magnitude() const {
-    if (!S || !negative()) return *this;
     int_base result = *this;
-    internal::sum_limbs</*Subtract=*/true>(int_base{}, result, result.v_);
-    result.v_.trim();
+    if (S && negative()) internal::negate_limbs(result.v_);
     return result;
   }
 
@@ -609,14 +615,11 @@ class int_base {
     for (int li = 0; li < N; ++li) out[li] = extended_limb(li);
   }
 
-  // Below bit zero, reads yield zero. Above bit W-1 they repeat
-  // the sign, including the unused part of the top limb.
+  // Only integer reads extend the sign above W. Raw limbs read as unsigned.
   uint64_t extended_limb(int li) const {
-    if (li < 0) return 0;
-    if (li < storage::count - 1) return v_[li];
-    const uint64_t fill = S && negative() ? ~uint64_t(0) : 0;
-    if (li >= storage::count) return fill;
-    return v_[li] | (fill & ~storage::top_mask);
+    const auto raw = v_.extended_limb(li);
+    if (!S || li < storage::count - 1 || !negative()) return raw;
+    return li < storage::count ? raw | ~storage::top_mask : ~uint64_t(0);
   }
 
  private:
@@ -646,8 +649,11 @@ class int_base {
 
   int_base& rotate_(int64_t n) {
     const int count = (n % W + W) % W;
-    const u<W> bits(*this);  // a logical shift even for a signed value
-    return *this = (bits >> count) | (bits << (W - count));
+    v_ = u<W>(*this).raw();  // Keep the signed-to-unsigned padding rules.
+    const auto low = internal::shift_limbs<W>(v_, count, /*left=*/false);
+    v_ = internal::shift_limbs<W>(v_, W - count, /*left=*/true);
+    internal::bitwise_limbs<std::bit_or<>>(v_, low, v_);
+    return *this;
   }
 };
 
@@ -681,9 +687,11 @@ namespace internal {
 template <int W, bool S>
 inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
     const int_base<W, S>& x, const int_base<W, S>& y) {
-  if (y.is_zero()) return {};
+  std::pair<int_base<W, S>, int_base<W, S>> qr;
+  if (y.is_zero()) return qr;
   const u<W> a(x.magnitude()), b(y.magnitude());
-  u<W> q, r;
+  auto& q = qr.first;
+  auto& r = qr.second;
   if constexpr (W <= 64) {
     q.raw()[0] = a.raw()[0] / b.raw()[0];
     r.raw()[0] = a.raw()[0] % b.raw()[0];
@@ -700,14 +708,14 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
         r.raw()[i] = r.raw()[i] << 1 | r.raw()[i - 1] >> 63;
       r.raw()[0] = r.raw()[0] << 1 | a.get_bit(bit);
       if (carry || r.raw().compare(b.raw(), count) >= 0) {
-        sum_limbs<true>(r, b, r.raw(), count);
+        sum_limbs<true>(r.raw(), b.raw(), r.raw(), count);
         q.set_bit(bit, true);
       }
     }
   }
-  if (S && x.negative() != y.negative()) q = -q;
-  if (S && x.negative()) r = -r;
-  return {q, r};
+  if (S && x.negative() != y.negative()) negate_limbs(q.raw());
+  if (S && x.negative()) negate_limbs(r.raw());
+  return qr;
 }
 
 // Read a sign-extended bit, returning zero below bit zero.
@@ -852,8 +860,8 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
     v = v * u<5>(base) + u<4>(digit);  // Base up to 16, digit up to 15.
   }
   if (pos == first) in.setstate(std::ios_base::failbit);
-  x = int_base<W, S>(v);
-  if (sign == '-') x = -x;  // widened by one bit, then truncated back to W
+  x.raw() = v.raw();
+  if (sign == '-') internal::negate_limbs(x.raw());
   return in;
 }
 
@@ -891,9 +899,7 @@ class range_ref {
     assert(hi >= lo && lo >= 0 && hi < W);
   }
 
-  operator uint64_t() const {
-    return static_cast<uint64_t>(value());
-  }  // NOLINT
+  operator uint64_t() const { return value().to_uint64(); }  // NOLINT
   template <int W2, bool S2>
   operator int_base<W2, S2>() const {  // NOLINT
     return int_base<W2, S2>(value());
