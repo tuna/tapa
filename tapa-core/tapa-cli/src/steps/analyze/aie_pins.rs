@@ -27,17 +27,12 @@ pub struct AiePlioArg {
 pub fn parse_aie_location(value: &str) -> std::result::Result<AieLocationArg, String> {
     let usage = || format!("`{value}` is not TASK:COL,ROW or TASK:COL,ROW,INSTANCE");
     let (task, tile) = value.rsplit_once(':').ok_or_else(usage)?;
-    let numbers = tile
-        .split(',')
-        .map(str::parse::<u32>)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| usage())?;
-    let (col, row, instance) = match numbers[..] {
-        [col, row] => (col, row, None),
-        [col, row, instance] => (col, row, Some(instance)),
-        _ => return Err(usage()),
+    let mut numbers = tile.split(',').map(str::parse::<u32>);
+    let (Some(Ok(col)), Some(Ok(row))) = (numbers.next(), numbers.next()) else {
+        return Err(usage());
     };
-    if task.is_empty() {
+    let instance = numbers.next().transpose().map_err(|_| usage())?;
+    if task.is_empty() || numbers.next().is_some() {
         return Err(usage());
     }
     Ok(AieLocationArg {
