@@ -784,6 +784,11 @@ AIE-only leaves stale reports alone and creates no root reports if both are
 absent. The compiler output and console remain available until a full synth
 writes the root report.
 
+A full `tapa synth` for a graph without a PL kernel clears earlier PL
+measurements, generated RTL, templates and cached HLS outputs. This happens,
+for example, when switching from VCK5000 rings to VCK190 GMIO. Projects
+saved with `--keep-hls-work-dir` remain available for diagnostics.
+
 ### Mixing Vitis releases
 
 Each tool runs from its own installation, whose `settings64.sh` TAPA sources

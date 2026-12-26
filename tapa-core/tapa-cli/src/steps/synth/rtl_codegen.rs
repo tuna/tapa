@@ -118,18 +118,24 @@ pub struct StagedRtl<'a> {
 
 impl StagedRtl<'_> {
     pub fn publish(self) -> Result<()> {
-        for directory in ["rtl", "template"] {
-            let destination = self.work_dir.join(directory);
-            if destination.exists() {
-                fs::remove_dir_all(&destination)?;
-            }
-            let source = self.staged.path().join(directory);
-            if source.exists() {
+        publish_rtl_tree(self.work_dir, Some(self.staged.path()))
+    }
+}
+
+/// A full build without a PL kernel publishes neither generated tree.
+pub(super) fn publish_rtl_tree(work_dir: &Path, staged: Option<&Path>) -> Result<()> {
+    for directory in ["rtl", "template"] {
+        let destination = work_dir.join(directory);
+        if destination.try_exists()? {
+            fs::remove_dir_all(&destination)?;
+        }
+        if let Some(source) = staged.map(|root| root.join(directory)) {
+            if source.try_exists()? {
                 fs::rename(source, destination)?;
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// Generate and check the complete RTL manifest without replacing any outputs.
@@ -248,10 +254,10 @@ pub fn collect_hdl_inputs(work_dir: &Path, design: &Design) -> Result<TaskHdlInp
 /// `<work_dir>/templates_info.json`. `--custom-rtl` at pack time keys
 /// off the task names; the values are the same `tapa_ir::Port` schema
 /// the rest of the pipeline speaks.
-pub fn write_templates_info(work_dir: &Path, design: &Design) -> Result<()> {
-    let templates: BTreeMap<&String, &Vec<tapa_ir::Port>> = design
-        .tasks
-        .iter()
+pub(super) fn write_templates_info(work_dir: &Path, pl: Option<&Design>) -> Result<()> {
+    let templates: BTreeMap<_, _> = pl
+        .into_iter()
+        .flat_map(|design| &design.tasks)
         .filter(|(_, t)| t.synth == SynthTarget::Ignore)
         .map(|(name, t)| (name, &t.ports))
         .collect();
@@ -298,7 +304,7 @@ mod tests {
     #[test]
     fn templates_info_empty_for_vadd() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_templates_info(dir.path(), &fixtures::vadd_design()).expect("write");
+        write_templates_info(dir.path(), Some(&fixtures::vadd_design())).expect("write");
         let raw = fs::read_to_string(dir.path().join("templates_info.json")).expect("read");
         assert_eq!(raw, "{}");
     }
@@ -486,7 +492,7 @@ mod tests {
         let mut design = fixtures::vadd_design();
         design.tasks.insert("Stub".into(), ignored_task("Stub"));
         let dir = tempfile::tempdir().expect("tempdir");
-        write_templates_info(dir.path(), &design).expect("write");
+        write_templates_info(dir.path(), Some(&design)).expect("write");
         let raw = fs::read_to_string(dir.path().join("templates_info.json")).expect("read");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse");
         assert_eq!(parsed["Stub"][0]["cat"], "scalar");

@@ -13,11 +13,13 @@ use crate::error::{CliError, Result};
 use crate::state::work as work_io;
 
 use super::device_resolve::resolve_device_info;
-use super::hls_run::{hls_cflags, run_hls_for_tasks};
+use super::hls_run::{hls_cflags, prune_inactive_hls_outputs, run_hls_for_tasks};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report, AieSection};
-use super::rtl_codegen::{generate_rtl_tree, write_templates_info};
+use super::rtl_codegen::{
+    generate_rtl_tree, publish_rtl_tree, write_templates_info, TaskHdlInputs,
+};
 use super::SynthArgs;
 
 /// Validate the flag surface, resolve the device, persist settings,
@@ -104,12 +106,21 @@ pub(super) fn run_native(
         } else {
             state.graph = build(state.graph)?;
         }
+    } else {
+        // Switching from rings to GMIO retires the PL shell and its measurements.
+        for task in state.graph.tasks.values_mut() {
+            task.clock_period = None;
+            task.self_area = None;
+            task.total_area = None;
+        }
     }
     let kernel = projected.as_ref().unwrap_or(&state.graph);
     let timing = report(kernel)?;
-    if has_pl {
-        write_templates_info(&ctx.work_dir, kernel)?;
+    if !has_pl {
+        prune_inactive_hls_outputs(&ctx.work_dir, &TaskHdlInputs::new())?;
+        publish_rtl_tree(&ctx.work_dir, None)?;
     }
+    write_templates_info(&ctx.work_dir, has_pl.then_some(kernel))?;
     if let Some(projected) = &projected {
         // Persist measurements, never the physical projection.
         for (name, task) in &projected.tasks {
@@ -487,24 +498,77 @@ mod tests {
     }
 
     #[test]
-    fn aie_only_refreshes_a_graph_without_a_pl_kernel() {
+    fn only_full_gmio_synthesis_retires_ring_outputs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path();
         let mut state = aie_work_state();
-        state.graph.tasks.get_mut("Top").expect("top").synth = SynthTarget::Aie;
-        prepare_aie_work(work, &state);
-        let args = parse_synth(&["--part-num", AIE_PART, "--clock-period", "3.33"]);
-        synthesize(&args, &ctx_at(work), &mock_aie_compile(work, 1)).expect("graph-only synth");
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.synth = SynthTarget::Aie;
+        let mut input = crate::testutil::port("src", ArgCategory::Istream, "int", 32);
+        top.ports.push(tapa_ir::Port {
+            ring: Some(4),
+            ..input.clone()
+        });
+        top.tasks.get_mut("Add").unwrap()[0]
+            .args
+            .insert("src".into(), tapa_ir::Arg::named("src", input.cat));
+        input.frame = Some(16);
+        state.graph.tasks.get_mut("Add").unwrap().ports.push(input);
+        state.graph.tasks.insert(
+            "Old".into(),
+            task("Old", TaskLevel::Lower, SynthTarget::Ignore),
+        );
+        let original = state.graph.clone();
+        fixtures::write_sources(work, &["Top", "Add", "Old"]);
+        let platform = versal_platform(work, "vck5000");
+        let rings = parse_synth(&[
+            "--platform",
+            platform.to_str().unwrap(),
+            "--skip-aie",
+            "--keep-hls-work-dir",
+        ]);
+        let runner = StubHls(Mutex::new(vec!["Top"]));
+        let ctx = ctx_at(work);
+        let prior = run_native(&rings, &ctx, &runner, state).expect("ring synthesis");
+        assert!(prior.graph.tasks["Top"].clock_period.is_some());
 
-        synthesize(
-            &aie_only_args(AIE_PART, "3.33"),
-            &ctx_at(work),
-            &mock_aie_compile(work, 4096),
-        )
-        .expect("refresh graph-only synth");
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs_err::read(work.join("report.json")).expect("read report"))
-                .expect("parse report");
+        // A template from an older analysis may still be in the work directory.
+        fs_err::create_dir(work.join("template")).unwrap();
+        let templates = work.join("templates_info.json");
+        fs_err::write(&templates, r#"{"Old":[]}"#).unwrap();
+        let refresh = aie_only_args(AIE_PART, "3.33");
+        let partial = synthesize(&refresh, &ctx, &mock_aie_compile(work, 1)).unwrap();
+        assert!(!partial.flow.synthed);
+        assert_eq!(partial.graph, prior.graph);
+        let retired = [
+            "rtl",
+            "template",
+            "hls/Top/report",
+            "hls/Top/verilog",
+            "hls/Top/settings",
+        ];
+        for path in retired {
+            assert!(work.join(path).exists(), "missing {path}");
+        }
+        assert!(fs_err::read_to_string(&templates).unwrap().contains("Old"));
+
+        let args = parse_synth(&["--part-num", AIE_PART, "--clock-period", "3.33"]);
+        synthesize(&args, &ctx, &mock_aie_compile(work, 1)).expect("graph-only synth");
+        let persisted = work_io::load(work).unwrap();
+        assert!(persisted.flow.synthed);
+        assert_eq!(persisted.graph, original);
+        let report = fixtures::read_report(work);
+        assert_eq!(report["performance"]["clock_period"], "0");
+        assert_eq!(report["area"]["total"], serde_json::json!({}));
+        for path in retired {
+            assert!(!work.join(path).exists(), "stale {path}");
+        }
+        assert!(work.join("hls/Top/project/run_hls.tcl").is_file());
+        assert_eq!(fs_err::read_to_string(templates).unwrap(), "{}");
+
+        synthesize(&refresh, &ctx, &mock_aie_compile(work, 4096))
+            .expect("refresh graph-only synth");
+        let report = fixtures::read_report(work);
         assert_eq!(
             report["aie"]["per_kernel"]["tapa_aie_Add_0"]["program_bytes"],
             4096
@@ -652,7 +716,7 @@ mod tests {
             fs_err::create_dir_all(syn.join("verilog")).expect("mkdir verilog");
             fs_err::write(
                 syn.join("report").join(format!("{top}_csynth.xml")),
-                fixtures::csynth_xml(top, "1.0", None),
+                fixtures::csynth_xml(top, "1.0", Some((7, 1))),
             )
             .expect("csynth.xml");
             fs_err::write(
@@ -722,18 +786,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn vitis_synthesis_records_the_platform_architecture() {
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path();
-        let platform = work.join("shell");
+    fn versal_platform(work: &Path, name: &str) -> std::path::PathBuf {
+        let platform = work.join(name);
         let hw = platform.join("hw");
         std::fs::create_dir_all(&hw).unwrap();
         let hpfm = br#"<platformInfo><deviceInfo name="xcvc1902" architecture="versal"/>
               <clock id="0" period="3.2"/></platformInfo>"#;
         let archive = crate::testutil::zip_bytes([("shell.hpfm", hpfm.as_slice())]);
         std::fs::write(hw.join("hw.xsa"), archive).unwrap();
+        platform
+    }
 
+    #[test]
+    fn vitis_synthesis_records_the_platform_architecture() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let platform = versal_platform(work, "shell");
         let mut graph = fixtures::vadd_design();
         graph.target = Target::XilinxVitis;
         let names = vec!["Add", "VecAdd"];

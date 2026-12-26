@@ -167,30 +167,27 @@ pub fn run_hls_for_tasks(
         let (name, files) = result?;
         inputs.insert(name, files);
     }
-    prune_inactive_hls_outputs(work_dir, &design)?;
+    prune_inactive_hls_outputs(work_dir, &inputs)?;
     Ok((design, inputs))
 }
 
 // Retained projects are diagnostics, but reports and RTL for removed or
 // non-HLS tasks must no longer be visible to packaging or later cache lookups.
-fn prune_inactive_hls_outputs(work_dir: &Path, design: &Design) -> Result<()> {
+pub(super) fn prune_inactive_hls_outputs(work_dir: &Path, inputs: &TaskHdlInputs) -> Result<()> {
     let root = work_dir.join("hls");
-    if !root.is_dir() {
+    if !root.try_exists()? {
         return Ok(());
     }
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir()
-            || design
-                .tasks
-                .get(entry.file_name().to_string_lossy().as_ref())
-                .is_some_and(|task| task.synth == SynthTarget::Hls)
+            || inputs.contains_key(entry.file_name().to_string_lossy().as_ref())
         {
             continue;
         }
         for name in [REPORT_DIR, HDL_DIR] {
             let path = entry.path().join(name);
-            if path.exists() {
+            if path.try_exists()? {
                 fs::remove_dir_all(path)?;
             }
         }
