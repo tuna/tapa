@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use super::tree_sitter::{children_of, modules, parse_tree, signal_kind_of, text_of, walk, ALL};
+use super::tree_sitter::{
+    children_of, is_comment, is_trivia, modules, parse_tree, signal_kind_of, text_of, walk, ALL,
+};
 use crate::module::{identifier, is_handshake_output};
 
 pub fn is_hls_signal(name: &str) -> bool {
@@ -111,9 +113,8 @@ fn is_zero_expression(mut node: Node, src: &str) -> bool {
             | "mintypmax_expression" => {}
             _ => return false,
         }
-        let mut children = children_of(node).filter(|child| {
-            child.is_named() && !matches!(child.kind(), "one_line_comment" | "block_comment")
-        });
+        let mut children =
+            children_of(node).filter(|child| child.is_named() && !is_comment(*child));
         let (Some(child), None) = (children.next(), children.next()) else {
             return false;
         };
@@ -202,16 +203,12 @@ pub(super) fn zero_driven(module: Node, src: &str) -> BTreeSet<String> {
 /// A `localparam` is not reconstructed, so the prefix ends at one.
 fn is_declaration_prefix(node: Node) -> bool {
     match node.kind() {
-        "port_declaration"
-        | "parameter_declaration"
-        | "attribute_instance"
-        | "one_line_comment"
-        | "block_comment" => true,
+        "port_declaration" | "parameter_declaration" => true,
         "net_declaration" | "data_declaration" => signal_kind_of(node).is_some(),
         "module_item" => node
             .named_children(&mut node.walk())
             .all(is_declaration_prefix),
-        _ => false,
+        _ => is_trivia(node),
     }
 }
 
@@ -224,34 +221,26 @@ pub(super) fn source_ranges(
     header: Node,
     source: &str,
 ) -> Option<(Range<usize>, usize)> {
-    let body_end = children_of(module)
-        .find(|node| node.kind() == "endmodule")
-        .map_or_else(|| module.end_byte(), |node| node.start_byte());
-    let mut body_start = header.end_byte();
+    let mut body = header.end_byte()..module.end_byte();
+    let mut prefix = true;
     for child in children_of(module) {
-        if child.end_byte() <= header.end_byte() {
-            continue;
-        }
-        if child.kind() == "endmodule" || !is_declaration_prefix(child) {
+        if child.kind() == "endmodule" {
+            body.end = child.start_byte();
             break;
         }
-        if !matches!(
-            child.kind(),
-            "attribute_instance" | "one_line_comment" | "block_comment"
-        ) {
-            body_start = child.end_byte();
+        if prefix && child.end_byte() > header.end_byte() && !is_trivia(child) {
+            prefix = is_declaration_prefix(child);
+            if prefix {
+                body.start = child.end_byte();
+            }
         }
     }
     // The comment on the terminator's own line is replaced by the emitted
     // `endmodule //name`; every later node starts the preserved tail.
     let tail_start = children_of(root)
         .filter(|node| node.start_byte() >= module.end_byte())
-        .find(|node| {
-            !(node.start_position().row == module.end_position().row
-                && matches!(node.kind(), "one_line_comment" | "block_comment"))
-        })
+        .find(|node| node.start_position().row != module.end_position().row || !is_comment(*node))
         .map_or_else(|| source.len(), |node| node.start_byte());
-    let body = body_start..body_end;
     source.get(body.clone())?;
     source.get(tail_start..)?;
     Some((body, tail_start))

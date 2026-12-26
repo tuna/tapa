@@ -330,16 +330,20 @@ fn module_header(module: Node) -> Option<Node> {
     })
 }
 
+pub(super) fn is_comment(node: Node) -> bool {
+    matches!(node.kind(), "one_line_comment" | "block_comment")
+}
+
+pub(super) fn is_trivia(node: Node) -> bool {
+    is_comment(node) || node.kind() == "attribute_instance"
+}
+
 /// Whether a node sitting before the module is trivia the module scan
 /// may skip: comments, attributes, and compiler directives. Any other
 /// leading token rejects the parse.
 fn is_preamble_trivia(node: Node, src: &str) -> bool {
     let text = text_of(node, src).trim_start();
-    matches!(
-        node.kind(),
-        "one_line_comment" | "block_comment" | "attribute_instance"
-    ) || text.starts_with('`')
-        || (node.kind() == "ERROR" && text.starts_with("(*"))
+    is_trivia(node) || text.starts_with('`') || (node.kind() == "ERROR" && text.starts_with("(*"))
 }
 
 /// Name from a header too broken for tree-sitter to recover a
@@ -348,11 +352,7 @@ fn is_preamble_trivia(node: Node, src: &str) -> bool {
 fn broken_header_name<'a>(root: Node<'a>, src: &'a str) -> Option<&'a str> {
     let first = children_of(root).find(|node| !is_preamble_trivia(*node, src))?;
     let rest = text_of(first, src).trim_start().strip_prefix("module")?;
-    if rest
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric())
-    {
+    if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
         return None;
     }
     rest.split_whitespace()
