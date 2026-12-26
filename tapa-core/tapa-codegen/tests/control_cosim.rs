@@ -849,12 +849,15 @@ fn run_worker(
 /// are in memory, under every control: the per-task FSM, a floorplan's
 /// distributed controllers, and a flattened top's scoped ones. Its drained
 /// state is also the idle one, so it must not keep a distributed top from
-/// starting.
+/// starting. The scalar inputs hold the original names of the FIFO's
+/// write strobe and the mover's completion signal.
 #[test]
 fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
             {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 32},
+            {"cat": "scalar", "name": "out_write", "type": "bool", "width": 1},
+            {"cat": "scalar", "name": "out_drained", "type": "bool", "width": 1},
             {"cat": "ostream", "name": "out", "type": "uint32_t", "width": 32, "ring": 4}
         ]);
         t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
@@ -873,7 +876,7 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     plan.regions.insert("out".into(), Coor::slot(1, 0));
     run_worker(
         &design("top", "xilinx-vitis", [top, worker]),
-        "input wire [31:0] n",
+        "input wire [31:0] n, input wire out_write, input wire out_drained",
         RING_WORKER,
         plan,
         None,
@@ -921,6 +924,7 @@ int main() {
   auto d = std::make_unique<Vtop>();
   auto tick = [&]() { d->ap_clk = 1; d->eval(); d->ap_clk = 0; d->eval(); };
   d->ap_clk = 0; d->ap_rst_n = 0; d->ap_start = 0; d->n = 4;
+  d->out_write = 0; d->out_drained = 1;
   d->m_axi_out_AWREADY = 1; d->m_axi_out_WREADY = 1; d->m_axi_out_ARREADY = 1;
   for (int i = 0; i < 16; ++i) tick();
   d->ap_rst_n = 1;

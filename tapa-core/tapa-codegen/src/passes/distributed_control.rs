@@ -335,7 +335,7 @@ impl<'a> DistributedControlPlan<'a> {
     pub(super) fn instantiate_global(
         &self,
         module: &mut Declarations<'_>,
-        rings: &[tapa_ir::Ring],
+        rings: &[super::rings::RingPins],
     ) -> Result<(), CodegenError> {
         for scope in self.scopes.values() {
             self.instantiate(module, &scope.child, Reg)?;
@@ -356,7 +356,7 @@ impl<'a> DistributedControlPlan<'a> {
         module: &mut Declarations<'_>,
         scope: Option<&InstanceSignals>,
         completions: &[String],
-        rings: &[tapa_ir::Ring],
+        rings: &[super::rings::RingPins],
     ) -> Result<(), CodegenError> {
         let owner = scope.map(InstanceSignals::instance_name);
         let start = self.signal(owner, "start");

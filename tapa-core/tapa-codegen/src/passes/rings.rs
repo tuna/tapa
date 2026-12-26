@@ -37,18 +37,14 @@ const LEN_WIDTH: u32 = 32;
 /// they come, so it needs no whole frame.
 pub(super) const RING_FIFO_DEPTH: u32 = 2;
 
-/// The net that holds while every frame released into the output ring of
-/// the top's port `ring` is in memory: one of the top's `is_done` nets.
-#[must_use]
-fn drained_name(ring: &str) -> String {
-    format!("{}_drained", rtl_array_name(ring))
+/// Output rings gate both local and distributed completion.
+pub(super) struct RingPins {
+    pub(super) ring: Ring,
+    pub(super) drained: Option<String>,
 }
 
-pub(super) fn drained_signals(rings: &[Ring]) -> impl Iterator<Item = String> + '_ {
-    rings
-        .iter()
-        .filter(|ring| !ring.input)
-        .map(|ring| drained_name(&ring.port))
+pub(super) fn drained_signals(rings: &[RingPins]) -> impl Iterator<Item = &str> {
+    rings.iter().filter_map(|pins| pins.drained.as_deref())
 }
 
 /// Element width and storage of a ring's local channel. A PLIO has none.
@@ -60,13 +56,12 @@ pub(super) enum RingChannel {
 /// Instantiate the ring movers in the top's argument order.
 pub(super) fn instantiate_rings(
     interfaces: &Interfaces<'_>,
-    rings: &[Ring],
     mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     channels: &BTreeMap<&str, RingChannel>,
     wires: &super::WirePrefixes,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.graph;
-    for ring in rings {
+    for RingPins { ring, drained } in &wires.rings {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
         let channel = channels.get(ring.port.as_str());
@@ -106,14 +101,18 @@ pub(super) fn instantiate_rings(
             format!("{}_mmap", mover.instance_name),
             Expr::ident(HANDSHAKE_RST),
         )?;
-        let drained = drained_name(&ring.port);
-        if !ring.input {
-            mm.require_wire(&drained, 1)?;
+        if let Some(drained) = drained {
+            mm.require_wire(drained, 1)?;
         }
         let plain = matches!(channel, Some(RingChannel::Stream(_)));
-        if let Some(plio) = &plio {
-            super::fifos::add_plio_adapter(mm, source, plio)?;
-        }
+        let stream = if let Some(plio) = &plio {
+            super::fifos::add_plio_adapter(mm, source, plio, wires)?
+        } else {
+            wires
+                .streams
+                .get(&ring.port)
+                .map_or(&*name, |p| p.stream.as_str())
+        };
         let ports = &mut mover.ports;
         let base = controls.offset(&memory);
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
@@ -126,27 +125,26 @@ pub(super) fn instantiate_rings(
             mm.require_wire(&register.name, register.bits)?;
             ports.push(PortArg::signal(port, &register.name));
         }
-        let stream = plio.as_deref().unwrap_or(&name);
         ports.extend(stream_side("out", true, ring.input.then_some(stream)));
         ports.extend(stream_side("in", false, (!ring.input).then_some(stream)));
         // Only a local output ring counts its producer's releases. A PLIO
         // receives a separate frame count through `add_ring_count`.
-        let (released, done) = if ring.input || plio.is_some() {
-            (Expr::lit("1'b0"), Expr::lit(""))
-        } else {
+        let (released, done) = if let (Some(drained), None) = (drained, &plio) {
             let released = if plain {
-                Expr::lit(format!("{name}_write & {name}_full_n"))
+                Expr::lit(format!("{stream}_write & {stream}_full_n"))
             } else {
-                Expr::ident(frame_wire(&name, true, "_release_write"))
+                Expr::ident(frame_wire(stream, true, "_release_write"))
             };
-            (released, Expr::ident(&drained))
+            (released, Expr::ident(drained))
+        } else {
+            (Expr::lit("1'b0"), Expr::lit(""))
         };
         ports.push(PortArg::new("released", released));
         ports.push(PortArg::new("drained", done));
         ports.extend(interface.user_portargs(&bridge));
         mm.add_instance(mover.with_params(ring_params(ring, width, plain)));
-        if plio.is_some() && !ring.input {
-            add_ring_count(mm, source, ring, &registers[1].name, &drained)?;
+        if let (Some(drained), Some(_)) = (drained, &plio) {
+            add_ring_count(mm, source, ring, &registers[1].name, drained, wires)?;
         }
     }
     Ok(())
@@ -177,9 +175,10 @@ fn add_ring_count(
     ring: &Ring,
     kernel_frames: &str,
     drained: &str,
+    wires: &super::WirePrefixes,
 ) -> Result<(), CodegenError> {
     let count = tapa_ir::ring_count_plio(&ring.port);
-    super::fifos::add_plio_adapter(mm, source, &count)?;
+    let count = super::fifos::add_plio_adapter(mm, source, &count, wires)?;
     let name = rtl_array_name(&ring.port);
     let mut counter = super::clocked("ring_count", format!("{name}_ring_count"), "rst");
     counter.ports.extend([
@@ -191,7 +190,7 @@ fn add_ring_count(
     ]);
     counter
         .ports
-        .extend(stream_side("count", false, Some(&count)));
+        .extend(stream_side("count", false, Some(count)));
     counter.ports.push(PortArg::signal("ended", drained));
     mm.add_instance(counter);
     Ok(())

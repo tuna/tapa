@@ -113,7 +113,8 @@ fn plan_children<'a>(
         }
     }
     let module = interfaces.get(task_name).map(|ports| ports.module);
-    let wires = wire_prefixes(task, module, connections, instances, &streams);
+    let rings = if top { graph.rings() } else { Vec::new() };
+    let wires = wire_prefixes(task, module, connections, instances, &streams, rings);
     Ok((wires, streams))
 }
 
@@ -127,6 +128,7 @@ struct WirePrefixes {
     reserved_axi: HashSet<String>,
     reserved_bridges: HashSet<String>,
     streams: BTreeMap<String, PrivateStream>,
+    rings: Vec<rings::RingPins>,
 }
 
 const AXIS_ADAPTER: &str = "tapa_axis_";
@@ -270,23 +272,57 @@ fn channel_wires(
     pins
 }
 
+impl Streams<'_> {
+    fn local(&self, fifo: &FifoBindings<'_>) -> bool {
+        fifo.definition.depth.is_some() || self.top && fifo.port.is_some_and(|p| p.ring.is_some())
+    }
+
+    /// Frame groups claim token and copy streams before the element queues.
+    /// A ring on an AI Engine graph has only the data and count PLIOs.
+    fn channels<'a>(
+        &'a self,
+        task: &'a Task,
+        rings: bool,
+    ) -> impl Iterator<Item = (&'a str, Option<tapa_ir::FrameChannel>, Option<bool>)> {
+        let bindings = self.bindings.iter();
+        let views = bindings.clone().filter(|(_, f)| f.frame.is_some());
+        let plain = bindings.filter(|(_, f)| f.frame.is_none());
+        let channels = views.chain(plain).filter_map(|(&name, fifo)| {
+            let external = if self.local(fifo) {
+                None
+            } else {
+                Some(fifo.port.filter(|_| self.top)?.cat.is_output_stream())
+            };
+            Some((name, fifo.frame, external))
+        });
+        let plios = task
+            .ports
+            .iter()
+            .filter(move |p| {
+                rings && p.aie_plio.is_some() && !self.bindings.contains_key(p.name.as_str())
+            })
+            .map(|p| (p.name.as_str(), None, Some(p.cat.is_output_stream())));
+        channels.chain(plios)
+    }
+}
+
 fn wire_prefixes(
     task: &Task,
     module: Option<&VerilogModule>,
     connections: &BTreeMap<String, MMapConnection>,
     bases: Vec<String>,
     streams: &Streams<'_>,
+    rings: Vec<tapa_ir::Ring>,
 ) -> WirePrefixes {
     let mut wires = WirePrefixes::default();
-    let bindings = streams.bindings.iter();
-    let mut with_views = bindings
-        .clone()
-        .filter(|(_, f)| f.frame.is_some())
-        .peekable();
-    let frames = with_views.peek().is_some();
-    let generated = !streams.bindings.is_empty()
-        && (streams.axis || task.fifos.values().any(|f| f.depth.is_some()));
-    let stream_pin = |name: &str| generated && stream_claim(name, frames, streams.axis);
+    let has_rings = !rings.is_empty();
+    let mut channels = streams.channels(task, has_rings).peekable();
+    let generated = channels.peek().is_some();
+    let frames = channels.peek().is_some_and(|(_, f, _)| f.is_some());
+    let stream_pin = |name: &str| {
+        generated && stream_claim(name, frames, streams.axis)
+            || has_rings && name.ends_with("_drained")
+    };
     let mut fixed = wires.fixed_names(task, module, connections, &bases, stream_pin);
     let children = bases.iter().map(String::as_str);
     let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
@@ -301,30 +337,31 @@ fn wire_prefixes(
         .filter_map(async_mmap::bridge_owner)
         .map(sanitize_array_name)
         .collect();
-    let queued = LazyCell::new(|| {
-        task.fifos
-            .iter()
-            .filter_map(|(name, fifo)| fifo.depth.map(|_| rtl_array_name(name)))
-            .collect::<HashSet<_>>()
-    });
+    let locals = streams.bindings.iter().filter(|(_, f)| streams.local(f));
+    let stems = locals.map(|(name, _)| rtl_array_name(name));
+    let queued = LazyCell::new(|| stems.collect::<HashSet<_>>());
     let pins = names.clone().filter(|name| stream_pin(name));
     let declarations = LazyCell::new(|| pins.collect::<HashSet<_>>());
     let instances = LazyCell::new(|| children.collect::<HashSet<_>>());
     let internal = LazyCell::new(|| fresh("__tapa_fifo_"));
     let projected = LazyCell::new(|| fresh("__tapa_plio_"));
     let crossings = streams.crossings.as_ref().ok();
-    // Frame token and copy streams can own another queue's ordinary
-    // element pins. Process frame groups first to index only those groups.
+    for ring in rings {
+        let drained = (!ring.input).then(|| {
+            let name = format!("{}_drained", rtl_array_name(&ring.port));
+            if declarations.contains(name.as_str()) {
+                format!("{}{name}", *internal)
+            } else {
+                name
+            }
+        });
+        wires.rings.push(rings::RingPins { ring, drained });
+    }
     let mut claimed = HashMap::<String, &str>::new();
     let isolated = LazyCell::new(|| fresh("__tapa_channel_"));
-    let plain = bindings.filter(|(_, f)| f.frame.is_none());
-    for (index, (&name, fifo)) in with_views.chain(plain).enumerate() {
-        let local = fifo.definition.depth.is_some();
-        let external = fifo
-            .port
-            .filter(|p| !local && streams.top && p.ring.is_none())
-            .map(|p| p.cat.is_output_stream());
-        if (local && !frames && declarations.is_empty()) || (!local && external.is_none()) {
+    for (index, (name, frame, external)) in channels.enumerate() {
+        let local = external.is_none();
+        if local && !frames && declarations.is_empty() {
             continue;
         }
         let pin = &*rtl_array_name(name);
@@ -335,7 +372,7 @@ fn wire_prefixes(
         let mut adapter = (!local && streams.axis).then(|| format!("{AXIS_ADAPTER}{pin}"));
         let occupied = adapter.as_deref().is_some_and(|a| declarations.contains(a));
         let split = crossings.is_some_and(|c| c.contains_key(name));
-        let project = |base: &str| channel_wires(base, fifo.frame, split, external);
+        let project = |base: &str| channel_wires(base, frame, split, external);
         let mut group = project(pin);
         let mut private = if occupied
             || !local && queued.contains(pin)
@@ -358,7 +395,7 @@ fn wire_prefixes(
         }) {
             // A peer may already have moved to the same private prefix.
             private = Some(format!("{}{index}_{pin}", *isolated));
-        } else if fifo.frame.is_some() {
+        } else if frame.is_some() {
             // Each complete stream side includes its data pin.
             let data = [true, false].map(|out| stream_ports(out)[0].suffix);
             for wire in group {
@@ -393,7 +430,6 @@ enum TaskControl<'a> {
 struct LocalControl<'a> {
     fsm: Declarations<'a>,
     instance: ModuleInstance,
-    rings: &'a [tapa_ir::Ring],
     completions: Vec<String>,
 }
 
@@ -422,13 +458,10 @@ pub fn instrument_task(
         }
         _ => Vec::new(),
     };
-    let (distributed, rings) = if top {
-        (
-            DistributedControlPlan::from_floorplan(interfaces, &wires)?,
-            graph.rings(),
-        )
+    let distributed = if top {
+        DistributedControlPlan::from_floorplan(interfaces, &wires)?
     } else {
-        (None, Vec::new())
+        None
     };
     let mut parent = if let Some(source) = source {
         wires.lower_masters(&mut connections, source);
@@ -461,7 +494,6 @@ pub fn instrument_task(
             instance: ModuleInstance::new(name, "__tapa_fsm_unit")
                 .with_ports(tapa_protocol::task_handshake().map(passthrough).collect()),
             completions: Vec::new(),
-            rings: &rings,
         })
     };
     children::connect(
@@ -477,7 +509,6 @@ pub fn instrument_task(
         fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), streams, views)?;
     rings::instantiate_rings(
         interfaces,
-        &rings,
         pins.as_mut().zip(source),
         &ring_channels,
         &wires,
@@ -488,7 +519,7 @@ pub fn instrument_task(
             pipeline.instantiate(&mut pins)?;
         }
         if let Some(plan) = distributed {
-            plan.instantiate_global(&mut pins, &rings)?;
+            plan.instantiate_global(&mut pins, &wires.rings)?;
         }
         if let Some(source) = source.filter(|_| top && interfaces.control_s_axi) {
             s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;

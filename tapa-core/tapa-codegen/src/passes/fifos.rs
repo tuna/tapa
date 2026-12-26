@@ -114,27 +114,26 @@ fn build_fifo_instance(
 }
 
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
-pub(super) fn add_plio_adapter(
+pub(super) fn add_plio_adapter<'a>(
     mm: &mut Declarations<'_>,
     source: &ModulePorts<'_>,
-    name: &str,
-) -> Result<(), CodegenError> {
+    name: &'a str,
+    wires: &'a super::WirePrefixes,
+) -> Result<&'a str, CodegenError> {
     let port = source
         .declaration(name)
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
-    let from_aie = port.cat.is_input_stream();
-    let name = rtl_array_name(name);
-    for (wire, bits) in stream_wires(
-        &name,
-        crate::stream_wire_width(&name, port.width)?,
-        stream_ports(!from_aie),
-    ) {
+    let input = port.cat.is_input_stream();
+    let private = wires.streams.get(name);
+    let stream = private.map_or(name, |p| p.stream.as_str());
+    let width = crate::stream_wire_width(name, port.width)?;
+    for (wire, bits) in stream_wires(stream, width, stream_ports(!input)) {
         mm.require_wire(wire, bits)?;
     }
     let beat = port.plio_axis_width();
-    let adapter = axis_adapter(mm, (&name, None), port.width, from_aie, beat)?;
+    let adapter = axis_adapter(mm, (name, private), port.width, input, beat)?;
     mm.add_instance(adapter);
-    Ok(())
+    Ok(stream)
 }
 
 /// Check existing HLS pins and supply the missing PLIO pins in connection
@@ -265,12 +264,11 @@ pub(super) fn instantiate_fifos<'a>(
         } else {
             None
         };
+        let external = fifo.definition.depth.is_none() && ring.is_none();
         let private = aliases.streams.get(name);
         if let Some(mm) = parent.as_deref_mut() {
             let alias = private.map(|p| p.stream.as_str());
-            let owner = alias
-                .filter(|_| fifo.definition.depth.is_none())
-                .unwrap_or(name);
+            let owner = alias.filter(|_| external).unwrap_or(name);
             let names = (owner, alias);
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, &mut wires, names, channel, level.is_some());
@@ -285,7 +283,7 @@ pub(super) fn instantiate_fifos<'a>(
                 }
             }
         }
-        if fifo.definition.depth.is_none() && ring.is_none() {
+        if external {
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
                 &mut wires,

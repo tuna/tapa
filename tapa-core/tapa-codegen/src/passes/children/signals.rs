@@ -99,8 +99,8 @@ pub fn connect(
     if let TaskControl::Local(mut local) = control {
         // Output rings hold done until their frames are in memory. A
         // distributed plan gates its own root controller on these wires.
-        for drained in crate::passes::rings::drained_signals(local.rings) {
-            local.completions.push(drained.clone());
+        for drained in crate::passes::rings::drained_signals(&wires.rings) {
+            local.completions.push(drained.to_owned());
             local.forward(Port::new(drained, Direction::Input, None))?;
         }
         controllers::add_global(&mut local.fsm, &local.completions)?;

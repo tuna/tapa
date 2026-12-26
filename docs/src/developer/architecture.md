@@ -312,6 +312,14 @@ already need private wires. The placement targets `q_send`, `q_recv`
 and `q_send_fifo` keep their names. A top-level stream named `q_send`
 also keeps a separate data path, even when HLS spells its pins
 `q_send_s_*`.
+
+The local channel of a Vitis ring follows the same rule. The mover,
+storage and child use the same private wires for each element or frame
+release. If a scalar or child owns `out_drained`, the mover and controller
+share a private completion signal. An AI Engine ring also keeps its
+data and count PLIOs separate. The storage, mover, counter and public
+ports keep their names.
+
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and
