@@ -268,44 +268,35 @@ pub enum FrameSignal {
     Bit,
 }
 
-/// The RTL ports `{port}{suffix}` of a `tapa::iframes` port.
-///
-/// Each comes with the leaf's direction. The frame channel's port for each
-/// is `r{suffix}` (`w{suffix}` for `tapa::oframes`), except `_release_din`,
-/// whose value nothing reads.
-const IFRAMES_SIGNALS: &[(&str, PortDir, FrameSignal)] = &[
-    ("_buf_address0", PortDir::Output, FrameSignal::Address),
-    ("_buf_ce0", PortDir::Output, FrameSignal::Bit),
-    ("_buf_q0", PortDir::Input, FrameSignal::Data),
-    ("_acquire_dout", PortDir::Input, FrameSignal::Bank),
-    ("_acquire_empty_n", PortDir::Input, FrameSignal::Bit),
-    ("_acquire_read", PortDir::Output, FrameSignal::Bit),
-    ("_release_din", PortDir::Output, FrameSignal::Bit),
-    ("_release_full_n", PortDir::Input, FrameSignal::Bit),
-    ("_release_write", PortDir::Output, FrameSignal::Bit),
-];
-
-/// As [`IFRAMES_SIGNALS`], for a `tapa::oframes` port.
-const OFRAMES_SIGNALS: &[(&str, PortDir, FrameSignal)] = &[
-    ("_buf_address0", PortDir::Output, FrameSignal::Address),
-    ("_buf_ce0", PortDir::Output, FrameSignal::Bit),
-    ("_buf_we0", PortDir::Output, FrameSignal::Bit),
-    ("_buf_d0", PortDir::Output, FrameSignal::Data),
-    ("_acquire_dout", PortDir::Input, FrameSignal::Bank),
-    ("_acquire_empty_n", PortDir::Input, FrameSignal::Bit),
-    ("_acquire_read", PortDir::Output, FrameSignal::Bit),
-    ("_release_din", PortDir::Output, FrameSignal::Bit),
-    ("_release_full_n", PortDir::Input, FrameSignal::Bit),
-    ("_release_write", PortDir::Output, FrameSignal::Bit),
-];
-
-/// The signals of a frame port that writes (`tapa::oframes`) or reads.
+/// The leaf ports `{port}{suffix}` of an input or output frame.
+/// The frame channel uses `r{suffix}` for readers and `w{suffix}` for
+/// writers, except for the unused `_release_din` value.
 #[must_use]
 pub const fn frame_signals(writes: bool) -> &'static [(&'static str, PortDir, FrameSignal)] {
+    use FrameSignal::{Address, Bank, Bit, Data};
+    use PortDir::{Input, Output};
+
+    // Only the RAM data pins and write enable differ. Both endpoints
+    // acquire a bank, access it and release it through the same FIFOs.
+    macro_rules! pins {
+        ($($buffer:expr),+) => {
+            &[
+                ("_buf_address0", Output, Address),
+                ("_buf_ce0", Output, Bit),
+                $($buffer,)+
+                ("_acquire_dout", Input, Bank),
+                ("_acquire_empty_n", Input, Bit),
+                ("_acquire_read", Output, Bit),
+                ("_release_din", Output, Bit),
+                ("_release_full_n", Input, Bit),
+                ("_release_write", Output, Bit),
+            ]
+        };
+    }
     if writes {
-        OFRAMES_SIGNALS
+        pins!(("_buf_we0", Output, Bit), ("_buf_d0", Output, Data))
     } else {
-        IFRAMES_SIGNALS
+        pins!(("_buf_q0", Input, Data))
     }
 }
 
