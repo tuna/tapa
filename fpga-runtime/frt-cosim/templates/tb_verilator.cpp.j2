@@ -191,30 +191,43 @@ static auto& axi_bus_{{ arg.ident }}() {
 {% endfor %}
 {% endif %}
 
-{% for arg in args.inputs %}
-static bool stream_in_have_{{ arg.ident }} = false;
-{% if hls %}
-static bool stream_in_consumed_{{ arg.ident }} = false;
-{% endif %}
-static std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_in_data_{{ arg.ident }} = {};
-{% endfor %}
-
 static bool kernel_done = false;
 {% if control %}
 static uint32_t control_data = 0;
 {% endif %}
 
-{% if hls && !args.inputs.is_empty() -%}
-// HLS packs EoT just above the payload. The host stores it after any padding.
-template <size_t Bits, typename Pin, size_t N>
-static void drive_fifo(Pin& pin, const std::array<uint8_t, N>& frame) {
-  constexpr size_t byte = Bits / 8, shift = Bits % 8;
-  auto* data = reinterpret_cast<uint8_t*>(&pin);
-  std::memset(data, 0, sizeof(pin));
-  std::memcpy(data, frame.data(), byte);
-  data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
-}
+{% if !args.inputs.is_empty() -%}
+template <size_t Bytes>
+struct StreamInput {
+  std::array<uint8_t, Bytes + 1> frame{};
+  bool have = false;
+{% if hls %}  bool consumed = false;
 
+  void refill(const char* port) {
+    have = tapa_stream_istream_step(port, consumed, frame.data());
+  }
+
+  // Both the read and peek pins present the same payload and EoT.
+  template <size_t Bits, typename Pin, typename Valid>
+  void drive(Pin& pin, Valid& valid) const {
+    valid = have;
+    if (!have) return;
+    constexpr size_t byte = Bits / 8, shift = Bits % 8;
+    auto* data = reinterpret_cast<uint8_t*>(&pin);
+    std::memset(data, 0, sizeof(pin));
+    std::memcpy(data, frame.data(), byte);
+    data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
+  }
+{% else %}  template <typename Pin, typename Valid, typename Last>
+  void drive(const char* port, Pin& pin, Valid& valid, Last& last, bool axis) {
+    if (!have) have = tapa_stream_try_read(port, frame.data());
+    valid = have;
+    last = have && axis ? frame.back() : 0;
+    if (have) std::memcpy(&pin, frame.data(), Bytes);
+  }
+{% endif %}};
+{% for arg in args.inputs %}static StreamInput<{{ arg.width_bytes }}> stream_in_{{ arg.ident }};
+{% endfor %}
 {% endif -%}
 {% if !args.outputs.is_empty() -%}
 template <size_t Bytes, typename Pin>
@@ -254,7 +267,7 @@ static void tick() {
     // Capture the handshake at this edge. The state after the edge may
     // request another read before its payload has actually been consumed.
 {% for arg in args.inputs %}
-    stream_in_consumed_{{ arg.ident }} = stream_in_have_{{ arg.ident }} && dut->{{ arg.ready }};
+    stream_in_{{ arg.ident }}.consumed = stream_in_{{ arg.ident }}.have && dut->{{ arg.ready }};
 {% endfor %}
 {% endif %}
 {% for bus in buses %}
@@ -262,8 +275,8 @@ static void tick() {
 {% endfor %}
 {% if !hls %}
 {% for arg in args.inputs %}
-    if (stream_in_have_{{ arg.ident }} && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
-      stream_in_have_{{ arg.ident }} = false;
+    if (stream_in_{{ arg.ident }}.have && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
+      stream_in_{{ arg.ident }}.have = false;
     }
 {% endfor %}
 {% endif %}
@@ -360,40 +373,15 @@ static bool serve_control() {
 {% endif %}
 
 static void service_streams() {
-{% if hls %}
-{% for arg in args.inputs %}
-  stream_in_have_{{ arg.ident }} = tapa_stream_istream_step(
-      {{ backend.dpi_port(arg.name) }},
-      stream_in_consumed_{{ arg.ident }},
-      stream_in_data_{{ arg.ident }}.data());
-  dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
-{% if let Some((_, peek_valid)) = arg.peek %}
-  dut->{{ peek_valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
-{% endif %}
-  if (stream_in_have_{{ arg.ident }}) {
-    drive_fifo<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, stream_in_data_{{ arg.ident }});
-{% if let Some((peek_data, _)) = arg.peek %}
-    drive_fifo<{{ arg.payload_width_bits }}>(dut->{{ peek_data }}, stream_in_data_{{ arg.ident }});
-{% endif %}
-  }
-{% endfor %}
-{% else %}
-{% for arg in args.inputs %}
-  if (!stream_in_have_{{ arg.ident }}) {
-    stream_in_have_{{ arg.ident }} = tapa_stream_try_read({{ backend.dpi_port(arg.name) }}, stream_in_data_{{ arg.ident }}.data());
-  }
-  dut->{{ arg.valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
-{% if arg.axis %}
-  dut->{{ arg.last }} = stream_in_have_{{ arg.ident }} ? stream_in_data_{{ arg.ident }}[{{ arg.width_bytes }}] : 0;
-{% else %}
-  dut->{{ arg.last }} = 0;
-{% endif %}
-  if (stream_in_have_{{ arg.ident }}) {
-    std::memcpy(&dut->{{ arg.data }}, stream_in_data_{{ arg.ident }}.data(), {{ arg.width_bytes }});
-  }
-{% endfor %}
-{% endif %}
-  // Offer capacity before settling the DUT. Only tick() commits writes
+{% for arg in args.inputs -%}
+{% if hls %}  stream_in_{{ arg.ident }}.refill({{ backend.dpi_port(arg.name) }});
+  stream_in_{{ arg.ident }}.drive<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, dut->{{ arg.valid }});
+{% if let Some((data, valid)) = arg.peek %}  stream_in_{{ arg.ident }}.drive<{{ arg.payload_width_bits }}>(dut->{{ data }}, dut->{{ valid }});
+{% endif -%}
+{% else %}  stream_in_{{ arg.ident }}.drive({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
+          dut->{{ arg.valid }}, dut->{{ arg.last }}, {{ arg.axis }});
+{% endif -%}
+{% endfor %}  // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
   dut->{{ arg.ready }} = tapa_stream_can_write({{ backend.dpi_port(arg.name) }});

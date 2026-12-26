@@ -282,14 +282,15 @@ fn xsim_hls_stream_input_refills_without_bubble() {
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
     let tb = verilator(&hls_spec());
-    tb.require("stream_in_have_s = tapa_stream_istream_step(");
+    tb.require("have = tapa_stream_istream_step(port, consumed, frame.data());");
     let tick = tb.require("static void tick()");
     let settled = tick + tb[tick..].require("dut->eval();");
-    let sample = tb.require("stream_in_consumed_s = stream_in_have_s && dut->s_read;");
+    let sample = tb.require("stream_in_s.consumed = stream_in_s.have && dut->s_read;");
     let edge = tick + tb[tick..].require("dut->ap_clk = 1;");
     assert!(settled < sample && sample < edge, "{tb}");
     let service = &tb[tb.require("static void service_streams()")..];
-    assert!(service.contains("stream_in_consumed_s,"), "{tb}");
+    service.require("stream_in_s.refill(\"s\");");
+    service.require("stream_in_s.drive<32>(dut->s_dout, dut->s_empty_n);");
     assert!(!service.contains("&& dut->s_read"), "{tb}");
 }
 
@@ -398,15 +399,14 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     let tb = verilator(&vitis_spec());
     tb.require("bool tapa_stream_try_read(const char* port, uint8_t* out);");
-    tb.require("stream_in_have_s = tapa_stream_try_read(\"s\", stream_in_data_s.data());");
-    let consume = tb.require("if (stream_in_have_s && dut->s_TVALID && dut->s_TREADY) {");
+    tb.require("if (!have) have = tapa_stream_try_read(port, frame.data());");
+    tb.require("stream_in_s.drive(\"s\", dut->s_TDATA,");
+    tb.require("dut->s_TVALID, dut->s_TLAST, true);");
+    let consume = tb.require("if (stream_in_s.have && dut->s_TVALID && dut->s_TREADY) {");
     let settle = tb.require("dut->eval();");
     let edge = tb.require("dut->ap_clk = 1;");
     assert!(settle < consume && consume < edge, "{tb}");
-    assert!(
-        !tb.contains("stream_in_have_s = tapa_stream_istream_step("),
-        "{tb}"
-    );
+    assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
 
 #[test]
