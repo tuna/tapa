@@ -133,9 +133,8 @@ struct elem_io<vec_t<E, N, true>, Words> {
 // is acquired when a frame starts (position 0) and released when it fills
 // (position N * the stream element's words). The position is in words, so a
 // bulk walk of values narrower than an element keeps the boundary exactly.
-// The buffer's `data()` return type fixes the direction: `const int32*` for
-// an input frame, `int32*` for an output frame. With `released`, each
-// release counts there.
+// The port determines the direction. ADF can return a mutable pointer
+// even for input data. With `released`, each release counts there.
 template <typename Buffer, int N>
 struct frame_cursor {
   Buffer& buf_;
