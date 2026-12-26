@@ -19,7 +19,7 @@ use crate::device::model::{Boundary, Device};
 use crate::device::select;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{BankPlacement, ControlInterface, FloorGraph, MemoryInterface};
-use crate::partition::ilp::{resolve_strategy, Utilization, MAX_USAGE_LIMIT};
+use crate::partition::ilp::{select_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
 use crate::solver::{fingerprint::RecordingSolver, CbcSolver, SolveOpts, Solver};
@@ -89,7 +89,9 @@ pub struct PreparedPlan<'d> {
 
 impl<'d> PreparedPlan<'d> {
     pub fn new(device: &'d Device, graph: FloorGraph, mut options: PlanOptions) -> Self {
-        options.partition_strategy = resolve_strategy(&graph, device, options.partition_strategy);
+        if options.partition_strategy == PartitionStrategy::Auto {
+            options.partition_strategy = select_strategy(device, graph.placement_edges().len());
+        }
         let solve_opts = SolveOpts {
             time_limit: Some(Duration::from_secs(options.max_seconds)),
             threads: Some(options.threads),

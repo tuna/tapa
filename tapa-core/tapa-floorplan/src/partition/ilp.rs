@@ -182,28 +182,15 @@ fn check_nmu_supply(graph: &FloorGraph, device: &Device) -> Result<(), IlpError>
     Ok(())
 }
 
-pub(crate) fn resolve_strategy(
-    graph: &FloorGraph,
-    device: &Device,
-    requested: PartitionStrategy,
-) -> PartitionStrategy {
-    match requested {
-        PartitionStrategy::Auto => select_strategy(device, graph.placement_edges().len()),
-        explicit @ (PartitionStrategy::Flat | PartitionStrategy::MultiLevel) => explicit,
-    }
-}
-
 /// Automatic schedule heuristic, including its row-count test for medium-sized
 /// designs.
 #[must_use]
 pub(crate) fn select_strategy(device: &Device, edge_count: usize) -> PartitionStrategy {
     if device.cols == 1 || edge_count < FLAT_SCHEDULE_MAX_EDGE_COUNT {
-        return PartitionStrategy::Flat;
-    }
-    if edge_count > MULTILEVEL_SCHEDULE_EDGE_COUNT {
-        return PartitionStrategy::MultiLevel;
-    }
-    if device.rows >= MULTILEVEL_SCHEDULE_MIN_ROWS {
+        PartitionStrategy::Flat
+    } else if edge_count > MULTILEVEL_SCHEDULE_EDGE_COUNT
+        || device.rows >= MULTILEVEL_SCHEDULE_MIN_ROWS
+    {
         PartitionStrategy::MultiLevel
     } else {
         PartitionStrategy::Flat

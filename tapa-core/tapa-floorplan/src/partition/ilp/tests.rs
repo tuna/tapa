@@ -759,8 +759,12 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
 
     assert_eq!(graph.streams().len(), 300);
     assert_eq!(graph.placement_edges().len(), 1);
+    let options = crate::PlanOptions {
+        partition_strategy: Auto,
+        ..crate::PlanOptions::default()
+    };
     assert_eq!(
-        resolve_strategy(&graph, &device, Auto),
+        PreparedPlan::new(&device, graph, options).strategy(),
         Flat,
         "parallel FIFOs form one placement edge for schedule selection"
     );
