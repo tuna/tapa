@@ -25,31 +25,25 @@ module fifo_fwd #(
   reg [DATA_WIDTH-1:0] mem;
   reg                  is_mem_valid;
 
-  // If mem is valid, the FIFO is not empty and is full; if read, mem becomes
-  // invalid. If mem is not valid, the FIFO is not empty if and only if written
-  // and is not full; if written but not read, mem becomes valid.
+  wire read, write;
+  assign read  = if_read && if_read_ce;
+  assign write = if_write && if_write_ce;
 
-  assign if_empty_n = is_mem_valid || (if_write && if_write_ce);
+  // An empty FIFO can forward the new word directly to the reader.
+  assign if_empty_n = is_mem_valid || write;
   assign if_full_n  = !is_mem_valid;
   assign if_dout    = is_mem_valid ? mem : if_din;
 
   always @(posedge clk) begin
-    if (reset) begin
+    if (reset)
       is_mem_valid <= 1'b0;
-    end else begin
+    else begin
       if (is_mem_valid) begin
-        if (if_read && if_read_ce) begin
-          is_mem_valid <= 1'b0;
-        end
-      end else begin
-        if (if_write && if_write_ce && !(if_read && if_read_ce)) begin
-          is_mem_valid <= 1'b1;
-        end
-      end
-
-      if (if_write && if_write_ce && if_full_n) begin
+        if (read) is_mem_valid <= 1'b0;
+      end else if (write && !read)
+        is_mem_valid <= 1'b1;
+      if (write && if_full_n)
         mem <= if_din;
-      end
     end
   end
 
