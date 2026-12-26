@@ -92,11 +92,6 @@ std::string slot_path(const invoke_slot& slot, const char* function = nullptr) {
 
 }  // namespace
 
-void schedule(bool detach, const std::function<void()>& f,
-              const invoke_slot* slot) {
-  submit(detach, f, slot);
-}
-
 void submit(bool detach, std::function<void()> body, const invoke_slot* slot) {
   const auto& parent = *current_instance;
   instance self;
@@ -535,14 +530,16 @@ void kernel_run::execute(int bound_args,
   }
 }
 
-// Killed via SIGINT when tapa::invoke synchronous kernel is running.
-frt::Instance* frt_sync_kernel_instance = nullptr;
-extern "C" void kill_frt_sync_kernel(int) {
+// Only the synchronous kernel scope installs the handler and owns its device.
+static frt::Instance* frt_sync_kernel_instance = nullptr;
+extern "C" {
+static void kill_frt_sync_kernel(int) {
   if (frt_sync_kernel_instance) {
     frt_sync_kernel_instance->Kill();
     frt_sync_kernel_instance = nullptr;
   }
   exit(EXIT_FAILURE);
+}
 }
 
 synchronous_kernel::synchronous_kernel(const std::string& bitstream)
