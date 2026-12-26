@@ -38,8 +38,8 @@ namespace {
 
 // Each fixture puts the statement under test last in the named function.
 // Check it before Clang releases the source manager and token recording.
-using Check = llvm::function_ref<void(const clang::FunctionDecl&,
-                                      const clang::Stmt&, MacroSplices&)>;
+using Check = llvm::function_ref<void(
+    const clang::FunctionDecl&, const clang::Stmt&, const TokenRecording&)>;
 bool RunRecorded(const std::string& code, const char* name, Check check,
                  const std::vector<std::string>& args = {"-std=c++17"}) {
   std::optional<TokenRecorder> recorder;
@@ -58,8 +58,7 @@ bool RunRecorded(const std::string& code, const char* name, Check check,
             llvm::dyn_cast_or_null<clang::CompoundStmt>(task->getBody());
         ASSERT_NE(body, nullptr);
         ASSERT_FALSE(body->body_empty());
-        MacroSplices splices(recorder->Consume());
-        check(*task, *body->body_back(), splices);
+        check(*task, *body->body_back(), recorder->Consume());
         visited = true;
       });
   return parsed && visited;
@@ -77,7 +76,7 @@ std::string Spelling(const clang::FunctionDecl& task,
 // `[[tapa::pipeline]]` pragma lowers into, nested inside a user macro the
 // way FOR_EACH nests NOT_EOT.
 using LoopCheck = llvm::function_ref<void(
-    const clang::FunctionDecl&, const clang::ForStmt&, MacroSplices&)>;
+    const clang::FunctionDecl&, const clang::ForStmt&, const TokenRecording&)>;
 bool RunLoop(LoopCheck check, const std::string& before = {},
              const std::vector<std::string>& args = {"-std=c++17"}) {
   const std::string code = R"tapa(
@@ -99,11 +98,11 @@ void Task(Fifo& fifo) {
 )tapa";
   return RunRecorded(
       code, "Task",
-      [&](const auto& task, const auto& stmt, auto& splices) {
+      [&](const auto& task, const auto& stmt, const auto& recording) {
         const auto* loop = llvm::dyn_cast<clang::ForStmt>(&stmt);
         ASSERT_NE(loop, nullptr);
         ASSERT_TRUE(loop->getBeginLoc().isMacroID());
-        check(task, *loop, splices);
+        check(task, *loop, recording);
       },
       args);
 }
@@ -117,10 +116,10 @@ constexpr char kForEachExpansion[] =
 // spelling, and the recorded expansion carries the whole for+if.
 TEST(ExpansionSplice, OutermostInvocationOfNestedMacroIsTheUserOne) {
   const bool parsed =
-      RunLoop([](const auto& task, const auto& loop, auto& splices) {
+      RunLoop([](const auto& task, const auto& loop, const auto& recording) {
         std::string why;
-        auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
-        ASSERT_NE(splice, nullptr) << why;
+        auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+        ASSERT_TRUE(splice) << why;
         EXPECT_TRUE(splice->invocation().getBegin().isFileID());
         EXPECT_EQ(Spelling(task, *splice), "FOR_EACH(fifo)");
         EXPECT_EQ(splice->Render(), kForEachExpansion);
@@ -131,25 +130,26 @@ TEST(ExpansionSplice, OutermostInvocationOfNestedMacroIsTheUserOne) {
 // The three edit shapes on token slots: an insert before a token, an
 // insert after a token, and a replacement dropping a token range.
 TEST(ExpansionSplice, TokenSlotEditsRenderDeterministically) {
-  const bool parsed = RunLoop([](const auto&, const auto& loop, auto& splices) {
-    ASSERT_NE(loop.getBody(), nullptr);
-    const auto body = loop.getBody()->getBeginLoc();
-    std::string why;
-    auto* splice = splices.SpliceFor(body, &why);
-    ASSERT_NE(splice, nullptr) << why;
-    ASSERT_TRUE(
-        splice->Apply(SpliceEdit::kBefore, body, "_Pragma(\"one\")", &why))
-        << why;
-    ASSERT_TRUE(splice->Apply(SpliceEdit::kAfter, body, "/*after*/", &why))
-        << why;
-    const auto condition = loop.getCond()->getSourceRange();
-    ASSERT_TRUE(splice->Apply(SpliceEdit::kReplace, condition, "c", &why))
-        << why;
-    EXPECT_EQ(splice->Render(),
-              "for ( bool valid_fifo ; c ; ) "
-              "_Pragma(\"one\") if /*after*/ ( valid_fifo )")
-        << "slot edits compose in arrival order";
-  });
+  const bool parsed =
+      RunLoop([](const auto&, const auto& loop, const auto& recording) {
+        ASSERT_NE(loop.getBody(), nullptr);
+        const auto body = loop.getBody()->getBeginLoc();
+        std::string why;
+        auto splice = recording.SpliceFor(body, &why);
+        ASSERT_TRUE(splice) << why;
+        ASSERT_TRUE(
+            splice->Apply(SpliceEdit::kBefore, body, "_Pragma(\"one\")", &why))
+            << why;
+        ASSERT_TRUE(splice->Apply(SpliceEdit::kAfter, body, "/*after*/", &why))
+            << why;
+        const auto condition = loop.getCond()->getSourceRange();
+        ASSERT_TRUE(splice->Apply(SpliceEdit::kReplace, condition, "c", &why))
+            << why;
+        EXPECT_EQ(splice->Render(),
+                  "for ( bool valid_fifo ; c ; ) "
+                  "_Pragma(\"one\") if /*after*/ ( valid_fifo )")
+            << "slot edits compose in arrival order";
+      });
   EXPECT_TRUE(parsed);
 }
 
@@ -158,10 +158,10 @@ TEST(ExpansionSplice, TokenSlotEditsRenderDeterministically) {
 // still composes.
 TEST(ExpansionSplice, OverlappingReplacementsAreRejected) {
   CollectingDiagConsumer diags;
-  RunLoop([&](const auto& task, const auto& loop, auto& splices) {
+  RunLoop([&](const auto& task, const auto& loop, const auto& recording) {
     auto& ctx = task.getASTContext();
     ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
-    EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &splices.recording());
+    EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &recording);
     edits.Describe("loop condition");
     const auto* cond = loop.getCond();
     EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));
@@ -184,11 +184,11 @@ TEST(ExpansionSplice, OverlappingReplacementsAreRejected) {
 // the edit is rejected, never silently mapped onto the nearest token.
 TEST(ExpansionSplice, AnchorsOutsideTheInvocationAreRejected) {
   const bool parsed = RunLoop(
-      [](const auto& task, const auto& loop, auto& splices) {
+      [](const auto& task, const auto& loop, const auto& recording) {
         // The enclosing function begins and ends outside the invocation.
         std::string why;
-        auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
-        ASSERT_NE(splice, nullptr) << why;
+        auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+        ASSERT_TRUE(splice) << why;
         EXPECT_FALSE(
             splice->Apply(SpliceEdit::kBefore, task.getBeginLoc(), "x", &why));
         EXPECT_FALSE(
@@ -219,7 +219,8 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 }
 )tapa";
   const bool parsed = RunRecorded(
-      code, "Top", [](const auto& task, const auto& stmt, auto& splices) {
+      code, "Top",
+      [](const auto& task, const auto& stmt, const auto& recording) {
         const auto* expr = llvm::dyn_cast<clang::Expr>(&stmt);
         ASSERT_NE(expr, nullptr);
         const auto* invoke =
@@ -228,8 +229,8 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
         const auto callee = invoke->getExprLoc();
         ASSERT_TRUE(callee.isMacroID());
         std::string why;
-        auto* splice = splices.SpliceFor(callee, &why);
-        ASSERT_NE(splice, nullptr) << why;
+        auto splice = recording.SpliceFor(callee, &why);
+        ASSERT_TRUE(splice) << why;
         EXPECT_EQ(Spelling(task, *splice), "INVOKE_CONSUME(q, c, n)");
         ASSERT_TRUE(
             splice->Apply(SpliceEdit::kBefore, callee, "/*rewritten*/", &why))
@@ -246,10 +247,10 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 // renders byte-identically, which is what the shared-header byte-identity
 // tripwire needs to hold.
 TEST(ExpansionSplice, RenderIsIdenticalAcrossParsesOfOneHeader) {
-  const auto check = [](const auto&, const auto& loop, auto& splices) {
+  const auto check = [](const auto&, const auto& loop, const auto& recording) {
     std::string why;
-    auto* splice = splices.SpliceFor(loop.getBeginLoc(), &why);
-    ASSERT_NE(splice, nullptr) << why;
+    auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+    ASSERT_TRUE(splice) << why;
     EXPECT_EQ(splice->Render(), kForEachExpansion);
   };
   EXPECT_TRUE(RunLoop(check));

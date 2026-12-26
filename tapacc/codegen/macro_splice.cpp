@@ -175,31 +175,29 @@ std::string ExpansionSplice::Render() const {
 
 // ── The TU's splices ──────────────────────────────────────────────────────
 
-ExpansionSplice* MacroSplices::SpliceFor(clang::SourceLocation loc,
-                                         std::string* why) {
-  const auto& sm = input_.tokens.sourceManager();
+std::optional<ExpansionSplice> TokenRecording::SpliceFor(
+    clang::SourceLocation loc, std::string* why) const {
+  const auto& sm = tokens.sourceManager();
   const auto key = sm.getExpansionLoc(loc);
-  const auto it = splices_.find(key);
-  if (it != splices_.end()) return &it->second;
-  const auto expansion = input_.ExpansionAt(key);
+  const auto expansion = ExpansionAt(key);
   if (!expansion || expansion->Expanded.empty()) {
     *why = "the token stream records no expansion for its invocation";
-    return nullptr;
+    return std::nullopt;
   }
   const auto invocation = clang::CharSourceRange::getTokenRange(
       key, expansion->Spelled.back().location());
   ExpansionSplice splice(sm, invocation, expansion->Expanded);
   for (const auto& [site, pragma] :
-       llvm::make_range(input_.pragmas.equal_range(key))) {
+       llvm::make_range(pragmas.equal_range(key))) {
     if (!pragma.text) {
       *why =
           "its expansion carries a _Pragma that a rendered expansion "
           "cannot reproduce";
-      return nullptr;
+      return std::nullopt;
     }
     splice.KeepPragma(pragma.loc, *pragma.text);
   }
-  return &splices_.emplace(key, std::move(splice)).first->second;
+  return splice;
 }
 
 }  // namespace tapa::cc

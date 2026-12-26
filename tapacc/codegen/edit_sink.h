@@ -103,7 +103,7 @@ class EditSink {
   const auto& buffers() const { return buffers_; }
   void FlushMacroSplices();
   llvm::ArrayRef<clang::SourceRange> SkippedRanges() const {
-    if (splices_) return splices_->recording().skipped;
+    if (recording_) return recording_->skipped;
     return {};
   }
 
@@ -149,6 +149,7 @@ class EditSink {
   // The splice a macro-owned location composes into; nullptr after
   // reporting the precise reason.
   ExpansionSplice* MacroSide(clang::SourceLocation loc);
+  auto EditedMacros(clang::SourceRange range = {}) const;
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
   bool Replace(clang::CharSourceRange range, llvm::StringRef text);
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
@@ -159,7 +160,8 @@ class EditSink {
 
   clang::ASTContext& ctx_;
   clang::Rewriter rewriter_;
-  std::optional<MacroSplices> splices_;
+  const TokenRecording* recording_;
+  std::map<clang::SourceLocation, ExpansionSplice> splices_;
   std::map<std::string, TreeFileBuffer> buffers_;
   // All inclusions of a mirrored file point to the same buffer. A scratch
   // variant tracks its one allowed FileID without emitting line markers.

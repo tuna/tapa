@@ -189,8 +189,9 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
 
 EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
                    const TokenRecording* recording)
-    : ctx_(ctx), rewriter_(ctx.getSourceManager(), ctx.getLangOpts()) {
-  if (recording) splices_.emplace(*recording);
+    : ctx_(ctx),
+      rewriter_(ctx.getSourceManager(), ctx.getLangOpts()),
+      recording_(recording) {
   for (auto& [path, ids] : files) {
     auto& buffer = buffers_.try_emplace(path, rewriter_, std::move(ids), path)
                        .first->second;
@@ -201,9 +202,8 @@ EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
 EditSink::EditSink(const EditSink& original, clang::FileID file)
     : ctx_(original.ctx_),
       rewriter_(ctx_.getSourceManager(), ctx_.getLangOpts()),
-      buffers_by_file_{{file, nullptr}} {
-  if (original.splices_) splices_.emplace(original.splices_->Scratch());
-}
+      recording_(original.recording_),
+      buffers_by_file_{{file, nullptr}} {}
 
 TreeFileBuffer* EditSink::BufferForPath(const std::string& path) {
   const auto it = buffers_.find(path);
@@ -216,9 +216,23 @@ TreeFileBuffer* EditSink::BufferForLocation(clang::SourceLocation loc) {
   return it == buffers_by_file_.end() ? nullptr : it->second;
 }
 
+auto EditSink::EditedMacros(clang::SourceRange range) const {
+  // A signature needs only invocations starting inside its file range.
+  // Raw locations are ordered within a FileID. The final flush visits all.
+  auto first = splices_.begin(), last = splices_.end();
+  const auto begin = range.getBegin(), end = range.getEnd();
+  if (range.isValid() && begin <= end &&
+      getSourceMgr().isWrittenInSameFile(begin, end)) {
+    first = splices_.lower_bound(begin);
+    last = splices_.upper_bound(end);
+  }
+  return llvm::make_filter_range(
+      llvm::make_range(first, last),
+      [](const auto& entry) { return entry.second.has_edits(); });
+}
+
 void EditSink::FlushMacroSplices() {
-  if (!splices_) return;
-  for (const auto& [begin, splice] : splices_->Edited()) {
+  for (const auto& [begin, splice] : EditedMacros()) {
     // An unmirrored spelling file was rejected when its edits arrived.
     if (auto* buffer = BufferForLocation(begin))
       buffer->ReplaceWithLineResnap(splice.invocation(), splice.Render());
@@ -239,20 +253,24 @@ bool EditSink::Mirrored(clang::SourceLocation loc) {
 // The splice a macro-owned edit at `loc` composes into. The residual
 // impossible cases each get one precise diagnostic.
 ExpansionSplice* EditSink::MacroSide(clang::SourceLocation loc) {
-  if (!splices_) {
+  if (!recording_) {
     ErrorAt(ctx_, loc,
             "cannot rewrite %0 inside a macro expansion: this run "
             "recorded no token stream to expand it through")
         << construct_;
     return nullptr;
   }
+  const auto key = getSourceMgr().getExpansionLoc(loc);
+  const auto it = splices_.lower_bound(key);
+  if (it != splices_.end() && it->first == key) return &it->second;
   std::string why;
-  ExpansionSplice* splice = splices_->SpliceFor(loc, &why);
-  if (splice == nullptr) {
+  auto splice = recording_->SpliceFor(key, &why);
+  if (!splice) {
     ReportSpliceReject(loc, why);
     return nullptr;
   }
-  return Mirrored(splice->invocation().getBegin()) ? splice : nullptr;
+  if (!Mirrored(key)) return nullptr;
+  return &splices_.emplace_hint(it, key, std::move(*splice))->second;
 }
 
 bool EditSink::CanRewrite(clang::SourceRange range) {
@@ -295,14 +313,13 @@ bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
 
 TokenView EditSink::TokensAt(clang::SourceLocation loc, bool expanded) {
   const auto& sm = getSourceMgr();
-  if (expanded && splices_)
-    return {splices_->recording().tokens.expandedTokens(), sm};
+  if (expanded && recording_) return {recording_->tokens.expandedTokens(), sm};
   if (loc.isMacroID()) {
     if (auto* splice = MacroSide(loc)) return splice->tokens();
     return {{}, sm};
   }
   const auto file = sm.getFileID(loc);
-  if (splices_) return {splices_->recording().tokens.spelledTokens(file), sm};
+  if (recording_) return {recording_->tokens.spelledTokens(file), sm};
   // A run without a preprocessor recording still edits file source.
   auto [it, inserted] = unrecorded_.try_emplace(file);
   if (inserted) it->second = clang::syntax::tokenize(file, sm, getLangOpts());
@@ -363,7 +380,8 @@ std::string EditSink::getRewrittenText(clang::SourceRange range) const {
 }
 
 std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
-  if (!splices_ || !range.getBegin().isFileID() || !range.getEnd().isFileID()) {
+  if (!recording_ || !range.getBegin().isFileID() ||
+      !range.getEnd().isFileID()) {
     return rewriter_.getRewrittenText(range);
   }
   // Until the final flush, a guard's signature stub must read edited
@@ -373,7 +391,7 @@ std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
   const auto end = clang::Lexer::getAsCharRange(range, sm, lang).getEnd();
   auto cursor = range.getBegin();
   std::string text;
-  for (const auto& [begin, splice] : splices_->Edited({cursor, end})) {
+  for (const auto& [begin, splice] : EditedMacros({cursor, end})) {
     const auto invocation_end =
         clang::Lexer::getAsCharRange(splice.invocation(), sm, lang).getEnd();
     if (!sm.isWrittenInSameFile(begin, cursor) ||
@@ -391,10 +409,10 @@ std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
 
 clang::CharSourceRange EditSink::SpelledRange(clang::SourceRange range) const {
   const auto& sm = getSourceMgr();
-  if (splices_ && range.getEnd().isMacroID()) {
+  if (recording_ && range.getEnd().isMacroID()) {
     // A guard may end in the prefix of a splice covering several helpers.
-    if (auto expansion = splices_->recording().ExpansionAt(
-            sm.getExpansionLoc(range.getEnd())))
+    if (auto expansion =
+            recording_->ExpansionAt(sm.getExpansionLoc(range.getEnd())))
       return clang::CharSourceRange::getTokenRange(
           sm.getExpansionLoc(range.getBegin()),
           expansion->Spelled.back().location());

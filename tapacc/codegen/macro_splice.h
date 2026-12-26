@@ -12,7 +12,6 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -39,6 +38,8 @@ struct ExpansionPragma {
   std::optional<std::string> text;
 };
 
+class ExpansionSplice;
+
 // One completed parse. Source edits and scratch variants borrow this
 // recording while the TU and its source manager are alive. A multimap
 // retains the encounter order within each outermost invocation.
@@ -53,6 +54,10 @@ struct TokenRecording {
     const auto* first = tokens.spelledTokenContaining(begin);
     return first ? tokens.expansionStartingAt(first) : std::nullopt;
   }
+
+  // Start a fresh splice of the outermost invocation containing loc.
+  std::optional<ExpansionSplice> SpliceFor(clang::SourceLocation loc,
+                                           std::string* why) const;
 };
 
 struct RecordedDirectives;
@@ -119,45 +124,6 @@ class ExpansionSplice {
   std::map<size_t, std::string> pragmas_;
   llvm::SmallVector<bool, 8> replaced_;
   bool edited_ = false;
-};
-
-// Every splice of one TU, one per rewritten invocation, keyed by its spelled
-// invocation begin. Creating a splice for an invocation the token buffer
-// holds no mapping of is the residual impossible case and fails.
-class MacroSplices {
- public:
-  explicit MacroSplices(const TokenRecording& input) : input_(input) {}
-
-  // The splice owning `loc` (a macro location), creating it on first sight.
-  // Nullptr and a precise `why` when the invocation has no recorded
-  // expansion.
-  ExpansionSplice* SpliceFor(clang::SourceLocation loc, std::string* why);
-
-  const TokenRecording& recording() const { return input_; }
-
-  // Scratch rewrites share the same recording, never each other's edits.
-  MacroSplices Scratch() const { return MacroSplices(input_); }
-
-  // A signature needs only invocations starting inside its file range.
-  // Raw source locations are ordered within a FileID. The final flush
-  // visits every edited invocation, including those in other files.
-  auto Edited(clang::SourceRange range = {}) const {
-    auto first = splices_.begin(), last = splices_.end();
-    const auto begin = range.getBegin(), end = range.getEnd();
-    if (range.isValid() &&
-        input_.tokens.sourceManager().isWrittenInSameFile(begin, end) &&
-        begin <= end) {
-      first = splices_.lower_bound(begin);
-      last = splices_.upper_bound(end);
-    }
-    return llvm::make_filter_range(
-        llvm::make_range(first, last),
-        [](const auto& entry) { return entry.second.has_edits(); });
-  }
-
- private:
-  const TokenRecording& input_;
-  std::map<clang::SourceLocation, ExpansionSplice> splices_;
 };
 
 }  // namespace tapa::cc
