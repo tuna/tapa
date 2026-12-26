@@ -11,37 +11,24 @@ module tapa_control_pipeline #(
 );
   wire [WIDTH-1:0] body_data [0:BODY_LEVEL];
 
-  (* keep_hierarchy = "yes" *)
-  tapa_control_pipeline_stage #(
-    .WIDTH(WIDTH)
-  ) TAPA_HS_HEAD (
-    .clk(clk),
-    .in_data(in_data),
-    .out_data(body_data[0])
-  );
+  // Head and Tail are present even when the route has no Body slots.
+  // XDC matches the instance names below.
+`define TAPA_CONTROL_STAGE(INSTANCE, SOURCE, SINK) \
+  (* keep_hierarchy = "yes" *) \
+  tapa_control_pipeline_stage #(.WIDTH(WIDTH)) INSTANCE ( \
+    .clk(clk), .in_data(SOURCE), .out_data(SINK) \
+  )
+  `TAPA_CONTROL_STAGE(TAPA_HS_HEAD, in_data, body_data[0]);
 
   genvar i;
   generate
     for (i = 0; i < BODY_LEVEL; i = i + 1) begin : TAPA_HS_BODY
-      (* keep_hierarchy = "yes" *)
-      tapa_control_pipeline_stage #(
-        .WIDTH(WIDTH)
-      ) TAPA_HS_BODY_REG (
-        .clk(clk),
-        .in_data(body_data[i]),
-        .out_data(body_data[i+1])
-      );
+      `TAPA_CONTROL_STAGE(TAPA_HS_BODY_REG, body_data[i], body_data[i+1]);
     end
   endgenerate
 
-  (* keep_hierarchy = "yes" *)
-  tapa_control_pipeline_stage #(
-    .WIDTH(WIDTH)
-  ) TAPA_HS_TAIL (
-    .clk(clk),
-    .in_data(body_data[BODY_LEVEL]),
-    .out_data(out_data)
-  );
+  `TAPA_CONTROL_STAGE(TAPA_HS_TAIL, body_data[BODY_LEVEL], out_data);
+`undef TAPA_CONTROL_STAGE
 endmodule
 
 module tapa_control_pipeline_stage #(
