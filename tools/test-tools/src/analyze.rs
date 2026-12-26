@@ -11,129 +11,77 @@ const VALID_PORT_CATS: &[&str] = &[
 ];
 const VALID_LEVELS: &[&str] = &["upper", "lower"];
 
-struct AnalyzeApp {
-    name: &'static str,
-    /// The kernel translation units, one `analyze --input` each.
-    sources: &'static [&'static str],
-    top: &'static str,
-    expected_tasks: &'static [&'static str],
-    requires_vendor: bool,
-    /// Extra `--cflags` values appended after the standard include flags.
-    /// An `-I` flag carries a workspace-relative dir, resolved at runtime.
-    extra_cflags: &'static [&'static str],
-}
-
-const ANALYZE_APPS: &[AnalyzeApp] = &[
-    AnalyzeApp {
-        name: "vadd",
-        sources: &["tests/apps/vadd/vadd.cpp"],
-        top: "VecAdd",
-        expected_tasks: VADD_TASKS,
-        requires_vendor: false,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "bandwidth",
-        sources: &["tests/apps/bandwidth/bandwidth.cpp"],
-        top: "Bandwidth",
-        expected_tasks: &["Bandwidth"],
-        requires_vendor: true,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "cannon",
-        sources: &["tests/apps/cannon/cannon.cpp"],
-        top: "Cannon",
-        expected_tasks: &["Cannon", "Gather", "ProcElem", "Scatter"],
-        requires_vendor: false,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "gemv",
-        sources: &["tests/apps/gemv/gemv.cpp"],
-        top: "Gemv",
-        expected_tasks: &["Gemv"],
-        requires_vendor: true,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "graph",
-        sources: &["tests/apps/graph/graph.cpp"],
-        top: "Graph",
-        expected_tasks: &["Graph", "Control", "ProcElem", "UpdateHandler"],
-        requires_vendor: false,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "jacobi",
-        sources: &["tests/apps/jacobi/jacobi.cpp"],
-        top: "Jacobi",
-        expected_tasks: &["Jacobi", "Mmap2Stream", "Stream2Mmap"],
-        requires_vendor: false,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "network",
-        sources: &["tests/apps/network/network.cpp"],
-        top: "Network",
-        expected_tasks: &["Network", "Consume", "Produce", "Switch2x2"],
-        requires_vendor: false,
-        extra_cflags: &[],
-    },
-    AnalyzeApp {
-        name: "multi-file",
-        sources: &[
-            "tests/functional/multi-file/a.cpp",
-            "tests/functional/multi-file/b.cpp",
-        ],
-        top: "MultiFileTop",
-        // The last key is the Combine<float> instantiation; tapacc keys
-        // template tasks by their mangled name.
-        expected_tasks: &[
-            "MultiFileTop",
-            "Produce",
-            "Consume",
-            "tapa_mangled_Z7CombineIfEvRN4tapa7istreamIT_EES4_RNS0_7ostreamIS2_EEm",
-        ],
-        requires_vendor: false,
-        extra_cflags: &["-Itests/functional/multi-file-ext"],
-    },
+// Each task list starts with the top. Only two single-file kernels need
+// vendor headers. All use the same test application directory layout.
+const APPS: &[(&str, &[&str], bool)] = &[
+    ("vadd", VADD_TASKS, false),
+    ("bandwidth", &["Bandwidth"], true),
+    (
+        "cannon",
+        &["Cannon", "Gather", "ProcElem", "Scatter"],
+        false,
+    ),
+    ("gemv", &["Gemv"], true),
+    (
+        "graph",
+        &["Graph", "Control", "ProcElem", "UpdateHandler"],
+        false,
+    ),
+    ("jacobi", &["Jacobi", "Mmap2Stream", "Stream2Mmap"], false),
+    (
+        "network",
+        &["Network", "Consume", "Produce", "Switch2x2"],
+        false,
+    ),
 ];
 
 pub fn analyze_smoke() -> Result<()> {
-    let tapa = workspace_path("tapa-core/tapa");
-    let tapa_lib = workspace_path("tapa-lib");
     let has_vendor = env::var_os("XILINX_HLS").is_some() || env::var_os("XILINX_VITIS").is_some();
-
-    for app in ANALYZE_APPS {
-        if app.requires_vendor && !has_vendor {
-            eprintln!("SKIP {}: requires Vitis HLS vendor headers", app.name);
+    for &(name, tasks, requires_vendor) in APPS {
+        if requires_vendor && !has_vendor {
+            eprintln!("SKIP {name}: requires Vitis HLS vendor headers");
             continue;
         }
-        run_analyze_app(app, &tapa, &tapa_lib)?;
+        let source = format!("tests/apps/{name}/{name}.cpp");
+        run_analyze_app(name, tasks, &[&source], &[])?;
     }
-    Ok(())
+    run_analyze_app(
+        "multi-file",
+        &[
+            "MultiFileTop",
+            "Produce",
+            "Consume",
+            // The key names the Combine<float> instantiation.
+            "tapa_mangled_Z7CombineIfEvRN4tapa7istreamIT_EES4_RNS0_7ostreamIS2_EEm",
+        ],
+        &[
+            "tests/functional/multi-file/a.cpp",
+            "tests/functional/multi-file/b.cpp",
+        ],
+        &["-Itests/functional/multi-file-ext"],
+    )
 }
 
-fn run_analyze_app(app: &AnalyzeApp, tapa: &Path, tapa_lib: &Path) -> Result<()> {
-    let sources: Vec<_> = app
-        .sources
-        .iter()
-        .map(|source| workspace_path(source))
-        .collect();
+fn run_analyze_app(
+    name: &str,
+    tasks: &[&str],
+    inputs: &[&str],
+    extra_cflags: &[&str],
+) -> Result<()> {
+    let sources: Vec<_> = inputs.iter().map(|source| workspace_path(source)).collect();
     for source in &sources {
         require_file(source)?;
     }
     let source_dir = sources
         .first()
         .and_then(|source| source.parent())
-        .ok_or_else(|| format!("{}: source has no parent", app.name))?;
+        .ok_or_else(|| format!("{name}: source has no parent"))?;
 
     let mut cflags = vec![
         format!("-I{}", source_dir.display()),
-        format!("-I{}", tapa_lib.display()),
+        format!("-I{}", workspace_path("tapa-lib").display()),
     ];
-    for flag in app.extra_cflags {
+    for flag in extra_cflags {
         let value = match flag.strip_prefix("-I") {
             Some(dir) => format!("-I{}", workspace_path(dir).display()),
             None => (*flag).to_string(),
@@ -141,17 +89,16 @@ fn run_analyze_app(app: &AnalyzeApp, tapa: &Path, tapa_lib: &Path) -> Result<()>
         cflags.push(value);
     }
     let (work_dir, output) = run_analyze(
-        tapa,
-        &format!("tapa-analyze-{}-", app.name),
-        app.top,
+        &workspace_path("tapa-core/tapa"),
+        &format!("tapa-analyze-{name}-"),
+        tasks[0],
         &sources,
         &cflags,
     )?;
 
     if !output.status.success() {
         return Err(format!(
-            "tapa analyze failed for {}\nstdout:\n{}\nstderr:\n{}",
-            app.name,
+            "tapa analyze failed for {name}\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ));
@@ -168,39 +115,41 @@ fn run_analyze_app(app: &AnalyzeApp, tapa: &Path, tapa_lib: &Path) -> Result<()>
     let state = read_json(&state_path)?;
     let graph = state
         .get("graph")
-        .ok_or_else(|| format!("{}: tapa.json missing 'graph'", app.name))?;
-    validate_graph(graph, work_dir.path(), app)
+        .ok_or_else(|| format!("{name}: tapa.json missing 'graph'"))?;
+    validate_graph(graph, work_dir.path(), name, tasks)
 }
 
-fn validate_graph(graph: &JsonValue, work_dir: &Path, app: &AnalyzeApp) -> Result<()> {
+fn validate_graph(
+    graph: &JsonValue,
+    work_dir: &Path,
+    name: &str,
+    expected_tasks: &[&str],
+) -> Result<()> {
     let tasks = graph
         .get("tasks")
         .and_then(JsonValue::as_object)
-        .ok_or_else(|| format!("{}: tapa.json graph missing object 'tasks'", app.name))?;
+        .ok_or_else(|| format!("{name}: tapa.json graph missing object 'tasks'"))?;
     if tasks.is_empty() {
-        return Err(format!("{}: graph contains no tasks", app.name));
+        return Err(format!("{name}: graph contains no tasks"));
     }
-    for expected in app.expected_tasks {
+    for expected in expected_tasks {
         if !tasks.contains_key(*expected) {
             let found: Vec<&String> = tasks.keys().collect();
             return Err(format!(
-                "{}: expected task '{expected}' not found; found {found:?}",
-                app.name
+                "{name}: expected task '{expected}' not found; found {found:?}"
             ));
         }
     }
     for (task_name, task) in tasks {
-        validate_task(task, task_name, work_dir, app.name)?;
+        validate_task(task, task_name, work_dir, name)?;
     }
+    let top = expected_tasks[0];
     let top_level = tasks
-        .get(app.top)
+        .get(top)
         .and_then(|task| task.get("level"))
         .and_then(JsonValue::as_str);
     if top_level != Some("upper") {
-        return Err(format!(
-            "{}: top task '{}' should be upper-level",
-            app.name, app.top
-        ));
+        return Err(format!("{name}: top task '{top}' should be upper-level"));
     }
     Ok(())
 }
