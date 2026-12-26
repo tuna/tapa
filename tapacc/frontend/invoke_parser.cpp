@@ -281,7 +281,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
         name_error = name ? &kInvalidUtf8 : &kUnbound;
       name.reset();
     }
-    // invoke.inc appends a replica suffix when the array extent exceeds
+    // The builder appends a replica suffix when the array extent exceeds
     // one, even when the first character is a null.
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
       name.reset();

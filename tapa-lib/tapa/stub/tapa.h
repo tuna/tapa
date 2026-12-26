@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "tapa/base/invoke.h"
 #include "tapa/base/tapa.h"
 
 #include "tapa/stub/axis.h"
@@ -11,6 +12,5 @@
 #include "tapa/stub/logging.h"
 #include "tapa/stub/mmap.h"
 #include "tapa/stub/stream.h"
-#include "tapa/stub/task.h"
 #include "tapa/stub/util.h"
 #include "tapa/stub/vec.h"

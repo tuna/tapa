@@ -3,10 +3,17 @@
 // RapidStream Contributor License Agreement.
 
 #include <cstdint>
+#include <type_traits>
 
 #include <tapa.h>
 
 #include "vadd.h"
+
+// A type selected with these traits must declare the same ports in the
+// host program, the task graph and the synthesized kernel.
+static_assert(!std::is_copy_constructible<tapa::task>::value &&
+                  !std::is_copy_constructible<tapa::executable>::value,
+              "task builders and executable overrides have unique owners");
 
 void Add(tapa::istream<float>& a, tapa::istream<float>& b,
          tapa::ostream<float>& c, uint64_t n) {

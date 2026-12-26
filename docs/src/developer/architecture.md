@@ -734,6 +734,12 @@ The C++ public API lives in `tapa-lib`. For host execution, it uses the `frt`
 C ABI for artifact-specific execution while retaining the same task, stream,
 and mmap interfaces for software simulation.
 
+The analyzer, host and HLS headers share the `task` and `executable`
+declarations in `tapa/base/invoke.h`. Template selection can affect a port
+type, so the same copy restrictions apply in all three builds. Only the
+host creates a scheduling scope and uses the enclosing function name for
+stream logs.
+
 The host headers and library share private C++ types for recording task
 calls. Use both from the same TAPA build. After an upgrade, recompile all
 host and kernel objects linked into the executable and relink it.

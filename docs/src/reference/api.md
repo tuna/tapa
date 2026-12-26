@@ -57,6 +57,7 @@ struct task {
 };
 ```
 
+A `tapa::task` cannot be copied or moved. Chain calls on the same object.
 For synthesis, pass the task function itself as `func`. Declaring a task
 `noexcept` leaves its ports and scheduling unchanged.
 
@@ -123,6 +124,8 @@ empty path selects software simulation. A nonempty `.xo` or `.zip` starts
 fast cosimulation; an `.xclbin` requests XRT execution. Parallel RTL
 emulation uses XO or ZIP archives because the XRT path does not accept the
 external stream ports used to connect those kernel instances.
+Construct the `tapa::executable` directly in the call. It cannot be copied
+or moved.
 
 ```cpp
 class executable {

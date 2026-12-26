@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "tapa/base/task.h"
+#include "tapa/base/invoke.h"
 
 #include "tapa/host/coroutine.h"
 #include "tapa/host/logging.h"
@@ -446,59 +446,28 @@ struct invoker {
 
 }  // namespace internal
 
-/// Overrides the executable target for @c tapa::task::invoke.
-class executable {
- public:
-  explicit executable(std::string path) : path_(std::move(path)) {}
-
-  // Not copyable or movable.
-  executable(const executable& other) = delete;
-  executable& operator=(const executable& other) = delete;
-
- private:
-  friend struct task;
-  const std::string path_;
-};
-
-/// Parent task that instantiates and joins/detaches child task instances.
-struct task {
-  /// @p function is the body making this task's invokes, which places the
-  /// instances it makes in the design (see the stream log names).
-  explicit task(const char* function = __builtin_FUNCTION());
-  ~task();
-
-  task(const task&) = delete;
-  task& operator=(const task&) = delete;
-
-#include "tapa/base/invoke.inc"
-
-  /// Host-only invoke with @c executable to override execution target.
-  /// Must be called before any direct @c tapa::stream reader/writer.
-  template <typename Func, typename... Args>
-  task& invoke(Func&& func, executable exe, Args&&... args) {
-    if (exe.path_.empty()) {
-      return invoke(std::forward<Func>(func), std::forward<Args>(args)...);
-    }
-
-    auto instance = std::make_shared<internal::frt::Instance>(exe.path_);
-    internal::invoker<Func>::set_fpga_args(*instance,
-                                           std::index_sequence_for<Args...>{},
-                                           std::forward<Args>(args)...);
-    internal::schedule_frt_instance(std::move(instance));
-    return *this;
+template <typename Func, typename... Args>
+inline task& task::invoke(Func&& func, executable exe, Args&&... args) {
+  if (exe.path_.empty()) {
+    return invoke(std::forward<Func>(func), std::forward<Args>(args)...);
   }
 
- private:
-  template <internal::InvokeMode mode, typename Func, typename... Args>
-  task& invoke_as(std::string name, int replica, Func&& func, Args&&... args) {
-    if (replica >= 0) name += "_" + std::to_string(replica);
-    internal::invoker<Func>::invoke(
-        mode, function_, name, std::index_sequence_for<Args...>{},
-        std::forward<Func>(func), std::forward<Args>(args)...);
-    return *this;
-  }
+  auto instance = std::make_shared<internal::frt::Instance>(exe.path_);
+  internal::invoker<Func>::set_fpga_args(*instance,
+                                         std::index_sequence_for<Args...>{},
+                                         std::forward<Args>(args)...);
+  internal::schedule_frt_instance(std::move(instance));
+  return *this;
+}
 
-  const char* function_;
-};
+template <internal::InvokeMode mode, typename Func, typename... Args>
+inline void task::invoke_as(const char* function, const char* label,
+                            int replica, Func&& func, Args&&... args) {
+  std::string name(label);
+  if (replica >= 0) name += "_" + std::to_string(replica);
+  internal::invoker<Func>::invoke(
+      mode, function, name, std::index_sequence_for<Args...>{},
+      std::forward<Func>(func), std::forward<Args>(args)...);
+}
 
 }  // namespace tapa

@@ -4,10 +4,13 @@
 
 #pragma once
 
-// Share the analyzer's exact overload set. Only HLS executes the bodies.
-#include "tapa/stub/task.h"
+#include "tapa/base/invoke.h"
 
 namespace tapa {
+
+// Use the same builder type without opening a host scheduling scope.
+inline task::task(const char* function) : function_(function) {}
+inline task::~task() = default;
 
 template <typename Func, typename... Args>
 inline task& task::invoke(Func&& func, executable, Args&&... args) {
@@ -16,9 +19,9 @@ inline task& task::invoke(Func&& func, executable, Args&&... args) {
 }
 
 template <internal::InvokeMode mode, typename Func, typename... Args>
-inline task& task::invoke_as(const char*, int, Func&& func, Args&&... args) {
+inline void task::invoke_as(const char*, const char*, int, Func&& func,
+                            Args&&... args) {
   func(std::forward<Args>(args)...);
-  return *this;
 }
 
 }  // namespace tapa

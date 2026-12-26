@@ -58,7 +58,7 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
   template <typename T> struct async_mmap { request_ostream read_addr, write_addr; istream<T> read_data; ostream<T> write_data; istream<unsigned char> write_resp; };
   template <typename T, int N, long long S>
   struct hmap {};
-  // The same overload set the real headers (tapa-lib/tapa/stub/task.h)
+  // The same overload set the real headers (tapa-lib/tapa/base/invoke.h)
   // offer, so tests parse the same shapes users write — in particular the
   // name-only overload, whose name_size an argument-position probe would
   // misread as a vector length.
