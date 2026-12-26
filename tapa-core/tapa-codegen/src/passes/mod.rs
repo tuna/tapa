@@ -262,16 +262,14 @@ fn channel_wires(
 ) -> bool {
     let mut occupied = false;
     peers.clear();
-    let data = [true, false].map(|out| stream_ports(out)[0].suffix);
-    let mut test = |name: &str, suffix: &str, public: bool| {
-        let peer =
-            (shape.is_some() || !claimed.is_empty()) && data.iter().any(|s| suffix.ends_with(s));
+    let mut test = |parts: &[&str], data: bool, public: Option<&ModulePorts<'_>>| {
+        let peer = data && (shape.is_some() || !claimed.is_empty());
         if !peer && pins.is_empty() {
             return;
         }
-        name.clone_into(wire);
-        wire.push_str(suffix);
-        if !public || hls.is_none_or(|s| s.pin(wire).is_none()) {
+        wire.clear();
+        wire.extend(parts.iter().copied());
+        if public.is_none_or(|s| s.pin(wire).is_none()) {
             occupied |= pins.contains(wire.as_str());
             // Only frames reserve names. Ordinary queues need to retain
             // a name only when a frame has already claimed it.
@@ -286,18 +284,21 @@ fn channel_wires(
         // PLIO adapters need an element side even on views. Only the
         // external side can be supplied by existing HLS pins.
         if external.map_or(!view || split, |out| out == writes || shape.is_some()) {
+            let public = hls.filter(|_| external == Some(writes));
             for pin in stream_ports(writes) {
-                test(base, pin.suffix, external == Some(writes));
+                test(&[base, pin.suffix], pin.is_data, public);
             }
         }
         if view {
-            let side = frames::frame_wire(base, writes, "");
+            let data = [true, false].map(|out| stream_ports(out)[0].suffix);
             for &(suffix, ..) in frame_signals(writes) {
-                test(&side, suffix, false);
+                let token = data.iter().any(|s| suffix.ends_with(s));
+                test(&frames::frame_wire(base, writes, suffix), token, None);
             }
             if split {
+                let half = &halves[usize::from(!writes)];
                 for pin in stream_ports(!writes) {
-                    test(&halves[usize::from(!writes)], pin.suffix, false);
+                    test(&[half, pin.suffix], pin.is_data, None);
                 }
             }
         }

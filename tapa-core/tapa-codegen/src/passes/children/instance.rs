@@ -132,13 +132,13 @@ fn add_stream_portargs(
         // forwards the view's wires from a channel higher up the graph.
         let child = rtl_array_name(child);
         let base = match source {
-            StreamSource::Fifo(fifo) => frame_wire(&rtl_array_name(fifo), output, ""),
+            StreamSource::Fifo(fifo) => frame_wire(&rtl_array_name(fifo), output, "").concat(),
             StreamSource::Kernel(_) | StreamSource::Forwarded(_) => sanitize_array_name(parent),
         };
         for &(suffix, ..) in frame_signals(output) {
             port_args.push(PortArg::signal(
-                format!("{child}{suffix}"),
-                format!("{base}{suffix}"),
+                [child.as_ref(), suffix].concat(),
+                [base.as_str(), suffix].concat(),
             ));
         }
         return;

@@ -62,7 +62,7 @@ pub(super) fn frame_widths<'a, 'm: 'a>(
     let rtl = |suffix: &str| {
         pins.iter()
             .flatten()
-            .filter_map(|(module, base)| module.pin_width(&format!("{base}{suffix}")))
+            .filter_map(|(module, base)| module.pin_width(&[base.as_ref(), suffix].concat()))
             .max()
     };
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
@@ -111,9 +111,9 @@ fn side(writes: bool) -> &'static str {
     }
 }
 
-/// Append a frame pin suffix to the channel's physical wire base.
-pub(super) fn frame_wire(base: &str, writes: bool, suffix: &str) -> String {
-    format!("{base}_{}{suffix}", side(writes))
+/// Borrow the same frame pin fragments for collision checks and emission.
+pub(super) fn frame_wire<'a>(base: &'a str, writes: bool, suffix: &'a str) -> [&'a str; 4] {
+    [base, "_", side(writes), suffix]
 }
 
 /// The two views describe the producer and consumer sides of this
@@ -128,25 +128,26 @@ fn frame_instance(
     let mut storage = super::clocked("frame_channel", instance, "reset");
     // The leaf drives a channel input. Tie it low on the inactive
     // interface and leave the channel outputs open.
-    let mut connect = |pin: &str, wire: Option<&str>, suffix: &str, dir| {
+    let mut connect = |pin: &str, wire: Option<String>, suffix: &str, dir| {
         let value = match wire {
-            Some(base) => Expr::ident(format!("{base}{suffix}")),
+            Some(name) => Expr::ident(name),
             None if dir == PortDir::Output => Expr::lit("'d0"),
             None => return,
         };
         storage
             .ports
-            .push(PortArg::new(format!("{pin}{suffix}"), value));
+            .push(PortArg::new([pin, suffix].concat(), value));
     };
     for (view, writes) in views.into_iter().zip([true, false]) {
-        let pins = view.then(|| frame_wire(base, writes, ""));
         for &(suffix, dir, _) in frame_signals(writes) {
             if suffix != "_release_din" {
-                connect(side(writes), pins.as_deref(), suffix, dir);
+                let wire = view.then(|| frame_wire(base, writes, suffix).concat());
+                connect(side(writes), wire, suffix, dir);
             }
         }
         for pin in stream_ports(writes) {
-            connect("if", (!view).then_some(elements), pin.suffix, pin.direction);
+            let wire = (!view).then(|| [elements, pin.suffix].concat());
+            connect("if", wire, pin.suffix, pin.direction);
         }
     }
     storage.with_params(vec![
@@ -188,7 +189,7 @@ pub(super) fn instantiate_frame_channel(
             } else {
                 frame_signal_width(signal, channel.data_width, channel.shape.frame)
             };
-            wires.push((frame_wire(&base, writes, suffix), width));
+            wires.push((frame_wire(&base, writes, suffix).concat(), width));
         }
     }
     let instance = |instance, views, wires| frame_instance(&base, channel, instance, views, wires);
@@ -218,11 +219,11 @@ pub(super) fn instantiate_frame_channel(
 /// `_empty_n`, `_read`) into the stream written on the wires `to` (`_din`,
 /// `_full_n`, `_write`): one whenever one is there and the other has room.
 pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
-    let signal = |base: &str, suffix: &str| Expr::ident(format!("{base}{suffix}"));
+    let signal = |base: &str, suffix: &str| Expr::ident([base, suffix].concat());
     let moves = || Expr::logical_and(signal(from, "_empty_n"), signal(to, "_full_n"));
-    mm.drive(format!("{to}_din"), signal(from, "_dout"));
-    mm.drive(format!("{to}_write"), moves());
-    mm.drive(format!("{from}_read"), moves());
+    mm.drive([to, "_din"].concat(), signal(from, "_dout"));
+    mm.drive([to, "_write"].concat(), moves());
+    mm.drive([from, "_read"].concat(), moves());
 }
 
 /// Replace the stream ports of the upper task that carry a view

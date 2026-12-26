@@ -133,7 +133,7 @@ pub(super) fn instantiate_rings(
             let released = if plain {
                 Expr::lit(format!("{stream}_write & {stream}_full_n"))
             } else {
-                Expr::ident(frame_wire(stream, true, "_release_write"))
+                Expr::ident(frame_wire(stream, true, "_release_write").concat())
             };
             (released, Expr::ident(drained))
         } else {
