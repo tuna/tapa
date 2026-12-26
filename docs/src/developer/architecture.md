@@ -311,7 +311,12 @@ the plan. An `hmap` port consumes consecutive crossbar lanes.
 A public master, declared pin or task instance can already occupy a
 private slave name such as `mem_s0`. The slave appends `_tapa` until
 its whole bus is free. Its async bridge follows the bus name and adds
-its own suffix if its instance name is also taken.
+its own suffix if its instance name is also taken. Each private `hmap`
+address wire, such as `m_axi_mem_0_ARADDR_raw`, follows the same suffix
+rule independently of the public master. This keeps scalar controls and
+the crossbar's unadjusted addresses on separate wires. The plan reserves
+master prefixes even if the original shell omits their pins. Child scalars
+that would overlap a generated bus use the private child prefix.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low

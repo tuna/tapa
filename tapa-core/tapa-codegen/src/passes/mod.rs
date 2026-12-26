@@ -39,6 +39,7 @@ fn checked_children(
     interfaces: &Interfaces<'_>,
     task_name: &str,
     streams: &BTreeMap<&str, FifoBindings<'_>>,
+    connections: &BTreeMap<String, MMapConnection>,
 ) -> Result<WirePrefixes, CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
@@ -91,6 +92,7 @@ fn checked_children(
     Ok(wire_prefixes(
         task,
         interfaces.get(task_name).map(|ports| ports.module),
+        connections,
         instances,
         crate::uses_axis(graph, task_name).then_some(streams),
     ))
@@ -113,40 +115,74 @@ struct PrivatePlio {
     adapter: String,
 }
 
+impl WirePrefixes {
+    // Reserve both retained declarations and the pins generated from the
+    // signature. A child base or private prefix always contains "__".
+    fn fixed_names<'a>(
+        &mut self,
+        task: &'a Task,
+        module: Option<&'a VerilogModule>,
+        connections: &BTreeMap<String, MMapConnection>,
+        instances: &[String],
+    ) -> Vec<Cow<'a, str>> {
+        let mut fixed = Vec::new();
+        for port in &task.ports {
+            let pin = rtl_array_name(&port.name);
+            if port.cat.is_scalar() {
+                self.reserve_axi(&pin);
+            } else if port.has_base_address() {
+                // Numbered masters end in `_<index>`, never `_s<index>` or `_ring`.
+                let numbered = port.cat.is_mmap_like() && port.chan_count.is_some();
+                if !numbered && (pin.contains("_s") || pin.ends_with("_ring")) {
+                    self.reserved_axi.insert(m_axi::wire_prefix(&port.name));
+                }
+            }
+            if pin.contains("__") {
+                fixed.push(pin);
+            }
+        }
+        for name in module.into_iter().flat_map(VerilogModule::declared_names) {
+            self.reserve_axi(name);
+            if name.contains("__") {
+                fixed.push(Cow::Borrowed(name));
+            }
+        }
+        // A generated bus may own a child prefix even when the original
+        // header or graph omits the port. Include the separator for `mem_`.
+        let mut check_buses = false;
+        for name in instances {
+            self.reserve_axi(name);
+            check_buses |= name.starts_with(tapa_protocol::M_AXI_PREFIX.trim_end_matches('_'));
+        }
+        if check_buses {
+            let rings = task
+                .ports
+                .iter()
+                .filter_map(|p| p.ring.as_ref().map(|_| &p.name));
+            for name in connections.keys().chain(rings) {
+                let mut bus = m_axi::wire_prefix(name);
+                bus.push('_');
+                if bus.contains("__") {
+                    fixed.push(Cow::Owned(bus));
+                }
+            }
+        }
+        let fifos = task.fifos.keys().map(|name| rtl_array_name(name));
+        fixed.extend(fifos.filter(|name| name.contains("__")));
+        fixed
+    }
+}
+
 fn wire_prefixes(
     task: &Task,
     module: Option<&VerilogModule>,
+    connections: &BTreeMap<String, MMapConnection>,
     mut bases: Vec<String>,
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
     let mut wires = WirePrefixes::default();
-    // Only names containing "__" can start with a private stem or
-    // a child wire base. Inspect the physical declarations only once.
-    let mut fixed = Vec::new();
-    // Numbered masters end in `_<index>`, never `_s<index>` or `_ring`.
-    for port in &task.ports {
-        if (port.name.contains("_s") || port.name.ends_with("_ring"))
-            && (port.ring.is_some() || port.cat.is_mmap_like() && port.chan_count.is_none())
-        {
-            wires.reserved_axi.insert(m_axi::wire_prefix(&port.name));
-        }
-        let pin = rtl_array_name(&port.name);
-        if pin.contains("__") {
-            fixed.push(pin);
-        }
-    }
+    let fixed = wires.fixed_names(task, module, connections, &bases);
     let children = bases.iter().map(String::as_str);
-    for name in module.into_iter().flat_map(VerilogModule::declared_names) {
-        wires.reserve_axi(name);
-        if name.contains("__") {
-            fixed.push(Cow::Borrowed(name));
-        }
-    }
-    for name in &bases {
-        wires.reserve_axi(name);
-    }
-    let fifos = task.fifos.keys().map(|name| rtl_array_name(name));
-    fixed.extend(fifos.filter(|name| name.contains("__")));
     let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
     let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
     wires.control = fresh("__tapa_control_");
@@ -258,7 +294,7 @@ pub fn instrument_task(
     let streams = interfaces
         .declarations
         .fifo_bindings_with_views(graph, name, task, |b| views(b.invocation.0, b.port_name));
-    let wires = checked_children(interfaces, name, &streams)?;
+    let wires = checked_children(interfaces, name, &streams, &connections)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }

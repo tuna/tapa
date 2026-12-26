@@ -2106,6 +2106,7 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
                 &[
                     "input wire [63:0] mem_0_offset",
                     "input wire [63:0] mem_1_offset",
+                    "input wire [63:0] m_axi_mem_0_ARADDR_raw, m_axi_mem_0_ARADDR_raw_tapa",
                 ],
             ),
         ],
@@ -2120,12 +2121,35 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
             ".m_axi_data_ARADDR(m_axi_mem_s0_ARADDR)",
             ".m_axi_data_ARADDR(m_axi_mem_s1_ARADDR)",
             "axi_crossbar__mem",
-            "m_axi_mem_0_ARADDR_raw",
+            "input wire [63:0] m_axi_mem_0_ARADDR_raw,",
+            ".m_axi_araddr({m_axi_mem_1_ARADDR_raw, m_axi_mem_0_ARADDR_raw_tapa_tapa})",
+            "assign m_axi_mem_0_ARADDR = (mem_0_offset + m_axi_mem_0_ARADDR_raw_tapa_tapa[11:0])",
             "assign m_axi_mem_1_ARADDR = (mem_1_offset + m_axi_mem_1_ARADDR_raw[11:0])",
             ".worker_0__data_offset_in(64'd0)",
             ".worker_1__data_offset_in(64'd0)",
         ],
         &[],
+    );
+}
+
+/// The child scalar and the first slave's data pin would both be
+/// `m_axi_mem__s0_WDATA`. The original shell has no AXI declarations.
+#[test]
+fn generated_master_prefix_keeps_child_scalars_off_the_bus() {
+    let [mut top, mut worker] = memory_tasks("worker", hmap_port("mem_", 1), mmap_port("data"), 1);
+    worker.1["ports"] = json!([mmap_port("data"), int_scalar("s0_WDATA")]);
+    let call = &mut top.1["tasks"]["worker"][0];
+    call["name"] = "m_axi_mem".into();
+    call["args"]["s0_WDATA"] = json!({"cat": "scalar", "arg": "32'd7"});
+    let graph = design("top", "xilinx-hls", [top, worker]);
+    let manifest = run_manifest(graph, &[&stub("top"), &stub("worker")]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            ".s_axi_wdata(m_axi_mem__s0_WDATA)",
+            ".s0_WDATA(__tapa_child_",
+        ],
+        &[".s0_WDATA(m_axi_mem__s0_WDATA)"],
     );
 }
 
@@ -2858,6 +2882,9 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     top.ports.push(scalar("mem_0_offset"));
     top.ports.push(scalar("s_axi_control_AWVALID"));
     top.ports.push(scalar("interrupt"));
+    // A control output can be absent from the original shell.
+    top.ports.push(scalar("m_axi_mem_1_AWADDR_raw"));
+    top.ports.push(scalar("m_axi_mem_s0_WDATA"));
     let manifest = run_manifest(
         prog,
         &[
@@ -2880,7 +2907,10 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
             ".MEM_1_OFFSET(MEM_1_OFFSET)",
             ".mem_1_offset_r(mem_1_offset)",
             "assign m_axi_mem_0_ARADDR = (mem_0_offset_tapa + ",
-            "assign m_axi_mem_1_AWADDR = (mem_1_offset + ",
+            ".m_axi_mem_s0_WDATA(m_axi_mem_s0_WDATA)",
+            ".s_axi_wdata(m_axi_mem_s0_tapa_WDATA)",
+            ".m_axi_mem_1_AWADDR_raw(m_axi_mem_1_AWADDR_raw)",
+            "assign m_axi_mem_1_AWADDR = (mem_1_offset + m_axi_mem_1_AWADDR_raw_tapa[11:0])",
         ],
         &[".mem_offset(mem_offset)"],
     );

@@ -94,16 +94,21 @@ pub(crate) fn wire_prefix(name: &str) -> String {
     format!("{M_AXI_PREFIX}{}", rtl_array_name(name))
 }
 
+const RAW_ADDRESS_SUFFIX: &str = "_raw";
+const PRIVATE_SUFFIX: &str = "_tapa";
+
 impl WirePrefixes {
-    // One occupied pin moves the full crossbar bus. An instance-only
-    // conflict moves the private bridge without touching the bus.
+    // A raw address or bridge instance can move independently. For a
+    // compact pin, reserve its entire bus so all related names move.
     pub(super) fn reserve_axi(&mut self, name: &str) {
-        if !name.contains("_s") {
+        let slave = name.contains("_s");
+        if !slave && !name.ends_with(RAW_ADDRESS_SUFFIX) && !name.ends_with(PRIVATE_SUFFIX) {
             return;
         }
-        let claim = if name.trim_end_matches("_tapa").ends_with("__m_axi") {
+        let stem = name.trim_end_matches(PRIVATE_SUFFIX);
+        let claim = if stem.ends_with("__m_axi") || stem.ends_with(RAW_ADDRESS_SUFFIX) {
             Some(name)
-        } else if name.starts_with(M_AXI_PREFIX) {
+        } else if slave && name.starts_with(M_AXI_PREFIX) {
             tapa_protocol::m_axi_compact_suffixes().find_map(|s| name.strip_suffix(s))
         } else {
             None
@@ -113,7 +118,7 @@ impl WirePrefixes {
 
     pub(super) fn private_axi(&self, mut name: String) -> String {
         while self.reserved_axi.contains(&name) {
-            name.push_str("_tapa");
+            name.push_str(PRIVATE_SUFFIX);
         }
         name
     }
@@ -203,13 +208,14 @@ fn master_signal(
     port: &AxiPort,
     region_width: Option<u32>,
     controls: Option<&ModulePorts<'_>>,
+    wires: &WirePrefixes,
 ) -> Result<String, BuilderError> {
     let signal = format!("{M_AXI_PREFIX}{name}{}", port.suffix);
     let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
         return Ok(signal);
     };
-    let raw = format!("{signal}_raw");
-    module.require_wire(&raw, AXI_ADDR_WIDTH)?;
+    let raw = wires.private_axi(format!("{signal}{RAW_ADDRESS_SUFFIX}"));
+    super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
     let wire = Expr::ident(&raw);
     let local = if width < AXI_ADDR_WIDTH {
         Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
@@ -239,7 +245,7 @@ fn add_crossbar(
     ]);
     let width = conn.geometry.channel_addr_width();
     crossbar_side(&mut core, masters, true, |name, port| {
-        master_signal(module, name, port, width, controls)
+        master_signal(module, name, port, width, controls, wires)
     })?;
     let slaves = conn
         .slaves()
