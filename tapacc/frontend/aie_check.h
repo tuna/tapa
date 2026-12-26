@@ -3,9 +3,9 @@
 
 #include <deque>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "program_builder.h"
@@ -24,17 +24,13 @@ class ProgramBuilder::StreamCloses {
   bool Closed(const Endpoint& producer) const;
 
  private:
-  struct Parameter;
-  // A missing lane means a single stream or the whole array.
-  struct Selection {
-    Parameter* param;
-    std::optional<uint32_t> lane;
+  struct Parameters;
+  // A formal uses the same position and optional lane as a task endpoint.
+  using Selection = std::pair<Parameters*, PortIndex>;
+  struct Parameters {
+    std::vector<std::vector<Selection>> callers;
+    std::set<PortIndex> closed;
   };
-  struct Parameter {
-    std::vector<Selection> callers;
-    std::set<std::optional<uint32_t>> closed;
-  };
-  using Parameters = std::map<unsigned, Parameter>;
   std::map<std::string, Parameters> symbols_;
   std::deque<Parameters> locals_;
   std::map<const TaskModel*, Parameters*> leaves_;

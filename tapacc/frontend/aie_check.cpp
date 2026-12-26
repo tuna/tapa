@@ -282,7 +282,8 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     const clang::ASTContext& ctx;
     clang::ASTNameGenerator names;
     llvm::SmallDenseMap<const clang::FunctionDecl*, Parameters*> seen;
-    llvm::SmallDenseMap<const clang::ValueDecl*, Selection> aliases;
+    Parameters* current = nullptr;
+    llvm::SmallDenseMap<const clang::ValueDecl*, PortIndex> aliases;
 
     // A redeclaration can rename or omit every parameter. Match by
     // position within the linked function, including overloads, methods
@@ -296,26 +297,28 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
                                     : &graph.symbols_[symbol];
         QueueBody(func);
       }
+      // A later declaration of a linked symbol must keep earlier edges.
+      auto& callers = it->second->callers;
+      if (callers.size() < func->getNumParams())
+        callers.resize(func->getNumParams());
       return *it->second;
     }
 
     void EnterBody(const clang::FunctionDecl* def) {
-      auto& parameters = Bind(def);
+      current = &Bind(def);
       aliases.clear();
       for (const auto* param : def->parameters())
-        aliases[param] = {&parameters[param->getFunctionScopeIndex()],
-                          std::nullopt};
+        aliases[param] = {param->getFunctionScopeIndex(), std::nullopt};
     }
 
     // Follow casts, stream subscripts and local aliases by declaration.
-    std::optional<Selection> PortOf(const clang::Expr* expr) const {
+    std::optional<PortIndex> PortOf(const clang::Expr* expr) const {
       const auto source = GetStreamCloseSource(expr);
       if (!source) return std::nullopt;
       const auto it = aliases.find(source->decl);
       if (it == aliases.end()) return std::nullopt;
-      auto selection = it->second;
-      if (source->indexed) selection.lane = source->index;
-      return selection;
+      const auto& [position, lane] = it->second;
+      return PortIndex{position, source->indexed ? source->index : lane};
     }
 
     // A constexpr if still executes its initializer. Only a discarded
@@ -339,7 +342,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
         const auto op = method->getName();
         if (op == "close" || op == "try_close") {
           if (auto port = PortOf(call->getImplicitObjectArgument()))
-            graph.pending_.push_back(*port);
+            graph.pending_.emplace_back(current, *port);
         }
       }
       return true;
@@ -348,7 +351,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     void Follow(const clang::FunctionDecl* callee, Args args) {
       for (unsigned i = 0; i < callee->getNumParams() && i < args.size(); ++i)
         if (auto source = PortOf(args[i]))
-          Bind(callee)[i].callers.push_back(*source);
+          Bind(callee).callers[i].emplace_back(current, *source);
     }
   } visitor(*this, tu.ctx);
 
@@ -374,22 +377,23 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
 void ProgramBuilder::StreamCloses::Resolve() {
   // Each formal lane reaches its callers once, even in recursive helpers.
   while (!pending_.empty()) {
-    const auto [param, lane] = pending_.back();
+    const auto [function, port] = pending_.back();
     pending_.pop_back();
-    if (!param->closed.insert(lane).second) continue;
-    for (const auto& caller : param->callers)
-      pending_.push_back({caller.param, lane ? lane : caller.lane});
+    if (!function->closed.insert(port).second) continue;
+    const auto& [position, lane] = port;
+    for (auto [caller, source] : function->callers[position]) {
+      if (lane) source.second = lane;
+      pending_.emplace_back(caller, source);
+    }
   }
 }
 
 bool ProgramBuilder::StreamCloses::Closed(const Endpoint& producer) const {
   const auto leaf = leaves_.find(producer.task);
   if (leaf == leaves_.end()) return false;
-  const auto [position, lane] = producer.port;
-  const auto param = leaf->second->find(position);
-  if (param == leaf->second->end()) return false;
-  const auto& closed = param->second.closed;
-  return closed.count(std::nullopt) || closed.count(lane);
+  const auto& closed = leaf->second->closed;
+  return closed.count(producer.port) ||
+         closed.count({producer.port.first, std::nullopt});
 }
 
 }  // namespace tapa::cc
