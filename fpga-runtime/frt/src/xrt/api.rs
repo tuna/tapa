@@ -3,6 +3,7 @@
 //! links XRT, so software simulation and cosimulation need no XRT install.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::dl::{dl_api, Library};
@@ -22,19 +23,15 @@ pub(super) fn check(rc: c_int, action: impl std::fmt::Display) -> Result<()> {
     }
 }
 
-fn non_null(handle: Handle, action: impl std::fmt::Display) -> Result<Handle> {
-    if handle.is_null() {
-        Err(FrtError::Xrt(format!("cannot {action}")))
-    } else {
-        Ok(handle)
-    }
+fn non_null(handle: Handle, action: impl std::fmt::Display) -> Result<NonNull<c_void>> {
+    NonNull::new(handle).ok_or_else(|| FrtError::Xrt(format!("cannot {action}")))
 }
 
 /// An XRT object released once, including when setup fails. Graphs have
 /// a void closer, while the other XRT close functions return an int.
 #[derive(Debug)]
 pub(super) struct Owned<R = c_int> {
-    handle: Handle,
+    handle: NonNull<c_void>,
     close: unsafe extern "C" fn(Handle) -> R,
 }
 
@@ -54,7 +51,7 @@ impl<R> Owned<R> {
     }
 
     pub(super) fn raw(&self) -> Handle {
-        self.handle
+        self.handle.as_ptr()
     }
 }
 
@@ -67,7 +64,7 @@ unsafe impl<R> Sync for Owned<R> {}
 impl<R> Drop for Owned<R> {
     fn drop(&mut self) {
         // SAFETY: a live handle with its matching closer, owned since new.
-        unsafe { (self.close)(self.handle) };
+        unsafe { (self.close)(self.raw()) };
     }
 }
 
@@ -277,14 +274,15 @@ impl Api {
         bytes: usize,
         group: u32,
         name: impl std::fmt::Display,
-    ) -> Result<(Owned, Handle)> {
+    ) -> Result<(Owned, *mut u8)> {
         // SAFETY: the caller holds the device open for the buffer's life.
         let handle = unsafe { (self.bo_alloc)(device.raw(), bytes, 0, group) };
         // SAFETY: a newly allocated XRT buffer with its matching closer.
         let bo = unsafe { Owned::new(handle, self.bo_free, format_args!("allocate {name}")) }?;
         // SAFETY: live buffer handle.
         let map = unsafe { (self.bo_map)(bo.raw()) };
-        Ok((bo, non_null(map, format_args!("map {name}"))?))
+        let map = non_null(map, format_args!("map {name}"))?;
+        Ok((bo, map.as_ptr().cast()))
     }
 }
 

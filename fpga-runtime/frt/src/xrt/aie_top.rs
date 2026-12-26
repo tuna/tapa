@@ -371,7 +371,6 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
         0,
         format_args!("the buffer of GMIO `{name}`"),
     )?;
-    let map = map.cast::<u8>();
     let transfer = |direction| -> Result<()> {
         // SAFETY: live device and buffer; a valid C string.
         let rc = unsafe {

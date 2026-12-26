@@ -146,7 +146,7 @@ impl XrtRing {
         check(rc, format_args!("bind {name}"))?;
         let access = Access {
             host_arg,
-            memory: RingMapping::new(map.cast(), bytes),
+            memory: RingMapping::new(map, bytes),
             base,
             // SAFETY: live buffer handle.
             address: unsafe { (api.bo_address)(bo.raw()) },
