@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="wrap subpage">
+  <header class="intro">
+    <span class="eyebrow">Research</span>
+    <h1>Research behind TAPA</h1>
+    <p>Trace the programming model back to the original papers, check the experimental conditions and explore the accelerator designs in the repository.</p>
+  </header>
+  <div class="papers">
+    <section>
+      <div class="paper-meta">ACM TRETS <span>2023</span></div>
+      <div>
+        <h2>Co-optimizing high-level synthesis and physical design</h2>
+        <p>Guo et al. tested 43 FPGA design configurations. For the 27 that completed in both flows, mean frequency rose from 234 to 311 MHz. The baseline failed placement or routing for the other 16. AutoBridge routed those 16 at an average of 274 MHz.</p>
+        <p>The paper reports 147 versus 297 MHz across the full set. These results depend on the devices, workloads and tool versions used in the study.</p>
+        <div class="version-links"><a href="https://arxiv.org/pdf/2209.02663#page=19">View the experiment {{ icon('external',13) }}</a><a href="https://doi.org/10.1145/3609335">Publisher {{ icon('external',13) }}</a><a href="#cite">BibTeX {{ icon('down',13) }}</a></div>
+      </div>
+    </section>
+    <section>
+      <div class="paper-meta">IEEE FCCM <span>2021</span></div>
+      <div>
+        <h2>Extending high-level synthesis for task-parallel programs</h2>
+        <p>Chi et al. introduced the C++ API, concurrent software simulation and modular code generation. They measured the time to check correctness and the time to iterate on synthesis results separately.</p>
+        <div class="version-links"><a href="https://arxiv.org/abs/2009.11389">Read the paper {{ icon('external',13) }}</a><a href="https://doi.org/10.1109/FCCM51124.2021.00032">Publisher {{ icon('external',13) }}</a><a href="{{ github }}/tree/main/tests/regression/page_rank">PageRank source {{ icon('external',13) }}</a></div>
+      </div>
+    </section>
+    <section>
+      <div class="paper-meta">ACM FPGA <span>2021</span></div>
+      <div>
+        <h2>AutoBridge and multi-die FPGAs</h2>
+        <p>Guo et al. studied how to assign tasks to regions and pipeline the connections between them. The <a href="{{ doc('howto/floorplan') }}">floorplanning guide</a> explains how to use these ideas in TAPA today.</p>
+        <div class="version-links"><a href="https://www.csl.cornell.edu/~zhiruz/pdfs/autobridge-fpga2021.pdf">Read the paper {{ icon('external',13) }}</a><a href="https://doi.org/10.1145/3431920.3439289">Publisher {{ icon('external',13) }}</a><a href="{{ doc('reference/publications') }}">All publications {{ icon("arrow",15) }}</a></div>
+      </div>
+    </section>
+  </div>
+  <section class="research-designs">
+    <h2>Explore published designs</h2>
+    <p>These regression designs target real hardware. For small CPU examples, start with the <a href="/examples/">example collection</a>.</p>
+    {% for name, desc, dir in [
+      ('Serpens', 'Sparse matrix-vector multiplication over 24 HBM channels', 'serpens-24ch'),
+      ('Sextans', 'Sparse matrix–dense matrix multiplication on an Alveo U55C', 'spmm/sextans-u55c-3x3floorplan'),
+      ('Callipepla', 'Mixed-precision conjugate gradient solver', 'callipepla')
+    ] %}
+    <a href="{{ github }}/tree/main/tests/regression/{{ dir }}"><strong>{{ name }}</strong>{{ desc }}{{ icon('external',16) }}</a>
+    {% endfor %}
+  </section>
+  <section class="citation" id="cite">
+    <h2>Cite TAPA</h2>
+    <pre><code>@article{guo2023tapa,
+  title = {TAPA: A Scalable Task-parallel Dataflow Programming Framework for
+           Modern {FPGAs} with Co-optimization of {HLS} and Physical Design},
+  author = {Guo, Licheng and Chi, Yuze and Lau, Jason and Song, Linghao and
+            Tian, Xingyu and Khatti, Moazin and Qiao, Weikang and Wang, Jie and
+            Ustun, Ecenur and Fang, Zhenman and Zhang, Zhiru and Cong, Jason},
+  journal = {ACM Transactions on Reconfigurable Technology and Systems},
+  volume = {16}, number = {4}, pages = {1--31}, year = {2023},
+  doi = {10.1145/3609335}
+}</code></pre>
+  </section>
+  <section class="credits">
+    <h2>Project support</h2>
+    <p><a href="https://vast.cs.ucla.edu/">UCLA VAST Laboratory</a> led the original research and provided FPGA access. <a href="https://tuna.moe/">Tsinghua University TUNA Association</a> provides compute infrastructure and community maintenance. <a href="https://www.moonshot.ai/">Moonshot AI</a> provides Kimi model tokens for development.</p>
+  </section>
+</div>
+{% endblock %}

@@ -3,8 +3,12 @@ version: 2
 build:
   os: ubuntu-24.04
   tools:
+    python: "3.13"
     rust: latest
   commands:
     - cargo install mdbook@0.4.52 mdbook-admonish@1.20.0
+    - python -m venv .venv
+    - .venv/bin/python -m pip install -r docs/site/requirements.txt
     - cd docs && mdbook-admonish install .
-    - mdbook build docs/ --dest-dir "$READTHEDOCS_OUTPUT/html"
+    - mdbook build docs/
+    - .venv/bin/python docs/site/build.py --book docs/book --rtd "$READTHEDOCS_OUTPUT/html"

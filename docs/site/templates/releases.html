@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="wrap subpage">
+  <header class="intro">
+    <span class="eyebrow">Downloads</span>
+    <h1>TAPA releases</h1>
+    <p>Choose a Linux x86-64 build. The installer downloads the latest published release by default. Each release links to its own source and documentation.</p>
+  </header>
+  <section class="current-release">
+    <div>
+      <div class="version-heading"><h2>{{ latest.tag }}</h2><span>Latest release</span></div>
+      <p><time datetime="{{ latest.date }}">{{ latest.date.strftime('%B %d, %Y') }}</time> · Linux x86-64 · {{ latest.size }}</p>
+      <div class="actions">
+        <a class="button primary-button" href="{{ latest.url }}">{{ icon('download') }} Download .tar.gz</a>
+        <a href="{{ github }}/releases/tag/{{ latest.tag }}" class="button">Release notes {{ icon("external",14) }}</a>
+      </div>
+    </div>
+    <div>
+      <h3>Install this version</h3>
+      {{ command('curl -fsSL https://tapa.sh | sh -s -- -q -V ' + latest.tag) }}
+      <p><code>-q</code> replaces an existing install without prompting.</p>
+      <p><a href="https://tapa.sh/">Inspect the script {{ icon("external",12) }}</a> · <a href="{{ doc('start/installation') }}">Requirements and setup {{ icon('arrow',14) }}</a></p>
+    </div>
+  </section>
+  <section class="verify">
+    <h2>Verify the download</h2>
+    <p>Run these checks in the directory containing <code>tapa.tar.gz</code> for {{ latest.tag }}. The first digest comes from the GitHub release asset. The second identifies the <a href="{{ github }}/blob/main/install.sh">installer</a> served at <code>tapa.sh</code> when this page was built.</p>
+    <pre><code>echo '{{ latest.digest }}  tapa.tar.gz' | sha256sum -c -
+curl -fsSL https://tapa.sh -o install.sh
+echo '{{ installer_hash }}  install.sh' | sha256sum -c -</code></pre>
+    <p>Both checks should print <code>OK</code>. Stop if either fails. After inspecting <code>install.sh</code>, run it against the local archive to avoid another download.</p>
+    {{ command("TAPA_LOCAL_PACKAGE=./tapa.tar.gz sh install.sh") }}
+    <p>These checks compare file contents. They do not verify a publisher signature. For an independent comparison, see the <a href="https://api.github.com/repos/tuna/tapa/releases/tags/{{ latest.tag }}">GitHub release metadata {{ icon('external',12) }}</a>.</p>
+  </section>
+  <section class="history">
+    <h2>Release history</h2>
+    {% for version in versions %}
+    <details id="{{ version.tag }}">
+      <summary><strong>{{ version.tag }}</strong><time datetime="{{ version.date }}">{{ version.date.strftime('%b %d, %Y') }}</time><span>{{ version.size }}</span>{{ icon('down') }}</summary>
+      <div>
+        <div class="version-links">
+          <a href="{{ version.url }}">Download {{ icon('download',15) }}</a>
+          <a href="{{ github }}/releases/tag/{{ version.tag }}">Release notes {{ icon('external',13) }}</a>
+          <a href="{{ github }}/tree/{{ version.tag }}/docs">Manual {{ icon('external',13) }}</a>
+          <a href="{{ github }}/tree/{{ version.tag }}">Source {{ icon('external',13) }}</a>
+        </div>
+        <p>SHA-256 for <code>tapa.tar.gz</code></p>
+        {{ command("echo '" + version.digest + "  tapa.tar.gz' | sha256sum -c -") }}
+      </div>
+    </details>
+    {% endfor %}
+    <a class="text-link" href="{{ github }}/releases">All releases on GitHub {{ icon('external',15) }}</a>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620" fill="none" role="presentation">
+  <defs>
+    <linearGradient id="body" x2=".9" y2="1">
+      <stop stop-color="#525960"/><stop offset=".52" stop-color="#292d32"/><stop offset="1" stop-color="#16191e"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#30363e"/><stop offset=".47" stop-color="#22262a"/><stop offset=".5" stop-color="#33373d"/><stop offset=".51" stop-color="#121418"/><stop offset="1" stop-color="#24272d"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fbf2dc"/><stop offset=".28" stop-color="#a49276"/><stop offset=".43" stop-color="#e7dbbf"/><stop offset=".77" stop-color="#a59271"/><stop offset="1" stop-color="#635e53"/>
+    </linearGradient>
+    <linearGradient id="silicon" x1="0" y1="0" x2=".84" y2="1">
+      <stop stop-color="#ff9153"/><stop offset=".46" stop-color="#ff6424"/><stop offset="1" stop-color="#fa4212"/>
+    </linearGradient>
+    <linearGradient id="copper">
+      <stop stop-color="#e4541a"/><stop offset=".49" stop-color="#ce3708"/><stop offset=".5" stop-color="#fa5215"/><stop offset=".51" stop-color="#ad2b05"/><stop offset="1" stop-color="#d94712"/>
+    </linearGradient>
+    <radialGradient id="falloff">
+      <stop offset=".6" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="fade"><ellipse cx="404" cy="315" rx="398" ry="313" fill="url(#falloff)"/></mask>
+    <filter id="soft" x="-50%" y="-60%" width="200%" height="230%"><feGaussianBlur stdDeviation="15"/></filter>
+    <filter id="small" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="5"/></filter>
+    <pattern id="grid" width="55.42" height="32" patternUnits="userSpaceOnUse" x="12" y="4">
+      <path d="m0 0 55.42 32m0-32L0 32" stroke="currentColor" stroke-width=".75" opacity=".28"/>
+    </pattern>
+    <pattern id="squares" width="9" height="9" patternUnits="userSpaceOnUse">
+      <path fill="#fff" d="M0 0h7v7H0z" opacity=".055"/>
+    </pattern>
+    <g id="fan" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+      {% for offset, bend, end in [(-103,-12,277),(-95,-15,329),(-85,-15,292),(-74,22,362),(-64,22,338),(-53,22,308),(-42,0,280),(-20,-16,351),(-9,-16,327),(2,-16,308),(25,23,339),(37,23,294),(49,23,365),(72,0,255),(94,-29,321),(104,-29,314),(116,-29,305)] %}
+      <g transform="translate(0 {{ offset }})"{% if loop.index in (2,5,9,14,16) %} stroke="#ff6328" stroke-width="2.1"{% endif %}>
+        <path d="M126 0H{{ 190+loop.index%3*12 }}l{{ bend|abs }} {{ bend }}H{{ end }}"/>
+        <circle cx="{{ end }}" cy="{{ bend }}" r="3.1" fill="var(--bg)"/>
+      </g>
+      {% endfor %}
+    </g>
+    <g id="contacts">
+      {% for pin in range(27) %}
+      <g transform="translate({{ 141-pin*5.42 }} {{ 81+pin*3.13 }})">
+        <path d="m0 0v11l11 6v5" stroke="#62523f" stroke-width="5.2"/>
+        <path d="m0 0v10l11 6v5" stroke="url(#pin)" stroke-width="4.4"/>
+        <path d="m1 10 10 5.6" stroke="#fff2ce" stroke-width="1.2"/>
+      </g>
+      {% endfor %}
+    </g>
+    <g id="legs"><use href="#contacts"/><use href="#contacts" transform="translate(146 -84)"/></g>
+    <g id="rings" fill="none" stroke="#93999c">
+      <path d="M-140-101v-29l10-10h43m13 0H77m12 0h40l11 11v31" stroke-width=".85"/>
+      <path d="M-117-101v-23h16m216 23v-23H99M-85-109v-8H79v8" opacity=".65"/>
+      {% for idx in range(18) %}
+      <circle cx="{{ -76 + idx*9 }}" cy="-128" r="1.6" stroke-width=".7" fill="#222831"/>
+      {% endfor %}
+      <g stroke="none">
+        {% for pos in [-116,-99,-76,-62,-48,-34,26,40,54,68,92,113] %}
+        <g transform="translate({{ pos }} -130)">
+          <rect x="-4" y="-7" width="9" height="13" rx="1" fill="#141519"/>
+          <rect x="-4" y="-8" width="8" height="12" rx="1" fill="#b4b8b3"/>
+          <rect x="-4" y="-6" width="8" height="8" fill="#515358"/>
+        </g>
+        {% endfor %}
+      </g>
+      {% for line in range(34) %}
+      <path d="M{{ line*5-84 }} -91v-14l{{ (line//5-3)*2 }} -7" stroke-width=".8" opacity=".65"/>
+      {% endfor %}
+    </g>
+  </defs>
+  <g mask="url(#fade)" class="traces">
+    <path fill="url(#grid)" d="M0 0h800v620H0z"/>
+    <g transform="matrix(.866 .5 -.866 .5 400 340)">
+      {% for rot in [0,90,180,270] %}<use href="#fan" transform="rotate({{ rot }})"/>{% endfor %}
+    </g>
+  </g>
+  <g stroke="currentColor" class="crosses" stroke-width="1.5">
+    {% for x,y in [(150,116),(262,84),(620,100),(705,227),(98,387),(236,514),(650,452),(569,532)] %}
+    <path d="M{{ x-5 }} {{ y }}h10m-5-5v10"/>
+    {% endfor %}
+  </g>
+  <g transform="translate(400 283)">
+    <path d="M0-108 281 55 0 218-281 55Z" fill="#111824" filter="url(#soft)" opacity=".27"/>
+    <path d="M0-119 270 37 0 193-270 37Z" fill="#000" filter="url(#small)" opacity=".44"/>
+    <g transform="translate(0 19)">
+      <use href="#legs"/><use href="#legs" transform="scale(-1 1)"/>
+    </g>
+    <path d="M-270-2v31l4 6L-6 185h12L266 35l4-6V-2Z" fill="url(#edge)"/>
+    <path d="m-270 19 4 6L-6 175H6L266 25l4-6" stroke="#090c10" stroke-width="2"/>
+    <path d="m-269 22 4 5L-6 177H6L265 27l4-5" stroke="#636a6f" stroke-width="1.3"/>
+    <g transform="matrix(.866 .5 -.866 .5 0 0)">
+      <rect x="-158" y="-158" width="316" height="316" rx="8" fill="url(#body)" stroke="#5f646a" stroke-width="2"/>
+      <rect x="-152" y="-152" width="304" height="304" rx="6" stroke="#17191b" stroke-width="2"/>
+      <rect x="-149" y="-149" width="298" height="298" rx="5" stroke="#656c70" stroke-width="1"/>
+      {% for rot in [0,90,180,270] %}<use href="#rings" transform="rotate({{ rot }})"/>{% endfor %}
+      <circle cx="-133" cy="133" r="5" fill="#f89955" stroke="#121314" stroke-width="1.6"/>
+      <path d="M-143 82v31m0 6v9m-1-215v-42m226 272h34" stroke="#f0f1eb" stroke-width="1.6"/>
+      <rect x="-106" y="-106" width="212" height="212" rx="4" fill="#141719" stroke="#888b89" stroke-width="1.3"/>
+      <rect x="-99" y="-99" width="198" height="198" rx="3" stroke="#717273" stroke-width="6"/>
+    </g>
+    <path d="M0-105 181 1 0 107-181 1Z" fill="#000" opacity=".85" filter="url(#small)"/>
+    <path d="M-178-13V1L-3 102H3L178 1v-14Z" fill="url(#edge)" stroke="#15181b"/>
+    <g transform="matrix(.866 .5 -.866 .5 0 -14)">
+      <rect x="-104" y="-104" width="208" height="208" rx="4" fill="#aeaba4" stroke="#cdceca" stroke-width="2"/>
+      <rect x="-100" y="-100" width="200" height="200" rx="2" fill="#363a3d" stroke="#616669"/>
+      <rect x="-91" y="-91" width="182" height="182" rx="2" fill="#161a1f" stroke="#161a1f"/>
+    </g>
+    <path d="M-155-55v34l3 5L0 72l152-88 3-5v-34Z" fill="url(#copper)"/>
+    <path d="M-155-25 0 65l155-90" stroke="#ff7840" stroke-width="1.6"/>
+    <path d="M-155-32 0 58l155-90" stroke="#151419" stroke-opacity=".36" stroke-width="1"/>
+    <g transform="matrix(.866 .5 -.866 .5 0 -55)">
+      <rect x="-91" y="-91" width="182" height="182" rx="5" fill="url(#silicon)" stroke="#ffad7b" stroke-width="2"/>
+      <rect x="-85" y="-85" width="170" height="170" rx="2" fill="url(#squares)" stroke="#ffe2be" stroke-opacity=".42"/>
+      <path d="M-78-56v-22h22m134 22v-22H56M-78 56v22h22m134-22v22H56" stroke="#fef4db" stroke-width="1.8"/>
+      <g fill="white" transform="translate(-54 -47) scale(2.55)">
+        <path d="m21 0 20 10-8 4-12-6-12 6-8-4zM1 14l18 9v17l-8-4v-9L1 22zm40 0-18 9v17l8-4v-9l10-5zM21 12l8 4-8 4-8-4z"/>
+      </g>
+    </g>
+  </g>
+</svg>
