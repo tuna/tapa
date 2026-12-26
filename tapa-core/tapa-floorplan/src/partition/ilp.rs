@@ -198,37 +198,28 @@ pub(crate) fn select_strategy(device: &Device, edge_count: usize) -> PartitionSt
 }
 
 fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), IlpError> {
-    validate_limit("base", base, false)?;
-    validate_limit("retry ceiling", ceiling, false)?;
-    if ceiling < base {
-        return Err(IlpError::InvalidLimit {
-            kind: "retry ceiling",
-            region: "all regions".to_string(),
-            value: ceiling,
-            range: "base limit <= ceiling <= 1",
-        });
+    let invalid = |kind, value, range| IlpError::InvalidLimit {
+        kind,
+        region: "all regions".into(),
+        value,
+        range,
+    };
+    for (kind, limit) in [("base", base), ("retry ceiling", ceiling)] {
+        if !crate::PlanOptions::valid_usage_limit(limit) {
+            return Err(invalid(kind, limit, "0 < limit <= 1"));
+        }
     }
-    if let Some(limit) = block {
-        validate_limit("maximum", limit, true)?;
+    if ceiling < base {
+        return Err(invalid(
+            "retry ceiling",
+            ceiling,
+            "base limit <= ceiling <= 1",
+        ));
+    }
+    if let Some(limit) = block.filter(|v| !(0.0..=1.0).contains(v)) {
+        return Err(invalid("maximum", limit, "0 <= limit <= 1"));
     }
     Ok(())
-}
-
-fn validate_limit(kind: &'static str, value: f64, allow_zero: bool) -> Result<(), IlpError> {
-    if crate::PlanOptions::valid_usage_limit(value) || (allow_zero && value == 0.0) {
-        Ok(())
-    } else {
-        Err(IlpError::InvalidLimit {
-            kind,
-            region: "all regions".to_string(),
-            value,
-            range: if allow_zero {
-                "0 <= limit <= 1"
-            } else {
-                "0 < limit <= 1"
-            },
-        })
-    }
 }
 
 /// Resolve every region's capacity once, failing on a region the device model
