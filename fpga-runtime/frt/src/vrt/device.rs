@@ -55,28 +55,20 @@ impl Drop for Buffer {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Allocation {
-    kind: u32,
-    direction: u32,
-    region: u64,
-}
-
-fn allocation(target: MemoryTarget, access: BufferAccess) -> Allocation {
-    let (kind, region) = match target {
+/// The vrtd allocation type and its bank argument.
+fn memory_region(target: MemoryTarget) -> (u32, u64) {
+    match target {
         MemoryTarget::Ddr => (ALLOC_TYPE_DDR, 0),
         MemoryTarget::Hbm(region) => (ALLOC_TYPE_HBM, u64::from(region)),
         MemoryTarget::HbmVnoc => (ALLOC_TYPE_HBM_VNOC, 0),
-    };
-    let direction = match access {
+    }
+}
+
+fn dma_direction(access: BufferAccess) -> u32 {
+    match access {
         BufferAccess::ReadOnly => ALLOC_DIR_HOST_TO_DEVICE,
         BufferAccess::WriteOnly => ALLOC_DIR_DEVICE_TO_HOST,
         BufferAccess::PlaceHolder | BufferAccess::ReadWrite => ALLOC_DIR_BIDIRECTIONAL,
-    };
-    Allocation {
-        kind,
-        direction,
-        region,
     }
 }
 
@@ -360,7 +352,7 @@ impl Backend for VrtDevice {
 
     fn allocate(&mut self, spec: BufferSpec, _: Option<&Buffer>) -> Result<Buffer> {
         let BufferSpec { index, size, .. } = spec;
-        let allocation = allocation(spec.target, spec.access);
+        let (kind, region) = memory_region(spec.target);
         let mut handle = ptr::null_mut();
         // SAFETY: live vrtd connection and valid output pointer. No host
         // pointer crosses this call; libvrtd allocates its own DMA staging map.
@@ -368,9 +360,9 @@ impl Backend for VrtDevice {
             (self.api.buffer_open)(
                 self.fd,
                 self.device_index,
-                allocation.kind,
-                allocation.direction,
-                allocation.region,
+                kind,
+                dma_direction(spec.access),
+                region,
                 size,
                 MM_CHANNEL_AUTO,
                 &raw mut handle,
@@ -436,7 +428,7 @@ impl Backend for VrtDevice {
 
 #[cfg(test)]
 mod tests {
-    use super::{allocation, normalize_bdf, Allocation, BarFile};
+    use super::{dma_direction, memory_region, normalize_bdf, BarFile};
     use crate::device::BufferAccess;
     use crate::vrt::api::{
         ALLOC_DIR_DEVICE_TO_HOST, ALLOC_DIR_HOST_TO_DEVICE, ALLOC_TYPE_DDR, ALLOC_TYPE_HBM,
@@ -471,21 +463,15 @@ mod tests {
 
     #[test]
     fn connections_choose_allocation_type_region_and_direction() {
+        assert_eq!(memory_region(MemoryTarget::Hbm(17)), (ALLOC_TYPE_HBM, 17));
         assert_eq!(
-            allocation(MemoryTarget::Hbm(17), BufferAccess::ReadOnly),
-            Allocation {
-                kind: ALLOC_TYPE_HBM,
-                direction: ALLOC_DIR_HOST_TO_DEVICE,
-                region: 17,
-            }
+            dma_direction(BufferAccess::ReadOnly),
+            ALLOC_DIR_HOST_TO_DEVICE
         );
+        assert_eq!(memory_region(MemoryTarget::Ddr), (ALLOC_TYPE_DDR, 0));
         assert_eq!(
-            allocation(MemoryTarget::Ddr, BufferAccess::WriteOnly),
-            Allocation {
-                kind: ALLOC_TYPE_DDR,
-                direction: ALLOC_DIR_DEVICE_TO_HOST,
-                region: 0,
-            }
+            dma_direction(BufferAccess::WriteOnly),
+            ALLOC_DIR_DEVICE_TO_HOST
         );
     }
 }
