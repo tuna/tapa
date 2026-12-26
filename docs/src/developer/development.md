@@ -1,181 +1,128 @@
-# Developing TAPA
+<a id="developing-tapa"></a>
 
-```admonish note
-This section is intended for **developers** who want to contribute to TAPA.
-It explains the development process, the code structure, and the guidelines
-for contributing to the TAPA framework.
-```
+# Development workflow
 
-## Development Environment
+After [building the compiler](build.md), identify the component that
+owns the behavior. Work from a focused reproducer to the
+[full submission checks](contributing.md#testing).
 
-TAPA enforces a consistent coding style and provides tools to ensure code
-quality. Follow these steps to set up your development environment.
+## Development environment
 
-### Install Pre-Commit Hooks
+Run `bazel --version` and `rustup show active-toolchain` at the repository
+root. Direct Cargo commands use `rust-toolchain.toml`. Machine-specific
+settings such as the location of Vitis go in
+[`VARS.local.bzl`](build.md#modify-the-build-configuration).
+
+### Install pre-commit hooks
+
+Install `pre-commit` with your package manager, then run these commands.
 
 ```bash
 pre-commit --version
 pre-commit install
-```
-
-Install `pre-commit` with your OS package manager if the command is not
-available. Pre-commit hooks run automatically before each commit to ensure code
-compliance with style guidelines. To manually run the checks:
-
-```bash
 pre-commit run --all-files
 ```
 
-## Code Structure
+The hooks check staged files when you commit. Running all hooks also
+checks untouched files. Inspect `git diff` after any formatter runs.
+The repository configuration already excludes byte-sensitive golden files.
 
-The TAPA codebase is organized into several key directories:
+## Code structure
 
-- `bazel/`: Contains Bazel build configurations.
+| Change | Start here | Follow the result to |
+|---|---|---|
+| C++ extraction | `tapacc/` | Graph JSON, rewritten sources and `tapa-ir` |
+| Headers visible to the frontend | `tapa-system-include/` | The compiler's staged include tree |
+| Commands and compiler passes | `tapa-core/` | [Rust crate boundaries](architecture.md#crate-responsibilities-and-layer-rule) |
+| Shared Verilog templates | `tapa-core/tapa-codegen/assets/` | The emitted modules in `work.out/rtl/` |
+| Tasks, streams and memory maps | `tapa-lib/` | C++ simulation queues and hardware interfaces |
+| Host execution | `fpga-runtime/` | [Runtime backends and DPI](architecture.md#runtime-boundaries) |
+| Build rules | `bazel/` | Bazel actions, tools and test targets |
+| User documentation | `docs/src/` | Both [published editions](build.md#preview-the-public-site) |
+| Navigation, search or layout | `docs/site/` | The public site and Read the Docs theme |
 
-  It defines how the TAPA compiler is used in the Bazel build system, and
-  provides additional utilities for building and testing TAPA.
+Use the [applications](https://github.com/tuna/tapa/tree/main/tests/apps)
+for small examples, [functional tests](https://github.com/tuna/tapa/tree/main/tests/functional)
+for end-to-end behavior, and [regression designs](https://github.com/tuna/tapa/tree/main/tests/regression)
+for larger workloads.
 
-- `docs/`: Includes documentation files.
+### Trace a change through the compiler
 
-  The documentation is written in Markdown and built using mdBook.
+For a frontend change, run the built wrapper on the
+[vector adder](build.md#use-the-built-tapa) and compare `tapacc.json`
+with `tapa.json` in the work directory. The first is the frontend's
+output, the second is the compiler's typed state. If the graph is correct
+but the hardware differs, inspect the [generated RTL](../reference/output-files.md)
+and test with [fast cosimulation](../howto/fast-cosim.md).
 
-- `fpga-runtime/`: Provides the FPGA runtime library.
+For an interface change, start with the producer and consumer in the
+[architecture guide](architecture.md). Check affected C++, Rust and RTL
+representations together. A software simulation alone cannot verify a
+generated pin name or wire width.
 
-  The runtime executes a design from the supplied artifact. It drives fast
-  cosimulation from an XO or ZIP, uses XRT for Vitis hardware emulation or
-  on-board execution from an XCLBIN, uses VRT for a SLASH VBIN, and runs an
-  AI Engine graph in its simulator from a `tapa compile --aie-sim` package.
+## Test coverage
 
-- `tapa-lib/`: Houses the TAPA runtime library.
-
-  The TAPA runtime library provides core functionality for TAPA tasks,
-  streams, and memory maps. It implements platform-specific features
-  (e.g., software simulation queues, hardware FIFOs).
-
-- `tapa-system-include/`: Creates a custom system include directory for TAPA.
-
-  This Bazel build target collects system include files for the `tapacc`
-  compiler. It includes standard C++ headers, TAPA dependencies, and
-  TAPA-specific headers for the compiler to run on every OS.
-
-- `tapa-core/`: Contains the supported Rust TAPA compiler implementation.
-
-  The TAPA compiler serves as the entry point for the TAPA framework. It
-  invokes the `tapacc` compiler, synthesizes tasks into RTL
-  using HLS tools, and generates system interconnect and XO object file for
-  FPGA. For the `xilinx-hls` and `xilinx-slash` targets, a `.zip` package is
-  generated instead. The Bazel `//tapa-core:tapa` target provides the command
-  wrapper and `tapa-core/tapa-codegen/assets` contains shared Verilog
-  templates.
-
-- `tapacc/`: Implements the TAPA C++ compiler to translate TAPA tasks to JSON.
-
-  The TAPA C++ compiler is a Clang-based compiler for TAPA tasks. It parses
-  every translation unit in one process, merges the task graph, writes the
-  rewritten source tree that synthesis compiles, and emits the JSON
-  representation of tasks and dataflow.
-
-- `tests/`: Includes test cases for the TAPA compiler and runtime library.
-
-  The tree includes small applications under `apps/`, focused end-to-end
-  feature tests under `functional/`, and larger real designs under
-  `regression/`.
-
-## Test Coverage
-
-Line coverage of the Rust workspaces is measured with
-[`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov):
+Use [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) to
+investigate paths in either Rust workspace. These commands run in separate
+subshells so both start from the repository root.
 
 ```bash
-cd tapa-core && cargo llvm-cov --locked --workspace
-cd fpga-runtime && cargo llvm-cov --locked --workspace -- --skip open_cosim_verilator
+(cd tapa-core && cargo llvm-cov --locked --workspace)
+(cd fpga-runtime && cargo llvm-cov --locked --workspace -- --skip open_cosim_verilator)
 ```
 
-The `open_cosim_verilator` end-to-end tests build the
-`libfrt_dpi_verilator` shared library themselves and run the Verilator named
-by `VERILATOR_BIN` or found on `PATH`. Skip them unless that Verilator is one
-TAPA supports (see [Cosimulation Issues](../troubleshoot/cosim-issues.md)),
-and run them through `bazel test //fpga-runtime:cargo_test`.
+The second command leaves out the `open_cosim_verilator` integration
+tests. Those build `libfrt_dpi_verilator` and call `VERILATOR_BIN` or the
+Verilator on `PATH`. With a [supported Verilator](../howto/fast-cosim.md),
+remove the filter for coverage. Use `bazel test //fpga-runtime:cargo_test`
+to exercise the workspace through Bazel.
 
-Coverage is informational, not a project target or CI gate. Remote SSH and
-XRT paths may require a remote host or board, so use the Bazel integration
-tests for those paths when the required resources are available.
+Coverage helps locate gaps. CI has no percentage target. Remote and XRT
+paths can require an SSH host or a board. State which environments the
+tests actually exercised.
 
-## Update Dependencies
+## Update dependencies
 
-TAPA depends on several external libraries and tools. This section explains
-how to update these dependencies.
+### General version bump process
 
-### General Version Bump Process
+Identify the component and the lock data that resolve the dependency.
+Update the declaration, regenerate the affected data and inspect the
+diff. Preserve unrelated pins. For Rust toolchain changes, update both
+`MODULE.bazel` and `rust-toolchain.toml`.
 
-When bumping versions, update the dependency declarations, regenerate only
-the affected lock data, review the resulting changes, and run the required
-tests. Do not clear every lock file by default.
+### Bazel dependencies
 
-### Bazel Dependencies
+Check the module in the [Bazel Central Registry](https://registry.bazel.build/).
+Change its `bazel_dep` entry in `MODULE.bazel` and build a consumer.
+Bazel refreshes the local `MODULE.bazel.lock` as needed.
 
-For Bazel dependencies:
+### LLVM version updates
 
-1. Update the version numbers in `MODULE.bazel`.
+TAPA has two independent LLVM configurations.
 
-2. Check the [Bazel Central Registry](https://registry.bazel.build/)
-   for latest versions, and update the `bazel_dep` entries in
-   `MODULE.bazel` accordingly.
+| Purpose | Where to change it | What to check |
+|---|---|---|
+| Clang frontend for `tapacc` | `LLVM_VERSION_MAJOR`, `LLVM_VERSION_MINOR`, `LLVM_VERSION_PATCH` and `LLVM_SHA256` in `MODULE.bazel` | Verify the source archive hash and review patches in `bazel/patches/tapa-llvm-project/`. |
+| C and C++ Bazel actions | Toolchain archives and `toolchains_llvm` settings in `MODULE.bazel` | Follow the [toolchain guide](https://github.com/tuna/tapa/tree/main/tools/llvm-toolchain) and check the selected distribution. |
 
-3. Run the build so Bazel refreshes `MODULE.bazel.lock` as needed. Remove
-   the lock file only when a clean regeneration is specifically required.
+Both currently use 23.1.2. An update to one can leave the other unchanged.
 
-### LLVM Version Updates
+### Docker images
 
-TAPA has two separate LLVM configurations:
+Edit the affected Dockerfile under `.github/docker/`. To refresh system
+packages, advance its `Installing system dependencies as of` date so the
+layer rebuilds. Check the changed image with the corresponding
+[containerized job](build.md#running-containerized-tests).
 
-- The `tapacc` source dependency uses `LLVM_VERSION_MAJOR`,
-  `LLVM_VERSION_MINOR`, `LLVM_VERSION_PATCH`, and `LLVM_SHA256` in
-  `MODULE.bazel` (currently 23.1.2). Update these together, review the local
-  patches under `bazel/patches/tapa-llvm-project/`, and verify the new source
-  archive hash.
-- The Bazel C/C++ action toolchain uses the archives and `toolchains_llvm`
-  settings near the top of `MODULE.bazel` (currently 23.1.2). Follow
-  `tools/llvm-toolchain/README.md` when changing that toolchain; its version
-  need not be identical to the `tapacc` source dependency.
+### Pre-commit hooks
 
-### Docker Images
+Run `pre-commit autoupdate` when updating hook revisions. Review changes
+in `.pre-commit-config.yaml` and inspect formatting differences before
+including them.
 
-For the Docker testing and building environments:
+### Verifying updates
 
-1. Update the base image versions in `.github/docker/*`.
-
-2. Update the system dependencies trigger date to the current date, so that
-   the Docker image is rebuilt with the latest system dependencies:
-
-   ```dockerfile
-   RUN apt-get update && \
-       # Update the following line to retrigger the Docker build
-       echo "Installing system dependencies as of <current-date>" && \
-       apt-get upgrade -y
-   ```
-
-### Pre-commit Hooks
-
-Update pre-commit hooks to the latest versions:
-
-```bash
-pre-commit autoupdate
-```
-
-### Verifying Updates
-
-After updating dependencies:
-
-1. Review the dependency and lock-file changes.
-
-2. Run `bazel test //...`.
-
-3. Run `pre-commit run --all-files`.
-
-4. Commit with a Conventional subject and the required trailer, for example:
-
-   ```bash
-   git commit -a -m "build(deps): bump versions" \
-     -m "Co-Authored-By: Kimi K3.1 Pro <noreply@moonshot.ai>"
-   ```
+Build the consumer, inspect the resolved versions and run
+[the full checks](contributing.md#testing). Commit the dependency change
+with its corresponding documentation. Use the
+[required commit format](contributing.md#pull-request-process).

@@ -1,68 +1,105 @@
 # Contributing to TAPA
 
-## Pull Request Process
+Use the [issue tracker](https://github.com/tuna/tapa/issues) to report a
+problem or discuss a proposal. For a change to the compiler, runtime or
+manual, start from a [source checkout](build.md) and read the
+[repository rules](https://github.com/tuna/tapa/blob/main/AGENTS.md).
 
-1. Fork the TAPA repository and create a new branch for your feature or bug fix.
-2. Make small, atomic commits with Conventional subjects (for example,
-   `fix(tapa-ir): reject invalid stream depths`). Include the required
-   `Co-Authored-By: Kimi K3.1 Pro <noreply@moonshot.ai>` trailer in every
-   commit.
-3. Ensure all tests pass and pre-commit hooks run successfully.
-4. Write a clear and concise description of your changes in the pull request.
-5. Request a review from the TAPA maintainers.
+## Pull request process
 
-### Continuous Integration
+1. Fork [tuna/tapa](https://github.com/tuna/tapa), create a topic
+   branch and [install the hooks](development.md#install-pre-commit-hooks).
+2. Reproduce the behavior on the base revision. Decide which interface
+   owns the change using the [architecture guide](architecture.md).
+3. Make the smallest complete change. Update affected documentation in
+   the same commit. [Check the result](#testing) from the repository root.
+4. Use a Conventional Commit subject of at most 72 characters. Include
+   the required co-author trailer in **every commit**, including docs.
+   For example, a message for a stream validation fix could read as follows.
 
-TAPA uses GitHub Actions for continuous integration:
+   ```text
+   fix(tapa-ir): reject invalid stream depths
 
-1. Development-branch pushes run pre-commit, Bazel tests, the documentation
-   build, and the public-API audit. A branch whose name ends in `/next` is
-   fast-forwarded into `main` once all four pass.
-2. Pushes to `main` build a release artifact and run the staging test matrix
-   across supported operating systems and Vitis versions.
-3. Release builds package the binary distribution on self-hosted runners.
-4. A nightly job builds the regression designs, checks that the links in
-   `README.md` and `docs/src/` are live, and bumps `VERSION`.
+   Co-Authored-By: Kimi K3.1 Pro <noreply@moonshot.ai>
+   ```
+
+5. Open a pull request. Describe the observed behavior, what changes,
+   the commands you ran and which hardware or vendor tools were
+   available. Ask a maintainer to review it.
+
+### Continuous integration
+
+[Development branches](https://github.com/tuna/tapa/actions/workflows/dev-branches.yml)
+run pre-commit, Bazel tests, the manual build and the
+[Rust public API audit](architecture.md#public-api-surface-audit).
+Inspect the failing job's first error before rerunning a check.
+
+For maintainers, a push to a branch ending in `/next` in the upstream
+repository requests an automatic fast-forward of `main` after those checks
+pass. If `main` advances and the fast-forward fails, the workflow can
+still finish green. Check the merge step, rebase on the new `main` and
+push again if necessary. Use an ordinary branch name while seeking review.
+
+Updates to `main` trigger [staging](release.md#staging-builds).
+[Nightly jobs](https://github.com/tuna/tapa/actions/workflows/nightly-jobs.yml)
+build regression designs, check links in the README and manual and
+advance the development version when applicable.
 
 ### Documentation
 
-- Update the documentation in the `docs/src/` directory for any new features
-  or changes, in the same commit as the code (see `AGENTS.md`).
-- To preview changes or build the HTML site, use the mdBook targets in
-  [Building from Source — Build the
-  Documentation](build.md#build-the-documentation); Bazel fetches mdBook, so
-  nothing needs to be installed first.
+Edit `docs/src/` for both [tapa.build](https://tapa.build/docs/) and
+[Read the Docs](https://tapa.readthedocs.io/en/latest/). Try the commands
+from the working directory the reader will use. Give them a way to
+recognize success. Preserve existing links when headings change.
+
+[Build the manual](build.md#build-the-documentation) with
+`bazel build //docs:build`. For a site change, preview the rendered page
+at a desktop width and on a narrow screen.
 
 ### Testing
 
-- Land a bug fix with the test that would have caught it. Commit a new test
-  only when it protects a contract no existing test owns (see `AGENTS.md`).
-- Ensure all existing tests pass before submitting your changes.
-- Run the full test suite using the following command:
+Run both checks before submission.
 
-  ```bash
-  bazel test //...
-  ```
+```bash
+bazel test //...
+pre-commit run --all-files
+```
 
-- When changing the task-graph schema, check both the JSON producer in
-  `tapacc/frontend/program_builder.cpp` and the strict `tapa-ir` parser.
-  The Linux-only conformance test runs `tapa analyze` on the vector-add
-  example and three functional kernels. It parses the unmodified `tapacc`
-  output, checks template names and ignored task boundaries, and verifies
-  that the rewritten sources retain the production TAPA include.
+Include the regression test that would have caught a fix. A new retained
+test should protect a contract that existing tests miss, exercise a
+plausible regression and remain useful after the change. Keep one-off
+experiments outside the commit. Review golden outputs for meaning,
+including byte-level requirements.
 
-  ```bash
-  bazel test //tapa-core:tapacc_conformance_test  # Linux only
-  ```
+For a task-graph schema change, check the
+[frontend producer](https://github.com/tuna/tapa/blob/main/tapacc/frontend/program_builder.cpp)
+and the [typed consumer](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-ir).
+On Linux, run the frontend conformance test as a focused check.
 
-## Reporting Issues
+```bash
+bazel test --test_output=errors //tapa-core:tapacc_conformance_test
+```
 
-- Use the GitHub issue tracker to report bugs or suggest new features.
-- Provide a clear and concise description of the issue or feature request.
-- Include steps to reproduce the issue, if applicable.
-- Attach relevant log files or screenshots, if available.
+It exercises unmodified frontend output for vector addition and functional
+kernels, including template names, ignored task boundaries and the TAPA
+include in rewritten sources.
 
-## Community Guidelines
+## Reporting issues
 
-- Be respectful and considerate in all interactions with other contributors.
-- Provide constructive feedback on pull requests and issues.
+[Open an issue](https://github.com/tuna/tapa/issues/new) with a small
+reproducer. The following details help maintainers isolate the failure.
+
+- Include `tapa --version`, the OS and the commit if you built from source.
+- Give the exact commands, expected result, first error and actual result.
+  Identify the last step that worked, such as CPU simulation or synthesis.
+- For a hang, include the [stall report](../troubleshoot/deadlocks-and-hangs.md)
+  and the input size. For RTL, include the simulator and tool versions,
+  target part or platform, and relevant [reports](../reference/output-files.md).
+- Remove credentials, license information and private source or data
+  before posting. Share a minimal example you can make public.
+
+## Community guidelines
+
+Keep feedback specific to the behavior, design or evidence. Explain
+which case a proposed change would improve and how a contributor can
+check it. Treat other contributors respectfully.
