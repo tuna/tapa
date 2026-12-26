@@ -690,8 +690,10 @@ template <int W, bool S>
 inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
     const int_base<W, S>& x, const int_base<W, S>& y) {
   std::pair<int_base<W, S>, int_base<W, S>> qr;
-  if (y.is_zero()) return qr;
+  // The unsigned magnitude of a signed divisor drops storage padding.
   const u<W> a(x.magnitude()), b(y.magnitude());
+  const int width = bit_width(b.raw());
+  if (width == 0) return qr;
   auto& q = qr.first;
   auto& r = qr.second;
   if constexpr (W <= 64) {
@@ -699,7 +701,6 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
     r.raw()[0] = a.raw()[0] % b.raw()[0];
   } else {
     // Only W - floor(log2(b)) quotient bits can be nonzero.
-    const int width = bit_width(b.raw());
     const int count = (width + 63) / 64;
     const int bits = W - width + 1;
     r = a >> bits;

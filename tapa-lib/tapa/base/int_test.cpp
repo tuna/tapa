@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -77,6 +78,18 @@ TEST(IntTest, DivisionTruncatesTowardZero) {
   EXPECT_EQ(a % b, -1);
   EXPECT_EQ(c / d, -3);
   EXPECT_EQ(c % d, 1);
+}
+
+TEST(IntTest, DivisionChecksTheDivisorAfterRemovingSignedPadding) {
+  // A bit cast can set a storage bit above the declared width. The
+  // divisor seen by both native and multi-limb division is zero.
+  const auto check = [](auto divisor) {
+    const decltype(divisor) value = 7, zero = 0;
+    EXPECT_EQ(value / divisor, value / zero);
+    EXPECT_EQ(value % divisor, value % zero);
+  };
+  check(tapa::bit_cast<tapa::i<33>>(uint64_t{1} << 33));
+  check(tapa::bit_cast<tapa::i<65>>(std::array<uint64_t, 2>{0, 2}));
 }
 
 TEST(IntTest, DivisionOfExtremes) {
