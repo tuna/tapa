@@ -10,6 +10,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
@@ -81,6 +82,46 @@ constexpr InvokeArguments::Error kUnbound{
     "parameter, or an integer constant",
     /*show_expr_kind=*/true};
 
+// Keep the identity of references, never the value of a copied object.
+// Only builtin operators and known forwarding calls preserve that identity.
+const clang::Expr* ReferenceOperand(const clang::Expr* expr,
+                                    const clang::ASTContext& ctx) {
+  if (!expr->isGLValue()) return nullptr;
+  if (const auto* list = llvm::dyn_cast<clang::InitListExpr>(expr);
+      list && list->getNumInits() == 1)
+    return list->getInit(0);
+  if (const auto* cond = llvm::dyn_cast<clang::ConditionalOperator>(expr)) {
+    if (auto test = cond->getCond()->getIntegerConstantExpr(ctx))
+      return test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr();
+  }
+  if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(expr);
+      op && op->getOpcode() == clang::BO_Comma &&
+      !op->getLHS()->HasSideEffects(ctx))
+    return op->getRHS();
+
+  const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
+  const bool deref = op && op->getOpcode() == clang::UO_Deref;
+  if (deref) {
+    expr = op->getSubExpr()->IgnoreParens();
+    if (const auto* addr = llvm::dyn_cast<clang::UnaryOperator>(expr);
+        addr && addr->getOpcode() == clang::UO_AddrOf)
+      return addr->getSubExpr();
+  }
+  const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
+  if (!call || call->getNumArgs() != 1) return nullptr;
+  namespace builtin = clang::Builtin;
+  const auto id = call->getBuiltinCallee();
+  if (deref)
+    return id == builtin::BIaddressof || id == builtin::BI__builtin_addressof
+               ? call->getArg(0)
+               : nullptr;
+  if (id == builtin::BImove || id == builtin::BIforward ||
+      id == builtin::BIforward_like || id == builtin::BIas_const ||
+      id == builtin::BImove_if_noexcept)
+    return call->getArg(0);
+  return nullptr;
+}
+
 // Passing a seq as an rvalue does not copy it. Follow std::move and local
 // references to the object whose pos the host increments. Preserve the
 // per-invoke zero start when there is no statically known initializer.
@@ -91,16 +132,8 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
   llvm::SmallPtrSet<const clang::VarDecl*, 4> seen;
   while (arg && !arg->isValueDependent()) {
     arg = arg->IgnoreImplicit()->IgnoreParenNoopCasts(ctx);
-    if (const auto* moved = MoveOperand(arg)) {
-      arg = moved;
-      continue;
-    }
-    // A constant condition selects an existing sequence by reference.
-    if (const auto* cond = llvm::dyn_cast<clang::ConditionalOperator>(arg);
-        cond && cond->isGLValue()) {
-      const auto test = cond->getCond()->getIntegerConstantExpr(ctx);
-      if (!test) break;
-      arg = test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr();
+    if (const auto* source = ReferenceOperand(arg, ctx)) {
+      arg = source;
       continue;
     }
     if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg)) {

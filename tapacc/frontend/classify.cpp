@@ -61,11 +61,6 @@ int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
       .value_or(0);
 }
 
-const clang::Expr* MoveOperand(const clang::Expr* expr) {
-  const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
-  return call && call->isCallToStdMove() ? call->getArg(0) : nullptr;
-}
-
 static std::optional<NamedSource> FindSource(const clang::Expr* expr,
                                              bool for_close) {
   if (!expr) return std::nullopt;
@@ -79,8 +74,9 @@ static std::optional<NamedSource> FindSource(const clang::Expr* expr,
       const auto* cast = llvm::dyn_cast<clang::CastExpr>(arg);
       if (cast && cast->getCastKind() == clang::CK_NoOp)
         arg = cast->getSubExpr();
-      else if (const auto* moved = MoveOperand(arg))
-        arg = moved;
+      else if (const auto* call = llvm::dyn_cast<clang::CallExpr>(arg);
+               call && call->isCallToStdMove())
+        arg = call->getArg(0);
       else
         return arg;
     }

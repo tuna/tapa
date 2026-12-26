@@ -74,9 +74,6 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
 // A stream port has no local storage.
 int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind);
 
-// Return the operand of the one-argument std::move, or nullptr.
-const clang::Expr* MoveOperand(const clang::Expr* expr);
-
 // A named argument or an explicit channel subscript. A subscript can be
 // dynamic or invalid, in which case it selects no fixed index.
 struct NamedSource {

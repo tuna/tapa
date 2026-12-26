@@ -212,13 +212,15 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
     namespace std {
     template <typename T>
     T&& move(T&);
-    }
+    template <typename T>
+    T&& forward(T&);
+    }  // namespace std
     void Worker(unsigned char left, unsigned char right) {}
     void Top() {
       tapa::seq next{START}, spare{17};
-      auto& alias = next;
+      tapa::seq& alias{next};
       constexpr bool positive = START > 0;
-      auto& selected = positive ? alias : spare;
+      auto& selected = positive ? std::forward<tapa::seq&>(*(&alias)) : spare;
       tapa::task()
           .invoke<0, 0>(Worker, std::move(next), tapa::seq{})
           .invoke<0, 2>(Worker, std::move(selected),
