@@ -1,89 +1,75 @@
-# Vitis Cosimulation
+<a id="vitis-cosimulation"></a>
 
-**Purpose:** Run Vitis hardware emulation to validate the kernel with the
-platform shell and XRT after fast cosim passes.
+# Vitis hardware emulation
 
-**When to use this:** When you need Vitis's platform-level simulation rather
-than TAPA's simplified fast-cosim environment. Even a simple design can take
-several minutes, and large designs take much longer. Run
-[Fast Hardware Simulation](fast-cosim.md) first to catch RTL logic errors.
-
-The commands below target a PL-only kernel. For an embedded design with
-AI Engine tasks, follow the [AI Engine hardware emulation](aie.md#hardware-emulation)
-steps to link the graph and build the SD image for QEMU.
+Use this check when the kernel passes [fast RTL cosimulation](fast-cosim.md)
+and you need to exercise the platform shell and XRT. The following commands
+target a programmable-logic kernel on an Alveo U55C. For an embedded
+design with AI Engine tasks, follow the
+[AI Engine hardware emulation path](aie.md#hardware-emulation) instead.
 
 ## What you need
 
-- A `.xo` kernel object from `tapa compile`
-- Vitis and XRT installed (Linux only)
-- The target platform string (e.g., `xilinx_u55c_gen3x16_xdma_3_202210_1`)
+- Linux with Vitis and XRT set up in the current shell.
+- A platform accepted by the installed `v++` release.
+- The `vecadd.xo` package and `vadd` host from
+  [compile for an FPGA](../start/full-compilation.md).
+
+Use `command -v v++ emconfigutil` and `platforminfo -l` to check the
+environment. Allow time for the platform link and simulator startup.
+Keep the input small.
 
 ## Commands
 
 ### Generate the hardware emulation bitstream
 
+Set the platform to the one used when compiling the XO. Give the output
+a distinct name so it stays separate from a hardware build.
+
 ```bash
 platform=xilinx_u55c_gen3x16_xdma_3_202210_1
-xo=vecadd.xo  # output of tapa compile
-
-v++ -o vadd.$platform.hw_emu.xclbin \
-  --link \
-  --target hw_emu \
-  --kernel VecAdd \
-  --platform "$platform" \
-  "$xo"
+v++ -o vecadd.hw_emu.xclbin \
+  --link --target hw_emu \
+  --kernel VecAdd --platform "$platform" vecadd.xo
 ```
 
-Replace `$platform` with your actual target platform string, `VecAdd` with
-your top-level kernel name, and `$xo` with your TAPA-generated XO. This step
-usually takes minutes and can take much longer for a large design.
+Check for `vecadd.hw_emu.xclbin` before continuing. `--kernel` must match
+the case-sensitive top name in the package. For this PL-only design use
+`v++ --target hw_emu`. The Vitis path through `tapa link --sim` is for
+embedded AI Engine designs.
 
 ### Run the hardware emulation
 
+Use the same host and 1,000-element comparison as in the RTL check.
+
 ```bash
-./vadd --bitstream=vadd.$platform.hw_emu.xclbin 1000
+./vadd --bitstream=vecadd.hw_emu.xclbin 1000
 ```
 
-The same host executable used for software simulation and fast cosim runs unchanged here — only the `--bitstream` argument changes.
+The runtime reads the emulation target from the package and sets
+`XCL_EMULATION_MODE` when that variable is absent. An existing setting
+takes precedence. On this Alveo path, the runtime looks for a matching
+`emconfig.json` and can call `emconfigutil` to generate one.
 
 ## Expected output
 
-XRT and hardware-emulation logs vary by Vitis version. The application's
-result should look like:
-
-```
-...
-kernel time: 1.00021 s
-PASS!
-...
-INFO: [HW-EMU 06-1] All the simulator processes exited successfully
-```
-
-```admonish warning title="Do not benchmark with hardware emulation"
-The host's `kernel time` and Vitis performance reports describe an emulated
-run with approximate global-memory and interconnect models. They are not
-on-board performance measurements. Use them for diagnosis, and measure real
-performance on the target board.
-```
+The host reports kernel time and prints `PASS!` on a match. Vitis can
+also report `All the simulator processes exited successfully`. Exact
+messages depend on the tool release.
 
 ## Validation
 
-The run is correct when:
-
-1. The host process exits successfully.
-2. The application's correctness check prints `PASS!`.
-3. Vitis reports that its simulator processes exited successfully.
-
-```admonish tip
-Use a small dataset for hardware emulation runs. Large datasets cause proportionally long simulation times because every clock cycle is simulated in software.
-```
+Check all three outcomes. The application exits with status zero,
+the host comparison passes and the simulator processes exit successfully.
+Use timings to diagnose the emulated run. Global memory and interconnect
+are models. Measure end-to-end performance on the target board.
 
 ## If something goes wrong
 
-```admonish warning
-See [Cosimulation Issues](../troubleshoot/cosim-issues.md) for diagnosis steps. Common issues include missing XRT environment variables, platform string mismatches, and kernel name mismatches between the `--kernel` flag and the TAPA top-level function name.
-```
+| Where it stops | Check |
+|---|---|
+| Link | Match `--kernel` to `VecAdd` and use the platform reported by `platforminfo -l`. |
+| Emulation setup | Source XRT and the Vitis environment. Check for stale `XCL_EMULATION_MODE` or `EMCONFIG_PATH` settings. |
+| Simulation | Reduce the input and follow the [cosimulation diagnostics](../troubleshoot/cosim-issues.md). |
 
----
-
-**Next step:** [Build & Run on Board](build-and-run.md)
+For a physical card, build a separate [hardware bitstream](build-and-run.md).

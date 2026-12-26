@@ -1,176 +1,161 @@
-# Software Simulation
+# Software simulation
 
-**Purpose:** Run software simulation to verify your TAPA design's logic without FPGA hardware.
-
-**When to use this:** Before synthesizing — software simulation is fast (seconds) and requires only a C++ compiler and the TAPA library.
+Use the host to check a kernel on a CPU before synthesis. This catches
+many incorrect results, unmatched transfer counts and missing handshakes.
+A successful run gives you a reference result to compare with RTL.
 
 ## What you need
 
-- A compiled TAPA host executable (produced by `tapa g++`)
-- No FPGA, no Vivado, no XRT required
-- No vendor headers: the host runtime is self-contained
+[Install TAPA and g++](../start/installation.md) and get the
+[vector addition sources](../start/first-run.md#get-the-example).
+For a portable kernel you need no FPGA, XRT or vendor headers.
 
-```admonish note
-Software simulation does not need Vitis HLS headers. Use TAPA's portable
-types (`tapa::u`, `tapa::i`, `tapa::fixed`, `tapa::axis`), `tapa::wait()`, and
-`[[tapa::...]]` attributes instead of vendor-specific headers and intrinsics.
-`wait()` and synthesis attributes have no effect on the host. A direct vendor
-header include ties the host build to a sourced Vitis: `tapa g++` adds the
-Vitis HLS include directory only when `XILINX_HLS` or `XILINX_VITIS` is set.
+Use `tapa::u`, `tapa::i`, `tapa::fixed`, `tapa::axis`, `tapa::wait()` and
+`[[tapa::...]]` attributes to keep the host build independent of Vitis.
+`wait()` and synthesis attributes have no effect on the host.
+If you include vendor headers directly, source your Vitis settings.
+`tapa g++` adds the HLS include directory only when `XILINX_HLS` or
+`XILINX_VITIS` is set.
 
-When `tapa analyze` recognizes a vendor construct, it reports a remark with
-the portable spelling; the usage remark itself is not an error. Other
-syntactic or semantic errors can still reject the program. See the
-[vendor-usage warnings](../reference/cli.md#vendor-usage-warnings).
-```
+`tapa analyze` can suggest [portable equivalents](../reference/cli.md#vendor-usage-warnings).
+A usage remark is informational. Check separately for errors.
 
 ## Commands
 
-Run the executable with no `--bitstream` argument. TAPA detects the missing argument and runs the software simulation:
+Build the host with the kernel. Run it with the bitstream argument empty.
+In this example leaving out `--bitstream` supplies that empty path.
 
 ```bash
-./vadd
-```
-
-To make ordering-sensitive failures easier to reproduce, use one worker
-thread:
-
-```bash
-TAPA_CONCURRENCY=1 ./vadd
-```
-
-```admonish note
-When `TAPA_CONCURRENCY` is unset, the runtime uses one worker per physical
-CPU core available to the process, respecting `taskset` and batch scheduler
-allocations. When set, the runtime reads the decimal prefix after optional
-whitespace and an optional sign.
-A missing number, a value below 1 or a value above `INT_MAX` selects one
-worker. Set it to `1` for simpler scheduling at the cost of simulation
-speed. One worker still interleaves tasks at blocking points. On macOS
-the host library runs each task on a thread of its own and ignores
-`TAPA_CONCURRENCY`.
+tapa g++ -- vadd.cpp vadd-host.cpp -o vadd
+./vadd 1000
 ```
 
 ## Expected output
 
-```
+```text
 WARNING: Logging before InitGoogleLogging() is written to STDERR
 I... task.h:...] running software simulation with TAPA library
 kernel time: 0.0032 s
 PASS!
 ```
 
-The `running software simulation` line confirms the software simulation path was taken. `PASS!` is printed by the application when its correctness check succeeds. The leading `WARNING:` line comes from glog and is harmless. Exact timestamps, source line numbers, and timings vary per run and per build.
+The runtime identifies the simulation backend. The application prints
+`PASS!` after comparing the output. The glog warning about initialization
+is harmless here. Timings and log prefixes vary.
+
+### Reproduce an ordering problem
+
+```bash
+TAPA_CONCURRENCY=1 ./vadd 1000
+```
+
+On Linux the default is one worker per physical core available to the
+process, respecting CPU affinity and batch allocations. One worker still
+interleaves tasks at blocking operations. If the result changes, look for
+an implicit ordering assumption between tasks.
+
+The runtime reads a signed decimal prefix after optional whitespace.
+A missing number, a value below 1 or a value above `INT_MAX` selects one
+worker. On macOS each task has its own thread and this setting has no effect.
 
 ## Stream logging
 
-To capture values written to named `tapa::stream` channels, set
-`TAPA_STREAM_LOG_DIR` to an existing directory before running:
+Use an existing directory. Start with a short input so you can compare
+each pair and its sum.
 
 ```bash
-mkdir -p /tmp/tapa-stream-logs
-TAPA_STREAM_LOG_DIR=/tmp/tapa-stream-logs ./vadd
+mkdir -p logs
+TAPA_STREAM_LOG_DIR="$PWD/logs" ./vadd 4
+paste logs/a.txt logs/b.txt logs/c.txt
 ```
 
-TAPA writes one log file per named stream, named after where the stream sits
-in the design, so two instances of one task never share a file:
+Files record values **written** to each channel. For this program the last
+row should be `3 6 9`. Unnamed streams have no log. Give channels and
+task instances distinct names to make traces easy to follow.
 
-- A stream the top-level task declares logs as `<name>.txt`.
-- A stream another task instance declares logs as `<path>.<name>.txt`. The
-  path joins, with `.`, one component per instance from the top down: the
-  invoke's name when it has one (`.invoke(Mid, "mid", ...)`; instance `i` of
-  a repeated named invoke is `mid_i`), else `<Task>_<k>`, the name of the
-  task's function and `k` counting the parent's invokes of that task from 0.
-  An `Outer` invoked twice, each invoking `Mid` twice, logs its stream `q` as
-  `Outer_0.Mid_0.q.txt`, `Outer_0.Mid_1.q.txt`, `Outer_1.Mid_0.q.txt` and
-  `Outer_1.Mid_1.q.txt`.
-- An `async_mmap`'s channels log as
-  `<parent path>.<invoke>.<parameter>.<channel>.txt`: the path of the task
-  invoking it, the invoke's name or else its index among that task's
-  invokes counted from 0, the position of the `async_mmap` parameter, and
-  `read_addr`, `read_data`, `write_addr`, `write_data` or `write_resp`. So a
-  leaf's component is its invoke index unless the invoke is named; naming it
-  gives readable paths: `.invoke(Copy, "copy", src, dst)` from the top logs
-  `copy.0.read_addr.txt` where the unnamed fourth invoke logs
-  `3.0.read_addr.txt`.
+### Find the file for an instance
 
-The names are the same on every run and with either scheduler. A task's
-name is that of the function whose body declares the stream or makes the
-invokes. A parent counts its calls to the same host function object together,
-even if the object overloads unary `&`. Unnamed streams are not logged.
-The element type determines the log format.
+| Channel | File name | Example |
+|---|---|---|
+| Named stream in the top | `<name>.txt` | `a.txt` |
+| Named stream in a child | `<path>.<name>.txt` | `Outer_1.Mid_0.q.txt` |
+| Asynchronous memory channel | `<parent path>.<invoke>.<parameter>.<channel>.txt` | `copy.0.read_addr.txt` |
 
-- **Primitive types** (`int`, `float`, …) are logged as human-readable text, one value per line. For example, writing `42` to a `tapa::stream<int>` produces `42\n`.
-- **Non-primitive types without `operator<<`** are logged as raw object bytes
-  in host byte order, including any padding. Padding bytes can vary.
-  For example, writing `Foo{0x4222}` to a `tapa::stream<Foo>` produces
-  `0x22420000\n` on the supported little-endian hosts.
-- **Non-primitive types with `operator<<` defined** are logged using that operator, producing human-readable text.
+For nested streams the path starts at the top and joins instance names
+with dots. A named invoke such as `.invoke(Mid, "mid", ...)` contributes
+`mid`, or `mid_i` for replica `i`. An unnamed invoke contributes
+`<Task>_<k>`. The parent counts invocations of that task from zero.
+Two instances of `Outer` that each create two instances of `Mid`
+produce four files for `q`.
 
-TAPA logs a value through a const reference. The built-in formatters for
-`tapa::vec_t`, `tapa::packet` and `tapa::axis` print text when all lanes or
-fields support `operator<<` through that reference. Otherwise the log shows
-the whole value in hex, as for a vector of scoped enums without a formatter.
+The task name comes from the function whose body declares the stream
+or makes the invocations. A parent counts calls to the same host function
+object together even if that object overloads unary `&`. These names are
+stable across schedulers.
 
-## What software simulation does—and does not—model
+For `async_mmap` use the invocation name or the zero-based index among
+**all** the parent's invocations, followed by the parameter position and
+one of `read_addr`, `read_data`, `write_addr`, `write_data` or `write_resp`.
+With an unnamed fourth invocation the example path becomes
+`3.0.read_addr.txt`.
 
-Vitis HLS C simulation executes dataflow functions sequentially rather than
-reproducing their cycle-by-cycle concurrency. TAPA instead schedules each task
-as a coroutine. A blocking stream operation yields so another task can run;
-worker threads (`TAPA_CONCURRENCY`, defaulting to the physical cores the
-process may run on) can also run tasks in parallel. With
-`tapa::stream<T, Depth>`, a producer encounters backpressure after
+### Interpret the values
+
+- Primitive values print as text, one per line.
+- A custom type with `operator<<` for a const reference uses that formatter.
+  For `tapa::vec_t`, `tapa::packet` and `tapa::axis` every lane or field
+  must support that operation.
+- Other values print in hex in host byte order. The log includes padding,
+  which can vary. A four-byte little-endian integer field holding `0x4222`
+  appears as `0x22420000`.
+
+<a id="what-software-simulation-doesand-does-notmodel"></a>
+
+## What the simulator models
+
+On Linux each task runs as a coroutine. A blocked channel operation can
+yield to another task. Separate workers can also run tasks in parallel.
+With `tapa::stream<T, Depth>`, the producer sees backpressure after
 `Depth` unread words. RTL may have extra buffering.
+The [compatibility stream](../tutorials/lab-03-vitis-hls.md#hls-compat-helpers-for-incremental-migration)
+uses effectively unlimited software storage.
 
-When several host threads submit work, keep the first host `tapa::task`
-alive until the other threads finish submitting work and destroy their own
-`tapa::task` objects. For example, join those threads inside the first
-task's scope. The coroutine scheduler can shut down when that scope ends
+When multiple host threads submit work, keep the first host `tapa::task`
+alive until the other threads have submitted their work and destroyed
+their own `tapa::task` objects. For example, join those threads inside
+the first task's scope. The scheduler can shut down when that scope ends
 even if another host thread still holds a task.
 
-An invocation waits for all joined tasks, including descendants scheduled by
-upper tasks on other workers. Detached tasks do not hold up completion, nor do
-the tasks a detached upper task invokes, as in hardware. They end with the
-invocation. Each unwinds at the next stream operation that finds its stream
-empty or full. If the task still holds an output frame, unwinding leaves
-any unwritten elements unsent.
+An invocation waits for all joined tasks, including descendants scheduled
+on other workers. Detached children and their descendants do not hold up
+the parent. In simulation they end with the invocation, unwinding at the
+next stream operation that encounters an empty or full channel. Unwritten
+elements of a held output frame remain unsent.
 
-If a detached producer can block while publishing an output frame, call
-`view.release()` explicitly before the view goes out of scope. This works
-on every target and lets the simulator unwind a blocked release. Implicit
-release runs in a non-throwing destructor. If shutdown interrupts a write
-blocked inside that destructor, the process terminates.
+```admonish warning title="Release frames explicitly in a detached producer"
+If publishing an output frame can block, call `view.release()` before the
+view goes out of scope. This lets the simulator unwind a blocked release.
+Implicit release runs inside a non-throwing destructor. An interrupted
+write there terminates the process.
+```
 
-This helps expose missing handshakes, element-count mismatches, and ordering
-assumptions before synthesis. It is not cycle-accurate: it does not model HLS
-scheduling, clock timing, or every per-instance RTL state detail. A passing
-software simulation therefore checks the C++ dataflow contract, not every
-property of the generated hardware. Use fast cosimulation for RTL validation.
+The simulator cannot predict HLS scheduling, clock timing or all
+[detached state across hardware invocations](../concepts/tasks.md#detached-tasks).
+Use [fast RTL cosimulation](fast-cosim.md) to check the synthesized logic.
 
 ## Debugging with GDB
 
-Software simulation runs as ordinary host code, so GDB (and sanitizers) work
-without any special setup — see [Your First Debug
-Cycle](../start/first-debug.md) for the workflow.
+Rebuild with `-g -O0` after `tapa g++ --`. Start with a breakpoint in a
+leaf such as `Add`. The [debug walkthrough](../start/first-debug.md#attach-gdb)
+includes GDB and AddressSanitizer commands.
 
 ## Validation
 
-Simulation is correct when:
-
-1. The program exits with code 0.
-2. The application's own correctness check prints `PASS!` (or your application's equivalent).
-3. No deadlock or hang occurs within the expected runtime.
+Check the exit status and the application's own reference comparison.
+Test small inputs, then repeat at the intended size and worker count.
 
 ## If something goes wrong
 
-```admonish warning
-If the simulation hangs or runs much longer than expected, a stream deadlock
-is one possibility. See [Deadlocks & Hangs](../troubleshoot/deadlocks-and-hangs.md)
-for diagnosis steps.
-
-For unexpected errors or assertion failures, see [Common Errors](../troubleshoot/common-errors.md).
-```
-
----
-
-**Next step:** [Fast Hardware Simulation](fast-cosim.md)
+- For a stall, start with the [first blocked stream](../troubleshoot/deadlocks-and-hangs.md).
+- For a mismatch, [trace the first incorrect element](../start/first-debug.md).
+- For a build or runtime diagnostic, look up [common errors](../troubleshoot/common-errors.md).

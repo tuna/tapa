@@ -1,24 +1,28 @@
-# Multi-File Designs
+# Multi-file designs
 
-TAPA can analyze a kernel whose tasks are defined in different C++ translation
-units. Pass every kernel source in one compilation, keep task declarations
-visible where they are invoked, and use the same compiler flags for all kernel
-sources.
-
-The working example used below is in `tests/functional/multi-file/`.
+Give TAPA **one analysis command with every kernel source**. Build
+those sources with the host for CPU simulation. The two commands below
+use the same include directory.
 
 ## Source organization
 
-The example has four files:
+From the repository root, open the
+[multi-file example](https://github.com/tuna/tapa/tree/main/tests/functional/multi-file).
 
-- `multi-file.h` declares the top and leaf tasks, defines a leaf template task,
-  and declares an ordinary helper function.
-- `a.cpp` defines the top task, one leaf task, and the helper.
-- `b.cpp` defines another leaf task invoked by the top in `a.cpp`.
-- `multi-file-host.cpp` calls the top with `tapa::invoke`.
+```bash
+cd tests/functional/multi-file
+```
 
-The shared header makes every required declaration visible to both kernel
-translation units:
+| File | Definitions or declarations | Build input |
+|---|---|---|
+| `multi-file.h` | Task and helper declarations, plus the definition of `Combine<T>` | Include from C++. |
+| `a.cpp` | `MultiFileTop`, `Produce` and `ScaleValue` | Host and kernel builds |
+| `b.cpp` | `Consume`, which calls `ScaleValue` | Host and kernel builds |
+| `../multi-file-ext/helper.h` | Inline `CeilDiv` | Add its directory with `-I`. |
+| `multi-file-host.cpp` | Buffer setup, `tapa::invoke` and result comparison | Host build only |
+
+Here is the relevant part of the shared header. Both translation units
+must see the same declarations.
 
 ```cpp
 #pragma once
@@ -40,6 +44,8 @@ void Combine(tapa::istream<T>& a_q, tapa::istream<T>& b_q,
     c_q << (a_q.read() + b_q.read());
   }
 }
+
+float ScaleValue(float value);
 ```
 
 `a.cpp` and `b.cpp` both include this header. The top in `a.cpp` can therefore
@@ -47,17 +53,16 @@ invoke `Consume` even though its definition is in `b.cpp`. A declaration must
 be visible at the invocation site, and the corresponding definition must be in
 one of the sources passed to TAPA.
 
-Template tasks follow the usual C++ rule: place their definitions in a header
+Place their definitions in a header
 so the required instantiations are visible. TAPA supports leaf template tasks
-and explicit specializations (`template <>`) of leaf and non-leaf templates;
-a non-leaf task instantiated from a template is not supported. An explicit
+and explicit specializations (`template <>`) of leaf and upper templates.
+An upper task needs an explicit specialization. An explicit
 specialization is defined once, like any function, and declared where it is
 invoked.
 
 ## Build for software simulation
 
-From `tests/functional/multi-file/`, build all kernel sources and the host in
-one command:
+Use a small odd size so the last tile is only partially filled.
 
 ```bash
 tapa g++ -- \
@@ -65,17 +70,18 @@ tapa g++ -- \
   -I../multi-file-ext \
   -o multi-file
 
-./multi-file
+./multi-file 17
 ```
 
-`-I../multi-file-ext` finds the additional `helper.h` used by both kernel
-sources. Headers are included normally; do not pass them with `-f` or as
-separate host inputs. A successful run prints `PASS!`.
+Look for `PASS!`. The host checks `(a[i] + b[i]) * 2`. The factor
+of two tests the call from `Consume` in `b.cpp` to `ScaleValue` in
+`a.cpp`. A missing implementation can therefore break the host link
+even if each translation unit compiles.
 
 ## Analyze and compile the kernel
 
 For analysis only, repeat `-f` for every translation unit and `-c` for every
-shared compiler flag:
+shared compiler flag. Leave the host file out of this command.
 
 ```bash
 tapa --work-dir work.out analyze \
@@ -85,7 +91,8 @@ tapa --work-dir work.out analyze \
   -c -I../multi-file-ext
 ```
 
-For a complete build, use the same source list with `tapa compile`:
+Check that `work.out/tapa.json` includes `Produce` and `Consume` in the
+same graph. Once Vitis is available, use the same inputs with `tapa compile`.
 
 ```bash
 tapa --work-dir work.out compile \
@@ -98,10 +105,11 @@ tapa --work-dir work.out compile \
   -o multi-file.xo
 ```
 
-All `-f` sources form one task graph. Do not run `tapa analyze` separately for
-each source: that creates separate compiler states rather than combining the
-files. Likewise, compiler flags are shared across all sources; there is no
-per-file `-c` syntax.
+Running `analyze` separately for each file gives you separate compiler
+states. All `-f` inputs in one invocation share the same flags. Include
+headers normally and list only the translation units.
+
+### How the two synthesis paths find definitions
 
 HLS compiles the rewritten sources together. When several sources include
 the same generated AI Engine memory mover, HLS builds the mover from just
@@ -142,9 +150,11 @@ as inline functions in the same header.
 
 ## Common errors
 
-Multi-file builds most often fail with *task has no definition in any
-scanned translation unit* (a defining source was not passed with `-f`) or
-*task builds a different task graph in two translation units* (a shared
-definition varies between them); a missing `-I` flag shows up as *header not
-found*. See [Common Errors](../troubleshoot/common-errors.md) for the full
-diagnostics and fixes.
+| Diagnostic | Check |
+|---|---|
+| `task has no definition in any scanned translation unit` | Add `-f` for the file containing the definition. |
+| `task builds a different task graph in two translation units` | Compare conditional compilation, port bindings and FIFO declarations in the shared header. |
+| Header not found | Match `-I` in the host build with `-c -I…` in analysis. |
+| Undefined reference in the host link | Include every C++ source defining a needed task or helper. |
+
+For more cases see [common errors](../troubleshoot/common-errors.md).
