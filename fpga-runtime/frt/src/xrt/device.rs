@@ -46,10 +46,6 @@ struct Graph {
 /// XRT's user-pointer buffers must start on a 4 KiB boundary.
 const USER_PTR_ALIGNMENT: usize = 4096;
 
-/// What a zero-length buffer argument gets: the kernel's argument still
-/// needs an address, and XRT allocates whole pages.
-const PLACEHOLDER_BYTES: usize = 4096;
-
 pub struct XrtDevice {
     /// Kernel arguments in ID order, excluding registers owned by the rings.
     args: Vec<ArgSpec>,
@@ -438,9 +434,8 @@ impl Device for XrtDevice {
         let staged = !ptr.addr().is_multiple_of(USER_PTR_ALIGNMENT)
             || (cfg!(target_arch = "aarch64") && bytes > USER_PTR_ALIGNMENT);
         let bo = if bytes == 0 || staged {
-            let size = if bytes == 0 { PLACEHOLDER_BYTES } else { bytes };
             // SAFETY: live device handle.
-            unsafe { (api.bo_alloc)(device, size, 0, group) }
+            unsafe { (api.bo_alloc)(device, host.allocation_bytes(), 0, group) }
         } else {
             // SAFETY: live device; `ptr` holds `bytes` bytes that outlive the run.
             unsafe { (api.bo_alloc_user_ptr)(device, ptr.cast(), bytes, 0, group) }

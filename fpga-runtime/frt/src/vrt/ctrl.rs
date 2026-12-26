@@ -81,7 +81,9 @@ impl<B: Backend> Device for Control<B> {
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.state
             .ensure_not_running("change an argument", B::LABEL)?;
-        let (target, size) = self.kernel.validate_buffer_arg(index, host.bytes())?;
+        let target = self.kernel.buffer_target(index)?;
+        let size = u64::try_from(host.allocation_bytes())
+            .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
         let old = self.buffers.get(&index).map(|(_, b)| b);
         let buffer = self
             .backend

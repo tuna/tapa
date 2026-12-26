@@ -95,6 +95,15 @@ impl HostBuffer {
         self.data.len()
     }
 
+    /// XRT and VRT need an address even for an empty argument. Allocate
+    /// one placeholder page without changing the host transfer length.
+    pub(crate) fn allocation_bytes(&self) -> usize {
+        match self.bytes() {
+            0 => 4096,
+            size => size,
+        }
+    }
+
     pub(crate) fn upload(&self) -> Option<(*mut u8, usize)> {
         (self.bytes() != 0 && self.access.loads_from_host()).then(|| self.raw_parts())
     }

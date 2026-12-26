@@ -119,43 +119,26 @@ impl Kernel {
         Ok(())
     }
 
-    /// Reject an invalid buffer binding and resolve its memory target and
-    /// the bytes to allocate, before the caller allocates or stages
-    /// anything. A zero-length buffer gets [`PLACEHOLDER_BYTES`], which no
-    /// transfer touches: the kernel's argument still needs an address.
-    pub(super) fn validate_buffer_arg(
-        &self,
-        index: u32,
-        bytes: usize,
-    ) -> Result<(MemoryTarget, u64)> {
+    /// Validate the argument before either backend stages an allocation.
+    pub(super) fn buffer_target(&self, index: u32) -> Result<MemoryTarget> {
         let arg = &self.args[self.position(index)?];
-        let target = match (&arg.kind, arg.bits) {
-            (ArgKind::Buffer(target), 64) => *target,
-            (ArgKind::UnconnectedBuffer(port), 64) => {
-                return Err(FrtError::Vrt(if port.is_empty() {
-                    format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
-                } else {
-                    format!(
-                        "kernel `{}` has no memory connection for port `{port}`",
-                        self.name
-                    )
-                }));
-            }
-            _ => {
-                return Err(FrtError::Vrt(format!(
-                    "argument {index} (`{}`) is not a 64-bit buffer pointer",
-                    arg.name
-                )));
-            }
-        };
-        let size = u64::try_from(bytes)
-            .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
-        Ok((target, if size == 0 { PLACEHOLDER_BYTES } else { size }))
+        match (&arg.kind, arg.bits) {
+            (ArgKind::Buffer(target), 64) => Ok(*target),
+            (ArgKind::UnconnectedBuffer(port), 64) => Err(FrtError::Vrt(if port.is_empty() {
+                format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
+            } else {
+                format!(
+                    "kernel `{}` has no memory connection for port `{port}`",
+                    self.name
+                )
+            })),
+            _ => Err(FrtError::Vrt(format!(
+                "argument {index} (`{}`) is not a 64-bit buffer pointer",
+                arg.name
+            ))),
+        }
     }
 }
-
-/// What a zero-length buffer argument gets allocated.
-pub(super) const PLACEHOLDER_BYTES: u64 = 4096;
 
 /// A fully extracted VBIN and the typed metadata shared by VRT backends.
 #[derive(Debug)]
@@ -615,7 +598,7 @@ mod tests {
         assert_eq!(kernel.args[2].name, "a");
         assert_eq!(kernel.args[2].kind, ArgKind::Buffer(MemoryTarget::HbmVnoc));
         assert!(kernel
-            .validate_buffer_arg(1, 8)
+            .buffer_target(1)
             .expect_err("only binding the disconnected port should fail")
             .to_string()
             .contains("no memory connection for port `missing`"));
