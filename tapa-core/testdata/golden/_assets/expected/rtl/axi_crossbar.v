@@ -235,6 +235,11 @@ module axi_crossbar #
     .M_BASE_ADDR(M_BASE_ADDR), .M_ADDR_WIDTH(M_ADDR_WIDTH), \
     .M_CONNECT(CONNECT), .M_ISSUE(M_ISSUE), .M_SECURE(M_SECURE)
 
+// A channel carries its user field and the register type of each end.
+`define TAPA_XBAR_CHANNEL(CH) \
+    .CH``USER_ENABLE(CH``USER_ENABLE), .CH``USER_WIDTH(CH``USER_WIDTH), \
+    .S_``CH``_REG_TYPE(S_``CH``_REG_TYPE), .M_``CH``_REG_TYPE(M_``CH``_REG_TYPE)
+
 // Each AXI group connects matching source and destination pins.
 `define TAPA_XBAR_ADDRESS(CH) \
     .CH``id(CH``id), .CH``addr(CH``addr), .CH``len(CH``len), \
@@ -245,19 +250,10 @@ module axi_crossbar #
 
 axi_crossbar_wr #(
     `TAPA_XBAR_GEOMETRY,
-    .AWUSER_ENABLE(AWUSER_ENABLE),
-    .AWUSER_WIDTH(AWUSER_WIDTH),
-    .WUSER_ENABLE(WUSER_ENABLE),
-    .WUSER_WIDTH(WUSER_WIDTH),
-    .BUSER_ENABLE(BUSER_ENABLE),
-    .BUSER_WIDTH(BUSER_WIDTH),
     `TAPA_XBAR_ROUTES(M_CONNECT_WRITE),
-    .S_AW_REG_TYPE(S_AW_REG_TYPE),
-    .S_W_REG_TYPE (S_W_REG_TYPE),
-    .S_B_REG_TYPE (S_B_REG_TYPE),
-    .M_AW_REG_TYPE(M_AW_REG_TYPE),
-    .M_W_REG_TYPE (M_W_REG_TYPE),
-    .M_B_REG_TYPE (M_B_REG_TYPE)
+    `TAPA_XBAR_CHANNEL(AW),
+    `TAPA_XBAR_CHANNEL(W),
+    `TAPA_XBAR_CHANNEL(B)
 )
 axi_crossbar_wr_inst (
     .clk(clk),
@@ -281,15 +277,9 @@ axi_crossbar_wr_inst (
 
 axi_crossbar_rd #(
     `TAPA_XBAR_GEOMETRY,
-    .ARUSER_ENABLE(ARUSER_ENABLE),
-    .ARUSER_WIDTH(ARUSER_WIDTH),
-    .RUSER_ENABLE(RUSER_ENABLE),
-    .RUSER_WIDTH(RUSER_WIDTH),
     `TAPA_XBAR_ROUTES(M_CONNECT_READ),
-    .S_AR_REG_TYPE(S_AR_REG_TYPE),
-    .S_R_REG_TYPE (S_R_REG_TYPE),
-    .M_AR_REG_TYPE(M_AR_REG_TYPE),
-    .M_R_REG_TYPE (M_R_REG_TYPE)
+    `TAPA_XBAR_CHANNEL(AR),
+    `TAPA_XBAR_CHANNEL(R)
 )
 axi_crossbar_rd_inst (
     .clk(clk),
@@ -313,6 +303,7 @@ endmodule
 
 `undef TAPA_XBAR_GEOMETRY
 `undef TAPA_XBAR_ROUTES
+`undef TAPA_XBAR_CHANNEL
 `undef TAPA_XBAR_ADDRESS
 `undef TAPA_XBAR_USER_HANDSHAKE
 

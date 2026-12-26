@@ -121,6 +121,20 @@ wire [M_COUNT-1:0] response_valids;
 wire [S_COUNT*WriteWidth-1:0] writes;
 wire [S_COUNT*M_COUNT-1:0] a_valid, a_ready, r_valid, r_ready, w_valid, w_ready;
 
+// Both directions hold a round-robin grant until acknowledgement.
+`define TAPA_XBAR_ARBITER(CH, COUNT, BITS) \
+    wire [COUNT-1:0] CH``_request, CH``_acknowledge, CH``_grant; \
+    wire CH``_grant_valid; \
+    wire [BITS-1:0] CH``_grant_encoded; \
+    arbiter #( \
+        .PORTS(COUNT), .ARB_TYPE_ROUND_ROBIN(1), .ARB_LSB_HIGH_PRIORITY(1), \
+        .ARB_BLOCK(1), .ARB_BLOCK_ACK(1) \
+    ) CH``_arb_inst ( \
+        .clk(clk), .rst(rst), \
+        .request(CH``_request), .acknowledge(CH``_acknowledge), \
+        .grant(CH``_grant), .grant_valid(CH``_grant_valid), .grant_encoded(CH``_grant_encoded) \
+    );
+
 genvar m, n;
 generate
     for (m = 0; m < S_COUNT; m = m + 1) begin : s_ifaces
@@ -254,18 +268,7 @@ generate
             end
         end
 
-        wire [M_COUNT_P1-1:0] r_request, r_acknowledge, r_grant;
-        wire r_grant_valid;
-        wire [CL_M_COUNT_P1-1:0] r_grant_encoded;
-
-        arbiter #(
-            .PORTS(M_COUNT_P1), .ARB_TYPE_ROUND_ROBIN(1), .ARB_LSB_HIGH_PRIORITY(1),
-            .ARB_BLOCK(1), .ARB_BLOCK_ACK(1)
-        ) r_arb_inst (
-            .clk(clk), .rst(rst),
-            .request(r_request), .acknowledge(r_acknowledge),
-            .grant(r_grant), .grant_valid(r_grant_valid), .grant_encoded(r_grant_encoded)
-        );
+        `TAPA_XBAR_ARBITER(r, M_COUNT_P1, CL_M_COUNT_P1)
 
         wire [M_COUNT_P1-1:0] r_routed_valid;
         assign r_routed_valid[M_COUNT] = error_valid;
@@ -330,18 +333,7 @@ generate
 
         // A write holds its selected data source through WLAST.
         wire write_busy;
-        wire [S_COUNT-1:0] a_request, a_acknowledge, a_grant;
-        wire a_grant_valid;
-        wire [CL_S_COUNT-1:0] a_grant_encoded;
-
-        arbiter #(
-            .PORTS(S_COUNT), .ARB_TYPE_ROUND_ROBIN(1), .ARB_LSB_HIGH_PRIORITY(1),
-            .ARB_BLOCK(1), .ARB_BLOCK_ACK(1)
-        ) a_arb_inst (
-            .clk(clk), .rst(rst),
-            .request(a_request), .acknowledge(a_acknowledge),
-            .grant(a_grant), .grant_valid(a_grant_valid), .grant_encoded(a_grant_encoded)
-        );
+        `TAPA_XBAR_ARBITER(a, S_COUNT, CL_S_COUNT)
 
         // Tag the selected address with its source for response routing.
         wire [S_ID_WIDTH-1:0] id;
@@ -456,6 +448,8 @@ generate
     end // m_ifaces
 
 endgenerate
+
+`undef TAPA_XBAR_ARBITER
 
 endmodule
 
