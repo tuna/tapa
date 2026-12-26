@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -16,6 +14,10 @@
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSwitch.h"
 
 #include "classify.h"
 #include "diag.h"
@@ -85,20 +87,14 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
     return "AI Engine stream reads are blocking; use read() without "
            "arguments";
   }
-  for (const char* eot :
-       {"close", "try_close", "open", "try_open", "eot", "try_eot"}) {
-    if (op == eot) {
-      return "AI Engine streams carry no end-of-transmission token; loop "
-             "over an element count instead";
-    }
-  }
-  for (const char* nonblocking : {"peek", "try_peek", "empty", "full"}) {
-    if (op == nonblocking) {
-      return "AI Engine streams are blocking and expose no occupancy; use "
-             "the blocking read() and write()";
-    }
-  }
-  return nullptr;
+  return llvm::StringSwitch<const char*>(op)
+      .Cases({"close", "try_close", "open", "try_open", "eot", "try_eot"},
+             "AI Engine streams carry no end-of-transmission token; loop "
+             "over an element count instead")
+      .Cases({"peek", "try_peek", "empty", "full"},
+             "AI Engine streams are blocking and expose no occupancy; use "
+             "the blocking read() and write()")
+      .Default(nullptr);
 }
 
 // The AI Engine compiler inlines callees and constructors into the kernel.
@@ -203,7 +199,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   const clang::FunctionDecl* def_;
   const TaskModel& task_;
   const clang::ASTContext& ctx_;
-  std::set<const clang::Decl*> visited_;
+  llvm::SmallPtrSet<const clang::Decl*, 8> visited_;
 };
 
 void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
@@ -285,8 +281,8 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     StreamCloses& graph;
     const clang::ASTContext& ctx;
     clang::ASTNameGenerator names;
-    std::map<const clang::FunctionDecl*, Parameters*> seen;
-    std::map<const clang::ValueDecl*, Selection> aliases;
+    llvm::SmallDenseMap<const clang::FunctionDecl*, Parameters*> seen;
+    llvm::SmallDenseMap<const clang::ValueDecl*, Selection> aliases;
 
     // A redeclaration can rename or omit every parameter. Match by
     // position within the linked function, including overloads, methods
@@ -363,13 +359,10 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       if (!func->isExternallyVisible() || func->isDependentContext() ||
           !func->hasBody())
         continue;
-      for (const auto* param : func->parameters()) {
-        const auto kind = ClassifyTapaType(param);
-        if (IsStream(kind)) {
-          visitor.Bind(func);
-          break;
-        }
-      }
+      if (llvm::any_of(func->parameters(), [](const auto* param) {
+            return IsStream(ClassifyTapaType(param));
+          }))
+        visitor.Bind(func);
     }
   }
   for (const auto* task : tu.unit.owned)

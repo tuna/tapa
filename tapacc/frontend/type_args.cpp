@@ -5,6 +5,7 @@
 #include "clang/Basic/LangOptions.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "diag.h"
@@ -87,17 +88,13 @@ ScalarType::ScalarType(const clang::ASTContext& ctx, clang::QualType type)
   }
   const auto* record = type.getNonReferenceType()->getAsRecordDecl();
   if (!record) return;
-  const auto name = record->getQualifiedNameAsString();
-  if (name == "tapa::u" || name == "tapa::i" || name == "ap_uint" ||
-      name == "ap_int") {
-    kind_ = Kind::kInteger;
-  } else if (name == "tapa::fixed" || name == "ap_fixed") {
-    kind_ = Kind::kFixed;
-  } else if (name == "tapa::ufixed" || name == "ap_ufixed") {
-    kind_ = Kind::kUFixed;
-  } else {
-    return;
-  }
+  kind_ =
+      llvm::StringSwitch<Kind>(record->getQualifiedNameAsString())
+          .Cases({"tapa::u", "tapa::i", "ap_uint", "ap_int"}, Kind::kInteger)
+          .Cases({"tapa::fixed", "ap_fixed"}, Kind::kFixed)
+          .Cases({"tapa::ufixed", "ap_ufixed"}, Kind::kUFixed)
+          .Default(Kind::kObject);
+  if (kind_ == Kind::kObject) return;
   const auto width = IntTemplateArg(type, 0);
   if (!width) {
     kind_ = Kind::kObject;
