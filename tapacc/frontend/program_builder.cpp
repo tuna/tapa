@@ -10,6 +10,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -95,28 +96,34 @@ ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
       fqn(decl->getQualifiedNameAsString()),
       internal(!IsExternalFreeFunction(decl)) {}
 
+ProgramBuilder::Callees ProgramBuilder::InvokeNames(
+    const std::vector<InvokeEdge>& invokes) {
+  Callees names;
+  names.reserve(invokes.size());
+  for (const auto& edge : invokes) names.push_back(edge.callee.plain_name);
+  return names;
+}
+
 void ProgramBuilder::IndexDefinition(TuIndex& tu,
                                      const TuIndex::Binding& source,
                                      std::vector<InvokeEdge> invokes) {
   const auto* def = source.decl;
   auto& owner = tu.Bind(def);
   const bool first = !owner.tu;
-  Sighting later;
-  Sighting& seen = first ? owner : later;
-  seen.tu = &tu.unit;
-  seen.invokes = std::move(invokes);
-  seen.loc = PresumedLocString(tu.ctx, def->getLocation());
-  seen.site = DefinitionSite(def);
-  if (source.chain) seen.level = TaskLevel::kUpper;
-  llvm::raw_string_ostream readable(seen.readable_name);
+  auto loc = PresumedLocString(tu.ctx, def->getLocation());
+  auto site = DefinitionSite(def);
+  const auto level = source.chain ? TaskLevel::kUpper : TaskLevel::kLower;
+  std::string name, signature;
+  llvm::raw_string_ostream readable(name);
   def->getNameForDiagnostic(readable, tu.ctx.getPrintingPolicy(),
                             /*Qualified=*/true);
   if (first && !owner.internal) owner.ports = IndexPorts(def);
   const bool specialization = def->isFunctionTemplateSpecialization();
+  bool implicit = false;
   if (specialization) {
-    seen.implicit_spec = def->getTemplateSpecializationKind() ==
-                         clang::TSK_ImplicitInstantiation;
-    seen.signature = CanonicalSignature(def);
+    implicit = def->getTemplateSpecializationKind() ==
+               clang::TSK_ImplicitInstantiation;
+    signature = CanonicalSignature(def);
     // A wrapper can precede the definition. Retain aliases common to the
     // declaration and definition, since only one might be visible in
     // another copy of the shared header.
@@ -145,18 +152,32 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   }
   if (!first) {
     if (owner.tu != &tu.unit) owner.shared = true;
-    // Keep differences in input order for target selection and diagnostics.
-    // A repeated header definition otherwise needs no retained copy.
-    if (!owner.SameDefinition(seen) || !owner.SameSite(seen) ||
-        owner.invokes != seen.invokes) {
-      owner.others.push_back(std::move(seen));
+    const bool changed_signature =
+        owner.readable_name != name || owner.signature != signature;
+    const bool changed_level = owner.level != level;
+    const bool changed_site = !implicit && owner.site != site;
+    std::optional<Callees> callees;
+    if (!changed_signature && !changed_level && owner.invokes != invokes)
+      callees = InvokeNames(invokes);
+    if (changed_signature || changed_level || changed_site || callees) {
+      differences_.emplace(
+          owner, Difference{std::move(name), loc + " (" + tu.unit.file + ")",
+                            changed_signature, changed_level, changed_site,
+                            std::move(callees)});
     } else {
-      for (auto [a, b] : llvm::zip(owner.invokes, seen.invokes))
+      for (auto [a, b] : llvm::zip(owner.invokes, invokes))
         a.args.IncludeSequences(b.args);
     }
     return;
   }
 
+  owner.tu = &tu.unit;
+  owner.invokes = std::move(invokes);
+  owner.loc = std::move(loc);
+  owner.site = std::move(site);
+  owner.level = level;
+  owner.readable_name = std::move(name);
+  owner.signature = std::move(signature);
   owner.pattern = def->isDependentContext();
   owner.is_template_spec = specialization;
   owner.name = specialization ? owner.key.substr(0, source.name_length)
@@ -504,19 +525,20 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     return name;
   };
   std::map<std::string_view, llvm::SmallPtrSet<Function*, 2>> mapped;
+  // Keep every requested spelling, even when a later TU disagrees.
+  const auto bind = [&](Function& def, const std::string& name) {
+    if (!def.internal && targets.count(name)) mapped[name].insert(&def);
+  };
   for (auto& [key, def] : functions_) {
     if (!def.tu || def.internal) continue;
     if (def.is_template_spec) def.name = generated(def.name);
     if (targets.empty()) continue;
-    // Keep every requested spelling, even when a later TU disagrees.
-    const auto bind = [&, task = &def](const std::string& name) {
-      if (targets.count(name)) mapped[name].insert(task);
-    };
-    bind(def.name);
-    bind(def.plain_name);
-    bind(def.readable_name);
-    for (const auto& other : def.others) bind(other.readable_name);
+    bind(def, def.name);
+    bind(def, def.plain_name);
+    bind(def, def.readable_name);
   }
+  for (const auto& [task, other] : differences_)
+    bind(task, other.readable_name);
   // A mapping overrides source annotations. Preserve map order when
   // several spellings select the same definition.
   for (const auto& [name, target] : targets) {
@@ -530,37 +552,31 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   }
   ApplyTaskAnnotations();
 
-  // An upper body becomes a shell in the mirror. Compare each TU's
-  // selected invokes before taking the owner's graph and ring routes.
-  auto invoke_list = [](const std::vector<InvokeEdge>& invokes) {
-    if (invokes.empty()) return std::string("no tasks");
-    std::string list;
-    for (const auto& invoke : invokes) {
-      if (!list.empty()) list += ", ";
-      list += "'" + invoke.callee.plain_name + "'";
-    }
-    return list;
+  // Only the effective target can exempt a software model from agreeing
+  // on the level and calls. Its name and signature must still match.
+  const auto invoke_list = [](const Callees& names) {
+    if (names.empty()) return std::string("no tasks");
+    return "'" + llvm::join(names, "', '") + "'";
   };
-  for (const auto& [key, first] : functions_) {
+  for (const auto& [owner, other] : differences_) {
+    const Function& first = owner;
     const bool ignored = first.target == SynthTarget::Ignore;
-    for (const auto& other : first.others) {
-      if (!first.SameDefinition(other, ignored))
-        return Fail("task '" + first.name +
-                    "' is defined differently in two "
-                    "translation units: " +
-                    other.Where() + " and " + first.Where() +
-                    "; a task sighted in several translation "
-                    "units must be identical in each");
-      if (!ignored && first.invokes != other.invokes)
-        return Fail("task '" + first.name +
-                    "' builds a different task graph in two "
-                    "translation units: " +
-                    other.Where() + " invokes " + invoke_list(other.invokes) +
-                    " but " + first.Where() + " invokes " +
-                    invoke_list(first.invokes) +
-                    "; each invoke must agree on its callee, mode, lane count, "
-                    "name and port bindings, including FIFO counts and depths");
-    }
+    if (other.changed_signature || (!ignored && other.changed_level))
+      return Fail("task '" + first.name +
+                  "' is defined differently in two "
+                  "translation units: " +
+                  other.where + " and " + first.Where() +
+                  "; a task sighted in several translation "
+                  "units must be identical in each");
+    if (!ignored && other.callees)
+      return Fail("task '" + first.name +
+                  "' builds a different task graph in two "
+                  "translation units: " +
+                  other.where + " invokes " + invoke_list(*other.callees) +
+                  " but " + first.Where() + " invokes " +
+                  invoke_list(InvokeNames(first.invokes)) +
+                  "; each invoke must agree on its callee, mode, lane count, "
+                  "name and port bindings, including FIFO counts and depths");
   }
 
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must
@@ -706,16 +722,14 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   // and dedupes; an implicit specialization is sighted at its point of
   // instantiation, which is per-TU by construction and carries no second
   // definition.
-  for (const Function& first : tasks_) {
-    for (const auto& other : first.others) {
-      if (first.SameSite(other)) continue;
-      return Fail(
-          "task '" + first.name + "' is defined at two locations: " +
-          first.Where() + " and " + other.Where() +
-          "; a task must be defined in exactly one place (a task defined "
-          "in a header shared by several translation units is one "
-          "definition and merges silently)");
-    }
+  for (const auto& [owner, other] : differences_) {
+    const Function& first = owner;
+    if (!first.selected || !other.changed_site) continue;
+    return Fail("task '" + first.name + "' is defined at two locations: " +
+                first.Where() + " and " + other.where +
+                "; a task must be defined in exactly one place (a task defined "
+                "in a header shared by several translation units is one "
+                "definition and merges silently)");
   }
 
   // A specialization goes by its mangled name. A plain task and a

@@ -122,27 +122,6 @@ class ProgramBuilder {
     std::vector<Function*> owned;
   };
 
-  // These are the facts that must agree across translation units.
-  // Keep locations rendered and leave every AST behind at the end of IndexTu.
-  struct Sighting : TaskModel {
-    TranslationUnit* tu = nullptr;
-    std::string loc;        // presumed file:line:col
-    std::string site;       // canonical file and offset in the mirror
-    std::string signature;  // specialization only, otherwise in key
-    std::vector<InvokeEdge> invokes;
-    bool implicit_spec = false;
-
-    bool SameDefinition(const Sighting& other, bool ignored = false) const {
-      return (ignored || level == other.level) &&
-             readable_name == other.readable_name &&
-             signature == other.signature;
-    }
-    bool SameSite(const Sighting& other) const {
-      return other.implicit_spec || site == other.site;
-    }
-    std::string Where() const { return loc + " (" + tu->file + ")"; }
-  };
-
   struct Template {
     const TaskSignature* signature = nullptr;
     TargetGuards guards;
@@ -150,9 +129,15 @@ class ProgramBuilder {
 
   // The first sighting owns the ports and body analysis. A shared
   // definition has one task name, target and template binding.
-  struct Function : Sighting {
+  struct Function : TaskModel {
     explicit Function(const clang::FunctionDecl* decl);
-    std::vector<Sighting> others;
+    TranslationUnit* tu = nullptr;
+    std::string loc;        // presumed file:line:col
+    std::string site;       // canonical file and offset in the mirror
+    std::string signature;  // specialization only, otherwise in key
+    std::vector<InvokeEdge> invokes;
+    std::string Where() const { return loc + " (" + tu->file + ")"; }
+
     std::string_view key;          // Owned by functions_.
     const std::string plain_name;  // unqualified name
     const std::string fqn;
@@ -180,7 +165,7 @@ class ProgramBuilder {
     // Implicit specializations share the primary's annotations and body.
     Function* Written() { return primary ? primary : this; }
 
-    // Order annotation diagnostics by declaration key.
+    // Order diagnostics by declaration key.
     bool operator<(const Function& other) const { return key < other.key; }
 
     // A wrapper follows the declaration containing the first selected invoke.
@@ -256,6 +241,8 @@ class ProgramBuilder {
     std::map<const clang::FunctionDecl*, Symbol*> names_;
   };
 
+  using Callees = std::vector<std::string_view>;
+  static Callees InvokeNames(const std::vector<InvokeEdge>& invokes);
   static std::string CanonicalSignature(const clang::FunctionDecl* func);
   void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
   void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source,
@@ -303,6 +290,18 @@ class ProgramBuilder {
   // Resolve forward calls in place. An invoked function with no definition
   // keeps a null TU until discovery diagnoses it on a reachable path.
   std::map<std::string, Function, std::less<>> functions_;
+  // Only the owner needs the graph. Record differences by declaration key,
+  // then in input order within each key, for target selection and diagnostics.
+  struct Difference {
+    std::string readable_name, where;
+    bool changed_signature, changed_level, changed_site;
+    // Only changed calls need a list (possibly empty). Names belong to
+    // the stable Function nodes, never to the AST or temporary invokes.
+    std::optional<Callees> callees;
+  };
+  std::multimap<std::reference_wrapper<Function>, Difference,
+                std::less<Function>>
+      differences_;
   // Discovery and declaration order are views of the same stable nodes.
   // Only generated movers have no declaration.
   std::vector<std::reference_wrapper<Function>> tasks_;
