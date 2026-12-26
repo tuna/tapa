@@ -116,6 +116,26 @@ pub struct Task {
 /// A child definition name, the invocation's index under that name and the instance.
 pub type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
+/// Depth-first preorder over the calls in each scope. A visitor descends
+/// by supplying the child scope and its calls, in graph or source order.
+pub(crate) fn visit_instances<'g, I: Iterator<Item = Invocation<'g>>, S, E>(
+    calls: I,
+    root: S,
+    mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(I, S)>, E>,
+) -> Result<(), E> {
+    let mut stack = vec![(calls, root)];
+    while let Some((children, scope)) = stack.last_mut() {
+        if let Some(call) = children.next() {
+            if let Some(next) = visit(scope, call)? {
+                stack.push(next);
+            }
+        } else {
+            stack.pop();
+        }
+    }
+    Ok(())
+}
+
 impl Task {
     /// Copy a task whose implementation will be rebuilt. Instantiations and
     /// FIFOs can dwarf the interface and both depend on the new hierarchy.
@@ -163,26 +183,6 @@ impl Task {
                 .enumerate()
                 .map(move |(index, instance)| (child.as_str(), index, instance))
         })
-    }
-
-    /// Walk invocations in preorder. Returning a child task and a new
-    /// scope descends into that instance before its next sibling.
-    pub(crate) fn visit_instances<'g, S, E>(
-        &'g self,
-        root: S,
-        mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(&'g Self, S)>, E>,
-    ) -> Result<(), E> {
-        let mut stack = vec![(root, self.invocations())];
-        while let Some((scope, children)) = stack.last_mut() {
-            if let Some(invocation) = children.next() {
-                if let Some((task, next)) = visit(scope, invocation)? {
-                    stack.push((next, task.invocations()));
-                }
-            } else {
-                stack.pop();
-            }
-        }
-        Ok(())
     }
 
     /// Each binding as (invocation, child port, argument),

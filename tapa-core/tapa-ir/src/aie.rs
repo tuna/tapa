@@ -26,7 +26,7 @@ use crate::port::{
     array_channel, sanitize_identifier_name, ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
-use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
+use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
     append_scope, expansion_counts, inline_uppers, instance_list, scoped_name, LiftedPath,
 };
@@ -528,78 +528,76 @@ impl AiePartition {
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
         let plios = self.data_plios().collect();
         let top = task(graph, &graph.top)?;
-        let calls = host_calls(&mut tasks, &graph.top, top, String::new())?;
         let mut scope = String::new();
         let mut kernel = String::new();
         // Keep both spellings of the path through the last retained scope.
         // A mixed scope joins the next retained name before sanitization.
         let root = (0, IdentifierPrefix::default());
         let path = LiftedPath::root(&graph.top);
-        let mut stack = vec![(None, path, root, Cow::Borrowed(&plios), calls)];
-        while let Some((owner, path, prefix, bindings, calls)) = stack.last_mut() {
-            let Some((name, index, call)) = calls.next() else {
-                stack.pop();
-                continue;
-            };
-            scope.truncate(path.end);
-            let (start, parent) = *prefix;
-            let def = task(graph, name)?;
-            let local = || call.canonical_name(name, index);
-            let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
-            let body = &expanded.live[name];
-            if body.kind != ScopeKind::Retain {
-                let next = call
-                    .args
-                    .iter()
-                    .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
-                    .collect();
-                let local = local();
-                let inlined = body.inlined().then_some(def);
-                let path = path.enter(&mut scope, name, &local, inlined.is_some());
-                let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
-                let prefix = if inlined.is_some() || memories.is_empty() {
-                    *prefix
-                } else {
-                    // The next component starts after the separator that
-                    // append_scope and the identifier each supply.
-                    let next_start = scope.len() + usize::from(!scope.is_empty());
-                    (next_start, parent.append(&mut kernel, &scope[start..]))
-                };
-                stack.push((inlined, path, prefix, Cow::Owned(next), calls));
-                continue;
-            }
+        visit_instances(
+            host_calls(&mut tasks, &graph.top, top, String::new())?,
+            (None, path, root, Cow::Borrowed(&plios)),
+            |(owner, path, prefix, bindings), (name, index, call)| {
+                scope.truncate(path.end);
+                let (start, parent) = *prefix;
+                let def = task(graph, name)?;
+                let local = || call.canonical_name(name, index);
+                let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
+                let body = &expanded.live[name];
+                if body.kind != ScopeKind::Retain {
+                    let next = call
+                        .args
+                        .iter()
+                        .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
+                        .collect();
+                    let local = local();
+                    let inlined = body.inlined().then_some(def);
+                    let path = path.enter(&mut scope, name, &local, inlined.is_some());
+                    let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
+                    let prefix = if inlined.is_some() || memories.is_empty() {
+                        *prefix
+                    } else {
+                        // The next component starts after the separator that
+                        // append_scope and the identifier each supply.
+                        let next_start = scope.len() + usize::from(!scope.is_empty());
+                        (next_start, parent.append(&mut kernel, &scope[start..]))
+                    };
+                    return Ok(Some((calls, (inlined, path, prefix, Cow::Owned(next)))));
+                }
 
-            // Host slots follow formal parameter order and ascending lane
-            // order. Stop a malformed wide bundle at its first missing lane.
-            let mut streams = Vec::new();
-            for port in def
-                .ports
-                .iter()
-                .filter(|p| p.cat.is_stream())
-                .flat_map(Port::stream_names)
-            {
-                let arg = call.args.get(port.as_ref()).ok_or_else(|| {
-                    AieError(format!(
-                        "no binding for stream `{name}.{port}` in `{}`",
-                        scoped_name(&scope, &local())
-                    ))
-                })?;
-                streams.push(crossing(arg).map(|(i, _)| self.streams[i].name.clone()));
-            }
-            tasks.push(if def.synth == SynthTarget::Aie {
-                // An upper may share a name with an unrelated kernel.
-                let memories = if def.level == TaskLevel::Upper || memories.is_empty() {
-                    Vec::new()
+                // Host slots follow formal parameter order and ascending lane
+                // order. Stop a malformed wide bundle at its first missing lane.
+                let mut streams = Vec::new();
+                for port in def
+                    .ports
+                    .iter()
+                    .filter(|p| p.cat.is_stream())
+                    .flat_map(Port::stream_names)
+                {
+                    let arg = call.args.get(port.as_ref()).ok_or_else(|| {
+                        AieError(format!(
+                            "no binding for stream `{name}.{port}` in `{}`",
+                            scoped_name(&scope, &local())
+                        ))
+                    })?;
+                    streams.push(crossing(arg).map(|(i, _)| self.streams[i].name.clone()));
+                }
+                tasks.push(if def.synth == SynthTarget::Aie {
+                    // An upper may share a name with an unrelated kernel.
+                    let memories = if def.level == TaskLevel::Upper || memories.is_empty() {
+                        Vec::new()
+                    } else {
+                        append_scope(&mut scope, &local());
+                        parent.append(&mut kernel, &scope[start..]);
+                        memories.remove(kernel.as_str()).unwrap_or_default()
+                    };
+                    HostTask::Aie { streams, memories }
                 } else {
-                    append_scope(&mut scope, &local());
-                    parent.append(&mut kernel, &scope[start..]);
-                    memories.remove(kernel.as_str()).unwrap_or_default()
-                };
-                HostTask::Aie { streams, memories }
-            } else {
-                HostTask::Pl { streams }
-            });
-        }
+                    HostTask::Pl { streams }
+                });
+                Ok(None)
+            },
+        )?;
         if let Some((kernel, _)) = memories.first_key_value() {
             return Err(AieError(format!(
                 "AI Engine memory of `{kernel}` has no host invoke"
@@ -1119,7 +1117,8 @@ impl AiePartition {
         }
         let top = task(graph, &graph.top)?;
         let mut path = String::new();
-        top.visit_instances(
+        visit_instances(
+            top.invocations(),
             (LiftedPath::root(&graph.top), None, Cow::Borrowed(&plios)),
             |(scope, owner, bindings), (child, index, instance)| {
                 path.truncate(scope.end);
@@ -1146,7 +1145,7 @@ impl AiePartition {
                 }
                 let name = instance.canonical_name(child, index);
                 let scope = scope.enter(&mut path, child, &name, body.inlined());
-                Ok(Some((def, (scope, local, Cow::Owned(next)))))
+                Ok(Some((def.invocations(), (scope, local, Cow::Owned(next)))))
             },
         )?;
         for (index, (input, width, ..)) in requests {
@@ -1858,10 +1857,8 @@ impl<'g> Builder<'g> {
                 continue;
             }
             for (index, instance) in instances.iter().enumerate() {
-                if let Some((def, scope)) = self.invoke(&mut root, (child, index, instance))? {
-                    def.visit_instances(scope, |parent, invocation| {
-                        self.invoke(parent, invocation)
-                    })?;
+                if let Some((calls, scope)) = self.invoke(&mut root, (child, index, instance))? {
+                    visit_instances(calls, scope, |s, call| self.invoke(s, call))?;
                 }
             }
         }
@@ -1872,7 +1869,7 @@ impl<'g> Builder<'g> {
         &mut self,
         parent: &mut Scope<'g>,
         (child, index, instance): Invocation<'g>,
-    ) -> Result<Option<(&'g Task, Scope<'g>)>, AieError> {
+    ) -> Result<Option<(impl Iterator<Item = Invocation<'g>>, Scope<'g>)>, AieError> {
         let step = instance.step;
         if step > 0 {
             return Err(AieError(format!(
@@ -1907,7 +1904,7 @@ impl<'g> Builder<'g> {
             Ok(None)
         } else {
             self.bind_nets(def, &mut scope)?;
-            Ok(Some((def, scope)))
+            Ok(Some((def.invocations(), scope)))
         }
     }
 

@@ -16,7 +16,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
-use crate::task::{PortDeclarations, Task, TaskLevel};
+use crate::task::{visit_instances, PortDeclarations, Task, TaskLevel};
 use crate::{ArgCategory, ParseError, Port};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
@@ -246,7 +246,8 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     let qualify = |path: &str, name: &str| [name, "_", path].concat();
     let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
     let mut top_ports = None;
-    top_def.visit_instances(
+    visit_instances(
+        top_def.invocations(),
         (OccurrenceId(0), resolve, BTreeMap::<&str, Arg>::new()),
         |(owner, resolve, bindings), (child, index, instance)| {
             let endpoint = |index| {
@@ -285,7 +286,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 let path = qualify(path, &instance.canonical_name(child, index));
                 let resolve = lift_fifos(def, &mut top.fifos, &path, false, qualify)?;
                 let id = OccurrenceId(occurrences.len());
-                (path, None, Some((def, (id, resolve, args))))
+                (path, None, Some((def.invocations(), (id, resolve, args))))
             };
             occurrences.push(TaskOccurrence {
                 parent: Some(*owner),
