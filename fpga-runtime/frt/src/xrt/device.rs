@@ -58,8 +58,6 @@ pub struct XrtDevice {
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<XrtRing>,
     kernel: Arc<Kernel>,
-    /// `read_from_device` came during a run: `finish` copies back.
-    readback_scheduled: bool,
     execution_state: ExecutionState,
 }
 
@@ -150,7 +148,6 @@ impl XrtDevice {
             scalars: Scalars::new(),
             buffers: HashMap::new(),
             rings: Vec::with_capacity(ring_args.len()),
-            readback_scheduled: false,
             execution_state: ExecutionState::Idle,
         };
         let mut hidden = HashSet::new();
@@ -251,10 +248,18 @@ impl XrtDevice {
         Ok(true)
     }
 
-    /// Copies every buffer the kernel writes back to the host.
-    fn copy_back(&self) -> Result<()> {
+    fn schedule_readback(&mut self, pending: bool) {
+        for binding in self.buffers.values_mut() {
+            binding.host.readback = pending;
+        }
+    }
+
+    fn copy_back(&self, deferred: bool) -> Result<()> {
         let api = self.kernel.api();
         for (index, binding) in &self.buffers {
+            if deferred && !binding.host.readback {
+                continue;
+            }
             let Some((ptr, bytes)) = binding.host.download() else {
                 continue;
             };
@@ -477,10 +482,10 @@ impl Device for XrtDevice {
         if matches!(self.execution_state, ExecutionState::Running(_)) {
             // The host's stream tasks run alongside the kernel until it is
             // done; `finish` copies back then.
-            self.readback_scheduled = true;
+            self.schedule_readback(true);
             return Ok(());
         }
-        self.copy_back()
+        self.copy_back(false)
     }
 
     fn exec(&mut self) -> Result<()> {
@@ -521,7 +526,7 @@ impl Device for XrtDevice {
             return Err(error);
         }
         // The new kernel run has no readback request of its own yet.
-        self.readback_scheduled = false;
+        self.schedule_readback(false);
         self.execution_state = ExecutionState::Running(Instant::now());
         for ring in &mut self.rings {
             ring.start()?;
@@ -531,10 +536,10 @@ impl Device for XrtDevice {
 
     fn finish(&mut self) -> Result<()> {
         self.advance(true)?;
-        if std::mem::take(&mut self.readback_scheduled) {
-            self.copy_back()?;
-        }
-        Ok(())
+        let result = self.copy_back(true);
+        // A failed transfer also consumes the request for this run.
+        self.schedule_readback(false);
+        result
     }
 
     fn kill(&mut self) -> Result<()> {
@@ -619,7 +624,6 @@ mod tests {
             scalars: super::Scalars::new(),
             buffers: std::collections::HashMap::new(),
             rings: Vec::new(),
-            readback_scheduled: false,
             execution_state: ExecutionState::Idle,
         };
         // Invalid slots must fail before the first driver call.
@@ -659,8 +663,7 @@ mod tests {
             assert_eq!(fake.count(transfer), 0, "{calls:?}");
         }
 
-        // A deferred read of the empty argument cannot copy its replacement
-        // when the host relaunches after polling instead of calling finish.
+        // The pending request belongs to the empty binding.
         device.exec().expect("launch empty buffer");
         device.read_from_device().expect("schedule empty read");
         assert!(device.is_finished().expect("poll"));
@@ -669,7 +672,15 @@ mod tests {
             unsafe { HostBuffer::from_raw_parts(&raw mut output, 1, BufferAccess::WriteOnly) }
                 .expect("output buffer");
         device.set_buffer_arg(0, buffer).expect("replace buffer");
+        device.finish().expect("skip the replacement");
+
+        // A new run also supersedes an earlier request on the same buffer.
         device.exec().expect("launch replacement");
+        device
+            .read_from_device()
+            .expect("schedule replacement read");
+        assert!(device.is_finished().expect("poll replacement"));
+        device.exec().expect("relaunch without readback");
         device.finish().expect("finish without readback");
         assert_eq!(fake.count("bo_sync"), 0, "{:?}", fake.calls());
     }

@@ -56,7 +56,6 @@ pub struct CosimDevice {
     timeout_seconds: Option<u64>,
     pending_buffers: HashMap<String, HostBuffer>,
     simulation_state: SimulationState,
-    readback_scheduled: bool,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<CosimRing>,
 }
@@ -118,7 +117,6 @@ impl CosimDevice {
             timeout_seconds,
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
-            readback_scheduled: false,
             rings,
         })
     }
@@ -126,12 +124,17 @@ impl CosimDevice {
     /// A new launch supersedes any read scheduled on a finished run,
     /// including a run whose error prevented the copy at finish.
     fn record_launch(&mut self, state: SimulationState) {
-        self.readback_scheduled = false;
+        for host in self.pending_buffers.values_mut() {
+            host.readback = false;
+        }
         self.simulation_state = state;
     }
 
     fn copy_back_to_host(&mut self) {
         for (name, host) in &mut self.pending_buffers {
+            if !std::mem::take(&mut host.readback) {
+                continue;
+            }
             if let Some(segment) = self.ctx.buffers.get(name) {
                 host.copy_back(segment.as_slice());
             }
@@ -529,8 +532,10 @@ impl Device for CosimDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        self.readback_scheduled = self.simulation_state.active();
-        if !self.readback_scheduled {
+        for host in self.pending_buffers.values_mut() {
+            host.readback = true;
+        }
+        if !self.simulation_state.active() {
             self.copy_back_to_host();
         }
         Ok(())
@@ -593,9 +598,7 @@ impl Device for CosimDevice {
                 return Err(err);
             }
         }
-        if std::mem::take(&mut self.readback_scheduled) {
-            self.copy_back_to_host();
-        }
+        self.copy_back_to_host();
         Ok(())
     }
 
@@ -701,7 +704,6 @@ mod tests {
             timeout_seconds: None,
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
-            readback_scheduled: false,
         }
     }
 
@@ -1083,11 +1085,21 @@ mod tests {
 
     #[test]
     fn resume_from_post_sim_defers_copyback_until_finish() {
-        let mut host_word = 10u32;
-        let mut dev = make_test_device_with_mmap(true);
-        // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut host_word) };
-        dev.set_buffer_arg(0, buffer).expect("set buffer");
+        let (mut host_word, mut previous, mut replacement) = (10u32, 77u32, 87u32);
+        let other = ArgSpec {
+            id: 1,
+            name: "other".into(),
+            ..buf0()
+        };
+        let mut dev = device(kernel(vec![buf0(), other]), 0.01);
+        dev.resume_from_post_sim = true;
+        let bind = |dev: &mut CosimDevice, index, word| {
+            // SAFETY: all three words outlive the device and are idle during transfers.
+            let buffer = unsafe { word_buffer(word) };
+            dev.set_buffer_arg(index, buffer).expect("bind output");
+        };
+        bind(&mut dev, 0, &raw mut host_word);
+        bind(&mut dev, 1, &raw mut previous);
         write_buf0(&mut dev, 42);
         dev.exec().expect("resume-from-post-sim exec");
         assert_eq!(dev.compute_ns(), 0);
@@ -1096,8 +1108,9 @@ mod tests {
         assert!(dev.is_finished().expect("resumed simulation is complete"));
         assert_eq!(host_word, 10, "polling must not copy back a scheduled read");
         assert_eq!(dev.compute_ns(), 0, "resume does not execute a simulator");
+        bind(&mut dev, 1, &raw mut replacement);
         dev.finish().expect("finish resume-from-post-sim");
-        assert_eq!(host_word, 42);
+        assert_eq!((host_word, previous, replacement), (42, 77, 87));
     }
 
     /// A resumed run's device memory is what the simulation left: the

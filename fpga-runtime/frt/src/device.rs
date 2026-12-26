@@ -45,6 +45,9 @@ impl BufferAccess {
 pub struct HostBuffer {
     data: NonNull<[MaybeUninit<u8>]>,
     access: BufferAccess,
+    /// A deferred download belongs to this binding, even after polling.
+    /// Replacing the binding retires only its own request.
+    pub(crate) readback: bool,
 }
 
 // SAFETY: the caller permits the device to access this range on its owner
@@ -80,6 +83,7 @@ impl HostBuffer {
         Ok(Self {
             data: NonNull::slice_from_raw_parts(start, bytes),
             access,
+            readback: false,
         })
     }
 
