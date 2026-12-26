@@ -763,7 +763,8 @@ impl AiePartition {
         let aliases = self.project_plios(pl, top)?;
         // Borrow the original PL arguments until the first conflict is known.
         // Diagnose it in kernel order, after validating any preceding movers.
-        let shared = {
+        let mut memories = self.memories().peekable();
+        let shared = memories.peek().and_then(|_| {
             let mut owners = BTreeMap::new();
             for ((child, ..), _, arg) in top.arguments() {
                 if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
@@ -771,11 +772,10 @@ impl AiePartition {
                 }
             }
             self.memories().find_map(|(.., mem)| {
-                let child = owners.get(mem.memory.as_str())?;
-                Some((&mem.memory, child.to_string()))
+                Some((&mem.memory, owners.get(mem.memory.as_str())?.to_string()))
             })
-        };
-        for (kernel, _, port, memory) in self.memories() {
+        });
+        for (kernel, _, port, memory) in memories {
             if let Some((_, child)) = shared.as_ref().filter(|(name, _)| *name == &memory.memory) {
                 return Err(AieError(format!(
                     "the memory `{}` is bound to the async_mmap port `{port}` of the AI Engine \
@@ -802,7 +802,8 @@ impl AiePartition {
                 pl.top
             )));
         }
-        if let Some((_, port)) = PortDeclarations::default().add(&pl.top, top) {
+        let mut names = BTreeSet::new();
+        if let Some(port) = top.ports.iter().find(|p| !names.insert(&p.name)) {
             return Err(AieError(format!(
                 "the PL projection of `{}` declares port `{}` twice",
                 pl.top, port.name
@@ -817,6 +818,14 @@ impl AiePartition {
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
     fn project_plios(&self, pl: &TaskGraph, top: &mut Task) -> Result<PinNames, AieError> {
+        let mut crossings = self
+            .data_plios()
+            .filter_map(|(name, _)| top.fifos.get_key_value(name))
+            .peekable();
+        if crossings.peek().is_none() && !self.has_rings() {
+            return Ok(PinNames::new());
+        }
+
         // Only the retained PL calls can supply endpoints. The top itself
         // may now declare individual ring lanes.
         let mut ports = PortDeclarations::default();
@@ -824,9 +833,6 @@ impl AiePartition {
             ports.add(child, &pl.tasks[child]);
         }
         ports.add(&pl.top, top);
-        let crossings = self
-            .data_plios()
-            .filter_map(|(name, _)| top.fifos.get_key_value(name));
         let fifos = ports.logical_fifos(pl, &pl.top, top, crossings);
         let mut plios = Vec::new();
         for stream in &self.streams {
