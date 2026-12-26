@@ -98,6 +98,13 @@ const RAW_ADDRESS_SUFFIX: &str = "_raw";
 const PRIVATE_SUFFIX: &str = "_tapa";
 
 impl WirePrefixes {
+    // Indexed masters end in `_<index>`, never `_s<index>` or `_ring`.
+    pub(super) fn reserve_master(&mut self, name: &str) {
+        if name.contains("_s") || name.ends_with("_ring") {
+            self.reserved_axi.insert(wire_prefix(name));
+        }
+    }
+
     // A raw address or bridge instance can move independently. For a
     // compact pin, reserve its entire bus so all related names move.
     pub(super) fn reserve_axi(&mut self, name: &str) {
@@ -126,18 +133,24 @@ impl WirePrefixes {
     pub(super) fn slave(&self, arg: &str, idx: usize) -> String {
         self.private_axi(format!("{M_AXI_PREFIX}{}_s{idx}", rtl_array_name(arg)))
     }
-}
 
-/// Resolve each bus once for master, crossbar and child wiring. The catalog
-/// and connection keys retain logical argument names.
-pub(super) fn lower_masters(
-    connections: &mut BTreeMap<String, MMapConnection>,
-    source: &ModulePorts<'_>,
-) {
-    for conn in connections.values_mut() {
-        let bus = source.controls.memory(&conn.arg_name);
-        if bus != conn.arg_name {
-            conn.arg_name = bus.into_owned();
+    /// Resolve each bus once for master, crossbar and child wiring. The catalog
+    /// and connection keys retain logical argument names.
+    pub(super) fn lower_masters(
+        &mut self,
+        connections: &mut BTreeMap<String, MMapConnection>,
+        source: &ModulePorts<'_>,
+    ) {
+        for conn in connections.values_mut() {
+            let bus = source.controls.memory(&conn.arg_name);
+            if bus != conn.arg_name {
+                conn.arg_name = bus.into_owned();
+            }
+            // A sparse graph can infer this public master from the child
+            // even when neither the signature nor the shell declares it.
+            if !conn.geometry.is_hmap() {
+                self.reserve_master(&conn.arg_name);
+            }
         }
     }
 }

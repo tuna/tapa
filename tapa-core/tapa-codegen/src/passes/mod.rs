@@ -130,12 +130,10 @@ impl WirePrefixes {
             let pin = rtl_array_name(&port.name);
             if port.cat.is_scalar() {
                 self.reserve_axi(&pin);
-            } else if port.has_base_address() {
-                // Numbered masters end in `_<index>`, never `_s<index>` or `_ring`.
-                let numbered = port.cat.is_mmap_like() && port.chan_count.is_some();
-                if !numbered && (pin.contains("_s") || pin.ends_with("_ring")) {
-                    self.reserved_axi.insert(m_axi::wire_prefix(&port.name));
-                }
+            } else if port.has_base_address()
+                && (!port.cat.is_mmap_like() || port.chan_count.is_none())
+            {
+                self.reserve_master(&pin);
             }
             if pin.contains("__") {
                 fixed.push(pin);
@@ -294,7 +292,7 @@ pub fn instrument_task(
     let streams = interfaces
         .declarations
         .fifo_bindings_with_views(graph, name, task, |b| views(b.invocation.0, b.port_name));
-    let wires = checked_children(interfaces, name, &streams, &connections)?;
+    let mut wires = checked_children(interfaces, name, &streams, &connections)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
@@ -316,7 +314,7 @@ pub fn instrument_task(
         (None, Vec::new())
     };
     let mut parent = if let Some(source) = source {
-        m_axi::lower_masters(&mut connections, source);
+        wires.lower_masters(&mut connections, source);
         let mut module = MutableModule::from_interface(source.module.clone());
         let reset_n = distributed
             .as_ref()

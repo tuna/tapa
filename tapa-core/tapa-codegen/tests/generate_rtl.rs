@@ -1666,8 +1666,13 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
             "input wire [63:0] mem_offset, mem_s0_offset, mem_s0_tapa_offset, m_axi_mem_s1_ARADDR",
         ],
     );
-    let manifest = run_manifest(prog, &[&header, &reader_module(32)]);
+    let mut state = prepare(prog, &[&header, &reader_module(32)]);
+    let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
+    // The child signatures alone imply the same public masters.
+    state.design.tasks.get_mut("top").unwrap().ports.clear();
+    let sparse = generate_manifest(&mut state);
+    assert_eq!(top, rtl_file(&sparse, "top.v"));
     check(
         top,
         &[
