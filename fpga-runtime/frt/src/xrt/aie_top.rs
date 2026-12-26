@@ -90,7 +90,7 @@ impl XrtAieTopDevice {
         let api = api()?;
         let gmio = gmio_api()?;
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
-        let handle = api.open_graph(&device, &uuid, &meta.name)?;
+        let handle = api.open_graph(&device, &uuid, meta.name())?;
         Self::from_graph(api, gmio, device, handle, meta, arguments.gmios)
     }
 
@@ -102,6 +102,7 @@ impl XrtAieTopDevice {
         meta: AieGraph,
         gmios: Vec<HostStream>,
     ) -> Result<Self> {
+        let graph_name = meta.name();
         let mut graph = Graph {
             handle,
             device,
@@ -123,7 +124,7 @@ impl XrtAieTopDevice {
             });
             if !pump.gmio.input {
                 // Both names have already passed the C-string check.
-                let alias = format!("{}.frames_{}", meta.name, pump.gmio.name);
+                let alias = format!("{graph_name}.frames_{}", pump.gmio.name);
                 let alias = CString::new(alias)
                     .map_err(|e| FrtError::Xrt(format!("frame count name: {e}")))?;
                 graph.outputs.push((Arc::clone(&pump), alias));
@@ -465,14 +466,15 @@ mod tests {
             .collect();
         let device = fake.device();
         let meta = AieGraph {
-            name: "tapa_aie".into(),
             run_forever: false,
             cores: Vec::new(),
             iterations: Vec::new(),
             rtps: Vec::new(),
             drains,
         };
-        let handle = API.open_graph(&device, &[0; 16], &meta.name).expect("open");
+        let handle = API
+            .open_graph(&device, &[0; 16], meta.name())
+            .expect("open");
         XrtAieTopDevice::from_graph(&API, &GMIO, device, handle, meta, gmios).expect("device")
     }
 

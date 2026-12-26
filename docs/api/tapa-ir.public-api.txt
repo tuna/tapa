@@ -259,6 +259,7 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::aie::package::TopArguments
 pub const tapa_ir::aie::package::GMIO_FRAMES_FILE: &str
 pub const tapa_ir::aie::package::MANIFEST: &str
 pub const tapa_ir::aie::package::MAX_CONTROL_ADDRESS: u32
+pub const fn tapa_ir::aie::package::graph_instance(bool) -> &'static str
 pub fn tapa_ir::aie::package::tile_key(tapa_ir::aie::package::AieTile) -> core::result::Result<u32, tapa_ir::aie::AieError>
 pub enum tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AiePortKind::Memory(tapa_ir::aie::AieMemoryPort)

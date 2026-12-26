@@ -192,7 +192,7 @@ impl XrtDevice {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)
             } else {
                 Control::Native {
-                    handle: api.open_graph(&device, &uuid, &graph.name)?,
+                    handle: api.open_graph(&device, &uuid, graph.name())?,
                     has_run: false,
                 }
             };

@@ -8,7 +8,7 @@
 use crate::error::{FrtError, Result};
 use std::collections::HashMap;
 pub use tapa_ir::aie::package::AieTile;
-use tapa_ir::aie::package::TopArguments;
+use tapa_ir::aie::package::{graph_instance, TopArguments};
 
 pub fn extract_embedded_xml(xclbin: &[u8]) -> Result<&str> {
     const MAGIC: &[u8; 8] = b"xclbin2\0";
@@ -102,8 +102,6 @@ const AIE_METADATA: u32 = 25;
 /// The AI Engine graph `tapa synth` generated, as the xclbin records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieGraph {
-    /// `tapa_aie`, or `tapa_aie_forever` when some kernel never returns.
-    pub name: String,
     pub run_forever: bool,
     /// The tiles of the graph's kernels.
     pub cores: Vec<AieTile>,
@@ -113,6 +111,12 @@ pub struct AieGraph {
     /// The kernels' drain flags (`<graph>.drain_<kernel>`), which a graph
     /// writing a GMIO has (see `tapa-xilinx`'s graph).
     pub drains: Vec<String>,
+}
+
+impl AieGraph {
+    pub fn name(&self) -> &'static str {
+        graph_instance(self.run_forever)
+    }
 }
 
 /// A runtime parameter carrying one scalar argument of the PL kernel.
@@ -183,9 +187,10 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
             .into_iter()
             .flat_map(serde_json::Map::values)
     };
+    let names = [graph_instance(false), graph_instance(true)];
     let Some((name, graph)) = objects("graphs").find_map(|graph| {
         let name = graph["name"].as_str()?;
-        matches!(name, "tapa_aie" | "tapa_aie_forever").then_some((name, graph))
+        names.contains(&name).then_some((name, graph))
     }) else {
         return Ok(None);
     };
@@ -260,8 +265,7 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
         });
     }
     Ok(Some(AieGraph {
-        name: name.to_owned(),
-        run_forever: name == "tapa_aie_forever",
+        run_forever: name == graph_instance(true),
         cores,
         iterations,
         rtps,
@@ -310,10 +314,10 @@ mod tests {
         let graph = parse_aie_graph(&xclbin_with_section(AIE_METADATA, &payload))
             .expect("parse")
             .expect("a graph");
+        assert_eq!(graph.name(), "tapa_aie_forever");
         assert_eq!(
             graph,
             AieGraph {
-                name: "tapa_aie_forever".into(),
                 run_forever: true,
                 cores: vec![
                     AieTile { column: 24, row: 0 },

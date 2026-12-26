@@ -12,6 +12,17 @@ pub const MANIFEST: &str = "manifest.json";
 /// Output frame counts for replay, in GMIO declaration order.
 pub const GMIO_FRAMES_FILE: &str = "frames.txt";
 
+/// The compiler and XRT use the graph instance name to distinguish
+/// graphs that need an explicit stop from graphs that finish on their own.
+#[must_use]
+pub const fn graph_instance(run_forever: bool) -> &'static str {
+    if run_forever {
+        "tapa_aie_forever"
+    } else {
+        "tapa_aie"
+    }
+}
+
 /// An AI Engine core tile in the compiler report and xclbin metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AieTile {

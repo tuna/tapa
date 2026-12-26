@@ -175,7 +175,6 @@ mod tests {
     /// iteration count.
     fn graph(run_forever: bool) -> AieGraph {
         AieGraph {
-            name: "tapa_aie".into(),
             run_forever,
             cores: vec![T0, T1],
             iterations: vec![(T0, 0x2004)],

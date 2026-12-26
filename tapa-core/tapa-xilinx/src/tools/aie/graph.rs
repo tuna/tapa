@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{Arguments, Display, Write as _};
 
+pub(super) use tapa_ir::aie::package::graph_instance;
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::rtl_identifier;
@@ -45,18 +46,6 @@ pub(super) fn wrapper_names<'a>(
 fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
     let (primary, mut aliases) = wrapper_names(run_forever, &kernel.name, Some(&kernel.call));
     aliases.next().unwrap_or(primary)
-}
-
-/// The instance name of the generated graph, which XRT addresses it by. A
-/// graph with a never-returning kernel is named apart, so the runtime knows
-/// to run it forever and stop it rather than wait for it.
-#[must_use]
-pub(super) const fn graph_instance(run_forever: bool) -> &'static str {
-    if run_forever {
-        "tapa_aie_forever"
-    } else {
-        "tapa_aie"
-    }
 }
 
 /// Where each kernel's task is defined in the rewritten tree.
