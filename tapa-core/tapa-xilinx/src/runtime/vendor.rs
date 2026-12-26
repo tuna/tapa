@@ -331,20 +331,9 @@ mod tests {
 
     #[test]
     fn cache_dir_is_deterministic_and_keyed() {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _g = ENV_LOCK.lock().unwrap();
-        let td = tempfile::tempdir().expect("tempdir");
-        let prev = std::env::var_os("XDG_CACHE_HOME");
-        std::env::set_var("XDG_CACHE_HOME", td.path());
         let a = vendor_cache_dir("h1", 22, "/opt/settings64.sh");
         let b = vendor_cache_dir("h1", 22, "/opt/settings64.sh");
         let c = vendor_cache_dir("h2", 22, "/opt/settings64.sh");
-        if let Some(p) = prev {
-            std::env::set_var("XDG_CACHE_HOME", p);
-        } else {
-            std::env::remove_var("XDG_CACHE_HOME");
-        }
-        drop(td);
         assert_eq!(a, b);
         assert_ne!(a, c);
         let key = a.file_name().unwrap();

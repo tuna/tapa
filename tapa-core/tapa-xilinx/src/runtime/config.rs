@@ -28,11 +28,19 @@ fn default_ssh_multiplex() -> bool {
     true
 }
 
+fn environment(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+fn username(get: impl Fn(&str) -> Option<String>) -> String {
+    ["USER", "LOGNAME", "USERNAME"]
+        .into_iter()
+        .find_map(get)
+        .unwrap_or_else(|| "unknown".into())
+}
+
 fn current_username() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "unknown".to_string())
+    username(environment)
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -94,26 +102,26 @@ impl RemoteConfig {
     /// `REMOTE_HOST` is required; everything else falls back to the
     /// same defaults as the YAML parser.
     pub fn from_env() -> Option<Self> {
-        let host = std::env::var("REMOTE_HOST").ok()?;
+        Self::from_vars(environment)
+    }
+
+    fn from_vars(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let mut cfg = Self {
-            host,
-            user: std::env::var("REMOTE_USER").unwrap_or_else(|_| current_username()),
-            port: std::env::var("REMOTE_PORT")
-                .ok()
+            host: get("REMOTE_HOST")?,
+            user: get("REMOTE_USER").unwrap_or_else(|| username(&get)),
+            port: get("REMOTE_PORT")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or_else(default_port),
-            key_file: std::env::var("REMOTE_KEY_FILE").ok().map(Utf8PathBuf::from),
+            key_file: get("REMOTE_KEY_FILE").map(Utf8PathBuf::from),
             xilinx_settings: resolve_xilinx_settings(
-                std::env::var("REMOTE_XILINX_SETTINGS").ok().as_deref(),
-                std::env::var("REMOTE_XILINX_TOOL_PATH").ok().as_deref(),
+                get("REMOTE_XILINX_SETTINGS").as_deref(),
+                get("REMOTE_XILINX_TOOL_PATH").as_deref(),
             ),
-            work_dir: std::env::var("REMOTE_WORK_DIR").unwrap_or_else(|_| default_work_dir()),
-            ssh_control_dir: std::env::var("REMOTE_SSH_CONTROL_DIR")
-                .ok()
-                .map(Utf8PathBuf::from),
-            ssh_control_persist: std::env::var("REMOTE_SSH_CONTROL_PERSIST")
-                .unwrap_or_else(|_| default_ssh_control_persist()),
-            ssh_multiplex: std::env::var("REMOTE_SSH_MULTIPLEX").ok().is_none_or(|s| {
+            work_dir: get("REMOTE_WORK_DIR").unwrap_or_else(default_work_dir),
+            ssh_control_dir: get("REMOTE_SSH_CONTROL_DIR").map(Utf8PathBuf::from),
+            ssh_control_persist: get("REMOTE_SSH_CONTROL_PERSIST")
+                .unwrap_or_else(default_ssh_control_persist),
+            ssh_multiplex: get("REMOTE_SSH_MULTIPLEX").map_or_else(default_ssh_multiplex, |s| {
                 matches!(
                     s.trim().to_lowercase().as_str(),
                     "true" | "yes" | "1" | "on"
@@ -125,45 +133,26 @@ impl RemoteConfig {
     }
 }
 
-/// Canonical rule used everywhere we need a remote `xilinx_settings`
-/// path: prefer an explicit settings script, otherwise treat a
-/// tool-root value as `<root>/settings64.sh`. The Rust layer only
-/// ever `source`s the resulting path, so handing it a directory —
-/// as `VARS.local.bzl`'s `REMOTE_XILINX_TOOL_PATH` commonly does —
-/// would otherwise silently fail at bash-time.
+/// The runner sources a script. `VARS.local.bzl` can provide either
+/// the installation directory or a custom script as the tool path.
 #[must_use]
 pub(crate) fn resolve_xilinx_settings(
     explicit_settings: Option<&str>,
     tool_root: Option<&str>,
 ) -> Option<String> {
-    if let Some(s) = explicit_settings {
-        let s = s.trim();
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
+    if let Some(path) = explicit_settings.map(str::trim).filter(|p| !p.is_empty()) {
+        return Some(path.into());
     }
-    if let Some(root) = tool_root {
-        let root = root.trim();
-        if root.is_empty() {
-            return None;
-        }
-        // Already looks like a settings script (file ending in .sh)?
-        // Leave it alone so pointing at a custom path still works.
-        if root.ends_with(".sh") {
-            return Some(root.to_string());
-        }
-        let trimmed = root.trim_end_matches('/');
-        return Some(format!("{trimmed}/settings64.sh"));
+    match tool_root?.trim() {
+        "" => None,
+        script if script.ends_with(".sh") => Some(script.into()),
+        root => Some(format!("{}/settings64.sh", root.trim_end_matches('/'))),
     }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     const VALID: &str = "
 host: fpga01.example.com
@@ -179,25 +168,16 @@ xilinx_settings: /opt/xilinx/Vitis/2023.2/settings64.sh
 
     #[test]
     fn parses_valid_taparc_and_expands_tilde() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("HOME", "/home/alice");
         let cfg = cfg_from_yaml(VALID).unwrap();
         assert_eq!(cfg.host, "fpga01.example.com");
         assert_eq!(cfg.user, "alice");
         assert_eq!(cfg.port, 2222);
+        let home = directories::BaseDirs::new().unwrap();
         assert_eq!(
-            cfg.key_file.as_deref(),
-            Some(Utf8PathBuf::from("/home/alice/.ssh/id_ed25519").as_path())
+            cfg.key_file.unwrap().as_std_path(),
+            home.home_dir().join(".ssh/id_ed25519")
         );
         assert!(cfg.ssh_multiplex);
-    }
-
-    #[test]
-    fn default_user_is_current_username() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("USER", "testuser");
-        let cfg = cfg_from_yaml("host: h\n").unwrap();
-        assert_eq!(cfg.user, "testuser");
     }
 
     #[test]
@@ -213,161 +193,102 @@ xilinx_settings: /opt/xilinx/Vitis/2023.2/settings64.sh
         assert!(matches!(err, XilinxError::Config { .. }));
     }
 
+    // Keep these fixtures independent of each other and of a developer's
+    // configured remote. Other tests may read the environment concurrently.
+    fn from_vars(vars: &[(&str, &str)]) -> Option<RemoteConfig> {
+        RemoteConfig::from_vars(|name| {
+            vars.iter()
+                .find_map(|&(k, v)| (k == name).then(|| v.into()))
+        })
+    }
+
+    #[test]
+    fn remote_host_is_required_and_defaults_match_yaml() {
+        assert!(from_vars(&[]).is_none());
+        let mut yaml = cfg_from_yaml("host: h\n").unwrap();
+        assert_eq!(yaml.host, "h");
+        assert_eq!(yaml.port, 22);
+        assert_eq!(yaml.work_dir, "/tmp/tapa-remote");
+        assert_eq!(yaml.ssh_control_persist, "30m");
+        assert!(yaml.ssh_multiplex);
+        assert_eq!(yaml.user, current_username());
+        assert!(yaml.key_file.is_none() && yaml.xilinx_settings.is_none());
+
+        yaml.user = "testuser".into();
+        let cfg = from_vars(&[("REMOTE_HOST", "h"), ("USER", "testuser")]).unwrap();
+        assert_eq!(cfg, yaml);
+    }
+
     #[test]
     fn from_env_seeds_from_remote_vars() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("REMOTE_HOST", "fpga-ci.example.com");
-        std::env::set_var("REMOTE_USER", "ci");
-        std::env::set_var("REMOTE_PORT", "2323");
-        std::env::set_var("REMOTE_KEY_FILE", "/tmp/ci_key");
-        std::env::set_var("REMOTE_XILINX_TOOL_PATH", "/opt/xilinx");
-        std::env::set_var("REMOTE_SSH_MULTIPLEX", "false");
-        let cfg = RemoteConfig::from_env().expect("from_env with REMOTE_HOST set");
+        let cfg = from_vars(&[
+            ("REMOTE_HOST", "fpga-ci.example.com"),
+            ("REMOTE_USER", "ci"),
+            ("REMOTE_PORT", "2323"),
+            ("REMOTE_KEY_FILE", "/tmp/ci_key"),
+            ("REMOTE_XILINX_TOOL_PATH", "/opt/xilinx"),
+            ("REMOTE_SSH_MULTIPLEX", "false"),
+        ])
+        .unwrap();
         assert_eq!(cfg.host, "fpga-ci.example.com");
         assert_eq!(cfg.user, "ci");
         assert_eq!(cfg.port, 2323);
-        assert_eq!(
-            cfg.key_file.as_deref(),
-            Some(Utf8PathBuf::from("/tmp/ci_key").as_path())
-        );
-        // from_env normalizes a tool-root to `<root>/settings64.sh` so
-        // the remote runner's `source <path>` actually works.
+        assert_eq!(cfg.key_file, Some("/tmp/ci_key".into()));
         assert_eq!(
             cfg.xilinx_settings.as_deref(),
             Some("/opt/xilinx/settings64.sh")
         );
         assert!(!cfg.ssh_multiplex);
-
-        for k in [
-            "REMOTE_HOST",
-            "REMOTE_USER",
-            "REMOTE_PORT",
-            "REMOTE_KEY_FILE",
-            "REMOTE_XILINX_TOOL_PATH",
-            "REMOTE_SSH_MULTIPLEX",
-        ] {
-            std::env::remove_var(k);
-        }
     }
 
     #[test]
-    fn from_env_missing_host_returns_none() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::remove_var("REMOTE_HOST");
-        assert!(RemoteConfig::from_env().is_none());
-    }
-
-    #[test]
-    fn resolve_xilinx_settings_prefers_explicit_script() {
-        let got = resolve_xilinx_settings(
-            Some("/opt/xilinx/Vitis/2023.2/settings64.sh"),
-            Some("/opt/tapa/software/tools/xilinx"),
-        );
-        assert_eq!(
-            got.as_deref(),
-            Some("/opt/xilinx/Vitis/2023.2/settings64.sh")
-        );
-    }
-
-    #[test]
-    fn resolve_xilinx_settings_normalizes_tool_root() {
-        // Matches the shape in this repo's `VARS.local.bzl`:
-        // `REMOTE_XILINX_TOOL_PATH=/opt/tapa/software/tools/xilinx`.
-        let got = resolve_xilinx_settings(None, Some("/opt/tapa/software/tools/xilinx"));
-        assert_eq!(
-            got.as_deref(),
-            Some("/opt/tapa/software/tools/xilinx/settings64.sh")
-        );
-    }
-
-    #[test]
-    fn resolve_xilinx_settings_strips_trailing_slash_on_tool_root() {
-        let got = resolve_xilinx_settings(None, Some("/opt/x/"));
-        assert_eq!(got.as_deref(), Some("/opt/x/settings64.sh"));
-    }
-
-    #[test]
-    fn resolve_xilinx_settings_accepts_custom_sh_path_via_tool_root() {
-        // A caller that already points at a settings script via the
-        // tool-root variable should not be double-suffixed.
-        let got = resolve_xilinx_settings(None, Some("/opt/my/custom.sh"));
-        assert_eq!(got.as_deref(), Some("/opt/my/custom.sh"));
-    }
-
-    #[test]
-    fn resolve_xilinx_settings_none_when_both_unset_or_blank() {
-        assert!(resolve_xilinx_settings(None, None).is_none());
-        assert!(resolve_xilinx_settings(Some(""), Some("  ")).is_none());
-    }
-
-    #[test]
-    fn from_env_normalizes_tool_root_to_settings_script() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::remove_var("REMOTE_XILINX_SETTINGS");
-        std::env::set_var("REMOTE_HOST", "h");
-        std::env::set_var("REMOTE_XILINX_TOOL_PATH", "/opt/tapa/software/tools/xilinx");
-        let cfg = RemoteConfig::from_env().expect("from_env");
-        assert_eq!(
-            cfg.xilinx_settings.as_deref(),
-            Some("/opt/tapa/software/tools/xilinx/settings64.sh")
-        );
-        std::env::remove_var("REMOTE_HOST");
-        std::env::remove_var("REMOTE_XILINX_TOOL_PATH");
-    }
-
-    #[test]
-    fn yaml_defaults_are_applied_for_missing_fields() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("HOME", "/home/test");
-        let cfg = cfg_from_yaml("host: h\n").unwrap();
-        assert_eq!(cfg.host, "h");
-        assert_eq!(cfg.port, 22);
-        assert_eq!(cfg.work_dir, "/tmp/tapa-remote");
-        assert_eq!(cfg.ssh_control_persist, "30m");
-        assert!(cfg.ssh_multiplex);
-        assert_eq!(cfg.user, current_username());
-    }
-
-    #[test]
-    fn env_precedence_overrides_yaml_defaults_and_explicit_values() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("HOME", "/home/test");
-        std::env::set_var("REMOTE_HOST", "env-host");
-        std::env::set_var("REMOTE_USER", "env-user");
-        std::env::set_var("REMOTE_PORT", "9999");
-        std::env::set_var("REMOTE_WORK_DIR", "/env/work");
-        std::env::set_var("REMOTE_SSH_CONTROL_PERSIST", "1h");
-        std::env::set_var("REMOTE_SSH_MULTIPLEX", "false");
-        let cfg = RemoteConfig::from_env().unwrap();
+    fn remote_vars_override_defaults_and_local_user() {
+        let cfg = from_vars(&[
+            ("USER", "testuser"),
+            ("REMOTE_HOST", "env-host"),
+            ("REMOTE_USER", "env-user"),
+            ("REMOTE_PORT", "9999"),
+            ("REMOTE_WORK_DIR", "/env/work"),
+            ("REMOTE_SSH_CONTROL_PERSIST", "1h"),
+            ("REMOTE_SSH_MULTIPLEX", "false"),
+        ])
+        .unwrap();
         assert_eq!(cfg.host, "env-host");
         assert_eq!(cfg.user, "env-user");
         assert_eq!(cfg.port, 9999);
         assert_eq!(cfg.work_dir, "/env/work");
         assert_eq!(cfg.ssh_control_persist, "1h");
         assert!(!cfg.ssh_multiplex);
-        for k in [
-            "REMOTE_HOST",
-            "REMOTE_USER",
-            "REMOTE_PORT",
-            "REMOTE_WORK_DIR",
-            "REMOTE_SSH_CONTROL_PERSIST",
-            "REMOTE_SSH_MULTIPLEX",
-        ] {
-            std::env::remove_var(k);
-        }
     }
 
     #[test]
-    fn from_env_uses_defaults_for_optional_missing_vars() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("REMOTE_HOST", "h");
-        let cfg = RemoteConfig::from_env().unwrap();
-        assert_eq!(cfg.port, 22);
-        assert_eq!(cfg.work_dir, "/tmp/tapa-remote");
-        assert_eq!(cfg.ssh_control_persist, "30m");
-        assert!(cfg.ssh_multiplex);
-        assert!(cfg.key_file.is_none());
-        assert!(cfg.xilinx_settings.is_none());
-        std::env::remove_var("REMOTE_HOST");
+    fn remote_settings_prefer_an_explicit_script_and_accept_tool_roots() {
+        let root = "/opt/tapa/software/tools/xilinx";
+        let script = "/opt/xilinx/Vitis/2023.2/settings64.sh";
+        for (settings, path, expected) in [
+            (Some(script), Some(root), Some(script)),
+            (
+                None,
+                Some(root),
+                Some("/opt/tapa/software/tools/xilinx/settings64.sh"),
+            ),
+            (None, Some("/opt/x/"), Some("/opt/x/settings64.sh")),
+            (None, Some("/opt/my/custom.sh"), Some("/opt/my/custom.sh")),
+            (None, None, None),
+            (Some(""), Some("  "), None),
+        ] {
+            let cfg = RemoteConfig::from_vars(|key| match key {
+                "REMOTE_HOST" => Some("h".into()),
+                "REMOTE_XILINX_SETTINGS" => settings.map(String::from),
+                "REMOTE_XILINX_TOOL_PATH" => path.map(String::from),
+                _ => None,
+            })
+            .unwrap();
+            assert_eq!(
+                cfg.xilinx_settings.as_deref(),
+                expected,
+                "{settings:?} {path:?}"
+            );
+        }
     }
 }
