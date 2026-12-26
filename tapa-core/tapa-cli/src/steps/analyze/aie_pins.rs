@@ -137,8 +137,6 @@ fn aie_task<'g>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use tapa_ir::{ArgCategory, Target};
 
     use super::*;
@@ -154,17 +152,15 @@ mod tests {
             ],
             ..task(name)
         };
-        Graph {
-            schema_version: tapa_ir::graph::SCHEMA_VERSION,
-            top: "Top".to_string(),
-            target: Target::XilinxVitis,
-            cflags: Vec::new(),
-            tasks: BTreeMap::from([
-                ("Add".to_string(), aie("Add", TaskLevel::Lower)),
-                ("Mid".to_string(), aie("Mid", TaskLevel::Upper)),
-                ("Load".to_string(), task("Load")),
-            ]),
-        }
+        crate::testutil::graph(
+            "Top",
+            Target::XilinxVitis,
+            [
+                ("Add", aie("Add", TaskLevel::Lower)),
+                ("Mid", aie("Mid", TaskLevel::Upper)),
+                ("Load", task("Load")),
+            ],
+        )
     }
 
     #[test]

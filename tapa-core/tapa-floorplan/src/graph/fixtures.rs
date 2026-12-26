@@ -1,7 +1,6 @@
 //! Shared task graphs for graph construction, partitioning and routing tests.
 
 use super::{FloorGraph, MemoryInterface};
-use serde_json::json;
 use std::collections::BTreeMap;
 use tapa_ir::{
     async_mmap_bridge_instance_name, Area, Arg, ArgCategory, AxiChannelWidths, AxiEndpoint,
@@ -9,12 +8,16 @@ use tapa_ir::{
     TaskLevel,
 };
 
+#[path = "../../../tapa-ir/tests/common/tasks.rs"]
+mod tasks;
+
 fn task(name: &str, level: TaskLevel, area: Area) -> Task {
-    serde_json::from_value(json!({
-        "readable_name": name, "srcs": [format!("{name}.cpp")], "include_dirs": [], "defines": [],
-        "level": level, "synth": "hls", "self_area": area
-    }))
-    .unwrap()
+    Task {
+        level,
+        readable_name: name.into(),
+        self_area: Some(area),
+        ..tasks::task(name)
+    }
 }
 
 fn call() -> TaskInstance {
@@ -29,19 +32,13 @@ fn call() -> TaskInstance {
 /// One invocation per leaf, with empty argument and port lists.
 pub fn design(top: &str, leaves: &[(&str, Area)]) -> TaskGraph {
     let mut root = task(top, TaskLevel::Upper, Area::default());
-    let mut tasks = BTreeMap::new();
-    for &(name, area) in leaves {
-        tasks.insert(name.into(), task(name, TaskLevel::Lower, area));
+    let children = leaves.iter().map(|&(name, area)| {
         root.tasks.insert(name.into(), vec![call()]);
-    }
-    tasks.insert(top.into(), root);
-    TaskGraph {
-        schema_version: tapa_ir::graph::SCHEMA_VERSION,
-        top: top.into(),
-        target: Target::XilinxHls,
-        cflags: vec![],
-        tasks,
-    }
+        (name, task(name, TaskLevel::Lower, area))
+    });
+    let mut graph = tasks::graph(top, Target::XilinxHls, children);
+    graph.tasks.insert(top.into(), root);
+    graph
 }
 
 /// Declare both endpoints and their bindings together. Keep the FIFO
@@ -59,12 +56,8 @@ pub fn connect(
         (dst, input, ArgCategory::Istream),
     ] {
         let leaf = graph.tasks.get_mut(name).unwrap();
-        leaf.ports.push(
-            serde_json::from_value(json!({
-                "cat": cat, "name": port, "type": format!("ap_uint<{width}>"), "width": width
-            }))
-            .unwrap(),
-        );
+        leaf.ports
+            .push(tasks::port(port, cat, &format!("ap_uint<{width}>"), width));
         let top = graph.tasks.get_mut(&graph.top).unwrap();
         top.tasks.get_mut(name).unwrap()[0]
             .args
@@ -104,12 +97,7 @@ pub fn readers<const N: usize>(
     area: Area,
     calls: impl IntoIterator<Item = ReaderCall<N>>,
 ) -> (TaskGraph, Vec<MemoryInterface>) {
-    let port = |name: &str| {
-        serde_json::from_value(json!({
-            "cat": "mmap", "name": name, "type": "int*", "width": 32
-        }))
-        .unwrap()
-    };
+    let port = |name: &str| tasks::port(name, ArgCategory::Mmap, "int*", 32);
     let mut graph = design("Top", &[]);
     let mut memory = Vec::new();
     for (name, bindings) in calls {

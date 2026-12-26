@@ -5,11 +5,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use tapa_ir::{
-    ArgCategory, FloorplanResult, Port, SynthTarget, Target, Task, TaskGraph, TaskLevel, WorkState,
-};
+use tapa_ir::{ArgCategory, FloorplanResult, Target, Task, TaskGraph, TaskLevel, WorkState};
 
 use crate::context::CliContext;
+
+#[path = "../../tapa-ir/tests/common/tasks.rs"]
+mod tasks;
+pub use tasks::{graph, port, task};
 
 /// Build the ZIP bytes for a tool result or an on-disk input fixture.
 #[track_caller]
@@ -23,49 +25,6 @@ pub fn zip_bytes<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> 
         zip.write_all(bytes).expect("write ZIP entry");
     }
     zip.finish().expect("finish ZIP").into_inner()
-}
-
-/// A minimal lower-level HLS task: `{name}.cpp` as its only source, no
-/// ports or children. Call sites override fields with struct-update
-/// syntax.
-pub fn task(name: &str) -> Task {
-    Task {
-        level: TaskLevel::Lower,
-        srcs: vec![format!("{name}.cpp")],
-        include_dirs: Vec::new(),
-        defines: Vec::new(),
-        pl_kernel_defines: Vec::new(),
-        ports: Vec::new(),
-        tasks: BTreeMap::new(),
-        fifos: BTreeMap::new(),
-        readable_name: String::new(),
-        aie_entry: None,
-        aie_location: Vec::new(),
-        aie_stack_bytes: None,
-        synth: SynthTarget::Hls,
-        self_area: None,
-        total_area: None,
-        clock_period: None,
-    }
-}
-
-/// A port with no stream, AIE, or mmap metadata; only the identity
-/// fields vary across the test fixtures.
-pub fn port(name: &str, cat: ArgCategory, ctype: &str, width: u32) -> Port {
-    Port {
-        cat,
-        name: name.to_string(),
-        ctype: ctype.to_string(),
-        width,
-        chan_count: None,
-        chan_size: None,
-        frame: None,
-        aie_plio: None,
-        stream_depth: None,
-        mmap_addr_width: None,
-        aie_movers: None,
-        ring: None,
-    }
 }
 
 /// An empty floorplan publication marker: its presence alone flips the
@@ -96,13 +55,7 @@ pub fn top_task(level: TaskLevel) -> Task {
 
 /// A single-task checkpoint. Callers supply the exact top interface.
 pub fn state_with_top(target: Target, top: Task) -> WorkState {
-    WorkState::new(TaskGraph {
-        schema_version: tapa_ir::graph::SCHEMA_VERSION,
-        cflags: Vec::new(),
-        top: "Top".into(),
-        target,
-        tasks: BTreeMap::from([("Top".into(), top)]),
-    })
+    WorkState::new(graph("Top", target, [("Top", top)]))
 }
 
 /// Single HLS kernel with a 32-bit scalar control interface.

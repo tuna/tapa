@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use frt_cosim::metadata::{self, ArgKind, Mode, StreamDir, StreamProtocol};
@@ -7,6 +7,8 @@ use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
 #[path = "common/archive.rs"]
 mod archive;
+#[path = "../../../tapa-core/tapa-ir/tests/common/tasks.rs"]
+mod tasks;
 use archive::write_archive;
 
 const KERNEL_XML: &str = r#"<?xml version="1.0"?>
@@ -62,51 +64,20 @@ fn unusable_stream_depth_is_a_parse_error() {
 /// `tapa.json`: `cat`-tagged ports on the top task, with plural categories
 /// fanning out per channel.
 fn task_graph(ports: Vec<Port>) -> TaskGraph {
-    let mut tasks = BTreeMap::new();
-    tasks.insert(
-        "vadd".to_owned(),
-        Task {
-            level: TaskLevel::Lower,
-            srcs: vec!["vadd.cpp".to_owned()],
-            include_dirs: Vec::new(),
-            defines: Vec::new(),
-            pl_kernel_defines: Vec::new(),
-            readable_name: "vadd".to_owned(),
-            aie_entry: None,
-            aie_location: Vec::new(),
-            aie_stack_bytes: None,
-            synth: SynthTarget::Hls,
-            ports,
-            tasks: BTreeMap::new(),
-            fifos: BTreeMap::new(),
-            clock_period: None,
-            self_area: None,
-            total_area: None,
-        },
-    );
-    TaskGraph {
-        schema_version: tapa_ir::graph::SCHEMA_VERSION,
-        top: "vadd".to_owned(),
-        target: Target::XilinxHls,
-        cflags: vec![],
-        tasks,
-    }
+    let top = Task {
+        readable_name: "vadd".into(),
+        ports,
+        ..tasks::task("vadd")
+    };
+    tasks::graph("vadd", Target::XilinxHls, [("vadd", top)])
 }
 
 fn port(name: &str, cat: ArgCategory, width: u32, chan_count: Option<u32>) -> Port {
     Port {
-        cat,
-        name: name.to_owned(),
-        ctype: "int".to_owned(),
-        width,
         chan_count,
-        chan_size: None,
-        frame: None,
-        aie_plio: None,
         stream_depth: (cat.is_stream() && !cat.is_frames()).then_some(16),
         mmap_addr_width: cat.is_mmap_like().then_some(64),
-        aie_movers: None,
-        ring: None,
+        ..tasks::port(name, cat, "int", width)
     }
 }
 

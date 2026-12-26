@@ -75,16 +75,7 @@ pub fn staged(work: &Path, design: &Design) -> TaskSources {
 
 /// The first task is the top, independent of alphabetical order.
 pub fn design<const N: usize>(tasks: [(&str, Task); N]) -> Design {
-    Design {
-        schema_version: tapa_ir::graph::SCHEMA_VERSION,
-        top: tasks[0].0.into(),
-        target: tapa_ir::Target::XilinxHls,
-        tasks: tasks
-            .into_iter()
-            .map(|(name, task)| (name.into(), task))
-            .collect(),
-        cflags: Vec::new(),
-    }
+    crate::testutil::graph(tasks[0].0, tapa_ir::Target::XilinxHls, tasks)
 }
 
 pub fn timed_task(name: &str, period_ps: u64, calls: &[(&str, usize)]) -> Task {
