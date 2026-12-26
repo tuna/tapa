@@ -1,10 +1,16 @@
 #include "discover.h"
 
+#include <list>
+
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/Analysis/Analyses/Dominators.h"
 #include "clang/Analysis/CFG.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DepthFirstIterator.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -80,31 +86,77 @@ const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt) {
   return call;
 }
 
-// Check only the operand containing the invoke. For example, typeid can
-// evaluate a polymorphic glvalue, and sizeof can evaluate a variable bound.
-static bool Unevaluated(const clang::Stmt* parent, const clang::Stmt* child,
-                        const clang::ASTContext& ctx) {
-  if (const auto* trait =
-          llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(parent))
-    return !trait->getTypeOfArgument()->isVariablyModifiedType();
-  if (const auto* type = llvm::dyn_cast<clang::CXXTypeidExpr>(parent))
-    return !type->isPotentiallyEvaluated() &&
-           (type->isTypeOperand() ||
-            !type->getExprOperand()->isTypeDependent());
-  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(parent))
-    return call->isUnevaluatedBuiltinCall(ctx);
-  if (const auto* choice = llvm::dyn_cast<clang::ChooseExpr>(parent))
-    return !choice->isConditionDependent() &&
-           choice->getChosenSubExpr() != child;
-  if (const auto* choice = llvm::dyn_cast<clang::GenericSelectionExpr>(parent))
-    return !choice->isResultDependent() && choice->getResultExpr() != child;
-  if (const auto* stmt = llvm::dyn_cast<clang::IfStmt>(parent)) {
-    if (const auto taken = stmt->getNondiscardedCase(ctx))
-      return (child == stmt->getThen() || child == stmt->getElse()) &&
-             child != *taken;
+// Clang's control-flow graph also visits operands that never execute.
+static bool Unevaluated(const clang::Stmt* node, const clang::Stmt*) {
+  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
+    const auto* callee = call->getDirectCallee();
+    return callee && call->isUnevaluatedBuiltinCall(callee->getASTContext());
   }
   return llvm::isa<clang::CXXNoexceptExpr, clang::CXXUuidofExpr,
-                   clang::ExpressionTraitExpr>(parent);
+                   clang::ExpressionTraitExpr>(node);
+}
+
+// Each lambda contributes its invokes when called. Collect the executable
+// sites, then splice nested bodies into their callers in execution order.
+static clang::SourceLocation CheckFlow(SourceFunction& source) {
+  using Site = const clang::Stmt*;
+  llvm::SmallDenseMap<Site, Site, 8> sites;
+  llvm::SmallVector<const clang::FunctionDecl*, 2> scopes;
+  VisitStatements(
+      source.chain,
+      [&](Site node, Site) {
+        if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
+          scopes.push_back(lambda->getCallOperator());
+        if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
+          const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+              call->getDirectCallee());
+          sites[node] =
+              method && clang::isLambdaCallOperator(method)
+                  ? method->getParent()->getLambdaCallOperator()->getBody()
+                  : node;
+        }
+      },
+      Unevaluated);
+  scopes.push_back(source.decl);
+
+  using Calls = std::list<SourceFunction::Call>;
+  llvm::SmallMapVector<Site, Calls, 8> pending;
+  for (const auto& call : source.calls) pending[call.invoke].push_back(call);
+  Calls order;
+  for (const auto* scope : scopes) {
+    // Only analyze the task statement. Hardware drops surrounding asserts.
+    auto* body = scope == source.decl ? const_cast<clang::Expr*>(source.chain)
+                                      : scope->getBody();
+    const auto cfg =
+        clang::CFG::buildCFG(scope, body, &scope->getASTContext(), {});
+    if (!cfg) return scope->getBeginLoc();
+    clang::CFGPostDomTree dom(cfg.get());
+    // Components arrive in reverse topological order. Every path from the
+    // entry must pass the call and no cycle may revisit it.
+    for (auto it = llvm::scc_begin(cfg.get()); !it.isAtEnd(); ++it) {
+      for (const auto* block : *it) {
+        for (const auto& element : llvm::reverse(*block)) {
+          const auto stmt = element.getAs<clang::CFGStmt>();
+          if (!stmt) continue;
+          auto part = pending.find(sites.lookup(stmt->getStmt()));
+          if (part == pending.end()) continue;
+          if (part->second.empty() || it.hasCycle() ||
+              !dom.dominates(block, &cfg->getEntry()))
+            return stmt->getStmt()->getBeginLoc();
+          order.splice(order.begin(), part->second);
+        }
+      }
+    }
+    if (scope != source.decl && !order.empty())
+      order.swap(pending[scope->getBody()]);
+  }
+  for (const auto& [site, missing] : pending) {
+    if (missing.empty()) continue;
+    source.hidden = true;
+    return site->getBeginLoc();
+  }
+  source.calls.assign(order.begin(), order.end());
+  return {};
 }
 
 bool SourceFunction::Bind(const clang::FunctionDecl* func) {
@@ -115,7 +167,9 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
   if (!definition) return false;
   const auto* body = func->getBody();
   if (!body) return true;
+  bool returned = false;
   for (const auto* child : body->children()) {
+    returned |= llvm::isa_and_nonnull<clang::ReturnStmt>(child);
     const auto* expr = llvm::dyn_cast_or_null<clang::Expr>(child);
     if (expr && ClassifyTapaType(expr->getType()) == TapaKind::kTask) {
       chain = expr;
@@ -123,8 +177,8 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
     }
   }
 
+  bool check_flow = false;
   const clang::Stmt* subtree = nullptr;
-  const clang::Stmt* deferred = nullptr;
   VisitStatements(chain, [&](const auto* node, const auto* parent) {
     if (const auto* call = TapaInvoke(node)) {
       const auto* arg =
@@ -134,13 +188,15 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
           {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
                      : nullptr});
       subtree = node;
-      deferred = nullptr;
     }
     // Postorder visits a parent after all its children. Carry the latest
     // invoke up to its ancestors, even through casts and comma expressions.
     // A conditional in an argument alone does not guard the call.
     if (!parent || node != subtree || invalid_chain.isValid()) return;
     subtree = parent;
+    // A plain member-call chain already visits every invoke in order.
+    check_flow |= !llvm::isa<clang::MemberExpr, clang::CXXMemberCallExpr,
+                             clang::ExprWithCleanups, clang::ParenExpr>(parent);
     if (const auto* cond =
             llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
         cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
@@ -148,39 +204,13 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
     const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
     if (op && op->isLogicalOp() && node == op->getRHS())
       invalid_chain = op->getOperatorLoc();
-
-    if (Unevaluated(parent, node, func->getASTContext())) {
-      hidden = true;
-      invalid_chain = parent->getBeginLoc();
-      return;
-    }
-
-    // Capture initializers execute immediately. A lambda body runs only
-    // on a call, so follow the value of the closure until it is discarded
-    // or used. The final expression of a GNU statement expression escapes
-    // its compound statement and can still be called.
-    if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(parent);
-        lambda && node == lambda->getBody() && node != deferred) {
-      deferred = lambda;
-      return;
-    }
-    if (!deferred) return;
-    const auto* expr = llvm::dyn_cast<clang::Expr>(node);
-    if ((expr ? expr->IgnoreUnlessSpelledInSource() : node) != deferred) return;
-    if (llvm::isa<clang::CompoundStmt>(node))
-      hidden = !llvm::isa<clang::StmtExpr>(parent);
-    else if (const auto* block = llvm::dyn_cast<clang::CompoundStmt>(parent))
-      hidden = node != block->body_back();
-    else if (op && op->getOpcode() == clang::BO_Comma)
-      hidden = node == op->getLHS();
-    else if (const auto* cast = llvm::dyn_cast<clang::CastExpr>(parent);
-             cast && cast->getCastKind() == clang::CK_ToVoid)
-      hidden = true;
-    else if (!llvm::isa<clang::LambdaExpr>(parent))
-      return;
-    if (hidden) invalid_chain = deferred->getBeginLoc();
-    deferred = parent;
   });
+  if (returned && !calls.empty()) {
+    hidden = true;
+    invalid_chain = calls.front().invoke->getBeginLoc();
+  } else if (check_flow && invalid_chain.isInvalid()) {
+    invalid_chain = CheckFlow(*this);
+  }
   return true;
 }
 

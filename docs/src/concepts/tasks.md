@@ -122,9 +122,12 @@ terminate on program completion.
   constants, local [sequences](../reference/api.md#tapaseq),
   `assert`s, and one `tapa::task()` statement chaining every
   `.invoke(...)` call. Hardware instantiates every child in the chain.
-  `tapa analyze` rejects conditional invokes, including calls in the arms
-  of `?:` or the right operand of `&&` or `||`. Put the choice in a leaf
-  task. An invoke in an unevaluated operand, such as
+  Each invoke site must execute exactly once, before replication. This
+  applies inside lambdas too. A lambda consumes stream lanes when called.
+  `tapa analyze` rejects an early return before the chain and calls that
+  control flow can skip or repeat, including calls in the arms of `?:` or
+  the right operand of `&&` or `||`. Put runtime choices in a leaf task.
+  An invoke in an unevaluated operand, such as
   `sizeof(t.invoke(A))` or `noexcept(t.invoke(A))`, or in the body of a
   discarded lambda never runs, so the analyzer rejects it too. A comma
   expression such as `(t.invoke(A), t.invoke(B))` runs both calls.

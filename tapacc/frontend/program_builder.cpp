@@ -647,11 +647,11 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
       return Fail(
           caller.invalid_chain + ": upper task '" + caller.name +
           (caller.hidden
-               ? "' has an invoke that never executes. Keep invokes out of "
+               ? "' has an invoke that never executes. Check early returns, "
                  "unevaluated operands and discarded lambda bodies"
-               : "' invokes a child conditionally; hardware instantiates every "
-                 "child, so keep the invokes unconditional and move the choice "
-                 "into a leaf task"));
+               : "' invokes a child conditionally or repeatedly. Hardware "
+                 "instantiates every child, so execute each invoke exactly "
+                 "once and move runtime choices into a leaf task"));
     uint64_t positions = 0;
     for (const auto& edge : caller.invokes) {
       auto& callee = edge.callee;

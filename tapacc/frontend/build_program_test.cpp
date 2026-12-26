@@ -107,9 +107,13 @@ TEST(BuildProgram, EveryInvokeInTheChainIsUnconditional) {
       Chain t;
   )cpp";
   const auto flow = FlowTarget::kXilinxHls;
-  for (const auto* body : {"flag ? t.invoke(A) : t.invoke(B);",
-                           "(flag ? t.invoke(A) : t).invoke(B);",
-                           "(flag && (t.invoke(A), true), t.invoke(B));"})
+  for (const auto* body :
+       {"flag ? t.invoke(A) : t.invoke(B);",
+        "(flag ? t.invoke(A) : t).invoke(B);",
+        "(flag && (t.invoke(A), true), t.invoke(B));",
+        "([&]{ if (flag) return; t.invoke(A); }(), t.invoke(B));",
+        "([&]{ while (flag) t.invoke(A); }(), t.invoke(B));",
+        "([&]{ auto f = [&]{ t.invoke(A); }; f(); f(); }(), t.invoke(B));"})
     CheckMerge(code + body + "}", flow, "invokes a child conditionally");
   // The comma evaluates both calls. A choice of receiver still executes
   // the call, and the ignored software model may branch freely.
@@ -138,11 +142,15 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
         "__builtin_choose_expr(false, t.invoke(A), t)",
         "_Generic(0, int: t, default: t.invoke(A))", "[&]{ t.invoke(A); }",
         "[&]{ [&]{ t.invoke(A); }; }()",
+        "[&]{ auto f = [&]{ t.invoke(A); }; (void)noexcept(f()); }()",
         "[&]{ if constexpr (false) t.invoke(A); }()",
         "(void)(n, [&]{ t.invoke(A); })"}) {
     CheckMerge(code + "(" + operand + ", t.invoke(B));}",
                FlowTarget::kXilinxHls, "has an invoke that never executes");
   }
+
+  CheckMerge(code + "return; t.invoke(A);}", FlowTarget::kXilinxHls,
+             "has an invoke that never executes");
 
   const auto run = test_support::RunTreePipeline(
       {{"/proj/probe.cpp",
@@ -153,6 +161,33 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
   ASSERT_TRUE(run.ok);
   EXPECT_EQ(run.Instances("probe", "A").size(), 5u);
   EXPECT_EQ(run.Instances("probe", "B").size(), 1u);
+}
+
+TEST(BuildProgram, LambdaCallsConsumeStreamLanesInExecutionOrder) {
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/probe.cpp", R"cpp(
+          [[noreturn]] void stop();
+#define assert(e) ((e) ? void(0) : stop())
+          void P(tapa::istream<int>& in) {}
+          void R(tapa::istream<int>& in) {}
+          void Done() {}
+          void probe(tapa::istreams<int, 2>& q, bool ready) {
+            assert(ready);
+            tapa::task t;
+            (
+                [&] {
+                  auto p = [&] { t.invoke(P, q); };
+                  (void) noexcept(p());
+                  t.invoke(R, q);
+                  if constexpr (true) p();
+                }(),
+                t.invoke(Done));
+          }
+        )cpp"}},
+      "probe");
+  ASSERT_TRUE(run.ok);
+  EXPECT_EQ(BoundArg(run.Instances("probe", "R").at(0), "in"), "q[0]");
+  EXPECT_EQ(BoundArg(run.Instances("probe", "P").at(0), "in"), "q[1]");
 }
 
 TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
