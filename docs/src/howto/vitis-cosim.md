@@ -30,8 +30,13 @@ a distinct name so it stays separate from a hardware build.
 platform=xilinx_u55c_gen3x16_xdma_3_202210_1
 v++ -o vecadd.hw_emu.xclbin \
   --link --target hw_emu \
+  "--vivado.prop=fileset.sim_1.xsim.elaborate.xelab.more_options={--cc clang}" \
   --kernel VecAdd --platform "$platform" vecadd.xo
 ```
+
+The quoted option selects XSIM's bundled Clang for the C code generated
+during elaboration. This matches the [repository build](https://github.com/tuna/tapa/blob/main/bazel/v%2B%2B_rules.bzl).
+Keep the entire option in one argument.
 
 Check for `vecadd.hw_emu.xclbin` before continuing. `--kernel` must match
 the case-sensitive top name in the package. For this PL-only design use
@@ -69,6 +74,7 @@ are models. Measure end-to-end performance on the target board.
 | Where it stops | Check |
 |---|---|
 | Link | Match `--kernel` to `VecAdd` and use the platform reported by `platforminfo -l`. |
+| `XSIM 43-3409` on `xsim_*.c` | Inspect `elaborate.log`. On a Vitis 2025.2 U55C run, [GCC 15's C23 defaults](https://gcc.gnu.org/gcc-15/porting_to.html) rejected a generated function declaration. Check the bundled Clang option above. |
 | Emulation setup | Source XRT and the Vitis environment. Check for stale `XCL_EMULATION_MODE` or `EMCONFIG_PATH` settings. |
 | Simulation | Reduce the input and follow the [cosimulation diagnostics](../troubleshoot/cosim-issues.md). |
 
