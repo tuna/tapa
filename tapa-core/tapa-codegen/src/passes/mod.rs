@@ -13,7 +13,6 @@ pub mod m_axi;
 mod rings;
 mod s_axi;
 
-use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
@@ -115,19 +114,23 @@ fn wire_prefixes(
     mut bases: Vec<String>,
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
-    let mut fixed: Vec<_> = task
+    let ports: Vec<_> = task
         .ports
         .iter()
-        .map(|port| &port.name)
-        .chain(task.fifos.keys())
-        .map(|name| Cow::Owned(sanitize_array_name(name)))
+        .map(|p| sanitize_array_name(&p.name))
         .collect();
-    if let Some(module) = module {
-        fixed.extend(module.declared_names().map(Cow::Borrowed));
-    }
+    let fifos: Vec<_> = task.fifos.keys().map(|n| sanitize_array_name(n)).collect();
+    // Only names containing "__" can start with a private stem or a "child__" base.
+    let fixed: Vec<_> = ports
+        .iter()
+        .chain(&fifos)
+        .map(String::as_str)
+        .chain(module.into_iter().flat_map(VerilogModule::declared_names))
+        .filter(|name| name.contains("__"))
+        .collect();
     let names = fixed
         .iter()
-        .map(AsRef::as_ref)
+        .copied()
         .chain(bases.iter().map(String::as_str));
     let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
     let control = fresh("__tapa_control_");
@@ -139,13 +142,13 @@ fn wire_prefixes(
     let queued = LazyCell::new(|| {
         task.fifos
             .values()
-            .zip(&fixed[task.ports.len()..])
-            .filter_map(|(fifo, pin)| fifo.depth.is_some().then_some(pin.as_ref()))
-            .collect::<HashSet<&str>>()
+            .zip(&fifos)
+            .filter_map(|(fifo, pin)| fifo.depth.map(|_| pin))
+            .collect::<HashSet<_>>()
     });
-    let instances = LazyCell::new(|| bases.iter().map(String::as_str).collect::<HashSet<_>>());
+    let instances = LazyCell::new(|| bases.iter().collect::<HashSet<_>>());
     let prefix = LazyCell::new(|| fresh("__tapa_plio_"));
-    for (port, pin) in task.ports.iter().zip(&fixed) {
+    for (port, pin) in task.ports.iter().zip(&ports) {
         if port.aie_plio.is_none() {
             continue;
         }
@@ -156,8 +159,8 @@ fn wire_prefixes(
             continue;
         };
         let mut adapter = format!("tapa_axis_{pin}");
-        let occupied = instances.contains(adapter.as_str());
-        let used = |name: String| instances.contains(name.as_str());
+        let occupied = instances.contains(&adapter);
+        let used = |name: String| instances.contains(&name);
         let elements = |out| {
             tapa_protocol::stream_ports(out)
                 .iter()
@@ -172,7 +175,7 @@ fn wire_prefixes(
                         .iter()
                         .any(|(suffix, ..)| used(frames::frame_wire(pin, writes, suffix))))
         };
-        if occupied || queued.contains(pin.as_ref()) || elements(writes) || frame() {
+        if occupied || queued.contains(pin) || elements(writes) || frame() {
             let stream = format!("{}{pin}", *prefix);
             if occupied {
                 adapter = format!("{stream}_axis");
@@ -191,8 +194,8 @@ fn wire_prefixes(
         || bases.iter().any(|base| {
             base.starts_with('$') || base.starts_with(&control) || base.starts_with(&axi)
         })
-        || fixed.iter().any(|name| {
-            let end = bases.partition_point(|base| base.as_str() <= name.as_ref());
+        || fixed.into_iter().any(|name| {
+            let end = bases.partition_point(|base| base.as_str() <= name);
             bases[..end]
                 .last()
                 .is_some_and(|base| name.starts_with(base))
@@ -215,7 +218,6 @@ enum TaskControl<'a> {
 struct LocalControl<'a> {
     fsm: Declarations<'a>,
     instance: ModuleInstance,
-    wire_prefix: &'a str,
     rings: &'a [tapa_ir::Ring],
     completions: Vec<String>,
 }
@@ -286,7 +288,6 @@ pub fn instrument_task(
             instance: ModuleInstance::new(name, "__tapa_fsm_unit")
                 .with_ports(tapa_protocol::task_handshake().map(passthrough).collect()),
             completions: Vec::new(),
-            wire_prefix: &wires.child,
             rings: &rings,
         })
     };

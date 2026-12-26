@@ -51,7 +51,7 @@ pub fn connect(
                 (bind(signals), reset_n)
             }
             TaskControl::Local(controller) => {
-                local = InstanceSignals::for_invocation(&name, instance, controller.wire_prefix);
+                local = InstanceSignals::for_invocation(&name, instance, &wires.child);
                 let inst = bind(&local);
                 controller.wire_child(parent.as_deref_mut(), &inst, source, interfaces)?;
                 (inst, None)
