@@ -973,7 +973,8 @@ same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become
 `x_0_mid`. The PLIO retains its AXIS interface and the local queue keeps
 its storage instance. The adapter and its child or frame channel share
 a private FIFO bundle. The adapter's instance name comes from that bundle.
-The RTL builder checks the final declarations and instances together.
+Each instance keeps its name through emission. The RTL builder rejects a
+conflict with another instance or a declared port, parameter or signal.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding

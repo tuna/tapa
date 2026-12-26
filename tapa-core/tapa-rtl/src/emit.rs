@@ -255,18 +255,15 @@ fn write_signature(
     writeln!(f, ");")
 }
 
-impl ModuleInstance {
-    pub(crate) fn named<'a>(&'a self, name: &'a str) -> impl fmt::Display + 'a {
-        fmt::from_fn(move |f| {
-            f.write_str(&self.module_name)?;
-            write_signature(f, self.params.iter(), Some(name), self.ports.iter())
-        })
-    }
-}
-
 impl fmt::Display for ModuleInstance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.named(&self.instance_name).fmt(f)
+        f.write_str(&self.module_name)?;
+        write_signature(
+            f,
+            self.params.iter(),
+            Some(&self.instance_name),
+            self.ports.iter(),
+        )
     }
 }
 
