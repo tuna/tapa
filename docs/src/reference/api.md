@@ -87,11 +87,11 @@ requirements.
 **Example:**
 
 ```cpp
-void Top(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
+void Top(tapa::istream<float>& src, tapa::ostream<float>& dst, int n) {
   tapa::task()
-      .invoke(LoadData, in, n)
+      .invoke(LoadData, src, n)
       .invoke<tapa::detach>(MonitorTask, n)
-      .invoke(StoreData, out, n);
+      .invoke(StoreData, dst, n);
 }
 ```
 
@@ -181,19 +181,19 @@ All TKEEP bytes are valid.
 
 A `tapa::vec_t` stream with these integer or fixed-point lanes places
 lane 0 at bit 0 and each subsequent lane immediately above it. Nested
-vectors use the same order without padding between vectors, including
-when the inner vectors or individual lanes are `const`. For example,
+vectors follow the same order without padding, even when the inner
+vectors or individual lanes are `const`. For example,
 `vec_t<i<17>, 3>` has 51 payload bits. Its host queue slot holds seven
 payload bytes followed by the EoT byte. Its FIFO wire is 52 bits wide.
 
 For `ap_int<W>`, the host restores the sign extension used by vendor
 arithmetic when unpacking stream elements and vector lanes or forwarding
-equal-width integer arguments between tasks. This includes lanes in
-immutable rows and individual `const` lanes.
+equal-width integer arguments between tasks. This also applies to
+`const` lanes and rows.
 
-Rebuild the host and device together to keep their stream layouts in
-sync. A `vec_t<const vec_t<u<4>, 4>, 2>` carries a 32-bit payload and
-occupies eight bytes in memory.
+Rebuild the host and device together when the wire format changes.
+For example, `vec_t<const vec_t<u<4>, 4>, 2>` carries 32 payload bits
+on a stream but occupies eight bytes in memory.
 
 A `bool` or an enum with underlying type `bool` occupies a byte in an
 mmap, stream or frame, including each lane of a nested `tapa::vec_t`.
@@ -228,12 +228,11 @@ can still carry different values. An input view supplies only readers,
 and an output view supplies only writers. A frame port can take the
 corresponding element stream.
 
-In host code and during analysis, `stream::depth` and `streams::depth`
-are `uint64_t` constants giving the requested FIFO depth. The simulation
-depth can differ. `streams::length`, `istreams::length` and
-`ostreams::length` give the channel count as a `uint64_t`. Use these
-members in upper-level tasks. HLS and AI Engine kernels do not expose
-them.
+On the host and during analysis, `stream::depth` and `streams::depth`
+give the requested FIFO depth. Simulation can use a different depth.
+`streams::length`, `istreams::length` and `ostreams::length` give the
+channel count. These `uint64_t` constants are available in upper-level
+tasks. HLS and AI Engine kernels do not expose them.
 
 A reference such as `tapa::stream<int>& alias{q}` names the same FIFO as
 `q`. A reference to an array of streams also shares its position when
