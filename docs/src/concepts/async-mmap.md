@@ -124,23 +124,25 @@ per range instead of one per element:
 mem.read_addr.try_write({i_req, len});  // len elements from i_req
 ```
 
-Data for a burst arrives one element per cycle, the same rate as element
-requests; what differs is when memory sees the request. TAPA merges
-sequential requests into AXI bursts. A run of element requests makes bursts
-of up to 1 KB, so you get burst efficiency for sequential patterns without
-burst requests, but each is sent only once it ends: at a gap in the
-addresses, at 1 KB, or a few cycles after the last request. A burst request
-does not wait: it goes out as AXI bursts of up to 4 KB (and 256 elements)
-that never cross a 4 KB boundary, so its first element comes back sooner.
-An element run just before it joins its first AXI burst, and requests
-issued in the cycles right after it join its last one, while that burst
-stays within those limits. A burst of one element is an element request. A
-burst holds fewer than 2^32 elements.
+Use a nonnegative length below 2^32. A zero-length request transfers
+no data. Data moves at up to one element per cycle. The PL bridge splits
+requests at 4 KiB boundaries and at 256 elements. It merges consecutive
+pieces into AXI bursts within those same limits.
 
-Write responses count elements whichever way you request them: each one
-acknowledges `ack + 1` element writes, at most 256, so a long burst takes
-several responses and one response can cover several requests. Count
-acknowledged elements, not responses.
+- A burst made entirely of single elements has a further limit of 1 KiB.
+  A request of one element and a single element left by a split both
+  count as single elements. The bridge can wait a few cycles for the next
+  element. Output backpressure pauses the timer, as does a full write
+  data buffer while an earlier burst has data to send.
+- A burst containing a piece of two or more elements can exceed 1 KiB.
+  It goes out at the first gap. Adjacent element requests can join it
+  if they fit.
+
+Each write response acknowledges `ack + 1` elements, at most 256. One
+request can take several responses and one response can cover several
+requests. Software simulation serves host memory element by element and
+can group writes to unrelated addresses in one response. Count acknowledged
+elements without relying on how hardware or simulation groups them.
 
 ---
 
