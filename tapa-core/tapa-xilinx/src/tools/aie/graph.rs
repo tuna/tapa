@@ -13,7 +13,7 @@ use std::fmt::{Arguments, Display, Write as _};
 
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
-use tapa_ir::port::sanitize_identifier_name;
+use tapa_ir::port::rtl_identifier;
 use tapa_ir::{
     AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio, ScalarBinding,
 };
@@ -367,7 +367,7 @@ fn kernel_wrapper<'a>(kernel: &'a AieKernel, graph: &mut AdfGraph<'a>) -> Result
         ports: KernelPorts::default(),
     };
     for port in &kernel.ports {
-        let name = sanitize_identifier_name(&port.name);
+        let name = rtl_identifier(&port.name);
         invoke.push_str(", ");
         match &port.kind {
             AiePortKind::Streams {

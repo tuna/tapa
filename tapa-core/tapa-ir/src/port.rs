@@ -1,6 +1,7 @@
 //! Port and category types.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::str::FromStr;
 use strum::{EnumString, IntoStaticStr};
 
@@ -108,9 +109,22 @@ pub fn private_prefix(stem: &str, names: impl Iterator<Item = impl AsRef<str>>) 
 /// remaining characters that Verilog identifiers cannot contain become `_`.
 #[must_use]
 pub fn sanitize_identifier_name(name: &str) -> String {
+    rtl_identifier(name).into_owned()
+}
+
+/// The same spelling as [`sanitize_identifier_name`], borrowing plain names.
+#[must_use]
+pub fn rtl_identifier(name: &str) -> Cow<'_, str> {
+    if !name.starts_with(|ch: char| ch.is_ascii_digit()) && name.chars().all(identifier_char) {
+        return Cow::Borrowed(name);
+    }
     let mut out = String::new();
     IdentifierPrefix::default().append(&mut out, name);
-    out
+    Cow::Owned(out)
+}
+
+fn identifier_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
 }
 
 /// End of a sanitized scope. Only `$` in the prefix would prevent a
@@ -133,11 +147,10 @@ impl IdentifierPrefix {
             out.extend(parts);
         } else {
             for ch in name.chars() {
-                let valid = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$');
                 if out.is_empty() && ch.is_ascii_digit() {
                     out.push('_');
                 }
-                out.push(if valid { ch } else { '_' });
+                out.push(if identifier_char(ch) { ch } else { '_' });
             }
         }
         Self {

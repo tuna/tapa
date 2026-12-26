@@ -4,12 +4,13 @@
 //! Cells are matched with hierarchical wildcards so they still resolve once
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
 use std::rc::Rc;
 
 use tapa_ir::floorplan::slot_tag;
-use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
+use tapa_ir::port::{rtl_identifier, sanitize_array_name};
 use tapa_ir::{
     axi_pipeline_instance_name, control_pipeline_instance_name, global_controller_instance_name,
     FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
@@ -74,7 +75,7 @@ pub enum XdcError {
 /// A hierarchy match relative to any platform prefix. All stages
 /// of a pipeline share the same escaped instance path.
 enum CellMatch<'a> {
-    Instance(&'a str, Box<str>, Option<bool>),
+    Instance(&'a String, Cow<'a, str>, Option<bool>),
     Head(&'a RoutedChannel, Rc<str>),
     Body(&'a PipelineRoute, Rc<str>, usize),
     Tail(&'a RoutedChannel, Rc<str>),
@@ -146,11 +147,11 @@ fn region_matches<'a>(
     };
     // Keep stems in placement order. The collision index borrows those same names.
     let names = result.regions.keys().map(String::as_str);
-    let stems: Vec<_> = names.map(sanitize_identifier_name).collect();
+    let stems: Vec<_> = names.map(rtl_identifier).collect();
     let mut owners = HashMap::with_capacity(stems.len());
     let mut exact_fifo = HashMap::new();
     for (key, stem) in result.regions.keys().zip(&stems) {
-        if let Some(previous) = owners.insert(stem.as_str(), key) {
+        if let Some(previous) = owners.insert(stem.as_ref(), key) {
             let (prior, current) = (is_fifo(previous), is_fifo(key));
             if prior != current {
                 exact_fifo.extend([(previous, prior), (key, current)]);
@@ -179,7 +180,7 @@ fn region_matches<'a>(
         }
         add(
             *region,
-            CellMatch::Instance(instance, stem.into(), exact_fifo.remove(instance)),
+            CellMatch::Instance(instance, stem, exact_fifo.remove(instance)),
         );
     }
 
@@ -607,7 +608,7 @@ mod tests {
 
     fn cell_name_regex(instance: &str) -> String {
         CellQuery::Pblock("PB")
-            .pattern(cell_path(&sanitize_identifier_name(instance), None))
+            .pattern(cell_path(&rtl_identifier(instance), None))
             .to_string()
     }
 

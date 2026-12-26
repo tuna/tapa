@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
+use tapa_ir::port::{rtl_identifier, sanitize_array_name};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, axi_pipeline_instance_name, control_pipeline_instance_name,
@@ -123,7 +123,7 @@ impl<'a> OccupiedNames<'a> {
     ) -> Result<Self, GraphError> {
         let mut occupied = Self::default();
         let mut declare =
-            |name: &'a str, rtl: String, owner: NameOwner<'a>| -> Result<(), GraphError> {
+            |name: &'a str, rtl: Cow<'a, str>, owner: NameOwner<'a>| -> Result<(), GraphError> {
                 occupied.claim(name, owner)?;
                 if name != rtl {
                     occupied.claim(rtl, owner)?;
@@ -132,29 +132,25 @@ impl<'a> OccupiedNames<'a> {
             };
         for vertex in vertices {
             let name = &vertex.name;
-            declare(
-                name,
-                sanitize_identifier_name(name),
-                NameOwner::Vertex(vertex),
-            )?;
+            declare(name, rtl_identifier(name), NameOwner::Vertex(vertex))?;
         }
         for fifo in top.fifos.keys() {
             // Codegen rewrites only a final array index. XDC needs the exact
             // resulting spelling to be a legal Verilog identifier.
             let rtl = format!("{}_fifo", sanitize_array_name(fifo));
-            if sanitize_identifier_name(&rtl) != rtl {
+            if rtl_identifier(&rtl) != rtl {
                 return Err(GraphError::UnrepresentableStreamName {
                     fifo: fifo.clone(),
                     rtl,
                 });
             }
-            declare(fifo, rtl, NameOwner::Stream(fifo))?;
+            declare(fifo, rtl.into(), NameOwner::Stream(fifo))?;
         }
         for alias in co_located {
             let name = &alias.name;
             // A FIFO's own co-location alias belongs to its stream.
             if !top.fifos.contains_key(name) {
-                declare(name, sanitize_identifier_name(name), NameOwner::Alias(name))?;
+                declare(name, rtl_identifier(name), NameOwner::Alias(name))?;
             }
         }
         Ok(occupied)

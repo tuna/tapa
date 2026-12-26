@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connectivity::MemoryBank;
 use crate::error::WireText;
+use crate::port::rtl_identifier;
 
 /// Physical storage depth used for a shallow FIFO while floorplanning.
 ///
@@ -407,7 +408,7 @@ impl AxiChannel {
 pub fn axi_pipeline_instance_name(endpoint: &AxiEndpoint, channel: AxiChannel) -> String {
     format!(
         "__tapa_axi_{}_{}",
-        crate::port::sanitize_identifier_name(&endpoint.top_port),
+        rtl_identifier(&endpoint.top_port),
         channel.rtl_name(),
     )
 }
@@ -418,7 +419,7 @@ pub fn axi_pipeline_instance_name(endpoint: &AxiEndpoint, channel: AxiChannel) -
 /// signal prefix, so inserting an AXI pipeline does not change RTL hierarchy.
 #[must_use]
 pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
-    format!("{}__m_axi", crate::port::sanitize_identifier_name(top_port))
+    format!("{}__m_axi", rtl_identifier(top_port))
 }
 
 /// Deterministic generated instance names of the two halves of a frame
@@ -442,20 +443,14 @@ pub const fn global_controller_instance_name() -> &'static str {
 /// Deterministic generated instance name for a nested upper scope's controller.
 #[must_use]
 pub fn scope_controller_instance_name(scope: &str) -> String {
-    format!(
-        "__tapa_control_scope_{}",
-        crate::port::sanitize_identifier_name(scope),
-    )
+    format!("__tapa_control_scope_{}", rtl_identifier(scope))
 }
 
 /// Deterministic generated instance name for a flattened task's local
 /// controller.
 #[must_use]
 pub fn local_controller_instance_name(instance: &str) -> String {
-    format!(
-        "__tapa_local_controller_{}",
-        crate::port::sanitize_identifier_name(instance),
-    )
+    format!("__tapa_local_controller_{}", rtl_identifier(instance))
 }
 
 /// Physical bit widths of the five independent AXI ready/valid channels.
@@ -534,7 +529,7 @@ impl ControlChannel {
 pub fn control_pipeline_instance_name(instance: &str, channel: ControlChannel) -> String {
     format!(
         "__tapa_control_{}_{}",
-        crate::port::sanitize_identifier_name(instance),
+        rtl_identifier(instance),
         channel.rtl_name(),
     )
 }
