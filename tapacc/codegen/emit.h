@@ -37,6 +37,11 @@ void RewriteFrameParameters(const TaskDecl& task,
 std::string GenerateMover(const TaskModel& mover, bool writes,
                           const PortDecl& site);
 
+// The Vitis signature and dummy writes use the same byte-aligned TDATA.
+inline std::string QdmaAxisType(const Port& port) {
+  return "qdma_axis<" + std::to_string((port.width + 7) / 8 * 8) + ", 0, 0, 0>";
+}
+
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).

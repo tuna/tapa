@@ -494,7 +494,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   for (auto& param : top.ports) {
     if (vitis && ring_port(param) && !param.ring) param.ring = 4;
     count += param.channels;
-    if (xml && !param.channels && param.kind != TapaKind::kMmaps) ++count;
+    if (xml && !param.channels) count += param.GraphPortCount();
     if (xml && param.ring) count += 3ULL * param.channels;
   }
   if (count > (uint64_t{1} << 32)) {
@@ -979,10 +979,10 @@ static constexpr int kSchemaVersion = 4;
 
 // Let the serializer handle nested maps and arrays, including empty
 // groups. Only the element types know the task graph's wire fields.
-static void AppendPort(json& ports, const Port& port, std::string name) {
+static void AppendPort(json& ports, const Port& port, uint32_t lane) {
   auto& j = ports.emplace_back();
   j["cat"] = TapaKindCat(port.kind);
-  j["name"] = std::move(name);
+  j["name"] = port.ExpandsInGraph() ? port.NameAt(lane) : port.name;
   j["type"] = port.GraphType();
   j["width"] = port.width;
   if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
@@ -1007,10 +1007,7 @@ static void to_json(json& j, const Instance& inst) {
   auto& args = j["args"] = json::object();
   for (const auto& binding : inst.args) {
     const auto& formal = binding.formal;
-    auto kind = formal.kind;
-    if (IsStreamArrayPort(kind))
-      kind = IsInputStream(kind) ? TapaKind::kIStream : TapaKind::kOStream;
-    const auto* category = TapaKindCat(kind);
+    const auto* category = TapaKindCat(ChannelKind(formal.kind));
     for (uint32_t lane = 0; lane < formal.ArgumentCount(); ++lane) {
       auto& arg = args[formal.NameAt(lane)];
       arg["cat"] = category;
@@ -1069,14 +1066,9 @@ std::string ProgramBuilder::EmitJson() const {
     t["readable_name"] = model.readable_name;
     if (!model.aie_entry.empty()) t["aie_entry"] = model.aie_entry;
     auto& ports = t["ports"] = json::array();
-    for (const auto& port : model.ports) {
-      if (port.kind == TapaKind::kMmaps) {
-        for (uint32_t i = 0; i < port.channels; ++i)
-          AppendPort(ports, port, port.NameAt(i));
-      } else {
-        AppendPort(ports, port, port.name);
-      }
-    }
+    for (const auto& port : model.ports)
+      for (uint32_t i = 0; i < port.GraphPortCount(); ++i)
+        AppendPort(ports, port, i);
     if (model.aie_stack_bytes > 0) {
       t["aie_stack_bytes"] = model.aie_stack_bytes;
     }

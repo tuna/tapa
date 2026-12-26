@@ -274,8 +274,7 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
       // `tapa::istream` disaggregated `_s_*` member ports.
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-          "hls::stream<qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
-              ", 0, 0, 0> >&");
+          "hls::stream<" + QdmaAxisType(formal) + " >&");
       rewrote_axis_stream = true;
     }
   }

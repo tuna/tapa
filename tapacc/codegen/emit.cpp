@@ -92,9 +92,8 @@ void RewriteFrameParameters(const TaskDecl& task,
 void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
   const auto& formal = port.formal;
   const auto kind = formal.kind;
-  const bool array = IsStreamArrayPort(kind);
-  if (!array && !IsSingleStreamPort(kind)) return;
-  if (qdma && array) {
+  if (!IsSingleStreamPort(ChannelKind(kind))) return;
+  if (qdma && IsStreamArrayPort(kind)) {
     out.Line("#error ", TapaTypeName(kind),
              " not supported for qdma-based tasks");
     return;
@@ -103,8 +102,7 @@ void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
   if (!IsInputStream(kind)) {
     // A functional cast needs a single type name. The alias accepts
     // multi-token types and still calls explicit default constructors.
-    type = qdma ? "qdma_axis<" + std::to_string(formal.AxisDataWidth()) +
-                      ", 0, 0, 0>"
+    type = qdma ? QdmaAxisType(formal)
                 : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
   for (uint32_t lane = 0; lane < formal.channels; ++lane) {
@@ -135,7 +133,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     auto& port = ports.back();
     const auto name = name_of(port);
     // Empty mmaps have no entry in the task graph.
-    if (!name.empty() && (formal.kind != TapaKind::kMmaps || formal.channels))
+    if (!name.empty() && formal.GraphPortCount())
       declared.try_emplace(name, &formal);
     if (!formal.HasBaseAddress()) port.controls.push_back(name.str());
   }

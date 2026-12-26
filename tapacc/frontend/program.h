@@ -57,6 +57,11 @@ struct Port {
   const TaskModel* UsedMover(bool writes) const;
   std::vector<Port> MoverPorts(bool writes) const;
 
+  // Only mmaps expand into individual graph ports. A zero-length stream
+  // array or hmap still has one graph port with a zero channel count.
+  bool ExpandsInGraph() const { return kind == TapaKind::kMmaps; }
+  uint32_t GraphPortCount() const { return ExpandsInGraph() ? channels : 1; }
+
   // Only mmaps and stream arrays bind once per lane. An hmap exposes
   // several base addresses but remains one unsuffixed argument.
   uint32_t ArgumentCount() const { return IsChannelArray(kind) ? channels : 1; }
@@ -71,9 +76,6 @@ struct Port {
   std::optional<uint32_t> FrameAttribute() const {
     return IsFramesPort(kind) ? std::nullopt : frame;
   }
-
-  // Byte-aligned TDATA width of the Vitis top's QDMA envelope.
-  uint64_t AxisDataWidth() const { return (width + 7) / 8 * 8; }
 
   // The graph spells memory ports as pointers to their element.
   std::string GraphType() const {

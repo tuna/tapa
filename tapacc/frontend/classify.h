@@ -99,30 +99,34 @@ constexpr bool IsSingleStreamPort(TapaKind k) {
 constexpr bool IsStreamArrayPort(TapaKind k) {
   return k == TapaKind::kIStreams || k == TapaKind::kOStreams;
 }
-// A channel array hands out one stream or memory region at a time.
-constexpr bool IsChannelArray(TapaKind k) {
-  return k == TapaKind::kStreams || k == TapaKind::kMmaps ||
-         IsStreamArrayPort(k);
+// The element selected by one array subscript, or the unchanged type for
+// a single argument. In particular an hmap is one handle to many regions.
+constexpr TapaKind ChannelKind(TapaKind k) {
+  if (k == TapaKind::kIStreams) return TapaKind::kIStream;
+  if (k == TapaKind::kOStreams) return TapaKind::kOStream;
+  if (k == TapaKind::kStreams) return TapaKind::kStream;
+  if (k == TapaKind::kMmaps) return TapaKind::kMmap;
+  return k;
 }
+constexpr bool IsChannelArray(TapaKind k) { return ChannelKind(k) != k; }
 // Any directional stream port, including frame ports.
 constexpr bool IsStreamInterface(TapaKind k) {
-  return IsSingleStreamPort(k) || IsStreamArrayPort(k) || IsFramesPort(k);
+  return IsSingleStreamPort(ChannelKind(k)) || IsFramesPort(k);
 }
 constexpr bool IsInputStream(TapaKind k) {
-  return k == TapaKind::kIStream || k == TapaKind::kIStreams ||
-         k == TapaKind::kIFrames;
+  return ChannelKind(k) == TapaKind::kIStream || k == TapaKind::kIFrames;
 }
 // stream / streams (a FIFO *instance*, declared inside an upper task).
 constexpr bool IsStreamInstance(TapaKind k) {
-  return k == TapaKind::kStream || k == TapaKind::kStreams;
+  return ChannelKind(k) == TapaKind::kStream;
 }
 constexpr bool IsStream(TapaKind k) {
   return IsStreamInterface(k) || IsStreamInstance(k);
 }
 // mmap / mmaps / async_mmap / hmap.
 constexpr bool IsMmapInterface(TapaKind k) {
-  return k == TapaKind::kMmap || k == TapaKind::kMmaps ||
-         k == TapaKind::kAsyncMmap || k == TapaKind::kHmap;
+  return ChannelKind(k) == TapaKind::kMmap || k == TapaKind::kAsyncMmap ||
+         k == TapaKind::kHmap;
 }
 constexpr bool IsAsyncMmap(TapaKind k) { return k == TapaKind::kAsyncMmap; }
 // mmaps / hmap (the array forms of mmap interfaces).

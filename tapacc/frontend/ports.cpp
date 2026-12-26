@@ -23,14 +23,12 @@ void CheckParamShape(const clang::ParmVarDecl* param, TapaKind kind) {
   if (IsStreamInstance(kind)) {
     // A channel has no direction. Treating it as a scalar would bind it to
     // the s_axilite control bundle and fail only much later in Vitis HLS.
-    const bool array = kind == TapaKind::kStreams;
     DeclError(param,
               "tapa::%0 parameter '%1' declares a channel rather than a "
-              "port; a task reads a channel through tapa::%2 and writes "
-              "one through tapa::%3. tapa::%0 belongs in the body of an "
+              "port; a task reads a channel through tapa::i%0 and writes "
+              "one through tapa::o%0. tapa::%0 belongs in the body of an "
               "upper task, where it connects two invocations")
-        << TapaTypeName(kind) << param->getNameAsString()
-        << (array ? "istreams" : "istream") << (array ? "ostreams" : "ostream");
+        << TapaTypeName(kind) << param->getNameAsString();
   } else if (type.getNonReferenceType()->isPointerType()) {
     DeclError(param,
               "raw pointer task parameter '%0' is not a TAPA memory "
