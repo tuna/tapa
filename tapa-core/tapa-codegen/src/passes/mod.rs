@@ -249,42 +249,53 @@ impl WirePrefixes {
     }
 }
 
-/// A channel's active frame and element interfaces. Split views also
-/// use their own end of the copy pipeline and the opposite end of a half.
+/// Probe all active pins with one buffer. Every complete side includes
+/// its data wire, so only that wire needs to survive for peer checks.
 fn channel_wires(
+    wire: &mut String,
     base: &str,
-    shape: Option<tapa_ir::FrameChannel>,
-    split: bool,
+    (shape, split): (Option<tapa_ir::FrameChannel>, bool),
     external: Option<bool>,
     hls: Option<&ModulePorts<'_>>,
-) -> Vec<String> {
-    let mut pins = Vec::new();
+    pins: &HashSet<&str>,
+    frames: bool,
+) -> (bool, Vec<String>) {
+    let mut occupied = false;
+    let mut peers = Vec::new();
+    let data = [true, false].map(|out| stream_ports(out)[0].suffix);
+    let mut test = |name: &str, suffix: &str, public: bool| {
+        name.clone_into(wire);
+        wire.push_str(suffix);
+        if !public || hls.is_none_or(|s| s.pin(wire).is_none()) {
+            occupied |= pins.contains(wire.as_str());
+            if frames && data.iter().any(|s| suffix.ends_with(s)) {
+                peers.push(wire.clone());
+            }
+        }
+    };
     let halves = LazyCell::new(|| tapa_ir::frame_channel_half_instance_names(base));
-    let elements = |pin: &str, out| stream_ports(out).map(|p| [pin, p.suffix].concat());
     let views = shape.map_or([false; 2], |f| [f.producer_view, f.consumer_view]);
     for (view, writes) in views.into_iter().zip([true, false]) {
-        // A PLIO always has pins for its adapter, including on a view.
+        // PLIO adapters need an element side even on views. Only the
+        // external side can be supplied by existing HLS pins.
         if external.map_or(!view || split, |out| out == writes || shape.is_some()) {
-            // An HLS port can supply the external side. Frame pins and
-            // the opposite side of the storage are always internal.
-            for wire in elements(base, writes) {
-                if external != Some(writes) || hls.is_none_or(|s| s.pin(&wire).is_none()) {
-                    pins.push(wire);
-                }
+            for pin in stream_ports(writes) {
+                test(base, pin.suffix, external == Some(writes));
             }
         }
         if view {
-            pins.extend(
-                frame_signals(writes)
-                    .iter()
-                    .map(|(s, ..)| frames::frame_wire(base, writes, s)),
-            );
+            let side = frames::frame_wire(base, writes, "");
+            for &(suffix, ..) in frame_signals(writes) {
+                test(&side, suffix, false);
+            }
             if split {
-                pins.extend(elements(&halves[usize::from(!writes)], !writes));
+                for pin in stream_ports(!writes) {
+                    test(&halves[usize::from(!writes)], pin.suffix, false);
+                }
             }
         }
     }
-    pins
+    (occupied, peers)
 }
 
 impl Streams<'_> {
@@ -357,15 +368,15 @@ fn wire_prefixes(
     let crossings = streams.crossings.as_ref().ok();
     for ring in rings {
         let drained = (!ring.input).then(|| {
-            let name = format!("{}_drained", rtl_array_name(&ring.port));
+            let mut name = format!("{}_drained", rtl_array_name(&ring.port));
             if pins.contains(name.as_str()) {
-                format!("{}{name}", *internal)
-            } else {
-                name
+                name.insert_str(0, &internal);
             }
+            name
         });
         wires.rings.push(rings::RingPins { ring, drained });
     }
+    let mut wire = String::new();
     let mut claimed = HashMap::<String, &str>::new();
     let isolated = LazyCell::new(|| fresh("__tapa_channel_"));
     for (index, (name, frame, external)) in channels.enumerate() {
@@ -381,36 +392,25 @@ fn wire_prefixes(
                     && instances.contains(format!("{pin}_fifo").as_str()));
         let mut adapter = (!local && streams.axis).then(|| format!("{AXIS_ADAPTER}{pin}"));
         let occupied = adapter.as_deref().is_some_and(|a| pins.contains(a));
-        let split = crossings.is_some_and(|c| c.contains_key(name));
-        let project = |base: &str| channel_wires(base, frame, split, external, hls);
-        let mut group = project(pin);
-        let mut private =
-            if occupied || displaced || group.iter().any(|wire| pins.contains(wire.as_str())) {
-                let prefix = if local { &*internal } else { &*projected };
-                let stream = format!("{prefix}{pin}");
-                if frames {
-                    group = project(&stream);
-                }
-                Some(stream)
-            } else {
-                None
-            };
+        let view = (frame, crossings.is_some_and(|c| c.contains_key(name)));
+        let mut project =
+            |base: &str| channel_wires(&mut wire, base, view, external, hls, &pins, frames);
+        let (conflict, mut group) = project(pin);
+        let mut private = (occupied || displaced || conflict).then(|| {
+            let prefix = if local { &*internal } else { &*projected };
+            let stream = format!("{prefix}{pin}");
+            if frames {
+                group = project(&stream).1;
+            }
+            stream
+        });
         // Equal queue stems still go through the storage instance check.
-        if group.iter().any(|wire| {
-            claimed
-                .get(wire)
-                .is_some_and(|owner| rtl_array_name(owner) != pin)
-        }) {
+        let mut owners = group.iter().filter_map(|wire| claimed.get(wire));
+        if owners.any(|peer| rtl_array_name(peer) != pin) {
             // A peer may already have moved to the same private prefix.
             private = Some(format!("{}{index}_{pin}", *isolated));
         } else if frame.is_some() {
-            // Each complete stream side includes its data pin.
-            let data = [true, false].map(|out| stream_ports(out)[0].suffix);
-            for wire in group {
-                if data.iter().any(|suffix| wire.ends_with(suffix)) {
-                    claimed.insert(wire, name);
-                }
-            }
+            claimed.extend(group.into_iter().map(|wire| (wire, name)));
         }
         if let Some(stream) = private {
             if occupied {
