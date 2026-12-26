@@ -68,23 +68,24 @@ impl PlControl {
 type Write = (AieTile, u32, u32);
 
 /// The program the controller runs: the word count, then per write the
-/// tile's key, the tile-local address and the value.
-fn encode(writes: &[Write]) -> Result<Vec<u8>> {
-    let words = writes
-        .len()
+/// tile's key, the tile-local address and the value. Every program ends
+/// with the same control write to each core, in graph order.
+fn encode(setup: &[Write], cores: &[AieTile], control: u32) -> Result<Vec<u8>> {
+    let words = (setup.len() + cores.len())
         .checked_mul(3)
         .and_then(|words| u32::try_from(words).ok())
         .ok_or_else(|| FrtError::Xrt("AIE PL control program is too large".into()))?;
     let mut out = Vec::with_capacity((words as usize + 1) * 4);
     out.extend_from_slice(&words.to_le_bytes());
-    for (tile, address, value) in writes {
-        let key = tile_key(*tile).map_err(|err| FrtError::Xrt(err.0))?;
-        if *address > MAX_CONTROL_ADDRESS {
+    let controls = cores.iter().map(|&tile| (tile, CORE_CONTROL, control));
+    for (tile, address, value) in setup.iter().copied().chain(controls) {
+        let key = tile_key(tile).map_err(|err| FrtError::Xrt(err.0))?;
+        if address > MAX_CONTROL_ADDRESS {
             return Err(FrtError::Xrt(format!(
                 "AIE PL control address {address:#x} exceeds 18 bits"
             )));
         }
-        for word in [key, *address, *value] {
+        for word in [key, address, value] {
             out.extend_from_slice(&word.to_le_bytes());
         }
     }
@@ -125,13 +126,6 @@ fn validate(graph: &AieGraph) -> Result<()> {
     Ok(())
 }
 
-fn core_control(graph: &AieGraph, value: u32) -> impl Iterator<Item = Write> + '_ {
-    graph
-        .cores
-        .iter()
-        .map(move |tile| (*tile, CORE_CONTROL, value))
-}
-
 /// The program that starts `graph`. The controller runs it after restarting
 /// a run-forever graph (see [`PlControl::execute`]), as an earlier run (in
 /// this process or another one on the same loaded xclbin) left it stopped
@@ -153,12 +147,11 @@ pub(super) fn start(graph: &AieGraph, values: &Scalars) -> Result<Vec<u8>> {
     for (tile, address) in &graph.iterations {
         writes.push((*tile, *address, count));
     }
-    writes.extend(core_control(graph, CORE_ENABLE));
-    encode(&writes)
+    encode(&writes, &graph.cores, CORE_ENABLE)
 }
 
 pub(super) fn stop(graph: &AieGraph) -> Result<Vec<u8>> {
-    encode(&core_control(graph, CORE_DISABLE).collect::<Vec<_>>())
+    encode(&[], &graph.cores, CORE_DISABLE)
 }
 
 #[cfg(test)]
@@ -278,7 +271,9 @@ mod tests {
 
     #[test]
     fn oversized_control_words_do_not_alias_another_tile_or_address() {
-        let command = |column, row, address| encode(&[(AieTile { column, row }, address, 7)]);
+        let command = |column, row, address| {
+            encode(&[(AieTile { column, row }, address, 7)], &[], CORE_ENABLE)
+        };
         let last = command(0xffff, 0xffff, 0x3_ffff).expect("all command bits usable");
         assert_program(&last, 3, &[[u32::MAX, 0x3_ffff, 7]]);
         command(0x1_0000, 0, 0).expect_err("column overflows");
