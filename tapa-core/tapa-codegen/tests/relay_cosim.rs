@@ -36,17 +36,11 @@ const SCENARIO: &str = r#"
         printf("FAIL: backpressure did not stop the deterministic fill (%d)\n", filled);
         return 10;
     }
-    if (!dut.if_empty_n) {
-        printf("FAIL: filled relay reported empty\n");
-        return 11;
-    }
+    check(dut.if_empty_n, "filled relay reported empty", 11);
     const unsigned held_dout = (unsigned)dut.if_dout;
     for (int i = 0; i < 32; i++) {
-        if (dut.if_full_n || !dut.if_empty_n ||
-            (unsigned)dut.if_dout != held_dout) {
-            printf("FAIL: full relay was not stable under prolonged backpressure\n");
-            return 12;
-        }
+        check(!dut.if_full_n && dut.if_empty_n && (unsigned)dut.if_dout == held_dout,
+              "full relay was not stable under prolonged backpressure", 12);
         posedge();
     }
 
@@ -78,27 +72,8 @@ const SCENARIO: &str = r#"
     dut.eval();
 
     const int N = 500;
-    std::vector<unsigned> got;
-    int next_write = 0;
-    int read_phase = 0;
-
-    for (long cyc = 0; cyc < 200000 && (int)got.size() < N; cyc++) {
-        int do_write = (next_write < N) && dut.if_full_n;
-        int do_read  = dut.if_empty_n && (read_phase == 0);
-
-        dut.if_write = do_write;
-        dut.if_din   = do_write ? (unsigned)next_write : 0u;
-        dut.if_read  = do_read;
-        dut.eval();
-
-        if (do_read)  got.push_back((unsigned)dut.if_dout);
-        if (do_write) next_write++;
-        read_phase = (read_phase + 1) % 3;
-
-        posedge();
-    }
-
-    if (int error = check_relay(got, N)) return error;
+    const auto traffic = [](int cycle) { return std::make_pair(true, cycle % 3 == 0); };
+    if (int error = check_relay(dut, posedge, N, traffic)) return error;
     printf("PASS: %d items relayed in order under backpressure\n", N);
 "#;
 

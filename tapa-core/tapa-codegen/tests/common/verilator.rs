@@ -101,37 +101,27 @@ pub fn run_cosim(top: &str, gparams: &[(&str, u32)], extra: &[(&str, &str)], tes
     }
     std::fs::write(root.join("tb.cpp"), testbench).expect("write testbench");
 
-    let mut args: Vec<String> = vec![
-        "--cc".into(),
-        "--exe".into(),
-        "--build".into(),
-        "--top-module".into(),
-        top.to_string(),
-    ];
-    args.extend(
-        gparams
-            .iter()
-            .map(|(name, value)| format!("-G{name}={value}")),
-    );
-    for flag in [
-        "-Wno-WIDTH",
-        "-Wno-UNUSEDSIGNAL",
-        "-Wno-UNOPTFLAT",
-        "-Wno-CASEINCOMPLETE",
-        "-Wno-fatal",
-        "--Mdir",
-        "obj_dir",
-        "-o",
-        "sim",
-    ] {
-        args.push(flag.to_string());
-    }
-    args.extend(sources);
-    args.push("tb.cpp".to_string());
-
     let build = command()
         .current_dir(root)
-        .args(&args)
+        .args(["--cc", "--exe", "--build", "--top-module", top])
+        .args(
+            gparams
+                .iter()
+                .map(|(name, value)| format!("-G{name}={value}")),
+        )
+        .args([
+            "-Wno-WIDTH",
+            "-Wno-UNUSEDSIGNAL",
+            "-Wno-UNOPTFLAT",
+            "-Wno-CASEINCOMPLETE",
+            "-Wno-fatal",
+            "--Mdir",
+            "obj_dir",
+            "-o",
+            "sim",
+        ])
+        .args(sources)
+        .arg("tb.cpp")
         .output()
         .expect("spawn verilator");
     assert!(
@@ -160,6 +150,7 @@ pub fn run_fifo_cosim(top: &str, gparams: &[(&str, u32)], scenario: &str) {
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <utility>
 #include <vector>
 
 inline uint32_t next_random(uint32_t* state) {
@@ -171,14 +162,32 @@ inline uint32_t next_random(uint32_t* state) {
     return value;
 }
 
-inline void check(bool condition, const char* message) {
+inline void check(bool condition, const char* message, int code = 1) {
     if (!condition) {
         std::printf("FAIL: %s\n", message);
-        std::exit(1);
+        std::exit(code);
     }
 }
 
-inline int check_relay(const std::vector<unsigned>& got, int count) {
+// The relay and handshake pipeline have the same accepted-transfer
+// contract. Each workload chooses its own producer and consumer demand.
+template <typename Tick, typename Demand>
+int check_relay(Dut& dut, Tick posedge, int count, Demand demand) {
+    std::vector<unsigned> got;
+    int sent = 0;
+    for (int cycle = 0; cycle < 200000 && (int)got.size() < count; ++cycle) {
+        const auto request = demand(cycle);
+        const bool write = sent < count && dut.if_full_n && request.first;
+        const bool read = dut.if_empty_n && request.second;
+        dut.if_write = write;
+        dut.if_din = write ? (unsigned)sent : 0u;
+        dut.if_read = read;
+        dut.eval();
+        if (read) got.push_back((unsigned)dut.if_dout);
+        if (write) ++sent;
+        posedge();
+    }
+
     if ((int)got.size() != count) {
         printf("FAIL: relayed %d of %d items (deadlock or loss)\n", (int)got.size(), count);
         return 1;

@@ -9,10 +9,7 @@ const SCENARIO: &str = r#"
     dut.reset = 0;
     for (int i = 0; i < 8; ++i) posedge();
 
-    if (!dut.if_full_n || dut.if_empty_n) {
-        std::printf("FAIL: invalid state after reset\n");
-        return 1;
-    }
+    check(dut.if_full_n && !dut.if_empty_n, "invalid state after reset", 1);
 
     // Ready must not have a combinational path from producer or consumer
     // inputs. It can change only after a clock edge updates FIFO state.
@@ -21,10 +18,8 @@ const SCENARIO: &str = r#"
     dut.if_read = 1;
     dut.if_din = 0xdeadbeefu;
     dut.eval();
-    if ((bool)dut.if_full_n != ready_before_toggle) {
-        std::printf("FAIL: ready changed without a clock edge\n");
-        return 2;
-    }
+    check((bool)dut.if_full_n == ready_before_toggle,
+          "ready changed without a clock edge", 2);
     dut.if_write = 0;
     dut.if_read = 0;
 
@@ -50,34 +45,24 @@ const SCENARIO: &str = r#"
     const uint32_t stalled_front = dut.if_dout;
     for (int cycle = 0; cycle < 32; ++cycle) {
         posedge();
-        if (!dut.if_empty_n || (uint32_t)dut.if_dout != stalled_front) {
-            std::printf("FAIL: stalled output was not stable\n");
-            return 4;
-        }
+        check(dut.if_empty_n && (uint32_t)dut.if_dout == stalled_front,
+              "stalled output was not stable", 4);
     }
 
     while (!expected.empty()) {
         dut.if_read = 1;
         dut.eval();
-        if (!dut.if_empty_n || (uint32_t)dut.if_dout != expected.front()) {
-            std::printf("FAIL: fill/drain ordering mismatch\n");
-            return 5;
-        }
+        check(dut.if_empty_n && (uint32_t)dut.if_dout == expected.front(),
+              "fill/drain ordering mismatch", 5);
         expected.pop_front();
         posedge();
     }
     dut.if_read = 0;
     dut.eval();
-    if (dut.if_empty_n) {
-        std::printf("FAIL: FIFO remained nonempty after drain\n");
-        return 6;
-    }
+    check(!dut.if_empty_n, "FIFO remained nonempty after drain", 6);
 
     for (int cycle = 0; cycle < 16 && !dut.if_full_n; ++cycle) posedge();
-    if (!dut.if_full_n) {
-        std::printf("FAIL: ready did not recover after drain\n");
-        return 7;
-    }
+    check(dut.if_full_n, "ready did not recover after drain", 7);
 
     // Randomized traffic includes long backpressure bursts and simultaneous
     // transfers. The software queue is the protocol-level reference model.
