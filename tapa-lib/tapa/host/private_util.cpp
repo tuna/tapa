@@ -9,7 +9,6 @@
 #include <functional>
 #include <istream>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -36,28 +35,26 @@ std::string StrCat(std::initializer_list<std::string_view> pieces) {
 
 int count_physical_cores(std::istream& cpuinfo,
                          const std::function<bool(int)>& allowed) {
-  const auto trim = [](const std::string& s) {
-    auto b = s.find_first_not_of(" \t");
-    auto e = s.find_last_not_of(" \t");
-    return (b == std::string::npos) ? "" : s.substr(b, e - b + 1);
-  };
   // A core is a (package, core id) pair; core ids repeat across packages.
   std::string line;
   int processor = -1;
   int package = 0;
   std::set<std::pair<int, int>> cores;
   while (std::getline(cpuinfo, line)) {
-    std::istringstream iss(line);
-    std::string key, val;
-    if (!std::getline(iss, key, ':') || !std::getline(iss, val)) continue;
-    key = trim(key);
+    const auto colon = line.find(':');
+    if (colon == std::string::npos || colon + 1 == line.size()) continue;
+    const auto first = line.find_first_not_of(" \t");
+    if (first >= colon) continue;
+    const auto last = line.find_last_not_of(" \t", colon - 1);
+    const auto key = std::string_view(line).substr(first, last - first + 1);
+    const auto value = [&] { return std::stoi(line.substr(colon + 1)); };
     if (key == "processor") {
-      processor = std::stoi(trim(val));
+      processor = value();
       package = 0;
     } else if (key == "physical id") {
-      package = std::stoi(trim(val));
+      package = value();
     } else if (key == "core id" && allowed(processor)) {
-      cores.emplace(package, std::stoi(trim(val)));
+      cores.emplace(package, value());
     }
   }
   return cores.size();
