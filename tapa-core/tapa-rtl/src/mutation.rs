@@ -318,7 +318,7 @@ impl MutableModule {
     /// Mark a port for removal by name.
     pub fn remove_port(&mut self, name: &str) {
         let name = identifier(name);
-        self.inner.port_regs.remove(name);
+        self.inner.port_syntax.remove(name);
         self.inner.ports.retain(|p| identifier(&p.name) != name);
     }
 
@@ -329,7 +329,9 @@ impl MutableModule {
     /// are then driven by continuous assignments or submodule outputs and
     /// must be emitted as nets.
     pub fn demote_output_port_regs_to_wires(&mut self) {
-        self.inner.port_regs.clear();
+        self.inner
+            .port_syntax
+            .retain(|_, s| s.kind != SignalKind::Reg);
         let output_ports: BTreeSet<_> = self
             .inner
             .ports
@@ -685,6 +687,23 @@ endmodule
                 reparsed.signals, mm.inner.signals,
                 "declaration prefixes must not be duplicated in the body"
             );
+        }
+    }
+
+    #[test]
+    fn preserve_each_port_declarator_when_editing_logic() {
+        for header in [
+            "(input wire signed [3:0] i [0:1], output reg signed [3:0] q = -1, r = 0);",
+            "(i,q,r); input wire signed [3:0] i [0:1]; output reg signed [3:0] q = -1, r = 0;",
+        ] {
+            let source = format!("module Stage{header} always @(i[0]) q <= i[0] >>> 1; endmodule");
+            let module = VerilogModule::parse(&source).unwrap();
+            let rtl = MutableModule::from_parsed(module.clone()).emit().unwrap();
+            assert!(rtl.contains("input wire signed [3:0] i [0:1]"), "{rtl}");
+            assert!(rtl.contains("output reg signed [3:0] q = -1"), "{rtl}");
+            assert!(rtl.contains("output reg signed [3:0] r = 0"), "{rtl}");
+            let replacement = MutableModule::from_interface(module).emit().unwrap();
+            assert!(!replacement.contains('='), "{replacement}");
         }
     }
 

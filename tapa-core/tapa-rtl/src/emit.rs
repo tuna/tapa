@@ -152,30 +152,44 @@ fn write_net(
     name: &str,
     original: Option<(&str, &SignalSyntax)>,
 ) -> fmt::Result {
-    let (gap, suffix) = if let Some((src, raw)) = original {
-        f.write_str(&src[raw.prefix.clone()])?;
-        (&src[raw.after_width.clone()], &src[raw.suffix.clone()])
-    } else {
+    let (prefix, gap, suffix) = original
+        .map(|(src, raw)| {
+            (
+                &src[raw.prefix.clone()],
+                &src[raw.after_width.clone()],
+                &src[raw.suffix.clone()],
+            )
+        })
+        .unwrap_or_default();
+    if prefix.is_empty() {
         write!(f, "{kind}")?;
-        ("", "")
-    };
+    } else {
+        f.write_str(prefix)?;
+    }
     if let Some(w) = width {
         write!(f, " {w}")?;
     }
-    f.write_str(if gap.is_empty() { " " } else { gap })?;
+    f.write_str(gap)?;
+    if !gap.ends_with(char::is_whitespace) {
+        f.write_str(" ")?;
+    }
     write!(f, "{}{suffix}", ident(name))
 }
 
-fn port_declaration(port: &Port, kind: SignalKind) -> impl fmt::Display + '_ {
+fn port_declaration<'a>(
+    port: &'a Port,
+    kind: SignalKind,
+    original: Option<(&'a str, &'a SignalSyntax)>,
+) -> impl fmt::Display + 'a {
     fmt::from_fn(move |f| {
         write!(f, "{} ", port.direction)?;
-        write_net(f, kind, port.width.as_ref(), &port.name, None)
+        write_net(f, kind, port.width.as_ref(), &port.name, original)
     })
 }
 
 impl fmt::Display for Port {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        port_declaration(self, SignalKind::Wire).fmt(f)
+        port_declaration(self, SignalKind::Wire, None).fmt(f)
     }
 }
 
@@ -270,24 +284,33 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 /// storage, and the port determines the width. Preserve both source orders.
 pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        let mut regs: BTreeMap<_, _> = module
+        let mut storage: BTreeMap<_, _> = module
             .ports
             .iter()
-            .map(|p| identifier(&p.name))
-            .map(|name| (name, module.port_regs.contains(name)))
+            .map(|port| {
+                let name = identifier(&port.name);
+                let inline = module.port_syntax.get(name);
+                (name, (inline.map_or(SignalKind::Wire, |s| s.kind), inline))
+            })
             .collect();
         for signal in &module.signals {
-            if let Some(reg) = regs.get_mut(identifier(&signal.name)) {
-                *reg = signal.kind == SignalKind::Reg;
+            if let Some(slot) = storage.get_mut(identifier(&signal.name)) {
+                *slot = (signal.kind, None);
             }
         }
         let ports = module.ports.iter().map(|port| {
-            let kind = if port.direction == Direction::Output && regs[identifier(&port.name)] {
-                SignalKind::Reg
+            let (kind, raw) = storage[identifier(&port.name)];
+            let kind = if port.direction == Direction::Output {
+                kind
             } else {
                 SignalKind::Wire
             };
-            port_declaration(port, kind)
+            port_declaration(
+                port,
+                kind,
+                raw.filter(|s| preserve && s.kind == kind)
+                    .map(|s| (module.source(), s)),
+            )
         });
         let prefix = match module.original.declaration.start {
             0 => "module ",
@@ -299,7 +322,7 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
         let syntax = preserve.then_some(&module.signal_syntax);
         for signal in &module.signals {
             let name = identifier(&signal.name);
-            if !regs.contains_key(name) {
+            if !storage.contains_key(name) {
                 let original = syntax
                     .and_then(|m| m.get(name))
                     .filter(|s| s.kind == signal.kind)

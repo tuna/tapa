@@ -169,24 +169,85 @@ fn port_fields<'a>(
     })
 }
 
+impl SignalSyntax {
+    fn is_qualified(&self, src: &str) -> bool {
+        let prefix = src[self.prefix.clone()].trim_end();
+        !self.suffix.is_empty()
+            || (!prefix.is_empty() && SignalKind::from_keyword(prefix).is_none())
+            || !src[self.after_width.clone()].trim().is_empty()
+    }
+}
+
+// Keep source surrounding the editable width and the name. The type
+// can belong to a whole declaration, with a different suffix per name.
+fn signal_syntax(
+    src: &str,
+    kind: SignalKind,
+    ty: Range<usize>,
+    dimension: Option<Node>,
+    name: &str,
+    last: Node,
+) -> SignalSyntax {
+    let packed = dimension
+        .filter(|d| d.end_byte() <= ty.end)
+        .map_or(ty.end..ty.end, |d| d.byte_range());
+    let head = src[ty.start..packed.start].trim_end_matches([' ', '\t']);
+    let end = last.end_byte();
+    let mut suffix = src.substr_range(name).unwrap().end..end;
+    // The formatter terminates the declared name. A final escaped
+    // reference needs its own trailing whitespace.
+    if !suffix.is_empty() {
+        if name.starts_with('\\') {
+            suffix.start = end - src[suffix.clone()].trim_start().len();
+        }
+        if last
+            .descendant_for_byte_range(end - 1, end)
+            .is_some_and(|n| n.kind() == "escaped_identifier")
+        {
+            suffix.end += usize::from(src.as_bytes().get(end).is_some_and(u8::is_ascii_whitespace));
+        }
+    }
+    SignalSyntax {
+        kind,
+        prefix: ty.start..ty.start + head.len(),
+        after_width: packed.end..ty.end,
+        suffix,
+    }
+}
+
 fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
     for (direction, ty, _, field) in port_fields(node, src) {
         let name = text_of(field, src);
+        let dimension = ty.and_then(|n| first_node(n, "packed_dimension"));
         module.ports.push(Port::new(
             name,
             direction,
-            ty.and_then(|n| extract_width(n, src)),
+            dimension.and_then(|dim| dimension_width(dim, src)),
         ));
         let storage = ty.and_then(|node| match first_token(node) {
             "var" => first_node(node, "data_type"),
             _ => Some(node),
         });
-        match storage.map(first_token) {
-            Some("reg") if direction == Direction::Output => {
-                module.port_regs.insert(identifier(name).into());
+        let kind = match storage.map(first_token) {
+            Some("supply1") => {
+                supply_high(module, name);
+                continue;
             }
-            Some("supply1") => supply_high(module, name),
-            _ => {}
+            Some("reg") if direction == Direction::Output => SignalKind::Reg,
+            None | Some("wire" | "[" | "signed" | "unsigned") => SignalKind::Wire,
+            _ => continue,
+        };
+        // Each identifier owns just the suffix up to the next comma.
+        let last = std::iter::successors(field.next_sibling(), Node::next_sibling)
+            .take_while(|node| node.kind() != ",")
+            .filter(|&node| !is_comment(node))
+            .last()
+            .unwrap_or(field);
+        let start = field.start_byte();
+        let ty = storage.map_or(start..start, |t| t.byte_range());
+        let raw = signal_syntax(src, kind, ty, dimension, name, last);
+        if kind == SignalKind::Reg || raw.is_qualified(src) {
+            module.port_syntax.insert(identifier(name).into(), raw);
         }
     }
 }
@@ -295,41 +356,14 @@ fn extract_signals(
     let dimension = first_node(node, "packed_dimension");
     let width = dimension.and_then(|dim| dimension_width(dim, src));
     // A shared type precedes the first name in a comma-separated list.
-    let name_start = first.start_byte();
-    let packed = dimension
-        .filter(|d| d.end_byte() <= name_start)
-        .map_or(name_start..name_start, |d| d.byte_range());
-    let head = src[start..packed.start].trim_end_matches([' ', '\t']);
-    let rest = &src[packed.end..name_start];
-    let qualified = head.trim_end() != first_token(node) || !rest.trim().is_empty();
+    let ty = start..first.start_byte();
     for (name, assignment) in names {
         module.signals.push(Signal::new(name, kind, width.clone()));
-        let end = assignment.end_byte();
-        let mut suffix = src.substr_range(name).unwrap().end..end;
-        if end <= module.original.body.start && (qualified || !suffix.is_empty()) {
-            // The identifier formatter already terminates the declared name.
-            // A final escaped reference needs its own trailing whitespace.
-            if !suffix.is_empty() {
-                if name.starts_with('\\') {
-                    suffix.start = end - src[suffix.clone()].trim_start().len();
-                }
-                if assignment
-                    .descendant_for_byte_range(end - 1, end)
-                    .is_some_and(|n| n.kind() == "escaped_identifier")
-                {
-                    suffix.end +=
-                        usize::from(src.as_bytes().get(end).is_some_and(u8::is_ascii_whitespace));
-                }
+        if assignment.end_byte() <= module.original.body.start {
+            let raw = signal_syntax(src, kind, ty.clone(), dimension, name, assignment);
+            if raw.is_qualified(src) {
+                module.signal_syntax.insert(identifier(name).into(), raw);
             }
-            module.signal_syntax.insert(
-                identifier(name).into(),
-                SignalSyntax {
-                    kind,
-                    prefix: start..start + head.len(),
-                    after_width: packed.end..name_start,
-                    suffix,
-                },
-            );
         }
     }
     Ok(())
@@ -461,7 +495,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         parameters: Vec::new(),
         ports: Vec::new(),
         signals: Vec::new(),
-        port_regs: BTreeSet::new(),
+        port_syntax: BTreeMap::new(),
         signal_syntax: BTreeMap::new(),
         original: OriginalSource {
             text: src.into(),

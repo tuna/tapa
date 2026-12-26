@@ -411,10 +411,13 @@ HLS cleanup recognizes escaped and ordinary spellings of the same signal.
 It clears old assignments to `ap_done`, `ap_idle` and `ap_ready` so the
 task controller can drive those nets.
 
-`MutableModule::from_parsed` preserves the leading standalone `wire` and
-`reg` declarations in order. The editable width is the first packed
-dimension. Additional packed dimensions, unpacked dimensions, signedness,
-synthesis attributes and initializers stay with each signal.
+`MutableModule::from_parsed` keeps the order of ports and of leading
+standalone `wire` and `reg` declarations.
+The first packed dimension is editable. Signedness, other dimensions and
+initializers stay with inline net and register ports and standalone
+signals, including names grouped under one type. Standalone signals also
+retain synthesis attributes. A port with separate storage supplies its
+own width.
 Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
