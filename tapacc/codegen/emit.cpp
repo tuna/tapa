@@ -260,9 +260,8 @@ void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
   };
   size_t first = boundary(index), end = boundary(index + 1);
   if (first >= end || end == tokens.size()) {
-    ReportCustomDiag(decl->getASTContext(), clang::DiagnosticsEngine::Error,
-                     loc,
-                     "cannot locate the delimiters of an empty task parameter");
+    ErrorAt(decl->getASTContext(), loc,
+            "cannot locate the delimiters of an empty task parameter");
     return;
   }
   // Leading empty parameters each consume the following comma. Once a

@@ -38,8 +38,7 @@ struct InvokeArguments::Error {
   bool show_expr_kind = false;
 
   void Report(const clang::ASTContext& ctx, const clang::Expr* arg) const {
-    auto diag = ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                                 arg->getBeginLoc(), format);
+    auto diag = ErrorAt(ctx, arg->getBeginLoc(), format);
     if (show_expr_kind) diag << arg->getStmtClassName();
   }
 };
@@ -339,9 +338,9 @@ struct UpperTaskContext {
     // represents it as a depth-less external FIFO.
     if (port && !is_top) {
       if (!body.forwarded.emplace(PortIndex{*port, lane}, endpoint).second) {
-        ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                         "stream port '%0' is passed to more than one task; a "
-                         "stream has exactly one reader and one writer")
+        ErrorAt(ctx, loc,
+                "stream port '%0' is passed to more than one task; a "
+                "stream has exactly one reader and one writer")
             << name;
       }
       return;
@@ -349,16 +348,14 @@ struct UpperTaskContext {
     const auto it =
         port ? body.streams.try_emplace(name).first : body.streams.find(name);
     if (it == body.streams.end()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                       "stream '%0' has no channel in the parent task")
+      ErrorAt(ctx, loc, "stream '%0' has no channel in the parent task")
           << name;
       return;
     }
     const bool input = IsInputStream(endpoint.Formal().kind);
     auto& side = input ? it->second.consumed_by : it->second.produced_by;
     if (side) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                       "tapa::stream '%0' %1 more than once")
+      ErrorAt(ctx, loc, "tapa::stream '%0' %1 more than once")
           << name << (input ? "consumed" : "produced");
     }
     side = endpoint;
@@ -371,10 +368,10 @@ struct UpperTaskContext {
     if (!IsAsyncMmap(port.kind) ||
         !std::exchange(accesses[index].handed_on, true))
       return;
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc,
-                     "tapa::async_mmap '%0' is handed on more than once; "
-                     "take a tapa::mmap<T> instead, which each port takes "
-                     "as its own async_mmap")
+    ErrorAt(ctx, loc,
+            "tapa::async_mmap '%0' is handed on more than once; "
+            "take a tapa::mmap<T> instead, which each port takes "
+            "as its own async_mmap")
         << port.name;
   }
 };
@@ -463,14 +460,13 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
                 bool parent_param, int64_t lane) {
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
-  constexpr auto error = clang::DiagnosticsEngine::Error;
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
     const auto width = value->width;
     if (width == 0 || width > 64) {
-      ReportCustomDiag(ctx, error, loc,
-                       "integer constant bound to the %0-bit task "
-                       "port '%1' does not fit the task graph's "
-                       "64-bit constant form")
+      ErrorAt(ctx, loc,
+              "integer constant bound to the %0-bit task "
+              "port '%1' does not fit the task graph's "
+              "64-bit constant form")
           << std::to_string(width) << port;
       return;
     }
@@ -479,9 +475,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
       const auto next = ScalarType(ctx, type).Convert(
           llvm::APSInt::get(seq.first + lane * seq.stride));
       if (bits && *bits != next) {
-        ReportCustomDiag(ctx, error, loc,
-                         "shared invoke supplies different sequence values "
-                         "for task port '%0' in replica %1")
+        ErrorAt(ctx, loc,
+                "shared invoke supplies different sequence values "
+                "for task port '%0' in replica %1")
             << port << std::to_string(lane);
         return;
       }
@@ -490,24 +486,21 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
     instance.args.push_back({param, std::nullopt,
                              ConstantArg{*bits, static_cast<uint32_t>(width)}});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
-    ReportCustomDiag(
-        ctx, error, loc,
-        "floating-point argument '%0' for task port '%1' must name "
-        "a parent task parameter; floating-point constants are "
-        "unsupported")
+    ErrorAt(ctx, loc,
+            "floating-point argument '%0' for task port '%1' must name "
+            "a parent task parameter; floating-point constants are "
+            "unsupported")
         << name << port;
   } else if (!ScalarType(ctx, type).CanForwardFrom(arg->getType())) {
-    ReportCustomDiag(
-        ctx, error, loc,
-        "unsupported runtime scalar conversion from '%0' to '%1' "
-        "for task port '%2'; use matching scalar types and convert "
-        "inside a leaf task")
+    ErrorAt(ctx, loc,
+            "unsupported runtime scalar conversion from '%0' to '%1' "
+            "for task port '%2'; use matching scalar types and convert "
+            "inside a leaf task")
         << arg->getType().getAsString() << type.getAsString() << port;
   } else if (!parent_param) {
-    ReportCustomDiag(
-        ctx, error, loc,
-        "runtime scalar argument '%0' for task port '%1' must name "
-        "a parent task parameter")
+    ErrorAt(ctx, loc,
+            "runtime scalar argument '%0' for task port '%1' must name "
+            "a parent task parameter")
         << name << port;
   } else {
     instance.args.push_back({param, std::nullopt, std::move(name)});
@@ -520,7 +513,6 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
-  constexpr auto error = clang::DiagnosticsEngine::Error;
   if (const auto* failure =
           std::get_if<const InvokeArguments::Error*>(&binding))
     return (*failure)->Report(uc.ctx, arg);
@@ -536,9 +528,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
                   : std::get<std::string>(named->declaration);
     source_lane = named->lane;
     if (named->channels == 0u && param.channels != 0) {
-      ReportCustomDiag(
-          uc.ctx, error, loc,
-          "empty channel array '%0' has no element for task port '%1'")
+      ErrorAt(uc.ctx, loc,
+              "empty channel array '%0' has no element for task port '%1'")
           << base << port;
       return;
     }
@@ -556,9 +547,9 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
         arg->IgnoreParenImpCasts()->getType().getNonReferenceType();
     if (!direct ||
         (whole && !uc.ctx.hasSameUnqualifiedType(actual, expected))) {
-      ReportCustomDiag(uc.ctx, error, loc,
-                       "memory argument '%0' for task port '%1' must "
-                       "name a parent task parameter%2")
+      ErrorAt(uc.ctx, loc,
+              "memory argument '%0' for task port '%1' must "
+              "name a parent task parameter%2")
           << name() << port
           << (whole ? " of type '" +
                           expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
@@ -599,10 +590,9 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
                     const TaskModel& child, bool returning_pl_leaf) {
   const auto& [invoke, task_fn] = call;
   if (args.ports.size() != task_fn->getNumParams()) {
-    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error,
-                     invoke->getArg(0)->getBeginLoc(),
-                     "invoke binds %0 port arguments to task '%1', which "
-                     "has %2 parameters; bind every parameter once")
+    ErrorAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
+            "invoke binds %0 port arguments to task '%1', which "
+            "has %2 parameters; bind every parameter once")
         << std::to_string(args.ports.size()) << task_fn->getNameAsString()
         << std::to_string(task_fn->getNumParams());
     return;
@@ -657,8 +647,7 @@ void ValidateStreams(UpperTaskContext& uc) {
       it = uc.body.streams.erase(it);
       continue;
     }
-    ReportCustomDiag(uc.ctx, clang::DiagnosticsEngine::Error, loc,
-                     "stream '%0' is %1 but never %2")
+    ErrorAt(uc.ctx, loc, "stream '%0' is %1 but never %2")
         << name << (stream.consumed_by ? "consumed" : "produced")
         << (stream.consumed_by ? "produced" : "consumed");
     ++it;
@@ -678,19 +667,18 @@ void DiagnoseTaskBody(const SourceFunction& function) {
     VisitStatements(child, [&](const auto* stmt, const auto*) {
       const auto* invoke = TapaInvoke(stmt);
       if (!invoke) return;
-      ReportCustomDiag(
-          ctx, clang::DiagnosticsEngine::Error, invoke->getExprLoc(),
-          "task '%0' invokes a task outside the first tapa::task() "
-          "statement of its body; hardware instantiates only that "
-          "statement's invokes and runs any other as a plain call, "
-          "so chain every invoke onto one tapa::task() statement")
+      ErrorAt(ctx, invoke->getExprLoc(),
+              "task '%0' invokes a task outside the first tapa::task() "
+              "statement of its body; hardware instantiates only that "
+              "statement's invokes and runs any other as a plain call, "
+              "so chain every invoke onto one tapa::task() statement")
           .AddString(func->getNameAsString());
     });
     if (!first || IsPassiveStmt(ctx, child)) continue;
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, child->getBeginLoc(),
-                     "upper task '%0' computes outside its invokes; hardware "
-                     "keeps only its channel declarations and invokes, so "
-                     "move this into a leaf task")
+    ErrorAt(ctx, child->getBeginLoc(),
+            "upper task '%0' computes outside its invokes; hardware "
+            "keeps only its channel declarations and invokes, so "
+            "move this into a leaf task")
         .AddString(func->getNameAsString());
   }
   if (!first) return;
@@ -711,10 +699,10 @@ void DiagnoseTaskBody(const SourceFunction& function) {
     if (callee) continue;
     const clang::Expr* what =
         invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, what->getBeginLoc(),
-                     "an invoke must name its task function directly; a "
-                     "function pointer, a lambda or any other callable "
-                     "names no task to instantiate");
+    ErrorAt(ctx, what->getBeginLoc(),
+            "an invoke must name its task function directly; a "
+            "function pointer, a lambda or any other callable "
+            "names no task to instantiate");
   }
 }
 

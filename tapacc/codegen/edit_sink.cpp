@@ -231,8 +231,7 @@ void EditSink::FlushMacroSplices() {
 bool EditSink::Mirrored(clang::SourceLocation loc) {
   clang::SourceManager& sm = rewriter_.getSourceMgr();
   if (buffers_by_file_.count(sm.getFileID(loc)) != 0) return true;
-  ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, loc,
-                   "cannot rewrite %0 in non-mirrored file '%1'")
+  ErrorAt(ctx_, loc, "cannot rewrite %0 in non-mirrored file '%1'")
       << construct_ << sm.getFilename(loc);
   return false;
 }
@@ -241,9 +240,9 @@ bool EditSink::Mirrored(clang::SourceLocation loc) {
 // impossible cases each get one precise diagnostic.
 ExpansionSplice* EditSink::MacroSide(clang::SourceLocation loc) {
   if (!splices_) {
-    ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, loc,
-                     "cannot rewrite %0 inside a macro expansion: this run "
-                     "recorded no token stream to expand it through")
+    ErrorAt(ctx_, loc,
+            "cannot rewrite %0 inside a macro expansion: this run "
+            "recorded no token stream to expand it through")
         << construct_;
     return nullptr;
   }
@@ -270,8 +269,7 @@ bool EditSink::CanRewrite(clang::SourceRange range) {
 
 void EditSink::ReportSpliceReject(clang::SourceLocation loc,
                                   llvm::StringRef why) {
-  ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, loc,
-                   "cannot rewrite %0 inside a macro expansion: %1")
+  ErrorAt(ctx_, loc, "cannot rewrite %0 inside a macro expansion: %1")
       << construct_ << why.str();
 }
 
@@ -281,10 +279,9 @@ bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
                          llvm::StringRef text) {
   const auto begin = range.getBegin(), end = range.getEnd();
   if (begin.isMacroID() != end.isMacroID()) {
-    ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error,
-                     begin.isMacroID() ? begin : end,
-                     "cannot rewrite %0: its range spans from user source "
-                     "into a macro expansion")
+    ErrorAt(ctx_, begin.isMacroID() ? begin : end,
+            "cannot rewrite %0: its range spans from user source "
+            "into a macro expansion")
         << construct_;
     return true;
   }
@@ -317,8 +314,7 @@ bool EditSink::Finish(clang::SourceLocation begin, unsigned length,
   if (rejected) return true;
   auto* buffer = BufferForLocation(begin);
   if (!buffer || buffer->ResnapAfterEdit(begin, length, text)) return false;
-  ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, begin,
-                   "cannot maintain line fidelity while rewriting %0")
+  ErrorAt(ctx_, begin, "cannot maintain line fidelity while rewriting %0")
       << construct_;
   return true;
 }
@@ -333,8 +329,8 @@ bool EditSink::Replace(clang::CharSourceRange range, llvm::StringRef text) {
   if (!CanRewrite({begin, end})) return true;
   const auto length = ReplaceFileRange(rewriter_, range, text);
   if (!length) {
-    ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error, begin,
-                     "cannot rewrite %0: expected a range in one source file")
+    ErrorAt(ctx_, begin,
+            "cannot rewrite %0: expected a range in one source file")
         << construct_;
     return true;
   }

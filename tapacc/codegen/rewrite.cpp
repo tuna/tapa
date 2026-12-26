@@ -48,8 +48,7 @@ bool IsTapaDeclAttr(const clang::Attr* attr) {
 
 void AttributeError(const clang::Attr& attr, EditSink& edits,
                     llvm::StringRef problem) {
-  ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Error,
-                   attr.getRange().getBegin(), "[[tapa::%0]] %1")
+  ErrorAt(edits.getASTContext(), attr.getRange().getBegin(), "[[tapa::%0]] %1")
       << attr.getSpelling() << problem;
 }
 
@@ -337,11 +336,10 @@ void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
             continue;
           const unsigned line =
               llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;
-          ReportCustomDiag(
-              ctx, clang::DiagnosticsEngine::Error, {},
-              "[[tapa::%0]] was not lowered and would reach the vendor "
-              "verbatim in the mirrored file '%1' (line %2); "
-              "it is on a subject no pragma is emitted for")
+          ErrorAt(ctx, {},
+                  "[[tapa::%0]] was not lowered and would reach the vendor "
+                  "verbatim in the mirrored file '%1' (line %2); "
+                  "it is on a subject no pragma is emitted for")
               << name << file << line;
         }
       });
@@ -484,13 +482,12 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     // A macro may spell the body, but a macro spelling the whole definition
     // leaves no signature for the fallback stub.
     if (definition.getBegin().isMacroID()) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       definition.getBegin(),
-                       "task '%0' is defined by a macro invocation: its "
-                       "signature has no spelled source text for the "
-                       "guard's signature-only stub (a macro may spell "
-                       "the body, not the whole definition); spell the "
-                       "definition outside the macro")
+      ErrorAt(ctx, definition.getBegin(),
+              "task '%0' is defined by a macro invocation: its "
+              "signature has no spelled source text for the "
+              "guard's signature-only stub (a macro may spell "
+              "the body, not the whole definition); spell the "
+              "definition outside the macro")
           .AddString(name);
       return;
     }

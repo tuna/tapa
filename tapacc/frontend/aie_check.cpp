@@ -140,9 +140,8 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
     if (!IsStream(kind)) return true;
     const auto op = method->getName();
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs())) {
-      ReportCustomDiag(ctx_, clang::DiagnosticsEngine::Error,
-                       call->getExprLoc(),
-                       "'%0' in AI Engine task '%1' has no AI Engine form: %2")
+      ErrorAt(ctx_, call->getExprLoc(),
+              "'%0' in AI Engine task '%1' has no AI Engine form: %2")
           << op << task_.name << problem;
     }
     return true;

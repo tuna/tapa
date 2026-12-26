@@ -195,10 +195,9 @@ void ProgramBuilder::IndexAnnotations(TuIndex& tu,
         key, Annotation<decltype(value)>{
                  value, PresumedLocString(ctx, attr->getLocation())});
     if (!inserted && it->second.value != value) {
-      ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                       attr->getLocation(),
-                       "[[tapa::%0]] of '%1' differs from the one at %2; "
-                       "give every declaration of a task the same %0")
+      ErrorAt(ctx, attr->getLocation(),
+              "[[tapa::%0]] of '%1' differs from the one at %2; "
+              "give every declaration of a task the same %0")
           << name << func->getQualifiedNameAsString() << it->second.loc;
     }
   };
@@ -864,9 +863,8 @@ bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
     // header. The owner needs the concrete definition it indexed.
     if (!source || source->decl->isFunctionTemplateSpecialization() !=
                        task.is_template_spec) {
-      ReportCustomDiag(
-          ctx, clang::DiagnosticsEngine::Error, {},
-          "task '%0' lost its definition at %1 between compiler passes")
+      ErrorAt(ctx, {},
+              "task '%0' lost its definition at %1 between compiler passes")
           << task.name << task.loc;
       return false;
     }
@@ -901,10 +899,10 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
 
   std::string error;
   if (!tree_writer_->AddTu(edits, log, &error)) {
-    ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error,
-                     ctx.getSourceManager().getLocForStartOfFile(
-                         ctx.getSourceManager().getMainFileID()),
-                     "rewritten-tree emission failed: %0")
+    ErrorAt(ctx,
+            ctx.getSourceManager().getLocForStartOfFile(
+                ctx.getSourceManager().getMainFileID()),
+            "rewritten-tree emission failed: %0")
         << error;
     return;
   }

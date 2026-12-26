@@ -454,10 +454,9 @@ std::string FormatDependence(const clang::TapaDependenceAttr& attr,
         llvm::dyn_cast<clang::StringLiteral>(expr->IgnoreImpCasts());
     if (literal && !literal->isUnevaluated() &&
         literal->getCharByteWidth() != 1) {
-      ReportCustomDiag(edits.getASTContext(), clang::DiagnosticsEngine::Error,
-                       literal->getBeginLoc(),
-                       "dependence distance requires a narrow string literal "
-                       "or an integer constant");
+      ErrorAt(edits.getASTContext(), literal->getBeginLoc(),
+              "dependence distance requires a narrow string literal "
+              "or an integer constant");
       return {};
     }
     const auto distance =

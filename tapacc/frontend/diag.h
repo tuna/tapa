@@ -20,11 +20,15 @@ inline clang::DiagnosticBuilder ReportCustomDiag(
                static_cast<clang::DiagnosticIDs::Level>(level), fmt));
 }
 
+inline clang::DiagnosticBuilder ErrorAt(const clang::ASTContext& ctx,
+                                        clang::SourceLocation loc,
+                                        llvm::StringLiteral format) {
+  return ReportCustomDiag(ctx, clang::DiagnosticsEngine::Error, loc, format);
+}
+
 inline clang::DiagnosticBuilder DeclError(const clang::Decl* decl,
                                           llvm::StringLiteral format) {
-  return ReportCustomDiag(decl->getASTContext(),
-                          clang::DiagnosticsEngine::Error, decl->getLocation(),
-                          format);
+  return ErrorAt(decl->getASTContext(), decl->getLocation(), format);
 }
 
 }  // namespace tapa::cc
