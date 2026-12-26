@@ -305,7 +305,11 @@ A local stream keeps its storage instance name, such as `q_0_fifo` for
 owns a stream pin such as `q_0_write`, both ends and the storage use a
 private prefix for all six data and handshake wires. For a frame channel,
 the same rule covers its frame views and any copy stream between routed
-banks. The placement targets `q_send` and `q_recv` keep their names.
+banks. A separate FIFO such as `q_w_acquire` cannot share the writer's
+bank tokens. A FIFO named `q_send` keeps its own data and handshake even
+when `q` uses a routed copy. These groups remain distinct when both
+already need private wires. The placement targets `q_send`, `q_recv`
+and `q_send_fifo` keep their names.
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and

@@ -15,12 +15,12 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::{ArgSource, FifoBindings, Task};
-use tapa_protocol::{frame_signals, stream_ports, stream_signals};
+use tapa_protocol::{frame_signals, stream_ports};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, PortArg, Statement};
 use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
 use tapa_rtl::mutation::{Declarations, MutableModule};
@@ -231,6 +231,40 @@ impl WirePrefixes {
     }
 }
 
+/// A channel's active frame and element interfaces. Split views also
+/// use their own end of the copy pipeline and the opposite end of a half.
+fn channel_wires(
+    base: &str,
+    shape: Option<tapa_ir::FrameChannel>,
+    split: bool,
+    plio: Option<bool>,
+) -> Vec<String> {
+    let mut pins = Vec::new();
+    let halves = LazyCell::new(|| tapa_ir::frame_channel_half_instance_names(base));
+    let elements = |pin: &str, out| stream_ports(out).map(|p| [pin, p.suffix].concat());
+    let views = shape.map_or([false; 2], |f| [f.producer_view, f.consumer_view]);
+    if shape.is_some() && plio.is_some() {
+        pins.push(format!("{base}_fifo"));
+    }
+    for (view, writes) in views.into_iter().zip([true, false]) {
+        // A PLIO always has pins for its adapter, including on a view.
+        if plio.map_or(!view || split, |out| out == writes || shape.is_some()) {
+            pins.extend(elements(base, writes));
+        }
+        if view {
+            pins.extend(
+                frame_signals(writes)
+                    .iter()
+                    .map(|(s, ..)| frames::frame_wire(base, writes, s)),
+            );
+            if split {
+                pins.extend(elements(&halves[usize::from(!writes)], !writes));
+            }
+        }
+    }
+    pins
+}
+
 fn wire_prefixes(
     task: &Task,
     module: Option<&VerilogModule>,
@@ -239,7 +273,12 @@ fn wire_prefixes(
     streams: &Streams<'_>,
 ) -> WirePrefixes {
     let mut wires = WirePrefixes::default();
-    let frames = streams.bindings.values().any(|f| f.frame.is_some());
+    let bindings = streams.bindings.iter();
+    let mut with_views = bindings
+        .clone()
+        .filter(|(_, f)| f.frame.is_some())
+        .peekable();
+    let frames = with_views.peek().is_some();
     let local = task.fifos.values().any(|f| f.depth.is_some());
     let stream_pin = |name: &str| local && is_stream_pin(name, frames);
     let mut fixed = wires.fixed_names(task, module, connections, &bases, stream_pin);
@@ -268,63 +307,65 @@ fn wire_prefixes(
     let internal = LazyCell::new(|| fresh("__tapa_fifo_"));
     let external = LazyCell::new(|| fresh("__tapa_plio_"));
     let crossings = streams.crossings.as_ref().ok();
-    for (&name, fifo) in &streams.bindings {
+    // Frame token and copy streams can own another queue's ordinary
+    // element pins. Process frame groups first to index only those groups.
+    let mut claimed = HashMap::<String, &str>::new();
+    let isolated = LazyCell::new(|| fresh("__tapa_channel_"));
+    let plain = bindings.filter(|(_, f)| f.frame.is_none());
+    for (index, (&name, fifo)) in with_views.chain(plain).enumerate() {
         let local = fifo.definition.depth.is_some();
         let plio = fifo
             .port
-            .filter(|p| !local && streams.axis && p.aie_plio.is_some());
-        if (local && declarations.is_empty()) || (!local && plio.is_none()) {
+            .filter(|p| !local && streams.axis && p.aie_plio.is_some())
+            .map(|p| p.cat.is_output_stream());
+        if (local && !frames && declarations.is_empty()) || (!local && plio.is_none()) {
             continue;
         }
         let pin = &*rtl_array_name(name);
         let taken: &HashSet<_> = if local { &declarations } else { &instances };
-        let used = |wire: String| taken.contains(wire.as_str());
-        let elements =
-            |base: &str, out| stream_signals(base, stream_ports(out)).any(|(wire, _)| used(wire));
-        let view = |out| {
-            frame_signals(out)
-                .iter()
-                .any(|(suffix, ..)| used(frames::frame_wire(pin, out, suffix)))
-        };
         let mut adapter = plio.map(|_| format!("tapa_axis_{pin}"));
-        let occupied = adapter.as_deref().is_some_and(|wire| taken.contains(wire));
-        let prefix = if let Some(port) = plio {
-            let writes = port.cat.is_output_stream();
-            let frame = || {
-                fifo.frame.is_some()
-                    && (elements(pin, !writes) || used(format!("{pin}_fifo")) || view(writes))
-            };
-            if !(occupied || queued.contains(pin) || elements(pin, writes) || frame()) {
-                continue;
+        let occupied = adapter.as_deref().is_some_and(|a| taken.contains(a));
+        let split = crossings.is_some_and(|c| c.contains_key(name));
+        let project = |base: &str| channel_wires(base, fifo.frame, split, plio);
+        let mut group = project(pin);
+        let mut private = if occupied
+            || !local && queued.contains(pin)
+            || group.iter().any(|wire| taken.contains(wire.as_str()))
+        {
+            let prefix = if local { &*internal } else { &*external };
+            let stream = format!("{prefix}{pin}");
+            if frames {
+                group = project(&stream);
             }
-            &*external
+            Some(stream)
         } else {
-            let split = crossings.is_some_and(|c| c.contains_key(name));
-            let halves = LazyCell::new(|| tapa_ir::frame_channel_half_instance_names(name));
-            let claimed = |writes: bool, framed: bool| {
-                if !framed {
-                    return elements(pin, writes);
-                }
-                view(writes)
-                    || split
-                        && (elements(pin, writes)
-                            || elements(&halves[usize::from(!writes)], !writes))
-            };
-            let [writer, reader] = fifo
-                .frame
-                .map_or([false; 2], |f| [f.producer_view, f.consumer_view]);
-            if !claimed(true, writer) && !claimed(false, reader) {
-                continue;
-            }
-            &*internal
+            None
         };
-        let stream = format!("{prefix}{pin}");
-        if occupied {
-            adapter = Some(format!("{stream}_axis"));
+        // Equal queue stems still go through the storage instance check.
+        if group.iter().any(|wire| {
+            claimed
+                .get(wire)
+                .is_some_and(|owner| rtl_array_name(owner) != pin)
+        }) {
+            // A peer may already have moved to the same private prefix.
+            private = Some(format!("{}{index}_{pin}", *isolated));
+        } else if fifo.frame.is_some() {
+            // Each complete stream side includes its data pin.
+            let data = [true, false].map(|out| stream_ports(out)[0].suffix);
+            for wire in group {
+                if data.iter().any(|suffix| wire.ends_with(suffix)) {
+                    claimed.insert(wire, name);
+                }
+            }
         }
-        wires
-            .streams
-            .insert(name.to_owned(), PrivateStream { stream, adapter });
+        if let Some(stream) = private {
+            if occupied {
+                adapter = Some(format!("{stream}_axis"));
+            }
+            wires
+                .streams
+                .insert(name.to_owned(), PrivateStream { stream, adapter });
+        }
     }
     let child = fresh("__tapa_child_");
     fixed.extend(wires.streams.values().map(|p| Cow::from(&p.stream)));

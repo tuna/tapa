@@ -900,25 +900,47 @@ fn stream_state(depth: u32) -> TopologyWithRtl {
 /// computed from the frame length. Its port sets the local address wire.
 #[test]
 fn frame_channel_resolves_the_producer_address_parameter() {
-    let mut state = stream_state(16);
+    // Ordinary FIFOs can have the same stems as a channel's token
+    // interface and the copy stream required only on a crossing.
+    let channel = |fifo, output, input| Channel {
+        fifo,
+        output,
+        input,
+        element: ("float", 32),
+        pin_msb: 32,
+    };
+    let channels = [
+        channel("fifo_0", "out_data", "in_data"),
+        channel("fifo_0_w_acquire", "token", "take"),
+        channel("fifo_0_send", "peer", "drain"),
+    ];
+    let mut state = fifo_state(16, "", &channels);
     let port = &mut state.design.tasks.get_mut("producer").unwrap().ports[0];
     port.cat = tapa_ir::ArgCategory::Oframes;
     port.frame = Some(4);
     let top = state.design.tasks.get_mut("top").unwrap();
     let producer = &mut top.tasks.get_mut("producer").unwrap()[0];
     producer.args.get_mut("out_data").unwrap().cat = tapa_ir::ArgCategory::Oframes;
-    let rtl = "module producer #(parameter ADDR_BITS = 13) (
+    let rtl = format!(
+        "module producer #(parameter ADDR_BITS = 13) (
         output wire [ADDR_BITS-1:0] out_data_buf_address0,
         output wire out_data_buf_we0,
-        output wire [31:0] out_data_buf_d0
-    ); endmodule";
+        output wire [31:0] out_data_buf_d0,
+        input wire [7:0] out_data_acquire_dout, {}, {}
+    ); endmodule",
+        stream_output("token", 32, WritePin::Wire),
+        stream_output("peer", 32, WritePin::Wire)
+    );
     state
         .module_map
-        .insert("producer".into(), parse_module(rtl).into());
-    // The source owns the usual write enable. The producer and channel
-    // still need one private view with the width declared by the producer.
+        .insert("producer".into(), parse_module(&rtl).into());
+    // The source owns the usual write enable and token strobe. Both
+    // queues would otherwise choose the same private token wires.
     let mut routed = state.clone();
-    add_top_pin(&mut state, "input wire fifo_0_w_buf_we0");
+    add_top_pin(
+        &mut state,
+        "input wire fifo_0_w_buf_we0, input wire fifo_0_w_acquire_read",
+    );
     let manifest = generate_manifest(&mut state);
     check(
         rtl_file(&manifest, "top.v"),
@@ -930,6 +952,10 @@ fn frame_channel_resolves_the_producer_address_parameter() {
             "input wire fifo_0_w_buf_we0",
             ".out_data_buf_we0(__tapa_fifo_fifo_0_w_buf_we0)",
             ".w_buf_we0(__tapa_fifo_fifo_0_w_buf_we0)",
+            ".w_acquire_dout(__tapa_fifo_fifo_0_w_acquire_dout)",
+            ".take_dout(__tapa_channel_2_fifo_0_w_acquire_dout)",
+            ".if_dout(__tapa_channel_2_fifo_0_w_acquire_dout)",
+            ".drain_read(fifo_0_send_read)",
         ],
         &[".w_buf_we0(fifo_0_w_buf_we0)"],
     );
@@ -946,6 +972,9 @@ fn frame_channel_resolves_the_producer_address_parameter() {
             ") fifo_0_fifo (",
             ".if_read(__tapa_fifo_fifo_0_send_read)",
             "assign __tapa_fifo_fifo_0_send_read = ",
+            ") fifo_0_send_fifo (",
+            ".drain_read(__tapa_channel_1_fifo_0_send_read)",
+            ".if_read(__tapa_channel_1_fifo_0_send_read)",
         ],
         &[".if_read(fifo_0_send_read)"],
     );
