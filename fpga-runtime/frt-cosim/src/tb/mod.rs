@@ -183,29 +183,45 @@ impl<'src> Dut<'src> {
         widths.all(|other| other == width).then_some(width)
     }
 
-    /// An alternate primary requires all three pins. Peeks only sample data
-    /// and availability, and may omit their unused read strobe.
-    fn fifo_alias(&self, stem: &str, writes: bool, peek: bool, pins: &HlsPins<'_>) -> Option<&str> {
-        let base = if peek {
-            pins.peek(stem)?
-        } else {
-            pins.fifo(stem)
-        };
-        let find = |pin: &tapa_protocol::StreamPort| {
-            let key = [base, pin.suffix].concat();
-            let (name, &(_, direction)) = self.ports.get_key_value(key.as_str())?;
-            (!pins.is_scalar(name)
-                && pins.reported_peek(name).is_none()
-                && (peek || direction == Some(pin.direction)))
-            .then_some(name)
-        };
-        let [data, status, transfer] = tapa_protocol::stream_ports(writes);
-        let name = find(data)?;
-        find(status)?;
-        if !peek {
-            find(transfer)?;
+    /// A primary needs one unambiguous three-pin group. A peek takes the
+    /// first match for data and availability, even without a read strobe.
+    /// Reuse the probe string across all candidates and stream arguments.
+    fn fifo_aliases<'a>(
+        &'a self,
+        pins: &'a HlsPins<'a>,
+        primaries: HashSet<(&'a str, bool)>,
+    ) -> impl FnMut(&str, bool, bool) -> Option<&'src str> + 'a {
+        let mut key = String::new();
+        move |name, writes, peek| {
+            let [data, status, transfer] = tapa_protocol::stream_ports(writes);
+            let mut matches = names::fifo_names(name, peek)
+                .filter_map(|stem| {
+                    let base = if peek {
+                        pins.peek(&stem)?
+                    } else {
+                        pins.fifo(&stem)
+                    };
+                    let mut find = |pin: &tapa_protocol::StreamPort| {
+                        key.clear();
+                        key.push_str(base);
+                        key.push_str(pin.suffix);
+                        let (&name, &(_, direction)) = self.ports.get_key_value(key.as_str())?;
+                        (!pins.is_scalar(name)
+                            && pins.reported_peek(name).is_none()
+                            && (peek || direction == Some(pin.direction)))
+                        .then_some(name)
+                    };
+                    let name = find(data)?;
+                    find(status)?;
+                    if !peek {
+                        find(transfer)?;
+                    }
+                    name.strip_suffix(data.suffix)
+                })
+                .filter(|&base| !primaries.contains(&(base, writes)));
+            let first = matches.next()?;
+            (peek || matches.all(|other| other == first)).then_some(first)
         }
-        name.strip_suffix(data.suffix)
     }
 
     /// HLS adds an `EoT` bit to the exact payload. The host frame can have
@@ -491,6 +507,7 @@ fn classify_args<'a>(
     let controls: Vec<_> = spec.control_args().collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
+    let mut alias = dut.fifo_aliases(&pins, primaries);
     let mut args = Arguments::default();
     let hls = spec.mode == Mode::Hls;
     // Distinct host names can escape to the same local variable. State
@@ -567,13 +584,6 @@ fn classify_args<'a>(
                 let axis = *protocol == StreamProtocol::Axis;
                 let fifo = hls && !axis;
                 let [data, valid, ready] = stream_signals(&spec.mode, writes);
-                let alias = |name: &str, peek| {
-                    let mut matches = names::fifo_names(name, peek)
-                        .filter_map(|stem| dut.fifo_alias(&stem, writes, peek, &pins))
-                        .filter(|&base| !primaries.contains(&(base, writes)));
-                    let first = matches.next()?;
-                    (peek || matches.all(|other| other == first)).then_some(first)
-                };
                 let binding = fifos.get(&arg.name);
                 let mut base = binding
                     .map(|names| names.primary.as_str())
@@ -581,7 +591,7 @@ fn classify_args<'a>(
                     .unwrap_or_else(|| pins.fifo(&arg.name));
                 let mut primary = [base, data].concat();
                 if fifo && binding.is_none() && !dut.ports.contains_key(primary.as_str()) {
-                    if let Some(other) = alias(&arg.name, false) {
+                    if let Some(other) = alias(&arg.name, writes, false) {
                         base = other;
                         primary = [base, data].concat();
                     }
@@ -601,8 +611,8 @@ fn classify_args<'a>(
                         == Some(base.strip_suffix("_s").unwrap_or(base));
                     collapsed
                         .then_some(base)
-                        .and_then(|name| alias(name, true))
-                        .or_else(|| alias(&arg.name, true))
+                        .and_then(|name| alias(name, writes, true))
+                        .or_else(|| alias(&arg.name, writes, true))
                         .map(|peek| ([peek, data].concat(), [peek, valid].concat()))
                 };
                 let width_bytes = (*width as usize).div_ceil(8);

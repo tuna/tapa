@@ -149,24 +149,16 @@ mod tests {
             ];
             let top = crate::tb::Dut::find(rtl, "Top");
             let dut = crate::tb::Dut::parse(&top);
-            assert_eq!(
-                dut.direct_offset("mem", &tapa_protocol::HlsPins::default())
-                    .unwrap(),
-                "mem_r"
-            );
+            let pins = tapa_protocol::HlsPins::default();
+            assert_eq!(dut.direct_offset("mem", &pins).unwrap(), "mem_r");
             assert_eq!(
                 dut.width("stream_dout"),
                 Some(8),
                 "DUT {module_name} must supply its own stream width"
             );
+            let mut alias = dut.fifo_aliases(&pins, std::collections::HashSet::new());
             assert!(
-                dut.fifo_alias(
-                    "stream_peek",
-                    false,
-                    true,
-                    &tapa_protocol::HlsPins::default()
-                )
-                .is_none(),
+                alias("stream", false, true).is_none(),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }
