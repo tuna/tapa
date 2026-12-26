@@ -120,6 +120,45 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
   return {};
 }
 
+// Type-check the argument as supplied. Following a handle back to its
+// queue recovers the endpoint, but can lose a read or write restriction.
+bool CanBindChannel(const clang::ASTContext& ctx, TapaKind source,
+                    clang::QualType actual, TapaKind target,
+                    clang::QualType expected) {
+  if (IsMmapArray(target)) return ctx.hasSameUnqualifiedType(actual, expected);
+  if (actual.isVolatileQualified()) return false;
+  const auto from = TemplateArgType(ElementArgument(actual));
+  const auto to = TemplateArgType(ElementArgument(expected));
+  if (from.isNull() || to.isNull()) return false;
+  const bool same = ctx.hasSameType(from, to);
+  if (IsStreamInterface(target)) {
+    if (!same || !IsStream(source) || expected.isVolatileQualified())
+      return false;
+    if (IsFramesPort(source))
+      return ctx.hasSameUnqualifiedType(actual, expected);
+    if (!IsStreamInstance(source) &&
+        IsInputStream(source) != IsInputStream(target))
+      return false;
+    // Only a mutable formal selects lanes and constructs frame views.
+    // A const formal binds the matching base view directly.
+    if (expected.isConstQualified())
+      return !IsFramesPort(target) &&
+             IsChannelArray(source) == IsStreamArrayPort(target) &&
+             (!IsChannelArray(source) ||
+              IntTemplateArg(actual, 1) == IntTemplateArg(expected, 1));
+    return IsChannelArray(source) ? !actual.isConstQualified()
+                                  : !IsStreamArrayPort(target);
+  }
+  // A plain mmap view can add const. An mmaps cursor and async channels
+  // need a mutable handle, and hmap has no async accessor.
+  if (!IsMmapInterface(source)) return false;
+  if (IsAsyncMmap(target))
+    return source != TapaKind::kHmap && !actual.isConstQualified() &&
+           !to.isConstQualified() && !to.isVolatileQualified() && same;
+  return (source != TapaKind::kMmaps || !actual.isConstQualified()) &&
+         (same || ctx.hasSameType(from.withConst(), to));
+}
+
 // Decode one argument before expanding lanes. Only the owner diagnoses a
 // bad binding, after task discovery, arity and target selection.
 InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
@@ -262,9 +301,15 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (index >= callee->getNumParams() || arg->isValueDependent()) continue;
     const auto type = callee->getParamDecl(index)->getType();
     if (type->isDependentType()) continue;
-    const bool stream = IsStreamInterface(ClassifyTapaType(type));
+    const auto target = ClassifyTapaType(type);
+    const bool stream = IsStreamInterface(target);
     if (stream || kind != TapaKind::kSeq) {
       binding = ResolveBinding(arg, stream, caller, type, names);
+      if (auto* named = std::get_if<Named>(&binding);
+          named && (stream || IsMmapInterface(target)))
+        named->compatible =
+            CanBindChannel(caller->getASTContext(), kind, arg->getType(),
+                           target, type.getNonReferenceType());
       continue;
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
@@ -492,24 +537,6 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   }
 }
 
-// The host selects a region before converting its handle. Only a plain
-// mmap view can add const. An mmaps cursor and async channels need a
-// mutable handle, and hmap has no async accessor.
-bool CanBindRegion(const clang::ASTContext& ctx, TapaKind source,
-                   clang::QualType actual, TapaKind target,
-                   clang::QualType expected) {
-  if (!IsMmapInterface(source) || actual.isVolatileQualified()) return false;
-  const auto from = TemplateArgType(ElementArgument(actual));
-  const auto to = TemplateArgType(ElementArgument(expected));
-  if (from.isNull() || to.isNull()) return false;
-  if (IsAsyncMmap(target))
-    return source != TapaKind::kHmap && !actual.isConstQualified() &&
-           !to.isConstQualified() && !to.isVolatileQualified() &&
-           ctx.hasSameType(from, to);
-  return (source != TapaKind::kMmaps || !actual.isConstQualified()) &&
-         (ctx.hasSameType(from, to) || ctx.hasSameType(from.withConst(), to));
-}
-
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
               clang::QualType type, InvokeArguments::Operand& operand) {
   const auto* arg = operand.expr;
@@ -537,35 +564,31 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
         << base << port;
     return;
   }
-  if (!stream) {
-    const bool direct = parent && !indexed;
-    if (!IsMmapInterface(kind))
-      return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
-                        direct);
-    const auto expected = type.getNonReferenceType();
-    const auto actual =
-        arg->IgnoreParenImpCasts()->getType().getNonReferenceType();
-    if (!direct ||
-        (whole && !uc.ctx.hasSameUnqualifiedType(actual, expected))) {
-      ErrorAt(uc.ctx, loc,
-              "memory argument '%0' for task port '%1' must "
-              "name a parent task parameter%2")
-          << bound.NameAt() << port
-          << (whole ? " of type '" +
-                          expected.getAsString(uc.ctx.getPrintingPolicy()) + "'"
-                    : "");
-      return;
-    }
-    if (!whole && !CanBindRegion(uc.ctx, uc.task.ports.at(*parent).kind, actual,
-                                 kind, expected)) {
-      ErrorAt(uc.ctx, loc,
-              "memory argument '%0' of type %1 cannot bind to task port "
-              "'%2' of type %3")
-          << base << actual << port << type;
-      return;
-    }
-    uc.MarkHandedOn(*parent, loc);
+  const bool direct = parent && !indexed;
+  if (!stream && !IsMmapInterface(kind))
+    return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
+                      direct);
+  if (!stream && (!direct || (whole && !named->compatible))) {
+    ErrorAt(uc.ctx, loc,
+            "memory argument '%0' for task port '%1' must "
+            "name a parent task parameter%2")
+        << bound.NameAt() << port
+        << (whole ? " of type '" +
+                        type.getNonReferenceType().getAsString(
+                            uc.ctx.getPrintingPolicy()) +
+                        "'"
+                  : "");
+    return;
   }
+  if (!named->compatible) {
+    ErrorAt(uc.ctx, loc,
+            "%0 argument '%1' of type %2 cannot bind to task port "
+            "'%3' of type %4")
+        << (stream ? "stream" : "memory") << bound.NameAt() << arg->getType()
+        << port << type;
+    return;
+  }
+  if (!stream) uc.MarkHandedOn(*parent, loc);
 
   if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;

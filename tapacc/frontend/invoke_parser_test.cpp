@@ -850,7 +850,7 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
 TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
   constexpr char kCode[] = R"cpp(
     void Worker(tapa::istreams<int, 8>& inputs) {}
-    void Top(tapa::istream<int>& input) {
+    void Top(tapa::istreams<int, 1>& input) {
       tapa::task().invoke<0, 8>(Worker, input);
     }
   )cpp";
@@ -948,6 +948,37 @@ TEST(InvokeParser, AnInvokeNamesItsTaskFunction) {
   ASSERT_THAT(run.diags, SizeIs(2));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("must name its task function directly")));
+}
+
+TEST(InvokeParser, StreamBindingsUseTheSuppliedViewAndExactElement) {
+  const auto run = Analyze("stream_types", R"cpp(
+    void Read(tapa::istream<int>& in) {}
+    void Write(tapa::ostream<int>& out) {}
+    void Group(tapa::istreams<int, 1>& lanes) {}
+    void Top(tapa::istream<int>& one, const tapa::istreams<int, 2>& array) {
+      tapa::stream<float> wrong;
+      tapa::stream<int> q;
+      tapa::ostream<int>& writer = q;
+      tapa::task()
+          .invoke(Write, wrong)
+          .invoke(Read, wrong)
+          .invoke(Read, writer)
+          .invoke(Write, q)
+          .invoke(Read, q)
+          .invoke(Group, one)
+          .invoke(Read, array)
+          .invoke(Read, array[0]);
+    }
+  )cpp");
+  // The two int ports agree with each other, but neither can bind a
+  // float channel. Recovering q must not grant its writer read access.
+  EXPECT_THAT(
+      run.diags,
+      MessageSubstrings("cannot bind to task port 'out'",
+                        "cannot bind to task port 'in'",
+                        "type 'tapa::ostream<int>' cannot bind",
+                        "cannot bind to task port 'lanes'",
+                        "type 'const tapa::istreams<int, 2>' cannot bind"));
 }
 
 TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {

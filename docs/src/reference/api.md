@@ -201,6 +201,12 @@ upper-level task and pass directional views to children as `istream<T>&`
 trivially destructible, since software simulation copies elements byte for
 byte; `tapa::hls::stream` takes any type.
 
+The argument and port must have the same element type, including its
+qualifiers. A type alias works. Two different types with the same width
+can still carry different values. An input view supplies only readers,
+and an output view supplies only writers. A frame port can take the
+corresponding element stream.
+
 A direct C++ reference to a stream names the same FIFO. For example, after
 `tapa::stream<int>& alias{q}`, calls using `alias` and `q` together must
 still have a single writer and a single reader. A reference to an array of
@@ -265,6 +271,10 @@ Array of `N` streams of type `T`, each with depth `Depth`. Declared in an upper-
 ### `tapa::istreams<T, N>` / `tapa::ostreams<T, N>`
 
 Array of `N` read-only or write-only stream views. Always passed by reference in task signatures.
+
+Pass an array for an array parameter, even if it has just one lane.
+Selecting lanes in order advances the array's position and requires a
+mutable array. An explicit index such as `q[0]` also works on a const array.
 
 Copying a view shares its channels and copies its current position. Each
 copy advances independently. A temporary such as `View{q}` takes its

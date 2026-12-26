@@ -49,6 +49,7 @@ struct InvokeArguments {
     std::optional<uint32_t> lane;
     const std::string* cursor = nullptr;
     bool temporary = false;
+    bool compatible = true;
     std::optional<uint32_t>
         channels;  // Present for arrays, including empty ones.
     int64_t depth = 0;
@@ -58,7 +59,8 @@ struct InvokeArguments {
     bool operator==(const Named& other) const {
       return declaration == other.declaration && lane == other.lane &&
              cursor == other.cursor && channels == other.channels &&
-             temporary == other.temporary && depth == other.depth;
+             temporary == other.temporary && compatible == other.compatible &&
+             depth == other.depth;
     }
   };
   struct Sequence {
