@@ -25,7 +25,8 @@ pub struct Location {
 #[derive(Default)]
 struct Slr {
     area: Area,
-    regions: Vec<(i64, i64)>,
+    // Inclusive X span per clock-region row, including NoC-only regions.
+    rows: BTreeMap<i64, (i64, i64)>,
     north: u64,
     south: u64,
 }
@@ -100,12 +101,13 @@ impl Census {
                 (*rm).clone_into(&mut self.rm_cell);
             }
             ["range", range] => self.pblock_ranges.push((*range).to_owned()),
-            ["region", slr, region] => self
-                .slrs
-                .entry(slr.parse()?)
-                .or_default()
-                .regions
-                .push(coordinates(region)?),
+            ["region", slr, region] => {
+                let rows = &mut self.slrs.entry(slr.parse()?).or_default().rows;
+                let (x, y) = coordinates(region)?;
+                let (min, max) = rows.entry(y).or_insert((x, x));
+                *min = (*min).min(x);
+                *max = (*max).max(x);
+            }
             ["slr", slr, north, south] => {
                 let slr = self.slrs.entry(slr.parse()?).or_default();
                 slr.north = north.parse()?;
@@ -201,7 +203,18 @@ impl Census {
         let mut slots = Vec::new();
         let mut anchors = Vec::new();
         for (&y, slr) in &self.slrs {
-            let (min_x, max_x, min_y, max_y) = bounds(&slr.regions)?;
+            let mut pblock_ranges = Vec::with_capacity(slr.rows.len());
+            let (&bottom, &first_span) = slr
+                .rows
+                .first_key_value()
+                .ok_or("SLR has no fabric clock regions")?;
+            let mut x_span = first_span;
+            let mut y_span = (bottom, bottom);
+            for (&row, &(min, max)) in &slr.rows {
+                x_span = (x_span.0.min(min), x_span.1.max(max));
+                y_span.1 = row;
+                pblock_ranges.push(format!("CLOCKREGION_X{min}Y{row}:CLOCKREGION_X{max}Y{row}"));
+            }
             let mut tags = Vec::new();
             for interface in interfaces {
                 if let (Some(tag), Some(location)) = (&interface.tag, &interface.location) {
@@ -212,18 +225,8 @@ impl Census {
                     anchors.push(DeviceAnchor {
                         tag: tag.clone(),
                         site: location.site.clone(),
-                        x_offset_quarters: offset(
-                            location.clock_region_x,
-                            min_x,
-                            max_x,
-                            UNIT_DIST_X,
-                        )?,
-                        y_offset_quarters: offset(
-                            location.clock_region_y,
-                            min_y,
-                            max_y,
-                            UNIT_DIST_Y,
-                        )?,
+                        x_offset_quarters: offset(location.clock_region_x, x_span, UNIT_DIST_X)?,
+                        y_offset_quarters: offset(location.clock_region_y, y_span, UNIT_DIST_Y)?,
                     });
                 }
             }
@@ -235,7 +238,7 @@ impl Census {
                 centroid_y: i64::from(y) * UNIT_DIST_Y,
                 // Descriptive envelope: SlrAssignment emits no child pblocks;
                 // the exact shell outline remains in the parent pblock.
-                pblock_ranges: region_ranges(&slr.regions),
+                pblock_ranges,
                 wire_cap: DirCaps {
                     north: slr.north,
                     south: slr.south,
@@ -272,28 +275,7 @@ fn coordinates(region: &str) -> Result<(i64, i64)> {
     Ok((x.parse()?, y.parse()?))
 }
 
-fn region_ranges(regions: &[(i64, i64)]) -> Vec<String> {
-    let mut rows = BTreeMap::new();
-    for &(x, y) in regions {
-        let (min, max) = rows.entry(y).or_insert((x, x));
-        *min = (*min).min(x);
-        *max = (*max).max(x);
-    }
-    rows.into_iter()
-        .map(|(y, (min, max))| format!("CLOCKREGION_X{min}Y{y}:CLOCKREGION_X{max}Y{y}"))
-        .collect()
-}
-
-fn bounds(regions: &[(i64, i64)]) -> Result<(i64, i64, i64, i64)> {
-    let &(x, y) = regions.first().ok_or("SLR has no fabric clock regions")?;
-    Ok(regions
-        .iter()
-        .fold((x, x, y, y), |(min_x, max_x, min_y, max_y), &(x, y)| {
-            (min_x.min(x), max_x.max(x), min_y.min(y), max_y.max(y))
-        }))
-}
-
-fn offset(coordinate: i64, min: i64, max: i64, spacing: i64) -> Result<i64> {
+fn offset(coordinate: i64, (min, max): (i64, i64), spacing: i64) -> Result<i64> {
     if !(min..=max).contains(&coordinate) {
         return Err("anchor lies outside its SLR clock-region envelope".into());
     }
