@@ -4,13 +4,16 @@ use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::{Coor, Device};
 use crate::pipeline::plan::PipelineError;
-use crate::plan::{prepare_plan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
+use crate::plan::prepare_plan;
 use crate::route::ilp::RouteError;
 use crate::solver::CbcSolver;
 use crate::ExactInt;
 use crate::{ExactDseResourceCaps, PartitionStrategy, PlanError, PlanInputs, PlanOptions};
 
-const ADAPTIVE_MARGIN: u32 = EXACT_DSE_CAP_SCALE / 100;
+// Sweep steps and both margins stay on the same fixed-point grid.
+const CAP_SCALE: u32 = 1_000_000_000;
+const BLOCK_MARGIN: u32 = CAP_SCALE / 10;
+const ADAPTIVE_MARGIN: u32 = CAP_SCALE / 100;
 
 /// Bounds and spacing for a utilization-cap sweep.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,18 +178,18 @@ impl TryFrom<DseOptions> for ValidatedOptions {
     reason = "validated fractions are rounded onto the bounded fixed-point cap grid"
 )]
 fn cap_units(name: &str, value: f64) -> Result<u32, DseError> {
-    let units = (value * f64::from(EXACT_DSE_CAP_SCALE)).round() as u32;
+    let units = (value * f64::from(CAP_SCALE)).round() as u32;
     if units == 0 {
         return Err(DseError::InvalidOptions(format!(
             "{name} is below the supported utilization resolution of {}",
-            1.0 / f64::from(EXACT_DSE_CAP_SCALE)
+            1.0 / f64::from(CAP_SCALE)
         )));
     }
     Ok(units)
 }
 
 fn cap_value(units: u32) -> f64 {
-    f64::from(units) / f64::from(EXACT_DSE_CAP_SCALE)
+    f64::from(units) / f64::from(CAP_SCALE)
 }
 
 fn sweep_with(
@@ -195,10 +198,16 @@ fn sweep_with(
     strategy: PartitionStrategy,
     mut attempt: impl FnMut(ExactDseResourceCaps) -> Result<FloorplanResult, PlanError>,
 ) -> Result<Vec<DseCandidate>, DseError> {
+    let multilevel = strategy == PartitionStrategy::MultiLevel;
+    let block_margin = if multilevel { BLOCK_MARGIN } else { 0 };
     let mut cap = options.max;
     let mut candidates = Vec::new();
     while cap >= options.min {
-        let caps = ExactDseResourceCaps::for_strategy(cap_value(cap), strategy);
+        let caps = ExactDseResourceCaps {
+            logic_utilization_cap: cap_value(cap),
+            effective_block_utilization_cap: cap_value((cap + block_margin).min(CAP_SCALE)),
+            multilevel_block_margin_applied: multilevel,
+        };
         let mut next = cap.saturating_sub(options.step);
         match attempt(caps) {
             Ok(floorplan) => {
@@ -207,7 +216,7 @@ fn sweep_with(
                 // contribute its realized usage to the next cap.
                 next = next.min(
                     usage
-                        .binding_logic_cap_units(caps)
+                        .binding_logic_cap_units(block_margin)
                         .saturating_sub(ADAPTIVE_MARGIN),
                 );
                 if !candidates.iter().any(|candidate| {
@@ -255,7 +264,7 @@ fn utilization_units(utilization: f64) -> u32 {
         utilization.is_finite() && (0.0..=1.0).contains(&utilization),
         "realized utilization must be a finite fraction"
     );
-    (utilization.clamp(0.0, 1.0) * f64::from(EXACT_DSE_CAP_SCALE)).floor() as u32
+    (utilization.clamp(0.0, 1.0) * f64::from(CAP_SCALE)).floor() as u32
 }
 
 /// Return the largest realized resource fraction over every slot and resource.
@@ -284,12 +293,7 @@ impl RealizedUtilization {
         self.logic.max(self.block)
     }
 
-    fn binding_logic_cap_units(self, caps: ExactDseResourceCaps) -> u32 {
-        let block_margin = if caps.multilevel_block_margin_applied {
-            MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS
-        } else {
-            0
-        };
+    fn binding_logic_cap_units(self, block_margin: u32) -> u32 {
         utilization_units(self.logic)
             .max(utilization_units(self.block).saturating_sub(block_margin))
     }
@@ -463,7 +467,12 @@ mod tests {
             }
         ));
 
-        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::Flat);
+        let caps_at = |cap, strategy| {
+            let range = options(cap, cap, 0.05);
+            let candidates = sweep(range, strategy, |_| Err(route_rejection())).expect("sweep");
+            candidates[0].caps()
+        };
+        let flat_caps = caps_at(0.9, PartitionStrategy::Flat);
         assert_eq!(
             flat_caps.effective_block_utilization_cap.to_bits(),
             0.9_f64.to_bits(),
@@ -471,8 +480,7 @@ mod tests {
         );
         assert!(!flat_caps.multilevel_block_margin_applied);
 
-        let quantized_caps =
-            ExactDseResourceCaps::for_strategy(0.57, PartitionStrategy::MultiLevel);
+        let quantized_caps = caps_at(0.57, PartitionStrategy::MultiLevel);
         assert_eq!(
             quantized_caps.effective_block_utilization_cap.to_bits(),
             0.67_f64.to_bits(),
@@ -542,38 +550,25 @@ mod tests {
 
     #[test]
     fn multilevel_block_usage_adapts_in_the_logic_cap_domain() {
-        let caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::MultiLevel);
-        let block_bound = RealizedUtilization {
-            logic: 0.4,
-            block: 0.89,
-        };
-        assert_eq!(
-            block_bound.binding_logic_cap_units(caps),
-            utilization_units(0.79),
-        );
-
-        let flat_caps = ExactDseResourceCaps::for_strategy(0.9, PartitionStrategy::Flat);
-        assert_eq!(
-            block_bound.binding_logic_cap_units(flat_caps),
-            utilization_units(0.89),
-        );
-
-        let mut called = Vec::new();
-        let candidates = sweep(
-            options(0.55, 0.9, 0.05),
-            PartitionStrategy::MultiLevel,
-            |cap| {
+        // The 89% block load binds at 79% logic only for multilevel
+        // placement. Both sweeps then take one further percentage point.
+        for (strategy, step, next) in [
+            (PartitionStrategy::MultiLevel, 0.05, 0.78),
+            (PartitionStrategy::Flat, 0.01, 0.88),
+        ] {
+            let mut called = Vec::new();
+            let candidates = sweep(options(0.55, 0.9, step), strategy, |cap| {
                 called.push(cap);
                 Ok(if called.len() == 1 {
                     placement(0, 40, 89)
                 } else {
                     placement(1, 55, 0)
                 })
-            },
-        )
-        .expect("sweep");
-        assert_eq!(called, vec![0.9, 0.78]);
-        assert_eq!(candidates.len(), 2);
+            })
+            .expect("sweep");
+            assert_eq!(called, vec![0.9, next], "{strategy:?}");
+            assert_eq!(candidates.len(), 2);
+        }
     }
 
     #[test]

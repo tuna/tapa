@@ -25,9 +25,6 @@ use crate::pipeline::plan::route_assignment;
 use crate::solver::{fingerprint::RecordingSolver, CbcSolver, SolveOpts, Solver};
 use crate::xdc;
 
-pub const EXACT_DSE_CAP_SCALE: u32 = 1_000_000_000;
-pub const MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS: u32 = EXACT_DSE_CAP_SCALE / 10;
-
 /// Effective resource limits for one exact DSE candidate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExactDseResourceCaps {
@@ -42,19 +39,6 @@ impl ExactDseResourceCaps {
             logic_utilization_cap: cap,
             effective_block_utilization_cap: cap,
             multilevel_block_margin_applied: false,
-        }
-    }
-
-    pub(crate) fn for_strategy(cap: f64, strategy: PartitionStrategy) -> Self {
-        if strategy != PartitionStrategy::MultiLevel {
-            return Self::uniform(cap);
-        }
-        let scale = f64::from(EXACT_DSE_CAP_SCALE);
-        let margin = f64::from(MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS) / scale;
-        Self {
-            logic_utilization_cap: cap,
-            effective_block_utilization_cap: ((cap + margin).min(1.0) * scale).round() / scale,
-            multilevel_block_margin_applied: true,
         }
     }
 }
