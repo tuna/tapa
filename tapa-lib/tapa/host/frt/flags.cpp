@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 
@@ -29,24 +30,16 @@ DEFINE_string(xocl_bdf, "",
               "XRT device selection");
 DEFINE_string(vrt_bdf, "", "V80 board BDF for VRT execution");
 
-namespace tapa {
-namespace internal {
-namespace frt {
-
+namespace tapa::internal::frt {
 namespace {
 
-void SetEnvIf(const char* name, const std::string& val) {
-  if (!val.empty()) {
-    setenv(name, val.c_str(), 1);
-  }
+// Default flags leave the user's environment intact. Nonzero numbers,
+// including true (1), are forwarded in decimal.
+void SetEnvIf(const char* name, const std::string& value) {
+  if (!value.empty()) setenv(name, value.c_str(), 1);
 }
-
-void SetBoolEnvIf(const char* name, bool val) {
-  // Only set the env var when the flag is true; when false, preserve any
-  // user-provided env var instead of silently clearing it.
-  if (val) {
-    setenv(name, "1", 1);
-  }
+void SetEnvIf(const char* name, uint64_t value) {
+  if (value) setenv(name, std::to_string(value).c_str(), 1);
 }
 
 }  // namespace
@@ -65,20 +58,14 @@ const char* SimulatorFlag() {
 void ForwardFlagsToEnv() {
   SetEnvIf("FRT_VRT_BDF", FLAGS_vrt_bdf);
   SetEnvIf("FRT_XOCL_BDF", FLAGS_xocl_bdf);
-  SetBoolEnvIf("FRT_XSIM_START_GUI", FLAGS_xsim_start_gui);
-  SetBoolEnvIf("FRT_XSIM_SAVE_WAVEFORM", FLAGS_xsim_save_waveform);
+  SetEnvIf("FRT_XSIM_START_GUI", FLAGS_xsim_start_gui);
+  SetEnvIf("FRT_XSIM_SAVE_WAVEFORM", FLAGS_xsim_save_waveform);
   SetEnvIf("FRT_COSIM_WORK_DIR", FLAGS_cosim_work_dir);
-  SetBoolEnvIf("FRT_COSIM_WORK_DIR_PARALLEL", FLAGS_cosim_work_dir_parallel);
-  if (FLAGS_cosim_timeout_seconds != 0) {
-    SetEnvIf("FRT_COSIM_TIMEOUT_SECONDS",
-             std::to_string(FLAGS_cosim_timeout_seconds));
-  }
+  SetEnvIf("FRT_COSIM_WORK_DIR_PARALLEL", FLAGS_cosim_work_dir_parallel);
+  SetEnvIf("FRT_COSIM_TIMEOUT_SECONDS", FLAGS_cosim_timeout_seconds);
   SetEnvIf("FRT_XSIM_PART_NUM", FLAGS_xsim_part_num);
-  SetBoolEnvIf("FRT_COSIM_SETUP_ONLY", FLAGS_cosim_setup_only);
-  SetBoolEnvIf("FRT_COSIM_RESUME_FROM_POST_SIM",
-               FLAGS_cosim_resume_from_post_sim);
+  SetEnvIf("FRT_COSIM_SETUP_ONLY", FLAGS_cosim_setup_only);
+  SetEnvIf("FRT_COSIM_RESUME_FROM_POST_SIM", FLAGS_cosim_resume_from_post_sim);
 }
 
-}  // namespace frt
-}  // namespace internal
-}  // namespace tapa
+}  // namespace tapa::internal::frt
