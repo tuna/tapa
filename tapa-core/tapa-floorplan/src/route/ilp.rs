@@ -210,51 +210,52 @@ pub struct RegisterBudget<'a> {
     pub available: BTreeMap<Cell, u64>,
 }
 
-/// Project the path variables in net order for all budgets and costs.
-fn add_costs(
+/// Give each net one binary choice per path and charge it to each
+/// limited resource. Rows receive terms in net order.
+fn add_paths(
     lp: &mut LpModel,
     nets: &[RouteNet],
     candidates: &Candidates,
-    vars: &[ChoiceRow],
     balance: Option<LpVar>,
-) {
-    let path_terms = |cost: &dyn Fn(u32, &Candidate) -> f64| {
-        let mut expr = LinExpr::new();
-        for ((net, paths), choices) in nets.iter().zip(&candidates.paths).zip(vars) {
-            for (path, var) in paths.iter().zip(choices.vars()) {
-                expr.push(cost(net.width, path), var);
+) -> Vec<ChoiceRow> {
+    let mut rows = vec![LinExpr::new(); candidates.limits.len()];
+    let mut objective = LinExpr::new();
+    let mut vars = Vec::with_capacity(nets.len());
+    for (i, (net, paths)) in nets.iter().zip(&candidates.paths).enumerate() {
+        let choices = add_path_row(lp, i, paths.len());
+        for (path, var) in paths.iter().zip(choices.vars()) {
+            for (expr, &load) in rows.iter_mut().zip(&path.loads) {
+                expr.push(load.as_f64() * f64::from(net.width), var);
+            }
+            if balance.is_none() {
+                let hops = u32::try_from(path.cells.len() - 1).expect("hop count fits u32");
+                objective.push(f64::from(hops), var);
             }
         }
-        expr
-    };
+        vars.push(choices);
+    }
+    add_symmetry_rows(lp, nets, &vars);
     // Registers in slot order, then wires in physical boundary order.
-    for (row, &(limit, capacity)) in candidates.limits.iter().enumerate() {
-        let expr = path_terms(&|width, path| path.loads[row].as_f64() * f64::from(width));
+    for (mut expr, &(limit, capacity)) in rows.into_iter().zip(&candidates.limits) {
         let name = match limit {
             Limit::Registers((x, y)) => format!("slot_{x}_{y}_registers"),
             Limit::Wires(i, ..) => format!("bound_{i}_capacity"),
         };
         let cap = capacity.as_f64();
-        let normalized = match (limit, balance) {
-            (Limit::Wires(i, ..), Some(max)) if capacity != 0 => {
-                let coefficients = expr.terms.iter().copied().chain([(-cap, max)]);
-                Some((i, LinExpr::sum(coefficients)))
+        match (limit, balance) {
+            (Limit::Wires(i, ..), Some(max)) if capacity > 0 => {
+                lp.add_constraint(name, expr.clone(), Comparison::Le, cap);
+                expr.push(-cap, max);
+                lp.add_constraint(format!("bound_{i}"), expr, Comparison::Le, 0.0);
             }
-            _ => None,
-        };
-        lp.add_constraint(name, expr, Comparison::Le, cap);
-        if let Some((i, row)) = normalized {
-            lp.add_constraint(format!("bound_{i}"), row, Comparison::Le, 0.0);
+            _ => lp.add_constraint(name, expr, Comparison::Le, cap),
         }
     }
-    // Balance bounded links by worst utilization. Otherwise minimize hops.
-    lp.set_objective(if let Some(max) = balance {
-        LinExpr::sum([(1.0, max)])
-    } else {
-        path_terms(&|_, path| {
-            f64::from(u32::try_from(path.cells.len() - 1).expect("hop count fits u32"))
-        })
-    });
+    if let Some(max) = balance {
+        objective.push(1.0, max);
+    }
+    lp.set_objective(objective);
+    vars
 }
 
 fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> ChoiceRow {
@@ -330,20 +331,20 @@ fn selected_routes(
 /// Integer accounting is independent of solver tolerances. Use the same
 /// recount on shortest paths to explain an infeasible solve.
 fn overloads<'a>(
-    nets: &'a [RouteNet],
-    routes: impl Iterator<Item = &'a Candidate> + Clone + 'a,
+    nets: &[RouteNet],
+    routes: impl Iterator<Item = &'a Candidate>,
     candidates: &'a Candidates,
 ) -> impl Iterator<Item = (Limit, u128, u128)> + 'a {
-    candidates
-        .limits
-        .iter()
-        .enumerate()
-        .filter_map(move |(row, &(limit, cap))| {
-            let demand = nets
-                .iter()
-                .zip(routes.clone())
-                .map(|(net, path)| u128::from(path.loads[row]) * u128::from(net.width))
-                .sum::<u128>();
+    let mut loads = vec![0u128; candidates.limits.len()];
+    for (net, path) in nets.iter().zip(routes) {
+        for (demand, &units) in loads.iter_mut().zip(&path.loads) {
+            *demand += u128::from(units) * u128::from(net.width);
+        }
+    }
+    loads
+        .into_iter()
+        .zip(&candidates.limits)
+        .filter_map(|(demand, &(limit, cap))| {
             (demand > u128::from(cap)).then_some((limit, demand, u128::from(cap)))
         })
 }
@@ -400,15 +401,7 @@ pub fn route_nets(
         .any(|&(limit, capacity)| matches!(limit, Limit::Wires(..)) && capacity > 0)
         .then(|| lp.add_continuous("max_crossings", 0.0, f64::INFINITY));
 
-    // One binary per candidate path; exactly one per net.
-    let path_vars: Vec<_> = candidates
-        .paths
-        .iter()
-        .enumerate()
-        .map(|(net, paths)| add_path_row(&mut lp, net, paths.len()))
-        .collect();
-    add_symmetry_rows(&mut lp, nets, &path_vars);
-    add_costs(&mut lp, nets, &candidates, &path_vars, max_crossings);
+    let path_vars = add_paths(&mut lp, nets, &candidates, max_crossings);
 
     let mut route_opts = opts.clone();
     route_opts.mip_gap_abs = max_crossings.map(|_| UTILIZATION_MIP_GAP_ABS);
