@@ -435,22 +435,27 @@ impl TaskGraph {
     /// channel independently under its indexed name.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
-        self.frame_lookup(false)(task, port, None)
+        self.frame_lookup()(task, port, None)
     }
 
     /// Build a lookup for repeated [`Self::view_frame`] queries. Reuse each
     /// forwarding chain and index compact arrays by their used channels.
     pub fn indexed_view_frames(&self) -> impl FnMut(&str, &str) -> Option<u32> + '_ {
-        let mut frame = self.frame_lookup(false);
+        let mut frame = self.frame_lookup();
         move |task, port| frame(task, port, None)
     }
 
-    /// A ring also moves whole frames through a leaf's
-    /// `[[tapa::frame(N)]]` stream port. PL views require a frame port.
-    pub(crate) fn frame_lookup(
+    pub(crate) fn frame_lookup(&self) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
+        let mut query = self.frame_index(false);
+        move |task, port, declaration| query(task, port, declaration, &mut None)
+    }
+
+    /// Only a ring can also reach a leaf stream carrying `[[tapa::frame(N)]]`.
+    /// Its first lookup may narrow the remaining lanes to bound channels.
+    fn frame_index(
         &self,
-        leaf_streams: bool,
-    ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
+        ring: bool,
+    ) -> impl FnMut(&str, &str, Option<&Port>, &mut Option<Vec<u32>>) -> Option<u32> + '_ {
         let mut streams = StreamProjection::new(self, BindingPhase::Inspect);
         let mut roots = self.tasks.keys().map(String::as_str).peekable();
         let mut indexes = BTreeMap::new();
@@ -460,7 +465,7 @@ impl TaskGraph {
         let mut resolved = Vec::new();
         let mut path = Vec::new();
         let mut pending = Vec::new();
-        move |task, port, mut declaration| {
+        move |task, port, mut declaration, bound| {
             let mut next = Some((Cow::Borrowed(task), Cow::Borrowed(port)));
             let mut frame = None;
             let mut linear = true;
@@ -483,7 +488,7 @@ impl TaskGraph {
                     continue;
                 };
                 let leaf = def.level == TaskLevel::Lower;
-                if own.cat.is_frames() || (leaf_streams && leaf) {
+                if own.cat.is_frames() || (ring && leaf) {
                     frame = own.frame;
                 } else if !leaf && own.cat.is_stream() {
                     let (base, edges, projected) = links.get_or_insert_with(|| {
@@ -509,6 +514,9 @@ impl TaskGraph {
                         resolved.resize(base + edges.len(), None);
                         (base, edges, changed.is_some())
                     });
+                    if ring && hint.is_some() && bound.is_none() {
+                        *bound = bound_lanes(own, edges);
+                    }
                     let start = edges.partition_point(|(source, ..)| source.as_ref() < port);
                     let mut hits = edges[start..]
                         .iter()
@@ -558,22 +566,31 @@ impl TaskGraph {
         let Some(top) = self.tasks.get(&self.top) else {
             return Vec::new();
         };
-        let mut frame = self.frame_lookup(true);
-        top.ports
-            .iter()
-            .filter(|port| port.ring.is_some())
-            .flat_map(|port| port.stream_names().map(move |lane| (port, lane)))
-            .filter_map(|(port, lane)| {
-                Some(Ring {
-                    input: port.cat.is_input_stream(),
-                    // A PL-less top's argument reaches the AI Engine graph,
-                    // whose PL projection records the frame.
-                    frame: frame(&self.top, &lane, Some(port)).or(port.frame)?,
-                    port: lane.into_owned(),
-                    slots: port.ring?,
-                })
-            })
-            .collect()
+        let mut frame = self.frame_index(true);
+        let mut rings = Vec::new();
+        for port in &top.ports {
+            let Some(slots) = port.ring else { continue };
+            // A leaf has no forwarding edges. Only its annotation applies.
+            if top.level == TaskLevel::Lower && port.frame.is_none() {
+                continue;
+            }
+            let mut names = port.stream_names();
+            let mut bound: Option<Vec<u32>> = None;
+            while let Some(name) = match &mut bound {
+                None => names.next(),
+                Some(lanes) => lanes.pop().map(|i| Cow::Owned(port.indexed_stream(i))),
+            } {
+                if let Some(size) = frame(&self.top, &name, Some(port), &mut bound).or(port.frame) {
+                    rings.push(Ring {
+                        input: port.cat.is_input_stream(),
+                        frame: size,
+                        port: name.into_owned(),
+                        slots,
+                    });
+                }
+            }
+        }
+        rings
     }
 
     /// PL projection instantiates these definitions later. Until then a
@@ -707,6 +724,29 @@ impl TaskGraph {
     }
 }
 
+type ForwardedPort<K> = (K, usize, (K, K));
+
+// A ring with no declared frame needs a binding for every lane. When
+// there are fewer edges than lanes, an unchecked array can have enormous
+// gaps. The first query handles lane zero. Stack the rest in numeric order.
+fn bound_lanes(port: &Port, edges: &[ForwardedPort<Cow<'_, str>>]) -> Option<Vec<u32>> {
+    let n = port.stream_channels()?;
+    if port.frame.is_some() || n as usize <= edges.len() {
+        return None;
+    }
+    let prefix = format!("{}[", port.name);
+    let start = edges.partition_point(|(name, ..)| name.as_ref() < prefix.as_str());
+    let mut used: Vec<_> = edges[start..]
+        .iter()
+        .map_while(|(name, ..)| name.strip_prefix(&prefix))
+        .filter_map(|rest| crate::port::channel_index(rest.strip_suffix(']')?))
+        .filter(|&i| i > 0 && i < n)
+        .collect();
+    used.sort_unstable_by(|a, b| b.cmp(a));
+    used.dedup();
+    Some(used)
+}
+
 impl Port {
     /// AI Engine streams move whole words. An `async_mmap` bridge moves
     /// one element per AXI beat, a power of two of bytes.
@@ -832,10 +872,7 @@ impl<'g> PortBinding<'g> {
 
 impl Task {
     /// Before validation keep the first binding per child in definition order.
-    fn forwarded_ports<'a, K: Ord>(
-        &'a self,
-        keep: impl Fn(&'a str) -> K,
-    ) -> Vec<(K, usize, (K, K))> {
+    fn forwarded_ports<'a, K: Ord>(&'a self, keep: impl Fn(&'a str) -> K) -> Vec<ForwardedPort<K>> {
         let named = || {
             self.arguments()
                 .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))

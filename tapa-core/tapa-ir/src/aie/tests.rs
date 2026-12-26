@@ -1287,6 +1287,17 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
     g.tasks.get_mut("Top").expect("top").ports[0].chan_count = Some(3);
     let error = AiePartition::split(&g, TopFrames::Rings).expect_err("missing ring lane");
     assert!(error.0.contains("src[2]"), "{error}");
+
+    // Inspection still lists the bound rings beyond a gap, in lane order.
+    let mut bound = g.rings();
+    let top = g.tasks.get_mut("Top").expect("top");
+    top.ports[0].chan_count = Some(u32::MAX);
+    let last = "src[4294967294]";
+    top.tasks.get_mut("First").expect("first")[0]
+        .args
+        .insert("in".into(), Arg::named(last, Istream));
+    bound[1].port = last.into();
+    assert_eq!(g.rings(), bound);
 }
 
 #[test]
