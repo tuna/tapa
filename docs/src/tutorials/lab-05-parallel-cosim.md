@@ -1,108 +1,110 @@
-# Lab 5: Parallel RTL Emulation
+<a id="lab-5-parallel-rtl-emulation"></a>
 
-**Goal:** Compile kernel modules to RTL and simulate them concurrently while
-software-modeled queues carry data between them.
+# Lab 5 — Parallel RTL emulation
 
-**Prerequisites:** [Lab 1: Vector Addition](lab-01-vadd.md) and [Fast Hardware Simulation](../howto/fast-cosim.md).
+Check one stage of a matrix multiplier in RTL while its neighbors run
+in C++. Then add the other RTL kernels. You need a repository checkout,
+[Vitis HLS and Vivado](../start/full-compilation.md#what-you-need), and
+a working [fast cosimulation](../howto/fast-cosim.md) environment.
 
-After this lab you will understand how to use `tapa::executable` to assign
-per-kernel RTL targets, compile each kernel to its own archive, run the
-simulations in parallel, and prevent work-directory collisions.
+<a id="step-1-write-the-kernels"></a>
 
-The [Parallel RTL Emulation](../howto/parallel-rtl-emulation.md) guide covers
-the concept, the accuracy limits of the shared-memory queues, the
-`tapa::executable` API, and the runtime flags. This lab walks the same flow
-through the Cannon matrix-multiply fixture in
-`tests/functional/parallel-emulation/`.
+## Step 1 — Run the software graph
 
----
-
-## Step 1: Write the kernels
-
-Each kernel is a plain TAPA task function. The Cannon example uses three
-kernel functions — `Scatter`, `ProcElem`, and `Gather` — all in one source
-file:
-
-```cpp
-// Distribute matrix rows into per-PE stream arrays
-void Scatter(tapa::mmap<const beat_t> matrix,
-             tapa::ostreams<float, p * p>& block) { ... }
-
-// Each PE computes its sub-matrix tile
-void ProcElem(tapa::istream<float>& a_fifo, tapa::istream<float>& b_fifo,
-              tapa::ostream<float>& c_fifo, ...) { ... }
-
-// Collect PE results into the output matrix
-void Gather(tapa::mmap<beat_t> matrix,
-            tapa::istreams<float, p * p>& block) { ... }
-```
-
-`beat_t`, declared in `cannon.h` as `tapa::vec_t<float, 16>`, is a 512-bit
-memory beat, so each memory access moves 16 floats.
-
-The top-level function declares the shared streams and gives each kernel its
-own bitstream flag wrapped in `tapa::executable`:
-
-```cpp
-DEFINE_string(scatter_bitstream, "", "RTL archive for Scatter; empty = software simulation");
-DEFINE_string(proc_elem_bitstream, "", "RTL archive for ProcElem; empty = software simulation");
-DEFINE_string(gather_bitstream, "", "RTL archive for Gather; empty = software simulation");
-
-void Cannon(tapa::mmap<const beat_t> a_vec, tapa::mmap<const beat_t> b_vec,
-            tapa::mmap<beat_t> c_vec, uint64_t n) {
-  tapa::streams<float, p * p> a("a"), b("b"), c("c");
-  // ... inter-PE streams ...
-
-  tapa::task()
-      .invoke(Scatter, tapa::executable(FLAGS_scatter_bitstream), a_vec, a)
-      .invoke(Scatter, tapa::executable(FLAGS_scatter_bitstream), b_vec, b)
-      .invoke(ProcElem, tapa::executable(FLAGS_proc_elem_bitstream), a, b, c, ...)
-      // ... more ProcElem instances ...
-      .invoke(Gather, tapa::executable(FLAGS_gather_bitstream), c_vec, c);
-}
-```
-
-When a `FLAGS_*_bitstream` flag is empty, that invocation falls back to
-software simulation automatically, so you can bring up one kernel at a time.
-
----
-
-## Step 2: Compile each kernel separately
-
-Compile each function with `xilinx-hls` into its own ZIP archive and work
-directory. The [compile
-commands](../howto/parallel-rtl-emulation.md#compiling-each-kernel) are in
-the guide, along with the reason the default `xilinx-vitis` target rejects
-these leaf-top kernels.
-
----
-
-## Step 3: Run parallel emulation
-
-Build the host from `tests/functional/parallel-emulation/`, then pass all
-three ZIP files to it. The cosim processes start concurrently:
+From the repository root, build the
+[parallel version of Cannon](https://github.com/tuna/tapa/tree/main/tests/functional/parallel-emulation).
+It shares its host and header with the small Cannon example but has a
+different kernel source.
 
 ```bash
+cd tests/functional/parallel-emulation
 tapa g++ -- cannon.cpp ../../apps/cannon/cannon-host.cpp -o cannon-host
-./cannon-host \
-    --scatter_bitstream=scatter.zip \
-    --proc_elem_bitstream=proc-elem.zip \
-    --gather_bitstream=gather.zip
+./cannon-host
 ```
 
-When you retain artifacts with `-cosim_work_dir`, add
-`-cosim_work_dir_parallel` so the per-kernel processes do not collide — see
-[Work directory](../howto/parallel-rtl-emulation.md#work-directory). The
-guide's [concurrency
-notes](../howto/parallel-rtl-emulation.md#controlling-host-side-concurrency)
-explain why `TAPA_CONCURRENCY=1` simplifies scheduling without capping the
-number of live simulators.
+Check for `PASS!`. In `cannon.cpp`, find `Cannon` and count the
+invocations for the default 2 × 2 grid.
 
----
+| Kernel | Instances | Job |
+|---|---|---|
+| `Scatter` | 2 | Read the input matrices in 512-bit beats of 16 floats and distribute their blocks. |
+| `ProcElem` | 4 | Exchange input tiles and compute the four result blocks. |
+| `Gather` | 1 | Collect output blocks and write the matrix back to memory. |
 
-## Step 4: Verify
+Look at the second argument in the last call.
 
-A successful run prints the application's correctness result (e.g., `PASS!`)
-after all simulation processes finish. Diagnose failures the same way as
-single-kernel cosim: add `-cosim_work_dir` and `-xsim_save_waveform` to
-inspect per-kernel waveforms.
+```cpp
+.invoke(Gather, tapa::executable(FLAGS_gather_bitstream), c_vec, c)
+```
+
+An empty path selects software for that instance. A path to a compiled
+kernel selects RTL emulation. The top orchestration stays in the host.
+
+<a id="step-2-compile-each-kernel-separately"></a>
+
+## Step 2 — Substitute one RTL kernel
+
+Compile `Gather` first because the graph has only one instance. Each of
+the three kernels is a leaf task. The `xilinx-hls` target accepts a leaf
+as the top and produces a ZIP archive.
+
+```bash
+tapa -w work.out/gather compile --target xilinx-hls \
+  --top Gather --part-num xcu55c-fsvh2892-2L-e \
+  --clock-period 3.33 -f cannon.cpp -o gather.zip
+./cannon-host --gather_bitstream=gather.zip
+```
+
+Expect a simulator launch followed by the same matrix check. If it fails,
+compare the first output block with the software run before adding more
+simulators.
+
+<a id="step-3-run-parallel-emulation"></a>
+
+## Step 3 — Add the other two kernel types
+
+Use a different compiler work directory for each top. One archive serves
+all instances of that kernel.
+
+```bash
+tapa -w work.out/scatter compile --target xilinx-hls \
+  --top Scatter --part-num xcu55c-fsvh2892-2L-e \
+  --clock-period 3.33 -f cannon.cpp -o scatter.zip
+
+tapa -w work.out/proc-elem compile --target xilinx-hls \
+  --top ProcElem --part-num xcu55c-fsvh2892-2L-e \
+  --clock-period 3.33 -f cannon.cpp -o proc-elem.zip
+```
+
+The full run starts **seven** simultaneous simulations for the default
+grid. On a smaller machine, leave one or more flags out. Each omitted
+kernel type stays in software.
+
+```bash
+./cannon-host \
+  --scatter_bitstream=scatter.zip \
+  --proc_elem_bitstream=proc-elem.zip \
+  --gather_bitstream=gather.zip \
+  -cosim_work_dir ./cosim_work -cosim_work_dir_parallel
+```
+
+<a id="step-4-verify"></a>
+
+## Step 4 — Verify the result
+
+Look for `PASS!` and inspect `cosim_work/`. Each simulated instance
+should have a separate directory. The compiler uses **three** work
+directories, one per kernel type. The runtime needs **seven**, one per
+instance. Keep `-cosim_work_dir_parallel` when saving results from a
+multi-instance run.
+
+- **Memory pressure** — omit the processing-element flag first. It removes
+  four simulations. `TAPA_CONCURRENCY=1` affects host scheduling only.
+- **Mismatch** — narrow the failure to one kernel type and use
+  `-xsim_save_waveform` to [inspect the RTL](../troubleshoot/cosim-issues.md).
+- **Timing questions** — each simulator models its own RTL. The queues
+  between them live in shared memory, so this experiment cannot establish
+  the cycle count of the whole design.
+
+The [parallel emulation guide](../howto/parallel-rtl-emulation.md) covers
+the runtime API and how to apply this pattern to your own design.

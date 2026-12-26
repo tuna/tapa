@@ -1,68 +1,100 @@
-# Your First Run
+<a id="your-first-run"></a>
 
-Run your first TAPA software simulation without FPGA hardware.
+# Run vector addition
 
-## When to use this
+Build a complete TAPA program, check its output and inspect the task
+graph. Everything on this page runs on a Linux CPU.
 
-Use this guide when you are learning TAPA for the first time, or when you
-want to quickly verify a design's correctness without synthesizing RTL or
-running on physical hardware.
+<a id="when-to-use-this"></a>
 
 ## What you need
 
-- TAPA installed — see [Installation](installation.md)
-- `g++` 7.5.0 or newer (check with `g++ --version`)
-- The vadd example files: [`vadd.cpp`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd.cpp),
-  [`vadd.h`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd.h), and
-  [`vadd-host.cpp`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd-host.cpp).
-  Place all three in one directory and run the commands below there.
+[Install TAPA](installation.md) and make sure `tapa --version` and
+`g++ --version` work in this terminal. Start in a directory where you can
+create a new `vadd` folder.
 
-## Commands
+## Get the example
 
-Compile the kernel and host code together using the `tapa g++` wrapper, then
-run the resulting binary with no arguments to trigger software simulation:
+```bash
+curl -fsSLO https://tapa.build/examples/vadd.tar.gz
+tar -xzf vadd.tar.gz
+cd vadd
+```
+
+If you already have the [repository](https://github.com/tuna/tapa), use
+`cd tests/apps/vadd` from its root instead. These three files work together.
+
+| File | Responsibility |
+|---|---|
+| [`vadd.cpp`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd.cpp) | Defines the `VecAdd` kernel, its tasks and the streams between them |
+| [`vadd.h`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd.h) | Declares the kernel interface for both C++ files |
+| [`vadd-host.cpp`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/vadd-host.cpp) | Fills two vectors, calls the kernel and checks every result |
+
+<a id="commands"></a>
+
+## Build and run
 
 ```bash
 tapa g++ -- vadd.cpp vadd-host.cpp -o vadd
-./vadd
+./vadd 1000
 ```
 
-```admonish note
-`tapa g++` is a wrapper around the GNU C++ compiler that automatically
-includes the necessary TAPA headers and libraries. It prints the underlying
-`g++` command it invokes for reference.
-
-Pass both the kernel file (`vadd.cpp`) and the host file (`vadd-host.cpp`) in
-the same command so the compiler builds the complete software-simulation
-program. The kernel also includes `vadd.h`, which must be in the same
-directory.
-```
+`tapa g++` supplies TAPA's headers and libraries. The `--` separates
+TAPA options from the arguments passed to `g++`. Build **both** C++ files
+for simulation. Here `1000` is the number of elements to add.
 
 ## Expected output
 
-```
-WARNING: Logging before InitGoogleLogging() is written to STDERR
-I... task.h:...] running software simulation with TAPA library
-kernel time: 0.0032 s
+Look for these two lines among the compiler command, log messages and timing.
+
+```text
+running software simulation with TAPA library
 PASS!
 ```
 
-Timestamps, source line numbers, and the kernel time vary per run — only the
-`running software simulation` line and `PASS!` matter. The leading `WARNING:`
-line comes from glog and is harmless.
+A warning about logging before `InitGoogleLogging()` is harmless here.
+The running time varies with the machine and workload.
 
 ## What this proves
 
-The `PASS!` line confirms the vector addition produced correct results. The
-`running software simulation` line shows that TAPA executed the kernel on the
-CPU using its coroutine-based software simulator — no FPGA or Xilinx tools
-were involved.
+The host passes an empty bitstream path to `tapa::invoke`, selecting the
+CPU simulator. The host fills `a[i] = i` and `b[i] = 2*i`. It prints
+`PASS!` only if every output matches `a[i] + b[i]`.
+This checks the C++ result. RTL behavior and the achievable clock need
+separate checks.
+
+## Inspect the graph
+
+Give the compiler just the kernel and the name of its top task.
+
+```bash
+tapa analyze --top VecAdd -f vadd.cpp
+ls work.out/tapa.json
+```
+
+Open `work.out/tapa.json` and look for `VecAdd`. There are **four task
+instances** from **three leaf functions**. Two readers run the same
+function on different inputs. Each feeds one input of `Add`, which feeds
+the writer.
+
+```text
+Mmap2Stream(a) ── a_q ──┐
+                       Add ── c_q ── Stream2Mmap(c)
+Mmap2Stream(b) ── b_q ──┘
+```
+
+All four tasks can make progress concurrently. The streams determine
+when data can move. [Lab 1](../tutorials/lab-01-vadd.md) walks through
+each function.
 
 ## If something goes wrong
 
-If the build fails, the binary hangs, or the output shows `FAIL!`, see
-[Your First Debug Cycle](first-debug.md).
+- **`tapa: command not found`** — [check your shell's path](installation.md#verify-installation).
+- **Missing `vadd.h` or `main`** — check the working directory and pass
+  both C++ files to `tapa g++`.
+- **`FAIL!` or a hang** — [inspect the data in each stream](first-debug.md).
 
 ## Next step
 
-[The Programming Model](../concepts/programming-model.md)
+[Trace a four-element run](first-debug.md) or
+[compile the kernel to RTL](full-compilation.md).
