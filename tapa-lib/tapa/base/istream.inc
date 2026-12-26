@@ -57,6 +57,8 @@ TAPA_FUNC void read(U* dst, int n) {
   TAPA_PRAGMA(HLS inline)
 #if defined(TAPA_HOST_STREAM_)
   internal::check_bulk_count<T, U>(n);
+#elif defined(TAPA_AIE_FRAME_)
+  if (cursor_.template copy_values<T>(dst, n)) return;
 #endif
   internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
 }

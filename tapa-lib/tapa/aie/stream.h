@@ -413,16 +413,10 @@ class iframe {
     cursor_.advance_element(internal::aie::kWords<T>);
     return value;
   }
-  TAPA_AIE_INLINE iframe& operator>>(T& value) {
-    value = read();
-    return *this;
-  }
-  template <typename U>
-  TAPA_AIE_INLINE void read(U* dst, int n) {
-    if (!cursor_.template copy_values<T>(dst, n)) {
-      internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
-    }
-  }
+
+#define TAPA_AIE_FRAME_
+#include "tapa/base/istream.inc"
+
   // A final frame may be padded; unread padding is discarded on release.
   ~iframe() {
     if (cursor_.pos_ != 0) cursor_.buf_.release();
@@ -444,16 +438,10 @@ class oframe {
     internal::aie::elem_io<T>::store(cursor_.ptr_, value);
     cursor_.advance_element(internal::aie::kWords<T>);
   }
-  TAPA_AIE_INLINE oframe& operator<<(const T& value) {
-    write(value);
-    return *this;
-  }
-  template <typename U>
-  TAPA_AIE_INLINE void write(const U* src, int n) {
-    if (!cursor_.template copy_values<T>(src, n)) {
-      internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
-    }
-  }
+
+#include "tapa/base/ostream.inc"
+#undef TAPA_AIE_FRAME_
+
   // Zero-pad and release any final partial frame.
   ~oframe() {
     if (cursor_.pos_ != 0) {
