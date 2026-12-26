@@ -140,19 +140,18 @@ fn unchanged_args(args: &[ArgSpec]) -> impl Iterator<Item = &ArgSpec> {
 /// The three control registers of each frame ring, keyed by memory argument ID.
 ///
 /// TAPA appends a triple per ring after all user arguments. Verify each triple
-/// against the earlier names before accepting an escaped spelling. A user may
-/// have taken even all three natural names.
+/// against the earlier names before accepting an escaped spelling. The
+/// matched registers form a contiguous suffix in argument ID order.
 pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
     if !args.iter().any(|arg| arg.name.ends_with(RING_SHAPE_SUFFIX)) {
         return HashMap::new();
     }
     // A typed user mmap keeps its arguments even when they have the
-    // names and widths of ring controls. Older kernels use pointer types.
-    let memories = args.iter().filter(|arg| {
+    // names and widths of ring controls. Rings use pointer types.
+    let mut owners = args.iter().rev().filter(|arg| {
         matches!(arg.kind, ArgKind::Mmap { .. })
             && !(arg.host_type.starts_with("tapa::mmap<") && arg.host_type.ends_with('>'))
     });
-    let mut owners = memories.clone().rev();
     let mut rings = HashMap::new();
     let first = args_by_name(unchanged_args(args));
     let mut names = ControlNames::new(first.keys().copied());
@@ -172,22 +171,6 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
             break;
         };
         rings.insert(owner.id, registers.each_ref());
-    }
-
-    // Older or hand-written kernels can put canonical registers out of order.
-    let scalars = args
-        .iter()
-        .filter(|arg| matches!(arg.kind, ArgKind::Scalar { .. }));
-    let by_name = std::cell::LazyCell::new(|| args_by_name(scalars));
-    for arg in memories {
-        let std::collections::hash_map::Entry::Vacant(slot) = rings.entry(arg.id) else {
-            continue;
-        };
-        let registers = tapa_ir::ring_registers(&arg.name)
-            .map(|register| by_name.get(register.name.as_str()).copied());
-        if let [Some(host), Some(kernel), Some(shape)] = registers {
-            slot.insert([host, kernel, shape]);
-        }
     }
     rings
 }

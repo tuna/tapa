@@ -14,7 +14,7 @@ use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
 use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -150,17 +150,17 @@ impl XrtDevice {
             rings: Vec::with_capacity(ring_args.len()),
             execution_state: ExecutionState::Idle,
         };
-        let mut hidden = HashSet::new();
+        let mut user_args = meta.args.len();
         for arg in &meta.args {
             let Some(&registers) = ring_args.get(&arg.id) else {
                 continue;
             };
-            hidden.extend(registers.map(|reg| reg.id));
+            user_args -= registers.len();
             let ring = XrtRing::open(&this.kernel, &this.run, arg, registers)?;
             this.rings.push(ring);
         }
         this.args = meta.args;
-        this.args.retain(|arg| !hidden.contains(&arg.id));
+        this.args.truncate(user_args);
         if let Some(graph) = parse_aie_graph(bytes)? {
             let control = if meta.aie_pl_control {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)

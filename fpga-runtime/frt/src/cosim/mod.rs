@@ -650,7 +650,7 @@ impl Device for CosimDevice {
 mod tests {
     use super::*;
     use crate::device::BufferAccess;
-    use frt_cosim::metadata::{ArgKind, ArgSpec, Mode, StreamDir, StreamProtocol};
+    use frt_cosim::metadata::{ring_args, ArgKind, ArgSpec, Mode, StreamDir, StreamProtocol};
     use std::collections::HashMap;
     use std::process::{Child, Command};
     use std::time::Duration;
@@ -974,8 +974,8 @@ mod tests {
         assert!(dev.is_finished().expect("idle finish should mark finished"));
     }
 
-    fn device_with_output_ring(sleep_seconds: f32) -> CosimDevice {
-        let mut spec = kernel(vec![buf0()]);
+    fn output_ring() -> KernelSpec {
+        let mut spec = KernelSpec::new("top".into(), Mode::Vitis, vec![buf0()]);
         spec.rings.push((
             0,
             tapa_ir::Ring {
@@ -985,56 +985,56 @@ mod tests {
                 slots: 2,
             },
         ));
+        append_controls(&mut spec, "");
+        spec
+    }
+
+    fn append_controls(spec: &mut KernelSpec, suffix: &str) {
         for (reg, offset) in tapa_ir::ring_registers("buf0")
             .into_iter()
             .zip([16, 20, 24])
         {
-            spec.scalar_register_map
-                .insert(reg.name.to_lowercase(), offset);
+            let name = format!("{}{suffix}", reg.name);
+            spec.scalar_register_map.insert(name.clone(), offset);
+            let id = u32::try_from(spec.args.len()).unwrap();
+            spec.args
+                .push(ArgSpec::new(id, name, ArgKind::Scalar { width: reg.bits }));
         }
-        device(spec, sleep_seconds)
     }
 
     /// A complete triple of user scalars can precede the generated controls.
     /// Only the appended controls belong to the XRT and cosim pumps.
     #[test]
     fn ring_controls_skip_scalar_collisions() {
-        let mut dev = device_with_output_ring(0.01);
-        let spec = &mut dev.spec;
-        let mut append = |suffix: &str| {
-            for reg in tapa_ir::ring_registers("buf0") {
-                let id = u32::try_from(spec.args.len()).unwrap();
-                let name = format!("{}{suffix}", reg.name);
-                spec.args
-                    .push(ArgSpec::new(id, name, ArgKind::Scalar { width: reg.bits }));
-            }
-        };
-        append("");
-        append("_tapa");
-        let registers = frt_cosim::metadata::ring_args(&spec.args);
+        let spec = &mut output_ring();
+        // Ordinary scalars can have all three names in a different order.
+        spec.args[1].name = "buf0_kernel_frames".into();
+        spec.args[2].name = "buf0_host_frames".into();
+        assert!(ring_args(&spec.args).is_empty());
+        assert!(CosimRing::of(spec).is_err());
+
+        spec.scalar_register_map.clear();
+        append_controls(spec, "_tapa");
+        let registers = ring_args(&spec.args);
         assert_eq!(registers[&0].map(|arg| arg.id), [4, 5, 6]);
-        spec.scalar_register_map = HashMap::from([
-            ("buf0_host_frames_tapa".into(), 0x48),
-            ("buf0_kernel_frames_tapa".into(), 0x50),
-        ]);
         CosimRing::of(spec).expect("use the generated counters");
 
         // An ordinary mmap can be followed by precisely these scalars.
         spec.args[0].host_type = "tapa::mmap<unsigned>".into();
-        assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());
+        assert!(ring_args(&spec.args).is_empty());
         spec.args[0].host_type = "unsigned*".into();
         // A stream can also claim the natural shape name.
         spec.args[3] = fifo(3, "buf0_ring_shape", 2, StreamDir::In);
         CosimRing::of(spec).expect("stream forces the shape suffix");
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
-        assert!(frt_cosim::metadata::ring_args(&spec.args).is_empty());
+        assert!(ring_args(&spec.args).is_empty());
     }
 
     #[test]
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;
-        let mut dev = device_with_output_ring(0.01);
+        let mut dev = device(output_ring(), 0.01);
         dev.spec.args.push(ArgSpec { id: 7, ..buf0() });
         let path = dev.ctx.buffers["buf0"].path().to_owned();
         for index in [0, 7] {
@@ -1051,7 +1051,7 @@ mod tests {
     fn a_stalled_register_reply_after_done_cannot_block_host_polling() {
         use frt_shm::SharedMemoryQueue;
 
-        let mut dev = device_with_output_ring(30.0);
+        let mut dev = device(output_ring(), 30.0);
         let control = dev.ctx.control.clone().expect("control");
         let entry = control.entry();
         let requests = SharedMemoryQueue::open(&entry.requests).expect("requests");

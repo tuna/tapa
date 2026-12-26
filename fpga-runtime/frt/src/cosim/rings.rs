@@ -62,12 +62,9 @@ impl CosimRing {
             .map(|(id, ring)| {
                 let arg = crate::device::argument(&spec.args, *id)
                     .ok_or_else(|| missing(&ring.port, "argument"))?;
-                let [host, kernel, _] = tapa_ir::ring_registers(&arg.name);
-                let (host, kernel) = registers
+                let [host, kernel, _] = registers
                     .get(id)
-                    .map_or((&host.name, &kernel.name), |[host, kernel, _]| {
-                        (&host.name, &kernel.name)
-                    });
+                    .ok_or_else(|| missing(&ring.port, "appended control registers"))?;
                 let offset = |name: &str| {
                     spec.scalar_register_map
                         .get(name)
@@ -77,7 +74,7 @@ impl CosimRing {
                 };
                 Ok(Self {
                     name: arg.name.clone(),
-                    layout: RingLayout::new(arg, ring, offset(host)?, offset(kernel)?)?,
+                    layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
                     path: None,
                 })
             })
