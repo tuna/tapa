@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use tapa_ir::port::{rtl_identifier, sanitize_array_name};
+use tapa_ir::port::{rtl_identifier, sanitize_array_name, ControlNames};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
@@ -14,8 +14,8 @@ use tapa_ir::{
 };
 
 use crate::graph::floor_graph::{
-    CoLocatedInstance, ControlInterface, ExpectedMemoryEndpoint, GraphError, MemoryInterface,
-    Vertex, CONTROL_S_AXI_INSTANCE,
+    CoLocatedInstance, ControlInterface, GraphError, MemoryInterface, Vertex,
+    CONTROL_S_AXI_INSTANCE,
 };
 
 /// Reserve every generated RTL name and attach each co-located instance
@@ -24,9 +24,10 @@ pub(super) fn generated_aliases(
     top: &tapa_ir::Task,
     vertices: &[Vertex],
     fifo_aliases: &[CoLocatedInstance],
-    interfaces: &[(&MemoryInterface, ExpectedMemoryEndpoint)],
+    interfaces: &[MemoryBinding<'_>],
     control: Option<ControlInterface>,
     occurrences: &[TaskOccurrence],
+    names: &ControlNames<'_>,
 ) -> Result<Vec<CoLocatedInstance>, GraphError> {
     let mut occupied = OccupiedNames::declared(top, vertices, fifo_aliases)?;
     let mut aliases = Vec::new();
@@ -37,10 +38,10 @@ pub(super) fn generated_aliases(
             apart_from: None,
         });
     };
-    let controls = top.control_names();
-    for &(interface, expected) in interfaces {
+    for binding in interfaces {
+        let interface = binding.interface;
         let port = &interface.endpoint.top_port;
-        let bus = controls.memory(port);
+        let bus = names.memory(port);
         for (channel, _) in interface.channel_widths.enabled_channels() {
             occupied.claim(
                 channel.pipeline_instance_name(&bus),
@@ -50,7 +51,7 @@ pub(super) fn generated_aliases(
         if let Some(bridge) = interface.bridge_instance.as_deref() {
             // A bridge's local FIFO stays with the leaf. Only AXI crosses.
             occupied.claim(bridge, NameOwner::Bridge(port))?;
-            alias(bridge.to_owned(), expected.task_vertex);
+            alias(bridge.to_owned(), binding.task_vertex);
         }
     }
 
@@ -222,11 +223,18 @@ impl NameOwner<'_> {
     }
 }
 
+/// One physical interface and its unique owner in the placement graph.
+pub(super) struct MemoryBinding<'a> {
+    pub interface: &'a MemoryInterface,
+    pub task_vertex: usize,
+    category: tapa_ir::ArgCategory,
+}
+
 pub(super) fn validate_bus(
-    interface: &MemoryInterface,
-    expected: ExpectedMemoryEndpoint,
-    controls: &tapa_ir::port::ControlNames<'_>,
+    binding: &MemoryBinding<'_>,
+    names: &ControlNames<'_>,
 ) -> Result<(), GraphError> {
+    let interface = binding.interface;
     let AxiEndpoint {
         instance,
         port,
@@ -237,12 +245,12 @@ pub(super) fn validate_bus(
         detail,
     };
     if let Some(actual) = &interface.bridge_instance {
-        if expected.child_category != tapa_ir::ArgCategory::AsyncMmap {
+        if binding.category != tapa_ir::ArgCategory::AsyncMmap {
             return Err(unsupported(format!(
                 "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
             )));
         }
-        let stable = async_mmap_bridge_instance_name(&controls.memory(top_port));
+        let stable = async_mmap_bridge_instance_name(&names.memory(top_port));
         if *actual != stable {
             return Err(unsupported(format!(
                 "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
@@ -275,26 +283,19 @@ pub(super) fn validate_bus(
 /// Pair every physical interface with one declared endpoint before
 /// checking bus shapes or materializing placement vertices.
 pub(super) fn matched_memory_interfaces<'a, 'g>(
-    bindings: impl Iterator<Item = (usize, &'g Vertex, PortBinding<'g>)>,
+    bindings: impl Iterator<Item = (usize, &'g str, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
-) -> Result<Vec<(&'a MemoryInterface, ExpectedMemoryEndpoint)>, GraphError> {
-    let mut expected = Vec::new();
-    for (task_vertex, vertex, binding) in bindings {
-        let top = top_memory_port(&vertex.name, binding)?;
-        let child_category = binding.argument.cat;
-        let owner = ExpectedMemoryEndpoint {
-            task_vertex,
-            child_category,
-        };
-        expected.push((vertex.name.as_str(), binding.port_name, top, owner));
+) -> Result<Vec<MemoryBinding<'a>>, GraphError> {
+    let mut expected = Vec::with_capacity(memory.len());
+    for (task_vertex, instance, binding) in bindings {
+        let top = top_memory_port(instance, binding)?;
+        let port = binding.port_name;
+        let category = binding.argument.cat;
+        expected.push((instance, port, top, task_vertex, category));
     }
-    // A stable grouping retains declaration order for the diagnostic.
-    // Only a shared memory needs a printable list of users.
-    expected.sort_by_key(|&(_, _, top, _)| top);
-    if let Some(shared) = expected
-        .chunk_by(|a, b| a.2 == b.2)
-        .find(|group| group.len() > 1)
-    {
+    // Keep declaration order for the first shared port's diagnostic.
+    expected.sort_by_key(|&(_, _, top, ..)| top);
+    if let Some(shared) = expected.chunk_by(|a, b| a.2 == b.2).find(|g| g.len() > 1) {
         let users = shared
             .iter()
             .map(|(instance, port, ..)| format!("{instance}.{port}"))
@@ -305,24 +306,20 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         });
     }
     // Restore AxiEndpoint order before checking and materializing nets.
-    expected.sort_unstable_by_key(|&(instance, port, top, _)| (instance, port, top));
+    expected.sort_unstable_by_key(|&(instance, port, top, ..)| (instance, port, top));
     let mut provided = BTreeMap::new();
     for interface in memory {
-        let AxiEndpoint {
-            instance,
-            port,
-            top_port,
-        } = &interface.endpoint;
-        let key = (instance.as_str(), port.as_str(), top_port.as_str());
+        let ep = &interface.endpoint;
+        let key = (ep.instance.as_str(), ep.port.as_str(), ep.top_port.as_str());
         if provided.insert(key, interface).is_some() {
             return Err(GraphError::DuplicateMemoryInterface {
-                instance: instance.clone(),
-                port: port.clone(),
+                instance: ep.instance.clone(),
+                port: ep.port.clone(),
             });
         }
     }
     let mut matched = Vec::with_capacity(expected.len());
-    for (instance, port, top_port, binding) in expected {
+    for (instance, port, top_port, task_vertex, category) in expected {
         let Some(interface) = provided.remove(&(instance, port, top_port)) else {
             return Err(GraphError::MissingMemoryInterface {
                 instance: instance.to_owned(),
@@ -330,7 +327,11 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
                 top_port: top_port.to_owned(),
             });
         };
-        matched.push((interface, binding));
+        matched.push(MemoryBinding {
+            interface,
+            task_vertex,
+            category,
+        });
     }
     if let Some(interface) = provided.into_values().next() {
         let endpoint = &interface.endpoint;

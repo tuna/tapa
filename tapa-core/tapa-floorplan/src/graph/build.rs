@@ -13,11 +13,11 @@ use tapa_ir::{
 
 use crate::graph::floor_graph::{
     handshake_payload_width, ram_area, stream_storage_area, AxiNet, CoLocatedInstance,
-    ControlInterface, ControlNet, ExpectedMemoryEndpoint, FloorGraph, GraphError, MemoryInterface,
-    PlacementEdge, Stream, Vertex,
+    ControlInterface, ControlNet, FloorGraph, GraphError, MemoryInterface, PlacementEdge, Stream,
+    Vertex,
 };
 
-use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus};
+use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus, MemoryBinding};
 
 /// Share declaration lookups across stream, memory and control connections.
 struct FloorGraphBuilder<'g> {
@@ -69,10 +69,11 @@ pub fn build_with_scopes(
         .map(|raw @ ((def, index, _), ..)| {
             let binding = builder.ports.binding(&flat.top, raw);
             let id = builder.task_vertices[def].start + index;
-            (id, &builder.vertices[id], binding)
+            (id, builder.vertices[id].name.as_str(), binding)
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
-    let axi_nets = builder.add_memory_interfaces(&interfaces, banks)?;
+    let names = top.control_names();
+    let axi_nets = builder.add_memory_interfaces(&interfaces, banks, &names)?;
     let aliases = generated_aliases(
         top,
         &builder.vertices,
@@ -80,6 +81,7 @@ pub fn build_with_scopes(
         &interfaces,
         control,
         occurrences,
+        &names,
     )?;
     builder.co_located.extend(aliases);
     let control_nets = if control.is_some() {
@@ -240,21 +242,23 @@ impl FloorGraphBuilder<'_> {
     /// Expand fabric interfaces into bank terminals and directed AXI nets.
     fn add_memory_interfaces(
         &mut self,
-        interfaces: &[(&MemoryInterface, ExpectedMemoryEndpoint)],
+        interfaces: &[MemoryBinding<'_>],
         mut banks: BTreeMap<MemoryBank, BankPlacement>,
+        names: &tapa_ir::port::ControlNames<'_>,
     ) -> Result<Vec<AxiNet>, GraphError> {
         let mut count = 0;
-        let controls = self.top.control_names();
-        for &(interface, expected) in interfaces {
-            validate_bus(interface, expected, &controls)?;
+        for binding in interfaces {
+            validate_bus(binding, names)?;
+            let interface = binding.interface;
             if matches!(banks[&interface.bank], BankPlacement::Fabric(_)) {
                 count += interface.channel_widths.enabled_channels().count();
             }
         }
         let mut nets = Vec::with_capacity(count);
-        for &(interface, expected) in interfaces {
+        for binding in interfaces {
+            let interface = binding.interface;
+            let task_vertex = binding.task_vertex;
             let endpoint = &interface.endpoint;
-            let task_vertex = expected.task_vertex;
             let BankPlacement::Fabric(terminal) =
                 banks.get_mut(&interface.bank).expect("validated bank")
             else {

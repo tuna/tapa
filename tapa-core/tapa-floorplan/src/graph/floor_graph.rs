@@ -26,12 +26,6 @@ pub struct MemoryInterface {
     pub bridge_instance: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExpectedMemoryEndpoint {
-    pub task_vertex: usize,
-    pub child_category: tapa_ir::ArgCategory,
-}
-
 /// Opt-in metadata for the transient distributed-control planning graph.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInterface {
