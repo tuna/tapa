@@ -75,12 +75,7 @@ fn pack_aie_zip(
     partition: &tapa_ir::AiePartition,
 ) -> Result<()> {
     let libadf = crate::aie::dir(&ctx.work_dir, "hw").join("libadf.a");
-    if !libadf.is_file() {
-        return Err(CliError::MissingState {
-            name: "AI Engine graph (run `tapa synth`)".to_string(),
-            path: libadf.into(),
-        });
-    }
+    super::require_file(&libadf, "AI Engine graph (run `tapa synth`)")?;
     let output = args.output_path("zip");
     let arguments = crate::aie::arguments_json(&state.graph, partition)?;
     super::write_zip(&output, |zip, _| {
@@ -127,12 +122,7 @@ pub fn package_prepared_slash_zip(
         });
     }
     let report_yaml = report_work_dir.join("report.yaml");
-    if !report_yaml.is_file() {
-        return Err(CliError::MissingState {
-            name: "TAPA report (run `tapa synth` first)".into(),
-            path: report_yaml,
-        });
-    }
+    super::require_file(&report_yaml, "TAPA report (run `tapa synth` first)")?;
     super::require_extension(zip_path, "zip", "SLASH package output")?;
 
     let staging = tempfile::tempdir()?;
@@ -354,10 +344,9 @@ fn resolve_top_task(design: &Design) -> Result<&tapa_ir::Task> {
 }
 
 fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
-    let state_path = crate::state::work::path_in(work_dir);
     let missing = |field: &str| CliError::MissingState {
         name: format!("`{field}` (run `synth` first to populate it)"),
-        path: state_path.clone(),
+        path: crate::state::work::path_in(work_dir),
     };
     let part_num = flow.part_num.clone().ok_or_else(|| missing("part_num"))?;
     let clock_period = flow.clock_period.ok_or_else(|| missing("clock_period"))?;
@@ -465,18 +454,12 @@ fn collect_hls_report_paths(work_dir: &Path) -> Result<Vec<(Utf8PathBuf, String)
     if staged_root.exists() {
         fs_err::remove_dir_all(&staged_root)?;
     }
-    let mut reports = Vec::<(Utf8PathBuf, String)>::new();
-    let state_path = work_dir.join(crate::state::work::FILE_NAME);
-    if !state_path.is_file() {
-        return Err(CliError::MissingState {
-            name: "typed flow state for the link package".into(),
-            path: state_path,
-        });
-    }
-    reports.push((
-        crate::util::utf8(&state_path),
+    let state_path = crate::state::work::path_in(work_dir);
+    super::require_file(&state_path, "typed flow state for the link package")?;
+    let mut reports = vec![(
+        crate::util::utf8(state_path),
         crate::state::work::FILE_NAME.to_owned(),
-    ));
+    )];
     for file in ["report.json", "report.yaml"] {
         let path = work_dir.join(file);
         if path.is_file() {

@@ -61,6 +61,18 @@ impl PackArgs {
     }
 }
 
+fn require_file(path: impl AsRef<Path>, name: &str) -> Result<()> {
+    let path = path.as_ref();
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(CliError::MissingState {
+            name: name.into(),
+            path: path.to_owned(),
+        })
+    }
+}
+
 pub(super) fn require_extension(path: &Path, expected: &str, label: &str) -> Result<()> {
     if path.extension().and_then(std::ffi::OsStr::to_str) == Some(expected) {
         Ok(())
@@ -100,12 +112,10 @@ pub(crate) fn run_from(
             ));
         }
         let path = ctx.work_dir.join(crate::steps::floorplan::FLOORPLAN_XDC);
-        if !path.is_file() {
-            return Err(CliError::MissingState {
-                name: "published floorplan constraints (rerun `tapa floorplan`)".into(),
-                path,
-            });
-        }
+        require_file(
+            &path,
+            "published floorplan constraints (rerun `tapa floorplan`)",
+        )?;
     }
     match state.graph.target {
         Target::XilinxVitis => pack_vitis(args, ctx, &state),
