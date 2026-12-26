@@ -1,5 +1,6 @@
 //! Vitis `.ini` connectivity parser adapter.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -229,7 +230,7 @@ pub fn parse_slash_config(
     ports: &[KernelXmlPort],
     platform: &SlashPlatform,
 ) -> Result<MemoryBindings, String> {
-    slash_bindings(&parse_slash(input, top, platform)?, top, ports, platform)
+    Ok(parse_slash(input, top, ports, platform, None)?.0)
 }
 
 /// Validate a SLASH configuration and add the one kernel clock and the
@@ -245,120 +246,101 @@ pub fn prepare_slash_config(
     requested_hz: u64,
     platform: &SlashPlatform,
 ) -> Result<(MemoryBindings, String), String> {
-    let parsed = parse_slash(input, top, platform)?;
-    let bindings = slash_bindings(&parsed, top, ports, platform)?;
-    if requested_hz == 0 {
-        return Err("SLASH clock must be positive".to_string());
-    }
-    for lines in &parsed.clocks {
-        validate_clock_section(lines, parsed.instance, requested_hz)?;
-    }
-
-    let mut config = input.to_string();
-    if parsed.clocks.is_empty() {
-        if !config.ends_with('\n') {
-            config.push('\n');
-        }
-        writeln!(
-            config,
-            "\n[clock]\nkrnl={}\nfreqhz={requested_hz}",
-            parsed.instance
-        )
-        .expect("write String");
-    }
-    if let Some(offset) = parsed.insert_shell_at {
-        config.insert_str(offset, &format!("\nshell={}", platform.shell));
-    }
-    Ok((bindings, config))
-}
-
-/// The SLASH-relevant slices of one config text, collected in a single
-/// scan: the `nk` instance, the `shell` flag, the trimmed `sp` values of
-/// `[connectivity]`, and the stripped lines of every `[clock]` section.
-struct SlashConfig<'a> {
-    instance: &'a str,
-    entries: Vec<(usize, &'a str)>,
-    clocks: Vec<Vec<&'a str>>,
-    insert_shell_at: Option<usize>,
+    let (bindings, text) = parse_slash(input, top, ports, platform, Some(requested_hz))?;
+    Ok((bindings, text.into_owned()))
 }
 
 fn parse_slash<'a>(
     input: &'a str,
     top: &str,
+    ports: &[KernelXmlPort],
     platform: &SlashPlatform,
-) -> Result<SlashConfig<'a>, String> {
-    let mut in_connectivity = false;
-    let mut clock_lines = None;
-    let mut clocks = Vec::new();
+    requested_hz: Option<u64>,
+) -> Result<(MemoryBindings, Cow<'a, str>), String> {
+    let mut clocks = Vec::<Vec<_>>::new();
     let mut instance = None;
     let mut entries = Vec::new();
     let mut has_shell = false;
     let mut header_end = None;
-    for (line, span, text) in scan_ini(input) {
-        if text.starts_with('[') {
-            clocks.extend(clock_lines.take());
-            in_connectivity = text == "[connectivity]";
-            if in_connectivity {
-                header_end.get_or_insert(span.end);
-            }
-            clock_lines = text.eq_ignore_ascii_case("[clock]").then(Vec::new);
+    let mut lines = scan_ini(input).peekable();
+    while let Some((_, span, header)) = lines.next() {
+        let body = std::iter::from_fn(|| lines.next_if(|(_, _, text)| !text.starts_with('[')));
+        if requested_hz.is_some() && header.eq_ignore_ascii_case("[clock]") {
+            clocks.push(body.map(|(_, _, text)| text).collect());
             continue;
         }
-        if let Some(lines) = &mut clock_lines {
-            lines.push(text);
-        }
-        if !in_connectivity {
+        if header != "[connectivity]" {
             continue;
         }
-        let (key, value) = text
-            .split_once('=')
-            .ok_or_else(|| format!("invalid SLASH entry `{text}`"))?;
-        let value = value.trim();
-        match key.trim() {
-            "shell" => {
-                if has_shell || value != platform.shell {
-                    return Err(format!(
-                        "expected at most one `shell={}` for `{}`",
-                        platform.shell, platform.name
-                    ));
+        header_end.get_or_insert(span.end);
+        for (line, _, text) in body {
+            let (key, value) = text
+                .split_once('=')
+                .ok_or_else(|| format!("invalid SLASH entry `{text}`"))?;
+            let value = value.trim();
+            match key.trim() {
+                "shell" => {
+                    if has_shell || value != platform.shell {
+                        return Err(format!(
+                            "expected at most one `shell={}` for `{}`",
+                            platform.shell, platform.name
+                        ));
+                    }
+                    has_shell = true;
                 }
-                has_shell = true;
+                "nk" => {
+                    let name = value
+                        .split_once(':')
+                        .filter(|(kernel, _)| *kernel == top)
+                        .and_then(|(_, rest)| rest.strip_prefix("1:"))
+                        .filter(|name| instance.is_none() && is_ascii_identifier(name))
+                        .ok_or_else(|| format!("expected one SLASH `nk={top}:1:<instance>`"))?;
+                    instance = Some(name);
+                }
+                "sp" => entries.push((line, value)),
+                _ => {}
             }
-            "nk" => {
-                let name = value
-                    .split_once(':')
-                    .filter(|(kernel, _)| *kernel == top)
-                    .and_then(|(_, rest)| rest.strip_prefix("1:"))
-                    .filter(|name| instance.is_none() && is_ascii_identifier(name))
-                    .ok_or_else(|| format!("expected one SLASH `nk={top}:1:<instance>`"))?;
-                instance = Some(name);
-            }
-            "sp" => entries.push((line, value)),
-            _ => {}
         }
     }
-    clocks.extend(clock_lines);
     let instance = instance.ok_or_else(|| format!("missing SLASH `nk={top}:1:<instance>`"))?;
-    Ok(SlashConfig {
-        instance,
-        entries,
-        clocks,
-        insert_shell_at: header_end.filter(|_| !has_shell),
-    })
+    let bindings = slash_bindings(entries, instance, top, ports, platform)?;
+    let Some(requested_hz) = requested_hz else {
+        return Ok((bindings, Cow::Borrowed(input)));
+    };
+    if requested_hz == 0 {
+        return Err("SLASH clock must be positive".to_string());
+    }
+    for lines in &clocks {
+        validate_clock_section(lines, instance, requested_hz)?;
+    }
+
+    let mut config = input.to_string();
+    if clocks.is_empty() {
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        writeln!(config, "\n[clock]\nkrnl={instance}\nfreqhz={requested_hz}")
+            .expect("write String");
+    }
+    if let Some(offset) = header_end.filter(|_| !has_shell) {
+        config.insert_str(offset, &format!("\nshell={}", platform.shell));
+    }
+    Ok((bindings, Cow::Owned(config)))
 }
 
 /// Resolve the parsed `sp` entries against the typed compiled ports into
 /// memory bindings on the logical top ports.
 fn slash_bindings(
-    parsed: &SlashConfig<'_>,
+    entries: Vec<(usize, &str)>,
+    instance: &str,
     top: &str,
     ports: &[KernelXmlPort],
     platform: &SlashPlatform,
 ) -> Result<MemoryBindings, String> {
     let interfaces = memory_interfaces(ports).map_err(|error| error.to_string())?;
-    let prefix = format!("{}.", parsed.instance);
+    let prefix = format!("{instance}.");
     let mut bindings = ParsedBindings::default();
-    for &(line, entry) in &parsed.entries {
+    for (line, entry) in entries {
         let (endpoint, target) = entry
             .split_once(':')
             .ok_or_else(|| format!("invalid SLASH sp `{entry}`"))?;
@@ -369,13 +351,13 @@ fn slash_bindings(
         let logical = interfaces
             .get(physical)
             .ok_or_else(|| format!("SLASH port `{physical}` is not a compiled top interface"))?;
-        let (kind, index) = target
-            .trim()
-            .strip_prefix("HBM")
-            .map(|v| ("HBM", v))
-            .or_else(|| target.trim().strip_prefix("DDR").map(|v| ("DDR", v)))
+        let bank = ["HBM", "DDR"]
+            .into_iter()
+            .find_map(|kind| {
+                let index = target.trim().strip_prefix(kind)?;
+                Some(format!("{kind}[{index}]"))
+            })
             .ok_or_else(|| format!("unsupported SLASH memory `{target}`"))?;
-        let bank = format!("{kind}[{index}]");
         for port in logical {
             bindings
                 .add(line, top, &port.name, &bank)
