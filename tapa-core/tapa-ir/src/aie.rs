@@ -719,50 +719,53 @@ impl AiePartition {
                 .filter(|s| s.ring == Some(RingPlio::Frames))
                 .map(|s| (s.fifo.as_str(), s.frame))
                 .collect();
-            for port in std::mem::take(&mut top.ports) {
-                let array = port.stream_channels().is_some();
-                if array && port.ring.is_none() {
+            for mut port in std::mem::take(&mut top.ports) {
+                let Some(cat) = port.cat.stream_element() else {
+                    if let Some(&frame) = frames.get(port.name.as_str()) {
+                        port.frame = frame;
+                        port.aie_plio = None;
+                    }
+                    top.ports.push(port);
+                    continue;
+                };
+                if port.ring.is_none() {
                     return Err(AieError(format!(
                         "stream array `{}` has no ring slots; re-run `tapa analyze`",
                         port.name
                     )));
                 }
                 for name in port.stream_names() {
-                    let mut lane = port.clone();
-                    if let Some(&frame) = frames.get(name.as_ref()) {
-                        lane.frame = frame;
-                        // Only the adapter's data port is wired to the PLIO.
-                        lane.aie_plio = None;
-                    } else if array {
-                        return Err(AieError(format!(
-                            "stream lane `{name}` has no ring binding"
-                        )));
-                    }
-                    if array {
-                        lane.name = name.into_owned();
-                        lane.cat = if port.cat.is_input_stream() {
-                            ArgCategory::Istream
-                        } else {
-                            ArgCategory::Ostream
-                        };
-                        lane.chan_count = None;
-                    }
-                    top.ports.push(lane);
+                    let frame = *frames.get(name.as_ref()).ok_or_else(|| {
+                        AieError(format!("stream lane `{name}` has no ring binding"))
+                    })?;
+                    top.ports.push(Port {
+                        name: name.into_owned(),
+                        cat,
+                        frame,
+                        chan_count: None,
+                        aie_plio: None,
+                        ..port.clone()
+                    });
                 }
             }
         }
         let aliases = self.project_plios(pl, top)?;
-        // Record only original PL owners, before movers join the top.
-        let mut owners = BTreeMap::new();
-        for ((child, ..), _, arg) in top.arguments() {
-            if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
-                owners
-                    .entry(name.to_owned())
-                    .or_insert_with(|| child.to_owned());
+        // Borrow the original PL arguments until the first conflict is known.
+        // Diagnose it in kernel order, after validating any preceding movers.
+        let shared = {
+            let mut owners = BTreeMap::new();
+            for ((child, ..), _, arg) in top.arguments() {
+                if let Some(name) = arg.name().filter(|_| arg.cat.is_mmap_like()) {
+                    owners.entry(name).or_insert(child);
+                }
             }
-        }
+            self.memories().find_map(|(.., mem)| {
+                let child = owners.get(mem.memory.as_str())?;
+                Some((&mem.memory, child.to_string()))
+            })
+        };
         for (kernel, _, port, memory) in self.memories() {
-            if let Some(child) = owners.get(&memory.memory) {
+            if let Some((_, child)) = shared.as_ref().filter(|(name, _)| *name == &memory.memory) {
                 return Err(AieError(format!(
                     "the memory `{}` is bound to the async_mmap port `{port}` of the AI Engine \
                      kernel `{kernel}` and to the PL task `{child}`; nothing orders their \
@@ -778,7 +781,7 @@ impl AiePartition {
             && !top
                 .ports
                 .iter()
-                .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like() || port.ring.is_some())
+                .any(|port| port.cat.is_scalar() || port.has_base_address())
         {
             return Err(AieError(format!(
                 "the top task `{}` keeps only stream ports beside the AI Engine graph; a \

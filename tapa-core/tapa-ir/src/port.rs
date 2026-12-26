@@ -210,11 +210,19 @@ impl ArgCategory {
 
     /// An invocation can bind one channel of a plural stream parameter.
     pub(crate) fn matches_child_port(self, port: Self) -> bool {
-        self == port
-            || matches!(
-                (self, port),
-                (Self::Istream, Self::Istreams) | (Self::Ostream, Self::Ostreams)
-            )
+        self == port || port.stream_element() == Some(self)
+    }
+
+    /// Category of a single lane of a stream array.
+    pub(crate) const fn stream_element(self) -> Option<Self> {
+        use ArgCategory::{
+            AsyncMmap, Iframes, Istream, Istreams, Mmap, Oframes, Ostream, Ostreams, Scalar,
+        };
+        match self {
+            Istreams => Some(Istream),
+            Ostreams => Some(Ostream),
+            Istream | Ostream | Iframes | Oframes | Scalar | Mmap | AsyncMmap => None,
+        }
     }
 
     /// Forwarded streams keep their direction across array and frame views.
@@ -371,16 +379,17 @@ impl Port {
     /// Number of indexed stream channels. Archives without a channel count
     /// describe one indexed channel for a plural stream port.
     pub(crate) fn stream_channels(&self) -> Option<u32> {
-        matches!(self.cat, ArgCategory::Istreams | ArgCategory::Ostreams)
-            .then_some(self.chan_count.unwrap_or(1))
+        self.cat
+            .stream_element()
+            .map(|_| self.chan_count.unwrap_or(1))
     }
 
     /// Formal names in the same order as the host binds each stream channel.
-    pub fn stream_names(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+    pub fn stream_names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         let count = self.stream_channels();
         (0..count.unwrap_or(1)).map(move |i| match count {
-            None => std::borrow::Cow::Borrowed(self.name.as_str()),
-            Some(_) => std::borrow::Cow::Owned(format!("{}[{i}]", self.name)),
+            None => Cow::Borrowed(self.name.as_str()),
+            Some(_) => Cow::Owned(format!("{}[{i}]", self.name)),
         })
     }
 
