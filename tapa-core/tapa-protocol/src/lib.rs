@@ -105,6 +105,15 @@ pub const fn stream_ports(writes: bool) -> &'static [StreamPort; 3] {
     }
 }
 
+/// Pair each pin with its full signal name, in protocol order.
+pub fn stream_signals<'a>(
+    base: impl AsRef<str> + 'a,
+    pins: &'a [StreamPort],
+) -> impl Iterator<Item = (String, StreamPort)> + 'a {
+    pins.iter()
+        .map(move |&pin| ([base.as_ref(), pin.suffix].concat(), pin))
+}
+
 /// Pin name, direction and whether it serves an input peek.
 /// The unused peek on an output stream is a single input.
 pub fn fifo_pins<'a>(
@@ -124,8 +133,7 @@ pub fn fifo_signals<'a>(
 ) -> impl Iterator<Item = (String, StreamPort, bool)> + 'a {
     const EXTRA: &[StreamPort] = &[StreamPort::new("", PortDir::Input, true)];
     let group = |base: &'a str, pins: &'static [StreamPort], peek| {
-        pins.iter()
-            .map(move |&pin| (format!("{base}{}", pin.suffix), pin, peek))
+        stream_signals(base, pins).map(move |(name, pin)| (name, pin, peek))
     };
     let extra = if writes { EXTRA } else { ISTREAM_PORTS };
     group(primary, stream_ports(writes), false).chain(group(peek, extra, !writes))

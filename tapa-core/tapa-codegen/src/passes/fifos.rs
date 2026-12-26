@@ -12,7 +12,8 @@ use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, Ro
 use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join_streams};
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
 use tapa_protocol::{
-    stream_ports, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS, OSTREAM_PORTS,
+    stream_ports, stream_signals, PortDir, StreamPort, HANDSHAKE_CLK, HANDSHAKE_RST, ISTREAM_PORTS,
+    OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::{identifier, sanitize_array_name};
@@ -58,23 +59,26 @@ fn stream_crossings<'a>(
     Ok(levels)
 }
 
-/// The 10 `clk`/`reset`/`if_*` port connections a FIFO-compatible storage
-/// instance takes. The connection side uses stream-suffix naming —
-/// `{name}_dout`, `{name}_read`, … — matching how children and `instantiate_fifos`
-/// declare wires.
+/// Connect a whole FIFO interface. An inactive ring mover ties its
+/// inputs low and leaves its outputs open.
+pub(super) fn stream_side<'a>(
+    prefix: &'a str,
+    writes: bool,
+    stream: Option<&'a str>,
+) -> impl Iterator<Item = PortArg> + 'a {
+    stream_signals(prefix, stream_ports(writes)).map(move |(port, pin)| match stream {
+        Some(base) => PortArg::signal(port, format!("{base}{}", pin.suffix)),
+        None => PortArg::new(port, super::idle_stream_pin(pin, PortDir::Input)),
+    })
+}
+
 fn fifo_port_args(name: &str) -> Vec<PortArg> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
         PortArg::signal("reset", HANDSHAKE_RST),
     ];
-    for (pins, enable) in [
-        (ISTREAM_PORTS, "if_read_ce"),
-        (OSTREAM_PORTS, "if_write_ce"),
-    ] {
-        ports.extend(pins.iter().map(|pin| {
-            let suffix = pin.suffix;
-            PortArg::signal(format!("if{suffix}"), format!("{name}{suffix}"))
-        }));
+    for (writes, enable) in [(false, "if_read_ce"), (true, "if_write_ce")] {
+        ports.extend(stream_side("if", writes, Some(name)));
         ports.push(PortArg::new(enable, Expr::lit("1'b1")));
     }
     ports
@@ -150,10 +154,10 @@ fn axis_adapter(
     plio_beat: Option<u32>,
 ) -> Result<ModuleInstance, CodegenError> {
     let plio = plio_beat.is_some();
-    let (module, axis_side, stream_side, data, ready) = if input {
-        ("axis_to_stream_adapter", "s", "m", Input, Output)
+    let (module, axis_side, stream_prefix, data, ready) = if input {
+        ("axis_to_stream_adapter", "s", "m_stream", Input, Output)
     } else {
-        ("stream_to_axis_adapter", "m", "s", Output, Input)
+        ("stream_to_axis_adapter", "m", "s_stream", Output, Input)
     };
     let axis_width = plio_beat
         .or_else(|| tapa_protocol::axis_data_width(width))
@@ -192,9 +196,8 @@ fn axis_adapter(
         );
     }
     let stream = private.map_or(name, |p| p.stream.as_str());
-    let stream = stream_ports(!input).iter().map(|pin| {
-        let suffix = pin.suffix;
-        let signal = Expr::ident(format!("{stream}{suffix}"));
+    let stream = stream_signals(stream_prefix, stream_ports(!input)).map(|(name, pin)| {
+        let signal = Expr::ident(format!("{stream}{}", pin.suffix));
         // Mark every outgoing PLIO element in the adapter FIFO so TLAST
         // fires on its final beat. Earlier TLAST halts a 128-bit core read.
         let value = if plio && !input && pin.is_data {
@@ -203,7 +206,7 @@ fn axis_adapter(
         } else {
             signal
         };
-        PortArg::new(format!("{stream_side}_stream{suffix}"), value)
+        PortArg::new(name, value)
     });
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -392,12 +395,11 @@ fn resolve_fifo_width(
 
 /// Only the data contains the payload and end-of-transmission bit.
 pub(super) fn stream_wires<'a>(
-    name: impl std::fmt::Display + 'a,
+    name: impl AsRef<str> + 'a,
     width: u32,
     pins: &'a [StreamPort],
 ) -> impl Iterator<Item = (String, u32)> + 'a {
-    pins.iter()
-        .map(move |pin| (format!("{name}{}", pin.suffix), pin.width(width)))
+    stream_signals(name, pins).map(move |(wire, pin)| (wire, pin.width(width)))
 }
 
 /// Connect a reported group directly. Without a report, local wires
@@ -413,10 +415,7 @@ pub(super) fn fifo_base(
     }
     let base = sanitize_array_name(name);
     let pins = stream_ports(fifo.consumed_by.is_none());
-    let occupied = || {
-        pins.iter()
-            .any(|pin| source.pin(&format!("{base}{}", pin.suffix)).is_some())
-    };
+    let occupied = || stream_signals(&base, pins).any(|(wire, _)| source.pin(&wire).is_some());
     if fifo.depth.is_some() || (source.singleton(name).is_none() && !occupied()) {
         return base;
     }
@@ -448,28 +447,23 @@ fn connect_external(
     let base = private.map_or(physical.as_str(), |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
     let input = fifo.consumer.is_some();
-    let pins = stream_ports(!input);
     // A forwarded port still checks the original HLS pins, but its child
     // binds them directly and needs no extra wires or assignments.
-    wires.extend(stream_wires(base, width, pins).filter(|(wire, _)| local || mm.has_port(wire)));
-    for pin in pins {
-        let Some(port) = source.stream(name, pin.suffix, false) else {
-            continue;
-        };
-        let external = port.name.clone();
-        ports.push(Port::new(
-            &external,
-            pin.direction.into(),
-            Width::bits(pin.width(width)),
-        ));
-        let wire = format!("{base}{}", pin.suffix);
-        if !local || identifier(&external) == wire {
-            continue;
+    for (wire, pin) in stream_signals(base, stream_ports(!input)) {
+        let bits = pin.width(width);
+        if let Some(port) = source.stream(name, pin.suffix, false) {
+            let external = &port.name;
+            ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
+            if local && identifier(external) != wire {
+                let (dst, src) = match pin.direction {
+                    PortDir::Input => (&wire, external),
+                    PortDir::Output => (external, &wire),
+                };
+                mm.drive(dst, Expr::ident(src));
+            }
         }
-        if pin.direction == PortDir::Input {
-            mm.drive(wire, Expr::ident(external));
-        } else {
-            mm.drive(external, Expr::ident(wire));
+        if local || mm.has_port(&wire) {
+            wires.push((wire, bits));
         }
     }
     let beat = port.plio_axis_width();

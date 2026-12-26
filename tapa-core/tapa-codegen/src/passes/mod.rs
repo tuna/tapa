@@ -162,9 +162,8 @@ fn wire_prefixes(
         let occupied = instances.contains(&adapter);
         let used = |name: String| instances.contains(&name);
         let elements = |out| {
-            tapa_protocol::stream_ports(out)
-                .iter()
-                .any(|p| used(format!("{pin}{}", p.suffix)))
+            tapa_protocol::stream_signals(pin, tapa_protocol::stream_ports(out))
+                .any(|(name, _)| used(name))
         };
         let writes = port.cat.is_output_stream();
         let frame = || {
@@ -550,7 +549,7 @@ fn unused_peek(module: &ModulePorts<'_>, pin: &Port) -> PortArg {
 }
 
 /// A missing endpoint drives zero and leaves its peer's outputs open.
-fn idle_stream_pin(pin: &tapa_protocol::StreamPort, driver: tapa_protocol::PortDir) -> Expr {
+fn idle_stream_pin(pin: tapa_protocol::StreamPort, driver: tapa_protocol::PortDir) -> Expr {
     if pin.direction != driver {
         Expr::lit("")
     } else if pin.is_data {

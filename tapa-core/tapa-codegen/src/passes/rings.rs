@@ -20,14 +20,14 @@ use std::collections::BTreeMap;
 
 use tapa_ir::Ring;
 use tapa_protocol::{
-    stream_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE,
-    HANDSHAKE_RST, HANDSHAKE_START,
+    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::Declarations;
 
 use super::async_mmap::Bridge;
+use super::fifos::stream_side;
 use super::frames::frame_wire;
 use crate::error::CodegenError;
 use crate::state::{Interfaces, ModulePorts};
@@ -196,21 +196,4 @@ fn add_ring_count(
         ModuleInstance::new("ring_count", format!("{name}_ring_count")).with_ports(ports),
     );
     Ok(())
-}
-
-/// A mover writes the input ring's stream or reads the output ring's.
-/// Its opposite stream is idle. The count adapter has only a read side.
-fn stream_side<'a>(
-    prefix: &'static str,
-    writes: bool,
-    stream: Option<&'a str>,
-) -> impl Iterator<Item = PortArg> + 'a {
-    stream_ports(writes).iter().map(move |pin| {
-        let suffix = pin.suffix;
-        let port = format!("{prefix}{suffix}");
-        match stream {
-            Some(base) => PortArg::signal(port, format!("{base}{suffix}")),
-            None => PortArg::new(port, super::idle_stream_pin(pin, PortDir::Input)),
-        }
-    })
 }

@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
-    stream_ports, PortDir, StreamPort, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, M_AXI_PREFIX,
+    stream_ports, stream_signals, PortDir, StreamPort, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
+    M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -144,15 +145,14 @@ fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
 
 /// The bridge and its user have opposite FIFO port directions.
 fn fifo_portargs(
-    connect: impl Fn(AxiChannel, StreamPort) -> Expr,
+    connect: impl Fn(AxiChannel, StreamPort) -> Expr + Copy,
 ) -> impl Iterator<Item = PortArg> {
     fifo_channels().flat_map(move |channel| {
-        stream_ports(channel.flows_to_memory()).map(|pin| {
-            PortArg::new(
-                format!("{}{}", channel_info(channel).fifo, pin.suffix),
-                connect(channel, pin),
-            )
-        })
+        stream_signals(
+            channel_info(channel).fifo,
+            stream_ports(channel.flows_to_memory()),
+        )
+        .map(move |(name, pin)| PortArg::new(name, connect(channel, pin)))
     })
 }
 
@@ -354,7 +354,7 @@ impl Bridge {
 
     fn connection(&self, base: &str, channel: AxiChannel, pin: StreamPort) -> Expr {
         let Some(&width) = self.channels.get(&channel) else {
-            return super::idle_stream_pin(&pin, PortDir::Output);
+            return super::idle_stream_pin(pin, PortDir::Output);
         };
         let signal = Expr::ident(signal_name(base, channel, pin.suffix));
         match (channel, pin.is_data) {
