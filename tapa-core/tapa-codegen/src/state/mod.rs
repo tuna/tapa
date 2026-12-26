@@ -217,7 +217,7 @@ impl<'a> ModulePorts<'a> {
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
         if let Some(names) = self.module.fifos.get(name) {
             let base = if peek { &names.peek } else { &names.primary };
-            return self.pin(&format!("{base}{suffix}"));
+            return self.pin(&[base.as_str(), suffix].concat());
         }
         let find = |base: &str| {
             let base = if peek {
@@ -225,7 +225,7 @@ impl<'a> ModulePorts<'a> {
             } else {
                 self.pins.fifo(base)
             };
-            let pin = format!("{base}{suffix}");
+            let pin = [base, suffix].concat();
             self.bus_pin(&pin)
                 .filter(|_| self.pins.reported_peek(&pin).is_none())
         };

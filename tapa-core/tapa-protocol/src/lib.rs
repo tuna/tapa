@@ -186,7 +186,7 @@ pub fn fifo_names<'a>(
     peek: bool,
 ) -> impl Iterator<Item = String> + 'a {
     let indexed = match (peek, array) {
-        (true, Some((base, index, tail))) => Some(format!("{base}_peek_{index}{tail}")),
+        (true, Some((base, index, tail))) => Some([base, "_peek_", index, tail].concat()),
         _ => None,
     };
     // A one-channel array can omit the index.
@@ -209,7 +209,7 @@ pub fn fifo_names<'a>(
         }
         infixes
             .into_iter()
-            .map(move |infix| format!("{base}{infix}{marker}"))
+            .map(move |infix| [base, infix, marker].concat())
     }))
 }
 

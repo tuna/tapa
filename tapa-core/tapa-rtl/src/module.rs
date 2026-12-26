@@ -244,7 +244,7 @@ pub fn resolve_stream_port<'a>(
     find: impl Fn(&str) -> Option<&'a Port>,
 ) -> Option<&'a Port> {
     tapa_protocol::fifo_names(
-        &sanitize_array_name(fifo),
+        &tapa_ir::port::rtl_array_name(fifo),
         tapa_ir::port::array_parts(fifo),
         peek,
     )
