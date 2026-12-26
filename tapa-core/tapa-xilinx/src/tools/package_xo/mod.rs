@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
-use crate::platform::kernel_xml::{project_kernel_xml, KernelXmlArgs};
+use crate::platform::kernel_xml::{project_kernel_xml, KernelXmlArgs, SlashAbi};
 use crate::runtime::process::ToolRunner;
 use crate::tools::vivado::{run_vivado, VivadoJob};
 
@@ -49,8 +49,7 @@ pub struct PackageXoInputs {
 struct PackageScript<'a> {
     inputs: &'a PackageXoInputs,
     bus_ifaces: String,
-    registers: String,
-    package_xo: bool,
+    registers: Option<SlashAbi<'a>>,
 }
 
 /// Build the `.xo` for the given inputs using the provided runner.
@@ -92,7 +91,6 @@ fn run_vivado_packaging(
             inputs.hdl_dir.as_str()
         )));
     }
-    let package_xo = matches!(product, Product::Xo { .. });
     let output = crate::util::absolutize(&inputs.kernel_out_path);
     let tmp = tempfile::tempdir()?;
     let kernel_xml_path = crate::util::utf8(tmp.path().join("kernel.xml"));
@@ -100,17 +98,17 @@ fn run_vivado_packaging(
     let kernel_xml = abi.xml()?;
     std::fs::write(&kernel_xml_path, &kernel_xml)?;
     let bus_ifaces = abi.bus_ifaces(&inputs.m_axi_params)?;
-    let (registers, hls_data) = if package_xo {
-        (String::new(), String::new())
-    } else {
-        let slash = abi.slash_abi()?;
-        (slash.to_string(), slash.hls_data()?)
+    let (hls_data, registers) = match product {
+        Product::Xo { .. } => (String::new(), None),
+        Product::Ip => {
+            let slash = abi.slash_abi()?;
+            (slash.hls_data()?, Some(slash))
+        }
     };
     let tcl = PackageScript {
         inputs,
         bus_ifaces,
         registers,
-        package_xo,
     }
     .render()
     .map_err(|e| XilinxError::Template(e.to_string()))?;
@@ -126,10 +124,9 @@ fn run_vivado_packaging(
         ];
         job.work_dir = Some(tmp_path.clone());
         job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
-        job.downloads = vec![if package_xo {
-            target.to_owned()
-        } else {
-            tmp_path
+        job.downloads = vec![match product {
+            Product::Ip => tmp_path,
+            Product::Xo { .. } => target.to_owned(),
         }];
         run_vivado(runner, &job)
     };
@@ -352,8 +349,7 @@ mod tests {
         let tcl = PackageScript {
             inputs: &inputs,
             bus_ifaces: "\n# ifaces\n".into(),
-            registers: String::new(),
-            package_xo: true,
+            registers: None,
         }
         .render()
         .unwrap();
