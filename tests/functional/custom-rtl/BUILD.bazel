@@ -5,8 +5,8 @@
 # RapidStream Contributor License Agreement.
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
+load("//bazel:test_rules.bzl", "tapa_bitstream_test")
 
 # The tapacc conformance test analyzes this kernel.
 exports_files(
@@ -14,27 +14,12 @@ exports_files(
     visibility = ["//tapa-core:__pkg__"],
 )
 
-sh_test(
+tapa_bitstream_test(
     name = "custom-rtl-target",
-    size = "enormous",
-    timeout = "moderate",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath custom-rtl-target-host)",
-        "--bitstream=$(rootpath custom-rtl-target-xo)",
-        "1000",
-    ],
-    data = [
-        ":custom-rtl-target-host",
-        ":custom-rtl-target-xo",
-        ":custom-rtl-target-xo-template",
-        # Custom-RTL `.xo` runs under XSIM cosim, which loads the FRT DPI
-        # library; stage it so the runtime can find it next to the binary.
-        "//fpga-runtime:cargo_release_artifacts",
-    ],
-    tags = [
-        "cpu:2",
-    ],
+    args = ["1000"],
+    data = [":custom-rtl-target-xo-template"],
+    host = "custom-rtl-target-host",
+    package = "custom-rtl-target-xo",
 )
 
 cc_binary(

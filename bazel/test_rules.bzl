@@ -44,48 +44,87 @@ def _software_test(name, sim_args, macos_sim_args, size = "medium", data = []):
         tags = ["cpu:2"],
     )
 
-def _xsim_test(
+def _host_args(host, bitstream):
+    return ["$(rootpath %s)" % host, "--bitstream=$(rootpath %s)" % bitstream]
+
+def tapa_bitstream_test(
+        name,
         host,
         package,
-        args,
-        timeout,
+        args = [],
+        data = [],
+        timeout = "moderate",
         size = "enormous",
         tags = ["cpu:2"],
-        data = [],
-        launcher = "//bazel:v++_env.sh"):
-    # The same host can run a Vitis XO or an HLS ZIP directly with frt-cosim.
+        launcher = "//bazel:v++_env.sh",
+        verilator = False):
+    """Run a host with a packaged kernel and the FRT runtime.
+
+    Args:
+        name: Test target.
+        host: Host executable label.
+        package: XO, ZIP or VBIN label passed to `--bitstream`.
+        args: Extra host arguments.
+        data: Extra runfiles.
+        timeout: Test timeout, or None for the size default.
+        size: Test size.
+        tags: Scheduling tags.
+        launcher: Environment wrapper for XSim or a VBIN.
+        verilator: Use the simulator wrapper and the pinned Verilator binary.
+    """
+    files = data + [host, package, _CARGO_RELEASE_ARTIFACTS]
+    env = None
+    if verilator:
+        binary = "@verilator//:verilator_executable"
+        launcher = "//bazel:sim_env.sh"
+        files = files + [binary]
+        env = {"VERILATOR_BIN": "$(rootpath %s)" % binary}
+        args = ["--cosim_simulator=verilator"] + args
     sh_test(
-        name = package + "sim",
+        name = name,
         size = size,
         timeout = timeout,
         srcs = [launcher],
-        args = [
-            "$(rootpath %s)" % host,
-            "--bitstream=$(rootpath %s)" % package,
-        ] + args,
-        data = data + [":" + host, ":" + package, _CARGO_RELEASE_ARTIFACTS],
+        args = _host_args(host, package) + args,
+        data = files,
+        env = env,
         tags = tags,
     )
 
-def _verilator_test(name, host, package, args = [], data = [], timeout = "moderate"):
+def tapa_hw_emu_test(name, host, xo, top_name, args, data = [], timeout = None, tags = []):
+    """Link and run an XO with the platform shell under XRT hardware emulation.
+
+    Args:
+        name: Test name and prefix for the linked XCLBIN.
+        host: Host executable label.
+        xo: Kernel package label.
+        top_name: Name of the kernel to link.
+        args: Host arguments after `--bitstream`.
+        data: Extra runfiles.
+        timeout: Test timeout, or None for the size default.
+        tags: Scheduling tags shared by the link and test.
+    """
+    xclbin = name + "-xclbin"
+    compatible = [] if HAS_XRT else ["@platforms//:incompatible"]
+    vpp_xclbin(
+        name = xclbin,
+        # Match the synthesis part in VARS.bzl.
+        platform_name = XILINX_HW_EMU_PLATFORM,
+        target = "hw_emu",
+        tags = tags or None,
+        target_compatible_with = compatible,
+        top_name = top_name,
+        xo = xo,
+    )
     sh_test(
         name = name,
         size = "enormous",
         timeout = timeout,
-        srcs = ["//bazel:sim_env.sh"],
-        args = [
-            "$(rootpath %s)" % host,
-            "--bitstream=$(rootpath %s)" % package,
-            "--cosim_simulator=verilator",
-        ] + args,
-        data = data + [
-            ":" + host,
-            ":" + package,
-            _CARGO_RELEASE_ARTIFACTS,
-            "@verilator//:verilator_executable",
-        ],
-        env = {"VERILATOR_BIN": "$(rootpath @verilator//:verilator_executable)"},
-        tags = ["cpu:2"],
+        srcs = ["//bazel:xrt_env.sh"],
+        args = _host_args(host, xclbin) + args,
+        data = data + [host, xclbin],
+        tags = ["cpu:2"] + tags,
+        target_compatible_with = compatible,
     )
 
 def tapa_app_test(
@@ -126,38 +165,23 @@ def tapa_app_test(
     """
     host = name + "-host"
     xo = name + "-xo"
-    xclbin = name + "-hw-emu-xclbin"
     if kernel_hdrs == None:
         kernel_hdrs = ["%s.h" % name]
 
     _software_test(name, sim_args, macos_sim_args, data = extra_test_data)
-    _xsim_test(host, xo, hw_test_args, hw_test_timeout, data = extra_test_data)
-
-    # Vitis hardware emulation: the linked `.xclbin` under XRT, kernel plus
-    # platform shell. Needs XRT and a platform v++ will still accept, so it
-    # is gated on HAS_XRT.
-    sh_test(
-        name = "%s-hw-emu" % name,
-        size = "enormous",
-        timeout = hw_test_timeout,
-        srcs = ["//bazel:xrt_env.sh"],
-        args = [
-            "$(rootpath %s)" % host,
-            "--bitstream=$(rootpath %s)" % xclbin,
-        ] + hw_test_args,
-        data = extra_test_data + [":" + host, ":" + xclbin],
-        tags = ["cpu:2"],
-        target_compatible_with = [] if HAS_XRT else ["@platforms//:incompatible"],
-    )
-
-    _verilator_test(
-        name = name + "-verilator-zipsim",
-        host = host,
-        package = name + "-zip",
-        args = hw_test_args,
-        data = extra_test_data,
-        timeout = hw_test_timeout,
-    )
+    for suffix, package, verilator in [
+        ("-xosim", xo, False),
+        ("-verilator-zipsim", name + "-zip", True),
+    ]:
+        tapa_bitstream_test(
+            name = name + suffix,
+            host = host,
+            package = package,
+            args = hw_test_args,
+            data = extra_test_data,
+            timeout = hw_test_timeout,
+            verilator = verilator,
+        )
 
     cc_binary(
         name = host,
@@ -177,16 +201,14 @@ def tapa_app_test(
             visibility = xo_visibility,
         )
 
-    vpp_xclbin(
-        name = xclbin,
-        # Must name the same device as XILINX_PART_NUM, which is what the
-        # `.xo` these targets link was synthesized for. See the note in
-        # VARS.bzl.
-        platform_name = XILINX_HW_EMU_PLATFORM,
-        target = "hw_emu",
-        target_compatible_with = [] if HAS_XRT else ["@platforms//:incompatible"],
+    tapa_hw_emu_test(
+        name = name + "-hw-emu",
+        host = host,
+        xo = xo,
         top_name = top_name,
-        xo = ":" + xo,
+        args = hw_test_args,
+        data = extra_test_data,
+        timeout = hw_test_timeout,
     )
 
 def tapa_functional_test(
@@ -239,11 +261,12 @@ def tapa_functional_test(
     host = name + "-host"
     kernel = name + "-" + package
     _software_test(name, sim_args, macos_sim_args, size = sim_size)
-    _xsim_test(
-        host,
-        kernel,
-        xosim_args,
-        xosim_timeout,
+    tapa_bitstream_test(
+        name = kernel + "sim",
+        host = host,
+        package = kernel,
+        args = xosim_args,
+        timeout = xosim_timeout,
         size = xosim_size,
         tags = xosim_tags,
         launcher = launcher,
@@ -298,7 +321,7 @@ def tapa_width_test(name, kernel, top_name):
             target = target,
             top_name = top_name,
         )
-        _verilator_test(name = package + "sim", host = host, package = package)
+        tapa_bitstream_test(name = package + "sim", host = host, package = package, verilator = True)
 
 def aie_sim_test(
         name,
@@ -403,23 +426,14 @@ def regression_xosim(name, xo, host_srcs, host_defines = [], hw_test_args = [], 
         deps = _HOST_DEPS,
     )
 
-    sh_test(
+    tapa_bitstream_test(
         name = "%s-xosim" % name,
-        size = "enormous",
-        srcs = ["//bazel:v++_env.sh"],
-        args = [
-            "$(rootpath %s)" % host_label,
-            "--bitstream=$(rootpath %s)" % xo,
-        ] + hw_test_args,
-        data = extra_test_data + [
-            host_label,
-            xo,
-            _CARGO_RELEASE_ARTIFACTS,
-        ],
-        tags = [
-            "cpu:2",
-            "manual",
-        ],
+        host = host_label,
+        package = xo,
+        args = hw_test_args,
+        data = extra_test_data,
+        timeout = None,
+        tags = ["cpu:2", "manual"],
     )
 
 def tapa_v80_recipes(
@@ -460,8 +474,6 @@ def tapa_v80_recipes(
     package = ":%s-zip" % name
     sim_vbin = ":%s-sim-vbin" % name
     hardware_vbin = ":%s-vbin" % name
-    runtime_data = extra_test_data + [host, _CARGO_RELEASE_ARTIFACTS]
-
     tapa_xo(
         name = "%s-zip" % name,
         srcs = kernel_srcs,
@@ -476,75 +488,47 @@ def tapa_v80_recipes(
         top_name = top_name,
     )
 
-    sh_test(
-        name = "%s-zipsim" % name,
-        size = "enormous",
-        timeout = "moderate",
-        srcs = ["//bazel:v++_env.sh"],
-        args = [
-            "$(rootpath %s)" % host,
-            "--bitstream=$(rootpath %s)" % package,
-        ] + host_args,
-        data = runtime_data + [package],
-        tags = [
-            "cpu:2",
-            "manual",
-        ],
-    )
+    for suffix, output, sim in [
+        ("-sim-vbin", ".sim.vbin", True),
+        ("-vbin", ".vbin", None),
+    ]:
+        tapa_slash_link(
+            name = name + suffix,
+            package = package,
+            connectivity = connectivity,
+            output_name = name + output,
+            jobs = jobs,
+            sim = sim,
+            tags = ["manual"],
+        )
 
-    tapa_slash_link(
-        name = "%s-sim-vbin" % name,
-        package = package,
-        connectivity = connectivity,
-        output_name = "%s.sim.vbin" % name,
-        jobs = jobs,
-        sim = True,
-        tags = ["manual"],
-    )
-
-    sh_test(
-        name = "%s-sim" % name,
-        size = "enormous",
-        timeout = "moderate",
-        srcs = ["//bazel:sim_env.sh"],
-        args = [
-            "$(rootpath %s)" % host,
-            "--bitstream=$(rootpath %s)" % sim_vbin,
-        ] + host_args,
-        data = runtime_data + [sim_vbin],
-        tags = [
-            "cpu:2",
-            "manual",
-        ],
-    )
-
-    tapa_slash_link(
-        name = "%s-vbin" % name,
-        package = package,
-        connectivity = connectivity,
-        output_name = "%s.vbin" % name,
-        jobs = jobs,
-        tags = ["manual"],
-    )
+    for suffix, artifact, launcher in [
+        ("-zipsim", package, "//bazel:v++_env.sh"),
+        ("-sim", sim_vbin, "//bazel:sim_env.sh"),
+    ]:
+        tapa_bitstream_test(
+            name = name + suffix,
+            host = host,
+            package = artifact,
+            args = host_args,
+            data = extra_test_data,
+            launcher = launcher,
+            tags = ["cpu:2", "manual"],
+        )
 
     board_targets = []
     for suffix, args in board_tests.items():
-        target = ":%s-board-%s" % (name, suffix)
-        board_targets.append(target)
-        sh_test(
-            name = target[1:],
-            size = "enormous",
-            srcs = ["//bazel:sim_env.sh"],
-            args = [
-                "$(rootpath %s)" % host,
-                "--bitstream=$(rootpath %s)" % hardware_vbin,
-            ] + args,
-            data = runtime_data + [hardware_vbin],
-            tags = [
-                "cpu:2",
-                "exclusive",
-                "manual",
-            ],
+        target = "%s-board-%s" % (name, suffix)
+        board_targets.append(":" + target)
+        tapa_bitstream_test(
+            name = target,
+            host = host,
+            package = hardware_vbin,
+            args = args,
+            data = extra_test_data,
+            timeout = None,
+            launcher = "//bazel:sim_env.sh",
+            tags = ["cpu:2", "exclusive", "manual"],
         )
 
     native.test_suite(

@@ -4,10 +4,9 @@
 # All rights reserved. The contributor(s) of this file has/have agreed to the
 # RapidStream Contributor License Agreement.
 
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
 load("//bazel:tapa_rules_test.bzl", "tapa_fixture_rules_test")
-load("//bazel:test_rules.bzl", "tapa_app_test", "tapa_v80_recipes")
+load("//bazel:test_rules.bzl", "tapa_app_test", "tapa_bitstream_test", "tapa_v80_recipes")
 
 exports_files(
     [
@@ -59,22 +58,12 @@ tapa_v80_recipes(
     top_name = "VecAdd",
 )
 
-sh_test(
+tapa_bitstream_test(
     name = "vadd-zipsim",
-    size = "enormous",
-    timeout = "moderate",
-    srcs = ["//bazel:xrt_env.sh"],
-    args = [
-        "$(rootpath vadd-host)",
-        "--bitstream=$(rootpath vadd-zip)",
-        "1000",
-    ],
-    data = [
-        ":vadd-host",
-        ":vadd-zip",
-        "//fpga-runtime:cargo_release_artifacts",
-    ],
-    tags = ["cpu:2"],
+    args = ["1000"],
+    host = "vadd-host",
+    launcher = "//bazel:xrt_env.sh",
+    package = "vadd-zip",
 )
 
 # Vendor-free tier: synth runs against the checked-in HLS-output fixtures
@@ -98,24 +87,13 @@ tapa_fixture_rules_test(
     target_under_test = ":vadd-fixture-zip",
 )
 
-sh_test(
+tapa_bitstream_test(
     name = "vadd-fixture-zipsim",
-    size = "enormous",
-    timeout = "moderate",
-    srcs = ["//bazel:sim_env.sh"],
     args = [
-        "$(rootpath vadd-host)",
-        "--bitstream=$(rootpath vadd-fixture-zip)",
-        "--cosim_simulator=verilator",
         "--check_sigint_restore",
         "1000",
     ],
-    data = [
-        ":vadd-fixture-zip",
-        ":vadd-host",
-        "//fpga-runtime:cargo_release_artifacts",
-        "@verilator//:verilator_executable",
-    ],
-    env = {"VERILATOR_BIN": "$(rootpath @verilator//:verilator_executable)"},
-    tags = ["cpu:2"],
+    host = "vadd-host",
+    package = "vadd-fixture-zip",
+    verilator = True,
 )

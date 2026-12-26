@@ -6,6 +6,7 @@
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
+load("//bazel:test_rules.bzl", "tapa_bitstream_test")
 
 sh_test(
     name = "nonpipeline-stream-vadd",
@@ -17,24 +18,11 @@ sh_test(
     tags = ["cpu:2"],
 )
 
-sh_test(
+tapa_bitstream_test(
     name = "nonpipeline-stream-vadd-xosim",
-    size = "enormous",
-    timeout = "moderate",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath //tests/apps/vadd:vadd-host)",
-        "--bitstream=$(rootpath nonpipeline-stream-vadd-xo)",
-        "1000",
-    ],
-    data = [
-        ":nonpipeline-stream-vadd-xo",
-        "//fpga-runtime:cargo_release_artifacts",
-        "//tests/apps/vadd:vadd-host",
-    ],
-    tags = [
-        "cpu:2",
-    ],
+    args = ["1000"],
+    host = "//tests/apps/vadd:vadd-host",
+    package = "nonpipeline-stream-vadd-xo",
 )
 
 tapa_xo(

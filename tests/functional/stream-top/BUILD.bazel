@@ -4,9 +4,8 @@
 # All rights reserved. The contributor(s) of this file has/have agreed to the
 # RapidStream Contributor License Agreement.
 
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
-load("//bazel:test_rules.bzl", "tapa_functional_test")
+load("//bazel:test_rules.bzl", "tapa_bitstream_test", "tapa_functional_test")
 
 tapa_functional_test(
     name = "stream-top",
@@ -20,23 +19,11 @@ tapa_functional_test(
     xosim_tags = ["cpu:3"],
 )
 
-sh_test(
+tapa_bitstream_test(
     name = "stream-top-hls-zipsim",
-    size = "enormous",
-    timeout = "moderate",
-    srcs = ["//bazel:v++_env.sh"],
-    args = [
-        "$(rootpath stream-top-host)",
-        "--bitstream=$(rootpath stream-top-hls-zip)",
-    ],
-    data = [
-        ":stream-top-hls-zip",
-        ":stream-top-host",
-        "//fpga-runtime:cargo_release_artifacts",
-    ],
-    tags = [
-        "cpu:3",
-    ],
+    host = "stream-top-host",
+    package = "stream-top-hls-zip",
+    tags = ["cpu:3"],
 )
 
 tapa_xo(
