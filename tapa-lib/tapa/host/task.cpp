@@ -72,10 +72,18 @@ void run_instance(instance& task) {
 
 void enqueue(instance&& task);
 
-// The invoke and parameter binding their arguments now (see
-// `binding_log_prefix`).
-thread_local const invoke_slot* binding_slot = nullptr;
-thread_local int binding_param = 0;
+// Keep the active argument in the runtime even when its conversion runs
+// in a different shared library from its caller.
+thread_local std::pair<const invoke_slot*, int> binding;
+
+// An unnamed invoke uses its ordinal while binding its arguments, then
+// the callee's name and per-task ordinal once its body is running.
+std::string slot_path(const invoke_slot& slot, const char* function = nullptr) {
+  if (!slot.name.empty()) return join_path(slot.parent, slot.name);
+  const auto index = std::to_string(function ? slot.task_index : slot.index);
+  return join_path(slot.parent,
+                   function ? std::string(function) + "_" + index : index);
+}
 
 }  // namespace
 
@@ -104,10 +112,7 @@ std::string join_path(const std::string& parent, const std::string& child) {
 std::string instance_path(const char* function) {
   auto& location = current_instance->location;
   if (const auto* slot = std::get_if<invoke_slot>(&location)) {
-    const auto name = slot->name.empty() ? std::string(function) + "_" +
-                                               std::to_string(slot->task_index)
-                                         : slot->name;
-    location = join_path(slot->parent, name);
+    location = slot_path(*slot, function);
   }
   return std::get<std::string>(location);
 }
@@ -122,17 +127,12 @@ invoke_slot next_invoke_slot(const char* invoker, const void* task,
 void reset_root_instance() { root_instance = instance(); }
 
 void set_binding(const invoke_slot* slot, int param) {
-  binding_slot = slot;
-  binding_param = param;
+  binding = {slot, param};
 }
 
 std::string binding_log_prefix() {
-  if (binding_slot == nullptr) return "";
-  return join_path(
-      join_path(binding_slot->parent, binding_slot->name.empty()
-                                          ? std::to_string(binding_slot->index)
-                                          : binding_slot->name),
-      std::to_string(binding_param));
+  const auto [slot, param] = binding;
+  return slot ? slot_path(*slot) + "." + std::to_string(param) : "";
 }
 
 }  // namespace internal
