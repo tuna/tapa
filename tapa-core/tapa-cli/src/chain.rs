@@ -194,44 +194,59 @@ mod tests {
     }
 
     #[test]
-    fn three_step_chain_parses() {
-        let cli = parse(&[
-            "analyze",
-            "--input",
-            "vadd.cpp",
-            "--top",
-            "VecAdd",
-            "synth",
-            "--platform",
-            "xilinx_u250",
-            "pack",
-            "--output",
-            "vadd.xo",
-        ])
-        .expect("3-step chain must parse");
-        match cli.step {
-            Some(Step::Analyze(step)) => {
-                assert_eq!(step.args.top, "VecAdd");
-                assert_eq!(step.chain_tail.first().map(String::as_str), Some("synth"));
-            }
-            other => panic!("expected Analyze, got {other:?}"),
+    fn compile_and_chained_steps_parse_the_same_flags() {
+        use std::path::Path;
+
+        let input = ["--input", "vadd.cpp", "--top", "VecAdd"];
+        let device = ["--platform", "xilinx_u250"];
+        let output = ["--output", "vadd.xo"];
+        let argv = [&["compile"][..], &input, &device, &output].concat();
+        let standalone = meta::CompileArgs::try_parse_from(&argv).unwrap();
+        let Some(Step::Compile(compile)) = parse(&argv).unwrap().step else {
+            panic!("expected compile");
+        };
+
+        let compile = &compile.args;
+        let chain = [
+            &["analyze"][..],
+            &input,
+            &["synth"],
+            &device,
+            &["pack"],
+            &output,
+        ]
+        .concat();
+        let first = parse(&chain).unwrap().step.unwrap();
+        let steps = first.parse_chain().unwrap();
+        let [Step::Analyze(analyze), Step::Synth(synth), Step::Pack(pack)] = steps.as_slice()
+        else {
+            panic!("unexpected chain {steps:?}");
+        };
+        for (analysis, synthesis, package) in [
+            (&standalone.analyze, &standalone.synth, &standalone.pack),
+            (&compile.analyze, &compile.synth, &compile.pack),
+            (&analyze.args, &synth.args, &pack.args),
+        ] {
+            assert_eq!(analysis.input_files, [Path::new("vadd.cpp")]);
+            assert_eq!(analysis.top, "VecAdd");
+            assert_eq!(synthesis.platform.as_deref(), Some("xilinx_u250"));
+            assert_eq!(package.output.as_deref(), Some(Path::new("vadd.xo")));
         }
     }
 
     #[test]
-    fn flag_value_equal_to_subcommand_name_is_not_a_boundary() {
-        // `synth` is the value of `--top`, not a chained subcommand
-        // boundary.
-        let cli = parse(&[
-            "analyze", "--input", "a.cpp", "--top", "synth", "pack", "--output", "out.xo",
-        ])
-        .expect("flag value `synth` must not boundary the chunk");
-        match cli.step {
-            Some(Step::Analyze(step)) => {
-                assert_eq!(step.args.top, "synth");
-                assert_eq!(step.chain_tail.first().map(String::as_str), Some("pack"));
-            }
-            other => panic!("expected Analyze, got {other:?}"),
+    fn analyze_captures_the_tail_after_consuming_flag_values() {
+        for (top, tail) in [
+            ("T", ["synth", "--platform", "p"]),
+            ("synth", ["pack", "--output", "out.xo"]),
+        ] {
+            let mut argv = vec!["analyze", "--input", "a.cpp", "--top", top];
+            argv.extend(tail);
+            let Some(Step::Analyze(step)) = parse(&argv).unwrap().step else {
+                panic!("expected analyze");
+            };
+            assert_eq!(step.args.top, top);
+            assert_eq!(step.chain_tail, tail);
         }
     }
 
@@ -259,27 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn analyze_synth_chain() {
-        let cli = parse(&[
-            "analyze",
-            "--input",
-            "a.cpp",
-            "--top",
-            "T",
-            "synth",
-            "--platform",
-            "p",
-        ])
-        .unwrap();
-        match cli.step {
-            Some(Step::Analyze(step)) => {
-                assert_eq!(step.chain_tail, ["synth", "--platform", "p"]);
-            }
-            other => panic!("expected Analyze, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn version_subcommand_alone() {
         let cli = parse(&["version"]).unwrap();
         assert!(matches!(cli.step, Some(Step::Version(_))));
@@ -299,34 +293,6 @@ mod tests {
                 assert!(args.argv.contains(&"version".to_string()));
             }
             other => panic!("expected Gpp, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn compile_exposes_unioned_flag_surface() {
-        let cli = parse(&[
-            "compile",
-            "--input",
-            "a.cpp",
-            "--top",
-            "T",
-            "--platform",
-            "p",
-            "--output",
-            "out.xo",
-        ])
-        .expect("compile must accept the unioned flag surface");
-        match cli.step {
-            Some(Step::Compile(step)) => {
-                let args = step.args;
-                assert_eq!(args.analyze.top, "T");
-                assert_eq!(args.synth.platform.as_deref(), Some("p"));
-                assert_eq!(
-                    args.pack.output.as_ref().map(|p| p.display().to_string()),
-                    Some("out.xo".to_string()),
-                );
-            }
-            other => panic!("expected Compile, got {other:?}"),
         }
     }
 }
