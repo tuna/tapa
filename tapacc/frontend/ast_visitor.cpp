@@ -1,45 +1,56 @@
-#include "program_builder.h"
-
 #include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSwitch.h"
 
+#include "build_program.h"
 #include "classify.h"
 #include "diag.h"
+#include "program_builder.h"
 
 namespace tapa::cc {
 
 namespace {
 
-// Share one instantiation of Clang's iterative visitor. Its statement
-// queue keeps deeply nested expressions off the C++ call stack.
-// Visit explicit arguments by formal position, including constructors.
-// Initializers are part of a constructor's execution, ahead of its body.
-class CallVisitor : public clang::RecursiveASTVisitor<CallVisitor> {
+// Share one instantiation of Clang's visitor across declaration collection
+// and both AI Engine checks. Its statement queue keeps deeply nested
+// expressions off the C++ call stack.
+class AstVisitor : public clang::RecursiveASTVisitor<AstVisitor> {
  public:
-  using Args = llvm::ArrayRef<clang::Expr*>;
+  virtual ~AstVisitor() = default;
 
-  virtual ~CallVisitor() = default;
-  virtual void Follow(const clang::FunctionDecl*, Args) = 0;
-  virtual void EnterBody(const clang::FunctionDecl*) {}
-  virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) = 0;
-  virtual bool VisitVarDecl(clang::VarDecl*) = 0;
+  virtual bool VisitFunctionDecl(clang::FunctionDecl*) { return true; }
+  virtual bool VisitExplicitInstantiationDecl(
+      clang::ExplicitInstantiationDecl*) {
+    return true;
+  }
+  virtual bool VisitVarDecl(clang::VarDecl*) { return true; }
   virtual bool VisitDeclRefExpr(clang::DeclRefExpr*) { return true; }
+  virtual bool VisitCallExpr(clang::CallExpr*) = 0;
+  virtual bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr*) {
+    return true;
+  }
+  virtual bool VisitCXXConstructExpr(clang::CXXConstructExpr*) { return true; }
+
+  // A body analysis can skip a member's base or a discarded branch.
   virtual bool TraverseMemberExpr(clang::MemberExpr* member,
                                   DataRecursionQueue* queue = nullptr) {
     return RecursiveASTVisitor::TraverseMemberExpr(member, queue);
@@ -48,15 +59,26 @@ class CallVisitor : public clang::RecursiveASTVisitor<CallVisitor> {
                               DataRecursionQueue* queue = nullptr) {
     return RecursiveASTVisitor::TraverseIfStmt(stmt, queue);
   }
+};
 
-  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
+// Visit explicit arguments by formal position, including constructors.
+// Initializers are part of a constructor's execution, ahead of its body.
+class CallVisitor : public AstVisitor {
+ public:
+  using Args = llvm::ArrayRef<clang::Expr*>;
+
+  virtual void Follow(const clang::FunctionDecl*, Args) = 0;
+  virtual void EnterBody(const clang::FunctionDecl*) {}
+  virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) = 0;
+
+  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) override {
     const auto* method = call->getMethodDecl();
     if (method && method->getDeclName().isIdentifier())
       MemberCall(call, method->getName());
     return true;
   }
 
-  bool VisitCallExpr(clang::CallExpr* call) {
+  bool VisitCallExpr(clang::CallExpr* call) override {
     const auto* callee = call->getDirectCallee();
     if (!callee) return true;
     Args args(call->getArgs(), call->getNumArgs());
@@ -70,7 +92,7 @@ class CallVisitor : public clang::RecursiveASTVisitor<CallVisitor> {
     return true;
   }
 
-  bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) {
+  bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) override {
     Follow(call->getConstructor(), {call->getArgs(), call->getNumArgs()});
     return true;
   }
@@ -252,6 +274,64 @@ void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
 }
 
 }  // namespace
+
+bool IsExternalFreeFunction(const clang::FunctionDecl* func) {
+  // isGlobal() also holds for static member functions.
+  return func->isGlobal() && !llvm::isa<clang::CXXMethodDecl>(func);
+}
+
+std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
+    const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
+    std::vector<const clang::FunctionDecl*>* instantiated, CallCheck check) {
+  struct Collector final : AstVisitor {
+    Collector(const clang::SourceManager& sm,
+              const std::set<clang::FileID>& files,
+              std::vector<const clang::FunctionDecl*>* instantiated,
+              CallCheck check)
+        : sm(sm), files(files), instantiated(instantiated), check(check) {}
+
+    const clang::SourceManager& sm;
+    const std::set<clang::FileID>& files;
+    std::vector<const clang::FunctionDecl*>* instantiated;
+    CallCheck check;
+    std::vector<const clang::FunctionDecl*> decls{};
+
+    bool VisitCallExpr(clang::CallExpr* call) override {
+      if (check) check(*call);
+      return true;
+    }
+
+    bool VisitFunctionDecl(clang::FunctionDecl* func) override {
+      if (!func->isImplicit() && !func->isDefaulted() && !func->isDeleted() &&
+          InSource(func))
+        decls.push_back(func);
+      return true;
+    }
+
+    bool VisitExplicitInstantiationDecl(
+        clang::ExplicitInstantiationDecl* decl) override {
+      if (!instantiated || decl->isExternTemplate() || !InSource(decl))
+        return true;
+      const auto* spec = decl->getSpecialization();
+      if (const auto* func = llvm::dyn_cast<clang::FunctionDecl>(spec)) {
+        instantiated->push_back(func);
+      } else if (const auto* record =
+                     llvm::dyn_cast<clang::CXXRecordDecl>(spec)) {
+        for (const auto* method : record->methods())
+          instantiated->push_back(method);
+      }
+      return true;
+    }
+
+    bool InSource(const clang::Decl* decl) const {
+      const auto loc = decl->getLocation();
+      return loc.isValid() &&
+             files.count(sm.getFileID(sm.getExpansionLoc(loc)));
+    }
+  } collector{ctx.getSourceManager(), files, instantiated, check};
+  collector.TraverseDecl(ctx.getTranslationUnitDecl());
+  return std::move(collector.decls);
+}
 
 bool ProgramBuilder::CanShareAieMovers(const clang::FunctionDecl* def,
                                        const TaskModel& task) {

@@ -56,10 +56,17 @@ tapacc_library(
     ],
 )
 
-alias(
-    name = "aie_check",
+# Declaration collection and AI Engine checks share one Clang traversal.
+# The invoke parser replays ProgramBuilder's private edges. Keep the
+# existing labels for consumers of these interfaces.
+[alias(
+    name = component,
     actual = ":program_builder",
-)
+) for component in [
+    "aie_check",
+    "build_program",
+    "invoke_parser",
+]]
 
 # Shared TAPA stand-in declarations and probe-snippet parsing for frontend
 # unit tests.
@@ -107,13 +114,6 @@ tapacc_library(
     deps = [":classify"],
 )
 
-# The invoke parser replays ProgramBuilder's private edges. Keep the
-# existing label for consumers of the argument types.
-alias(
-    name = "invoke_parser",
-    actual = ":program_builder",
-)
-
 tapacc_test(
     name = "invoke_parser_test",
     external_deps = ["@nlohmann_json//:json"],
@@ -126,22 +126,19 @@ tapacc_test(
     ],
 )
 
-tapacc_library(
-    name = "build_program",
-)
-
 # The multi-TU merge: index every TU, merge + discover on pure data, apply
 # the guarded tree rewrite per TU, emit one graph.
 tapacc_library(
     name = "program_builder",
     srcs = [
-        "aie_check.cpp",
+        "ast_visitor.cpp",
         "invoke_parser.cpp",
         "names.cpp",
         "program_builder.cpp",
         "//tapacc/codegen:rewrite.cpp",
     ],
     hdrs = [
+        "build_program.h",
         "invoke_parser.h",
         "program_builder.h",
     ],
@@ -152,7 +149,6 @@ tapacc_library(
     ],
     includes = [".."],
     deps = [
-        ":build_program",
         ":classify",
         ":diag",
         ":discover",
