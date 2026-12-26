@@ -241,14 +241,9 @@ pub struct Device {
     /// Per-slot utilization ceiling the planner retries up to, in place of
     /// the caller-derived cap. Absent keeps the caller's ladder.
     ///
-    /// V80 pins 1.0: its SLASH service-shell pblock has a discrete URAM
-    /// constraint — the Callipepla kernel needs sixteen 32-URAM task
-    /// instances, while the two usable SLR slots expose 216 and 328 URAM
-    /// sites. The aggregate 512 sites fit, but a 0.95 derating leaves only
-    /// 205 and 311 sites, which cannot hold seven and nine instances. V80
-    /// therefore uses the exact shell capacity; the table still contains the
-    /// physical counts and Vivado remains the final placement/timing
-    /// authority.
+    /// The V80 service shell sets this to 1.0 so placement can use the full
+    /// capacity of each SLR, including the 96 URAM sites in SLR1 and 496 in
+    /// SLR2. Vivado checks the final placement and timing.
     #[serde(default)]
     pub usage_ceiling: Option<f64>,
     /// User pblock name the floorplan XDC scopes cells under, if any.
@@ -436,15 +431,9 @@ impl Device {
 
         self.validate_anchors()?;
 
-        // A tag is a placement anchor: the vertex that carries it can only go
-        // in the slot the tag names. An empty slot therefore does not mean
-        // "nothing is placed here" — it means nothing can be placed at all,
-        // and the ILP reports that as a generic infeasibility far from the
-        // cause.
-        for slot in &self.slots {
-            if slot.has_fabric() {
-                continue;
-            }
+        // A tag pins logic to its slot. Reject impossible anchors before
+        // checking pblocks so the planner can name the cause of infeasibility.
+        for slot in self.slots.iter().filter(|slot| !slot.has_fabric()) {
             if let Some(tag) = slot.tags.first() {
                 return Err(DeviceValidationError::AnchorTagWithoutCapacity {
                     x: slot.x,
@@ -455,17 +444,15 @@ impl Device {
         }
 
         for slot in &self.slots {
+            let (x, y) = (slot.x, slot.y);
             if slot.pblock_ranges.is_empty() {
-                return Err(DeviceValidationError::MissingPblockRanges {
-                    x: slot.x,
-                    y: slot.y,
-                });
+                return Err(DeviceValidationError::MissingPblockRanges { x, y });
             }
             for range in &slot.pblock_ranges {
                 if !valid_pblock_range(range) {
                     return Err(DeviceValidationError::InvalidPblockRange {
-                        x: slot.x,
-                        y: slot.y,
+                        x,
+                        y,
                         range: range.clone(),
                     });
                 }
@@ -482,31 +469,28 @@ impl Device {
     }
 
     fn validate_grid(&self) -> Result<(), DeviceValidationError> {
-        // The grid must be a complete rectangle: exactly one in-bounds slot
-        // per (x, y).
-        if self.rows == 0 || self.cols == 0 {
+        let (cols, rows) = (self.cols, self.rows);
+        if cols == 0 || rows == 0 {
             return Err(DeviceValidationError::EmptyGrid);
         }
+
         let mut seen = std::collections::BTreeSet::new();
-        for slot in &self.slots {
-            if slot.x >= self.cols || slot.y >= self.rows {
-                return Err(DeviceValidationError::SlotOutOfBounds {
-                    x: slot.x,
-                    y: slot.y,
-                    cols: self.cols,
-                    rows: self.rows,
-                });
+        for &Slot { x, y, .. } in &self.slots {
+            if x >= cols || y >= rows {
+                return Err(DeviceValidationError::SlotOutOfBounds { x, y, cols, rows });
             }
-            if !seen.insert((slot.x, slot.y)) {
-                return Err(DeviceValidationError::DuplicateSlot {
-                    x: slot.x,
-                    y: slot.y,
-                });
+            if !seen.insert((x, y)) {
+                return Err(DeviceValidationError::DuplicateSlot { x, y });
             }
         }
-        let grid = Coor::span(0, 0, self.cols - 1, self.rows - 1);
-        if let Some((x, y)) = grid.slot_coors().find(|cell| !seen.contains(cell)) {
-            return Err(DeviceValidationError::MissingSlot { x, y });
+
+        // Distinct in-bounds cells cover the grid exactly when the counts
+        // agree. Walk a sparse grid only to report its first missing cell.
+        if seen.len() as u64 != u64::from(cols) * u64::from(rows) {
+            let grid = Coor::span(0, 0, cols - 1, rows - 1);
+            if let Some((x, y)) = grid.slot_coors().find(|cell| !seen.contains(cell)) {
+                return Err(DeviceValidationError::MissingSlot { x, y });
+            }
         }
 
         // Centroids must follow the unit grid the placement objective prices
@@ -664,33 +648,20 @@ pub(crate) fn pblock_operation(range: &str) -> (&str, &str) {
 }
 
 fn valid_pblock_range(range: &str) -> bool {
-    if range.trim() != range
-        || range.is_empty()
-        || range
-            .chars()
-            .any(|character| character.is_control() || matches!(character, ';' | '$' | '[' | ']'))
-    {
-        return false;
-    }
-
     let (_, payload) = pblock_operation(range);
-    let payload = if let Some(payload) = payload.strip_prefix('{') {
-        let Some(payload) = payload.strip_suffix('}') else {
-            return false;
-        };
-        payload
-    } else if payload.ends_with('}') {
-        return false;
-    } else {
-        payload
-    };
-    !payload.is_empty()
-        && payload.split_ascii_whitespace().all(|item| {
-            item.contains("_X")
-                && item.contains('Y')
-                && item.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || matches!(character, '_' | ':')
-                })
+    let payload = payload
+        .strip_prefix('{')
+        .and_then(|list| list.strip_suffix('}'))
+        .unwrap_or(payload);
+
+    // Only spaces can separate sites. The site alphabet excludes control
+    // characters, Tcl substitutions and any remaining braces.
+    let valid_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':');
+    range.trim() == range
+        && !payload.is_empty()
+        && payload.split(' ').all(|item| {
+            item.is_empty()
+                || (item.contains("_X") && item.contains('Y') && item.bytes().all(valid_byte))
         })
 }
 
