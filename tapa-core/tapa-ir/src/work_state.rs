@@ -13,7 +13,7 @@
 //! Both parse *these* types, so a field rename is a compile error on both
 //! sides of the workspace boundary rather than a runtime surprise in cosim.
 
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 
 use crate::clock::ClockPeriod;
 use crate::error::ParseError;
@@ -63,39 +63,21 @@ impl Serialize for WorkState {
     }
 }
 
-/// An incompatible payload may fail typed decoding before its version is
-/// read. Ignore every other field, including positional fields a future
-/// writer might append, without keeping a second list of state fields.
+/// On a schema error recover the stamp without decoding the other fields.
+/// Positional records start with the version and may have any number of
+/// trailing fields. Check the entire document before trusting that prefix.
 fn recover_version(json: &str) -> serde_json::Result<Option<u32>> {
-    struct Version;
-    impl<'de> de::Visitor<'de> for Version {
-        type Value = Option<u32>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a work state with a version stamp")
-        }
-
-        fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-            #[derive(Deserialize)]
-            struct Stamp {
-                version: Option<u32>,
-            }
-            let stamp = Stamp::deserialize(de::value::MapAccessDeserializer::new(map))?;
-            Ok(stamp.version)
-        }
-
-        fn visit_seq<S: de::SeqAccess<'de>>(self, mut fields: S) -> Result<Self::Value, S::Error> {
-            let version = fields
-                .next_element()?
-                .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-            while fields.next_element::<de::IgnoredAny>()?.is_some() {}
-            Ok(version)
-        }
+    #[derive(Deserialize)]
+    struct Stamp {
+        version: Option<u32>,
     }
-    let mut de = serde_json::Deserializer::from_str(json);
-    let version = de.deserialize_any(Version)?;
-    de.end()?;
-    Ok(version)
+    if let Some(fields) = json.trim_start().strip_prefix('[') {
+        let version = Option::deserialize(&mut serde_json::Deserializer::from_str(fields))?;
+        serde_json::from_str::<IgnoredAny>(json)?;
+        Ok(version)
+    } else {
+        Ok(serde_json::from_str::<Stamp>(json)?.version)
+    }
 }
 
 impl WorkState {
