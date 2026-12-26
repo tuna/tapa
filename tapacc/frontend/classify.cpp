@@ -1,7 +1,5 @@
 #include "classify.h"
 
-#include <utility>
-
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringRef.h"
@@ -9,38 +7,6 @@
 #include "type_args.h"
 
 namespace tapa::cc {
-
-namespace {
-
-// The exact record names Clang prints without template arguments.
-constexpr std::pair<TapaKind, llvm::StringLiteral> kTypeNames[] = {
-    {TapaKind::kIStream, "istream"},
-    {TapaKind::kOStream, "ostream"},
-    {TapaKind::kIStreams, "istreams"},
-    {TapaKind::kOStreams, "ostreams"},
-    {TapaKind::kIFrames, "iframes"},
-    {TapaKind::kOFrames, "oframes"},
-    {TapaKind::kStream, "stream"},
-    {TapaKind::kStreams, "streams"},
-    {TapaKind::kMmap, "mmap"},
-    {TapaKind::kMmaps, "mmaps"},
-    {TapaKind::kAsyncMmap, "async_mmap"},
-    {TapaKind::kHmap, "hmap"},
-    {TapaKind::kTask, "task"},
-    {TapaKind::kSeq, "seq"},
-    {TapaKind::kExecutable, "executable"},
-};
-
-TapaKind ClassifyByQualifiedName(llvm::StringRef name) {
-  if (name.consume_front("tapa::")) {
-    for (const auto& [kind, spelling] : kTypeNames) {
-      if (name == spelling) return kind;
-    }
-  }
-  return TapaKind::kNotTapa;
-}
-
-}  // namespace
 
 TapaKind ClassifyTapaType(clang::QualType type) {
   type = type.getNonReferenceType();
@@ -51,13 +17,19 @@ TapaKind ClassifyTapaType(clang::QualType type) {
     if (const auto* spec = type->getAsNonAliasTemplateSpecializationType())
       decl = spec->getTemplateName().getAsTemplateDecl();
   }
-  return decl ? ClassifyByQualifiedName(decl->getQualifiedNameAsString())
-              : TapaKind::kNotTapa;
+  if (!decl) return TapaKind::kNotTapa;
+  // Clang also prints the typedef name of an anonymous record.
+  const auto text = decl->getQualifiedNameAsString();
+  llvm::StringRef name(text);
+  if (name.consume_front("tapa::"))
+    for (const auto& record : detail::kRecords)
+      if (record.spelling == name) return record.kind;
+  return TapaKind::kNotTapa;
 }
 
 int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
   if (!IsStreamInstance(kind)) return 0;
-  return IntTemplateArg(decl->getType(), kind == TapaKind::kStreams ? 2 : 1)
+  return IntTemplateArg(decl->getType(), IsChannelArray(kind) ? 2 : 1)
       .value_or(0);
 }
 
@@ -120,13 +92,6 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr) {
 
 std::optional<NamedSource> GetStreamCloseSource(const clang::Expr* expr) {
   return FindSource(expr, /*for_close=*/true);
-}
-
-const char* TapaTypeName(TapaKind kind) {
-  for (const auto& [candidate, spelling] : kTypeNames) {
-    if (kind == candidate) return spelling.data();
-  }
-  return "?";
 }
 
 const char* TapaKindCat(TapaKind kind) {

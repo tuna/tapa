@@ -986,8 +986,7 @@ static void AppendPort(json& ports, const Port& port, uint32_t lane) {
   j["name"] = port.ExpandsInGraph() ? port.NameAt(lane) : port.name;
   j["type"] = port.GraphType();
   j["width"] = port.width;
-  if (IsStreamArrayPort(port.kind) || port.kind == TapaKind::kHmap)
-    j["chan_count"] = port.channels;
+  if (port.IsArray() && !port.ExpandsInGraph()) j["chan_count"] = port.channels;
   if (port.chan_size) j["chan_size"] = *port.chan_size;
   if (port.frame) j["frame"] = *port.frame;
   if (port.ring) j["ring"] = *port.ring;

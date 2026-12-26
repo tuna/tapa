@@ -7,38 +7,53 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Type.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace tapa::cc {
 
-// Structural classification of a task-parameter (or argument) type against the
-// fixed set of TAPA types: a type like `tapa::mmap_wrapper` can never be
-// misread by name matching.
-enum class TapaKind {
-  kNotTapa,  // any non-TAPA type: treated as a scalar port
+// Generate each record's kind, exact spelling and per-channel kind from
+// the same list. Only a subscriptable array changes kind on selection.
+// An hmap remains a single handle to several regions.
+#define TAPACC_RECORDS(X)                 \
+  X(kNotTapa, "?", kNotTapa)              \
+  X(kIStream, "istream", kIStream)        \
+  X(kOStream, "ostream", kOStream)        \
+  X(kIStreams, "istreams", kIStream)      \
+  X(kOStreams, "ostreams", kOStream)      \
+  X(kIFrames, "iframes", kIFrames)        \
+  X(kOFrames, "oframes", kOFrames)        \
+  X(kStream, "stream", kStream)           \
+  X(kStreams, "streams", kStream)         \
+  X(kMmap, "mmap", kMmap)                 \
+  X(kMmaps, "mmaps", kMmap)               \
+  X(kAsyncMmap, "async_mmap", kAsyncMmap) \
+  X(kHmap, "hmap", kHmap)                 \
+  X(kTask, "task", kTask)                 \
+  X(kSeq, "seq", kSeq)                    \
+  X(kExecutable, "executable", kExecutable)
 
-  // stream interfaces (task ports)
-  kIStream,
-  kOStream,
-  kIStreams,
-  kOStreams,
-  kIFrames,  // a stream read as whole frames (`tapa::iframes<T, N>`)
-  kOFrames,  // a stream written as whole frames (`tapa::oframes<T, N>`)
+#define TAPACC_KIND(kind, spelling, channel) kind,
+enum class TapaKind { TAPACC_RECORDS(TAPACC_KIND) };
+#undef TAPACC_KIND
 
-  // stream instances (FIFOs declared inside an upper task; not ports)
-  kStream,
-  kStreams,
+namespace detail {
 
-  // memory-mapped interfaces
-  kMmap,
-  kMmaps,
-  kAsyncMmap,
-  kHmap,
-
-  // special markers
-  kTask,        // tapa::task (the invoke builder)
-  kSeq,         // tapa::seq
-  kExecutable,  // tapa::executable
+struct TapaRecord {
+  TapaKind kind;
+  llvm::StringLiteral spelling;
+  TapaKind channel;
 };
+#define TAPACC_RECORD(kind, spelling, channel) \
+  {TapaKind::kind, spelling, TapaKind::channel},
+inline constexpr TapaRecord kRecords[] = {TAPACC_RECORDS(TAPACC_RECORD)};
+#undef TAPACC_RECORD
+#undef TAPACC_RECORDS
+
+constexpr const TapaRecord& Record(TapaKind kind) {
+  return kRecords[static_cast<unsigned>(kind)];
+}
+
+}  // namespace detail
 
 // The five FIFOs of an async_mmap, in HLS interface order. The task
 // consumes read data and write acknowledgements and drives the other FIFOs.
@@ -96,19 +111,11 @@ constexpr bool IsFramesPort(TapaKind k) {
 constexpr bool IsSingleStreamPort(TapaKind k) {
   return k == TapaKind::kIStream || k == TapaKind::kOStream;
 }
-constexpr bool IsStreamArrayPort(TapaKind k) {
-  return k == TapaKind::kIStreams || k == TapaKind::kOStreams;
-}
-// The element selected by one array subscript, or the unchanged type for
-// a single argument. In particular an hmap is one handle to many regions.
-constexpr TapaKind ChannelKind(TapaKind k) {
-  if (k == TapaKind::kIStreams) return TapaKind::kIStream;
-  if (k == TapaKind::kOStreams) return TapaKind::kOStream;
-  if (k == TapaKind::kStreams) return TapaKind::kStream;
-  if (k == TapaKind::kMmaps) return TapaKind::kMmap;
-  return k;
-}
+constexpr TapaKind ChannelKind(TapaKind k) { return detail::Record(k).channel; }
 constexpr bool IsChannelArray(TapaKind k) { return ChannelKind(k) != k; }
+constexpr bool IsStreamArrayPort(TapaKind k) {
+  return IsChannelArray(k) && IsSingleStreamPort(ChannelKind(k));
+}
 // Any directional stream port, including frame ports.
 constexpr bool IsStreamInterface(TapaKind k) {
   return IsSingleStreamPort(ChannelKind(k)) || IsFramesPort(k);
@@ -135,7 +142,9 @@ constexpr bool IsMmapArray(TapaKind k) {
 }
 
 // The unqualified C++ spelling of a TAPA record, or "?" for kNotTapa.
-const char* TapaTypeName(TapaKind kind);
+constexpr const char* TapaTypeName(TapaKind kind) {
+  return detail::Record(kind).spelling.data();
+}
 
 // The canonical serialized category ("cat") for a port/arg, e.g. "istream",
 // "mmap", "scalar". Centralized with the enum; the values are the stable

@@ -458,7 +458,7 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
       continue;
     }
     if (StreamAlias(var)) continue;
-    const bool array = kind == TapaKind::kStreams;
+    const bool array = IsChannelArray(kind);
     const int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
     if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
