@@ -342,6 +342,28 @@ mod tests {
             .map(|(_, inputs)| inputs)
     }
 
+    /// A cache lookup must not invoke the tools, even on a strict miss.
+    #[track_caller]
+    fn cache_only(work: &Path, flags: &[&str]) -> Result<TaskHdlInputs> {
+        let runner = MockToolRunner::new();
+        let result = run_leaf(work, &runner, flags);
+        assert!(
+            runner.calls().is_empty(),
+            "unexpected HLS run for {flags:?}"
+        );
+        result
+    }
+
+    #[track_caller]
+    fn expect_rebuild(work: &Path) {
+        let runner = MockToolRunner::new();
+        runner.push_ok("vitis_hls", ToolOutput::default());
+        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1, "expected one HLS run, got {calls:?}");
+        assert_eq!(calls[0].program, "vitis_hls");
+    }
+
     fn queue_hls(work: &Path, runner: &MockToolRunner, report: String) {
         runner.push_ok("vitis_hls", ToolOutput::default());
         let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
@@ -475,34 +497,14 @@ mod tests {
     #[test]
     fn fresh_hdl_dir_does_not_falsely_look_cached() {
         // Seed only the rewritten source; no `hls/Add/verilog/` at all.
-        let tmp = rewritten_leaf();
-        let work = tmp.path();
-
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
-        let calls = runner.calls();
-        assert_eq!(
-            calls.len(),
-            1,
-            "fresh hdl_dir must not be treated as a cache hit; \
-             runner should have been called exactly once, got: {calls:?}",
-        );
-        assert_eq!(
-            calls[0].program, "vitis_hls",
-            "the one call must be the Vitis HLS invocation",
-        );
+        expect_rebuild(rewritten_leaf().path());
     }
 
     #[test]
     fn required_cache_miss_does_not_run_hls() {
-        let tmp = rewritten_leaf();
-        let work = tmp.path();
-        let runner = MockToolRunner::new();
-        let error =
-            run_leaf(work, &runner, &[SKIP, REQUIRE]).expect_err("a required cache miss must fail");
+        let error = cache_only(rewritten_leaf().path(), &[SKIP, REQUIRE])
+            .expect_err("a required cache miss must fail");
         assert!(error.to_string().contains("missing or stale"), "{error}");
-        assert!(runner.calls().is_empty(), "a strict miss must not run HLS");
     }
 
     /// Vitis HLS writes the target period to two decimals, so a platform's
@@ -513,14 +515,12 @@ mod tests {
         let tmp = rewritten_leaf();
         let work = tmp.path();
         seed_cache(work, "3.333");
-        let runner = MockToolRunner::new();
-        run_leaf(work, &runner, &[SKIP, REQUIRE, "--clock-period", "3.333"])
+        cache_only(work, &[SKIP, REQUIRE, "--clock-period", "3.333"])
             .expect("the report's `3.33` records the 3.333 ns request");
 
-        let error = run_leaf(work, &runner, &["--hls-fixtures", "--clock-period", "3.34"])
+        let error = cache_only(work, &["--hls-fixtures", "--clock-period", "3.34"])
             .expect_err("a `3.33` report does not record a 3.34 ns request");
         assert!(error.to_string().contains("does not match"), "{error}");
-        assert!(runner.calls().is_empty(), "neither path may run HLS");
     }
 
     #[test]
@@ -529,16 +529,11 @@ mod tests {
         let work = tmp.path();
         seed_cache(work, "3.33");
         fs::remove_file(work.join("hls/Add/report/Add_csynth.xml")).unwrap();
-        let runner = MockToolRunner::new();
-        let error = run_leaf(work, &runner, &[SKIP, REQUIRE])
-            .expect_err("a required report must be present");
+        let error =
+            cache_only(work, &[SKIP, REQUIRE]).expect_err("a required report must be present");
         assert!(
             error.to_string().contains("cached csynth report"),
             "{error}"
-        );
-        assert!(
-            runner.calls().is_empty(),
-            "a strict report miss must not run HLS"
         );
     }
 
@@ -664,17 +659,9 @@ mod tests {
             fs::write(removed.join(directory).join("old.txt"), "old output").unwrap();
         }
         fs::write(removed.join("settings"), "old settings").unwrap();
-        // Runner with no queued responses: any call fails loudly.
-        let runner = MockToolRunner::new();
-
-        let out = run_leaf(work, &runner, &[SKIP]).expect("cache hit path must succeed");
+        let out = cache_only(work, &[SKIP]).expect("cache hit");
         assert_eq!(out.len(), 1);
-        let hdl_files = &out["Add"];
-        assert!(
-            !hdl_files.is_empty(),
-            "cache hit must carry the existing HDL files forward",
-        );
-        assert!(runner.calls().is_empty(), "cache hit must not call Vitis");
+        assert!(!out["Add"].is_empty(), "cache hit must return HDL files");
         assert!(!removed.join("report").exists());
         assert!(!removed.join("verilog").exists());
         assert!(!removed.join("settings").exists());
@@ -692,14 +679,7 @@ mod tests {
         seed_cache(work, "3.33");
         fs::write(tree.join("Add.h"), "#define VALUE 2\n").unwrap();
 
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
-        assert_eq!(
-            runner.calls().len(),
-            1,
-            "a header newer than HDL must invalidate the HLS cache"
-        );
+        expect_rebuild(work);
     }
 
     #[test]
@@ -713,9 +693,7 @@ mod tests {
         )
         .unwrap();
 
-        let runner = MockToolRunner::new();
-        run_leaf(work, &runner, &[SKIP]).expect("unowned files must not affect freshness");
-        assert!(runner.calls().is_empty(), "cache hit must not call Vitis");
+        cache_only(work, &[SKIP]).expect("unowned files must not affect freshness");
     }
 
     #[test]
@@ -730,14 +708,7 @@ mod tests {
         fs::remove_file(tree.join("removed.h")).unwrap();
         fixtures::write_manifest(work, &["Add.cpp"]);
 
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
-        run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
-        assert_eq!(
-            runner.calls().len(),
-            1,
-            "the manifest mtime must retain file-removal freshness information"
-        );
+        expect_rebuild(work);
     }
 
     #[test]
@@ -758,14 +729,8 @@ mod tests {
             "overwriting an existing HDL file should leave the directory mtime unchanged"
         );
 
-        let runner = MockToolRunner::new();
-        let out =
-            run_leaf(work, &runner, &[SKIP]).expect("fresh emitted file must produce a cache hit");
+        let out = cache_only(work, &[SKIP]).expect("fresh emitted file must produce a cache hit");
         assert_eq!(out.len(), 1);
-        assert!(
-            runner.calls().is_empty(),
-            "freshness must use the emitted file mtime, not its parent directory"
-        );
     }
 
     /// The mtime-skip reload must read the task's own `<task>_csynth.xml`,
@@ -778,22 +743,17 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let reports = crate::util::utf8(tmp.path().join("report"));
         fs::create_dir_all(&reports).unwrap();
-        // Sub-module report (smaller area) shares the `_csynth.xml` suffix.
-        fs::write(
-            reports.join("Mmap2Stream_Pipeline_VITIS_LOOP_27_1_csynth.xml"),
-            csynth_xml(
-                "Mmap2Stream_Pipeline_VITIS_LOOP_27_1",
-                "2.431",
-                Some((102, 0)),
-            ),
-        )
-        .unwrap();
-        // Task top report — the one the live harvest parses.
-        fs::write(
-            reports.join("Mmap2Stream_csynth.xml"),
-            csynth_xml("Mmap2Stream", "2.431", Some((843, 1))),
-        )
-        .unwrap();
+        // The smaller submodule area must never replace the task's own.
+        for (name, area) in [
+            ("Mmap2Stream_Pipeline_VITIS_LOOP_27_1", (102, 0)),
+            ("Mmap2Stream", (843, 1)),
+        ] {
+            fs::write(
+                reports.join(format!("{name}_csynth.xml")),
+                csynth_xml(name, "2.431", Some(area)),
+            )
+            .unwrap();
+        }
 
         let report = find_and_parse_csynth(&reports, "Mmap2Stream").expect("reload task report");
         assert_eq!(report.top, "Mmap2Stream", "must load the task top report");
