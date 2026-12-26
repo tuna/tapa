@@ -1,5 +1,6 @@
 #include "type_args.h"
 
+#include <initializer_list>
 #include <optional>
 
 #include "gtest/gtest.h"
@@ -13,63 +14,46 @@
 namespace tapa::cc {
 namespace {
 
-TEST(TypeArgs, ElementTypeName) {
-  auto b = ParseProbe("void probe(tapa::mmap<const float> a);");
-  EXPECT_EQ(TemplateArgName(ElementArgument(b.Param())), "const float");
-
-  auto alias = ParseProbe(
-      "using Word = unsigned; "
-      "template<class T> using Read = tapa::mmap<const T>; "
-      "void probe(Read<Word> m);");
-  EXPECT_EQ(TemplateArgName(ElementArgument(alias.Param())), "const Word");
-
-  auto stream = ParseProbe(
-      "template<int N> using In = tapa::istreams<float, N>; "
-      "void probe(In<3>& input);");
-  EXPECT_EQ(TemplateArgName(ElementArgument(stream.Param())), "float");
-  EXPECT_EQ(StreamElementWidth(stream.Param()), 32u);
-  EXPECT_EQ(ArraySize(stream.Param()), 3);
+TEST(TypeArgs, WrittenElementNamesAndCanonicalShapes) {
+  const auto p = ParseProbe(R"cpp(
+    using Word = unsigned;
+    template <class T>
+    using Read = tapa::mmap<const T>;
+    template <int N>
+    using In = tapa::istreams<float, N>;
+    void probe(tapa::mmap<const float> a, Read<Word> m, In<3>& in,
+               tapa::istream<float>& stream, tapa::mmap<float> plain, int n,
+               unsigned long long wide);
+  )cpp");
+  EXPECT_EQ(TemplateArgName(ElementArgument(p.Param())), "const float");
+  EXPECT_EQ(TemplateArgName(ElementArgument(p.Param(1))), "const Word");
+  for (const auto* param : {p.Param(2), p.Param(3)}) {
+    SCOPED_TRACE(param->getType().getAsString());
+    const auto* argument = ElementArgument(param);
+    ASSERT_NE(argument, nullptr);
+    EXPECT_EQ(TemplateArgName(argument), "float");
+    EXPECT_EQ(StreamElementWidth(param), 32u);
+  }
+  EXPECT_EQ(ArraySize(p.Param(2)), 3u);
+  // Scalar types and missing template arguments have no payload.
+  EXPECT_EQ(IntTemplateArg(p.Param(4)->getType(), 1), std::nullopt);
+  EXPECT_EQ(ElementArgument(p.Param(5)), nullptr);
+  EXPECT_EQ(BitWidth(p.ast->getASTContext(), p.Param(6)->getType()), 64u);
 }
 
-TEST(TypeArgs, IntegralArgs) {
-  auto b = ParseProbe("void probe(tapa::hmap<int, 2, 8> h);");
-  // Channel counts / sizes must resolve through the canonical specialization;
-  // the as-written path stores them as unevaluated expressions.
-  EXPECT_EQ(IntTemplateArg(b.Param()->getType(), 1), 2);
-  EXPECT_EQ(IntTemplateArg(b.Param()->getType(), 2), 8);
-
-  // Expansion sites must keep the full unsigned range but skip a count
-  // the graph cannot represent, even before the owner diagnoses it.
-  auto counts = ParseProbe(
-      "template<class, unsigned long long> struct Channels {}; "
-      "void probe(Channels<int, 4294967295ULL>& ok, "
-      "Channels<int, 4294967296ULL>& overflow);");
-  EXPECT_EQ(ArraySize(counts.Param()), 4294967295u);
-  EXPECT_EQ(ArraySize(counts.Param(1)), 0u);
-}
-
-TEST(TypeArgs, IntArgMissingIsNullopt) {
-  auto b = ParseProbe("void probe(tapa::mmap<float> m);");
-  // mmap has no integral parameter at index 1.
-  EXPECT_EQ(IntTemplateArg(b.Param()->getType(), 1), std::nullopt);
-}
-
-TEST(TypeArgs, MissingArgIsNullNotAssert) {
-  auto b = ParseProbe("void probe(int n);");
-  // A non-templated scalar has no template arguments: null, no crash.
-  EXPECT_EQ(ElementArgument(b.Param()), nullptr);
-}
-
-TEST(TypeArgs, ReferenceIsPeeled) {
-  auto b = ParseProbe("void probe(tapa::istream<float>& s);");
-  const auto* arg = ElementArgument(b.Param());
-  ASSERT_NE(arg, nullptr);
-  EXPECT_EQ(TemplateArgName(arg), "float");
-}
-
-TEST(TypeArgs, BitWidth) {
-  auto b = ParseProbe("void probe(unsigned long long n);");
-  EXPECT_EQ(BitWidth(b.ast->getASTContext(), b.Param()->getType()), 64u);
+TEST(TypeArgs, CanonicalDimensionsKeepTheFullGraphRange) {
+  const auto p = ParseProbe(R"cpp(
+    template <class, unsigned long long>
+    struct Channels {};
+    void probe(tapa::hmap<int, 2, 8> h, Channels<int, 4294967295ULL>& ok,
+               Channels<int, 4294967296ULL>& overflow);
+  )cpp");
+  // The as-written arguments can be unevaluated expressions.
+  EXPECT_EQ(IntTemplateArg(p.Param()->getType(), 1), 2);
+  EXPECT_EQ(IntTemplateArg(p.Param()->getType(), 2), 8);
+  // Skip unrepresentable counts even before the owner diagnoses them.
+  EXPECT_EQ(ArraySize(p.Param(1)), 4294967295u);
+  EXPECT_EQ(ArraySize(p.Param(2)), 0u);
 }
 
 }  // namespace
