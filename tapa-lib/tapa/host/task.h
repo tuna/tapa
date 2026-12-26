@@ -456,15 +456,17 @@ struct invoker {
   struct memory_call final : call<Is...>, recorded_invoke::memory_bindings {
     explicit memory_call(call<Is...>&& body) : call<Is...>(std::move(body)) {}
     using Slot = bool (*)(memory_call&, const memory_crossing*);
-    std::array<Slot, sizeof...(Is)> slots{
-        [](memory_call& task, const memory_crossing* crossing) {
-          if constexpr (is_async_mmap<std::decay_t<param<Is>>>) {
-            auto& mem = std::get<Is>(task.values);
-            if (crossing) return crossing->bind(mem);
-            mem.serve();
-          }
-          return false;
-        }...};
+    std::array<Slot, sizeof...(Is)> slots{[]() -> Slot {
+      if constexpr (is_async_mmap<std::decay_t<param<Is>>>) {
+        return [](memory_call& task, const memory_crossing* crossing) {
+          auto& mem = std::get<Is>(task.values);
+          if (crossing) return crossing->bind(mem);
+          mem.serve();
+          return true;
+        };
+      }
+      return nullptr;
+    }()...};
 
     bool bind(const memory_crossing& crossing) override {
       const auto i = crossing.port.param;
