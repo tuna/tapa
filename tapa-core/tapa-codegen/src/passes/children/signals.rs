@@ -14,8 +14,8 @@ use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::fifos::fifo_base;
 use crate::passes::{
-    add_wire, controllers, passthrough, register, AxiPipeline, ControlSource, LocalControl,
-    TaskControl, WirePrefixes,
+    add_wire, controllers::GlobalController, passthrough, register, AxiPipeline, ControlSource,
+    LocalControl, TaskControl, WirePrefixes,
 };
 use crate::rtl_state::MMapConnection;
 use crate::state::Interfaces;
@@ -97,13 +97,11 @@ pub fn connect(
     }
 
     if let TaskControl::Local(mut local) = control {
-        // Output rings hold done until their frames are in memory. A
-        // distributed plan gates its own root controller on these wires.
+        // Only the local FSM needs extra ports for output ring completion.
         for drained in crate::passes::rings::drained_signals(&wires.rings) {
-            local.completions.push(drained.to_owned());
             local.forward(Port::new(drained, Direction::Input, None))?;
         }
-        controllers::add_global(&mut local.fsm, &local.completions)?;
+        GlobalController::Local.instantiate(&mut local.fsm, &local.completions, &wires.rings)?;
         if let Some(parent) = parent {
             parent.add_instance(local.instance);
         }

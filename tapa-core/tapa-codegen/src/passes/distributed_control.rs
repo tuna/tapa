@@ -18,6 +18,7 @@ use tapa_rtl::port::Width;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
+use super::controllers::GlobalController;
 use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WirePrefixes};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
@@ -59,7 +60,7 @@ pub struct DistributedControlPlan<'a> {
     children: BTreeMap<Cow<'a, str>, ChildControlPlan<'a>>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan<'a>>,
     root_completion_signals: Vec<String>,
-    flush_cycles: u32,
+    pub(super) flush_cycles: u32,
 }
 
 impl<'a> DistributedControlPlan<'a> {
@@ -242,7 +243,7 @@ impl<'a> DistributedControlPlan<'a> {
         self.signal(None, "fabric_reset_n")
     }
 
-    fn signal(&self, owner: Option<&str>, name: &str) -> String {
+    pub(super) fn signal(&self, owner: Option<&str>, name: &str) -> String {
         let prefix = self.prefix.as_str();
         match owner {
             Some(instance) => [prefix, instance, "__", name].concat(),
@@ -343,71 +344,10 @@ impl<'a> DistributedControlPlan<'a> {
     ) -> Result<(), CodegenError> {
         for scope in self.scopes.values() {
             self.instantiate(module, &scope.child, Reg)?;
-            self.instantiate_controller(
-                module,
-                Some(&scope.child.signals),
-                &scope.completion_signals,
-                &[],
-            )?;
+            let controller = GlobalController::Scope(self, &scope.child.signals);
+            controller.instantiate(module, &scope.completion_signals, &[])?;
         }
-        self.instantiate_controller(module, None, &self.root_completion_signals, rings)
-    }
-
-    /// The root and retained scopes use the same controller. Only the
-    /// root owns the fabric reset and waits for output rings to drain.
-    fn instantiate_controller(
-        &self,
-        module: &mut Declarations<'_>,
-        scope: Option<&InstanceSignals>,
-        completions: &[String],
-        rings: &[super::rings::RingPins],
-    ) -> Result<(), CodegenError> {
-        let owner = scope.map(InstanceSignals::instance_name);
-        let start = self.signal(owner, "start");
-        let release = self.signal(owner, "release");
-        add_wire(module, &start, 1)?;
-        add_wire(module, &release, 1)?;
-        let name = owner.map_or_else(
-            || global_controller_instance_name().to_owned(),
-            scope_controller_instance_name,
-        );
-        let mut controller = ModuleInstance::new("tapa_global_controller", name);
-        // A drained ring is also idle, so it gates done and leaves clear unchanged.
-        let done = Expr::all(
-            completions
-                .iter()
-                .map(Expr::ident)
-                .chain(super::rings::drained_signals(rings).map(Expr::ident)),
-        );
-        let clear = Expr::all(
-            completions
-                .iter()
-                .map(|signal| Expr::logical_not(Expr::ident(signal))),
-        );
-        let (done, clear, reset) = if scope.is_some() {
-            (done, clear, Expr::lit(""))
-        } else {
-            let done_name = self.signal(None, "children_done");
-            let clear_name = self.signal(None, "children_clear");
-            let reset_name = self.fabric_reset_n();
-            for name in [&done_name, &clear_name, &reset_name] {
-                add_wire(module, name, 1)?;
-            }
-            module.drive(&done_name, done);
-            module.drive(&clear_name, clear);
-            controller
-                .params
-                .push(ParamArg::int("FLUSH_CYCLES", self.flush_cycles));
-            (
-                Expr::ident(done_name),
-                Expr::ident(clear_name),
-                Expr::ident(reset_name),
-            )
-        };
-        module.add_instance(controller.with_ports(super::controllers::global_ports(
-            scope, done, clear, &start, &release, reset,
-        )));
-        Ok(())
+        GlobalController::Root(self).instantiate(module, &self.root_completion_signals, rings)
     }
 }
 
