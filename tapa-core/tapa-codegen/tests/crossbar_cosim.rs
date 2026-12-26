@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::graph::{channelized, design, memory_parent, task, typed_mmap_port};
+use common::graph::{channelized, hls, leaf, memory_parent, typed_mmap_port};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, prepare, rtl_file};
 use common::verilator::{run_cosim, run_seeded_cosim};
@@ -334,10 +334,8 @@ fn shared_memory_state(
     let names: Vec<_> = (0..masters).map(|i| format!("m{i}")).collect();
     let calls: Vec<_> = names.iter().map(|name| (name.as_str(), "mem")).collect();
     let top = memory_parent("top", parent, &calls);
-    let leaves = names
-        .iter()
-        .map(|name| task(name, "lower", |t| t["ports"] = serde_json::json!([port])));
-    let graph = design("top", "xilinx-hls", std::iter::once(top).chain(leaves));
+    let leaves = names.iter().map(|name| leaf(name, [port.clone()]));
+    let graph = hls(std::iter::once(top).chain(leaves));
     let offsets = if hmap {
         "input wire [63:0] mem_0_offset, input wire [63:0] mem_1_offset"
     } else {

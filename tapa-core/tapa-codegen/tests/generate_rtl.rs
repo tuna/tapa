@@ -3,8 +3,9 @@
 mod common;
 
 use common::graph::{
-    axi_range, channelized, compact_axi_declarations, design, hmap_port, memory_parent,
-    memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, task, typed_mmap_port,
+    axi_range, channelized, compact_axi_declarations, design, hls, hmap_port, leaf, memory_parent,
+    memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, port, task,
+    typed_mmap_port,
 };
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
@@ -17,13 +18,17 @@ use tapa_ir::{
     AxiChannel, AxiEndpoint, FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
 };
 
-/// Assert that `rtl` contains every `contains` needle and none of the
-/// `rejects`, printing the RTL once on failure.
+/// Print the full module at the first missing or unexpected fragment.
 #[track_caller]
-fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
-    for needle in contains {
+fn check_contains(rtl: &str, expected: &[&str]) {
+    for needle in expected {
         assert!(rtl.contains(needle), "missing '{needle}':\n{rtl}");
     }
+}
+
+#[track_caller]
+fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
+    check_contains(rtl, contains);
     for needle in rejects {
         assert!(!rtl.contains(needle), "unexpected '{needle}':\n{rtl}");
     }
@@ -32,7 +37,7 @@ fn check(rtl: &str, contains: &[&str], rejects: &[&str]) {
 /// Invocations of one leaf with no arguments.
 fn child_design(calls: Value) -> tapa_ir::Design {
     let top = task("top", "upper", |t| t["tasks"]["child"] = calls);
-    design("top", "xilinx-hls", [top, plain("child", "lower")])
+    hls([top, plain("child", "lower")])
 }
 
 #[test]
@@ -40,11 +45,10 @@ fn test_generate_rtl_simple_design() {
     let prog = child_design(json!([{"args": {}}]));
     let manifest = run_manifest(prog, &[&stub("top"), &stub("child")]);
 
-    check(rtl_file(&manifest, "top.v"), &["child child_0"], &[]);
-    check(
+    check_contains(rtl_file(&manifest, "top.v"), &["child child_0"]);
+    check_contains(
         rtl_file(&manifest, "top_fsm.v"),
         &["__tapa_state", "__tapa_start_q", "__tapa_done_q"],
-        &[],
     );
 }
 
@@ -59,17 +63,13 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
             }
         })
     };
-    let graph = design(
-        "top",
-        "xilinx-hls",
-        [
-            calls("top", &["a_parent", "z_parent"]),
-            calls("a_parent", &["middle"]),
-            calls("z_parent", &["middle"]),
-            calls("middle", &["leaf"]),
-            plain("leaf", "lower"),
-        ],
-    );
+    let graph = hls([
+        calls("top", &["a_parent", "z_parent"]),
+        calls("a_parent", &["middle"]),
+        calls("z_parent", &["middle"]),
+        calls("middle", &["leaf"]),
+        plain("leaf", "lower"),
+    ]);
     let mut state = prepare(
         graph,
         &[
@@ -101,8 +101,10 @@ fn generated_tasks_cannot_replace_a_controller_or_support_module() {
         let top = task("top", "upper", |task| {
             task["tasks"] = json!({(child): [{"args": {}}]});
         });
-        let graph = design("top", "xilinx-hls", [top, plain(child, "upper")]);
-        let mut state = prepare(graph, &[&stub("top"), &stub(child)]);
+        let mut state = prepare(
+            hls([top, plain(child, "upper")]),
+            &[&stub("top"), &stub(child)],
+        );
         assert!(matches!(
             generate_rtl(&mut state),
             Err(tapa_codegen::error::CodegenError::ConflictingArtifact(path))
@@ -154,7 +156,7 @@ fn test_generate_rtl_fsm_uses_explicit_instance_names() {
 
     let parent_v = rtl_file(&manifest, "top.v");
     let fsm_v = rtl_file(&manifest, "top_fsm.v");
-    check(parent_v, &["child child_7"], &[]);
+    check_contains(parent_v, &["child child_7"]);
     check(
         fsm_v,
         &[
@@ -231,7 +233,7 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
 }
 
 fn int_scalar(name: &str) -> Value {
-    json!({"cat": "scalar", "name": name, "type": "int", "width": 32})
+    port("scalar", name, "int", 32)
 }
 
 /// The first scalar's output and second scalar's register both default
@@ -248,17 +250,14 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
             "second": [call("worker_", "x", 11)]
         });
     });
-    let child = |name, port| task(name, "lower", |t| t["ports"] = json!([int_scalar(port)]));
-    let graph = design(
-        "top",
-        "xilinx-hls",
-        [top, child("first", "_x_reg"), child("second", "x")],
+    let child = |name, port| leaf(name, [int_scalar(port)]);
+    let manifest = run_manifest(
+        hls([top, child("first", "_x_reg"), child("second", "x")]),
+        &[&stub("top")],
     );
-    let manifest = run_manifest(graph, &[&stub("top")]);
-    check(
+    check_contains(
         rtl_file(&manifest, "top.v"),
         &["first worker (", "second worker_ ("],
-        &[],
     );
     let fsm = rtl_file(&manifest, "top_fsm.v");
     assert_eq!(fsm.matches("output wire [31:0]").count(), 2, "{fsm}");
@@ -269,12 +268,8 @@ fn pe_design(arg: &Value) -> tapa_ir::Design {
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({"child": [{"args": {"pe_id": {"arg": arg, "cat": "scalar"}}}]});
     });
-    let child = task("child", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "scalar", "name": "pe_id", "type": "uint32_t", "width": 32}
-        ]);
-    });
-    design("top", "xilinx-hls", [top, child])
+    let child = leaf("child", [port("scalar", "pe_id", "uint32_t", 32)]);
+    hls([top, child])
 }
 
 #[test]
@@ -289,15 +284,14 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
         let manifest = run_manifest(prog, &[&stub("top"), &rtl]);
         let top_v = rtl_file(&manifest, "top.v");
         let fsm_v = rtl_file(&manifest, "top_fsm.v");
-        check(top_v, &["wire [31:0] child_0__pe_id;"], &[]);
-        check(
+        check_contains(top_v, &["wire [31:0] child_0__pe_id;"]);
+        check_contains(
             fsm_v,
             &[
                 "input wire [31:0] child_0__pe_id_in",
                 "output wire [31:0] child_0__pe_id",
                 "reg [31:0] child_0__pe_id_reg;",
             ],
-            &[],
         );
     }
 }
@@ -321,25 +315,29 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
 
 /// A top and one leaf share a port list. Keep bindings and external FIFO
 /// metadata explicit so a test can connect a subset of the channels.
-fn forwarding_tasks(child: &str, ports: Value, args: &Value, fifos: Value) -> [(String, Value); 2] {
+fn forwarding_tasks(
+    child: &str,
+    ports: Vec<Value>,
+    args: &Value,
+    fifos: Value,
+) -> [(String, Value); 2] {
     let top = task("top", "upper", |t| {
-        t["ports"] = ports.clone();
+        t["ports"] = ports.clone().into();
         t["tasks"][child] = json!([{"args": args}]);
         t["fifos"] = fifos;
     });
-    let leaf = task(child, "lower", |t| t["ports"] = ports);
-    [top, leaf]
+    [top, leaf(child, ports)]
 }
 
 #[test]
 fn test_generate_rtl_upper_output_regs_become_nets() {
     let tasks = forwarding_tasks(
         "child",
-        json!([{"cat": "ostream", "name": "out_q", "type": "int", "width": 32}]),
+        vec![port("ostream", "out_q", "int", 32)],
         &json!({"out_q": {"arg": "out_q", "cat": "ostream"}}),
         json!({}),
     );
-    let prog = design("top", "xilinx-hls", tasks);
+    let prog = hls(tasks);
     let top = module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)])
         .replace("endmodule", r"reg \ap_idle ; endmodule");
     let manifest = run_manifest(
@@ -350,28 +348,27 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         ],
     );
 
-    let top_v = rtl_file(&manifest, "top.v");
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &["output wire out_q_write", r"wire \ap_idle ;"],
         &["output reg out_q_write"],
     );
 }
 
-// Ignored task: custom RTL port shell
+/// An ignored leaf contributes its interface through the RTL template.
+fn ignored(name: &str, ports: impl IntoIterator<Item = Value>) -> (String, Value) {
+    let mut shell = leaf(name, ports);
+    shell.1["synth"] = "ignore".into();
+    shell
+}
 
 #[test]
 fn test_generate_rtl_template_task() {
-    let shell = task("shell", "lower", |t| {
-        t["synth"] = json!("ignore");
-        t["ports"] = json!([int_scalar("n")]);
-    });
+    let shell = ignored("shell", [int_scalar("n")]);
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
     });
-    let prog = design("top", "xilinx-hls", [shell, top]);
-
-    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE])]);
+    let mut state = prepare(hls([shell, top]), &[&module_src("top", &[HANDSHAKE])]);
     let rendered = render_rtl(&state, None).unwrap();
     assert!(!state.module_map.contains_key("shell"));
     let manifest = generate_manifest(&mut state);
@@ -386,7 +383,7 @@ fn test_generate_rtl_template_task() {
         manifest.files().keys().collect::<Vec<_>>(),
     );
     let template_v = &manifest.files()["template/shell.v"];
-    check(template_v, &["module shell", "endmodule"], &[]);
+    check_contains(template_v, &["module shell", "endmodule"]);
 
     // NO FSM module should be generated for a template task
     assert!(
@@ -401,13 +398,11 @@ fn test_generate_rtl_template_task() {
 /// a peeking implementation would otherwise read unconnected inputs.
 #[test]
 fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
-    let ignored = |name: &str, cat: &str, port: &str| {
-        task(name, "lower", |t| {
-            t["synth"] = json!("ignore");
-            t["ports"] = json!([
-                {"cat": cat, "name": port, "type": "int", "width": 32, "chan_count": 2}
-            ]);
-        })
+    let stream_shell = |name: &str, cat: &str, port: &str| {
+        ignored(
+            name,
+            [json!({"cat": cat, "name": port, "type": "int", "width": 32, "chan_count": 2})],
+        )
     };
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({
@@ -425,27 +420,22 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
             "q[1]": {"depth": 2, "produced_by": ["prod", 0], "consumed_by": ["cons", 0]}
         });
     });
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        [
-            top,
-            ignored("prod", "ostreams", "o"),
-            ignored("cons", "istreams", "i"),
-        ],
-    );
+    let prog = hls([
+        top,
+        stream_shell("prod", "ostreams", "o"),
+        stream_shell("cons", "istreams", "i"),
+    ]);
 
     let manifest = run_manifest(prog, &[&module_src("top", &[HANDSHAKE])]);
 
-    check(
+    check_contains(
         &manifest.files()["template/cons.v"],
         &[
             "input wire [32:0] i_peek_1_dout",
             "input wire i_peek_1_empty_n",
         ],
-        &[],
     );
-    check(
+    check_contains(
         rtl_file(&manifest, "top.v"),
         &[
             ".i_peek_0_dout(q_0_dout)",
@@ -454,7 +444,6 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
             ".i_peek_1_empty_n(q_1_empty_n)",
             ".o_peek_1(33'd0)",
         ],
-        &[],
     );
 }
 
@@ -473,10 +462,7 @@ fn mixed_frame_array() -> tapa_ir::Design {
             "q[1]": {"depth": 8, "produced_by": ["relay", 0], "consumed_by": ["relay", 0]}
         });
     });
-    let source = task("source", "lower", |t| {
-        t["synth"] = json!("ignore");
-        t["ports"] = json!([{"cat": "ostream", "name": "out_data", "type": "int", "width": 32}]);
-    });
+    let source = ignored("source", [port("ostream", "out_data", "int", 32)]);
     let relay = task("relay", "upper", |t| {
         t["ports"] = json!([
             {"cat": "istreams", "name": "i", "type": "int", "width": 32, "chan_count": 2},
@@ -488,15 +474,20 @@ fn mixed_frame_array() -> tapa_ir::Design {
             "writer": {"arg": "i_1_release[0]", "cat": "oframes"}
         }}]});
     });
-    let leaf = task("leaf", "lower", |t| {
-        t["synth"] = json!("ignore");
-        t["ports"] = json!([
-            {"cat": "istream", "name": "items", "type": "int", "width": 32, "frame": 4},
-            {"cat": "iframes", "name": "reader", "type": "int", "width": 32, "frame": 4},
-            {"cat": "oframes", "name": "writer", "type": "int", "width": 32, "frame": 4}
-        ]);
-    });
-    let mut prog = design("top", "xilinx-hls", [source, top, relay, leaf]);
+    let framed = |category, name| {
+        let mut stream = port(category, name, "int", 32);
+        stream["frame"] = 4.into();
+        stream
+    };
+    let leaf = ignored(
+        "leaf",
+        [
+            framed("istream", "items"),
+            framed("iframes", "reader"),
+            framed("oframes", "writer"),
+        ],
+    );
+    let mut prog = hls([source, top, relay, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog
 }
@@ -582,10 +573,10 @@ fn frame_views_forward_only_their_own_array_channels() {
 fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
     let [mut top, mut writer] = forwarding_tasks(
         "writer",
-        json!([
-            {"cat": "oframes", "name": "o", "type": "int", "width": 32, "frame": 4},
-            {"cat": "scalar", "name": "flag", "type": "bool", "width": 1}
-        ]),
+        vec![
+            json!({"cat": "oframes", "name": "o", "type": "int", "width": 32, "frame": 4}),
+            port("scalar", "flag", "bool", 1),
+        ],
         &json!({
             "o": {"arg": "out", "cat": "oframes"},
             "flag": {"arg": "out_w_buf_we0", "cat": "scalar"}
@@ -593,7 +584,7 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
         json!({"out": {"produced_by": ["writer", 0]}}),
     );
     writer.1["synth"] = json!("ignore");
-    top.1["ports"][0] = json!({"cat": "ostream", "name": "out", "type": "int", "width": 32});
+    top.1["ports"][0] = port("ostream", "out", "int", 32);
     top.1["ports"][1]["name"] = json!("out_w_buf_we0");
     let header = module_src(
         "top",
@@ -603,7 +594,7 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
             &stream_output("out_s", 32, WritePin::Wire),
         ],
     );
-    let rtl = run_manifest(design("top", "xilinx-hls", [top, writer]), &[&header]);
+    let rtl = run_manifest(hls([top, writer]), &[&header]);
     check(
         rtl_file(&rtl, "top.v"),
         &[
@@ -623,17 +614,14 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
 fn test_generate_rtl_top_task_removes_peek_ports() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "istream", "name": "data_in", "type": "float", "width": 32},
-            {"cat": "scalar", "name": "data_in_peek_count", "type": "int", "width": 32},
-            {"cat": "scalar", "name": "data_in_V_peek_dout", "type": "int", "width": 32}
+            port("istream", "data_in", "float", 32),
+            int_scalar("data_in_peek_count"),
+            int_scalar("data_in_V_peek_dout")
         ]);
         t["tasks"] = json!({"reader": [{"args": {"input": {"arg": "data_in", "cat": "istream"}}}]});
     });
-    let reader = task("reader", "lower", |t| {
-        t["synth"] = json!("ignore");
-        t["ports"] = json!([{"cat": "istream", "name": "input", "type": "float", "width": 32}]);
-    });
-    let prog = design("top", "xilinx-hls", [top, reader]);
+    let reader = ignored("reader", [port("istream", "input", "float", 32)]);
+    let prog = hls([top, reader]);
 
     // The top module has istream_peek_* ports that should be removed
     let manifest = run_manifest(
@@ -669,18 +657,16 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
 
     // Child peek inputs share the actual FIFO pins after the top's
     // redundant peek interface is removed.
-    check(
+    check_contains(
         decl_section,
         &["data_in_dout", "data_in_peek_count", "data_in_V_peek_dout"],
-        &[],
     );
-    check(
+    check_contains(
         top_v,
         &[
             ".input_peek_dout(data_in_dout)",
             ".input_peek_empty_n(data_in_empty_n)",
         ],
-        &[],
     );
 }
 
@@ -688,28 +674,25 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
 fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
     let tasks = forwarding_tasks(
         "consumer",
-        json!([{"cat": "istream", "name": "data_stream", "type": "uint64_t", "width": 64}]),
+        vec![port("istream", "data_stream", "uint64_t", 64)],
         &json!({"data_stream": {"arg": "data_stream", "cat": "istream"}}),
         json!({"data_stream": {"consumed_by": ["consumer", 0]}}),
     );
-    let prog = design("top", "xilinx-hls", tasks);
+    let prog = hls(tasks);
     let input = stream_input("data_stream_s", 64);
     let pins = [input.as_str()];
     let manifest = run_manifest(
         prog,
         &[&module_src("top", &pins), &module_src("consumer", &pins)],
     );
-    let top_v = rtl_file(&manifest, "top.v");
-
-    check(
-        top_v,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             "wire [64:0] data_stream_dout;",
             "assign data_stream_dout = data_stream_s_dout;",
             "assign data_stream_s_read = data_stream_read;",
             ".data_stream_s_dout(data_stream_dout)",
         ],
-        &[],
     );
 }
 
@@ -717,9 +700,7 @@ fn test_generate_rtl_external_istream_aliases_hls_s_ports() {
 fn stream_wire_widths_must_fit_before_rtl_mutation() {
     for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
         let top = task("top", "upper", |t| {
-            t["ports"] = json!([
-                {"cat": "ostream", "name": "out", "type": "T", "width": width}
-            ]);
+            t["ports"] = json!([port("ostream", "out", "T", width)]);
         });
         let state = prepare(design("top", target, [top]), &[&stub("top")]);
         reject_preserving_modules(state, &["top.out", "exceeds u32"]);
@@ -730,11 +711,11 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
 fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
     let tasks = forwarding_tasks(
         "worker",
-        json!([
-            {"cat": "istream", "name": "a", "type": "uint48_t", "width": 48},
-            {"cat": "ostream", "name": "c", "type": "uint64_t", "width": 64},
-            {"cat": "scalar", "name": "c_write", "type": "bool", "width": 1}
-        ]),
+        vec![
+            port("istream", "a", "uint48_t", 48),
+            port("ostream", "c", "uint64_t", 64),
+            port("scalar", "c_write", "bool", 1),
+        ],
         &json!({
             "a": {"arg": "a", "cat": "istream"},
             "c": {"arg": "c", "cat": "ostream"},
@@ -777,10 +758,8 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             ),
         ],
     );
-    let top_v = rtl_file(&manifest, "top.v");
-
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &[
             "wire [48:0] a_dout;",
             "axis_to_stream_adapter #(",
@@ -836,20 +815,22 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             "c_0_q": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2}
         });
     });
-    let load = task("load", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "ostream", "name": "out", "type": "vec16i", "width": 512},
-            {"cat": "ostream", "name": "link", "type": "float", "width": 32},
-            {"cat": "ostream", "name": "side", "type": "float", "width": 32}
-        ]);
-    });
-    let store = task("store", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "istream", "name": "in", "type": "float", "width": 32},
-            {"cat": "istream", "name": "link", "type": "float", "width": 32},
-            {"cat": "istream", "name": "side", "type": "float", "width": 32}
-        ]);
-    });
+    let load = leaf(
+        "load",
+        [
+            port("ostream", "out", "vec16i", 512),
+            port("ostream", "link", "float", 32),
+            port("ostream", "side", "float", 32),
+        ],
+    );
+    let store = leaf(
+        "store",
+        [
+            port("istream", "in", "float", 32),
+            port("istream", "link", "float", 32),
+            port("istream", "side", "float", 32),
+        ],
+    );
     let prog = design("top", "xilinx-vitis", [top, load, store]);
     let manifest = run_manifest(
         prog,
@@ -873,9 +854,8 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
             ),
         ],
     );
-    let top_v = rtl_file(&manifest, "top.v");
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &[
             "output wire [63:0] a_fifo_TDATA",
             "input wire a_fifo_TREADY",
@@ -924,8 +904,8 @@ fn fifo_state(depth: u32, suffix: &str, channels: &[Channel]) -> TopologyWithRtl
             });
             t["tasks"]["producer"][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
             t["tasks"]["consumer"][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
-            outputs.push(json!({"cat": "ostream", "name": output, "type": ty, "width": width}));
-            inputs.push(json!({"cat": "istream", "name": input, "type": ty, "width": width}));
+            outputs.push(port("ostream", output, ty, width));
+            inputs.push(port("istream", input, ty, width));
             writes.push(stream_output(
                 &format!("{output}{suffix}"),
                 channel.pin_msb,
@@ -934,10 +914,10 @@ fn fifo_state(depth: u32, suffix: &str, channels: &[Channel]) -> TopologyWithRtl
             reads.push(stream_input(&format!("{input}{suffix}"), channel.pin_msb));
         }
     });
-    let producer = task("producer", "lower", |t| t["ports"] = Value::Array(outputs));
-    let consumer = task("consumer", "lower", |t| t["ports"] = Value::Array(inputs));
+    let producer = leaf("producer", outputs);
+    let consumer = leaf("consumer", inputs);
     prepare(
-        design("top", "xilinx-hls", [top, producer, consumer]),
+        hls([top, producer, consumer]),
         &[
             &stub("top"),
             &module_src("producer", &[&writes.join(",\n")]),
@@ -992,9 +972,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         stream_output("token", 32, WritePin::Wire),
         stream_output("peer", 32, WritePin::Wire)
     );
-    state
-        .module_map
-        .insert("producer".into(), parse_module(&rtl).into());
+    replace_module(&mut state, &rtl);
     // The source owns the usual write enable and token strobe. Both
     // queues would otherwise choose the same private token wires.
     let mut routed = state.clone();
@@ -1072,7 +1050,7 @@ fn test_generate_rtl_with_fifo() {
     let top_v = rtl_file(&manifest, "top.v");
 
     // Should contain a FIFO instance (parameterized: "fifo #(...) fifo_0_fifo")
-    check(top_v, &["fifo_0_fifo"], &[]);
+    check_contains(top_v, &["fifo_0_fifo"]);
 
     // Should contain wire declarations for the FIFO
     assert!(
@@ -1122,9 +1100,7 @@ fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
     };
     let mut state = fifo_state(2, "", &[channel]);
     let rtl = module_src("consumer", &[&stream_input("data", 32), "input wire write"]);
-    state
-        .module_map
-        .insert("consumer".into(), parse_module(&rtl).into());
+    replace_module(&mut state, &rtl);
     let top = state.design.tasks.get_mut("top").unwrap();
     let consumer = &mut top.tasks.get_mut("consumer").unwrap()[0];
     consumer.args.insert(
@@ -1146,13 +1122,12 @@ fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
 fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
     let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Double, vec![(0, 0), (0, 1)]);
 
-    check(
+    check_contains(
         &top_v,
         &["tapa_hs_pipeline", "fifo_0_fifo", ".BODY_LEVEL(2)"],
-        &[],
     );
     // The original DEPTH (16) is passed; the primitive grows Tail storage.
-    check(&top_v, &[".DEPTH(16)"], &[]);
+    check_contains(&top_v, &[".DEPTH(16)"]);
 }
 
 #[test]
@@ -1233,9 +1208,7 @@ fn distributed_control_state() -> TopologyWithRtl {
     use tapa_ir::{local_controller_instance_name, Coor};
 
     let top = task("top", "upper", |task| {
-        task["ports"] = json!([
-            {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 17}
-        ]);
+        task["ports"] = json!([port("scalar", "n", "uint32_t", 17)]);
         task["tasks"] = json!({
             "worker": [{
                 "name": "worker#0",
@@ -1244,12 +1217,8 @@ fn distributed_control_state() -> TopologyWithRtl {
             "daemon": [{"name": "daemon#0", "step": -1, "args": {}}]
         });
     });
-    let worker = task("worker", "lower", |task| {
-        task["ports"] = json!([
-            {"cat": "scalar", "name": "count", "type": "uint32_t", "width": 17}
-        ]);
-    });
-    let graph = design("top", "xilinx-hls", [top, worker, plain("daemon", "lower")]);
+    let worker = leaf("worker", [port("scalar", "count", "uint32_t", 17)]);
+    let graph = hls([top, worker, plain("daemon", "lower")]);
     // A detached child still accepts start through an ordinary ap_ctrl_hs.
     let mut state = prepare(
         graph,
@@ -1290,34 +1259,25 @@ fn lint_distributed_top(state: &TopologyWithRtl, top: &str) {
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    let asset = tapa_codegen::support_assets::VerilogAssets::get("tapa_control.v")
-        .expect("embedded control RTL");
-    std::fs::write(root.join("tapa_control.v"), &asset.data).expect("write control RTL");
-    std::fs::write(root.join("top.v"), top).expect("write generated top");
-    for child in ["worker", "daemon"] {
-        std::fs::write(
-            root.join(format!("{child}.v")),
-            state.module_map[child].source(),
-        )
-        .expect("write child RTL");
+    let mut command = common::verilator::command();
+    command.current_dir(dir.path()).args([
+        "--lint-only",
+        "--top-module",
+        "top",
+        "-Wno-UNUSEDSIGNAL",
+        "-Wno-fatal",
+    ]);
+    let control = common::verilator::asset_source("tapa_control.v");
+    for (file, source) in [
+        ("tapa_control.v", control.as_slice()),
+        ("worker.v", state.module_map["worker"].source().as_bytes()),
+        ("daemon.v", state.module_map["daemon"].source().as_bytes()),
+        ("top.v", top.as_bytes()),
+    ] {
+        std::fs::write(dir.path().join(file), source).expect("write lint input");
+        command.arg(file);
     }
-
-    let lint = common::verilator::command()
-        .current_dir(root)
-        .args([
-            "--lint-only",
-            "--top-module",
-            "top",
-            "-Wno-UNUSEDSIGNAL",
-            "-Wno-fatal",
-            "tapa_control.v",
-            "worker.v",
-            "daemon.v",
-            "top.v",
-        ])
-        .output()
-        .expect("spawn verilator");
+    let lint = command.output().expect("spawn verilator");
     assert!(
         lint.status.success(),
         "generated distributed top failed Verilator lint:\n{}\n{}",
@@ -1341,7 +1301,7 @@ fn test_generate_rtl_distributes_floorplanned_control() {
         !manifest.files().contains_key("rtl/top_fsm.v"),
         "distributed control must replace the monolithic FSM module"
     );
-    check(
+    check_contains(
         top,
         &[
             "__tapa_global_controller",
@@ -1351,11 +1311,17 @@ fn test_generate_rtl_distributes_floorplanned_control() {
             "__tapa_control_worker_0_reset",
             "__tapa_control_worker_0_completion",
         ],
-        &[],
     );
     assert_eq!(top.matches("tapa_control_pipeline #(").count(), 3, "{top}");
     check(top, &[".WIDTH(19)", "wire [16:0] __tapa_control_worker_0__field0;", "assign __tapa_control_worker_0__field0 = n;", "assign __tapa_control_worker_0__launch_input = {__tapa_control_worker_0__field0, __tapa_control_release, __tapa_control_start}", "assign worker_0__count = __tapa_control_worker_0__launch_output[18:2]", ".FLUSH_CYCLES(7)", "assign ap_rst = !__tapa_control_fabric_reset_n", ".fabric_reset_n(__tapa_control_fabric_reset_n)", "(* max_fanout = 256 *) wire ap_rst;", ".ap_rst_n(__tapa_control_worker_0__reset_n)", "assign __tapa_control_daemon_0__reset_n = ap_rst_n", ".AUTORUN(1)", ".launch_start(__tapa_control_daemon_0__launch_output)", ".child_ready(daemon_0__ap_ready)", ".ap_ready(daemon_0__ap_ready)",], &["__tapa_control_daemon_0_completion", ".ap_done(daemon_0__ap_done)"]);
     lint_distributed_top(&state, top);
+}
+
+/// Change the physical HLS interface of an existing task in a prepared fixture.
+fn replace_module(state: &mut TopologyWithRtl, source: &str) {
+    let module = parse_module(source);
+    let slot = state.module_map.get_mut(&module.name).unwrap();
+    *slot = module.into();
 }
 
 fn add_top_pin(state: &mut TopologyWithRtl, pin: &str) {
@@ -1399,18 +1365,14 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     // Empty original uppers have no planned control vertex. An original
     // invocation of an empty upper still owns a scope, even with no leaves.
     for has_scope in [false, true] {
-        let source = design(
-            "top",
-            "xilinx-hls",
-            [
-                task("top", "upper", |top| {
-                    if has_scope {
-                        top["tasks"] = json!({"empty": [{"args": {}}]});
-                    }
-                }),
-                plain("empty", "upper"),
-            ],
-        );
+        let source = hls([
+            task("top", "upper", |top| {
+                if has_scope {
+                    top["tasks"] = json!({"empty": [{"args": {}}]});
+                }
+            }),
+            plain("empty", "upper"),
+        ]);
         let mut state = prepare(source, &[&module_src("top", &[HANDSHAKE])]);
         state.flat_projection =
             Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
@@ -1460,18 +1422,15 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     });
 
     let mut missing_s_axi = valid;
-    missing_s_axi.module_map.insert(
-        "top".to_string(),
-        parse_module(&module_src(
-            "top",
-            &[
-                HANDSHAKE,
-                "input wire s_axi_control_AWVALID",
-                "input wire [16:0] n",
-            ],
-        ))
-        .into(),
+    let header = module_src(
+        "top",
+        &[
+            HANDSHAKE,
+            "input wire s_axi_control_AWVALID",
+            "input wire [16:0] n",
+        ],
     );
+    replace_module(&mut missing_s_axi, &header);
     reject_preserving_modules(missing_s_axi, &["missing placement 'control_s_axi_U'"]);
 }
 
@@ -1486,9 +1445,7 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
              input wire [{msb}:0] count\n\
              );\nendmodule"
         );
-        state
-            .module_map
-            .insert("worker".to_string(), parse_module(&rtl).into());
+        replace_module(&mut state, &rtl);
         reject_preserving_modules(
             state,
             &["scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"],
@@ -1518,7 +1475,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
 
     let manifest = generate_manifest(&mut state);
     let top = rtl_file(&manifest, "top.v");
-    check(top, &[".WIDTH(66)", "assign __tapa_control_reader_0__field0 = mem_offset;", "assign __tapa_control_reader_0__launch_input = {__tapa_control_reader_0__field0, __tapa_control_release, __tapa_control_start}", "assign reader_0__data_offset = __tapa_control_reader_0__launch_output[65:2]", ".FLUSH_CYCLES(8)"], &[]);
+    check_contains(top, &[".WIDTH(66)", "assign __tapa_control_reader_0__field0 = mem_offset;", "assign __tapa_control_reader_0__launch_input = {__tapa_control_reader_0__field0, __tapa_control_release, __tapa_control_start}", "assign reader_0__data_offset = __tapa_control_reader_0__launch_output[65:2]", ".FLUSH_CYCLES(8)"]);
 }
 
 fn direct_axi_endpoint() -> AxiEndpoint {
@@ -1600,9 +1557,8 @@ fn direct_axi_state_with(
     let port = |name| typed_mmap_port(name, "int*", element_width);
     let [mut top, reader] = memory_tasks("reader", port("mem"), port("data"), 1);
     top.1["tasks"]["reader"][0]["name"] = "reader#0".into();
-    let graph = design("top", "xilinx-hls", [top, reader]);
     let mut state = prepare(
-        graph,
+        hls([top, reader]),
         &[
             &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset"]),
             reader_src,
@@ -1637,7 +1593,7 @@ fn check_axi_pipelines(top: &str, bus: &str, enabled: &[&str]) {
         ] {
             let assign = format!("assign m_axi_{bus}_{channel}{signal} =");
             assert_eq!(top.matches(&assign).count(), 1, "{assign}\n{top}");
-            check(top, &[&format!("{assign} {value};")], &[]);
+            check_contains(top, &[&format!("{assign} {value};")]);
         }
     }
 }
@@ -1650,9 +1606,9 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
 
     check_axi_pipelines(top_v, "mem", &["ar", "r", "aw", "w", "b"]);
     for body_level in 0..5 {
-        check(top_v, &[format!(".BODY_LEVEL({body_level})").as_str()], &[]);
+        check_contains(top_v, &[&format!(".BODY_LEVEL({body_level})")]);
     }
-    check(top_v, &[".m_axi_data_ARADDR(__tapa_axi_mem_child_ARADDR)", ".if_full_n(__tapa_axi_mem_child_ARREADY)", ".if_write(__tapa_axi_mem_child_ARVALID)", ".if_empty_n(m_axi_mem_ARVALID)", ".if_read(m_axi_mem_ARREADY)", ".if_full_n(m_axi_mem_RREADY)", ".if_write(m_axi_mem_RVALID)", ".if_empty_n(__tapa_axi_mem_child_RVALID)", ".if_read(__tapa_axi_mem_child_RREADY)", ".if_din({__tapa_axi_mem_child_ARADDR, __tapa_axi_mem_child_ARBURST, __tapa_axi_mem_child_ARID, __tapa_axi_mem_child_ARLEN, __tapa_axi_mem_child_ARSIZE})", "output wire [2:0] m_axi_mem_ARID"], &[]);
+    check_contains(top_v, &[".m_axi_data_ARADDR(__tapa_axi_mem_child_ARADDR)", ".if_full_n(__tapa_axi_mem_child_ARREADY)", ".if_write(__tapa_axi_mem_child_ARVALID)", ".if_empty_n(m_axi_mem_ARVALID)", ".if_read(m_axi_mem_ARREADY)", ".if_full_n(m_axi_mem_RREADY)", ".if_write(m_axi_mem_RVALID)", ".if_empty_n(__tapa_axi_mem_child_RVALID)", ".if_read(__tapa_axi_mem_child_RREADY)", ".if_din({__tapa_axi_mem_child_ARADDR, __tapa_axi_mem_child_ARBURST, __tapa_axi_mem_child_ARID, __tapa_axi_mem_child_ARLEN, __tapa_axi_mem_child_ARSIZE})", "output wire [2:0] m_axi_mem_ARID"]);
 }
 
 /// HLS gives an mmap of 96-bit elements a 128-bit M-AXI bus, as AXI moves a
@@ -1670,9 +1626,8 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     ] {
         let mut state = direct_axi_state_with(None, 96, &child);
         let manifest = generate_manifest(&mut state);
-        let top_v = rtl_file(&manifest, "top.v");
         check(
-            top_v,
+            rtl_file(&manifest, "top.v"),
             &[
                 "input wire [127:0] m_axi_mem_RDATA",
                 "output wire [127:0] m_axi_mem_WDATA",
@@ -1795,9 +1750,8 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         },
     ];
     let manifest = generate_manifest(&mut fifo_state(2, "_s", &channels));
-    let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             "small_fifo_fifo",
             ".DATA_WIDTH(9)",
@@ -1808,7 +1762,6 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
             "wire [32:0] wide_fifo_dout;",
             "wire [32:0] wide_fifo_din;",
         ],
-        &[],
     );
 }
 
@@ -1818,21 +1771,16 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
 fn test_generate_rtl_multithread_mmap() {
     let top = memory_parent("top", mmap_port("mem"), &[("worker", "data"); 2]);
     let worker = mmap_leaf("worker", "data");
-    let prog = design("top", "xilinx-hls", [top, worker]);
+    let manifest = run_manifest(hls([top, worker]), &[&stub("top"), &stub("worker")]);
 
-    let manifest = run_manifest(prog, &[&stub("top"), &stub("worker")]);
-
-    let top_v = rtl_file(&manifest, "top.v");
-
-    check(
-        top_v,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             "axi_crossbar #(",
             ".S_COUNT(2)",
             ".M_COUNT(1)",
             ".s_axi_araddr({m_axi_mem_s1_ARADDR, m_axi_mem_s0_ARADDR})",
         ],
-        &[],
     );
     assert!(manifest
         .support_asset_files()
@@ -1846,13 +1794,15 @@ fn test_generate_rtl_multithread_mmap() {
 fn crossbar_slaves_keep_public_memories_and_pins_separate() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            mmap_port("mem"), mmap_port("mem_s0"), mmap_port("mem_s0_tapa"),
-            {"cat": "scalar", "name": "m_axi_mem_s1_ARADDR", "type": "uint64_t", "width": 64}
+            mmap_port("mem"),
+            mmap_port("mem_s0"),
+            mmap_port("mem_s0_tapa"),
+            port("scalar", "m_axi_mem_s1_ARADDR", "uint64_t", 64)
         ]);
         let calls = ["mem", "mem", "mem_s0", "mem_s0_tapa"];
         t["tasks"]["reader"] = json!(calls.map(|arg| json!({"args": {"data": mmap_arg(arg)}})));
     });
-    let prog = design("top", "xilinx-hls", [top, mmap_leaf("reader", "data")]);
+    let prog = hls([top, mmap_leaf("reader", "data")]);
     let header = module_src(
         "top",
         &[
@@ -1867,7 +1817,7 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
     state.design.tasks.get_mut("top").unwrap().ports.clear();
     let sparse = generate_manifest(&mut state);
     assert_eq!(top, rtl_file(&sparse, "top.v"));
-    check(
+    check_contains(
         top,
         &[
             ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_tapa_tapa_ARADDR})",
@@ -1875,7 +1825,6 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
             "output wire [63:0] m_axi_mem_s0_tapa_ARADDR",
             "input wire [63:0] m_axi_mem_s1_ARADDR",
         ],
-        &[],
     );
     // Request and response must reach the same reader in both directions.
     let buses = ["mem_s0_tapa_tapa", "mem_s1_tapa", "mem_s0", "mem_s0_tapa"];
@@ -1883,11 +1832,7 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
         let (_, body) = top.split_once(&format!("reader reader_{i} (")).unwrap();
         let (pins, _) = body.split_once(");").unwrap();
         for pin in ["ARADDR", "ARREADY", "RDATA", "RREADY"] {
-            check(
-                pins,
-                &[&format!(".m_axi_data_{pin}(m_axi_{bus}_{pin})")],
-                &[],
-            );
+            check_contains(pins, &[&format!(".m_axi_data_{pin}(m_axi_{bus}_{pin})")]);
         }
     }
 }
@@ -1902,13 +1847,17 @@ fn test_generate_rtl_nested_shared_mmap_threads() {
     let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
 
     // mid's own crossbar arbitrates two leaves, 1 thread each.
-    let mid_v = rtl_file(&manifest, "mid.v");
-    check(mid_v, &[".S_THREADS({32'd1, 32'd1})"], &[]);
+    check_contains(
+        rtl_file(&manifest, "mid.v"),
+        &[".S_THREADS({32'd1, 32'd1})"],
+    );
 
     // top's crossbar: slave 0 = leaf (1 thread), slave 1 = mid
     // (2 aggregated threads). Task iteration is alphabetical.
-    let top_v = rtl_file(&manifest, "top.v");
-    check(top_v, &[".S_THREADS({32'd2, 32'd1})"], &[]);
+    check_contains(
+        rtl_file(&manifest, "top.v"),
+        &[".S_THREADS({32'd2, 32'd1})"],
+    );
 }
 
 /// A whole `mmaps` and a direct `mmap` keep independent addresses across
@@ -1929,8 +1878,10 @@ fn test_generate_rtl_upper_child_takes_whole_mmaps() {
             {"args": {"d": mmap_arg("m_1")}}
         ]});
     });
-    let prog = design("top", "xilinx-hls", [top, mid, mmap_leaf("leaf", "d")]);
-    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
+    let manifest = run_manifest(
+        hls([top, mid, mmap_leaf("leaf", "d")]),
+        &[&stub("top"), &stub("mid"), &stub("leaf")],
+    );
     let top = rtl_file(&manifest, "top.v");
     let mid = rtl_file(&manifest, "mid.v");
     for (i, (a, m)) in [("a_0", "m_0"), ("a_1", "m_1"), ("a_0_tapa", "m_1_tapa")]
@@ -1974,7 +1925,7 @@ fn hmap_workers(channels: u32, workers: usize) -> tapa_ir::Design {
         mmap_port("data"),
         workers,
     );
-    design("top", "xilinx-hls", tasks)
+    hls(tasks)
 }
 
 /// An upper task takes its parent's hmap whole, through one M-AXI port a
@@ -1986,7 +1937,7 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     let top = memory_parent("top", hmap_port("h", 2), &[("leaf", "data"), ("mid", "g")]);
     let mid = memory_parent("mid", hmap_port("g", 2), &[("leaf", "data"); 2]);
     let leaf = mmap_leaf("leaf", "data");
-    let prog = design("top", "xilinx-hls", [top, mid, leaf]);
+    let prog = hls([top, mid, leaf]);
 
     // HLS widened the reader to sixteen floats per beat. Both
     // crossbars must still split the host buffer every 1024 floats.
@@ -2011,14 +1962,13 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         ],
         &["m_axi_g_ARADDR"],
     );
-    check(
+    check_contains(
         rtl_file(&manifest, "mid.v"),
         &[
             ".S_COUNT(2)",
             ".M_COUNT(2)",
             "assign m_axi_g_1_ARADDR = (g_1_offset + m_axi_g_1_ARADDR_raw[11:0]);",
         ],
-        &[],
     );
 }
 
@@ -2044,7 +1994,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     });
     let mid = memory_parent("mid", hmap_port("g", 2), &[("leaf", "d")]);
     let leaf = mmap_leaf("leaf", "d");
-    let mut prog = design("top", "xilinx-hls", [top, outer, mid, leaf]);
+    let mut prog = hls([top, outer, mid, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
     let mut state = prepare(
@@ -2086,15 +2036,11 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
             t["ports"] = json!([mem]);
             t["tasks"] = json!({"copy": [{"args": {"src": bind, "dst": bind}}]});
         });
-        let copy = task("copy", "lower", |t| {
-            t["ports"] = json!([port("src"), port("dst")]);
-        });
-        let prog = design("top", "xilinx-hls", [top, copy]);
-
-        let manifest = run_manifest(prog, &[&stub("top"), &stub("copy")]);
+        let copy = leaf("copy", [port("src"), port("dst")]);
+        let manifest = run_manifest(hls([top, copy]), &[&stub("top"), &stub("copy")]);
 
         let crossbar = format!(".M_COUNT({})", chan_count.unwrap_or(1));
-        check(
+        check_contains(
             rtl_file(&manifest, "top.v"),
             &[
                 ".S_COUNT(2)",
@@ -2104,7 +2050,6 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
                 ".m_axi_dst_RREADY(m_axi_mem_s0_RREADY)",
                 ".m_axi_src_RREADY(m_axi_mem_s1_RREADY)",
             ],
-            &[],
         );
     }
 }
@@ -2113,26 +2058,25 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
 /// surrounding scalars, both at the top and in an upper child.
 #[test]
 fn upper_memory_inputs_follow_the_projected_hls_signature() {
-    let ports = json!([
+    let ports = [
         int_scalar("MEM_OFFSET"),
         mmap_port("mem"),
-        int_scalar("Mem_Offset")
-    ]);
+        int_scalar("Mem_Offset"),
+    ];
     let shell = |name, child: &str| {
         task(name, "upper", |t| {
-            t["ports"] = ports.clone();
+            t["ports"] = ports.clone().into();
             t["tasks"] = json!({(child):[{"args":{
                 "mem":mmap_arg("mem"), "MEM_OFFSET":{"cat":"scalar","arg":"MEM_OFFSET"},
                 "Mem_Offset":{"cat":"scalar","arg":"Mem_Offset"}
             }}]});
         })
     };
-    let leaf = task("leaf", "lower", |t| t["ports"] = ports.clone());
-    let prog = design(
-        "top",
-        "xilinx-hls",
-        [shell("top", "mid"), shell("mid", "leaf"), leaf],
-    );
+    let prog = hls([
+        shell("top", "mid"),
+        shell("mid", "leaf"),
+        leaf("leaf", ports.clone()),
+    ]);
     let rtl = |name| {
         module_src(
             name,
@@ -2144,7 +2088,7 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
         )
     };
     let manifest = run_manifest(prog, &[&stub("leaf"), &rtl("top"), &rtl("mid")]);
-    check(
+    check_contains(
         rtl_file(&manifest, "top.v"),
         &[
             ".mem_offset_r(mid_0__mem_offset)",
@@ -2152,12 +2096,10 @@ fn upper_memory_inputs_follow_the_projected_hls_signature() {
             ".Mem_Offset_r_r(mid_0__Mem_Offset)",
             ".mid_0__Mem_Offset_in(Mem_Offset_r_r)",
         ],
-        &[],
     );
-    check(
+    check_contains(
         rtl_file(&manifest, "mid.v"),
         &[".leaf_0__mem_offset_in(mem_offset_r)"],
-        &[],
     );
 }
 
@@ -2179,18 +2121,17 @@ fn axi_id_module(name: &str, bus: &str, bits: u32) -> String {
 fn test_generate_rtl_single_child_mmap_preserves_child_id_width() {
     let mid = memory_parent("mid", mmap_port("data"), &[]);
     let top = memory_parent("top", mmap_port("elems"), &[("mid", "data")]);
-    let prog = design("top", "xilinx-hls", [mid, top]);
+    let manifest = run_manifest(
+        hls([mid, top]),
+        &[&stub("top"), &axi_id_module("mid", "data", 2)],
+    );
 
-    let manifest = run_manifest(prog, &[&stub("top"), &axi_id_module("mid", "data", 2)]);
-
-    let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             "output wire [1:0] m_axi_elems_ARID",
             ".m_axi_data_ARID(m_axi_elems_ARID)",
         ],
-        &[],
     );
 }
 
@@ -2228,10 +2169,8 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
         mmap_port("elems"),
         &[("leaf", "mmap"), ("mid", "data")],
     );
-    let prog = design("top", "xilinx-hls", [leaf, mid, top]);
-
     let manifest = run_manifest(
-        prog,
+        hls([leaf, mid, top]),
         &[
             &stub("top"),
             &axi_id_module("leaf", "mmap", 1),
@@ -2252,10 +2191,8 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
     top.1["tasks"]["mid"] = json!([{"args": {"data": mmap_arg("mem")}}]);
     let data = typed_mmap_port("data", "Elem*", 512);
     let mid = memory_parent("mid", data, &[]);
-    let prog = design("top", "xilinx-hls", [top, copy, mid]);
-
     let manifest = run_manifest(
-        prog,
+        hls([top, copy, mid]),
         &[
             &module_src("top", &[HANDSHAKE]),
             ASYNC_COPY_MODULE_SRC,
@@ -2311,9 +2248,8 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
         ],
     );
 
-    let top_v = rtl_file(&manifest, "top.v");
-    check(
-        top_v,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             "m_axi_mem_0_ARADDR",
             "m_axi_mem_1_ARADDR",
@@ -2327,7 +2263,6 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
             ".worker_0__data_offset_in(64'd0)",
             ".worker_1__data_offset_in(64'd0)",
         ],
-        &[],
     );
 }
 
@@ -2340,8 +2275,7 @@ fn generated_master_prefix_keeps_child_scalars_off_the_bus() {
     let call = &mut top.1["tasks"]["worker"][0];
     call["name"] = "m_axi_mem".into();
     call["args"]["s0_WDATA"] = json!({"cat": "scalar", "arg": "32'd7"});
-    let graph = design("top", "xilinx-hls", [top, worker]);
-    let manifest = run_manifest(graph, &[&stub("top"), &stub("worker")]);
+    let manifest = run_manifest(hls([top, worker]), &[&stub("top"), &stub("worker")]);
     check(
         rtl_file(&manifest, "top.v"),
         &[
@@ -2363,9 +2297,8 @@ fn test_generate_rtl_single_channel_hmap_keeps_indexed_channel() {
         ],
     );
 
-    let top_v = rtl_file(&manifest, "top.v");
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &[
             "m_axi_mem_0_ARADDR",
             "m_axi_mem_0_ARADDR_raw",
@@ -2385,9 +2318,8 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
         let port = |name| typed_mmap_port(name, "char*", 8);
         let memory = channelized(port("mem"), 2, bytes);
         let tasks = memory_tasks("worker", memory, port("data"), 1);
-        let graph = design("top", "xilinx-hls", tasks);
         reject_preserving_modules(
-            prepare(graph, &[&stub("top"), &stub("worker")]),
+            prepare(hls(tasks), &[&stub("top"), &stub("worker")]),
             &[&format!("`mem` has {bytes}-byte channels"), "4096"],
         );
     }
@@ -2427,8 +2359,10 @@ fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value)
 fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWithRtl {
     use tapa_ir::{async_mmap_bridge_instance_name, Coor};
 
-    let prog = design("top", "xilinx-hls", async_copy_tasks("chan[0]", port, 1));
-    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE]), child]);
+    let mut state = prepare(
+        hls(async_copy_tasks("chan[0]", port, 1)),
+        &[&module_src("top", &[HANDSHAKE]), child],
+    );
 
     if floorplanned {
         let endpoint = AxiEndpoint {
@@ -2474,17 +2408,14 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
 
 /// The reader and its parent expose the same HLS pin groups.
 fn reader_manifest(
-    ports: Value,
+    ports: Vec<Value>,
     args: &Value,
     fifos: Value,
     pins: &str,
 ) -> tapa_codegen::ArtifactManifest {
     let tasks = forwarding_tasks("reader", ports, args, fifos);
     let source = |name: &str| format!("module {name}({pins}); endmodule");
-    run_manifest(
-        design("top", "xilinx-hls", tasks),
-        &[&source("top"), &source("reader")],
-    )
+    run_manifest(hls(tasks), &[&source("top"), &source("reader")])
 }
 
 /// HLS collapses one-element arrays. All three streams still own
@@ -2494,11 +2425,11 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
     for (count, array, peek, single) in
         [(1, "q_s", "q_peek", "q_0"), (2, "q_0", "q_peek_0", "q_0_s")]
     {
-        let ports = json!([
-            {"cat":"istream","name":"q_0","type":"int","width":32},
-            {"cat":"istreams","name":"q","type":"int","width":32,"chan_count":count},
-            {"cat":"istream","name":"q_0_s","type":"int","width":32}
-        ]);
+        let ports = vec![
+            port("istream", "q_0", "int", 32),
+            json!({"cat":"istreams","name":"q","type":"int","width":32,"chan_count":count}),
+            port("istream", "q_0_s", "int", 32),
+        ];
         let mut args = json!({});
         let mut fifos = json!({});
         for name in ["q[0]", "q_0", "q_0_s"] {
@@ -2519,14 +2450,13 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
         let files = reader_manifest(ports, &args, fifos, &pins);
         let rtl = rtl_file(&files, "top.v");
         for (primary, peek, wire) in groups {
-            check(
+            check_contains(
                 rtl,
                 &[
                     &format!(".{primary}_read({wire}_read)"),
                     &format!(".{primary}_empty_n({wire}_empty_n)"),
                     &format!(".{peek}_dout({wire}_dout)"),
                 ],
-                &[],
             );
         }
     }
@@ -2555,7 +2485,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
         let ports = order.map(
             |name| json!({"cat":"istreams","name":name,"type":"int","width":32,"chan_count":2}),
         );
-        let files = reader_manifest(json!(ports), &args, json!({}), &pins);
+        let files = reader_manifest(ports.into(), &args, json!({}), &pins);
         check(
             rtl_file(&files, "top.v"),
             &[
@@ -2572,7 +2502,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
 /// with the peek base can also rename all three pins of that FIFO.
 #[test]
 fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
-    let mut ports = vec![json!({"cat":"istream", "name":"items", "type":"int", "width":32})];
+    let mut ports = vec![port("istream", "items", "int", 32)];
     let mut args = json!({"items":{"cat":"istream","arg":"items"}});
     for name in [
         "ap_start",
@@ -2604,10 +2534,9 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         output items_s_read, items_peek7_read,
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
     ";
-    let manifest = reader_manifest(Value::Array(ports), &args, json!({}), pins);
-    let rtl = rtl_file(&manifest, "top.v");
+    let manifest = reader_manifest(ports, &args, json!({}), pins);
     check(
-        rtl,
+        rtl_file(&manifest, "top.v"),
         &[
             ".ap_start(reader_0__ap_start__)",
             r".\ap_start_r_r (reader_0__ap_start)",
@@ -2689,8 +2618,7 @@ fn direct_memory_owns_its_offset_in_an_async_shell() {
     let direct = mmap_port("mem_read_addr_aux");
     for ports in [[&direct, &fifo], [&fifo, &direct]] {
         copy.1["ports"] = json!(ports);
-        let graph = design("top", "xilinx-hls", [top.clone(), copy.clone()]);
-        let mut state = prepare(graph, &[&stub("top")]);
+        let mut state = prepare(hls([top.clone(), copy.clone()]), &[&stub("top")]);
         check(
             rtl_file(&generate_manifest(&mut state), "top.v"),
             &[
@@ -2706,14 +2634,15 @@ fn direct_memory_owns_its_offset_in_an_async_shell() {
 /// The last scalar's simple _r alias belongs to that address.
 #[test]
 fn direct_memory_and_scalar_aliases_follow_signature_order() {
-    let child = task("reader", "lower", |t| {
-        t["ports"] = json!([
+    let child = leaf(
+        "reader",
+        [
             int_scalar("mem"),
             int_scalar("mem_r"),
             mmap_port("MEM"),
-            int_scalar("MEM_r_r")
-        ]);
-    });
+            int_scalar("MEM_r_r"),
+        ],
+    );
     let top = task("top", "upper", |t| {
         let n = json!({"cat":"scalar", "arg":{"width":32,"value":7}});
         t["ports"] = json!([mmap_port("data")]);
@@ -2727,22 +2656,17 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
         32,
         "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
     );
-    let mut state = prepare(
-        design("top", "xilinx-hls", [top, child]),
-        &[&stub("top"), &rtl],
-    );
+    let mut state = prepare(hls([top, child]), &[&stub("top"), &rtl]);
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus[0].id_width, 3);
     let manifest = generate_manifest(&mut state);
-    let top = rtl_file(&manifest, "top.v");
-    check(
-        top,
+    check_contains(
+        rtl_file(&manifest, "top.v"),
         &[
             ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
             ".MEM_r_r_r(reader_0__MEM_offset)",
             ".MEM_r_r_r_r(reader_0__MEM_r_r)",
         ],
-        &[],
     );
 }
 
@@ -2838,7 +2762,7 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
         let [mut top, mut copy] = async_copy_tasks("out_ring", "mem", 1);
         top.1["ports"] = json!([
             top.1["ports"][0],
-            {"cat": "scalar", "name": pin, "type": "uint64_t", "width": 64},
+            port("scalar", pin, "uint64_t", 64),
             {"cat": "ostream", "name": "out", "type": "int", "width": 32, "ring": 4}
         ]);
         top.1["fifos"]["out"] = json!({"produced_by": ["copy", 0]});
@@ -2872,9 +2796,8 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
 
 #[test]
 fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge() {
-    let prog = design("top", "xilinx-hls", async_copy_tasks("mem", "mem", 2));
     let manifest = run_manifest(
-        prog,
+        hls(async_copy_tasks("mem", "mem", 2)),
         &[&module_src("top", &[HANDSHAKE]), ASYNC_COPY_MODULE_SRC],
     );
 
@@ -2890,9 +2813,8 @@ fn crossbar_slaves_keep_explicit_names_for_async_children() {
     let [mut top, copy] = async_copy_tasks("mem", "mem", 2);
     top.1["tasks"]["copy"][0]["name"] = "mem_s0__m_axi".into();
     top.1["tasks"]["copy"][1]["name"] = "m_axi_mem_s1_ARADDR".into();
-    let prog = design("top", "xilinx-hls", [top, copy]);
-    let manifest = run_manifest(prog, &[&stub("top"), ASYNC_COPY_MODULE_SRC]);
-    check(
+    let manifest = run_manifest(hls([top, copy]), &[&stub("top"), ASYNC_COPY_MODULE_SRC]);
+    check_contains(
         rtl_file(&manifest, "top.v"),
         &[
             "copy mem_s0__m_axi (",
@@ -2901,7 +2823,6 @@ fn crossbar_slaves_keep_explicit_names_for_async_children() {
             ") mem_s1_tapa__m_axi (",
             ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_ARADDR})",
         ],
-        &[],
     );
 }
 
@@ -2938,13 +2859,11 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
         "endmodule",
         "wire __tapa_axi_chan_0_child_ARADDR; parameter __tapa_control_fabric_reset_n=1; endmodule",
     );
-    state
-        .module_map
-        .insert("top".into(), parse_module(&source).into());
+    replace_module(&mut state, &source);
     let rebound = generate_manifest(&mut state);
     let top = rtl_file(&rebound, "top.v");
     check_axi_pipelines(top, "chan_0", &["ar", "r"]);
-    check(
+    check_contains(
         top,
         &[
             "wire __tapa_axi_chan_0_child_ARADDR;",
@@ -2956,7 +2875,6 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             ".fabric_reset_n(__tapa_control__fabric_reset_n)",
             "assign ap_rst = !__tapa_control__fabric_reset_n",
         ],
-        &[],
     );
 }
 
@@ -3001,27 +2919,22 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
     // Vitis folds names for register constants. With n and n_r taken,
     // N becomes N_r_r_r, numbered to make room for the later N_r_r_r.
     let names = ["n", "n_r", "N", "N_r_r"];
-    let ports =
-        |memory| {
-            let mut ports = vec![mmap_port(memory)];
-            ports.extend(names.map(
-                |name| json!({"cat": "scalar", "name": name, "type": "uint64_t", "width": 64}),
-            ));
-            Value::Array(ports)
-        };
+    let ports = |memory| {
+        let mut ports = vec![mmap_port(memory)];
+        ports.extend(names.map(|name| port("scalar", name, "uint64_t", 64)));
+        ports
+    };
     let top = task("top", "upper", |t| {
-        t["ports"] = ports("mem");
+        t["ports"] = ports("mem").into();
         let mut args = json!({"data": mmap_arg("mem")});
         for name in names {
             args[name] = json!({"arg": name, "cat": "scalar"});
         }
         t["tasks"]["worker"] = json!([{"args": args}]);
     });
-    let worker = task("worker", "lower", |t| t["ports"] = ports("data"));
-    let prog = design("top", "xilinx-hls", [top, worker]);
-
+    let worker = leaf("worker", ports("data"));
     let manifest = run_manifest(
-        prog,
+        hls([top, worker]),
         &[
             &s_axi_top(
                 "wire [63:0] mem_offset;
@@ -3047,9 +2960,8 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
         ],
     );
 
-    let top_v = rtl_file(&manifest, "top.v");
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &[
             "top_control_s_axi",
             "control_s_axi_U",
@@ -3095,9 +3007,8 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
         ],
     );
 
-    let top_v = rtl_file(&manifest, "top.v");
     check(
-        top_v,
+        rtl_file(&manifest, "top.v"),
         &[
             ".s_axi_control_AWVALID_r(s_axi_control_AWVALID_r)",
             ".interrupt_r(interrupt_r)",

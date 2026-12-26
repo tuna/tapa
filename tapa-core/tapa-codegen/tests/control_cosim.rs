@@ -3,7 +3,7 @@
 mod common;
 
 use common::control_floorplan;
-use common::graph::{design, plain, task};
+use common::graph::{design, hls, leaf, plain, port, task};
 use common::run_manifest::{generate_manifest, prepare, reject_preserving_modules, rtl_file};
 use common::verilator::run_cosim;
 use serde_json::{json, Value};
@@ -456,9 +456,9 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> Top
 }
 
 /// The enclosing task captures its parent's scalar at each launch.
-fn scalar_task(name: &str, level: &str, port: &str, calls: Value) -> (String, Value) {
+fn scalar_task(name: &str, level: &str, pin: &str, calls: Value) -> (String, Value) {
     task(name, level, |t| {
-        t["ports"] = json!([{"cat":"scalar", "name":port, "type":"uint32_t", "width":32}]);
+        t["ports"] = json!([port("scalar", pin, "uint32_t", 32)]);
         t["tasks"] = calls;
     })
 }
@@ -855,9 +855,9 @@ fn run_worker(
 fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "scalar", "name": "n", "type": "uint32_t", "width": 32},
-            {"cat": "scalar", "name": "out_write", "type": "bool", "width": 1},
-            {"cat": "scalar", "name": "out_drained", "type": "bool", "width": 1},
+            port("scalar", "n", "uint32_t", 32),
+            port("scalar", "out_write", "bool", 1),
+            port("scalar", "out_drained", "bool", 1),
             {"cat": "ostream", "name": "out", "type": "uint32_t", "width": 32, "ring": 4}
         ]);
         t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
@@ -866,12 +866,13 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
         }}]});
         t["fifos"] = json!({"out": {"produced_by": ["worker", 0]}});
     });
-    let worker = task("worker", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "scalar", "name": "count", "type": "uint32_t", "width": 32},
-            {"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}
-        ]);
-    });
+    let worker = leaf(
+        "worker",
+        [
+            port("scalar", "count", "uint32_t", 32),
+            json!({"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}),
+        ],
+    );
     let mut plan = worker_floorplan();
     plan.regions.insert("out".into(), Coor::slot(1, 0));
     run_worker(
@@ -968,8 +969,8 @@ int main() {
 fn every_control_delivers_scalars_at_the_ports_width() {
     let top = task("top", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "scalar", "name": "worker_0__state", "type": "uint64_t", "width": 64},
-            {"cat": "scalar", "name": "worker_0__ap_start", "type": "bool", "width": 1}
+            port("scalar", "worker_0__state", "uint64_t", 64),
+            port("scalar", "worker_0__ap_start", "bool", 1)
         ]);
         t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
             "state": {"arg": "worker_0__state", "cat": "scalar"},
@@ -978,16 +979,17 @@ fn every_control_delivers_scalars_at_the_ports_width() {
             "is_done": {"arg": "worker_0__ap_start", "cat": "scalar"}
         }}]});
     });
-    let worker = task("worker", "lower", |t| {
-        t["ports"] = json!([
-            {"cat": "scalar", "name": "state", "type": "uint32_t", "width": 32},
-            {"cat": "scalar", "name": "state_in", "type": "bool", "width": 1},
-            {"cat": "scalar", "name": "state_reg", "type": "uint8_t", "width": 8},
-            {"cat": "scalar", "name": "is_done", "type": "bool", "width": 1}
-        ]);
-    });
+    let worker = leaf(
+        "worker",
+        [
+            port("scalar", "state", "uint32_t", 32),
+            port("scalar", "state_in", "bool", 1),
+            port("scalar", "state_reg", "uint8_t", 8),
+            port("scalar", "is_done", "bool", 1),
+        ],
+    );
     run_worker(
-        &design("top", "xilinx-hls", [top, worker]),
+        &hls([top, worker]),
         "input wire [63:0] worker_0__state, input wire worker_0__ap_start",
         SCALAR_WORKER,
         worker_floorplan(),

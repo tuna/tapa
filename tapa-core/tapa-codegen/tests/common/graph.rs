@@ -11,6 +11,11 @@ pub fn design(top: &str, target: &str, tasks: impl IntoIterator<Item = (String, 
     serde_json::from_value(graph).expect("valid design fixture JSON")
 }
 
+/// An HLS design whose entry task is named `top`.
+pub fn hls(tasks: impl IntoIterator<Item = (String, Value)>) -> Design {
+    design("top", "xilinx-hls", tasks)
+}
+
 /// Set only the fields that differ from an HLS task with no ports or children.
 pub fn task(name: &str, level: &str, f: impl FnOnce(&mut Value)) -> (String, Value) {
     let (name, mut t) = plain(name, level);
@@ -33,9 +38,18 @@ pub fn plain(name: &str, level: &str) -> (String, Value) {
     (name.into(), t)
 }
 
+/// A leaf with an explicit signature and no invocations.
+pub fn leaf(name: &str, ports: impl IntoIterator<Item = Value>) -> (String, Value) {
+    task(name, "lower", |t| t["ports"] = ports.into_iter().collect())
+}
+
+pub fn port(category: &str, name: &str, ty: &str, width: u32) -> Value {
+    json!({"cat": category, "name": name, "type": ty, "width": width})
+}
+
 /// Memory metadata describes one host element before HLS chooses a bus.
 pub fn typed_mmap_port(name: &str, ty: &str, width: u32) -> Value {
-    json!({"cat": "mmap", "name": name, "type": ty, "width": width})
+    port("mmap", name, ty, width)
 }
 
 pub fn mmap_port(name: &str) -> Value {
@@ -57,9 +71,7 @@ pub fn mmap_arg(name: &str) -> Value {
 }
 
 pub fn mmap_leaf(name: &str, port: &str) -> (String, Value) {
-    task(name, "lower", |t| {
-        t["ports"] = json!([mmap_port(port)]);
-    })
+    leaf(name, [mmap_port(port)])
 }
 
 /// Each (child, formal) pair invokes one task sharing the same memory.
@@ -84,7 +96,7 @@ pub fn memory_parent(name: &str, memory: Value, calls: &[(&str, &str)]) -> (Stri
 pub fn nested_shared_mmap(memory: Value, port: &str) -> Design {
     let top = memory_parent("top", memory, &[("leaf", port), ("mid", "data")]);
     let mid = memory_parent("mid", mmap_port("data"), &[("leaf", port); 2]);
-    design("top", "xilinx-hls", [top, mid, mmap_leaf("leaf", port)])
+    hls([top, mid, mmap_leaf("leaf", port)])
 }
 
 /// One memory forwarded to copies of the same leaf. The leaf declares
@@ -97,8 +109,7 @@ pub fn memory_tasks(child: &str, memory: Value, port: Value, count: usize) -> [(
         t["ports"] = Value::Array(vec![memory]);
         t["tasks"][child] = Value::Array(vec![call; count]);
     });
-    let leaf = task(child, "lower", |t| t["ports"] = Value::Array(vec![port]));
-    [top, leaf]
+    [top, leaf(child, [port])]
 }
 
 pub fn axi_range(bits: u32) -> String {
