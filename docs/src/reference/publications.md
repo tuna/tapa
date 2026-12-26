@@ -1,242 +1,228 @@
 # Publications
 
-Papers describing the TAPA compiler, the physical design toolflow it integrates, and accelerators built with TAPA.
-
----
+For the C++ programming model, start with the 2021 FCCM paper. For
+measured frequency and routing results, use the 2023 journal study.
+[Copy the BibTeX citation](https://tapa.build/research/#cite) or
+[browse runnable designs](../tutorials/examples-catalog.md).
 
 ## Core Publications
 
 ### TAPA Compiler
 
-**Yuze Chi, Licheng Guo, Jason Lau, Young-kyu Choi, Jie Wang, Jason Cong.**
-Extending High-Level Synthesis for Task-Parallel Programs.
-*IEEE FCCM*, 2021.
-[[PDF](https://arxiv.org/pdf/2009.11389.pdf)] [[Code](https://github.com/UCLA-VAST/tapa)] [[PageRank regression design](https://github.com/tuna/tapa/tree/main/tests/regression/page_rank)]
+#### Extending High-Level Synthesis for Task-Parallel Programs
 
-Introduces the TAPA task API, coroutine-based software simulation (3.2× faster than Vitis HLS sequential simulation), and fast hierarchical RTL generation (6.8× faster QoR iteration). Reduces kernel and host code by 22% and 51% on average versus Vitis HLS dataflow.
+*IEEE FCCM*, 2021. Yuze Chi, Licheng Guo, Jason Lau, Young-kyu Choi, Jie Wang, Jason Cong.
 
----
+Chi and colleagues introduce TAPA's task API and coroutine scheduler. In their benchmarks against Vitis HLS, software simulation was 3.2× faster and iteration on quality of results was 6.8× faster. The two measurements cover different steps.
 
-**Licheng Guo, Yuze Chi, Jason Lau, Linghao Song, Xingyu Tian, Moazin Khatti, Weikang Qiao, Jie Wang, Ecenur Ustun, Zhenman Fang, Zhiru Zhang, Jason Cong.**
-TAPA: A Scalable Task-Parallel Dataflow Programming Framework for Modern FPGAs with Co-optimization of HLS and Physical Design.
-*ACM TRETS*, 2023.
-[[PDF](https://www.sfu.ca/~zhenman/files/J14-TRETS2023-TAPA.pdf)] [[Code](https://github.com/UCLA-VAST/tapa)]
+[Paper (PDF)](https://arxiv.org/pdf/2009.11389) · [Publisher](https://doi.org/10.1109/FCCM51124.2021.00032) · [Source](https://github.com/tuna/tapa) · [PageRank design](https://github.com/tuna/tapa/tree/main/tests/regression/page_rank)
 
-Full journal treatment of the TAPA compiler and runtime. Average frequency improves from 147 MHz to 297 MHz (102%) across 43 designs; 16 previously unroutable designs achieve 274 MHz on average after co-optimization with physical design.
+#### TAPA: A Scalable Task-Parallel Dataflow Programming Framework for Modern FPGAs with Co-optimization of HLS and Physical Design
 
----
+*ACM TRETS*, 2023. Licheng Guo, Yuze Chi, Jason Lau, Linghao Song, Xingyu Tian, Moazin Khatti, Weikang Qiao, Jie Wang, Ecenur Ustun, Zhenman Fang, Zhiru Zhang, Jason Cong.
+
+Of 43 configurations, 27 completed in both flows. Their mean frequency rose from 234 to 311 MHz. The baseline failed placement or routing on the other 16. With AutoBridge those 16 averaged 274 MHz. Across the full set the authors report 147 versus 297 MHz.
+
+[Results (PDF)](https://arxiv.org/pdf/2209.02663#page=19) · [Publisher](https://doi.org/10.1145/3609335) · [Source](https://github.com/tuna/tapa)
 
 ### Floorplanning and Physical Design
 
-**Licheng Guo, Yuze Chi, Jie Wang, Jason Lau, Weikang Qiao, Ecenur Ustun, Zhiru Zhang, Jason Cong.**
-AutoBridge: Coupling Coarse-Grained Floorplanning and Pipelining for High-Frequency HLS Design on Multi-Die FPGAs.
-*ACM/SIGDA FPGA*, 2021. **(Best Paper Award)**
-[[PDF](https://dl.acm.org/doi/pdf/10.1145/3431920.3439289)] [[Code](https://github.com/UCLA-VAST/AutoBridge)]
+#### AutoBridge: Coupling Coarse-Grained Floorplanning and Pipelining for High-Frequency HLS Design on Multi-Die FPGAs
 
-Doubles achievable clock frequency on average by automatically floorplanning HLS dataflow designs across SLR boundaries and inserting pipeline registers. Maintained exclusively as a plug-in of the TAPA workflow.
+*ACM/SIGDA FPGA*, 2021. **(Best Paper Award)** Licheng Guo, Yuze Chi, Jie Wang, Jason Lau, Weikang Qiao, Ecenur Ustun, Zhiru Zhang, Jason Cong.
 
----
+Study how to place tasks across dies and pipeline the channels between them. For the current command and output files, see the [floorplanning guide](../howto/floorplan.md).
 
-**Licheng Guo, Pongstorn Maidee, Yun Zhou, Chris Lavin, Jie Wang, Yuze Chi, Weikang Qiao, Alireza Kaviani, Zhiru Zhang, Jason Cong.**
-RapidStream: Parallel Physical Implementation of FPGA HLS Designs.
-*ACM/SIGDA FPGA*, 2022. **(Best Paper Award)**
-[[PDF](https://dl.acm.org/doi/pdf/10.1145/3490422.3502361)]
+[Paper (PDF)](https://www.csl.cornell.edu/~zhiruz/pdfs/autobridge-fpga2021.pdf) · [Publisher](https://doi.org/10.1145/3431920.3439289) · [Source](https://github.com/UCLA-VAST/AutoBridge)
 
-Split compilation with parallel placement and routing per partition. Achieves 5–7× compile time reduction and up to 1.3× frequency increase on Xilinx U250.
+#### RapidStream: Parallel Physical Implementation of FPGA HLS Designs
 
----
+*ACM/SIGDA FPGA*, 2022. **(Best Paper Award)** Licheng Guo, Pongstorn Maidee, Yun Zhou, Chris Lavin, Jie Wang, Yuze Chi, Weikang Qiao, Alireza Kaviani, Zhiru Zhang, Jason Cong.
 
-**Licheng Guo, Pongstorn Maidee, Yun Zhou, Chris Lavin, Eddie Hung, Wuxi Li, Jason Lau, Weikang Qiao, Yuze Chi, Linghao Song, Yuanlong Xiao, Alireza Kaviani, Zhiru Zhang, Jason Cong.**
-RapidStream 2.0: Automated Parallel Implementation of Latency-Insensitive FPGA Designs through Partial Reconfiguration.
-*ACM TRETS*, 2023.
-[[Link](https://dl.acm.org/doi/10.1145/3593025)]
+The authors partition a design so that placement and routing can run in parallel. They evaluate the approach on Alveo U250.
 
-Extends RapidStream with virtual pins and partial reconfiguration. Achieves 5–7× compile time reduction and 1.3× frequency increase on Xilinx U280, approximately 2× faster than RapidStream 1.0.
+[Paper (PDF)](https://www.csl.cornell.edu/~zhiruz/pdfs/rapidstream-fpga2022.pdf) · [Publisher](https://doi.org/10.1145/3490422.3502361)
 
----
+#### RapidStream 2.0: Automated Parallel Implementation of Latency-Insensitive FPGA Designs through Partial Reconfiguration
 
-**Jason Lau, Yuanlong Xiao, Yutong Xie, Yuze Chi, Linghao Song, Shaojie Xiang, Michael Lo, Zhiru Zhang, Jason Cong, Licheng Guo.**
-RapidStream IR: Infrastructure for FPGA High-Level Physical Synthesis.
-*IEEE/ACM ICCAD*, 2024.
-[[PDF](https://vast.cs.ucla.edu/sites/default/files/publications/522_Final_Manuscript.pdf)]
+*ACM TRETS*, 2023. Licheng Guo, Pongstorn Maidee, Yun Zhou, Chris Lavin, Eddie Hung, Wuxi Li, Jason Lau, Weikang Qiao, Yuze Chi, Linghao Song, Yuanlong Xiao, Alireza Kaviani, Zhiru Zhang, Jason Cong.
 
-Generalizes RapidStream into a reusable IR for FPGA high-level physical synthesis. Supports multiple task-parallel HLS frontends including TAPA and PASTA.
+A follow-up study uses virtual pins and partial reconfiguration to implement latency-insensitive partitions independently on Alveo U280.
 
----
+[Paper (PDF)](https://jasonlau.io/research-papers/10.1145-3593025.pdf) · [Publisher](https://doi.org/10.1145/3593025)
+
+#### RapidStream IR: Infrastructure for FPGA High-Level Physical Synthesis
+
+*IEEE/ACM ICCAD*, 2024. Jason Lau, Yuanlong Xiao, Yutong Xie, Yuze Chi, Linghao Song, Shaojie Xiang, Michael Lo, Zhiru Zhang, Jason Cong, Licheng Guo.
+
+An intermediate representation for physical synthesis with several HLS frontends, including TAPA and PASTA.
+
+[Paper (PDF)](https://arxiv.org/pdf/2410.13079)
 
 ### Compiler Extensions
 
-**Young-kyu Choi, Yuze Chi, Jason Lau, Jason Cong.**
-TARO: Automatic Optimization for Free-Running Kernels in FPGA High-Level Synthesis.
-*IEEE TCAD*, 2022.
-[[Link](https://ieeexplore.ieee.org/document/9926183/)]
+These research projects build on related ideas. Check the [CLI reference](cli.md) for the options supported by the released TAPA compiler.
 
-Eliminates unnecessary control logic for streaming applications. Achieves 16% LUT and 45% FF reduction on systolic-array designs on Alveo U250. Integrated into the TAPA compilation flow.
+#### TARO: Automatic Optimization for Free-Running Kernels in FPGA High-Level Synthesis
 
----
+*IEEE TCAD*, 2022. Young-kyu Choi, Yuze Chi, Jason Lau, Jason Cong.
 
-**Neha Prakriya, Yuze Chi, Suhail Basalama, Linghao Song, Jason Cong.**
-TAPA-CS: Enabling Scalable Accelerator Design on Distributed HBM-FPGAs.
-*ACM ASPLOS*, 2024.
-[[arXiv](https://arxiv.org/abs/2311.10189)] [[Code](https://github.com/UCLA-VAST/TAPA-CS)]
+TARO removes redundant control logic from free-running kernels. The paper studies the trade-off on streaming and systolic designs.
 
-Extends TAPA to automatically partition designs across a cluster of FPGAs with the TAPA-CS `--multi-fpga N` compiler flag. Handles congestion control, resource balancing, and inter-FPGA pipelining.
+[Paper (PDF)](https://about.blaok.me/pub/tcad22-taro.pdf) · [Paper](https://ieeexplore.ieee.org/document/9926183/)
 
----
+#### TAPA-CS: Enabling Scalable Accelerator Design on Distributed HBM-FPGAs
 
-**Moazin Khatti, Xingyu Tian, Yuze Chi, Licheng Guo, Jason Cong, Zhenman Fang.**
-PASTA: Programming and Automation Support for Scalable Task-Parallel HLS Programs on Modern Multi-Die FPGAs.
-*IEEE FCCM*, 2023; extended in *ACM TRETS*, 2024.
-[[Link](https://about.blaok.me/publication/fccm23-pasta/)]
+*ACM ASPLOS*, 2024. Neha Prakriya, Yuze Chi, Suhail Basalama, Linghao Song, Jason Cong.
 
-Adds automated latency-insensitive buffer (ping-pong) channel synthesis alongside FIFO streams in the task-parallel HLS flow, targeting the same class of multi-die FPGA designs as TAPA.
+TAPA-CS partitions a design across several FPGAs and pipelines the connections between them. Its multi-FPGA flags belong to that research compiler.
 
----
+[Paper (PDF)](https://arxiv.org/pdf/2311.10189) · [Source](https://github.com/UCLA-VAST/TAPA-CS)
 
-**Suhail Basalama, Jason Cong.**
-Stream-HLS: Towards Automatic Dataflow Acceleration.
-*ACM/SIGDA FPGA*, 2025.
-[[Paper](https://dl.acm.org/doi/10.1145/3706628.3708878)] [[Code](https://github.com/UCLA-VAST/Stream-HLS)]
+#### PASTA: Programming and Automation Support for Scalable Task-Parallel HLS Programs on Modern Multi-Die FPGAs
 
-MLIR-based compiler that takes PyTorch or C/C++ and automatically generates optimized TAPA dataflow accelerators. Outperforms prior automation frameworks by up to 79× and manually-optimized TAPA designs by up to 11× geometric mean.
+*IEEE FCCM*, 2023. Extended in *ACM TRETS*, 2024. Moazin Khatti, Xingyu Tian, Yuze Chi, Licheng Guo, Jason Cong, Zhenman Fang.
 
----
+PASTA synthesizes ping-pong buffers between tasks that need to access a block of data by index.
 
-**Akhil Raj Baranwal, Zhenman Fang.**
-PoCo: Extending Task-Parallel HLS Programming with Shared Multi-Producer Multi-Consumer Buffer Support.
-*ACM TRETS*, 2025.
-[[PDF](https://www.sfu.ca/~zhenman/files/J22-TRETS2025-PoCo.pdf)]
+[Paper](https://about.blaok.me/publication/fccm23-pasta/)
 
-Generalizes TAPA and PASTA's point-to-point SPSC channels to shared multi-producer–multi-consumer buffer abstractions with placement-aware optimizations for multi-die FPGAs.
+#### Stream-HLS: Towards Automatic Dataflow Acceleration
 
----
+*ACM/SIGDA FPGA*, 2025. Suhail Basalama, Jason Cong.
+
+Stream-HLS uses MLIR to transform high-level programs into dataflow accelerators. The generated designs use TAPA to express task parallelism.
+
+[Paper (PDF)](https://arxiv.org/pdf/2501.09118) · [Publisher](https://doi.org/10.1145/3706628.3708878) · [Source](https://github.com/UCLA-VAST/Stream-HLS)
+
+#### PoCo: Extending Task-Parallel HLS Programming with Shared Multi-Producer Multi-Consumer Buffer Support
+
+*ACM TRETS*, 2025. Akhil Raj Baranwal, Zhenman Fang.
+
+PoCo explores shared buffers with several producers and consumers. TAPA's [ordinary streams](../concepts/streams.md) have one writer and one reader.
+
+[Paper (PDF)](https://zhenman.github.io/files/J22-TRETS2025-PoCo.pdf)
 
 ## Application Papers
 
-Accelerators built with the TAPA compiler and toolflow.
-
 ### Sparse Linear Algebra
 
-**Linghao Song, Yuze Chi, Atefeh Sohrabizadeh, Young-kyu Choi, Jason Lau, Jason Cong.**
-Sextans: A Streaming Accelerator for General-Purpose Sparse-Matrix Dense-Matrix Multiplication.
-*ACM/SIGDA FPGA*, 2022.
-[[PDF](https://par.nsf.gov/servlets/purl/10350115)] [[Code](https://github.com/linghaosong/Sextans/tree/tapa)] [[U55C regression design](https://github.com/tuna/tapa/tree/main/tests/regression/spmm/sextans-u55c-3x3floorplan)] [[Split-memory regression design](https://github.com/tuna/tapa/tree/main/tests/regression/spmm/sextans-u280-split-bram-uram)]
+#### Sextans: A Streaming Accelerator for General-Purpose Sparse-Matrix Dense-Matrix Multiplication
 
-SpMM accelerator on Alveo U280/U250. TAPA/AutoBridge-compiled DDR variant achieves 260 MHz versus a Vivado baseline of 189 MHz. Up to 2.50× geomean speedup over NVIDIA K80.
+*ACM/SIGDA FPGA*, 2022. Linghao Song, Yuze Chi, Atefeh Sohrabizadeh, Young-kyu Choi, Jason Lau, Jason Cong.
 
----
+Compare the regression designs to see how the same sparse matrix–dense matrix product uses different HBM layouts and on-chip memories.
 
-**Linghao Song, Yuze Chi, Licheng Guo, Jason Cong.**
-Serpens: A High Bandwidth Memory Based Accelerator for General-Purpose Sparse Matrix-Vector Multiplication.
-*ACM/IEEE DAC*, 2022.
-[[Code](https://github.com/linghaosong/Serpens)] [[16-channel regression design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-16ch)] [[24-channel regression design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-24ch)] [[32-channel regression design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-32ch)]
+[Paper (PDF)](https://par.nsf.gov/servlets/purl/10350115) · [Source](https://github.com/linghaosong/Sextans/tree/tapa) · [U55C design](https://github.com/tuna/tapa/tree/main/tests/regression/spmm/sextans-u55c-3x3floorplan) · [Split-memory design](https://github.com/tuna/tapa/tree/main/tests/regression/spmm/sextans-u280-split-bram-uram)
 
-SpMV accelerator on Alveo U280 using 24 HBM channels. The Vitis HLS baseline failed to route; TAPA + AutoBridge achieves 270 MHz and up to 60.55 GFLOP/s.
+#### Serpens: A High Bandwidth Memory Based Accelerator for General-Purpose Sparse Matrix-Vector Multiplication
 
----
+*ACM/IEEE DAC*, 2022. Linghao Song, Yuze Chi, Licheng Guo, Jason Cong.
 
-**Yixiao Du, Yuwei Hu, Zhongchun Zhou, Zhiru Zhang.**
-High-Performance Sparse Linear Algebra on HBM-Equipped FPGAs Using HLS: A Case Study on SpMV.
-*ACM/SIGDA FPGA*, 2022.
-[[PDF](https://www.csl.cornell.edu/~zhiruz/pdfs/spmv-fpga2022.pdf)] [[Code](https://github.com/cornell-zhang/HiSparse)] [[Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/spmv-hisparse-mmap)]
+Serpens distributes sparse matrix–vector multiplication (SpMV) across HBM channels. The repository includes designs with three different channel counts.
 
-HiSparse SpMV case study exploiting HBM channel parallelism. The regression
-variant uses direct mmap interfaces rather than `async_mmap`.
+[Paper (PDF)](https://arxiv.org/pdf/2111.12555) · [Source](https://github.com/linghaosong/Serpens) · [16-channel design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-16ch) · [24-channel design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-24ch) · [32-channel design](https://github.com/tuna/tapa/tree/main/tests/regression/serpens-32ch)
 
----
+#### High-Performance Sparse Linear Algebra on HBM-Equipped FPGAs Using HLS: A Case Study on SpMV
 
-**Linghao Song, Licheng Guo, Suhail Basalama, Yuze Chi, Robert F. Lucas, Jason Cong.**
-Callipepla: Stream Centric Instruction Set and Mixed Precision for Accelerating Conjugate Gradient Solver.
-*ACM/SIGDA FPGA*, 2023.
-[[Code](https://github.com/UCLA-VAST/Callipepla)] [[Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/callipepla)]
+*ACM/SIGDA FPGA*, 2022. Yixiao Du, Yuwei Hu, Zhongchun Zhou, Zhiru Zhang.
 
-Conjugate gradient solver on U280 HBM. 3.94× speedup and 2.94× better energy efficiency over Xilinx XcgSolver; 3.34× better energy efficiency and 77% throughput of an A100 GPU at 4× lower memory bandwidth. Built with TAPA and AutoBridge.
+HiSparse uses independent HBM channels for SpMV. TAPA's regression variant exposes memory through `mmap` interfaces.
 
----
+[Paper (PDF)](https://www.csl.cornell.edu/~zhiruz/pdfs/spmv-fpga2022.pdf) · [Source](https://github.com/cornell-zhang/HiSparse) · [Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/spmv-hisparse-mmap)
 
-**Zifan He, Linghao Song, Robert F. Lucas, Jason Cong.**
-LevelST: Stream-based Accelerator for Sparse Triangular Solver.
-*ACM/SIGDA FPGA*, 2024.
-[[Paper](https://dl.acm.org/doi/10.1145/3626202.3637568)] [[Code](https://github.com/OswaldHe/LevelST)]
+#### Callipepla: Stream Centric Instruction Set and Mixed Precision for Accelerating Conjugate Gradient Solver
 
-First HBM-FPGA accelerator for SpTRSV. 2.65× speedup and 9.82× higher energy efficiency versus V100/RTX 3060 with cuSPARSE. Built on TAPA with AutoBridge floorplanning.
+*ACM/SIGDA FPGA*, 2023. Linghao Song, Licheng Guo, Suhail Basalama, Yuze Chi, Robert F. Lucas, Jason Cong.
 
----
+A conjugate gradient solver combines a stream-oriented instruction set and mixed precision. The regression design uses 26 HBM channels.
 
-**Manoj B. Rajashekar, Xingyu Tian, Zhenman Fang.**
-HiSpMV / MAD-HiSpMV: Hybrid Row Distribution and Vector Buffering for Imbalanced SpMV Acceleration on FPGAs.
-*ACM/SIGDA FPGA*, 2024; extended in *ACM TRETS*, 2025.
-[[Paper](https://dl.acm.org/doi/10.1145/3772082)] [[Code](https://github.com/SFU-HiAccel/HiSpMV)]
+[Paper (PDF)](https://arxiv.org/pdf/2209.14350) · [Source](https://github.com/UCLA-VAST/Callipepla) · [Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/callipepla)
 
-SpMV accelerator on Alveo U280 adapting row distribution to matrix structure. Uses TAPA for hardware build, cosimulation, and hardware emulation.
+#### LevelST: Stream-based Accelerator for Sparse Triangular Solver
 
----
+*ACM/SIGDA FPGA*, 2024. Zifan He, Linghao Song, Robert F. Lucas, Jason Cong.
 
-**Ahmad Sedigh Baroughi, Xingyu Tian, Moazin Khatti, Akhil Raj Baranwal, Yuze Chi, Licheng Guo, Jason Cong, Zhenman Fang.**
-HiSpMM: High Performance High Bandwidth Sparse-Dense Matrix Multiplication on HBM-equipped FPGAs.
-*ACM TRETS*, 2025.
-[[Paper](https://dl.acm.org/doi/10.1145/3774327)] [[Code](https://github.com/SFU-HiAccel/HiSpMM)]
+Study how LevelST schedules dependent operations in a sparse triangular solve on an HBM-equipped FPGA.
 
-SpMM accelerator on Alveo U280 using TAPA for hardware generation, cosimulation, and runtime.
+[Publisher](https://doi.org/10.1145/3626202.3637568) · [Source](https://github.com/OswaldHe/LevelST)
 
----
+#### HiSpMV: Hybrid Row Distribution and Vector Buffering for Imbalanced SpMV Acceleration on FPGAs
+
+*ACM/SIGDA FPGA*, 2024. Manoj Bheemasandra Rajashekar, Xingyu Tian, Zhenman Fang.
+
+The conference design adapts row distribution and vector buffering to sparse matrices with uneven row lengths. The journal extension adds matrix-dependent design choices.
+
+[Paper (PDF)](https://zhenman.github.io/files/C33-FPGA2024-HiSpMV.pdf) · [Source](https://github.com/SFU-HiAccel/HiSpMV)
+
+#### MAD-HiSpMV: Matrix Adaptive Design with Hybrid Row Distribution for Imbalanced SpMV Acceleration on FPGAs
+
+*ACM TRETS*, 2025. Manoj Bheemasandra Rajashekar, Akhil Raj Baranwal, Xingyu Tian, Zhenman Fang.
+
+The journal study uses matrix characteristics to choose a design for a particular input.
+
+[Paper (PDF)](https://zhenman.github.io/files/J21-TRETS2025-MAD-HiSpMV.pdf) · [Publisher](https://doi.org/10.1145/3772082) · [Source](https://github.com/SFU-HiAccel/HiSpMV)
+
+#### HiSpMM: High Performance High Bandwidth Sparse-Dense Matrix Multiplication on HBM-equipped FPGAs
+
+*ACM TRETS*, 2026. Ahmad Sedigh Baroughi, Manoj Bheemasandra Rajashekar, Akhil Raj Baranwal, Zhenman Fang.
+
+HiSpMM targets sparse–dense matrix multiplication on Alveo U280. The project uses TAPA to generate, simulate and run the accelerator.
+
+[Paper (PDF)](https://zhenman.github.io/files/J23-TRETS2026-HiSpMM.pdf) · [Publisher](https://doi.org/10.1145/3774327) · [Source](https://github.com/SFU-HiAccel/HiSpMM)
 
 ### Graph Analytics
 
-**Yuze Chi, Licheng Guo, Jason Cong.**
-Accelerating SSSP for Power-Law Graphs (SPLAG).
-*ACM/SIGDA FPGA*, 2022.
-[[Paper](https://about.blaok.me/publication/splag/)] [[Code](https://github.com/UCLA-VAST/SPLAG)]
+#### Accelerating SSSP for Power-Law Graphs (SPLAG)
 
-FPGA SSSP accelerator on Alveo U280. Up to 4.9× over prior FPGA accelerators, 2.6× over a 32-thread CPU, 0.9× of A100 GPU at 4.1× the power budget. Fully parameterized TAPA HLS C++ implementation.
+*ACM/SIGDA FPGA*, 2022. Yuze Chi, Licheng Guo, Jason Cong.
 
----
+SPLAG implements single-source shortest paths for power-law graphs. The project includes a parameterized C++ implementation for Alveo U280.
+
+[Paper](https://about.blaok.me/publication/splag/) · [Source](https://github.com/UCLA-VAST/SPLAG)
 
 ### Systolic Arrays and Machine Learning
 
-**Jie Wang, Licheng Guo, Jason Cong.**
-AutoSA: A Polyhedral Compiler for High-Performance Systolic Arrays on FPGA.
-*ACM/SIGDA FPGA*, 2021.
-[[Paper](https://dl.acm.org/doi/10.1145/3431920.3439292)] [[Code](https://github.com/UCLA-VAST/AutoSA)] [[MM regression designs](https://github.com/tuna/tapa/tree/main/tests/regression/autosa)] [[CNN regression design](https://github.com/tuna/tapa/tree/main/tests/regression/cnn)] [[LU regression design](https://github.com/tuna/tapa/tree/main/tests/regression/lu_decompose)]
+#### AutoSA: A Polyhedral Compiler for High-Performance Systolic Arrays on FPGA
 
-Polyhedral systolic array compiler targeting MM, CNN, LU, MTTKRP. Integrated with TAPA and AutoBridge for routing congestion resolution and frequency improvement.
+*ACM/SIGDA FPGA*, 2021. Jie Wang, Licheng Guo, Jason Cong.
 
----
+AutoSA generates systolic arrays from loop nests. Follow one of the regression designs to see the task graph produced for a specific numerical kernel.
 
-**Suhail Basalama, Atefeh Sohrabizadeh, Jie Wang, Licheng Guo, Jason Cong.**
-FlexCNN: An End-to-End Framework for Composing CNN Accelerators on FPGA.
-*ACM TRETS*, 2023.
-[[Paper](https://dl.acm.org/doi/10.1145/3570928)] [[Code](https://github.com/UCLA-VAST/FlexCNN)]
+[Paper (PDF)](https://par.nsf.gov/servlets/purl/10250371) · [Publisher](https://doi.org/10.1145/3431920.3439292) · [Source](https://github.com/UCLA-VAST/AutoSA) · [MM designs](https://github.com/tuna/tapa/tree/main/tests/regression/autosa) · [CNN design](https://github.com/tuna/tapa/tree/main/tests/regression/cnn) · [LU design](https://github.com/tuna/tapa/tree/main/tests/regression/lu_decompose)
 
-CNN compilation framework for OpenPose, U-Net, E-Net, and VGG-16 on Alveo U250/U280. TAPA code generation added as a journal contribution. 2.3× performance improvement; 5× further speedup via software-hardware pipelining.
+#### FlexCNN: An End-to-End Framework for Composing CNN Accelerators on FPGA
 
----
+*ACM TRETS*, 2023. Suhail Basalama, Atefeh Sohrabizadeh, Jie Wang, Licheng Guo, Jason Cong.
+
+FlexCNN composes accelerators for networks including OpenPose and U-Net. The journal paper describes its TAPA code generator.
+
+[Paper (PDF)](https://suhailb.github.io/uploads/papers/flexcnn.pdf) · [Publisher](https://doi.org/10.1145/3570928) · [Source](https://github.com/UCLA-VAST/FlexCNN)
 
 ### K-Nearest Neighbors
 
-**Alec Lu, Zhenman Fang, Nazanin Farahpour, Lesley Shannon.**
-CHIP-KNN: A Configurable and High-Performance K-Nearest Neighbors Accelerator on Cloud FPGAs.
-*IEEE ICFPT*, 2020.
-[[Code](https://github.com/SFU-HiAccel/CHIP-KNN)] [[Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/knn)]
+#### CHIP-KNN: A Configurable and High-Performance K-Nearest Neighbors Accelerator on Cloud FPGAs
 
-KNN accelerator on Alveo U280. TAPA-compiled design achieves 252 MHz versus a Vivado baseline of 165 MHz.
+*IEEE ICFPT*, 2020. Alec Lu, Zhenman Fang, Nazanin Farahpour, Lesley Shannon.
 
----
+The authors explore configurable nearest-neighbor search on cloud FPGAs. The repository includes a TAPA implementation of the search pipeline.
 
-**Kenneth Liu, Alec Lu, Kartik Samtani, Zhenman Fang, Licheng Guo.**
-CHIP-KNNv2: A Configurable and High-Performance K-Nearest Neighbors Accelerator on HBM-based FPGAs.
-*ACM TRETS*, 2023.
-[[Paper](https://dl.acm.org/doi/10.1145/3616873)] [[Code](https://github.com/SFU-HiAccel/CHIP-KNN)]
+[Paper (PDF)](https://zhenman.github.io/files/C19-FPT2020-CHIP-KNN.pdf) · [Source](https://github.com/SFU-HiAccel/CHIP-KNN) · [Regression design](https://github.com/tuna/tapa/tree/main/tests/regression/knn)
 
-Streaming-based redesign on Alveo U280 with automated TAPA HLS C code generation. Up to 45× speedup over a 48-thread CPU.
+#### CHIP-KNNv2: A Configurable and High-Performance K-Nearest Neighbors Accelerator on HBM-based FPGAs
 
----
+*ACM TRETS*, 2023. Kenneth Liu, Alec Lu, Kartik Samtani, Zhenman Fang, Licheng Guo.
+
+The second design generates streaming TAPA kernels for nearest-neighbor search on FPGAs with high-bandwidth memory.
+
+[Paper (PDF)](https://zhenman.github.io/files/J15-TRETS2023-CHIP-KNNv2.pdf) · [Publisher](https://doi.org/10.1145/3616873) · [Source](https://github.com/SFU-HiAccel/CHIP-KNN)
 
 ### Multi-FPGA Applications
 
-**Tianqi Zhang, Neha Prakriya, Sumukh Pinge, Jason Cong, Tajana Rosing.**
-SpectraFlux: Harnessing the Flow of Multi-FPGA in Mass Spectrometry Clustering.
-*ACM/IEEE DAC*, 2024.
-[[Paper](https://dl.acm.org/doi/10.1145/3649329.3657354)]
+#### SpectraFlux: Harnessing the Flow of Multi-FPGA in Mass Spectrometry Clustering
 
-Uses TAPA-CS to partition a mass spectrometry clustering workload across multiple networked HBM-FPGAs.
+*ACM/IEEE DAC*, 2024. Tianqi Zhang, Neha Prakriya, Sumukh Pinge, Jason Cong, Tajana Rosing.
+
+SpectraFlux uses TAPA-CS to split mass spectrometry clustering across a network of HBM-equipped FPGAs.
+
+[Publisher](https://doi.org/10.1145/3649329.3657354)

@@ -167,9 +167,8 @@ export LANG=en_US.UTF-8
 ```
 
 Source the installed Vitis `settings64.sh`, for example
-`source /opt/Xilinx/Vitis/2024.2/settings64.sh`. For `.xclbin` execution
-install the matching XRT package from the
-[AMD download center](https://www.xilinx.com/support/download.html)
+`source /opt/Xilinx/Vitis/2024.2/settings64.sh`. For `.xclbin` execution,
+[install the matching XRT package](https://xilinx.github.io/XRT/master/html/install.html)
 inside the container as well.
 
 ## Building from source

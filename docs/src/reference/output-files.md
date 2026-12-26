@@ -1,51 +1,82 @@
-# Output Files
+# Output files
 
-TAPA writes a final RTL archive and, by default, keeps intermediate results in
-`work.out/`. Use the same work directory for every stage of one design; use a
-different directory for independent designs.
+Use one work directory per independent build. Pass `-w DIR` before each
+stage to keep using it. The default is `work.out/`. A package can travel to
+another machine for [fast RTL cosimulation](../howto/fast-cosim.md)
+without the original work directory.
+
+## Find the right file
+
+| Task | File or directory |
+|---|---|
+| Inspect the frontend's task graph | `work.out/tapacc.json` |
+| Resume compilation | `work.out/tapa.json` and its work directory |
+| Check scheduling for a leaf called `Add` | `work.out/hls/Add/report/csynth.rpt` |
+| Compare timing and area estimates | `work.out/report.yaml` for reading, `work.out/report.json` for scripts |
+| Replace a leaf with custom RTL | `work.out/template/` and `work.out/templates_info.json` |
+| Link a floorplanned design | The matching package, `work.out/floorplan.xdc` and `work.out/floorplan-connectivity.ini` |
+| Inspect a selected implementation | `work.out/floorplan-metrics.json` and `work.out/floorplan-timing.rpt` |
 
 ## Final artifacts
 
-The `--target` selected during analysis determines the output format.
+The flow selected by `tapa analyze --target` determines what `tapa pack`
+writes. For the [VecAdd build](../start/full-compilation.md), list the
+archive contents or read its summary without unpacking the RTL.
+
+```bash
+unzip -Z1 vecadd.xo
+unzip -p vecadd.xo report.yaml
+```
 
 ### `xilinx-vitis` (default)
 
-`tapa pack` produces an `.xo` file. Use it for fast cosimulation or run
-`tapa link --package <name>.xo` on it to build an `.xclbin` bitstream. For
-an AI Engine design, pack also writes `<name>.libadf.a` and `<name>.aie.cfg`
-next to the XO, and `tapa link` links and packages all three. A VCK5000 build
-also writes `<name>.aie_control.xo`, a PL kernel that controls the AI Engine
-graph through two PLIOs of its own; link includes it in the same hardware
-image. Repacking the same XO clears only these three sidecar paths,
-including symbolic links, even when the new design needs none.
+Use the `.xo` for fast cosimulation. To build a bitstream with the
+platform recorded in the package, run `tapa link --package vecadd.xo -o vecadd.xclbin`.
+
+| Additional file beside `<name>.xo` | When you need it |
+|---|---|
+| `<name>.libadf.a` | Hardware AI Engine graph |
+| `<name>.aie.cfg` | Connectivity between the AI Engine and PL kernel |
+| `<name>.aie_control.xo` | VCK5000 PL controller. It controls the graph through two PLIOs. |
+
+Keep these files with their matching XO when linking. Packing again
+clears exactly these three companion paths, including symbolic links,
+even if the new design needs none of them.
+
+#### Hardware archives
 
 For a Versal hardware link from an XO, the hardware archive is
 `<work-dir>/link/artifacts/<name>.xsa`, where `<name>` is the output
 xclbin's stem. Keep it with the graph to generate the
 [VCK190 boot files](../howto/aie.md#vck190-boot-files).
 
-A design whose top runs on the AI Engine has no PL kernel, so `tapa pack`
-writes a `.zip` instead: `tapa.json`, the graph as `libadf.a`, and
-`arguments.json`, the top's stream arguments, which `tapa link` records in
-the xclbin for the runtime. Link writes `<name>.xsa` beside the `.xclbin`.
+#### Graph-only designs
+
+When the AI Engine top has no PL kernel, `tapa pack` writes a ZIP with
+`tapa.json`, the graph (`libadf.a`) and the top's stream arguments
+(`arguments.json`). The linker records those arguments in the xclbin. Link writes `<name>.xsa` beside the `.xclbin`.
 It checks that each stage produced its file before running the next one.
-Link extracts the two inputs and builds `packaged.xclbin` in
+
+The linker extracts the two inputs and builds `packaged.xclbin` in
 `<work-dir>/link/`. If any of those names would overwrite the source ZIP or
 an existing file passed with `--connectivity` or `--floorplan-xdc`, link
 uses a private subdirectory. A graph-only link does not apply the PL
 configuration or constraints. If the requested output itself is named
 `<work-dir>/link/packaged.xclbin`, only the intermediate moves.
-On a VCK5000 such a top gets a PL kernel TAPA builds for its rings, so pack
-writes an `.xo` and its sidecars as above.
+
+On a VCK5000, TAPA generates a PL kernel for the frame rings. The output
+is an XO and its companion files as above.
+
+#### Emulation and simulation
 
 For [embedded AI Engine hardware emulation](../howto/aie.md#hardware-emulation),
 `tapa link --sim` leaves the `.xsa` beside the `.xclbin` for both kinds of
 package. The two files share the output stem, for example
 `vadd.hw_emu.xsa` and `vadd.hw_emu.xclbin`.
 
-`tapa compile --aie-sim` writes a directory at `--output` instead: the AI
-Engine graph compiled for the simulator, and `manifest.json`, which tells
-the runtime how the host's arguments and streams reach it. The manifest
+`tapa compile --aie-sim` creates a directory at `--output`. It contains
+the simulator graph and `manifest.json`. This file maps host arguments
+and streams to the graph. The manifest
 lists each runtime parameter's host argument index and name in the order
 the graph reads them, including repeated uses of the same argument. Stream
 element, beat, and transfer sizes count 32-bit words and must be positive.
@@ -55,7 +86,7 @@ Tasks](../howto/aie.md).
 ### `xilinx-slash`
 
 `tapa pack` produces a `.zip` package for SLASH linking and fast
-cosimulation. A typical archive contains:
+cosimulation. A typical archive has this layout.
 
 ```text
 work.zip
@@ -74,14 +105,14 @@ its registers in `impl/ip/component.xml`. If a scalar and a memory channel
 share a flattened name, the scalar gets a distinct label in both files.
 The host argument order and physical memory port stay the same.
 
-`tapa link --package <name>.zip` builds the service-shell `.vbin` from it,
-and the host executable accepts the same `.zip` as `--bitstream` for fast
-cosimulation. See [Alveo V80 with SLASH](../howto/v80.md).
+Supply the ZIP and connectivity file to `tapa link` for the selected
+service or compute shell's `.vbin`. For fast cosimulation, pass the ZIP
+directly to the host with `--bitstream`. See [Alveo V80 with SLASH](../howto/v80.md).
 
 ### `xilinx-hls`
 
 `tapa pack` produces a `.zip` file for fast cosimulation or a downstream RTL
-flow. A typical archive contains:
+flow. A typical archive has this layout.
 
 ```text
 work.zip
@@ -98,12 +129,18 @@ use the port declarations and the conventional HLS names. In either
 case, each primary FIFO needs its data pin and both handshake pins.
 An optional input peek uses only its data and availability pins.
 
-Every package format, the `.xo` included, is a ZIP archive that you can
-inspect with standard archive tools. To replace a task's RTL, prefer the
-supported [`--custom-rtl`](cli.md#tapa-pack) workflow over editing a packed
-artifact by hand.
+To replace a task's RTL, pass the original replacement file to
+[`tapa pack --custom-rtl`](cli.md#tapa-pack). Keep the generated archive intact.
 
 ## Reproducibility
+
+Compare repeated packages from identical inputs with `cmp`. A zero exit
+status means the two files match byte for byte.
+
+```bash
+tapa -w work.out pack -o copy.xo
+cmp vecadd.xo copy.xo
+```
 
 Both `tapa compile` and `tapa pack` omit an all-zero `self_area` or
 `total_area` from the packaged `tapa.json`. An all-zero entry in the work
@@ -118,7 +155,8 @@ upgrades can change artifact contents even when your source does not change.
 
 ## Work-directory contents
 
-The exact files depend on the selected options:
+Use the tree below to locate intermediate files. Optional stages create
+only the corresponding subset.
 
 ```text
 work.out/
@@ -153,6 +191,8 @@ work.out/
 └── dse/                       # with --run-impl or --dse
 ```
 
+### Link staging and path conflicts
+
 Vitis links reject an xclbin or XSA destination that would remove an input
 or a symbolic link used to reach it.
 When an input occupies a generated configuration or timing path,
@@ -175,14 +215,16 @@ an input or the requested output. The hook reports follow the hooks.
 | `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging. Retries share it. The next fresh run with this flag clears it before invoking HLS. |
 | `report.json` / `report.yaml` | Timing and resource summaries after a successful `tapa synth`. These contain the same data in JSON and YAML formats. |
 | `report/` | Detailed per-task utilization reports produced by `--enable-synth-util`. |
-| `template/` and `templates_info.json` | Port shells and interface information for a task marked `[[tapa::target("ignore")]]`; used with `--custom-rtl`. `templates_info.json` is always written, as `{}` when no task is ignored. |
+| `template/` and `templates_info.json` | Port shells and interface information for a task marked `[[tapa::target("ignore")]]`. Use with `--custom-rtl`. `templates_info.json` is always written, as `{}` when no task is ignored. |
 | `floorplan-metrics.json` | Frequency and utilization information for the selected floorplan after `--run-impl` or `--dse`. |
 | `floorplan-timing.rpt` | Post-implementation timing report used to produce those metrics. |
 | `floorplan.xclbin` / `floorplan.vbin` | The winning implementation's bitstream from `--run-impl` or `--dse` (`.xclbin` from the Vitis backend, `.vbin` from SLASH). |
-| `link/link-metrics.json` | SLASH link record: `platform`, `shell_type`, `requested_mhz` vs `recorded_mhz`, kernel WNS and Fmax, `timing_closed`, and the fixed-shell domain's WNS. A `--sim` link records only platform identity and requested versus recorded MHz — simulation produces no routed timing report. |
-| `link/hbm-slices.tsv` | SLASH hardware link: full AXI register-slice configuration on each HBM interface selected by the connectivity map. |
-| `link/control-coverage.tsv` | SLASH hardware link: eligible high-fanout fabric controls requested for clock-region replication. |
-| `dse/candidates.json` | Implementation results and ranking diagnostics for every candidate of `--run-impl` or `--dse`; final full-link metrics are in `floorplan-metrics.json`. |
+| `link/link-metrics.json` | SLASH records `platform`, `shell_type`, `requested_mhz` vs `recorded_mhz`, kernel WNS and Fmax, `timing_closed`, and the fixed-shell domain's WNS. A `--sim` link records only platform identity and requested versus recorded MHz — simulation produces no routed timing report. |
+| `link/hbm-slices.tsv` | Full AXI register-slice configuration in a SLASH hardware link on each HBM interface selected by the connectivity map. |
+| `link/control-coverage.tsv` | Eligible high-fanout fabric controls selected for clock-region replication in a SLASH hardware link. |
+| `dse/candidates.json` | Implementation results and ranking diagnostics for every candidate of `--run-impl` or `--dse`. Final full-link metrics are in `floorplan-metrics.json`. |
+
+#### Read the clock estimate
 
 The synthesis log and `performance.clock_period` in the reports use the
 slowest HLS estimate among the top and the tasks it invokes directly or
@@ -191,6 +233,9 @@ the lexicographically last measured task. Unmeasured tasks contribute
 zero to the report. A zero period has no frequency estimate.
 
 ### Files TAPA manages for you
+
+When a stage fails, correct its inputs and rerun it. The following files
+are managed by the compiler and may be overwritten.
 
 - **`rewritten/`** contains the sources used for synthesis. Regenerate it with
   `tapa analyze` after changing kernel sources instead of editing it manually.
@@ -208,7 +253,7 @@ zero to the report. A zero period has no frequency estimate.
 - **`tapacc.json`** is raw frontend output retained for diagnostics. Later
   stages do not read it, so editing it has no effect.
 - **`tapacc_shim.h`** is written by `tapa analyze` and force-included into the
-  frontend only, so that it accepts the Vitis HLS headers; synthesis never
+  frontend only, so that it accepts the Vitis HLS headers. Synthesis never
   sees it.
 - **`pack_reports/`** holds the per-task HLS reports `tapa pack` bundles into
   the `.xo`. Each pack rewrites this directory and shortens absolute and
@@ -222,7 +267,3 @@ zero to the report. A zero period has no frequency estimate.
   package omits these constraints. Pass them and
   `floorplan-connectivity.ini` to `tapa link` with `--floorplan-xdc`
   and `--connectivity`. You normally do not need to edit them.
-
-The final archive includes the interface metadata needed by fast cosimulation,
-so you can move the `.xo` or `.zip` to another machine without also copying the
-work directory.
