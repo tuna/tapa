@@ -72,7 +72,15 @@ impl crate::state::Interfaces<'_> {
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
         connections
             .values()
-            .map(|connection| self.direct_mmap_interface(task_name, connection))
+            .map(|connection| {
+                self.direct_mmap_interface(task_name, connection)
+                    .map_err(|reason| {
+                        let name = &connection.arg_name;
+                        CodegenError::InvalidMmapConnection(format!(
+                            "direct M-AXI interface `{task_name}.{name}` {reason}"
+                        ))
+                    })
+            })
             .collect()
     }
 
@@ -80,23 +88,18 @@ impl crate::state::Interfaces<'_> {
         &self,
         task_name: &str,
         connection: &MMapConnection,
-    ) -> Result<DirectMmapInterface, CodegenError> {
+    ) -> Result<DirectMmapInterface, String> {
         let top_port = &connection.arg_name;
-        let interface = &format!("{task_name}.{top_port}");
-        let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
-        let slave = direct_slave(self, task_name, connection, interface)?;
-        let ports = self.get(&slave.task).ok_or_else(|| {
-            invalid(&format!(
-                "has no RTL module attached for child task `{}`",
-                slave.task
-            ))
-        })?;
+        let slave = direct_slave(self, task_name, connection)?;
+        let ports = self
+            .get(&slave.task)
+            .ok_or_else(|| format!("has no RTL module attached for child task `{}`", slave.task))?;
         let data_width = connection.bus_width;
         let child_port = ports.controls.memory(&slave.port);
         let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, slave.category);
         let (id_width, enabled, bridge_instance) = match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => (
-                validate_compact_m_axi_ports(ports, interface, child_port, data_width)?,
+                validate_compact_m_axi_ports(ports, child_port, data_width)?,
                 EnabledAxiDirections {
                     read: true,
                     write: true,
@@ -105,10 +108,10 @@ impl crate::state::Interfaces<'_> {
             ),
             MmapPins::Fifo => {
                 let bridge = Bridge::from_fifo(ports, child_port, data_width, |_, _| {})
-                    .ok_or_else(|| invalid(&format!(
+                    .ok_or_else(|| format!(
                         "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
                         slave.task, slave.port
-                    )))?;
+                    ))?;
                 (
                     AXI_ID_WIDTH,
                     bridge.enabled,
@@ -127,7 +130,7 @@ impl crate::state::Interfaces<'_> {
                 .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
                 .ok_or_else(|| {
                     let name = channel.rtl_name().to_ascii_uppercase();
-                    invalid(&format!("has a channel width exceeding u32 on {name}"))
+                    format!("has a channel width exceeding u32 on {name}")
                 })
         };
         Ok(DirectMmapInterface {
@@ -157,95 +160,83 @@ fn direct_slave<'a>(
     interfaces: &crate::state::Interfaces<'_>,
     task_name: &str,
     connection: &'a MMapConnection,
-    interface: &str,
-) -> Result<&'a MMapSlave, CodegenError> {
-    let invalid = |reason: &str| invalid_direct_mmap(interface, reason);
+) -> Result<&'a MMapSlave, String> {
     if connection.geometry.is_hmap() {
-        return Err(invalid(
-            "is an hmap; channelized memory interfaces are not supported",
-        ));
+        return Err("is an hmap; channelized memory interfaces are not supported".into());
     }
     let parent = interfaces
         .declarations
         .exact(task_name, &connection.arg_name)
-        .ok_or_else(|| invalid("has no corresponding parent task port"))?;
+        .ok_or("has no corresponding parent task port")?;
     if parent.cat == ArgCategory::AsyncMmap {
-        return Err(invalid(
-            "is connected to async mmap parent port; async memory interfaces are not supported",
-        ));
+        return Err(
+            "is connected to async mmap parent port; async memory interfaces are not supported"
+                .into(),
+        );
     }
     if parent.cat != ArgCategory::Mmap {
-        return Err(invalid(&format!(
+        return Err(format!(
             "has category `{}` at parent port, expected plain mmap",
             parent.cat.as_str()
-        )));
+        ));
     }
     let [slave] = connection.ports.as_slice() else {
-        return Err(invalid(&format!(
+        return Err(format!(
             "is shared by {} child ports; shared memory interfaces are not supported",
             connection.slave_count()
-        )));
+        ));
     };
-    let child = interfaces.graph.tasks.get(&slave.task).ok_or_else(|| {
-        invalid(&format!(
-            "references missing child task definition `{}`",
-            slave.task
-        ))
-    })?;
+    let child = interfaces
+        .graph
+        .tasks
+        .get(&slave.task)
+        .ok_or_else(|| format!("references missing child task definition `{}`", slave.task))?;
     if child.level != TaskLevel::Lower {
-        return Err(invalid(&format!(
+        return Err(format!(
             "reaches upper-level child task `{}`; catalog a flattened design",
             slave.task
-        )));
+        ));
     }
     let port = interfaces
         .declarations
         .exact(&slave.task, &slave.port)
         .ok_or_else(|| {
-            invalid(&format!(
+            format!(
                 "has no child port metadata for `{}.{}`",
                 slave.task, slave.port
-            ))
+            )
         })?;
     if port.cat != slave.category {
-        return Err(invalid(&format!(
+        return Err(format!(
             "has category `{}` at binding child port `{}.{}` but `{}` in child port metadata",
             slave.category.as_str(),
             slave.task,
             slave.port,
             port.cat.as_str()
-        )));
+        ));
     }
     Ok(slave)
 }
 
-fn invalid_direct_mmap(interface: &str, reason: &str) -> CodegenError {
-    CodegenError::InvalidMmapConnection(format!("direct M-AXI interface `{interface}` {reason}"))
-}
-
 fn validate_compact_m_axi_ports(
     ports: &crate::state::ModulePorts<'_>,
-    interface: &str,
     port: &str,
     data_width: u32,
-) -> Result<u32, CodegenError> {
-    let invalid = |reason: String| invalid_direct_mmap(interface, &reason);
+) -> Result<u32, String> {
     let master = tapa_ir::port::rtl_array_name(port);
     let child = &ports.module.name;
     let mut id_width = None;
     for (entry, port) in crate::m_axi::declared_axi(ports, &master) {
         let port = port.ok_or_else(|| {
             let pin = crate::m_axi::master_pin(&master, entry.suffix);
-            invalid(format!(
-                "is missing required child RTL port `{child}.{pin}`"
-            ))
+            format!("is missing required child RTL port `{child}.{pin}`")
         })?;
         let expected = Direction::from(entry.direction);
         if port.direction != expected {
-            return Err(invalid(format!(
+            return Err(format!(
                 "has child RTL port `{child}.{}` with direction {:?}, expected {expected:?}",
                 port.name, port.direction
-            )));
+            ));
         }
         let name = &port.name;
         let actual = ports.pin_width(name);
@@ -256,28 +247,25 @@ fn validate_compact_m_axi_ports(
                     .width
                     .as_ref()
                     .map_or_else(String::new, |w| format!(" {w}"));
-                invalid(format!(
-                    "cannot resolve ID width of child RTL port `{child}.{name}`{range}"
-                ))
+                format!("cannot resolve ID width of child RTL port `{child}.{name}`{range}")
             })?;
             let expected = id_width.get_or_insert(width);
             if width != *expected {
-                return Err(invalid(format!(
+                return Err(format!(
                     "has inconsistent child RTL ID widths: `{child}.{name}` is {width} bits, expected {expected} bits"
-                )));
+                ));
             }
         } else if let Some(actual) = actual {
             // Opaque non-ID widths remain topology-authoritative.
             let expected = entry.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH);
             if actual != expected {
-                return Err(invalid(format!(
+                return Err(format!(
                     "has child RTL port `{child}.{name}` width {actual}, expected {expected}"
-                )));
+                ));
             }
         }
     }
-    id_width
-        .ok_or_else(|| invalid("has no child RTL ID ports from which to derive ID width".into()))
+    id_width.ok_or_else(|| "has no child RTL ID ports from which to derive ID width".into())
 }
 
 #[cfg(test)]
