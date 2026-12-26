@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
-use crate::platform::kernel_xml::{project_kernel_xml, KernelXmlArgs, SlashAbi};
+use crate::platform::kernel_xml::{project_kernel_xml, BusIfaces, KernelXmlArgs, SlashAbi};
 use crate::runtime::process::ToolRunner;
 use crate::tools::vivado::{run_vivado, VivadoJob};
 
@@ -49,7 +49,7 @@ pub struct PackageXoInputs {
 #[template(path = "package_xo.tcl.j2", escape = "none")]
 struct PackageScript<'a> {
     inputs: &'a PackageXoInputs,
-    bus_ifaces: String,
+    bus_ifaces: BusIfaces<'a>,
     registers: Option<SlashAbi<'a>>,
 }
 
@@ -113,16 +113,14 @@ fn run_vivado_packaging(
     }
     .render()
     .map_err(|e| XilinxError::Template(e.to_string()))?;
+    drop(abi);
 
     let run = |target: &Utf8Path| {
         let tmp_path = crate::util::utf8(tmp.path());
         let mut job = VivadoJob::new(tcl);
-        job.tclargs = vec![
-            ToolValue::path(&tmp_path),
-            ToolValue::path(&inputs.hdl_dir),
-            ToolValue::path(target),
-            ToolValue::path(&kernel_xml_path),
-        ];
+        job.tclargs = [&tmp_path, &inputs.hdl_dir, target, &kernel_xml_path]
+            .map(ToolValue::path)
+            .into();
         job.work_dir = Some(tmp_path.clone());
         job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
         job.downloads = vec![match product {
@@ -347,9 +345,10 @@ mod tests {
     fn format_package_xo_tcl_substitutes_placeholders() {
         let mut inputs = minimal_inputs(".".into(), "k.xo".into());
         inputs.kernel_xml.top_name = "my_kernel".into();
+        let abi = project_kernel_xml(&inputs.kernel_xml).unwrap();
         let tcl = PackageScript {
             inputs: &inputs,
-            bus_ifaces: "\n# ifaces\n".into(),
+            bus_ifaces: abi.bus_ifaces(&[]).unwrap(),
             registers: None,
         }
         .render()
@@ -357,7 +356,7 @@ mod tests {
         assert!(tcl.contains("-kernel_name my_kernel"));
         assert!(tcl.contains("set_property top my_kernel"));
         assert!(tcl.contains("-part xcu250-figd2104-2L-e"));
-        assert!(tcl.contains("# ifaces"));
+        assert!(tcl.contains("-busif m_axi_gmem0 -clock ap_clk"));
         // Nothing left unsubstituted.
         assert!(!tcl.contains("{top_name}"));
         assert!(!tcl.contains("{bus_ifaces}"));
@@ -392,7 +391,7 @@ mod tests {
                 ),
             ]
         };
-        let tcl = abi.bus_ifaces(&params("SLAVE")).unwrap();
+        let tcl = abi.bus_ifaces(&params("SLAVE")).unwrap().to_string();
         assert!(tcl.contains("-busif s_axi_control -clock ap_clk"));
         assert!(tcl.contains("-busif a -clock ap_clk"));
         assert_eq!(tcl.matches("-busif m_axi_bank_2 -clock ap_clk").count(), 1);

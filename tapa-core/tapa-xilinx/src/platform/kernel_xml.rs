@@ -112,7 +112,7 @@ pub(crate) fn memory_interfaces(
     Ok(interfaces)
 }
 
-#[derive(askama::Template)]
+#[derive(Debug, askama::Template)]
 #[template(path = "kernel.xml.j2", escape = "none")]
 pub(crate) struct KernelAbi<'a> {
     name: &'a str,
@@ -120,6 +120,7 @@ pub(crate) struct KernelAbi<'a> {
     args: Vec<XmlArg<'a>>,
 }
 
+#[derive(Debug)]
 struct XmlArg<'a> {
     source: &'a KernelXmlPort,
     port: Cow<'a, str>,
@@ -261,6 +262,13 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     })
 }
 
+#[derive(Debug, askama::Template)]
+#[template(path = "bus_ifaces.tcl.j2", escape = "none")]
+pub(crate) struct BusIfaces<'a> {
+    abi: &'a KernelAbi<'a>,
+    params: HashMap<&'a str, Vec<&'a (String, String)>>,
+}
+
 impl KernelAbi<'_> {
     fn interfaces(&self) -> impl Iterator<Item = (&XmlArg<'_>, u32)> {
         self.args
@@ -275,28 +283,23 @@ impl KernelAbi<'_> {
     /// Associate each physical interface in the XML with `ap_clk` so `v++`
     /// can wire stream peers. Bus parameters follow the argument name even
     /// after a port override.
-    pub(crate) fn bus_ifaces(&self, params: &[(String, Vec<(String, String)>)]) -> Result<String> {
-        #[derive(askama::Template)]
-        #[template(path = "bus_ifaces.tcl.j2", escape = "none")]
-        struct Buses<'a> {
-            abi: &'a KernelAbi<'a>,
-            params: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
-        }
+    pub(crate) fn bus_ifaces<'a>(
+        &'a self,
+        blocks: &'a [(String, Vec<(String, String)>)],
+    ) -> Result<BusIfaces<'a>> {
         let mut requested = HashMap::<_, Vec<_>>::new();
-        for (name, pairs) in params {
+        for (name, pairs) in blocks {
             requested.entry(name).or_default().extend(pairs);
         }
-        let mut buses = Buses {
-            abi: self,
-            params: HashMap::new(),
-        };
+        let mut params = HashMap::<_, Vec<&(String, String)>>::new();
         for arg in self.args.iter().filter(|arg| arg.is_mmap()) {
             let Some(values) = requested.get(&arg.source.name) else {
                 continue;
             };
             let port = arg.port.as_ref();
-            let merged = buses.params.entry(port).or_default();
-            for (key, value) in values {
+            let merged = params.entry(port).or_default();
+            for &pair in values {
+                let (key, value) = pair;
                 if let Some((_, previous)) = merged.iter().find(|(k, _)| k == key) {
                     if previous != value {
                         return Err(XilinxError::KernelXml(format!(
@@ -304,11 +307,11 @@ impl KernelAbi<'_> {
                         )));
                     }
                 } else {
-                    merged.push((key, value));
+                    merged.push(pair);
                 }
             }
         }
-        askama::Template::render(&buses).map_err(|e| XilinxError::Template(e.to_string()))
+        Ok(BusIfaces { abi: self, params })
     }
 
     /// SLASH uses argument names as both JSON keys and register prefixes.
@@ -493,7 +496,8 @@ mod tests {
         assert!(!xml.contains("s_axi_control"));
         assert!(xml.contains("<port name=\"input_bus\" mode=\"read_only\""));
         assert!(xml.contains("id=\"0\" port=\"input_bus\""));
-        let tcl = project_kernel_xml(&args).unwrap().bus_ifaces(&[]).unwrap();
+        let abi = project_kernel_xml(&args).unwrap();
+        let tcl = abi.bus_ifaces(&[]).unwrap().to_string();
         assert!(tcl.contains("-busif input_bus -clock ap_clk"));
         assert!(tcl.contains("-busif o0 -clock ap_clk"));
         assert!(!tcl.contains("s_axi_control"));
