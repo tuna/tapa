@@ -145,10 +145,16 @@ void SourceRecorder::InclusionDirective(
                               file_type == clang::SrcMgr::C_ExternCSystem;
   // A computed header name belongs to the preprocessor. Its spelling
   // can be in a file with no parser tokens at all.
+  record.computed = filename_range.getBegin().isMacroID();
   record.filename_range = sm_.getExpansionRange(filename_range);
   if (file) record.target = bind(*file);
   const auto [it, fresh] = sites_.insert(log_.size() - 1);
-  if (!fresh) log_.pop_back();
+  if (!fresh) {
+    // The same relative include can inherit different search kinds on
+    // repeated visits. A user lookup counts even if a guard skipped it.
+    log_[*it].from_system_search &= record.from_system_search;
+    log_.pop_back();
+  }
   pending_ = *it;
 }
 
@@ -226,7 +232,7 @@ std::string TreeLayout::TreeKey(llvm::StringRef abs_path) const {
 }
 
 void TreeLayout::Index(llvm::StringRef abs_path) {
-  const auto [entry, fresh] = search_.try_emplace(TreeKey(abs_path));
+  const auto [entry, fresh] = search_.try_emplace(TreeKey(abs_path), abs_path);
   if (fresh && !InRoot(abs_path))
     buckets_.insert(llvm::sys::path::parent_path(entry->first).str());
 }
@@ -235,10 +241,10 @@ void TreeLayout::IndexBuckets() {
   if (buckets_.empty()) return;
   // Tree keys are already in bucket order. Add bare names only after all
   // root keys, including any user files inside a bucket, are known.
-  for (const auto& [key, dir] : search_) {
+  for (const auto& [key, path] : search_) {
     const auto bucket = llvm::sys::path::parent_path(key).str();
     if (buckets_.count(bucket))
-      search_.try_emplace(llvm::sys::path::filename(key).str(), bucket);
+      search_.try_emplace(llvm::sys::path::filename(key).str(), path);
   }
   buckets_.clear();
 }
@@ -259,7 +265,16 @@ static std::string RelativeKey(llvm::StringRef key, llvm::StringRef dir) {
 
 std::string TreeLayout::IncludeReplacement(
     const IncludeDirective& record) const {
-  if (!record.MirrorsTarget()) return {};
+  if (!record.target || record.target->path.empty()) return {};
+  const auto key = TreeKey(record.target->path);
+  if (record.from_system_search) {
+    // Redirect literal aliases to a user's copy for #pragma once. Macros
+    // can select other headers, and #include_next may skip the mirror root.
+    const auto found = search_.find(key);
+    if (record.computed || record.include_next || found == search_.end() ||
+        found->second != record.target->path)
+      return {};
+  }
   const auto resolves_from = [&](llvm::StringRef dir) {
     llvm::SmallString<256> path(dir);
     llvm::sys::path::append(path, record.spelling);
@@ -267,7 +282,6 @@ std::string TreeLayout::IncludeReplacement(
     return path.str() == record.target->path;
   };
   const bool in_root = InRoot(record.target->path);
-  const auto key = TreeKey(record.target->path);
   if (!record.angled) {
     // Two in-root files keep their positions relative to each other.
     if (in_root && InRoot(record.writer->path) &&
@@ -288,7 +302,7 @@ std::string TreeLayout::IncludeReplacement(
     // #include_next resumes a search instead of starting at the root.
     const auto first = search_.find(record.spelling);
     if (record.include_next || first == search_.end() ||
-        first->second == llvm::sys::path::parent_path(key))
+        first->second == record.target->path)
       return {};
   }
   return record.angled ? "<" + key + ">" : "\"" + key + "\"";

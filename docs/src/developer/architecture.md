@@ -632,8 +632,17 @@ Before writing the rewritten tree, `tapacc` serializes the graph as UTF-8
 JSON. A serialization error leaves the previous tree intact. The CLI
 prints the graph only after the source files have been written.
 
-The index collects mirror paths across translation units. HLS and AI Engine
-search the mirror root before the sorted external include directories.
+Within each translation unit, a header is user code if any lookup reaches
+it through a user search path, even when a system lookup came first and
+an include guard skips the later visit. The index collects mirror paths
+across translation units. Literal `#include` directives for a mirrored
+header use the same copy so that `#pragma once` still applies. A computed
+system include keeps its macro operand because another expansion may
+select a different header. System lookups through `#include_next` keep
+their spelling because the search may start past the mirror root.
+
+HLS and AI Engine search the mirror root before the sorted external
+include directories.
 If a bare angle include would find another header first, the rewriter
 names the target's external directory explicitly. Quoted includes try
 the including file's directory first. If a rewritten tree key would select

@@ -79,6 +79,62 @@ void Top(int x) { tapa::task().invoke(First,x).invoke(Second,x); }
   EXPECT_THAT(conflict.diags.front(), HasSubstr("different rewrites"));
 }
 
+TEST(Rewrite, UserLookupCountsEvenAfterASystemInclude) {
+  // The second visit to the same relative include skips the guarded leaf.
+  for (const std::string includes :
+       {"#include <wrap.h>\n#include \"lib/wrap.h\"\n",
+        "#include \"lib/wrap.h\"\n#include <wrap.h>\n"}) {
+    SCOPED_TRACE(includes);
+    const auto run = [&](const std::string& leaf, const std::string& top) {
+      return test_support::RunTreePipeline(
+          {{"/proj/top.cpp", includes + top}}, "Top", {},
+          {"-std=c++17", "-isystem/proj/lib"},
+          {{"/proj/lib/wrap.h", "#include \"leaf.h\"\n"},
+           {"/proj/lib/leaf.h",
+            "#pragma once\n[[tapa::pipeline(3)]] void Leaf(int x)" + leaf}});
+    };
+    const auto task =
+        run(" {}\n", "void Top(int x) { tapa::task().invoke(Leaf, x); }\n");
+    ASSERT_TRUE(task.ok);
+    EXPECT_THAT(task.files.at("top.cpp"), HasSubstr("#include <lib/wrap.h>"));
+    const auto& header = task.files.at("lib/leaf.h");
+    EXPECT_THAT(header, HasSubstr("TAPA_TASK_DEF_Leaf"));
+    EXPECT_THAT(header, HasSubstr("HLS pipeline II = 3"));
+
+    const auto decl = run(";\n", "void Top() {}\n");
+    ASSERT_FALSE(decl.ok);
+    ASSERT_EQ(decl.diags.size(), 1u);
+    EXPECT_THAT(decl.diags.front(), HasSubstr("on a function declaration"));
+  }
+}
+
+TEST(Rewrite, LiteralAndComputedSystemAliasesOfAUserHeader) {
+  // Only the first TU sees the user lookup. Both must render shared.h
+  // identically, without freezing the macro in select.h to one target.
+  const auto run = test_support::RunTreePipeline(
+      {{"/proj/top.cpp", R"tapa(
+#include "lib/one.h"
+#include <shared.h>
+#define ITEM <one.h>
+#include "select.h"
+#undef ITEM
+#define ITEM <two.h>
+#include "select.h"
+void Top() {}
+)tapa"},
+       {"/proj/other.cpp", "#include <shared.h>\n"}},
+      "Top", {}, {"-std=c++17", "-I/proj", "-isystem/proj/lib"},
+      {{"/proj/shared.h", "#include <one.h>\n#include_next <one.h>\n"},
+       {"/proj/select.h", "#include ITEM\n"},
+       {"/proj/lib/one.h",
+        "#ifndef ONE_H\n#define ONE_H\nstruct One {};\n#endif\n"},
+       {"/proj/lib/two.h", ""}});
+  ASSERT_TRUE(run.ok);
+  EXPECT_THAT(run.files.at("shared.h"),
+              HasSubstr("#include <lib/one.h>\n#include_next <one.h>"));
+  EXPECT_THAT(run.files.at("select.h"), HasSubstr("#include ITEM"));
+}
+
 TEST(Rewrite, ComputedIncludesUseTheSpelledSite) {
   // The selector consists entirely of preprocessor directives. It can
   // choose differently on each inclusion, but its mirror has one spelling.

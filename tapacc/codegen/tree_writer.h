@@ -46,10 +46,10 @@ struct IncludeDirective {
   bool angled = false;
   // #include_next resumes after the directory that supplied the includer.
   bool include_next = false;
-  // True when the resolution went through a system search entry (-isystem
-  // or a system framework dir): such targets are not mirrored, per the
-  // "include closure reached through a non-isystem include" rule.
+  // Only resolutions reached exclusively through system search entries
+  // (-isystem or a system framework dir) can be omitted from the mirror.
   bool from_system_search = false;
+  bool computed = false;  // The include operand expands a macro.
   bool MirrorsTarget() const {
     return target && !target->path.empty() && !from_system_search;
   }
@@ -100,7 +100,7 @@ class SourceRecorder : public clang::PPCallbacks {
   std::vector<IncludeDirective> log_;
 
   // A repeated header can resolve the same macro include differently.
-  // Indices survive log growth. Only entries change after indexing.
+  // Indices survive log growth. The key excludes search kind and entries.
   struct ByResolution {
     const std::vector<IncludeDirective>& log;
     auto Key(size_t index) const {
@@ -151,7 +151,7 @@ class TreeLayout {
 
  private:
   std::string src_root_;
-  // Spelling -> first matching include directory (root, then sorted buckets).
+  // Spelling -> canonical target (root first, then sorted buckets).
   std::map<std::string, std::string> search_;
   std::set<std::string> buckets_;
 };
