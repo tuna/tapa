@@ -1,6 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
@@ -26,7 +27,7 @@ use crate::state::ModulePorts;
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
     wires: &'a WirePrefixes,
-    interface: String,
+    interface: Cow<'a, str>,
     prefix: String,
     data_width: u32,
     shared_ids: Option<(u32, u32)>,
@@ -78,7 +79,7 @@ impl<'a, 'rtl> ChildInstance<'a, 'rtl> {
     pub(super) fn build<'m, I: IntoIterator<Item = ChildMmap<'m>>>(
         &self,
         parent: &mut Declarations<'_>,
-        mut mmaps: impl FnMut(&str, &'a str) -> I,
+        mut mmaps: impl FnMut(&'a str, &'a str) -> I,
         source: impl Fn(&str, bool) -> StreamSource<'a, 'rtl>,
         mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),

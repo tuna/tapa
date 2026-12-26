@@ -797,14 +797,14 @@ fn idle_stream_pin(pin: tapa_protocol::StreamPort, driver: tapa_protocol::PortDi
 /// (`rtl_state::child_memory_channels`): an `mmaps` region's port is an
 /// array element (`m[0]`), which Verilog spells `m_0`, and channel `i` of
 /// the hmap port `g` is `g_i`.
-fn child_memory_interface(
-    module: Option<&ModulePorts<'_>>,
-    port: &str,
+fn child_memory_interface<'a>(
+    module: Option<&'a ModulePorts<'_>>,
+    port: &'a str,
     channel: Option<u32>,
-) -> String {
+) -> Cow<'a, str> {
     let port = ModulePorts::memory(module, port);
     match channel {
-        Some(channel) => format!("{port}_{channel}"),
-        None => port.into_owned(),
+        Some(channel) => Cow::Owned(format!("{port}_{channel}")),
+        None => port,
     }
 }

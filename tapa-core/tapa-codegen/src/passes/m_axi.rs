@@ -1,5 +1,6 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -174,11 +175,11 @@ impl WirePrefixes {
 
 /// A plain mmap has one unindexed master. Hmaps index every channel,
 /// including the single-channel case.
-fn master_ports(conn: &MMapConnection) -> impl Iterator<Item = String> + '_ {
-    (0..conn.channel_count()).map(|idx| {
-        let channel = conn.geometry.is_hmap().then_some(idx);
-        child_memory_interface(None, &conn.arg_name, channel)
-    })
+fn master_ports(conn: &MMapConnection) -> Vec<Cow<'_, str>> {
+    let count = conn.geometry.channels().map(|(count, _)| count);
+    crate::rtl_state::child_memory_channels(count)
+        .map(|channel| child_memory_interface(None, &conn.arg_name, channel))
+        .collect()
 }
 
 /// The start of this region in the parent's zero-based address space.
@@ -230,49 +231,37 @@ fn crossbar_parameters(conn: &MMapConnection) -> Vec<ParamArg> {
     ]
 }
 
-/// An hmap decodes zero-based addresses. Offset each address within
-/// its region before driving the external port.
-fn master_signal(
-    module: &mut Declarations<'_>,
-    name: &str,
-    port: &AxiPort,
-    region_width: Option<u32>,
-    controls: Option<&ModulePorts<'_>>,
-    wires: &WirePrefixes,
-) -> Result<String, BuilderError> {
-    let signal = master_pin(name, port.suffix);
-    let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
-        return Ok(signal);
-    };
-    let raw = wires.private_axi([signal.as_str(), RAW_ADDRESS_SUFFIX].concat());
-    super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
-    let wire = Expr::ident(&raw);
-    let local = if width < AXI_ADDR_WIDTH {
-        Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
-    } else {
-        wire
-    };
-    module.drive(
-        signal,
-        Expr::plus(Expr::ident(ModulePorts::offset(controls, name)), local),
-    );
-    Ok(raw)
-}
-
 /// The core groups signals by AXI field, with one field per interface.
 fn add_crossbar(
     module: &mut Declarations<'_>,
     conn: &MMapConnection,
-    masters: &[String],
+    masters: &[Cow<'_, str>],
     controls: Option<&ModulePorts<'_>>,
     wires: &WirePrefixes,
 ) -> Result<(), BuilderError> {
     let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
     let mut core =
         super::clocked("axi_crossbar", name, "rst").with_params(crossbar_parameters(conn));
-    let width = conn.geometry.channel_addr_width();
+    // Translate only hmap addresses from their zero-based regions.
+    let region_width = conn.geometry.channel_addr_width();
     crossbar_side(&mut core, masters, true, |name, port| {
-        master_signal(module, name, port, width, controls, wires)
+        let signal = master_pin(name, port.suffix);
+        let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
+            return Ok(signal);
+        };
+        let raw = wires.private_axi([signal.as_str(), RAW_ADDRESS_SUFFIX].concat());
+        super::add_wire(module, &raw, AXI_ADDR_WIDTH)?;
+        let wire = Expr::ident(&raw);
+        let local = if width < AXI_ADDR_WIDTH {
+            Expr::range(wire, Expr::int(u64::from(width - 1)), Expr::int(0))
+        } else {
+            wire
+        };
+        module.drive(
+            signal,
+            Expr::plus(Expr::ident(ModulePorts::offset(controls, name)), local),
+        );
+        Ok(raw)
     })?;
     let slaves = conn
         .slaves()
@@ -313,7 +302,7 @@ pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), Code
 
 fn crossbar_side(
     core: &mut ModuleInstance,
-    names: &[String],
+    names: &[impl AsRef<str>],
     master: bool,
     mut signal: impl FnMut(&str, &AxiPort) -> Result<String, BuilderError>,
 ) -> Result<(), BuilderError> {
@@ -336,7 +325,7 @@ fn crossbar_side(
     for port in m_axi_compact_ports() {
         let mut fields = Vec::with_capacity(count);
         for name in names {
-            fields.push(Expr::ident(signal(name, port)?));
+            fields.push(Expr::ident(signal(name.as_ref(), port)?));
         }
         args.push(PortArg::new(pin(port.suffix), packed(fields)));
     }
@@ -400,7 +389,7 @@ pub(super) fn add_m_axi_and_crossbars(
     wires: &WirePrefixes,
 ) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
-        let masters = master_ports(conn).collect::<Vec<_>>();
+        let masters = master_ports(conn);
         for port in &masters {
             for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width()) {
                 module.require_port(pin)?;
@@ -449,7 +438,7 @@ mod tests {
 
     fn check_crossbar(conn: &MMapConnection, expected: &[&str]) -> String {
         let mut module = empty_module();
-        let masters = master_ports(conn).collect::<Vec<_>>();
+        let masters = master_ports(conn);
         let reserved = WirePrefixes::default();
         add_crossbar(&mut module.declarations(), conn, &masters, None, &reserved).unwrap();
         let text = module.emit().unwrap();
