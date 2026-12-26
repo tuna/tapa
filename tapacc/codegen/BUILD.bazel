@@ -1,7 +1,7 @@
 """Code generation from the task graph and local Clang declarations."""
 
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
-load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS")
+load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS", "tapacc_library", "tapacc_test")
 
 package(default_visibility = ["//tapacc:__subpackages__"])
 
@@ -39,35 +39,29 @@ cc_library(
     deps = [CLANG_TOOLING],
 )
 
-cc_library(
+_SYNTAX_DEPS = [
+    CLANG_TOOLING,
+    "@tapa-llvm-project//clang:tooling_syntax",
+    "@tapa-llvm-project//llvm:Support",
+]
+
+tapacc_library(
     name = "macro_splice",
-    srcs = ["macro_splice.cpp"],
-    hdrs = ["macro_splice.h"],
-    copts = TAPACC_COPTS,
+    external_deps = _SYNTAX_DEPS,
     includes = [".."],
-    deps = [
-        CLANG_TOOLING,
-        "@tapa-llvm-project//clang:tooling_syntax",
-        "@tapa-llvm-project//llvm:Support",
-    ],
 )
 
-cc_library(
+tapacc_library(
     name = "edit_sink",
-    srcs = ["edit_sink.cpp"],
-    hdrs = ["edit_sink.h"],
-    copts = TAPACC_COPTS,
+    external_deps = _SYNTAX_DEPS,
     includes = [".."],
     deps = [
         ":macro_splice",
         "//tapacc/frontend:diag",
-        CLANG_TOOLING,
-        "@tapa-llvm-project//clang:tooling_syntax",
-        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
-cc_library(
+tapacc_library(
     name = "backend",
     srcs = [
         "aie.cpp",
@@ -78,7 +72,6 @@ cc_library(
         "backend.h",
         "emit.h",
     ],
-    copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
         ":code_sink",
@@ -89,49 +82,29 @@ cc_library(
         "//tapacc/frontend:discover",
         "//tapacc/frontend:program",
         "//tapacc/frontend:type_args",
-        CLANG_TOOLING,
     ],
 )
 
 # The emitter labels share the same target and flow selection.
-alias(
-    name = "aie",
+[alias(
+    name = emitter,
     actual = ":backend",
-)
+) for emitter in [
+    "aie",
+    "emit",
+    "ignore",
+    "wrapper",
+    "xilinx",
+]]
 
-alias(
-    name = "emit",
-    actual = ":backend",
-)
-
-alias(
-    name = "ignore",
-    actual = ":backend",
-)
-
-alias(
-    name = "wrapper",
-    actual = ":backend",
-)
-
-alias(
-    name = "xilinx",
-    actual = ":backend",
-)
-
-cc_test(
+tapacc_test(
     name = "emit_test",
-    srcs = ["emit_test.cpp"],
-    copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
         ":backend",
         ":code_sink",
         "//tapacc/frontend:ports",
         "//tapacc/frontend:tapa_stub_decls",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
 
@@ -146,18 +119,13 @@ alias(
     actual = "//tapacc/frontend:program_builder",
 )
 
-cc_library(
+tapacc_library(
     name = "tree_writer",
-    srcs = ["tree_writer.cpp"],
-    hdrs = ["tree_writer.h"],
-    copts = TAPACC_COPTS,
+    external_deps = _SYNTAX_DEPS,
     includes = [".."],
     deps = [
         ":edit_sink",
         ":macro_splice",
-        CLANG_TOOLING,
-        "@tapa-llvm-project//clang:tooling_syntax",
-        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
@@ -190,12 +158,14 @@ cc_library(
 # The full tapacc pipeline over virtual TUs (index pass, merge, rewrite
 # pass with token recording, tree materialization), shared by the tests that
 # assert on the production shape.
-cc_library(
+tapacc_library(
     name = "tree_pipeline",
     testonly = True,
-    srcs = ["tree_pipeline.cpp"],
-    hdrs = ["tree_pipeline.h"],
-    copts = TAPACC_COPTS,
+    external_deps = [
+        "@googletest//:gtest",
+        "@nlohmann_json//:json",
+        CLANG_TOOLING,
+    ],
     includes = [".."],
     deps = [
         ":builder_action",
@@ -203,31 +173,24 @@ cc_library(
         ":test_util",
         "//tapacc/frontend:program_builder",
         "//tapacc/frontend:tapa_stub_decls",
-        "@googletest//:gtest",
-        "@nlohmann_json//:json",
-        CLANG_TOOLING,
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "tree_writer_test",
-    srcs = ["tree_writer_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = [
+        CLANG_TOOLING,
+        "@tapa-llvm-project//llvm:Support",
+    ],
     includes = [".."],
     deps = [
         ":test_util",
         ":tree_writer",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
-        "@tapa-llvm-project//llvm:Support",
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "expansion_splice_test",
-    srcs = ["expansion_splice_test.cpp"],
-    copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
         ":diag_capture",
@@ -235,49 +198,39 @@ cc_test(
         ":test_util",
         ":tree_writer",
         "//tapacc/frontend:tapa_stub_decls",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "macro_rewrite_test",
-    srcs = ["macro_rewrite_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = [],
     includes = [".."],
     deps = [
         ":tree_pipeline",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "aie_test",
-    srcs = ["aie_test.cpp"],
-    copts = TAPACC_COPTS,
-    includes = [".."],
-    deps = [
-        ":tree_pipeline",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
+    external_deps = [
         "@nlohmann_json//:json",
         "@tapa-llvm-project//llvm:Support",
     ],
+    includes = [".."],
+    deps = [
+        ":tree_pipeline",
+    ],
 )
 
-cc_test(
+tapacc_test(
     name = "rewrite_test",
-    srcs = ["rewrite_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = [
+        "@nlohmann_json//:json",
+        "@tapa-llvm-project//llvm:Support",
+    ],
     includes = [".."],
     deps = [
         ":conventions",
         ":tree_pipeline",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        "@nlohmann_json//:json",
-        "@tapa-llvm-project//llvm:Support",
     ],
 )

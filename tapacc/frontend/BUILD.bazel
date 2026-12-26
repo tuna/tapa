@@ -1,46 +1,29 @@
 """Clang declaration indexing, task graph discovery and per-file rewriting."""
 
-load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
-load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tapacc:defs.bzl", "CLANG_TOOLING", "TAPACC_COPTS", "tapacc_library", "tapacc_test")
 
 package(default_visibility = ["//tapacc:__subpackages__"])
 
-cc_test(
+tapacc_test(
     name = "vendor_scan_test",
-    srcs = ["vendor_scan_test.cpp"],
-    copts = TAPACC_COPTS,
     visibility = ["//visibility:private"],
     deps = [
         ":vendor_scan",
         "//tapacc/codegen:diag_capture",
         "//tapacc/codegen:test_util",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
 
-cc_library(
+tapacc_library(
     name = "vendor_scan",
-    srcs = ["vendor_scan.cpp"],
-    hdrs = ["vendor_scan.h"],
-    copts = TAPACC_COPTS,
-    deps = [
-        ":build_program",
-        CLANG_TOOLING,
-    ],
+    deps = [":build_program"],
 )
 
-cc_library(
+tapacc_library(
     name = "classify",
-    srcs = ["classify.cpp"],
-    hdrs = ["classify.h"],
-    copts = TAPACC_COPTS,
     includes = [".."],
-    deps = [
-        ":type_args",
-        CLANG_TOOLING,
-    ],
+    deps = [":type_args"],
 )
 
 cc_library(
@@ -54,30 +37,20 @@ cc_library(
     ],
 )
 
-cc_library(
+tapacc_library(
     name = "type_args",
-    srcs = ["type_args.cpp"],
-    hdrs = ["type_args.h"],
-    copts = TAPACC_COPTS,
     implementation_deps = ["//tapa-lib:numeric-headers"],
-    deps = [
-        ":diag",
-        CLANG_TOOLING,
-    ],
+    deps = [":diag"],
 )
 
-cc_library(
+tapacc_library(
     name = "ports",
-    srcs = ["ports.cpp"],
-    hdrs = ["ports.h"],
-    copts = TAPACC_COPTS,
     includes = [".."],
     deps = [
         ":classify",
         ":diag",
         ":program",
         ":type_args",
-        CLANG_TOOLING,
     ],
 )
 
@@ -99,30 +72,20 @@ cc_library(
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "type_args_test",
-    srcs = ["type_args_test.cpp"],
-    copts = TAPACC_COPTS,
     deps = [
         ":tapa_stub_decls",
         ":type_args",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "ports_test",
-    srcs = ["ports_test.cpp"],
-    copts = TAPACC_COPTS,
     deps = [
         ":classify",
         ":ports",
         ":tapa_stub_decls",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
 
@@ -133,16 +96,13 @@ cc_library(
     deps = [CLANG_TOOLING],
 )
 
-cc_library(
+tapacc_library(
     name = "discover",
-    srcs = ["discover.cpp"],
-    hdrs = ["discover.h"],
-    copts = TAPACC_COPTS,
-    deps = [
-        ":classify",
+    external_deps = [
         "@tapa-llvm-project//clang:analysis",
         CLANG_TOOLING,
     ],
+    deps = [":classify"],
 )
 
 # The invoke parser replays ProgramBuilder's private edges. Keep the
@@ -152,33 +112,25 @@ alias(
     actual = ":program_builder",
 )
 
-cc_test(
+tapacc_test(
     name = "invoke_parser_test",
-    srcs = ["invoke_parser_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = ["@nlohmann_json//:json"],
     includes = [".."],
     deps = [
         ":classify",
         ":program",
         ":program_builder",
         "//tapacc/codegen:tree_pipeline",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        "@nlohmann_json//:json",
     ],
 )
 
-cc_library(
+tapacc_library(
     name = "build_program",
-    srcs = ["build_program.cpp"],
-    hdrs = ["build_program.h"],
-    copts = TAPACC_COPTS,
-    deps = [CLANG_TOOLING],
 )
 
 # The multi-TU merge: index every TU, merge + discover on pure data, apply
 # the guarded tree rewrite per TU, emit one graph.
-cc_library(
+tapacc_library(
     name = "program_builder",
     srcs = [
         "aie_check.cpp",
@@ -192,7 +144,11 @@ cc_library(
         "invoke_parser.h",
         "program_builder.h",
     ],
-    copts = TAPACC_COPTS,
+    external_deps = [
+        "@nlohmann_json//:json",
+        "@tapa-llvm-project//clang:unified_symbol_resolution",
+        CLANG_TOOLING,
+    ],
     includes = [".."],
     deps = [
         ":build_program",
@@ -206,16 +162,12 @@ cc_library(
         "//tapacc/codegen:conventions",
         "//tapacc/codegen:edit_sink",
         "//tapacc/codegen:tree_writer",
-        "@nlohmann_json//:json",
-        "@tapa-llvm-project//clang:unified_symbol_resolution",
-        CLANG_TOOLING,
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "build_program_test",
-    srcs = ["build_program_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = ["@nlohmann_json//:json"],
     includes = [".."],
     deps = [
         ":classify",
@@ -226,36 +178,24 @@ cc_test(
         "//tapacc/codegen:test_util",
         "//tapacc/codegen:tree_pipeline",
         "//tapacc/codegen:tree_writer",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        "@nlohmann_json//:json",
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "merge_test",
-    srcs = ["merge_test.cpp"],
-    copts = TAPACC_COPTS,
+    external_deps = ["@nlohmann_json//:json"],
     includes = [".."],
     deps = [
         ":program",
         ":program_builder",
         "//tapacc/codegen:tree_pipeline",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        "@nlohmann_json//:json",
     ],
 )
 
-cc_test(
+tapacc_test(
     name = "classify_test",
-    srcs = ["classify_test.cpp"],
-    copts = TAPACC_COPTS,
     deps = [
         ":classify",
         ":tapa_stub_decls",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-        CLANG_TOOLING,
     ],
 )
