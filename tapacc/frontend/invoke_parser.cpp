@@ -133,6 +133,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   InvokeArguments::Named binding;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> aliases;
   auto source = GetNamedSource(arg);
+  binding.temporary = stream && source && source->copied_array;
   while (source) {
     if (source->indexed) {
       if (source->kind == TapaKind::kMmaps) return &kIndexedMmap;
@@ -146,8 +147,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     const auto alias = StreamAlias(var);
     if (!alias) break;
     if (!aliases.insert(var).second) return &kNoStream;
-    if (!var->getType()->isReferenceType() && !binding.lane &&
-        !binding.cursor && IsChannelArray(source->kind) && var->getIdentifier())
+    if (alias->copied_array && !binding.lane && !binding.cursor &&
+        var->getIdentifier())
       binding.cursor = name(var);
     source = alias;
   }
@@ -254,7 +255,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
     if (kind == TapaKind::kExecutable) continue;
-    if (operands) operands->push_back(arg);
+    if (operands) operands->push_back({arg});
     const unsigned index = ports.size();
     auto& binding = ports.emplace_back(&kUnbound);
     // Count even malformed operands for the port count diagnostic.
@@ -510,7 +511,8 @@ bool CanBindRegion(const clang::ASTContext& ctx, TapaKind source,
 }
 
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
-              clang::QualType type, const clang::Expr* arg) {
+              clang::QualType type, InvokeArguments::Operand& operand) {
+  const auto* arg = operand.expr;
   const auto& binding = instance.invoke.ports.at(endpoint.port.first);
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
@@ -568,11 +570,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;
     if (!whole) {
-      auto& access =
-          uc.accesses[named->cursor ? named->cursor : named->declaration];
-      auto& cursor = !stream               ? access.memory
-                     : IsInputStream(kind) ? access.input
-                                           : access.output;
+      auto& cursor = operand.shared ? *operand.shared : operand.local;
       bound.first = cursor % bound.channels;
       cursor += param.channels;
     }
@@ -590,8 +588,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
 // The owner has already checked the call against its indexed edge.
 void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
                     const InvokeArguments& args,
-                    const InvokeArguments::Operands& operands,
-                    const TaskModel& child, bool returning_pl_leaf) {
+                    InvokeArguments::Operands& operands, const TaskModel& child,
+                    bool returning_pl_leaf) {
   const auto& [invoke, task_fn] = call;
   if (args.ports.size() != task_fn->getNumParams()) {
     ErrorAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
@@ -617,6 +615,23 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;
+  // Every argument is evaluated before the first port is bound. A copy
+  // snapshots its source position now, then advances across all replicas.
+  for (auto [binding, operand, port] :
+       llvm::zip(args.ports, operands, child.ports)) {
+    const auto* named = std::get_if<InvokeArguments::Named>(&binding);
+    if (!named || named->lane || !named->channels || IsMmapArray(port.kind))
+      continue;
+    auto& access =
+        uc.accesses[named->cursor ? named->cursor : named->declaration];
+    auto& cursor = !IsStreamInterface(port.kind) ? access.memory
+                   : IsInputStream(port.kind)    ? access.input
+                                                 : access.output;
+    if (named->temporary)
+      operand.local = cursor;
+    else
+      operand.shared = &cursor;
+  }
   auto& instances = uc.body.instances[&child];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());

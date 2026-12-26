@@ -95,6 +95,7 @@ struct NamedSource {
   const clang::ValueDecl* decl;
   TapaKind kind;
   bool indexed = false;
+  bool copied_array = false;
   std::optional<uint32_t> index = std::nullopt;
 };
 // Sequences and stream references follow the same C++ forwarding forms.

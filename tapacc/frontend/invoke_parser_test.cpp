@@ -977,6 +977,23 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
   EXPECT_EQ(top.streams.size(), 4u);
 }
 
+TEST(InvokeParser, AStreamArrayCopyStartsBeforeTheFirstPortIsBound) {
+  const auto run = Analyze("temporary_view", R"cpp(
+    using View = tapa::istreams<int, 4>;
+    void Read(tapa::istream<int>& in) {}
+    void Pair(tapa::istream<int>& a, tapa::istream<int>& b) {}
+    void Top(View& q, View& r) {
+      tapa::task()
+          .invoke(Pair, q, q)
+          .invoke(Pair, q, View{q})
+          .invoke<0, 2>(Read, View(r))
+          .invoke(Read, r);
+    }
+  )cpp");
+  EXPECT_THAT(run.diags, MessageSubstrings("'q[2]' consumed more than once",
+                                           "'r[0]' consumed more than once"));
+}
+
 TEST(InvokeParser, AReferenceCannotCreateASecondFifo) {
   const auto run = Analyze("fifo_ref", R"cpp(
     void Send(tapa::ostream<int>& out) {}

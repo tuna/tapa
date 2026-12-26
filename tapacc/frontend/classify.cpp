@@ -148,6 +148,7 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
     return ctx && arg->isGLValue() ? Referent(arg, *ctx) : arg;
   };
   expr = operand(expr);
+  const bool temporary = expr->isPRValue();
   // A copied stream handle still refers to the same queue. In C++14 a
   // selected lane can have a copy even when the source spells none.
   if (!llvm::isa<clang::DeclRefExpr, clang::CXXOperatorCallExpr>(expr) &&
@@ -160,7 +161,8 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
   }
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
     const auto* decl = ref->getDecl();
-    return NamedSource{decl, ClassifyTapaType(decl->getType())};
+    const auto kind = ClassifyTapaType(decl->getType());
+    return NamedSource{decl, kind, false, temporary && IsChannelArray(kind)};
   }
   const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
   if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)

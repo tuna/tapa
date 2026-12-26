@@ -26,7 +26,14 @@ struct InvokeArguments {
   // its declaration or copied array cursor across translation units.
   using Names = std::set<std::string>;
   using Positions = llvm::SmallDenseMap<const clang::VarDecl*, int64_t>;
-  using Operands = llvm::SmallVector<const clang::Expr*>;
+  // A temporary view has its own position for the duration of one invoke.
+  // All other array operands advance the named handle in the caller.
+  struct Operand {
+    const clang::Expr* expr;
+    uint64_t* shared = nullptr;
+    uint64_t local = 0;
+  };
+  using Operands = llvm::SmallVector<Operand>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
                   const clang::FunctionDecl* callee, Positions& positions,
@@ -41,6 +48,7 @@ struct InvokeArguments {
     Declaration declaration;
     std::optional<uint32_t> lane;
     const std::string* cursor = nullptr;
+    bool temporary = false;
     std::optional<uint32_t>
         channels;  // Present for arrays, including empty ones.
     int64_t depth = 0;
@@ -50,7 +58,7 @@ struct InvokeArguments {
     bool operator==(const Named& other) const {
       return declaration == other.declaration && lane == other.lane &&
              cursor == other.cursor && channels == other.channels &&
-             depth == other.depth;
+             temporary == other.temporary && depth == other.depth;
     }
   };
   struct Sequence {

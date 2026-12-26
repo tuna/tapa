@@ -266,6 +266,13 @@ Array of `N` streams of type `T`, each with depth `Depth`. Declared in an upper-
 
 Array of `N` read-only or write-only stream views. Always passed by reference in task signatures.
 
+Copying a view shares its channels and copies its current position. Each
+copy advances independently. A temporary such as `View{q}` takes its
+position before the call binds any ports and retains it across replicas.
+For example, if `Pair` takes two single input streams, `invoke(Pair, q, q)`
+uses consecutive lanes. `invoke(Pair, q, View{q})` tries to read the same
+lane twice and fails analysis.
+
 ### `tapa::iframes<T, N>` / `tapa::oframes<T, N>`
 
 Frame ports of a leaf task: the stream moves frames of `N` elements, and the
