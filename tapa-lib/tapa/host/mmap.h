@@ -502,6 +502,11 @@ inline constexpr BufferAccess buffer_access<mmaps<T, S>&> =
 // after setting FPGA arguments and still needs the original array of views.
 template <typename T, typename Arg>
 struct accessor<mmap<T>, Arg> {
+  static_assert(!std::is_same_v<Arg, mmap<T>>,
+                "must use one of "
+                "placeholder_mmap/read_only_mmap/write_only_mmap/"
+                "read_write_mmap in tapa::invoke");
+
   static mmap<T> access(const Arg& arg) { return arg; }
   template <typename Instance>
   static void access(Instance& instance, int& idx, const Arg& arg) {
@@ -514,6 +519,11 @@ struct accessor<mmap<T>, Arg> {
 
 template <typename T, uint64_t S, typename Arg>
 struct accessor<mmaps<T, S>, Arg> {
+  static_assert(!std::is_same_v<Arg, mmaps<T, S>>,
+                "must use one of "
+                "placeholder_mmaps/read_only_mmaps/write_only_mmaps/"
+                "read_write_mmaps in tapa::invoke");
+
   // A whole array hands its regions out afresh from the first.
   static mmaps<T, S> access(const mmaps<T, S>& arg) {
     return arg.template slice<0, S>();
@@ -540,23 +550,6 @@ struct accessor<hmap<T, C, N>, Arg> {
                             buffer_access<Arg>);
     }
   }
-};
-
-// Passing mmap/mmaps by value in tapa::invoke is an error; must use typed
-// variants.
-template <typename T>
-struct accessor<mmap<T>, mmap<T>> {
-  static_assert(dependent_false<T>(),
-                "must use one of "
-                "placeholder_mmap/read_only_mmap/write_only_mmap/"
-                "read_write_mmap in tapa::invoke");
-};
-template <typename T, uint64_t S>
-struct accessor<mmaps<T, S>, mmaps<T, S>> {
-  static_assert(dependent_false<T>(),
-                "must use one of "
-                "placeholder_mmaps/read_only_mmaps/write_only_mmaps/"
-                "read_write_mmaps in tapa::invoke");
 };
 
 }  // namespace internal

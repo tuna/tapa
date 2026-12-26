@@ -780,15 +780,6 @@ class streams : public istreams<T, S>, public ostreams<T, S> {
 
 namespace internal {
 
-// Makes the static_asserts below dependent on the template parameter so
-// they only fire on instantiation. CWG2518 would allow plain
-// `static_assert(false)`, but the staging matrix includes compilers too
-// old to implement it.
-template <typename T>
-constexpr bool dependent_false() {
-  return false;
-}
-
 // A replay sees all the data, then a single EoT from close(). Detached
 // tasks may still push while the last joined task closes every copy.
 template <typename T>
