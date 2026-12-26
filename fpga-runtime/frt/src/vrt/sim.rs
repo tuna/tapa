@@ -7,7 +7,7 @@ use crate::device::BufferAccess;
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::mem::MaybeUninit;
 use std::ops::Range;
@@ -23,15 +23,24 @@ const BUFFER_ALIGNMENT: u64 = 4096;
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_EXIT_POLL: Duration = Duration::from_millis(10);
 
-/// Free byte ranges, keyed by their first address. All HBM banks use
-/// the same simulated BRAM, separate from the DDR window.
-struct MemoryWindows(BTreeMap<u64, u64>);
+/// Consecutive pairs of boundaries delimit free byte ranges. All HBM
+/// banks share one simulated BRAM, separate from the DDR window.
+struct MemoryWindows(BTreeSet<u64>);
 
 impl MemoryWindows {
     fn new() -> Self {
-        Self(BTreeMap::from(
-            [HBM_BASE, DDR_BASE].map(|base| (base, base + MEMORY_WINDOW_BYTES)),
-        ))
+        let window = |base| [base, base + MEMORY_WINDOW_BYTES];
+        Self([HBM_BASE, DDR_BASE].into_iter().flat_map(window).collect())
+    }
+
+    // Toggle a wholly free or occupied range. Boundaries shared with
+    // neighboring ranges cancel, merging them without a special case.
+    fn toggle(&mut self, range: &Range<u64>) {
+        for edge in [range.start, range.end] {
+            if !self.0.remove(&edge) {
+                self.0.insert(edge);
+            }
+        }
     }
 
     fn allocate(
@@ -51,38 +60,27 @@ impl MemoryWindows {
                 FrtError::Vrt(format!("{label} simulation buffer size overflow or zero"))
             })?;
 
-        // Rebinding storage without changing the page count keeps its
-        // address. Only resizing needs a tentative layout.
-        if let Some(old) = previous.filter(|old| old.end - old.start == size) {
-            return Ok(old.clone());
-        }
-        let mut resized = previous.map(|_| self.0.clone());
-        let free = resized.as_mut().unwrap_or(&mut self.0);
         if let Some(old) = previous {
-            let end = free.remove(&old.end).unwrap_or(old.end);
-            match free.range_mut(..old.start).next_back() {
-                Some((_, left)) if *left == old.start => *left = end,
-                _ => {
-                    free.insert(old.start, end);
-                }
+            if old.end - old.start == size {
+                return Ok(old.clone());
+            }
+            self.toggle(old);
+        }
+        let mut edges = self.0.range(base..=base + MEMORY_WINDOW_BYTES);
+        while let (Some(&start), Some(&end)) = (edges.next(), edges.next()) {
+            if end - start >= size {
+                let allocated = start..start + size;
+                self.toggle(&allocated);
+                return Ok(allocated);
             }
         }
-        let (&start, &end) = free
-            .range(base..base + MEMORY_WINDOW_BYTES)
-            .find(|&(&start, &end)| size <= end - start)
-            .ok_or_else(|| {
-                FrtError::Vrt(format!(
-                    "{label} simulation allocation of {bytes} bytes does not fit the 128MiB window"
-                ))
-            })?;
-        free.remove(&start);
-        if start + size < end {
-            free.insert(start + size, end);
+        // A failed resize leaves the original buffer in place.
+        if let Some(old) = previous {
+            self.toggle(old);
         }
-        if let Some(updated) = resized {
-            self.0 = updated;
-        }
-        Ok(start..start + size)
+        Err(FrtError::Vrt(format!(
+            "{label} simulation allocation of {bytes} bytes does not fit the 128MiB window"
+        )))
     }
 }
 
