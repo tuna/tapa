@@ -25,16 +25,13 @@ pub enum Request {
 impl Request {
     #[must_use]
     pub fn encode(self) -> [u8; REQUEST_BYTES] {
-        let (op, offset, value) = match self {
-            Self::Read { offset } => (0u32, offset, 0),
-            Self::Write { offset, value } => (1, offset, value),
-            Self::Finish => (2, 0, 0),
+        let words = match self {
+            Self::Read { offset } => [0, offset, 0],
+            Self::Write { offset, value } => [1, offset, value],
+            Self::Finish => [2, 0, 0],
         };
-        let words: [u32; 3] = (op, offset, value).into();
         let mut out = [0; REQUEST_BYTES];
-        for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *bytes = word.to_le_bytes();
-        }
+        out.copy_from_slice(words.map(u32::to_le_bytes).as_flattened());
         out
     }
 }
@@ -49,9 +46,9 @@ pub enum Reply {
 impl Reply {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-        match word(0)? {
-            0 => Some(Self::Value(word(4)?)),
+        let (words, _) = bytes.as_chunks::<4>();
+        match u32::from_le_bytes(*words.first()?) {
+            0 => Some(Self::Value(u32::from_le_bytes(*words.get(1)?))),
             1 => Some(Self::Done),
             _ => None,
         }

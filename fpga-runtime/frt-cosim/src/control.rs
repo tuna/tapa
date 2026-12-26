@@ -102,22 +102,23 @@ impl Control {
 
     fn call(&self, request: Request) -> Result<u32> {
         let queues = self.queues.lock().expect("control queues");
-        self.push(&queues.0, request)?;
-        loop {
-            if let Some(value) = self.take_replies(&queues.1) {
-                return Ok(value);
-            }
-            self.check_open()?;
-            std::thread::sleep(POLL);
-        }
+        let request = request.encode();
+        self.wait(|| queues.0.try_push(&request).ok())?;
+        self.wait(|| self.take_replies(&queues.1))
     }
 
-    fn push(&self, requests: &SharedMemoryQueue, request: Request) -> Result<()> {
-        while requests.try_push(&request.encode()).is_err() {
-            self.check_open()?;
+    // Try the queue before checking for shutdown. A final reply can
+    // already be visible when the simulation closes.
+    fn wait<T>(&self, poll: impl Fn() -> Option<T>) -> Result<T> {
+        loop {
+            if let Some(value) = poll() {
+                return Ok(value);
+            }
+            if self.closed.load(Ordering::Acquire) {
+                return Err(CosimError::Unanswered);
+            }
             std::thread::sleep(POLL);
         }
-        Ok(())
     }
 
     /// Takes the replies waiting, noting the end of the run; the value of
@@ -132,13 +133,6 @@ impl Control {
             }
         }
         None
-    }
-
-    fn check_open(&self) -> Result<()> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(CosimError::Unanswered);
-        }
-        Ok(())
     }
 }
 
