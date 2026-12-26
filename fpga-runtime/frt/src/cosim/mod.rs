@@ -304,27 +304,19 @@ fn make_tb_dir(
 }
 
 fn dpi_lib_path(variant: &str) -> Result<PathBuf> {
-    // Prefer searching relative to libfrt.so itself (covers staging tests
-    // where the host binary is compiled into /tmp but libfrt.so lives in
-    // the install prefix). With FRT linked statically, dladdr resolves to
-    // the host executable instead, so the install prefix is located via
-    // TAPA_HOME (see `dpi_lib_path_from_exe`).
+    // FRT is linked into libtapa or the host executable. Search relative to
+    // that image first, including when the host lives outside the install.
     let self_path = self_lib_path().unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
     dpi_lib_path_from_exe(&self_path, variant, |name| std::env::var(name).ok())
 }
 
 fn self_lib_path() -> Option<PathBuf> {
-    // Use dladdr to find the path of the shared library containing this function.
-    #[allow(
-        clippy::fn_to_numeric_cast_any,
-        reason = "dladdr requires a function address as *const c_void"
-    )]
-    let ptr = self_lib_path as *const ();
+    static IMAGE: u8 = 0;
+    let ptr = (&raw const IMAGE).cast();
     // SAFETY: zeroed is valid for Dl_info (it is a plain-old-data C struct).
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-    // SAFETY: dladdr resolves the shared-object path for a given address.
-    // `ptr` is a valid function pointer in the current image.
-    if unsafe { libc::dladdr(ptr.cast(), &raw mut info) } != 0 && !info.dli_fname.is_null() {
+    // SAFETY: IMAGE has a stable address in the image containing FRT.
+    if unsafe { libc::dladdr(ptr, &raw mut info) } != 0 && !info.dli_fname.is_null() {
         // SAFETY: dli_fname is non-null (checked above) and points to a
         // NUL-terminated string managed by the dynamic linker.
         let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
