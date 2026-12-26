@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use frt_cosim::metadata::{self, ArgKind, Mode, StreamDir, StreamProtocol};
+use frt_cosim::metadata::zip_pkg::spec_from_task_graph;
+use frt_cosim::metadata::{self, ArgKind, KernelSpec, Mode, StreamDir, StreamProtocol};
 use tapa_ir::port::{ArgCategory, Port};
 use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
@@ -39,24 +40,14 @@ fn parse_vitis_kernel_xml() {
     ));
 }
 
-/// Stream queues modulo their indices by the depth, so a depth of zero
-/// (or one that silently fell back from garbage) is a guaranteed panic
-/// later; the parser must reject it up front.
 #[test]
 fn unusable_stream_depth_is_a_parse_error() {
     for depth in ["0", "bogus"] {
-        let xml = format!(
-            r#"<?xml version="1.0"?>
-<root>
-  <kernel name="vadd">
-    <args>
-      <arg name="s" addressQualifier="4" id="0" port="s_axis_s" dataWidth="32" depth="{depth}"/>
-    </args>
-  </kernel>
-</root>"#
+        let xml = KERNEL_XML.replace(r#"depth="16""#, &format!(r#"depth="{depth}""#));
+        assert!(
+            metadata::xo::parse_kernel_xml(&xml).is_err(),
+            "depth={depth:?}"
         );
-        let result = metadata::xo::parse_kernel_xml(&xml);
-        assert!(result.is_err(), "depth={depth:?} must be rejected");
     }
 }
 
@@ -81,28 +72,34 @@ fn port(name: &str, cat: ArgCategory, width: u32, chan_count: Option<u32>) -> Po
     }
 }
 
+/// Each expanded channel occupies one dense host argument slot in declaration order.
+#[track_caller]
+fn project(graph: &TaskGraph, names: &[&str]) -> KernelSpec {
+    let spec = spec_from_task_graph(graph).expect("project");
+    assert_eq!(spec.top_name, graph.top, "kernel name");
+    assert_eq!(spec.mode, Mode::Hls, "HLS metadata");
+    assert_eq!(spec.args.len(), names.len(), "expanded argument count");
+    for (id, (arg, &name)) in spec.args.iter().zip(names).enumerate() {
+        assert_eq!(
+            (arg.id as usize, arg.name.as_str()),
+            (id, name),
+            "host argument {id}"
+        );
+    }
+    spec
+}
+
 #[test]
 fn project_hls_task_graph() {
-    let graph = task_graph(vec![
+    let mut ports = vec![
         port("a", ArgCategory::Mmap, 32, None),
         port("s", ArgCategory::Istream, 32, None),
         port("out", ArgCategory::Ostreams, 32, Some(2)),
-    ]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    assert_eq!(spec.top_name, "vadd");
-    assert_eq!(spec.mode, Mode::Hls);
-    assert_eq!(spec.args[0].name, "a");
-    assert_eq!(spec.args[1].name, "s_s");
-    assert_eq!(spec.args[2].name, "out_0");
-    assert_eq!(spec.args[3].name, "out_1");
-    assert!(matches!(
-        &spec.args[1].kind,
-        ArgKind::Stream {
-            dir: StreamDir::In,
-            protocol: StreamProtocol::ApFifo,
-            ..
-        }
-    ));
+    ];
+    let spec = project(&task_graph(ports.clone()), &["a", "s_s", "out_0", "out_1"]);
+    assert_eq!(spec.args[1].kind, PLAIN_INPUT);
+    ports.push(port("n", ArgCategory::Scalar, 32, None));
+    project(&task_graph(ports), &["a", "s_s", "out_0", "out_1", "n"]);
 }
 
 /// HLS 2025.2 renames a leaf pointer and its bus together. In an upper
@@ -135,7 +132,7 @@ fn hls_memory_signals_follow_the_top_task_level() {
         ),
     ] {
         graph.tasks.get_mut("vadd").unwrap().level = level;
-        let mut spec = metadata::zip_pkg::spec_from_task_graph(&graph).unwrap();
+        let mut spec = spec_from_task_graph(&graph).unwrap();
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(rtl.path(), format!(
             "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {pins}; endmodule"
@@ -150,23 +147,6 @@ fn hls_memory_signals_follow_the_top_task_level() {
     }
 }
 
-/// Argument ids are the kernel ABI the simulator binds against: they must be
-/// a dense sequence in port declaration order, with plural categories
-/// consuming one id per channel.
-#[test]
-fn arg_ids_are_dense_and_in_declaration_order() {
-    let graph = task_graph(vec![
-        port("a", ArgCategory::Mmap, 32, None),
-        port("s", ArgCategory::Istream, 32, None),
-        port("out", ArgCategory::Ostreams, 32, Some(2)),
-        port("n", ArgCategory::Scalar, 32, None),
-    ]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let ids: Vec<u32> = spec.args.iter().map(|a| a.id).collect();
-    assert_eq!(ids, vec![0, 1, 2, 3, 4], "ids must be dense and ordered");
-    assert_eq!(spec.args[4].name, "n", "the scalar keeps its own name");
-}
-
 /// Every packed port must carry the cosim metadata that determines its
 /// kernel argument shape. Silently substituting defaults would bind an old
 /// archive against an interface its metadata does not describe.
@@ -179,8 +159,7 @@ fn missing_cosim_port_metadata_is_an_archive_error() {
         port.stream_depth = None;
         port.mmap_addr_width = None;
         let graph = task_graph(vec![port]);
-        let err = metadata::zip_pkg::spec_from_task_graph(&graph)
-            .expect_err("unstamped archive must be rejected");
+        let err = spec_from_task_graph(&graph).expect_err("unstamped archive must be rejected");
         assert!(err.to_string().contains(field), "got {err}");
         assert!(
             err.to_string()
@@ -217,7 +196,10 @@ fn stamped_metadata_propagates_across_fanout() {
         streams,
         port("plain", ArgCategory::Istream, 32, None),
     ]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
+    let spec = project(
+        &graph,
+        &["mat_a_0", "mat_a_1", "vec_x", "q_0", "q_1", "plain_s"],
+    );
     let bank = ArgKind::Mmap {
         data_width: 512,
         addr_width: 48,
@@ -252,7 +234,7 @@ fn stamped_metadata_survives_the_archive_json_round_trip() {
             ]}}
     }"#;
     let graph: TaskGraph = serde_json::from_str(json).expect("parse task graph");
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
+    let spec = project(&graph, &["a", "s_s"]);
     assert_eq!(spec.args[0].kind, PLAIN_MMAP);
     assert_eq!(spec.args[1].kind, PLAIN_INPUT);
 }
@@ -261,17 +243,11 @@ fn stamped_metadata_survives_the_archive_json_round_trip() {
 #[test]
 fn async_mmap_binds_as_an_mmap() {
     let graph = task_graph(vec![port("a", ArgCategory::AsyncMmap, 32, None)]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("async_mmap projects");
+    let spec = project(&graph, &["a"]);
     assert!(matches!(spec.args[0].kind, ArgKind::Mmap { .. }));
 }
 
-/// An `hmap<T, N, S>` is a single host buffer that the host splits into `N`
-/// kernel `m_axi` arguments (`{name}_{i}`), matching the `kernel.xml` ports
-/// `tapa pack` projects and the crossbar masters `tapa-codegen` emits. The
-/// frontend sets `chan_count` for `hmap` and nothing else, so it -- not the
-/// category, which normalizes to `mmap` on the wire -- is what marks the
-/// fan-out. Binding one argument would bind the wrong ports and silently
-/// shift every later argument's id.
+/// An hmap shares one host buffer across indexed AXI masters.
 #[test]
 fn hmap_port_fans_out_one_arg_per_channel() {
     let graph = task_graph(vec![
@@ -279,38 +255,19 @@ fn hmap_port_fans_out_one_arg_per_channel() {
         port("vec_x", ArgCategory::Mmap, 512, None),
         port("n", ArgCategory::Scalar, 32, None),
     ]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(
-        names,
-        vec!["mat_a_0", "mat_a_1", "vec_x", "n"],
-        "each hmap channel binds its own m_axi arg; a plain mmap keeps its name",
-    );
-    let ids: Vec<u32> = spec.args.iter().map(|a| a.id).collect();
-    assert_eq!(ids, vec![0, 1, 2, 3], "ids stay dense across the fan-out");
+    let spec = project(&graph, &["mat_a_0", "mat_a_1", "vec_x", "n"]);
     for arg in &spec.args[..2] {
-        assert_eq!(
-            arg.kind, PLAIN_MMAP,
-            "every channel carries the port's own width",
-        );
+        assert_eq!(arg.kind, PLAIN_MMAP);
     }
 }
 
-/// `chan_count = Some(1)` is still an hmap -- it gets the crossbar in
-/// `tapa-codegen` and an indexed `kernel.xml` port -- so it binds `mat_a_0`,
-/// not `mat_a`.
 #[test]
 fn single_channel_hmap_still_binds_an_indexed_arg() {
     let graph = task_graph(vec![port("mat_a", ArgCategory::Mmap, 512, Some(1))]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    assert_eq!(spec.args.len(), 1);
-    assert_eq!(spec.args[0].name, "mat_a_0");
+    assert_eq!(project(&graph, &["mat_a_0"]).args[0].kind, PLAIN_MMAP);
 }
 
-/// The category is normalized to `"mmap"` when the archive is written --
-/// hmap-ness travels via `chan_count`/`chan_size`, not the wire category --
-/// so the fan-out has to survive a real archive-JSON round trip through the
-/// schema, not just a hand-built `Port`.
+/// On the wire an hmap is an mmap with a channel count and size.
 #[test]
 fn hmap_fans_out_when_read_from_archive_json() {
     let json = r#"{
@@ -325,9 +282,7 @@ fn hmap_fans_out_when_read_from_archive_json() {
             ]}}
     }"#;
     let graph: TaskGraph = serde_json::from_str(json).expect("parse task graph");
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, vec!["mat_a_0", "mat_a_1", "vec_x"]);
+    project(&graph, &["mat_a_0", "mat_a_1", "vec_x"]);
 }
 
 /// The literal `"hmap"` category is a frontend concept only: it never reaches
@@ -358,8 +313,7 @@ fn hmap_category_is_rejected_by_the_schema() {
 #[test]
 fn zero_channel_hmap_is_rejected() {
     let graph = task_graph(vec![port("mat_a", ArgCategory::Mmap, 512, Some(0))]);
-    let err = metadata::zip_pkg::spec_from_task_graph(&graph)
-        .expect_err("a zero-channel hmap must be rejected");
+    let err = spec_from_task_graph(&graph).expect_err("a zero-channel hmap must be rejected");
     assert!(
         err.to_string().contains("mat_a"),
         "error must name the offending argument; got {err}",
@@ -377,9 +331,7 @@ fn expanded_mmaps_channels_use_rtl_names() {
         port("n", ArgCategory::Scalar, 64, None),
     ]);
     graph.tasks.get_mut("vadd").unwrap().level = TaskLevel::Upper;
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["chan_0_tapa", "chan_0", "chan_1", "n"]);
+    let spec = project(&graph, &["chan_0_tapa", "chan_0", "chan_1", "n"]);
     assert_eq!(spec.args[0].port.as_deref(), Some("m_axi_chan_0_tapa"));
 }
 
@@ -422,9 +374,7 @@ fn expanded_stream_channels_use_rtl_names() {
         port("s[0]", ArgCategory::Istream, 32, None),
         port("q[1]", ArgCategory::Ostreams, 32, Some(2)),
     ]);
-    let spec = metadata::zip_pkg::spec_from_task_graph(&graph).expect("project");
-    let names: Vec<&str> = spec.args.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, vec!["s_0_s", "q_1_0", "q_1_1"]);
+    project(&graph, &["s_0_s", "q_1_0", "q_1_1"]);
 }
 
 #[test]
@@ -445,7 +395,7 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
             port("tail", ArgCategory::Ostreams, 32, Some(1)),
         ]);
         graph.tasks.get_mut("vadd").unwrap().synth = target;
-        let mut spec = metadata::zip_pkg::spec_from_task_graph(&graph).unwrap();
+        let mut spec = spec_from_task_graph(&graph).unwrap();
         assert_eq!(
             spec.args[0].port.as_deref(),
             (target == Ignore).then_some(first)
@@ -492,82 +442,71 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
 fn missing_top_task_is_rejected() {
     let mut graph = task_graph(vec![]);
     graph.top = "nonexistent".to_owned();
-    let err =
-        metadata::zip_pkg::spec_from_task_graph(&graph).expect_err("missing top must be rejected");
+    let err = spec_from_task_graph(&graph).expect_err("missing top must be rejected");
     assert!(
         err.to_string().contains("nonexistent"),
         "error must name the missing top task; got {err}",
     );
 }
 
+/// ZIP uses root metadata to select its loader. XO also accepts nested IP.
 #[test]
-fn slash_zip_dispatches_to_the_xo_loader_by_content() {
+fn archive_dispatch_respects_metadata_paths() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("vadd.zip");
-    let mut state = tapa_ir::WorkState::new(task_graph(vec![]));
-    state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".to_owned());
-    let state_json = serde_json::to_string(&state).expect("state JSON");
-    write_archive(
-        &path,
+    let load = |file: &str, entries: &[(&str, &str)]| {
+        let path = dir.path().join(file);
+        write_archive(&path, entries);
+        metadata::load_spec(&path)
+    };
+    let state = |part: Option<&str>| {
+        let mut state = tapa_ir::WorkState::new(task_graph(vec![]));
+        state.flow.part_num = part.map(str::to_owned);
+        serde_json::to_string(&state).expect("state JSON")
+    };
+
+    let part = "xcv80-lsva4737-2MHP-e-S";
+    let (spec, extracted) = load(
+        "vadd.zip",
         &[
             ("kernel.xml", KERNEL_XML),
-            ("tapa.json", &state_json),
+            ("tapa.json", &state(Some(part))),
             ("impl/ip/hdl/vadd.v", "module vadd; endmodule\n"),
             ("impl/ip/kernel.xml", "<kernel name=\"inner\"/>"),
             ("impl/ip/tapa.json", "{}"),
         ],
-    );
-
-    let (spec, extracted) = metadata::load_spec(&path).expect("load SLASH package");
+    )
+    .expect("load SLASH package");
     assert_eq!(spec.mode, Mode::Vitis);
     assert_eq!(spec.top_name, "vadd");
     assert_eq!(spec.args.len(), 3);
-    assert_eq!(spec.part_num.as_deref(), Some("xcv80-lsva4737-2MHP-e-S"));
+    assert_eq!(spec.part_num.as_deref(), Some(part));
     assert_eq!(spec.verilog_files.len(), 1);
     assert!(spec.verilog_files[0].starts_with(extracted.path()));
-}
 
-#[test]
-fn only_root_kernel_xml_selects_the_xo_loader() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("vadd.zip");
-    let mut state = tapa_ir::WorkState::new(task_graph(vec![]));
-    state.flow.part_num = Some("part".to_owned());
-    let state_json = serde_json::to_string(&state).expect("state JSON");
-    write_archive(
-        &path,
+    let json = state(Some("part"));
+    let (spec, _) = load(
+        "vadd.zip",
         &[
             ("mykernel.xml", KERNEL_XML),
             ("rtl/vendor/kernel.xml", KERNEL_XML),
-            ("tapa.json", &state_json),
+            ("tapa.json", &json),
             ("rtl/vendor/tapa.json", "{}"),
         ],
-    );
+    )
+    .expect("load HLS package");
+    assert_eq!(spec.mode, Mode::Hls, "HLS metadata");
 
-    let (spec, _) = metadata::load_spec(&path).expect("load HLS package");
-    assert_eq!(spec.mode, Mode::Hls);
-
-    // Vivado can nest the kernel metadata inside its XO.
-    let xo = path.with_extension("xo");
-    write_archive(
-        &xo,
-        &[("ip/kernel.xml", KERNEL_XML), ("ip/tapa.json", &state_json)],
-    );
-    let (spec, _) = metadata::load_spec(&xo).expect("load nested XO metadata");
+    let (spec, _) = load(
+        "vadd.xo",
+        &[("ip/kernel.xml", KERNEL_XML), ("ip/tapa.json", &json)],
+    )
+    .expect("load nested XO metadata");
     assert_eq!(spec.mode, Mode::Vitis);
     assert_eq!(spec.top_name, "vadd");
-    assert_eq!(spec.part_num, state.flow.part_num);
-}
+    assert_eq!(spec.part_num.as_deref(), Some("part"));
 
-#[test]
-fn similarly_named_tapa_json_is_not_accepted_as_state() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("vadd.zip");
-    let state = tapa_ir::WorkState::new(task_graph(vec![]));
-    let state_json = serde_json::to_string(&state).expect("state JSON");
-    write_archive(&path, &[("nottapa.json", &state_json)]);
-
-    let error = metadata::load_spec(&path).expect_err("package has no tapa.json");
+    let error =
+        load("vadd.zip", &[("nottapa.json", &state(None))]).expect_err("package has no tapa.json");
     assert!(
         error.to_string().contains("no tapa.json"),
         "unexpected error: {error}"
