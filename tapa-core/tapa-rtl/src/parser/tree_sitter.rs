@@ -226,11 +226,13 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
             .ports
             .push(Port::new(name, direction, dimension_width(dimension, src)));
         let storage = ty.map(|node| match first_token(node) {
-            // An implicit variable type needs the var keyword itself.
-            // A type inside a dimension, e.g. $bits(int), is not the port type.
+            // Keep var on implicit and logic types. In particular, input
+            // logic defaults to a net. Only inspect direct types here
+            // since a dimension can contain its own type, e.g. $bits(int).
             "var" => children_of(node)
                 .flat_map(children_of)
                 .find(|child| child.kind() == "data_type")
+                .filter(|&ty| first_token(ty) != "logic")
                 .unwrap_or(node),
             _ => node,
         });
@@ -239,9 +241,11 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
                 supply_high(module, name);
                 continue;
             }
-            Some("reg" | "var") if direction == Direction::Output => Some(SignalKind::Reg),
+            Some("reg" | "var" | "logic") if direction == Direction::Output => {
+                Some(SignalKind::Reg)
+            }
             Some("var") if direction == Direction::Input => None,
-            Some("wire") => Some(SignalKind::Wire),
+            Some("wire" | "logic") => Some(SignalKind::Wire),
             None | Some("[" | "signed" | "unsigned") => None,
             _ => continue,
         };
