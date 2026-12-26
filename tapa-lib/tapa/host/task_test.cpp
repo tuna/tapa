@@ -66,14 +66,14 @@ TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
   std::vector<size_t> order;
   const std::function<void()> body = [&] {
     auto& calls = *internal::current_recording();
-    calls.resize(2);
+    auto& nested = calls.emplace_back();
     // Detach one subtree. Its joined leaves inherit detach, siblings do not.
-    calls[0].detach = level == kDepth / 2;
+    nested.detach = level == kDepth / 2;
     if (level < kDepth)
-      calls[0].functor = body;
+      nested.functor = body;
     else
-      calls[0].functor = [&] { order.push_back(kDepth + 1); };
-    calls[1].functor = [&, here = level++] { order.push_back(here); };
+      nested.functor = [&] { order.push_back(kDepth + 1); };
+    calls.emplace_back().functor = [&, i = level++] { order.push_back(i); };
   };
   for (auto mode :
        {AieSimulation::kReplay, AieSimulation::kLive, AieSimulation::kNone}) {
@@ -90,7 +90,7 @@ TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {
 }
 
 TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
-  const auto body = [] { internal::current_recording()->resize(1); };
+  const auto body = [] { internal::current_recording()->emplace_back(); };
   EXPECT_DEATH(internal::record_invokes(body, {}, AieSimulation::kNone),
                "compiler host plan");
   const std::vector<HostTask> stale{{FrtTaskKind::Inline, "", 0, {}}};

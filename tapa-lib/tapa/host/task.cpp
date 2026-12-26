@@ -273,11 +273,11 @@ namespace {
 thread_local std::vector<recorded_invoke>* recording = nullptr;
 
 void record_body(const std::function<void()>& body,
-                 std::vector<recorded_invoke>& children) {
+                 std::vector<recorded_invoke>& pending) {
   struct restore {
     std::vector<recorded_invoke>* outer;
     ~restore() { recording = outer; }
-  } const guard{std::exchange(recording, &children)};
+  } const guard{std::exchange(recording, &pending)};
   body();
 }
 
@@ -367,7 +367,7 @@ std::vector<recorded_invoke> record_invokes(
          "with TAPA";
   const bool replaying = aie == frt::AieSimulation::kReplay;
   const bool live = aie == frt::AieSimulation::kLive;
-  std::vector<recorded_invoke> pending, software, added, children;
+  std::vector<recorded_invoke> pending, software, added;
   pending.push_back({false, body, {}, {}});
   // Inlined bodies construct their own task scopes. Keep one enclosing
   // scope so they share a scheduler throughout this recording.
@@ -390,18 +390,16 @@ std::vector<recorded_invoke> record_invokes(
       continue;
     }
 
-    record_body(invoke.functor, children);
-    CHECK_EQ(children.size(), task.invokes)
+    const auto first = pending.size();
+    record_body(invoke.functor, pending);
+    CHECK_EQ(pending.size() - first, task.invokes)
         << "wrong call count in " << scope_name(tasks.data(), &task)
         << "; rebuild the kernel from this source";
-    // Inlining bypasses submit(), so propagate detach here as well.
-    // Push in reverse to visit the first call next.
-    while (!children.empty()) {
-      auto& child = children.back();
-      child.detach |= invoke.detach;
-      pending.push_back(std::move(child));
-      children.pop_back();
-    }
+    // Inlining bypasses submit(). Propagate detach to the new calls only
+    // and put the first on top of the stack.
+    if (invoke.detach)
+      for (auto i = first; i < pending.size(); ++i) pending[i].detach = true;
+    std::reverse(pending.begin() + first, pending.end());
   }
   CHECK(pending.empty()) << "incomplete compiler host plan; rebuild the kernel";
   std::move(added.begin(), added.end(), std::back_inserter(software));
