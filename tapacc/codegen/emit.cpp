@@ -125,11 +125,10 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     return decl ? p.param->getName() : llvm::StringRef(p.formal.name);
   };
   llvm::StringMap<const Port*> declared;
-  const bool upper = task.signature.level == TaskLevel::kUpper;
   for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
     ports.push_back({{param, formal, task.invoker}, {}, {}});
-    if (!upper) continue;
+    if (!task.IsUpper()) continue;
     auto& port = ports.back();
     const auto name = name_of(port);
     // Empty mmaps have no entry in the task graph.
@@ -137,7 +136,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
       declared.try_emplace(name, &formal);
     if (!formal.HasBaseAddress()) port.controls.push_back(name.str());
   }
-  if (!upper) return ports;
+  if (!task.IsUpper()) return ports;
 
   // Keep the numbered channels of each group together. A direct memory
   // may be named exactly like one of them. No generated lane ends in
@@ -188,11 +187,8 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
 
 // A wrapper and an ordinary PL body each need one layout. Portable
 // AI Engine definitions change only the types of frame parameters.
-Backend::Backend(const TaskDecl& task, bool vitis_kernel)
+Backend::Backend(const TaskDecl& task)
     : task_(task),
-      level_(task.signature.level == TaskLevel::kLower ? InterfaceLevel::kLower
-             : vitis_kernel ? InterfaceLevel::kTop
-                            : InterfaceLevel::kMiddle),
       ports_(task.invoker || (task.target != SynthTarget::Aie &&
                               task.def->isThisDeclarationADefinition())
                  ? ProjectPorts(task)

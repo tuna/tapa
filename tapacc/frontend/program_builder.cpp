@@ -491,12 +491,17 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   // kernel.xml gives even a zero-channel port one ID. An empty mmaps
   // contributes no ports at all. Each ring appends three more registers.
   const bool xml = flow_ != FlowTarget::kXilinxHls;
+  // An AI Engine top needs a PL kernel only for frame rings.
+  top.host_kernel = xml && top.body && top.target == SynthTarget::HLS;
   uint64_t count = 0;
   for (auto& param : top.ports) {
     if (vitis && ring_port(param) && !param.ring) param.ring = 4;
     count += param.channels;
     if (xml && !param.channels) count += param.GraphPortCount();
-    if (xml && param.ring) count += 3ULL * param.channels;
+    if (param.ring) {
+      top.host_kernel = true;
+      count += 3ULL * param.channels;
+    }
   }
   if (count > (uint64_t{1} << 32)) {
     return Fail("top task '" + top.name + "' needs " + std::to_string(count) +
@@ -802,9 +807,9 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     const auto* def = source.decl;
     if (task.variants && def->getDescribedFunctionTemplate()) {
       const auto& spec = *task.variants->signature;
-      source.primary = std::make_unique<TaskSignature>(TaskSignature{
-          spec.is_template_spec, spec.name, spec.readable_name, spec.aie_entry,
-          spec.level, spec.target, IndexPorts(def)});
+      source.primary = std::make_unique<TaskSignature>(
+          TaskSignature{spec.name, spec.readable_name, spec.aie_entry,
+                        spec.level, spec.target, IndexPorts(def)});
       auto& ports = source.primary->ports;
       for (unsigned i = 0; i < ports.size(); ++i) {
         const auto frame = frame_sizes_.find({task, i});

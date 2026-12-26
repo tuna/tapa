@@ -71,8 +71,7 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
   // attributes here too so a macro invocation is edited exactly once.
   bool has_previous = false;
   for (const auto* param : func->parameters()) {
-    if (task && task->signature.level == TaskLevel::kUpper &&
-        task->target != SynthTarget::Aie) {
+    if (task && task->IsUpper() && task->target != SynthTarget::Aie) {
       const auto& formal = task->signature.Parameter(param);
       if (!formal.channels && formal.HasBaseAddress()) {
         RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
@@ -447,10 +446,6 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   // Strip inactive attributes before copying any text into stubs or variants.
   const auto attrs = StripSkippedAttrs(edits);
   auto& ctx = edits.getASTContext();
-  const auto backend_for = [&](const TaskDecl& task) {
-    return Backend(
-        task, flow_ != FlowTarget::kXilinxHls && task.signature.name == top_);
-  };
 
   // A shared header must render identically even when its including TUs see
   // different subsets of the tasks. Select helpers by the whole graph.
@@ -481,23 +476,25 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     const bool single = variants.size() == 1;
     const auto rewrite = [&](SynthTarget target, EditSink& sink) {
       const TaskDecl task{model.signature, model.def, model.invoker, target};
-      const auto backend = backend_for(task);
+      const Backend backend(task);
+      if (single)
+        sink.Describe("signature of task '" + name + "'");
+      else
+        CleanSignature(task.def, sink, &task);
+      backend.RewriteSignature(sink);
       std::string stub;
       if (single) {
-        sink.Describe("signature of task '" + name + "'");
-        backend.RewriteSignature(sink);
         stub = CaptureStub(task, definition.getBegin(), sink);
         sink.Describe("definition of task '" + name + "'");
         if (!sink.CanRewrite(definition) ||
             sink.InsertTextAfter(definition.getBegin(),
                                  GuardOpening(variants.begin()->second)))
           return;
-      } else {
-        CleanSignature(task.def, sink, &task);
-        if (name == top_ && target == SynthTarget::HLS)
-          return backend.RewritePlKernel(sink);
       }
       const bool keep = backend.RewriteTaskFunc(sink);
+      // The AI Engine top already diagnosed this body before its PL shell.
+      if (target == SynthTarget::HLS && task.signature.HasPlKernelVariant())
+        return;
       if (keep) LowerSignaturePragmas(task.def, target, sink);
       LowerAttrs(task.def->getBody(), target, sink, keep);
       if (single)
@@ -521,7 +518,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
                                GuardOpening({TaskGuardDefine(name)}));
     }
     if (!model.def->isThisDeclarationADefinition()) {
-      backend_for(model).RewriteSignature(edits);
+      Backend(model).RewriteSignature(edits);
       continue;
     }
     using Variant = std::pair<SynthTarget, std::vector<std::string>>;
@@ -556,7 +553,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       // wrapper is the entire shell.
       if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        Backend(model, /*vitis_kernel=*/false).RewriteSignature(edits);
+        Backend(model).RewriteSignature(edits);
       } else if (variants && defined) {
         edits.Describe("upper task '" + signature.name + "'");
       }
@@ -604,7 +601,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   };
   for (const auto& model : tu.wrappers) {
     emit_after(model.invoker, "wrapper for template task", model.signature.name,
-               backend_for(model).GenerateWrapper());
+               Backend(model).GenerateWrapper());
   }
   for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})

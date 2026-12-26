@@ -174,6 +174,7 @@ class ProgramBuilder {
     bool shared = false;
     bool hidden = false;
     bool pattern = false;
+    bool is_template_spec = false;
     bool selected = false;
     bool returns = false;
     bool issues_calls = false;

@@ -27,8 +27,7 @@ CodeSink ControlOps(const std::string& signature) {
   model.ports = IndexPorts(probe.fn);
   model.level = TaskLevel::kUpper;
   const TaskDecl task{model, probe.fn};
-  Backend(task, /*vitis_kernel=*/false)
-      .EmitPortPreamble(ProjectPorts(task).front(), out);
+  Backend(task).EmitPortPreamble(ProjectPorts(task).front(), out);
   return out;
 }
 

@@ -145,8 +145,6 @@ struct StreamDecl {
 // Port order, spelling and target are shared by the task graph, the
 // declaration rewriter and template wrappers.
 struct TaskSignature {
-  bool is_template_spec = false;
-
   std::string name;           // task key (mangled for template specializations)
   std::string readable_name;  // Qualified C++ spelling.
   // Framed templates use a concrete entry so their original declarations
@@ -156,6 +154,7 @@ struct TaskSignature {
   SynthTarget target = SynthTarget::HLS;
 
   std::vector<Port> ports;
+  bool host_kernel = false;  // PL control registers and C linkage.
   bool IsAieKernel() const {
     return target == SynthTarget::Aie && level == TaskLevel::kLower;
   }
@@ -171,9 +170,7 @@ struct TaskSignature {
   }
 
   bool HasPlKernelVariant() const {
-    return target == SynthTarget::Aie &&
-           std::any_of(ports.begin(), ports.end(),
-                       [](const auto& p) { return p.ring.has_value(); });
+    return host_kernel && target == SynthTarget::Aie;
   }
 };
 
@@ -193,6 +190,7 @@ struct TaskDecl {
   const clang::FunctionDecl* invoker = nullptr;
   SynthTarget target = signature.target;
 
+  bool IsUpper() const { return signature.level == TaskLevel::kUpper; }
   bool operator<(const TaskDecl& other) const {
     return signature.name < other.signature.name;
   }

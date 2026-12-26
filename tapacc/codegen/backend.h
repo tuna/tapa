@@ -25,17 +25,13 @@ struct PortContext : PortDecl {
   std::vector<Ring> rings;
 };
 
-// Only the host-facing Vitis kernel needs the top interface. In plain
-// Vitis HLS the top task has the same interface as other upper tasks.
-enum class InterfaceLevel { kTop, kMiddle, kLower };
-
 enum class PragmaRegion { kFunction, kLoop, kStatement };
 
 // A task's signature, wrapper and shell use one declaration and layout.
 // A shared template body gets one backend per variant.
 class Backend {
  public:
-  Backend(const TaskDecl& task, bool vitis_kernel);
+  explicit Backend(const TaskDecl& task);
 
   void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
   std::string GenerateWrapper() const;
@@ -43,7 +39,6 @@ class Backend {
   // PL shells rewrite every declaration. The PL variant of an AI Engine
   // top changes only its definition, keeping portable declarations.
   void RewriteSignature(EditSink& edits) const;
-  void RewritePlKernel(EditSink& edits) const;
   bool RewriteTaskFunc(EditSink& edits) const;
 
  private:
@@ -53,7 +48,6 @@ class Backend {
   void RewriteAieTask(EditSink& edits) const;
 
   const TaskDecl task_;
-  const InterfaceLevel level_;
   const std::vector<PortContext> ports_;
 };
 
