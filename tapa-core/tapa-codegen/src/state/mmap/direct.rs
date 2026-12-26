@@ -229,8 +229,7 @@ fn validate_compact_m_axi_ports(
 ) -> Result<u32, CodegenError> {
     let invalid = |reason: String| invalid_direct_mmap(interface, &reason);
     let prefix = crate::m_axi::wire_prefix(port);
-    let module = ports.module;
-    let child = &module.name;
+    let child = &ports.module.name;
     let mut id_width = None;
     for (entry, port) in crate::m_axi::declared_axi(ports, &prefix) {
         let suffix = entry.suffix;
@@ -247,7 +246,7 @@ fn validate_compact_m_axi_ports(
             )));
         }
         let name = &port.name;
-        let actual = port.bit_width_with_parameters(&module.parameters);
+        let actual = ports.pin_width(name);
         if matches!(entry.width_rule(), AxiWidth::Id) {
             // The four ID pins must agree. Topology cannot supply their width.
             let width = actual.ok_or_else(|| {

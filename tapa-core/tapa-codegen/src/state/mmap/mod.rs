@@ -363,7 +363,7 @@ impl crate::state::Interfaces<'_> {
         for (entry, pin) in crate::m_axi::declared_axi(pins, &prefix) {
             let Some(pin) = pin else { continue };
             if matches!(entry.width_rule(), AxiWidth::Id) {
-                if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {
+                if let Some(bits) = pins.pin_width(&pin.name) {
                     id_width = id_width.max(bits);
                 }
             } else if upper.is_none() && matches!(entry.width_rule(), AxiWidth::Data) {
