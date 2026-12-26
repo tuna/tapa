@@ -146,7 +146,7 @@ TEST(Merge, AieKernelIncludesTheTuThatSeesItsDefinition) {
       "Top", {}, {"-std=c++17"}, {{"/proj/sub/worker.h", kCrossCallee}},
       {{"Worker", SynthTarget::Aie}});
   ASSERT_TRUE(m.ok);
-  const auto tasks = m.Graph().at("tasks");
+  const auto tasks = m.GraphTasks();
   EXPECT_EQ(tasks.at("Top").at("srcs"),
             nlohmann::json::array({"a.cpp", "sub/b.cpp"}));
   EXPECT_EQ(tasks.at("Worker").at("srcs"),
@@ -217,7 +217,7 @@ TEST(Merge, CrossTuFramesAndRingsAgreeByParameterPosition) {
       {{"/proj/defs.cpp", defs}, {"/proj/decls.cpp", decls}}, "Top", {},
       {"-std=c++17"}, {}, {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
-  const auto tasks = run.Graph().at("tasks");
+  const auto tasks = run.GraphTasks();
   EXPECT_EQ(tasks.at("Leaf").at("ports").at(0).at("frame"), 4);
   EXPECT_EQ(tasks.at("Top").at("ports").at(0).at("ring"), 8);
   EXPECT_THAT(run.files.at("defs.cpp"),
@@ -290,7 +290,7 @@ TEST(Merge, HeaderTaskSightedByBothTusMerges) {
       RunTwoTus(include + ForwardStreams("H"), include, "Top", kHeaderH);
   EXPECT_TRUE(m.ok);
   EXPECT_EQ(m.builder.errors().size(), 0u);
-  EXPECT_EQ(m.Graph()["tasks"].size(), 2u);
+  EXPECT_EQ(m.GraphTasks().size(), 2u);
   ASSERT_EQ(m.files.count("shared.h"), 1u);
   EXPECT_THAT(m.files.at("shared.h"), HasSubstr("out.write(in.read())"));
 }
@@ -422,7 +422,7 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
     const auto m = RunConsumerTus(first, call);
     ASSERT_TRUE(m.ok);
     EXPECT_TRUE(m.builder.errors().empty());
-    EXPECT_EQ(m.Graph()["tasks"].size(), 3u) << "Top, Shared, ConsumeA";
+    EXPECT_EQ(m.GraphTasks().size(), 3u) << "Top, Shared, ConsumeA";
     const auto& uses = m.Instances("Shared", "ConsumeA");
     EXPECT_EQ(BoundArg(uses.at(0), "n"), "a");
   }
@@ -510,7 +510,7 @@ TEST(Merge, ExplicitAieSpecializationsUseTheirDefiningTranslationUnit) {
     }
   )cpp");
   ASSERT_TRUE(run.ok);
-  const auto tasks = run.Graph().at("tasks");
+  const auto tasks = run.GraphTasks();
   ASSERT_EQ(tasks.size(), 4u);
   for (const auto& [name, task] : tasks.items()) {
     if (name == "Top" || name == "Feed") continue;
@@ -558,7 +558,7 @@ TEST(Merge, PrimaryAnnotationsFollowEachExpandedParameter) {
                   void Read([[tapa::frame(8)]] tapa::istream<U>&..., int);
                 )cpp");
   ASSERT_TRUE(run.ok);
-  const auto tasks = run.Graph().at("tasks");
+  const auto tasks = run.GraphTasks();
   ASSERT_EQ(tasks.size(), 3u);
   for (const auto& [name, task] : tasks.items()) {
     if (name == "Top" || name == "Feed") continue;
@@ -580,7 +580,7 @@ TEST(Merge, TemplateSpecializationSightedInBothTusMerges) {
                 kPassTemplate + ForwardStreams("Pass<float>", "Unused"));
   ASSERT_TRUE(m.ok);
 
-  const nlohmann::json tasks = m.Graph()["tasks"];
+  const auto tasks = m.GraphTasks();
   ASSERT_EQ(tasks.size(), 2u);
   std::string spec_name;
   for (const auto& [name, task] : tasks.items()) {
@@ -670,7 +670,7 @@ TEST(Merge, HeaderTopSightedBySeveralTusIsOneDefinition) {
   const TreePipelineRun m = RunTwoTus(tu, tu, "Top", header);
   EXPECT_TRUE(m.ok);
   EXPECT_TRUE(m.builder.errors().empty());
-  EXPECT_EQ(m.Graph()["tasks"].size(), 2u);
+  EXPECT_EQ(m.GraphTasks().size(), 2u);
 }
 
 TEST(Merge, DistinctTopDefinitionsAreAnError) {
@@ -751,18 +751,19 @@ constexpr char kProgram[] = R"cpp(
   }
 )cpp";
 
-TreePipelineRun BuildSingle() {
-  auto run = test_support::RunTreePipeline({{"/proj/single.cpp", kProgram}});
+const TreePipelineRun& BuildSingle() {
+  static const auto run =
+      test_support::RunTreePipeline({{"/proj/single.cpp", kProgram}});
   EXPECT_TRUE(run.ok);
   return run;
 }
 
 TEST(Merge, SingleTuReachableSetAndLevels) {
-  const TreePipelineRun b = BuildSingle();
+  const auto& b = BuildSingle();
 
   // Top, Mid, Leaf, LeafIgn, TLeaf<float> — Unreached stays out and the
   // ignored upper's children stay out with it.
-  EXPECT_EQ(b.Graph()["tasks"].size(), 5u);
+  EXPECT_EQ(b.GraphTasks().size(), 5u);
   EXPECT_NE(b.builder.FindTask("Top"), nullptr);
   EXPECT_NE(b.builder.FindTask("Mid"), nullptr);
   EXPECT_NE(b.builder.FindTask("Leaf"), nullptr);
@@ -780,8 +781,7 @@ TEST(Merge, SingleTuReachableSetAndLevels) {
 TEST(Merge, SingleTuSrcsNameTheTuUnderOneIncludeRoot) {
   // Every task compiles the same mirrored TU; one define selects its
   // definition.
-  const TreePipelineRun b = BuildSingle();
-  const nlohmann::json tasks = b.Graph()["tasks"];
+  const auto tasks = BuildSingle().GraphTasks();
   ASSERT_FALSE(tasks.empty());
   for (const auto& [name, task] : tasks.items()) {
     EXPECT_EQ(task["srcs"], nlohmann::json::array({"single.cpp"})) << name;
@@ -790,8 +790,7 @@ TEST(Merge, SingleTuSrcsNameTheTuUnderOneIncludeRoot) {
 }
 
 TEST(Merge, SingleTuTemplateSpecialization) {
-  const TreePipelineRun b = BuildSingle();
-  const nlohmann::json tasks = b.Graph()["tasks"];
+  const auto tasks = BuildSingle().GraphTasks();
   for (const auto& [name, task] : tasks.items()) {
     if (name.rfind("tapa_mangled", 0) == 0) {
       EXPECT_EQ(task["readable_name"], "TLeaf<float>");
@@ -834,7 +833,7 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
         }
       )cpp");
   ASSERT_TRUE(run.ok);
-  const auto tasks = run.Graph().at("tasks");
+  const auto tasks = run.GraphTasks();
   const auto& calls = tasks.at("Top").at("tasks");
   EXPECT_EQ(calls.size(), 5u);
   EXPECT_TRUE(calls.at("tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("y"));
@@ -887,18 +886,19 @@ constexpr char kTuB[] = R"cpp(
   }
 )cpp";
 
-TreePipelineRun RunComposition() {
-  return RunTwoTus(kTuA, kTuB, "Top",
-                   std::string(kDeclarations) + kPassTemplate);
+const TreePipelineRun& RunComposition() {
+  static const auto run =
+      RunTwoTus(kTuA, kTuB, "Top", std::string(kDeclarations) + kPassTemplate);
+  return run;
 }
 
 TEST(TreeMerge, TwoTusMergeIntoOneGuardedTree) {
-  const TreePipelineRun run = RunComposition();
+  const auto& run = RunComposition();
   ASSERT_TRUE(run.ok);
 
   // The merge itself: one task per definition, no diagnostics.
   ASSERT_TRUE(run.builder.errors().empty());
-  const nlohmann::json tasks = run.Graph()["tasks"];
+  const auto tasks = run.GraphTasks();
   ASSERT_EQ(tasks.size(), 4u) << "Top, LeafA, LeafB and the Pass<float> spec";
   std::size_t specs = 0;
   for (const auto& [name, task] : tasks.items()) {
@@ -923,9 +923,9 @@ TEST(TreeMerge, TwoTusMergeIntoOneGuardedTree) {
 }
 
 TEST(TreeMerge, TaskSrcsNameEveryTuIdentically) {
-  const TreePipelineRun run = RunComposition();
+  const auto& run = RunComposition();
   ASSERT_TRUE(run.ok);
-  const nlohmann::json tasks = run.Graph()["tasks"];
+  const auto tasks = run.GraphTasks();
   ASSERT_FALSE(tasks.empty());
   for (const auto& [name, task] : tasks.items()) {
     EXPECT_EQ(task["srcs"], nlohmann::json::array({"a.cpp", "b.cpp"}))

@@ -86,8 +86,8 @@ const TaskBody& TreePipelineRun::Upper(const std::string& name) const {
   return *body;
 }
 
-nlohmann::json TreePipelineRun::Graph() const {
-  return nlohmann::json::parse(json);
+nlohmann::json TreePipelineRun::GraphTasks() const {
+  return std::move(nlohmann::json::parse(json).at("tasks"));
 }
 
 TreePipelineRun RunTreePipeline(

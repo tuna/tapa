@@ -68,7 +68,7 @@ struct TreePipelineRun {
                         const std::string& child) const {
     return Upper(parent).instances.at(&Task(child));
   }
-  nlohmann::json Graph() const;
+  nlohmann::json GraphTasks() const;
 };
 
 // Runs exactly what `tapacc` runs over the virtual TUs: an index action per

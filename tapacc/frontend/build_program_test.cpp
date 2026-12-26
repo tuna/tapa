@@ -37,7 +37,7 @@ TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
 
 TEST(BuildProgram, TopAndTaskSet) {
   const auto& b = VectorAdd();
-  EXPECT_EQ(b.Graph()["tasks"].size(), 4u);
+  EXPECT_EQ(b.GraphTasks().size(), 4u);
   EXPECT_NE(b.builder.FindTask("VecAdd"), nullptr);
   EXPECT_EQ(b.Task("VecAdd").level, TaskLevel::kUpper);
   EXPECT_EQ(b.Task("Add").level, TaskLevel::kLower);
@@ -219,7 +219,7 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
         {{"Top", on_aie ? aie : pl}, {"Dormant", on_aie ? pl : aie}},
         FlowTarget::kXilinxVitis);
     ASSERT_TRUE(run.ok);
-    const auto tasks = run.Graph().at("tasks");
+    const auto tasks = run.GraphTasks();
     const auto& top = tasks.at("Top");
     EXPECT_EQ(top.at("synth"), on_aie ? "aie" : "hls");
     EXPECT_EQ(tasks.at("Read").at("synth"), top.at("synth"));

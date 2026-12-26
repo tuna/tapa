@@ -151,7 +151,7 @@ void Top() {}
   };
   const auto same = run("same.h");
   ASSERT_TRUE(same.ok);
-  const auto dirs = same.Graph()["tasks"]["Top"]["include_dirs"];
+  const auto dirs = same.GraphTasks()["Top"]["include_dirs"];
   ASSERT_EQ(dirs.size(), 2u);
   EXPECT_EQ(same.files.at("site.h"),
             "#line 1 \"/proj/src/site.h\"\n#include <" +
@@ -271,7 +271,7 @@ TEST(Rewrite, TopFrameArgumentsBecomeRings) {
         "tapa::ostream<float>&, int);\n"}},
       {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
-  const nlohmann::json ports = run.Graph()["tasks"]["Top"]["ports"];
+  const auto ports = run.GraphTasks()["Top"]["ports"];
   EXPECT_EQ(ports[0]["ring"], 4);
   EXPECT_EQ(ports[1]["ring"], 8);
   EXPECT_FALSE(ports[2].contains("ring"));
@@ -662,7 +662,7 @@ void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset
   EXPECT_THAT(code, HasSubstr("port = q_kernel_frames_tapa bundle = control"));
   EXPECT_THAT(code, HasSubstr("q_kernel_frames_tapa = 0;"));
   EXPECT_THAT(code, HasSubstr("uint8_t&>(mem_offset_tapa_tapa)"));
-  EXPECT_EQ(run.Graph()["tasks"]["Top"]["ports"][0]["name"], "mem");
+  EXPECT_EQ(run.GraphTasks()["Top"]["ports"][0]["name"], "mem");
 }
 
 TEST(Rewrite, NumberedMemoryChannelsKeepDistinctAddresses) {
@@ -696,7 +696,7 @@ void Top(Bank a_0, Bank a_0_tapa, Group a,
       HasSubstr("uint64_t q_1_offset, uint64_t q_1_tapa_offset, "
                 "uint32_t q_1_tapa_host_frames, uint32_t& "
                 "q_1_tapa_kernel_frames, uint64_t& q_1_tapa_ring_shape)"));
-  const auto args = run.Graph()["tasks"]["Top"]["tasks"]["Copy"][0]["args"];
+  const auto args = run.GraphTasks()["Top"]["tasks"]["Copy"][0]["args"];
   EXPECT_EQ(args["x"]["arg"], "a[0]");
   EXPECT_EQ(args["y"]["arg"], "a_0");
 }
@@ -872,7 +872,7 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
   ASSERT_EQ(children.size(), 1u);
   const auto& [leaf, calls] = *children.begin();
   ASSERT_EQ(calls.size(), 1u);
-  const auto tasks = run.Graph().at("tasks");
+  const auto tasks = run.GraphTasks();
   const auto& args =
       tasks.at("Top").at("tasks").at(leaf->name).at(0).at("args");
   const auto& ports = leaf->ports;
@@ -913,8 +913,8 @@ void Top(tapa::istream<int>& in, tapa::ostream<int>& out) {
 )tapa");
   ASSERT_TRUE(run.ok);
   std::map<std::string, std::string> readable;
-  const nlohmann::json graph = run.Graph();
-  for (const auto& [name, task] : graph["tasks"].items()) {
+  const auto tasks = run.GraphTasks();
+  for (const auto& [name, task] : tasks.items()) {
     readable[task["readable_name"].get<std::string>()] = name;
   }
   ASSERT_EQ(readable.count("Scale<2>"), 1u) << run.json;
@@ -960,8 +960,8 @@ void Top(tapa::mmap<int> m, tapa::ostream<int>& out) {
 )tapa");
   ASSERT_TRUE(run.ok);
   std::string load;
-  const nlohmann::json graph = run.Graph();
-  for (const auto& [name, task] : graph["tasks"].items()) {
+  const auto tasks = run.GraphTasks();
+  for (const auto& [name, task] : tasks.items()) {
     if (task["readable_name"] == "Load<0>") load = name;
   }
   ASSERT_FALSE(load.empty()) << run.json;
@@ -1145,8 +1145,7 @@ TEST(Rewrite, TargetOnADeclarationApplies) {
         )cpp"}},
       {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
-  const nlohmann::json graph = run.Graph();
-  EXPECT_EQ(graph["tasks"]["Model"]["synth"], "ignore");
+  EXPECT_EQ(run.GraphTasks()["Model"]["synth"], "ignore");
   EXPECT_THAT(run.files.at("decl.h"), Not(HasSubstr("tapa::target")));
 }
 

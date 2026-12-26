@@ -588,7 +588,7 @@ TEST(InvokeParser, InstancesAndArgs) {
   const auto& n = BoundArg<ConstantArg>(adder, "n");
   EXPECT_EQ(n.value, 100u);
   EXPECT_EQ(n.width, 64u);
-  const auto wire = p.Graph()["tasks"]["Top"]["tasks"]["Adder"][0]["args"]["n"];
+  const auto wire = p.GraphTasks()["Top"]["tasks"]["Adder"][0]["args"]["n"];
   EXPECT_EQ(wire.at("cat"), "scalar");
   EXPECT_TRUE(wire.at("arg").is_object());
 
@@ -1095,7 +1095,7 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
   )cpp");
   const Instance& mid = p.Instances("Top", "Mid").at(0);
   ASSERT_EQ(mid.args.size(), 2u);
-  const auto tasks = p.Graph().at("tasks");
+  const auto tasks = p.GraphTasks();
   const auto& ports = tasks.at("Mid").at("ports");
   const auto& args = tasks.at("Top").at("tasks").at("Mid").at(0).at("args");
   ASSERT_EQ(args.size(), 3u);
@@ -1172,14 +1172,14 @@ TEST(InvokeParser, AnUpperTaskIsNotInstantiatedFromATemplate) {
     }
   )cpp");
   ASSERT_TRUE(spec.ok);
-  const nlohmann::json graph = spec.Graph();
+  const auto tasks = spec.GraphTasks();
   std::string pipe;
-  for (const auto& [name, task] : graph["tasks"].items()) {
+  for (const auto& [name, task] : tasks.items()) {
     if (task["readable_name"] == "Pipe<4>") pipe = name;
   }
   ASSERT_FALSE(pipe.empty()) << spec.json;
-  EXPECT_EQ(graph["tasks"][pipe]["level"], "upper");
-  EXPECT_EQ(graph["tasks"][pipe]["tasks"]["Fill"].size(), 1u) << spec.json;
+  EXPECT_EQ(tasks[pipe]["level"], "upper");
+  EXPECT_EQ(tasks[pipe]["tasks"]["Fill"].size(), 1u) << spec.json;
 }
 
 TEST(InvokeParser, AnAsyncMmapGoesToOnePort) {
