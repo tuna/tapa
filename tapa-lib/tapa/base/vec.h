@@ -216,31 +216,31 @@ struct vec_t : protected std::array<T, N> {
   M(<<, x << y)                       \
   M(>>, x >> y)
 
-#define TAPA_VEC_DEFINE_OP(op, expr)                             \
-  template <typename U>                                          \
-  vec_t operator op(const U& rhs) const {                        \
-    TAPA_PRAGMA(HLS inline);                                     \
-    vec_t result;                                                \
-    for (size_type i = 0; i < N; ++i) {                          \
-      TAPA_PRAGMA(HLS unroll);                                   \
-      const auto& x = get(i);                                    \
-      const auto& y = internal::vec_operand<U, N>::lane(rhs, i); \
-      result.set(i, expr);                                       \
-    }                                                            \
-    return result;                                               \
-  }                                                              \
-  template <typename U>                                          \
-  vec_t& operator op## = (const U& rhs) {                        \
-    TAPA_PRAGMA(HLS inline);                                     \
-    using Operand = internal::vec_operand<U, N, T>;              \
-    const typename Operand::snapshot copy{rhs};                  \
-    for (size_type i = 0; i < N; ++i) {                          \
-      TAPA_PRAGMA(HLS unroll);                                   \
-      const auto& x = get(i);                                    \
-      const auto& y = Operand::lane(copy.value, i);              \
-      set(i, expr);                                              \
-    }                                                            \
-    return *this;                                                \
+// Evaluate both operands once per lane, in the operator's access context.
+#define TAPA_VEC_APPLY(out, left, right, expr) \
+  for (int i = 0; i < N; ++i) {                \
+    TAPA_PRAGMA(HLS unroll);                   \
+    const auto& x = left;                      \
+    const auto& y = right;                     \
+    (out).set(i, expr);                        \
+  }
+
+#define TAPA_VEC_DEFINE_OP(op, expr)                                  \
+  template <typename U>                                               \
+  vec_t operator op(const U& rhs) const {                             \
+    TAPA_PRAGMA(HLS inline);                                          \
+    using Operand = internal::vec_operand<U, N>;                      \
+    vec_t result;                                                     \
+    TAPA_VEC_APPLY(result, get(i), Operand::lane(rhs, i), expr)       \
+    return result;                                                    \
+  }                                                                   \
+  template <typename U>                                               \
+  vec_t& operator op## = (const U& rhs) {                             \
+    TAPA_PRAGMA(HLS inline);                                          \
+    using Operand = internal::vec_operand<U, N, T>;                   \
+    const typename Operand::snapshot copy{rhs};                       \
+    TAPA_VEC_APPLY(*this, get(i), Operand::lane(copy.value, i), expr) \
+    return *this;                                                     \
   }
   TAPA_VEC_BINARY_OPS(TAPA_VEC_DEFINE_OP)
 #undef TAPA_VEC_DEFINE_OP
@@ -278,16 +278,12 @@ struct vec_t : protected std::array<T, N> {
   vec_t<T, N> operator op(const T2& lhs, const vec_t<T, N>& rhs) {             \
     TAPA_PRAGMA(HLS inline);                                                   \
     vec_t<T, N> result;                                                        \
-    for (int i = 0; i < N; ++i) {                                              \
-      TAPA_PRAGMA(HLS unroll);                                                 \
-      const auto& x = lhs;                                                     \
-      const auto& y = rhs[i];                                                  \
-      result.set(i, expr);                                                     \
-    }                                                                          \
+    TAPA_VEC_APPLY(result, lhs, rhs[i], expr)                                  \
     return result;                                                             \
   }
 TAPA_VEC_BINARY_OPS(TAPA_VEC_DEFINE_OP)
 #undef TAPA_VEC_DEFINE_OP
+#undef TAPA_VEC_APPLY
 #undef TAPA_VEC_BINARY_OPS
 
 #define TAPA_VEC_DEFINE_FUNC(func)    \

@@ -145,6 +145,37 @@ TAPA_FUNC auto cat(T arg, Args... args) {
   return cat(arg, cat(args...));
 }
 
+namespace internal {
+
+// In the flattened pair, lane i of the zipped order corresponds to lane
+// j of the split order. The inverse uses the same wiring in reverse.
+template <int kStep, bool Zip, typename T, int N>
+TAPA_FUNC std::pair<vec_t<T, N>, vec_t<T, N>> interleave(const vec_t<T, N>& a,
+                                                         const vec_t<T, N>& b) {
+  TAPA_PRAGMA(HLS inline);
+  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
+#if defined(TAPA_TARGET_AIE_)
+  if constexpr (is_native_vector<T, N>::value) {
+    const auto [lo, hi] = Zip ? ::aie::interleave_zip(a.v, b.v, kStep)
+                              : ::aie::interleave_unzip(a.v, b.v, kStep);
+    return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
+  }
+#endif
+  std::pair<vec_t<T, N>, vec_t<T, N>> result;
+  for (int i = 0; i < 2 * N; ++i) {
+    TAPA_PRAGMA(HLS unroll);
+    const int run = i / kStep;
+    const int j = (run % 2) * N + (run / 2) * kStep + i % kStep;
+    const int from = Zip ? j : i;
+    const int to = Zip ? i : j;
+    (to < N ? result.first : result.second)
+        .set(to % N, from < N ? a[from] : b[from - N]);
+  }
+  return result;
+}
+
+}  // namespace internal
+
 /// Interleaves `a` and `b` in runs of `kStep` lanes, `{a[0:kStep],
 /// b[0:kStep], a[kStep:2 * kStep], ...}`: lanes [0, N) of the result in
 /// `.first`, [N, 2N) in `.second`. On the AI Engine it is one shuffle of a
@@ -153,22 +184,7 @@ template <int kStep, typename T, int N>
 TAPA_FUNC std::pair<vec_t<T, N>, vec_t<T, N>> interleave_zip(
     const vec_t<T, N>& a, const vec_t<T, N>& b) {
   TAPA_PRAGMA(HLS inline);
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-#if defined(TAPA_TARGET_AIE_)
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    const auto [lo, hi] = ::aie::interleave_zip(a.v, b.v, kStep);
-    return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
-  }
-#endif
-  std::pair<vec_t<T, N>, vec_t<T, N>> result;
-  for (int i = 0; i < 2 * N; ++i) {
-    TAPA_PRAGMA(HLS unroll);
-    const int run = i / kStep;
-    const int from = run / 2 * kStep + i % kStep;
-    (i < N ? result.first : result.second)
-        .set(i % N, run % 2 == 0 ? a[from] : b[from]);
-  }
-  return result;
+  return internal::interleave<kStep, true>(a, b);
 }
 
 /// The inverse of `interleave_zip`: of the lanes `{a, b}`, the runs of
@@ -178,22 +194,7 @@ template <int kStep, typename T, int N>
 TAPA_FUNC std::pair<vec_t<T, N>, vec_t<T, N>> interleave_unzip(
     const vec_t<T, N>& a, const vec_t<T, N>& b) {
   TAPA_PRAGMA(HLS inline);
-  static_assert(kStep > 0 && N % kStep == 0, "a run of lanes divides N");
-#if defined(TAPA_TARGET_AIE_)
-  if constexpr (internal::is_native_vector<T, N>::value) {
-    const auto [lo, hi] = ::aie::interleave_unzip(a.v, b.v, kStep);
-    return {vec_t<T, N>(lo), vec_t<T, N>(hi)};
-  }
-#endif
-  std::pair<vec_t<T, N>, vec_t<T, N>> result;
-  for (int i = 0; i < 2 * N; ++i) {
-    TAPA_PRAGMA(HLS unroll);
-    const int run = i / kStep;
-    const int to = run / 2 * kStep + i % kStep;
-    (run % 2 == 0 ? result.first : result.second)
-        .set(to, i < N ? a[i] : b[i - N]);
-  }
-  return result;
+  return internal::interleave<kStep, false>(a, b);
 }
 
 #define TAPA_VEC_DEFINE_FUNC(func, expr)        \
