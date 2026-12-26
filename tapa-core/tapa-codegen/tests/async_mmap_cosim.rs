@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::verilator::run_cosim;
+use common::verilator::{run_cosim, run_seeded_cosim};
 
 const TESTBENCH: &str = r#"
 #include <verilated.h>
@@ -431,18 +431,13 @@ int main() {
 /// AWLEN/ARLEN, WLAST ends each burst, VALID holds its payload until READY,
 /// and the write responses acknowledge each element once its burst's B is in.
 const STRESS_TESTBENCH: &str = r#"
-#include <verilated.h>
-#include "Vasync_mmap.h"
-#include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <map>
-#include <random>
 #include <type_traits>
 #include <vector>
 
-static const int kBytes = DW / 8;
-static const int kWords = (DW + 31) / 32;
+static const int kBytes = TB_DataWidth / 8;
+static const int kWords = (TB_DataWidth + 31) / 32;
 typedef std::vector<uint32_t> Val;
 
 template <typename T>
@@ -469,11 +464,8 @@ static Val get(const VlWide<N>& p) {
   return v;
 }
 
-static std::mt19937_64 rng;
-static int rnd(int n) { return (int)(rng() % (uint64_t)n); }
-static bool chance(int pct) { return rnd(100) < pct; }
 static Val masked(Val v) {
-  if (DW % 32) v[kWords - 1] &= (1u << (DW % 32)) - 1;
+  if (TB_DataWidth % 32) v[kWords - 1] &= (1u << (TB_DataWidth % 32)) - 1;
   return v;
 }
 static Val random_val() {
@@ -504,7 +496,7 @@ static std::vector<Req> requests(uint64_t base, int n) {
                           : base + (uint64_t)kBytes * rnd(4096);
     addr &= ~(uint64_t)(kBytes - 1);
     uint32_t count = 1;
-    if (RLW > 0 && chance(60)) {
+    if (TB_ReqLenWidth > 0 && chance(60)) {
       const int m = rnd(10);
       count = m == 0 ? 0 : m < 4 ? rnd(8) + 1 : m < 8 ? rnd(300) + 1 : rnd(1500) + 1;
     }
@@ -514,12 +506,11 @@ static std::vector<Req> requests(uint64_t base, int n) {
   return r;
 }
 
-static bool run(uint64_t seed) {
-  rng.seed(seed);
+bool Trial::run() {
   const int p_aw = 20 + rnd(81), p_w = 20 + rnd(81), p_ar = 20 + rnd(81), p_r = 20 + rnd(81);
   const int p_req = 10 + rnd(91), p_data = 10 + rnd(91), p_pop = 10 + rnd(91), p_ack = 10 + rnd(91);
   const bool w_before_aw = chance(50);
-  const bool coupled = RLW == 0 && chance(50);  // each address pushed with its data
+  const bool coupled = TB_ReqLenWidth == 0 && chance(50);  // each address pushed with its data
   const int b_delay = rnd(20);
   const uint64_t rbase = chance(50) ? 0xFFFF0000ULL : 0x10000ULL;   // 4 GiB below
   const uint64_t wbase = chance(50) ? 0x1FFFF0000ULL : 0x7FFF8000ULL;
@@ -538,7 +529,7 @@ static bool run(uint64_t seed) {
     }
   const size_t nr = rexpect.size(), nw = wdata.size();
 
-  Vasync_mmap* dut = new Vasync_mmap;
+  auto dut = std::make_unique<Dut>();
   auto tick = [&]() { dut->clk = 1; dut->eval(); dut->clk = 0; dut->eval(); };
   dut->clk = 0; dut->rst = 1;
   for (int i = 0; i < 4; ++i) tick();
@@ -564,11 +555,7 @@ static bool run(uint64_t seed) {
   uint64_t aw_addr = 0, ar_addr = 0;
   int aw_len = 0, ar_len = 0, w_last = 0;
   Val w_data;
-  int errors = 0, settle = 0;
-  long cycle = 0;
-  auto fail = [&](const char* what) {
-    if (errors++ < 5) std::printf("seed %llu cycle %ld: %s\n", (unsigned long long)seed, cycle, what);
-  };
+  int settle = 0;
   auto check_burst = [&](uint64_t addr, int len, int size, int burst) {
     if (size != __builtin_ctz(kBytes) || burst != 1 || addr % kBytes) fail("bad burst");
     if ((addr & 0xFFF) + (uint64_t)(len + 1) * kBytes > 4096) fail("burst crosses 4 KiB");
@@ -682,16 +669,7 @@ static bool run(uint64_t seed) {
   if (mem.size() != golden.size()) fail("a write landed off its request");
   for (const auto& p : golden)
     if (mem[p.first] != p.second) { fail("memory differs from the writes"); break; }
-  delete dut;
   return errors == 0;
-}
-
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
-  bool ok = true;
-  for (uint64_t seed = 1; seed <= 8; ++seed) ok = run(seed) && ok;
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
 }
 "#;
 
@@ -700,9 +678,7 @@ fn random_requests_and_stalls_keep_axi_rules_and_data() {
     // A page holds four 256-beat bursts of 32-bit elements, but only
     // 64 beats of 512-bit elements. Exercise both limits under stalls.
     for (data_width, req_len_width, max_burst_len) in [(32, 0, 255), (32, 32, 255), (512, 32, 15)] {
-        let testbench =
-            format!("#define DW {data_width}\n#define RLW {req_len_width}\n{STRESS_TESTBENCH}");
-        run_cosim(
+        run_seeded_cosim(
             "async_mmap",
             &[
                 ("DataWidth", data_width),
@@ -714,7 +690,8 @@ fn random_requests_and_stalls_keep_axi_rules_and_data() {
                 ("ReqLenWidth", req_len_width),
             ],
             &[],
-            &testbench,
+            8,
+            STRESS_TESTBENCH,
         );
     }
 }

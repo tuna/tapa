@@ -15,7 +15,7 @@ mod common;
 use common::graph::{channelized, design, memory_parent, task, typed_mmap_port};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, prepare, rtl_file};
-use common::verilator::{run_cosim, stage_assets};
+use common::verilator::{run_cosim, run_seeded_cosim, stage_assets};
 
 /// An inner crossbar can see neither a request nor downstream readiness
 /// throughout reset. Use declaration initializers to leave the combinational
@@ -209,16 +209,10 @@ const BURST_WORKER: &str = r#"
 /// and read beats of different IDs out of order, each ID's in order, and
 /// may switch ID after any read beat.
 const TESTBENCH: &str = r#"
-#include "Vtop.h"
-#include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <map>
-#include <random>
 #include <vector>
 
-static std::mt19937_64 rng;
-static int rnd(int n) { return (int)(rng() % (uint64_t)n); }
 struct Burst { uint64_t addr; int beats, done; unsigned id; long ready; };
 struct Channel {
   uint64_t base, bytes;
@@ -293,11 +287,10 @@ struct Channel {
     C.r = -1;                                                                  \
   }
 
-static bool run(uint64_t seed) {
-  rng.seed(seed);
+bool Trial::run() {
   int p[5];
   for (int& x : p) x = 20 + rnd(81);
-  Vtop* d = new Vtop;
+  auto d = std::make_unique<Dut>();
   auto tick = [&]() { d->ap_clk = 1; d->eval(); d->ap_clk = 0; d->eval(); };
 #ifdef HMAP
   Channel c0{0x100000, 8192}, c1{0x300000, 8192};
@@ -315,12 +308,10 @@ static bool run(uint64_t seed) {
   // Both empty response buffers must accept a beat before arbitration.
   if (!d->m_axi_mem_BREADY || !d->m_axi_mem_RREADY) {
     std::puts("FAIL: master-side response buffers did not become ready");
-    delete d;
     return false;
   }
 #endif
   d->ap_start = 1;
-  long cycle = 0;
   for (; cycle < 100000 && !d->ap_done; ++cycle) {
 #ifdef HMAP
     DRIVE(m_axi_mem_0_, c0)
@@ -328,28 +319,19 @@ static bool run(uint64_t seed) {
     d->eval();
     TAKE(m_axi_mem_0_, c0)
     TAKE(m_axi_mem_1_, c1)
-    const int errors = c0.errors + c1.errors;
+    errors = c0.errors + c1.errors;
 #else
     DRIVE(m_axi_mem_, c0)
     d->eval();
     TAKE(m_axi_mem_, c0)
-    const int errors = c0.errors;
+    errors = c0.errors;
 #endif
     if (errors) break;
     tick();
   }
   const bool ok = d->ap_done;
   if (!ok) std::printf("FAIL: seed %llu stopped at cycle %ld\n", (unsigned long long)seed, cycle);
-  delete d;
   return ok;
-}
-
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
-  bool ok = true;
-  for (uint64_t seed = 1; seed <= 6; ++seed) ok = run(seed) && ok;
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
 }
 "#;
 
@@ -430,7 +412,7 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
         } else {
             TESTBENCH.to_owned()
         };
-        run_cosim("top", &[], &extra, &testbench);
+        run_seeded_cosim("top", &[], &extra, 6, &testbench);
     }
 }
 

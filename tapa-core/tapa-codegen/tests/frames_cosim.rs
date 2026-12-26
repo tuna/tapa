@@ -11,19 +11,11 @@
 
 mod common;
 
-use common::verilator::run_cosim;
+use common::verilator::{run_cosim, run_seeded_cosim};
 
 const CHANNEL_TESTBENCH: &str = r#"
-#include <verilated.h>
-#include "Vframe_channel.h"
-#include <cstdint>
-#include <cstdio>
-#include <random>
 #include <vector>
 
-static std::mt19937_64 rng;
-static int rnd(int n) { return (int)(rng() % (uint64_t)n); }
-static bool chance(int p) { return rnd(100) < p; }
 static uint32_t value(int frame, int i) { return (uint32_t)(frame * 1000 + i + 1); }
 
 // A frame's element indices, in order or shuffled.
@@ -35,24 +27,19 @@ static std::vector<int> order() {
   return o;
 }
 
-static bool run(uint64_t seed) {
-  rng.seed(seed);
+bool Trial::run() {
   const int frames = 40, pw = 5 + rnd(96), pr = 5 + rnd(96);
-  Vframe_channel* d = new Vframe_channel;
+  auto d = std::make_unique<Dut>();
   auto tick = [&]() { d->clk = 1; d->eval(); d->clk = 0; d->eval(); };
   d->clk = 0; d->reset = 1;
   for (int i = 0; i < 3; ++i) tick();
   d->reset = 0;
-  int wf = 0, wi = 0, rf = 0, ri = 0, errors = 0;
+  int wf = 0, wi = 0, rf = 0, ri = 0;
   bool w_have = false, r_have = false;
   int w_bank = 0, r_bank = 0, inflight = -1;
   std::vector<int> w_order, r_order;
   size_t w_pos = 0, r_pos = 0;
   std::vector<uint32_t> got(TB_FRAME);
-  long cycle = 0;
-  auto fail = [&](const char* what) {
-    if (errors++ < 5) std::printf("seed %llu cycle %ld: %s\n", (unsigned long long)seed, cycle, what);
-  };
   for (; cycle < 100000 && rf < frames; ++cycle) {
     d->w_acquire_read = d->w_buf_ce0 = d->w_buf_we0 = d->w_release_write = d->if_write = 0;
     d->r_acquire_read = d->r_buf_ce0 = d->r_release_write = d->if_read = 0;
@@ -118,16 +105,7 @@ static bool run(uint64_t seed) {
     }
   }
   if (rf < frames) fail("frames did not all arrive");
-  delete d;
   return errors == 0;
-}
-
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
-  bool ok = true;
-  for (uint64_t seed = 1; seed <= 16; ++seed) ok = run(seed) && ok;
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
 }
 "#;
 
@@ -137,11 +115,7 @@ fn a_frame_channel_hands_its_banks_over_in_order() {
     // banks between them.
     for (w_view, r_view) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         let banks = 1 + w_view + r_view;
-        let testbench = format!(
-            "#define TB_FRAME 3\n#define TB_BANKS {banks}\n#define TB_W_VIEW {w_view}\n\
-             #define TB_R_VIEW {r_view}\n{CHANNEL_TESTBENCH}"
-        );
-        run_cosim(
+        run_seeded_cosim(
             "frame_channel",
             &[
                 ("DATA_WIDTH", 32),
@@ -153,7 +127,8 @@ fn a_frame_channel_hands_its_banks_over_in_order() {
                 ("R_VIEW", r_view),
             ],
             &[],
-            &testbench,
+            16,
+            CHANNEL_TESTBENCH,
         );
     }
 }
@@ -230,23 +205,14 @@ endmodule
 ";
 
 const RING_TESTBENCH: &str = r#"
-#include <verilated.h>
-#include "Vring_top.h"
-#include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <map>
-#include <random>
 #include <vector>
 
-static std::mt19937_64 rng;
-static int rnd(int n) { return (int)(rng() % (uint64_t)n); }
-static bool chance(int p) { return rnd(100) < p; }
 static uint32_t value(uint32_t frame, int i) { return frame * 7919 + i * 13 + 1; }
 struct Burst { uint64_t addr; int beats; int done; };
 
-static bool run(uint64_t seed) {
-  rng.seed(seed);
+bool Trial::run() {
   const uint32_t frames = 30;
   // Slots straddling 4 GiB, or not.
   const uint64_t base = chance(50) ? 0x10000 : 0xFFFFFFF0ULL - 4ULL * TB_FRAME * rnd(3);
@@ -256,7 +222,7 @@ static bool run(uint64_t seed) {
     return base + 4ULL * ((uint64_t)(frame % TB_SLOTS) * TB_FRAME + i);
   };
   std::map<uint64_t, uint32_t> mem;
-  Vring_top* d = new Vring_top;
+  auto d = std::make_unique<Dut>();
   auto tick = [&]() { d->clk = 1; d->eval(); d->clk = 0; d->eval(); };
   d->base = base; d->host_frames = 0; d->clk = 0; d->rst = 1;
   for (int i = 0; i < 3; ++i) tick();
@@ -274,11 +240,6 @@ static bool run(uint64_t seed) {
   std::deque<std::pair<uint32_t, int>> w;
   std::deque<int> b;
   bool rvalid = false;
-  int errors = 0;
-  long cycle = 0;
-  auto fail = [&](const char* what) {
-    if (errors++ < 5) std::printf("seed %llu cycle %ld: %s\n", (unsigned long long)seed, cycle, what);
-  };
   for (; cycle < 2000000 && (TB_INPUT ? taken : host) < frames; ++cycle) {
     // The host fills a free slot (input) or takes a written frame (output).
     const uint32_t kernel = d->kernel_frames;
@@ -366,16 +327,7 @@ static bool run(uint64_t seed) {
   }
   if ((TB_INPUT ? taken : host) < frames) fail("frames did not all arrive");
   if (d->kernel_frames != frames) fail("kernel_frames does not count every frame");
-  delete d;
   return errors == 0;
-}
-
-int main(int argc, char** argv) {
-  Verilated::commandArgs(argc, argv);
-  bool ok = true;
-  for (uint64_t seed = 1; seed <= 8; ++seed) ok = run(seed) && ok;
-  std::printf(ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
 }
 "#;
 
@@ -384,11 +336,7 @@ fn a_frame_ring_moves_frames_through_its_slots() {
     // An input ring, and an output ring counting released frames or, before
     // a plain FIFO, released elements.
     for (input, elements) in [(1, 0), (0, 0), (0, 1)] {
-        let testbench = format!(
-            "#define TB_FRAME 5\n#define TB_SLOTS 3\n#define TB_INPUT {input}\n\
-             #define TB_ELEMENTS {elements}\n{RING_TESTBENCH}"
-        );
-        run_cosim(
+        run_seeded_cosim(
             "ring_top",
             &[
                 ("FRAME", 5),
@@ -397,7 +345,8 @@ fn a_frame_ring_moves_frames_through_its_slots() {
                 ("ELEMENTS", elements),
             ],
             &[("ring_top.v", RING_TOP)],
-            &testbench,
+            8,
+            RING_TESTBENCH,
         );
     }
 }

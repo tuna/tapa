@@ -6,6 +6,7 @@
 //! non-fatal, so extra suppressions only silence stderr noise).
 
 use std::ffi::OsString;
+use std::fmt::Write;
 use std::process::Command;
 use tapa_codegen::support_assets::VerilogAssets;
 
@@ -140,6 +141,60 @@ pub fn run_cosim(top: &str, gparams: &[(&str, u32)], extra: &[(&str, &str)], tes
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr),
     );
+}
+
+/// Run every seed even after a failure. The scenario defines `Trial::run`
+/// and owns its traffic, handshake checks and expected results.
+pub fn run_seeded_cosim(
+    top: &str,
+    gparams: &[(&str, u32)],
+    extra: &[(&str, &str)],
+    seeds: u32,
+    scenario: &str,
+) {
+    const DRIVER: &str = r#"
+#include <verilated.h>
+#include <cstdint>
+#include <cstdio>
+#include <random>
+#include <memory>
+
+static std::mt19937_64 rng;
+inline int rnd(int n) { return (int)(rng() % (uint64_t)n); }
+inline bool chance(int pct) { return rnd(100) < pct; }
+
+struct Trial {
+  uint64_t seed;
+  long cycle = 0;
+  int errors = 0;
+
+  void fail(const char* what) {
+    if (errors++ < 5) std::printf("seed %llu cycle %ld: %s\n", (unsigned long long)seed, cycle, what);
+  }
+
+  bool run();
+};
+
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv);
+  bool ok = true;
+  for (uint64_t seed = 1; seed <= kSeeds; ++seed) {
+    rng.seed(seed);
+    ok = Trial{seed}.run() && ok;
+  }
+  std::printf(ok ? "PASS\n" : "FAIL\n");
+  return ok ? 0 : 1;
+}
+"#;
+    // The C++ oracle and the Verilog instance use the same parameter values.
+    let mut testbench = format!(
+        "#include \"V{top}.h\"\nusing Dut = V{top};\nconstexpr unsigned kSeeds = {seeds};\n{DRIVER}\n"
+    );
+    for (name, value) in gparams {
+        writeln!(testbench, "constexpr auto TB_{name} = {value};").unwrap();
+    }
+    testbench.push_str(scenario);
+    run_cosim(top, gparams, extra, &testbench);
 }
 
 /// Drive all FIFO-compatible primitives from the same reset state. Each
