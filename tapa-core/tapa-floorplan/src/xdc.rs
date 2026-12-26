@@ -606,6 +606,7 @@ if {{${variable} ne ""}} {{
 mod tests {
     use super::*;
     use crate::device::select::select_device;
+    use tapa_ir::floorplan::Slot;
     use tapa_ir::{
         async_mmap_bridge_instance_name, control_pipeline_instance_name,
         local_controller_instance_name, Area, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank,
@@ -618,16 +619,32 @@ mod tests {
         CellQuery::Pblock("PB").pattern(path).to_string()
     }
 
-    fn pipeline_head_regex(instance: &str) -> String {
-        format!("^(.*/)?{instance}/TAPA_HS_HEAD(_GATE)?(/.*)?$")
-    }
-
     fn pipeline_body_regex(instance: &str, index: usize) -> String {
         format!(r"^(.*/)?{instance}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG(/.*)?$")
     }
 
-    fn pipeline_tail_regex(instance: &str) -> String {
-        format!("^(.*/)?{instance}/TAPA_HS_TAIL(/.*)?$")
+    fn slot_section(xdc: &str, (x, y): Slot) -> &str {
+        pblock_section(xdc, &format!("SLOT_X{x}Y{y}_TO_SLOT_X{x}Y{y}"))
+    }
+
+    /// Check each stage against an independent placement and the diagnostic
+    /// attached to that exact cell query, including zero-body pipelines.
+    fn assert_pipeline(xdc: &str, instance: &str, description: &str, slots: &[Slot]) {
+        let [head, body @ .., tail] = slots else {
+            panic!("expected Head and Tail")
+        };
+        let check = |slot, pattern: String, label: &str| {
+            let section = cell_constraint_section(slot_section(xdc, slot), &pattern);
+            assert_missing_cell_is_fatal(section, &format!("{description} {label}"));
+        };
+        let first = format!("^(.*/)?{instance}/TAPA_HS_HEAD(_GATE)?(/.*)?$");
+        let last = format!("^(.*/)?{instance}/TAPA_HS_TAIL(/.*)?$");
+        check(*head, first, "Head");
+        for (i, &slot) in body.iter().enumerate() {
+            check(slot, pipeline_body_regex(instance, i), &format!("Body {i}"));
+        }
+        check(*tail, last, "Tail");
+        assert!(!xdc.contains("TAPA floorplan WARNING"), "{xdc}");
     }
 
     #[test]
@@ -1131,40 +1148,17 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
 
-        let source = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
-        assert!(
-            source.contains(&pipeline_head_regex("fifo_0_fifo")),
-            "{source}"
+        assert_pipeline(
+            &xdc,
+            "fifo_0_fifo",
+            "fifo_0",
+            &[(0, 0), (0, 0), (1, 0), (1, 1)],
         );
-        assert!(
-            source.contains(&pipeline_body_regex("fifo_0_fifo", 0)),
-            "{source}"
-        );
-
-        let middle = pblock_section(&xdc, "SLOT_X1Y0_TO_SLOT_X1Y0");
-        assert!(
-            middle.contains(&pipeline_body_regex("fifo_0_fifo", 1)),
-            "{middle}"
-        );
-
-        let destination = pblock_section(&xdc, "SLOT_X1Y1_TO_SLOT_X1Y1");
-        assert!(
-            destination.contains(&pipeline_tail_regex("fifo_0_fifo")),
-            "{destination}"
-        );
-        assert!(destination.contains(&cell_name_regex("consumer_0")));
+        assert!(slot_section(&xdc, (1, 1)).contains(&cell_name_regex("consumer_0")));
         assert!(
             !xdc.contains(&cell_name_regex("fifo_0")),
             "the crossing's monolithic parent must not receive a placement constraint:\n{xdc}"
         );
-        for description in [
-            "fifo_0 Head",
-            "fifo_0 Body 0",
-            "fifo_0 Body 1",
-            "fifo_0 Tail",
-        ] {
-            assert_missing_cell_is_fatal(&xdc, description);
-        }
     }
 
     #[test]
@@ -1180,13 +1174,11 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
 
-        assert!(
-            xdc.contains(&pipeline_head_regex("fifo_adjacent_fifo")),
-            "{xdc}"
-        );
-        assert!(
-            xdc.contains(&pipeline_tail_regex("fifo_adjacent_fifo")),
-            "{xdc}"
+        assert_pipeline(
+            &xdc,
+            "fifo_adjacent_fifo",
+            "fifo_adjacent",
+            &[(0, 0), (0, 1)],
         );
         assert!(!xdc.contains("TAPA_HS_BODY\\["), "{xdc}");
     }
@@ -1279,21 +1271,15 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
 
-        let bank = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
-        assert!(bank.contains(&pipeline_head_regex(&pipeline)), "{bank}");
-        assert!(bank.contains(&pipeline_body_regex(&pipeline, 0)), "{bank}");
-        let child = pblock_section(&xdc, "SLOT_X1Y0_TO_SLOT_X1Y0");
-        assert!(
-            child.contains(&pipeline_body_regex(&pipeline, 1)),
-            "{child}"
+        assert_pipeline(
+            &xdc,
+            &pipeline,
+            &description,
+            &[(0, 0), (0, 0), (1, 0), (1, 0)],
         );
-        assert!(child.contains(&pipeline_tail_regex(&pipeline)), "{child}");
+        let child = slot_section(&xdc, (1, 0));
         assert!(child.contains(&cell_name_regex(&bridge)), "{child}");
         assert_missing_cell_is_fatal(&xdc, &bridge);
-
-        for stage in ["Head", "Body 0", "Body 1", "Tail"] {
-            assert_missing_cell_is_fatal(&xdc, &format!("{description} {stage}"));
-        }
     }
 
     #[test]
@@ -1321,34 +1307,20 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
 
-        let source = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
-        assert!(source.contains(&cell_name_regex(global)), "{source}");
-        assert!(
-            source.contains(&cell_name_regex("control_s_axi_U")),
-            "{source}"
+        assert_pipeline(
+            &xdc,
+            &pipeline,
+            "worker#0 launch",
+            &[(0, 0), (0, 1), (0, 2)],
         );
-        assert!(source.contains(&pipeline_head_regex(&pipeline)), "{source}");
-        let body = pblock_section(&xdc, "SLOT_X0Y1_TO_SLOT_X0Y1");
-        assert!(body.contains(&pipeline_body_regex(&pipeline, 0)), "{body}");
-        let destination = pblock_section(&xdc, "SLOT_X0Y2_TO_SLOT_X0Y2");
-        assert!(
-            destination.contains(&cell_name_regex(&local)),
-            "{destination}"
-        );
-        assert!(
-            destination.contains(&pipeline_tail_regex(&pipeline)),
-            "{destination}"
-        );
-
-        for expected in [
-            global,
-            "control_s_axi_U",
-            local.as_str(),
-            "worker#0 launch Head",
-            "worker#0 launch Body 0",
-            "worker#0 launch Tail",
+        for (slot, name) in [
+            ((0, 0), global),
+            ((0, 0), "control_s_axi_U"),
+            ((0, 2), local.as_str()),
         ] {
-            assert_missing_cell_is_fatal(&xdc, expected);
+            let section = slot_section(&xdc, slot);
+            assert!(section.contains(&cell_name_regex(name)), "{section}");
+            assert_missing_cell_is_fatal(&xdc, name);
         }
     }
 
@@ -1492,7 +1464,10 @@ if {[llength $tapa_reset_nets]} {
     }
 
     fn cell_constraint_section<'a>(xdc: &'a str, pattern: &str) -> &'a str {
-        let start = xdc.find(pattern).expect("cell match exists");
+        let at = xdc
+            .find(pattern)
+            .unwrap_or_else(|| panic!("missing `{pattern}` in:\n{xdc}"));
+        let start = xdc[..at].rfind('\n').map_or(0, |i| i + 1);
         let rest = &xdc[start..];
         let end = rest
             .find("\nadd_cells_to_pblock ")
