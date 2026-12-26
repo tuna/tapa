@@ -330,10 +330,31 @@ class basic_stream {
   std::shared_ptr<base_queue<T>> queue;
 };
 
-template <typename View>
-inline constexpr bool is_stream_array = false;
+// The formal port gives the direction and queue count. A frame uses one
+// queue like an element, but even a one-lane array has a slice cursor.
+template <typename V>
+struct stream_port : std::false_type {
+  static constexpr uint64_t lanes = 0;
+  static constexpr bool array = false;
+};
+
+template <typename T, bool Reads, bool Array = false, uint64_t Lanes = 1>
+struct stream_direction : std::true_type {
+  using element_type = T;
+  static constexpr bool reads = Reads;
+  static constexpr uint64_t lanes = Lanes;
+  static constexpr bool array = Array;
+};
+
+template <typename T>
+struct stream_port<istream<T>> : stream_direction<T, true> {};
+template <typename T>
+struct stream_port<ostream<T>> : stream_direction<T, false> {};
+template <typename T, uint64_t N, bool Writes>
+struct stream_port<frame_port<T, N, Writes>> : stream_direction<T, !Writes> {};
 template <typename T, uint64_t S, bool Reads>
-inline constexpr bool is_stream_array<stream_array<T, S, Reads>> = true;
+struct stream_port<stream_array<T, S, Reads>>
+    : stream_direction<T, Reads, true, S> {};
 
 // A slice borrows the same channels as the original array. Keep its bounds
 // with the view, so a nested slice never copies a vector of channel handles.
@@ -364,16 +385,17 @@ class basic_streams {
   friend struct stream_accessor;
 
   template <typename View>
-  View select(uint64_t& pos, bool reads, bool slice) const {
-    const char* direction = reads ? "istream" : "ostream";
-    if constexpr (is_stream_array<View>) {
+  View select(uint64_t& pos, bool slice) const {
+    using Port = stream_port<View>;
+    const auto at =
+        take(pos, Port::lanes, Port::reads ? "istream" : "ostream", slice);
+    if constexpr (Port::array) {
       View result;
-      result.begin_ = take(pos, View::length, direction, slice);
-      result.size_ = View::length;
+      result.begin_ = at;
+      result.size_ = Port::lanes;
       result.channels_ = channels_;
       return result;
     } else {
-      const auto at = take(pos, 1, direction, slice);
       return channels_->refs[at];
     }
   }
@@ -827,7 +849,7 @@ struct stream_access {
   // consume a token nor require an unused handle to have a queue.
   template <typename View>
   static void begin_software(const View& view) {
-    if constexpr (is_stream_array<View>) {
+    if constexpr (stream_port<View>::array) {
       if (!view.channels_) return;
       for (uint64_t i = 0; i < view.size_; ++i)
         begin_software(view.channels_->refs[view.begin_ + i]);
@@ -861,10 +883,18 @@ struct stream_access {
     return {task_reads, CHECK_NOTNULL(stream.queue)};
   }
 
-  // Borrow the checked backing lane only until the use owns its queue.
-  template <typename T>
-  static stream_use lane(const basic_streams<T>& view, int i, bool reads) {
-    return use(view[i], reads);
+  // Borrow the queues of a formal port in argument order. A top-level
+  // binding may still be the concrete stream or array supplied by the host.
+  template <typename View, typename Arg, typename Fn>
+  static void queues(const Arg& arg, Fn fn) {
+    using Port = stream_port<View>;
+    auto visit = [&](const auto& stream) { fn(CHECK_NOTNULL(stream.queue)); };
+    if constexpr (Port::array) {
+      const basic_streams<typename Port::element_type>& lanes = arg;
+      for (uint64_t i = 0; i < Port::lanes; ++i) visit(lanes[i]);
+    } else {
+      visit(arg);
+    }
   }
 };
 
@@ -917,36 +947,6 @@ struct stream_factory {
   }
 };
 
-// Direction belongs to the formal port. A frame view touches the same
-// queue as an element view, and each lane of a bundle has that direction.
-template <typename V>
-struct stream_port : std::false_type {};
-
-template <typename T, bool Reads>
-struct stream_direction : std::true_type {
-  using element_type = T;
-  static constexpr bool reads = Reads;
-
-  template <typename View, typename Fn>
-  static void visit(const View& view, Fn fn) {
-    if constexpr (is_stream_array<View>) {
-      for (uint64_t i = 0; i < View::length; ++i)
-        fn(stream_access::lane(view, i, Reads));
-    } else {
-      fn(stream_access::use<T>(view, Reads));
-    }
-  }
-};
-
-template <typename T>
-struct stream_port<istream<T>> : stream_direction<T, true> {};
-template <typename T>
-struct stream_port<ostream<T>> : stream_direction<T, false> {};
-template <typename T, uint64_t N, bool Writes>
-struct stream_port<frame_port<T, N, Writes>> : stream_direction<T, !Writes> {};
-template <typename T, uint64_t S, bool Reads>
-struct stream_port<stream_array<T, S, Reads>> : stream_direction<T, Reads> {};
-
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.
 template <typename View, typename Arg>
@@ -966,8 +966,7 @@ struct stream_accessor {
       static_assert(std::is_base_of_v<Direction, A>,
                     "array and stream port directions must agree");
       Direction& side = arg;
-      return side.template select<View>(side.next_, Port::reads,
-                                        stream_port<A>::value);
+      return side.template select<View>(side.next_, stream_port<A>::array);
     } else {
       return arg;
     }
@@ -976,9 +975,9 @@ struct stream_accessor {
   // Any simulation depth: HLS streams reach frt_path, which rejects them.
   template <typename Instance>
   static void access(Instance& instance, int& idx, Arg&& arg) {
-    Port::visit(access(std::forward<Arg>(arg)), [&](stream_use use) {
-      instance.SetStreamArg(idx++, std::move(use.queue));
-    });
+    stream_access::queues<View>(
+        access(std::forward<Arg>(arg)),
+        [&](auto queue) { instance.SetStreamArg(idx++, std::move(queue)); });
   }
 };
 

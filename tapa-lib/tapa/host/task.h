@@ -235,8 +235,9 @@ void record_argument(recorded_invoke& invoke, size_t param_count, size_t param,
           return true;
         };
   } else if constexpr (stream_port<T>::value) {
-    stream_port<T>::visit(
-        value, [&](stream_use use) { invoke.uses.push_back(std::move(use)); });
+    stream_access::queues<T>(value, [&](auto queue) {
+      invoke.uses.push_back({stream_port<T>::reads, std::move(queue)});
+    });
   }
 }
 
@@ -307,11 +308,11 @@ template <typename Param, typename Arg>
 struct top_argument {
   using View = std::decay_t<Param>;
   using Object = std::decay_t<Arg>;
-  using Input = std::conditional_t<is_stream_array<View>, Object, Arg&&>;
+  using Input = std::conditional_t<stream_port<View>::array, Object, Arg&&>;
 
   template <typename Actual>
   static decltype(auto) from_start(Actual&& arg) {
-    if constexpr (is_stream_array<View>)
+    if constexpr (stream_port<View>::array)
       return accessor<Param, Actual>::from_start(std::forward<Actual>(arg));
     else
       return std::forward<Actual>(arg);  // retain buffer access tags
@@ -335,15 +336,11 @@ struct top_argument {
   // is a private copy of a stream array.
   static Param recorded(size_t index, plio_bindings& plios, Arg& arg) {
     if constexpr (is_tapa_stream<Object>::value) {
-      const auto port = plios.ports.find(index);
-      if (port != plios.ports.end()) {
+      if (plios.ports.count(index)) {
         auto substitute = std::make_shared<Object>();
-        if constexpr (is_stream_array<View>) {
-          for (size_t i = 0; i < View::length; ++i)
-            (*substitute)[i].set_name(plios.ports.at(index + i)->name);
-        } else {
-          substitute->set_name(port->second->name);
-        }
+        stream_access::queues<View>(*substitute, [&](const auto& queue) {
+          queue->set_name(plios.ports.at(index++)->name);
+        });
         plios.substitutes.push_back(substitute);
         return *substitute;
       }
@@ -445,6 +442,8 @@ struct invoker {
                   std::vector<recorded_invoke>* recording) && {
       if (!recording) return submit(detach, std::move(*this), &slot);
       recorded_invoke invoke{detach, {}, {}, {}};
+      invoke.uses.reserve(
+          (size_t{} + ... + stream_port<std::decay_t<param<Is>>>::lanes));
       (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(values)), ...);
       invoke.functor = std::move(*this);
       recording->push_back(std::move(invoke));
