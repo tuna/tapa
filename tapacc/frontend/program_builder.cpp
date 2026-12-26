@@ -308,11 +308,6 @@ void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
   TuIndex(*this, ctx, tree_writer_->Index(files), /*index=*/true, check);
 }
 
-void ProgramBuilder::SetTaskTargets(
-    std::map<std::string, SynthTarget> targets) {
-  task_targets_ = std::move(targets);
-}
-
 void ProgramBuilder::ApplyTaskAnnotations() {
   for (auto& [key, spec] : functions_) {
     // A specialization may inherit attributes from just one redeclaration.
@@ -510,7 +505,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   return true;
 }
 
-bool ProgramBuilder::MergeAndDiscover() {
+bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   // Generated wrappers and movers share the source functions' namespace.
   // Reserve their guards in canonical order, before choosing any TU owner.
   TaskGuards guards;
@@ -525,10 +520,10 @@ bool ProgramBuilder::MergeAndDiscover() {
   for (auto& [key, def] : functions_) {
     if (!def.tu || def.internal) continue;
     if (def.is_template_spec) def.name = generated(def.name);
-    if (task_targets_.empty()) continue;
+    if (targets.empty()) continue;
     // Keep every requested spelling, even when a later TU disagrees.
     const auto bind = [&, task = &def](const std::string& name) {
-      if (task_targets_.count(name)) mapped[name].insert(task);
+      if (targets.count(name)) mapped[name].insert(task);
     };
     bind(def.name);
     bind(def.plain_name);
@@ -537,7 +532,7 @@ bool ProgramBuilder::MergeAndDiscover() {
   }
   // A mapping overrides source annotations. Preserve map order when
   // several spellings select the same definition.
-  for (const auto& [name, target] : task_targets_) {
+  for (const auto& [name, target] : targets) {
     const auto& matches = mapped[name];
     if (matches.empty())
       return Fail("--target maps '" + name +

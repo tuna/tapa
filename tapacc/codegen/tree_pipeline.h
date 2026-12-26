@@ -83,13 +83,13 @@ TreePipelineRun RunTreePipeline(
     const std::string& out_root = {},
     const std::vector<std::string>& args = {"-std=c++17"},
     const clang::tooling::FileContentMappings& virtual_files = {},
-    std::map<std::string, SynthTarget> task_targets = {},
+    const TaskTargets& task_targets = {},
     FlowTarget flow = FlowTarget::kXilinxHls);
 
 // Analyze one virtual /proj/src/<name>.cpp with the production pipeline.
 TreePipelineRun Analyze(const std::string& name, const std::string& code,
                         const std::string& top = "Top",
-                        std::map<std::string, SynthTarget> targets = {},
+                        const TaskTargets& targets = {},
                         FlowTarget flow = FlowTarget::kXilinxHls);
 
 // Run one source file and return its entire rewritten text.

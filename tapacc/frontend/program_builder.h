@@ -30,6 +30,8 @@ struct TokenRecording;
 class EditSink;
 class TreeWriter;
 
+using TaskTargets = std::map<std::string, SynthTarget>;
+
 // Builds one merged task graph out of any number of translation units, in two
 // passes over the same file list (each ClangTool action owns its ASTContext,
 // so AST nodes never survive their TU):
@@ -86,14 +88,11 @@ class ProgramBuilder {
   void IndexTu(clang::ASTContext& ctx, const std::vector<IncludeDirective>& log,
                CallCheck check = nullptr);
 
-  // Per-task target mappings (`--task-target NAME:T`), applied over the
-  // sightings' attributes at the start of MergeAndDiscover.
-  void SetTaskTargets(std::map<std::string, SynthTarget> targets);
-
   // Merge + discovery. Returns false (and fills `errors()`) on a violated
   // merge rule; the caller must not run pass 2 afterwards. It also puts
   // the subtree of every AI Engine upper task on the AI Engine.
-  bool MergeAndDiscover();
+  // Command-line targets override annotations on the merged declarations.
+  bool MergeAndDiscover(const TaskTargets& targets = {});
 
   // Pass 2. Apply one guarded rewrite while this TU's include log and
   // optional recording of expanded tokens and directives are alive.
@@ -328,7 +327,6 @@ class ProgramBuilder {
   class StreamCloses;
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
-  std::map<std::string, SynthTarget> task_targets_;
   // Leaked-attribute spellings already reported this run ("file:name"), so a
   // shared header's leak is diagnosed once no matter how many TUs render it.
   std::set<std::string> reported_leaks_;

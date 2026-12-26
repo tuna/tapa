@@ -5,9 +5,7 @@
 // checked by //tapa-core:tapacc_conformance_test.
 
 #include <iostream>
-#include <map>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "clang/Tooling/CommonOptionsParser.h"
@@ -75,7 +73,7 @@ int main(int argc, const char** argv) {
   }
   const std::vector<std::string>& sources = parser->getSourcePathList();
 
-  std::map<std::string, SynthTarget> task_targets;
+  TaskTargets task_targets;
   for (const std::string& mapping : g_task_targets) {
     const size_t colon = mapping.rfind(':');
     const std::string task = mapping.substr(0, colon);
@@ -93,10 +91,9 @@ int main(int argc, const char** argv) {
   }
   ProgramBuilder builder(g_top.getValue(), g_target.getValue(),
                          {g_emit_dir.getValue(), sources});
-  builder.SetTaskTargets(std::move(task_targets));
   int status = 0;
   BuilderAction action(builder, /*vendor_scan=*/!g_no_vendor_scan);
-  const auto graph = action.Run([&](auto& factory) {
+  const auto graph = action.Run(task_targets, [&](auto& factory) {
     clang::tooling::ClangTool tool(parser->getCompilations(), sources);
     status = tool.run(&factory);
     return status == 0;

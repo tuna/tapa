@@ -51,11 +51,10 @@ constexpr char kVadd[] = R"cpp(
 )cpp";
 
 TreePipelineRun Analyze(const std::string& name, const std::string& code,
-                        const std::string& top,
-                        std::map<std::string, SynthTarget> targets,
+                        const std::string& top, const TaskTargets& targets,
                         FlowTarget flow) {
   return RunTreePipeline({{"/proj/src/" + name + ".cpp", code}}, top, {},
-                         {"-std=c++17"}, {}, std::move(targets), flow);
+                         {"-std=c++17"}, {}, targets, flow);
 }
 
 std::string Rewrite(const std::string& name, const std::string& code,
@@ -95,19 +94,18 @@ TreePipelineRun RunTreePipeline(
     const std::vector<VirtualTu>& tus, const std::string& top,
     const std::string& out_root, const std::vector<std::string>& args,
     const clang::tooling::FileContentMappings& virtual_files,
-    std::map<std::string, SynthTarget> task_targets, FlowTarget flow) {
+    const TaskTargets& task_targets, FlowTarget flow) {
   std::vector<std::string> main_files;
   main_files.reserve(tus.size());
   for (const VirtualTu& tu : tus) main_files.push_back(tu.path);
   CollectingDiagConsumer diags;
   const auto root = TempRoot(out_root);
   ProgramBuilder builder(top, flow, TreeConfig{root, std::move(main_files)});
-  builder.SetTaskTargets(std::move(task_targets));
 
   // The stub declarations ride in front of each TU's own text; virtual
   // header files stand alone so several TUs can sight one shared header.
   BuilderAction action(builder, /*vendor_scan=*/false, &diags);
-  auto graph = action.Run([&](auto& factory) {
+  auto graph = action.Run(task_targets, [&](auto& factory) {
     for (const VirtualTu& tu : tus) {
       clang::tooling::runToolOnCodeWithArgs(
           factory.create(), std::string(kTapaStubDecls) + "\n" + tu.code,

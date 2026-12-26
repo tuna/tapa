@@ -30,9 +30,11 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
         diags_(diags) {}
 
   std::optional<std::string> Run(
+      const TaskTargets& targets,
       llvm::function_ref<bool(clang::tooling::FrontendActionFactory&)> run) {
     auto factory = clang::tooling::newFrontendActionFactory(this, this);
-    if (!run(*factory) || !builder_.MergeAndDiscover()) return std::nullopt;
+    if (!run(*factory) || !builder_.MergeAndDiscover(targets))
+      return std::nullopt;
     phase_ = SourcePass::kRewrite;
     if (!run(*factory)) return std::nullopt;
     return builder_.Emit();
