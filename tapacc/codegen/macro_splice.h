@@ -70,6 +70,17 @@ class TokenRecorder {
   std::optional<TokenRecording> recording_;
 };
 
+// Token order belongs to a translation unit, including in macro expansions.
+struct TokenView : llvm::ArrayRef<clang::syntax::Token> {
+  const clang::SourceManager& sm;
+  size_t SlotAt(clang::SourceLocation loc) const;
+  // Require an exact anchor. A location in a gap has no token.
+  size_t IndexAt(clang::SourceLocation loc) const {
+    const auto i = SlotAt(loc);
+    return i < size() && (*this)[i].location() == loc ? i : size();
+  }
+};
+
 enum class SpliceEdit { kBefore, kAfter, kReplace };
 
 // One invocation under splice: the recorded expanded tokens with an edit
@@ -92,7 +103,7 @@ class ExpansionSplice {
   bool Apply(SpliceEdit edit, clang::SourceRange range, llvm::StringRef text,
              std::string* why);
 
-  llvm::ArrayRef<clang::syntax::Token> tokens() const { return tokens_; }
+  TokenView tokens() const { return tokens_; }
 
   std::string Render() const;
 
@@ -102,10 +113,8 @@ class ExpansionSplice {
   void KeepPragma(clang::SourceLocation loc, llvm::StringRef text);
 
  private:
-  size_t SlotAt(clang::SourceLocation loc) const;
-  const clang::SourceManager& sm_;
   clang::CharSourceRange invocation_;
-  llvm::ArrayRef<clang::syntax::Token> tokens_;
+  TokenView tokens_;
   std::vector<std::string> slots_;
   std::map<size_t, std::string> pragmas_;
   llvm::SmallVector<bool, 8> replaced_;

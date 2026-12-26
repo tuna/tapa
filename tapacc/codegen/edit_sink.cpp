@@ -296,21 +296,20 @@ bool EditSink::ViaSplice(SpliceEdit edit, clang::SourceRange range,
   return true;
 }
 
-llvm::ArrayRef<clang::syntax::Token> EditSink::TokensAt(
-    clang::SourceLocation loc, bool expanded) {
+TokenView EditSink::TokensAt(clang::SourceLocation loc, bool expanded) {
+  const auto& sm = getSourceMgr();
   if (expanded && splices_)
-    return splices_->recording().tokens.expandedTokens();
+    return {splices_->recording().tokens.expandedTokens(), sm};
   if (loc.isMacroID()) {
     if (auto* splice = MacroSide(loc)) return splice->tokens();
-    return {};
+    return {{}, sm};
   }
-  const auto file = getSourceMgr().getFileID(loc);
-  if (splices_) return splices_->recording().tokens.spelledTokens(file);
+  const auto file = sm.getFileID(loc);
+  if (splices_) return {splices_->recording().tokens.spelledTokens(file), sm};
   // A run without a preprocessor recording still edits file source.
   auto [it, inserted] = unrecorded_.try_emplace(file);
-  if (inserted)
-    it->second = clang::syntax::tokenize(file, getSourceMgr(), getLangOpts());
-  return it->second;
+  if (inserted) it->second = clang::syntax::tokenize(file, sm, getLangOpts());
+  return {it->second, sm};
 }
 
 bool EditSink::Finish(clang::SourceLocation begin, unsigned length,

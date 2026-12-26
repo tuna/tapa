@@ -202,29 +202,17 @@ void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
 
 namespace {
 
-size_t TokenIndex(const clang::SourceManager& sm,
-                  llvm::ArrayRef<clang::syntax::Token> tokens,
-                  clang::SourceLocation loc) {
-  const auto* it = std::lower_bound(
-      tokens.begin(), tokens.end(), loc, [&](const auto& t, auto l) {
-        return sm.isBeforeInTranslationUnit(t.location(), l);
-      });
-  return it != tokens.end() && it->location() == loc ? it - tokens.begin()
-                                                     : tokens.size();
-}
-
 // In [[using tapa: ...]] Clang can anchor an attribute at the namespace
 // or the name. Find the expanded keyword even when a macro spells it.
 clang::SourceLocation AttributePrefix(clang::SourceLocation loc,
                                       EditSink& edits) {
-  const auto& sm = edits.getSourceMgr();
   const auto tokens = edits.TokensAt(loc, /*expanded=*/true);
-  auto index = TokenIndex(sm, tokens, loc);
+  auto index = tokens.IndexAt(loc);
   if (index == tokens.size()) return loc;
   if (index >= 3 && tokens[index - 1].kind() == clang::tok::colon) index -= 2;
   if (!index || tokens[index - 1].kind() != clang::tok::kw_using) return loc;
   const auto prefix = tokens[index - 1].location();
-  return loc.isFileID() ? sm.getExpansionLoc(prefix) : prefix;
+  return loc.isFileID() ? tokens.sm.getExpansionLoc(prefix) : prefix;
 }
 
 }  // namespace
@@ -234,7 +222,7 @@ clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
   const auto begin = attr.getRange().getBegin();
   if (!begin.isFileID() || !attr.isStandardAttributeSyntax()) return begin;
   const auto tokens = edits.TokensAt(begin);
-  size_t i = TokenIndex(edits.getSourceMgr(), tokens, begin);
+  size_t i = tokens.IndexAt(begin);
   if (i == tokens.size()) return begin;
   // Skip paired brackets inside arguments to earlier attributes in the list.
   unsigned depth = 0;
@@ -252,15 +240,14 @@ clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
 void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
                           bool has_previous, EditSink& edits) {
   namespace tok = clang::tok;
-  const auto& sm = edits.getSourceMgr();
   const auto loc = decl->getParamDecl(index)->getBeginLoc();
   const auto tokens = edits.TokensAt(loc, /*expanded=*/true);
   // The separator precedes the next declarator and any attributes on it.
   // Start at the AST anchor so commas in types and defaults never count.
   const auto boundary = [&](unsigned i) {
     if (i == decl->getNumParams())
-      return TokenIndex(sm, tokens, decl->getFunctionTypeLoc().getRParenLoc());
-    auto at = TokenIndex(sm, tokens, decl->getParamDecl(i)->getBeginLoc());
+      return tokens.IndexAt(decl->getFunctionTypeLoc().getRParenLoc());
+    auto at = tokens.IndexAt(decl->getParamDecl(i)->getBeginLoc());
     if (at == tokens.size()) return at;
     unsigned depth = 0;
     while (at > 0) {
@@ -291,11 +278,11 @@ void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
 
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits) {
   if (!func->isInlineSpecified()) return;
-  const auto& sm = edits.getSourceMgr();
   const auto tokens = edits.TokensAt(func->getBeginLoc(), /*expanded=*/true);
-  const auto start = TokenIndex(sm, tokens, func->getBeginLoc());
+  const auto start = tokens.IndexAt(func->getBeginLoc());
   for (const auto& token : tokens.drop_front(start)) {
-    if (!sm.isBeforeInTranslationUnit(token.location(), func->getLocation()))
+    if (!tokens.sm.isBeforeInTranslationUnit(token.location(),
+                                             func->getLocation()))
       break;
     if (token.kind() != clang::tok::kw_inline) continue;
     edits.RemoveText(clang::SourceRange(token.location()));
@@ -319,10 +306,8 @@ void RemoveLoweredAttrs(EditSink& edits,
     const auto range = ranges[i];
     const auto tokens = edits.TokensAt(range.getBegin());
     if (tokens.empty()) continue;
-    const auto index = [&](clang::SourceLocation loc) {
-      return TokenIndex(sm, tokens, loc);
-    };
-    size_t first = index(range.getBegin()), last = index(range.getEnd());
+    size_t first = tokens.IndexAt(range.getBegin()),
+           last = tokens.IndexAt(range.getEnd());
     if (first > last || last == tokens.size()) {
       edits.RemoveText(range);  // report a range crossing an expansion boundary
       continue;
@@ -331,12 +316,12 @@ void RemoveLoweredAttrs(EditSink& edits,
     // several AST ranges can also start at the same namespace token.
     // Consume their union once, within this file or macro invocation.
     while (i + 1 < ranges.size()) {
-      const auto next = index(ranges[i + 1].getBegin());
+      const auto next = tokens.IndexAt(ranges[i + 1].getBegin());
       if (next == tokens.size() ||
           (next > last &&
            (next != last + 2 || tokens[last + 1].kind() != tok::comma)))
         break;
-      const auto end = index(ranges[i + 1].getEnd());
+      const auto end = tokens.IndexAt(ranges[i + 1].getEnd());
       if (end == tokens.size()) break;
       ++i;
       last = std::max(last, end);
@@ -348,7 +333,8 @@ void RemoveLoweredAttrs(EditSink& edits,
       if (tokens[first + 1].kind() == tok::colon) first += 2;
     } else {
       // Own the prefix only within the current file or expansion.
-      first = std::min(first, index(AttributePrefix(range.getBegin(), edits)));
+      first = std::min(
+          first, tokens.IndexAt(AttributePrefix(range.getBegin(), edits)));
       if (comma) ++last;
     }
     if (first > 0 && tokens[first - 1].kind() == tok::comma) {

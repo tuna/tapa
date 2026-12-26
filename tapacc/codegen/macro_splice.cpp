@@ -1,12 +1,12 @@
 #include "macro_splice.h"
 
-#include <algorithm>
 #include <utility>
 
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/iterator_range.h"
 
 namespace tapa::cc {
@@ -96,20 +96,18 @@ const TokenRecording& TokenRecorder::Consume() {
 ExpansionSplice::ExpansionSplice(const clang::SourceManager& sm,
                                  clang::CharSourceRange invocation,
                                  llvm::ArrayRef<clang::syntax::Token> tokens)
-    : sm_(sm),
-      invocation_(invocation),
-      tokens_(tokens),
+    : invocation_(invocation),
+      tokens_{tokens, sm},
       slots_(tokens.size() + 1),
       replaced_(tokens.size(), false) {}
 
 // The gap before the first token at or after loc, or the trailing gap.
-size_t ExpansionSplice::SlotAt(clang::SourceLocation loc) const {
-  if (tokens_.empty()) return 0;
-  const auto* it = std::lower_bound(
-      tokens_.begin(), tokens_.end(), loc, [&](const auto& token, auto anchor) {
-        return sm_.isBeforeInTranslationUnit(token.location(), anchor);
-      });
-  return it - tokens_.begin();
+size_t TokenView::SlotAt(clang::SourceLocation loc) const {
+  if (empty()) return 0;
+  const auto before = [&](const auto& token, auto anchor) {
+    return sm.isBeforeInTranslationUnit(token.location(), anchor);
+  };
+  return llvm::lower_bound(*this, loc, before) - begin();
 }
 
 bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
@@ -119,9 +117,9 @@ bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
   // gap. Reject edits outside the expansion instead of clamping them.
   const auto boundary = [&](clang::SourceLocation loc,
                             bool after) -> std::optional<size_t> {
-    const size_t at = SlotAt(loc);
+    const size_t at = tokens_.SlotAt(loc);
     if (at == tokens_.size() ||
-        sm_.isBeforeInTranslationUnit(loc, tokens_.front().location()))
+        tokens_.sm.isBeforeInTranslationUnit(loc, tokens_.front().location()))
       return std::nullopt;
     if (after && tokens_[at].location() == loc) return at + 1;
     if (after && at == 0) return std::nullopt;
@@ -155,7 +153,7 @@ void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
     if (c == '"' || c == '\\') literal += '\\';
     literal += c;
   }
-  pragmas_[SlotAt(loc)] += "_Pragma(\"" + literal + "\") ";
+  pragmas_[tokens_.SlotAt(loc)] += "_Pragma(\"" + literal + "\") ";
 }
 
 std::string ExpansionSplice::Render() const {
@@ -168,7 +166,7 @@ std::string ExpansionSplice::Render() const {
     if (!piece.empty() && piece.back() != ' ' && piece.back() != '\n')
       out += ' ';
     if (i == tokens_.size() || replaced_[i]) continue;
-    out += tokens_[i].text(sm_);
+    out += tokens_[i].text(tokens_.sm);
     out += ' ';
   }
   while (!out.empty() && out.back() == ' ') out.pop_back();

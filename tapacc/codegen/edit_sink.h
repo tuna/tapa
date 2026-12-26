@@ -134,8 +134,7 @@ class EditSink {
   // Neighbors in the same editable source: the spelled file or the
   // expansion of one macro invocation, never across that boundary.
   // Request expanded tokens for searches that can span several sources.
-  llvm::ArrayRef<clang::syntax::Token> TokensAt(clang::SourceLocation loc,
-                                                bool expanded = false);
+  TokenView TokensAt(clang::SourceLocation loc, bool expanded = false);
 
   clang::ASTContext& getASTContext() const { return ctx_; }
   clang::CharSourceRange SpelledRange(clang::SourceRange range) const;
