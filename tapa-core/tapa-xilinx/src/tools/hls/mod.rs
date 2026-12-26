@@ -79,25 +79,27 @@ impl HlsJob {
             .map_err(|e| XilinxError::Template(e.to_string()))
     }
 
-    /// Pass files and flags through the Tcl environment so a remote
-    /// tool can relocate only their typed paths. Upload source directories
-    /// for sibling headers and every existing include directory.
-    fn add_inputs(&self, inv: &mut ToolInvocation) {
+    /// The stage is both the working directory and the remote download.
+    /// Keep paths in the Tcl environment relocatable. Upload each source
+    /// directory for sibling headers and every existing include directory.
+    fn stage(&self, dir: &camino::Utf8Path) -> Result<ToolInvocation> {
+        let script = dir.join("run_hls.tcl");
+        fs_err::write(&script, self.tcl()?)?;
+        let mut inv = ToolInvocation::new("vitis_hls")
+            .arg("-f")
+            .input_arg(ToolValue::path(script))
+            .with_cwd_and_home(dir)
+            .env("TAPA_KERNEL_COUNT", self.srcs.len().to_string());
         let flags = ToolValue::kernel_flags(&self.cflags);
-        inv.env.insert(
-            "TAPA_KERNEL_COUNT".into(),
-            self.srcs.len().to_string().into(),
-        );
         for (index, src) in self.srcs.iter().enumerate() {
             let upload = src
                 .parent()
                 .filter(|p| p.is_absolute() && p.is_dir())
                 .unwrap_or(src);
             inv.uploads.push(upload.to_owned());
-            inv.env
-                .insert(format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src));
-            inv.env
-                .insert(format!("TAPA_KERNEL_CFLAGS_{index}"), flags.clone());
+            inv = inv
+                .env(format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src))
+                .env(format!("TAPA_KERNEL_CFLAGS_{index}"), flags.clone());
         }
         inv.uploads.extend(
             flags
@@ -105,6 +107,8 @@ impl HlsJob {
                 .map(crate::util::absolutize)
                 .filter(|p| p.is_dir()),
         );
+        inv.downloads.push(dir.to_owned());
+        Ok(inv)
     }
 }
 
@@ -117,29 +121,6 @@ pub struct HlsOutput {
     pub report_paths: Vec<Utf8PathBuf>,
     pub stdout: String,
     pub stderr: String,
-}
-
-/// Run a single Vitis HLS invocation inside `stage_dir`. The runner
-/// executes with cwd set to `stage_dir`; after the tool exits, the
-/// `project/<solution>/syn/` subtree lives at
-/// `stage_dir/project/<solution>/syn` on local runners or inside
-/// the runner's remote work dir on remote runners (pulled back in
-/// place via the invocation's `downloads`).
-fn run_hls_attempt(
-    runner: &dyn ToolRunner,
-    job: &HlsJob,
-    stage_dir: &camino::Utf8Path,
-) -> Result<ToolOutput> {
-    let tcl = job.tcl()?;
-    let tcl_path = stage_dir.join("run_hls.tcl");
-    fs_err::write(&tcl_path, tcl.as_bytes())?;
-    let mut inv = ToolInvocation::new("vitis_hls")
-        .arg("-f")
-        .input_arg(ToolValue::path(tcl_path))
-        .with_cwd_and_home(stage_dir);
-    job.add_inputs(&mut inv);
-    inv.downloads.push(stage_dir.to_path_buf());
-    runner.run(&inv)
 }
 
 fn normalize_staged_reports(files: &[Utf8PathBuf]) -> std::io::Result<()> {
@@ -243,7 +224,7 @@ fn run_hls_with_retry_impl(
             let dir = tempfile::tempdir()?;
             (crate::util::utf8(dir.path()), Some(dir))
         };
-        let out = run_hls_attempt(runner, job, &stage_path)?;
+        let out = runner.run(&job.stage(&stage_path)?)?;
         if out.exit_code == 0 {
             return harvest_and_stage(job, &stage_path, out);
         }
@@ -286,9 +267,8 @@ mod tests {
     }
 
     fn kernel_inputs(job: &HlsJob) -> ToolInvocation {
-        let mut inv = ToolInvocation::default();
-        job.add_inputs(&mut inv);
-        inv
+        let stage = tempfile::tempdir().unwrap();
+        job.stage(&utf8(stage.path())).unwrap()
     }
 
     #[test]
@@ -382,7 +362,9 @@ mod tests {
             existing.as_str().into(),
             "  -I .  ".into(),
         ];
-        let uploads = kernel_inputs(&job).uploads;
+        let inv = kernel_inputs(&job);
+        assert_eq!(inv.uploads[0], inv.cwd.unwrap().join("run_hls.tcl"));
+        let uploads = &inv.uploads[1..];
         assert_eq!(uploads.len(), 6);
         assert_eq!(uploads[0], root);
         assert_eq!(uploads[1..5], vec![existing; 4]);
@@ -497,7 +479,8 @@ mod tests {
         runner.push_ok("vitis_hls", ToolOutput::default());
         let stage = tempfile::tempdir().unwrap();
         let stage_path = utf8(stage.path());
-        run_hls_attempt(&runner, &job, &stage_path).unwrap();
+        write_synthesis(&stage_path, "");
+        run_hls_with_retry(&runner, &job, 1, Some(&stage_path)).unwrap();
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         let inv = &calls[0];
