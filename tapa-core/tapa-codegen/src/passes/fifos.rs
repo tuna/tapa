@@ -73,6 +73,13 @@ pub(super) fn stream_side<'a>(
     })
 }
 
+pub(super) fn wire_base(name: &str) -> Option<&str> {
+    ISTREAM_PORTS
+        .iter()
+        .chain(OSTREAM_PORTS)
+        .find_map(|p| name.strip_suffix(p.suffix))
+}
+
 fn fifo_port_args(name: &str) -> Vec<PortArg> {
     let mut ports = vec![
         PortArg::signal("clk", HANDSHAKE_CLK),
@@ -89,7 +96,7 @@ fn fifo_port_args(name: &str) -> Vec<PortArg> {
 /// A crossing always has Head and Tail, even at body level zero. A shallow
 /// co-located FIFO needs extra space for the cycle of ready feedback.
 fn build_fifo_instance(
-    name: &str,
+    (name, private): (&str, Option<&str>),
     width: u32,
     depth: u32,
     floorplanned: bool,
@@ -118,7 +125,7 @@ fn build_fifo_instance(
     };
     ModuleInstance::new(module, format!("{name}_fifo"))
         .with_params(params)
-        .with_ports(fifo_port_args(&name))
+        .with_ports(fifo_port_args(private.unwrap_or(&name)))
 }
 
 /// A ring PLIO has no HLS declarations. Supply both sides of its adapter.
@@ -149,7 +156,7 @@ pub(super) fn add_plio_adapter(
 /// order. The adapter's FIFO carries payload bits plus end-of-transmission.
 fn axis_adapter(
     mm: &mut Declarations<'_>,
-    (name, private): (&str, Option<&super::PrivatePlio>),
+    (name, private): (&str, Option<&super::PrivateStream>),
     width: u32,
     input: bool,
     plio_beat: Option<u32>,
@@ -224,7 +231,9 @@ fn axis_adapter(
     if axis_width < width {
         params.push(ParamArg::int("AXIS_WIDTH", axis_width));
     }
-    let adapter = private.map_or_else(|| format!("tapa_axis_{name}"), |p| p.adapter.clone());
+    let adapter = private
+        .and_then(|p| p.adapter.clone())
+        .unwrap_or_else(|| format!("tapa_axis_{name}"));
     Ok(ModuleInstance::new(module, adapter)
         .with_params(params)
         .with_ports(ports))
@@ -283,16 +292,21 @@ pub(super) fn instantiate_fifos<'a>(
         } else {
             None
         };
-        let private = aliases.plios.get(name);
+        let private = aliases.streams.get(name);
         if let Some(mm) = parent.as_deref_mut() {
-            let name = private.map_or(name, |p| p.stream.as_str());
+            let alias = private.map(|p| p.stream.as_str());
+            let owner = alias
+                .filter(|_| fifo.definition.depth.is_none())
+                .unwrap_or(name);
+            let names = (owner, alias);
             if let Some(channel) = &frame {
-                instantiate_frame_channel(mm, &mut wires, name, channel, level.is_some());
+                instantiate_frame_channel(mm, &mut wires, names, channel, level.is_some());
             }
             if let Some((width, depth, level)) = storage {
-                mm.add_instance(build_fifo_instance(name, width, depth, floorplanned, level));
+                let storage = build_fifo_instance(names, width, depth, floorplanned, level);
+                mm.add_instance(storage);
                 if frame.is_none() && (fifo.consumer.is_some() || ring.is_some()) {
-                    let base = rtl_array_name(name);
+                    let base = rtl_array_name(alias.unwrap_or(name));
                     wires.extend(stream_wires(&base, width, ISTREAM_PORTS));
                     wires.extend(stream_wires(&base, width, OSTREAM_PORTS));
                 }
@@ -433,7 +447,7 @@ fn connect_external(
     module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     wires: &mut Vec<(String, u32)>,
     ports: &mut Vec<Port>,
-    (name, private): (&str, Option<&super::PrivatePlio>),
+    (name, private): (&str, Option<&super::PrivateStream>),
     fifo: &FifoBindings<'_>,
     local: bool,
     axis: bool,
@@ -492,7 +506,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_has_params() {
-        let inst = build_fifo_instance("data_q", 32, 16, false, None);
+        let inst = build_fifo_instance(("data_q", None), 32, 16, false, None);
         assert_eq!(inst.module_name, "fifo");
         assert_eq!(inst.instance_name, "data_q_fifo");
         assert_eq!(inst.params.len(), 3);
@@ -506,7 +520,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_addr_width_matches_depth() {
-        let inst = build_fifo_instance("deep_q", 65, 4096, false, None);
+        let inst = build_fifo_instance(("deep_q", None), 65, 4096, false, None);
         let text = inst.to_string();
         assert!(text.contains(".ADDR_WIDTH(12)"), "got:\n{text}");
         assert!(text.contains(".DEPTH(4096)"), "got:\n{text}");
@@ -514,7 +528,7 @@ mod tests {
 
     #[test]
     fn zero_body_crossing_uses_head_and_tail_pipeline() {
-        let inst = build_fifo_instance("data_q", 32, 16, true, Some(0));
+        let inst = build_fifo_instance(("data_q", None), 32, 16, true, Some(0));
         assert_eq!(inst.module_name, "tapa_hs_pipeline");
         assert!(
             inst.params
@@ -526,7 +540,7 @@ mod tests {
 
     #[test]
     fn positive_body_crossing_uses_head_body_tail_pipeline() {
-        let inst = build_fifo_instance("data_q", 32, 16, true, Some(2));
+        let inst = build_fifo_instance(("data_q", None), 32, 16, true, Some(2));
         assert_eq!(inst.module_name, "tapa_hs_pipeline");
         assert!(inst
             .params
@@ -536,7 +550,7 @@ mod tests {
 
     #[test]
     fn floorplanned_shallow_colocated_fifo_registers_ready_without_data_pipeline() {
-        let inst = build_fifo_instance("data_q", 33, 16, true, None);
+        let inst = build_fifo_instance(("data_q", None), 33, 16, true, None);
         let text = inst.to_string();
         assert_eq!(inst.module_name, "fifo_almost_full");
         assert!(text.contains(".ADDR_WIDTH(5)"), "got:\n{text}");
@@ -548,7 +562,7 @@ mod tests {
     #[test]
     fn registered_ready_fifo_is_limited_to_floorplanned_shallow_colocated_streams() {
         let build = |depth, floorplanned, crossing_level| {
-            build_fifo_instance("data_q", 33, depth, floorplanned, crossing_level)
+            build_fifo_instance(("data_q", None), 33, depth, floorplanned, crossing_level)
         };
 
         assert_eq!(build(64, true, None).module_name, "fifo_almost_full");
@@ -559,7 +573,7 @@ mod tests {
 
     #[test]
     fn fifo_instance_sanitizes_indexed_names() {
-        let inst = build_fifo_instance("qs[24]_Network", 32, 16, false, None);
+        let inst = build_fifo_instance(("qs[24]_Network", None), 32, 16, false, None);
         let text = inst.to_string();
         assert!(text.contains("qs_24_Network_fifo"), "got:\n{text}");
         assert!(

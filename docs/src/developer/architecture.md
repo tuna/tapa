@@ -299,6 +299,11 @@ to use the default instance name. RTL uses escaped identifiers for instance
 names that begin with `$` or match a literal token in the SystemVerilog
 grammar. Escaping preserves the physical name. A conflicting declaration
 is an RTL error.
+
+A local stream keeps its storage instance name, such as `q_0_fifo` for
+`q[0]`. If a task input, retained declaration or child instance already
+owns a stream pin such as `q_0_write`, both ends and the storage use a
+private prefix for all six data and handshake wires.
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and

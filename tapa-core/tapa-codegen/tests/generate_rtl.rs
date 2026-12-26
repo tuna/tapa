@@ -949,6 +949,57 @@ fn test_generate_rtl_with_fifo() {
 }
 
 #[test]
+fn retained_input_does_not_share_the_routed_fifo_write_strobe() {
+    let mut state = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new());
+    add_top_pin(&mut state, "input wire fifo_0_write");
+    let manifest = generate_manifest(&mut state);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            "input wire fifo_0_write",
+            "tapa_hs_pipeline #(",
+            ") fifo_0_fifo (",
+            ".out_data_write(__tapa_fifo_fifo_0_write)",
+            ".if_write(__tapa_fifo_fifo_0_write)",
+            ".in_data_read(__tapa_fifo_fifo_0_read)",
+            ".if_read(__tapa_fifo_fifo_0_read)",
+        ],
+        &[".if_write(fifo_0_write)"],
+    );
+}
+
+#[test]
+fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
+    let channel = Channel {
+        fifo: "consumer[0]_",
+        output: "out",
+        input: "data",
+        element: ("int", 32),
+        pin_msb: 32,
+    };
+    let mut state = fifo_state(2, "", &[channel]);
+    let rtl = module_src("consumer", &[&stream_input("data", 32), "input wire write"]);
+    state
+        .module_map
+        .insert("consumer".into(), parse_module(&rtl).into());
+    let top = state.design.tasks.get_mut("top").unwrap();
+    let consumer = &mut top.tasks.get_mut("consumer").unwrap()[0];
+    consumer.args.insert(
+        "write".into(),
+        tapa_ir::Arg {
+            cat: tapa_ir::ArgCategory::Scalar,
+            arg: tapa_ir::ArgSource::Literal(tapa_ir::WireValue { width: 1, value: 0 }),
+        },
+    );
+    let manifest = generate_manifest(&mut state);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[".if_write(consumer_0__write)", ".write(__tapa_child_"],
+        &[".write(consumer_0__write)"],
+    );
+}
+
+#[test]
 fn test_generate_rtl_floorplan_crossing_becomes_head_body_tail_pipeline() {
     let top_v = generate_floorplanned_stream_pipeline(PipelineScheme::Double, vec![(0, 0), (0, 1)]);
 

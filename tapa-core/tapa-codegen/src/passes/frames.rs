@@ -169,11 +169,11 @@ fn frame_instance(
 pub(super) fn instantiate_frame_channel(
     mm: &mut Declarations<'_>,
     wires: &mut Vec<(String, u32)>,
-    name: &str,
+    (name, private): (&str, Option<&str>),
     channel: &FrameChannel,
     split: bool,
 ) {
-    let base = rtl_array_name(name);
+    let base = rtl_array_name(private.unwrap_or(name));
     let elements = |wires: &mut Vec<_>, base: &str, pins: &[StreamPort]| {
         wires.extend(super::fifos::stream_wires(base, channel.copy_width, pins));
     };
@@ -196,7 +196,8 @@ pub(super) fn instantiate_frame_channel(
     }
     let instance = |instance, views, wires| frame_instance(&base, channel, instance, views, wires);
     if !split {
-        mm.add_instance(instance(&format!("{base}_fifo"), views, &base));
+        let storage = format!("{}_fifo", rtl_array_name(name));
+        mm.add_instance(instance(&storage, views, &base));
         return;
     }
     elements(wires, &base, OSTREAM_PORTS);

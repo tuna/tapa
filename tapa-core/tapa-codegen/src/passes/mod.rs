@@ -15,7 +15,7 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::rtl_array_name;
@@ -107,17 +107,28 @@ struct WirePrefixes {
     axi: String,
     reserved_axi: HashSet<String>,
     reserved_bridges: HashSet<String>,
-    plios: BTreeMap<String, PrivatePlio>,
+    streams: BTreeMap<String, PrivateStream>,
 }
 
-struct PrivatePlio {
+struct PrivateStream {
     stream: String,
-    adapter: String,
+    adapter: Option<String>,
+}
+
+// A generated prefix can overlap a child only at a double underscore.
+// Keep the separator so `q_` reserves `q__`, and a prefix such as
+// `q__write_` cannot be mistaken for an actual `q__write` pin.
+fn child_overlap(mut base: Cow<'_, str>) -> Option<Cow<'_, str>> {
+    if !base.ends_with('_') && !base.contains("__") {
+        return None;
+    }
+    base.to_mut().push('_');
+    Some(base)
 }
 
 impl WirePrefixes {
-    // Reserve both retained declarations and the pins generated from the
-    // signature. A child base or private prefix always contains "__".
+    // A child base or private prefix contains "__". Retain ordinary
+    // stream pin names too when a local queue can claim them.
     fn fixed_names<'a>(
         &mut self,
         task: &'a Task,
@@ -126,6 +137,8 @@ impl WirePrefixes {
         instances: &[String],
     ) -> Vec<Cow<'a, str>> {
         let mut fixed = Vec::new();
+        let local = task.fifos.values().any(|f| f.depth.is_some());
+        let stream_pin = |name: &str| local && fifos::wire_base(name).is_some();
         for port in &task.ports {
             let pin = rtl_array_name(&port.name);
             if port.cat.is_scalar() {
@@ -135,18 +148,18 @@ impl WirePrefixes {
             {
                 self.reserve_master(&pin);
             }
-            if pin.contains("__") {
+            if pin.contains("__") || port.cat.is_scalar() && stream_pin(&pin) {
                 fixed.push(pin);
             }
         }
         for name in module.into_iter().flat_map(VerilogModule::declared_names) {
             self.reserve_axi(name);
-            if name.contains("__") {
+            if name.contains("__") || stream_pin(name) {
                 fixed.push(Cow::Borrowed(name));
             }
         }
         // A generated bus may own a child prefix even when the original
-        // header or graph omits the port. Include the separator for `mem_`.
+        // header or graph omits the port.
         let mut check_buses = false;
         for name in instances {
             self.reserve_axi(name);
@@ -157,16 +170,14 @@ impl WirePrefixes {
                 .ports
                 .iter()
                 .filter_map(|p| p.ring.as_ref().map(|_| &p.name));
-            for name in connections.keys().chain(rings) {
-                let mut bus = m_axi::wire_prefix(name);
-                bus.push('_');
-                if bus.contains("__") {
-                    fixed.push(Cow::Owned(bus));
-                }
-            }
+            let buses = connections
+                .keys()
+                .chain(rings)
+                .map(|name| Cow::Owned(m_axi::wire_prefix(name)));
+            fixed.extend(buses.filter_map(child_overlap));
         }
         let fifos = task.fifos.keys().map(|name| rtl_array_name(name));
-        fixed.extend(fifos.filter(|name| name.contains("__")));
+        fixed.extend(fifos.filter_map(child_overlap));
         fixed
     }
 }
@@ -179,7 +190,7 @@ fn wire_prefixes(
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
     let mut wires = WirePrefixes::default();
-    let fixed = wires.fixed_names(task, module, connections, &bases);
+    let mut fixed = wires.fixed_names(task, module, connections, &bases);
     let children = bases.iter().map(String::as_str);
     let names = fixed.iter().map(AsRef::as_ref).chain(children.clone());
     let fresh = |stem| tapa_ir::port::private_prefix(stem, names.clone());
@@ -190,18 +201,32 @@ fn wire_prefixes(
         .clone()
         .filter_map(|name| name.rsplit_once("__").map(|(base, _)| base))
         .chain(children)
-        .chain(task.fifos.keys().filter_map(|name| name.strip_suffix('_')))
         .filter_map(async_mmap::bridge_owner)
         .map(sanitize_array_name)
         .collect();
-    // Keep public AXIS pins, child instances and local FIFO names fixed.
-    // Only the adapter and its element stream belong to codegen.
     let queued = LazyCell::new(|| {
         task.fifos
             .iter()
-            .filter_map(|(name, fifo)| fifo.depth.map(|_| rtl_array_name(name)))
-            .collect::<HashSet<_>>()
+            .filter_map(|(name, fifo)| fifo.depth.map(|_| (rtl_array_name(name), name)))
+            .collect::<HashMap<_, _>>()
     });
+    // Storage instance names are floorplan endpoints. Move both sides
+    // of the stream together if another declaration owns any pin.
+    if !task.fifos.is_empty() {
+        let prefix = LazyCell::new(|| fresh("__tapa_fifo_"));
+        for pin in names.clone().filter_map(fifos::wire_base) {
+            if let Some(&name) = queued.get(pin) {
+                wires
+                    .streams
+                    .entry(name.clone())
+                    .or_insert_with(|| PrivateStream {
+                        stream: format!("{}{pin}", *prefix),
+                        adapter: None,
+                    });
+            }
+        }
+    }
+    // A PLIO adapter can move too. The public AXIS pins stay fixed.
     let instances = LazyCell::new(|| bases.iter().collect::<HashSet<_>>());
     let prefix = LazyCell::new(|| fresh("__tapa_plio_"));
     for port in task.ports.iter().filter(|p| p.aie_plio.is_some()) {
@@ -212,7 +237,7 @@ fn wire_prefixes(
             continue;
         };
         let pin = &*rtl_array_name(&port.name);
-        let mut adapter = format!("tapa_axis_{pin}");
+        let adapter = format!("tapa_axis_{pin}");
         let occupied = instances.contains(&adapter);
         let used = |name: String| instances.contains(&name);
         let elements = |out| {
@@ -228,17 +253,20 @@ fn wire_prefixes(
                         .iter()
                         .any(|(suffix, ..)| used(frames::frame_wire(pin, writes, suffix))))
         };
-        if occupied || queued.contains(pin) || elements(writes) || frame() {
+        if occupied || queued.contains_key(pin) || elements(writes) || frame() {
             let stream = format!("{}{pin}", *prefix);
-            if occupied {
-                adapter = format!("{stream}_axis");
-            }
+            let adapter = Some(if occupied {
+                format!("{stream}_axis")
+            } else {
+                adapter
+            });
             wires
-                .plios
-                .insert(port.name.clone(), PrivatePlio { stream, adapter });
+                .streams
+                .insert(port.name.clone(), PrivateStream { stream, adapter });
         }
     }
     let child = fresh("__tapa_child_");
+    fixed.extend(wires.streams.values().map(|p| Cow::from(&p.stream)));
     // Check whole wire bases. `worker`'s `_x` and `worker_`'s `x` otherwise
     // name the same net. For disjoint bases only the last one preceding
     // a fixed name in lexical order could be its prefix.
