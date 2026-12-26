@@ -325,7 +325,11 @@ impl<'a> DistributedControlPlan<'a> {
             }
         }
 
-        module.add_instance(child.controller(&launch_output, &reset_n, &local_completion));
+        module.add_instance(signals.controller(
+            Some((&launch_output, child.launch_width)),
+            &reset_n,
+            Some(&local_completion),
+        ));
         if let Some(done) = completion {
             child.connect(module, Completion, &done, &local_completion);
         }
@@ -672,24 +676,6 @@ impl super::ControlWidth<'_> {
 }
 
 impl ChildControlPlan<'_> {
-    /// Detached children hold start until ready. Only joined children
-    /// consume release and report done and idle.
-    fn controller(&self, launch: &str, reset_n: &str, completion: &str) -> ModuleInstance {
-        let signals = &self.signals;
-        let start = if self.launch_width == 1 {
-            Expr::ident(launch)
-        } else {
-            Expr::index(Expr::ident(launch), Expr::int(0))
-        };
-        signals.controller(
-            local_controller_instance_name(signals.instance_name()),
-            reset_n,
-            start,
-            Expr::index(Expr::ident(launch), Expr::int(1)),
-            Expr::ident(completion),
-        )
-    }
-
     /// Launch and reset take the same path. Completion travels back alone.
     fn connect(
         &self,

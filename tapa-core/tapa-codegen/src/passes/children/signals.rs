@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N, HANDSHAKE_START};
-use tapa_rtl::builder::{Expr, ParamArg, PortArg};
+use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
+use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
@@ -137,23 +137,9 @@ impl LocalControl<'_> {
             }
             self.forward(port)?;
         }
-        // A detached task must see exactly the launch accepted in IDLE.
-        // Joined children already gate the parent's return to IDLE.
-        let (start, completion) = if let Some(done) = completion {
-            self.completions.push(done.clone());
-            (HANDSHAKE_START, Expr::ident(done))
-        } else {
-            (controllers::START_Q, Expr::lit(""))
-        };
-        let mut controller = sig.controller(
-            sig.name("state"),
-            HANDSHAKE_RST_N,
-            Expr::ident(start),
-            Expr::ident(controllers::DONE_Q),
-            completion,
-        );
-        controller.params.push(ParamArg::int("DISTRIBUTED", false));
-        self.fsm.add_instance(controller);
+        self.fsm
+            .add_instance(sig.controller(None, HANDSHAKE_RST_N, completion.as_deref()));
+        self.completions.extend(completion);
         // Use the same range in the parent and the one-cycle FSM stage.
         source.drive(interfaces, inst.child_name, sig, |output, driver, width| {
             let width = width.local();
