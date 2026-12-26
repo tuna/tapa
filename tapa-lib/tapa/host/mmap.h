@@ -447,7 +447,7 @@ TAPA_DEFINE_MMAP_TAG(read_write, ReadWrite);
 namespace internal {
 
 // A hybrid run chooses who serves each async_mmap after recording its
-// invokes (see `hybrid_run`). Null outside the recorded body.
+// invokes (see `kernel_run::execute`). Null outside the recorded body.
 struct recorded_invoke;
 std::vector<recorded_invoke>* current_recording();
 

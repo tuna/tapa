@@ -406,8 +406,8 @@ std::vector<recorded_invoke> record_invokes(
   return software;
 }
 
-bool hybrid_run(frt::Instance& instance, int bound_args,
-                const std::function<void()>& top_body) {
+void kernel_run::execute(int bound_args,
+                         const std::function<void()>& top_body) {
   const auto& ports = instance.HostStreams();
   const auto aie = instance.SimulatesAie();
   const bool replaying = aie == frt::AieSimulation::kReplay;
@@ -415,6 +415,8 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   std::unordered_map<uint32_t, const frt::HostStream*> count_ports;
   size_t crossings = 0;
   for (const auto& port : ports) {
+    if (port.ring && !port.ring->count)
+      data_ports.emplace(port.ring->arg, &port);
     if (port.index < bound_args) continue;
     ++crossings;
     if (port.ring && port.ring->count)
@@ -424,7 +426,11 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   // no channel crosses between them. A plain kernel has no host plan.
   const auto& tasks = instance.HostTasks();
   if (tasks.empty() && !crossings && aie == frt::AieSimulation::kNone) {
-    return false;
+    instance.WriteToDevice();
+    instance.Exec();
+    instance.ReadFromDevice();
+    instance.Finish();
+    return;
   }
   auto invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
@@ -518,7 +524,7 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   for (auto& forward : forwards) submit(/*detach=*/false, std::move(forward));
   for (auto& invoke : invokes) schedule_invoke(invoke, instance, replay);
   if (replaying) {
-    submit(/*detach=*/false, [&instance] {
+    submit(/*detach=*/false, [&instance = instance] {
       while (!instance.IsFinished())
         yield("the AI Engine simulator is running");
       instance.ReadFromDevice();
@@ -527,7 +533,6 @@ bool hybrid_run(frt::Instance& instance, int bound_args,
   } else {
     schedule_frt_instance(&instance);
   }
-  return true;
 }
 
 // Killed via SIGINT when tapa::invoke synchronous kernel is running.
@@ -538,6 +543,22 @@ extern "C" void kill_frt_sync_kernel(int) {
     frt_sync_kernel_instance = nullptr;
   }
   exit(EXIT_FAILURE);
+}
+
+synchronous_kernel::synchronous_kernel(const std::string& bitstream)
+    : instance(bitstream) {
+  CHECK(frt_sync_kernel_instance == nullptr)
+      << "kernel instance already exists";
+  frt_sync_kernel_instance = &instance;
+  previous_sigint_ = signal(SIGINT, &kill_frt_sync_kernel);
+  CHECK(previous_sigint_ != SIG_ERR) << "failed to install SIGINT handler";
+}
+
+synchronous_kernel::~synchronous_kernel() {
+  signal(SIGINT, previous_sigint_);
+  auto* instance_ = &instance;
+  CHECK(frt_sync_kernel_instance == instance_) << "kernel instance mismatch";
+  frt_sync_kernel_instance = nullptr;
 }
 
 }  // namespace internal

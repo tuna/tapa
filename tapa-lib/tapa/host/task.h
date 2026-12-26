@@ -12,7 +12,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <csignal>
 #include <functional>
 #include <map>
 #include <memory>
@@ -33,37 +32,6 @@
 namespace tapa {
 
 namespace internal {
-
-extern frt::Instance* frt_sync_kernel_instance;
-extern "C" void kill_frt_sync_kernel(int);
-
-// Installs TAPA's handler only while a synchronous FRT instance exists, then
-// puts the program's handler back before the instance can be destroyed.
-class scoped_frt_sigint_handler {
- public:
-  explicit scoped_frt_sigint_handler(frt::Instance& instance)
-      : instance_(&instance) {
-    CHECK(frt_sync_kernel_instance == nullptr)
-        << "kernel instance already exists";
-    frt_sync_kernel_instance = instance_;
-    previous_sigint_ = signal(SIGINT, &kill_frt_sync_kernel);
-    CHECK(previous_sigint_ != SIG_ERR) << "failed to install SIGINT handler";
-  }
-
-  scoped_frt_sigint_handler(const scoped_frt_sigint_handler&) = delete;
-  scoped_frt_sigint_handler& operator=(const scoped_frt_sigint_handler&) =
-      delete;
-
-  ~scoped_frt_sigint_handler() {
-    signal(SIGINT, previous_sigint_);
-    CHECK(frt_sync_kernel_instance == instance_) << "kernel instance mismatch";
-    frt_sync_kernel_instance = nullptr;
-  }
-
- private:
-  frt::Instance* instance_;
-  void (*previous_sigint_)(int) = SIG_DFL;
-};
 
 // A matching integer source already has the wire bits. Only software
 // needs to decode them into the parameter's integer family.
@@ -241,15 +209,6 @@ std::vector<recorded_invoke> record_invokes(
     const std::function<void()>& body, const std::vector<frt::HostTask>& tasks,
     frt::AieSimulation aie);
 
-// Hybrid cosimulation runs AI Engine calls against the PL kernel. Live
-// simulation runs PL calls against the AI Engine simulator. Replay runs
-// both in software and sends copies of the streams to the simulator.
-// The kernel names its boundary streams. A top with no PL task leaves the
-// simulator its own streams (GMIOs), bound by argument index. Returns
-// false when the kernel needs no software calls or stream replay.
-bool hybrid_run(frt::Instance& instance, int bound_args,
-                const std::function<void()>& top_body);
-
 // Check the formal type once, independently of the actual argument,
 // accessor specialization and execution backend.
 template <typename Param>
@@ -284,16 +243,30 @@ template <typename C, typename R, bool Noexcept, typename... Args>
 struct task_signature<R (C::*)(Args...) const noexcept(Noexcept)>
     : task_signature<R(Args...)> {};
 
+// Keep the device alive and stationary until its streams are released and
+// the command's previous SIGINT handler is back in place.
+struct synchronous_kernel {
+  explicit synchronous_kernel(const std::string& bitstream);
+  ~synchronous_kernel();
+  frt::Instance instance;
+
+ private:
+  void (*previous_sigint_)(int);
+};
+
 // The PL kernel carries an AI Engine top's stream arguments through rings.
 // Software tasks take independent queues named for the PLIOs. The instance
 // owns their names, and the replacement queues must survive the whole run.
-struct plio_bindings {
-  explicit plio_bindings(const frt::Instance& instance) {
-    for (const auto& port : instance.HostStreams())
-      if (port.ring && !port.ring->count) ports.emplace(port.ring->arg, &port);
-  }
-  std::map<size_t, const frt::HostStream*> ports;
+struct kernel_run : private synchronous_kernel {
+  using synchronous_kernel::instance;
+  using synchronous_kernel::synchronous_kernel;
+  std::map<size_t, const frt::HostStream*> data_ports;
   std::vector<std::shared_ptr<void>> substitutes;
+
+  // Hybrid cosimulation runs AI Engine calls against the PL kernel. Live
+  // simulation runs PL calls against the AI Engine simulator. Replay runs
+  // both in software and sends copies of the streams to the simulator.
+  void execute(int bound_args, const std::function<void()>& top_body);
 };
 
 // Each top parameter owns any array cursor. Binding to the device and
@@ -328,14 +301,14 @@ struct top_argument {
 
   // Record from an lvalue with the caller's qualifiers, even when Input
   // is a private copy of a stream array.
-  static Param recorded(size_t index, plio_bindings& plios, Arg& arg) {
+  static Param recorded(size_t index, kernel_run& kernel, Arg& arg) {
     if constexpr (is_tapa_stream<Object>::value) {
-      if (plios.ports.count(index)) {
+      if (kernel.data_ports.count(index)) {
         auto substitute = std::make_shared<Object>();
         stream_access::queues<View>(*substitute, [&](const auto& queue) {
-          queue->set_name(plios.ports.at(index++)->name);
+          queue->set_name(kernel.data_ports.at(index++)->name);
         });
-        plios.substitutes.push_back(substitute);
+        kernel.substitutes.push_back(substitute);
         return *substitute;
       }
     }
@@ -390,23 +363,14 @@ struct invoker {
           .count();
     }
 
-    frt::Instance instance(bitstream);
-    scoped_frt_sigint_handler sigint_handler(instance);
-
+    kernel_run kernel(bitstream);
     const auto offsets =
-        set_fpga_args(instance, indices,
+        set_fpga_args(kernel.instance, indices,
                       top<Is, Args>::from_start(std::forward<Args>(args))...);
-    plio_bindings plios(instance);
-    if (!hybrid_run(instance, offsets.back(), [&] {
-          f(top<Is, Args>::recorded(offsets[Is], plios, args)...);
-        })) {
-      instance.WriteToDevice();
-      instance.Exec();
-      instance.ReadFromDevice();
-      instance.Finish();
-    }
-
-    return instance.ComputeTimeNanoSeconds();
+    kernel.execute(offsets.back(), [&] {
+      f(top<Is, Args>::recorded(offsets[Is], kernel, args)...);
+    });
+    return kernel.instance.ComputeTimeNanoSeconds();
   }
 
   // Bind in declaration order. Return each parameter's first argument

@@ -118,7 +118,7 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
         << R"(","runtime_parameters":[],"gmios":[],"plios":[],)"
         << R"("host_tasks":[{"inline":{"name":"","invokes":2}},)"
         << R"({"aie":{"streams":[],"memories":[]}},{"pl":{"streams":[]}}]})";
-    internal::frt::Instance instance(package);
+    internal::kernel_run kernel(package);
     std::atomic<int> ran{0};
     // Both modes need a running scheduler for the PL memory server.
     int two = 2;
@@ -127,9 +127,8 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
       mem.read_addr.write(0);
       ran += mem.read_data.read();
     };
-    ASSERT_TRUE(internal::hybrid_run(instance, 0, [&] {
-      task().invoke([&] { ++ran; }).invoke(pl, memory);
-    }));
+    kernel.execute(0,
+                   [&] { task().invoke([&] { ++ran; }).invoke(pl, memory); });
     EXPECT_EQ(ran.load(), mode == "aiesim" ? 3 : 2);
     EXPECT_EQ(std::remove(simulator.c_str()), 0);
   }

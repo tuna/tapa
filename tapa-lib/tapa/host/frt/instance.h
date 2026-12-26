@@ -44,7 +44,7 @@ struct HostTask {
 };
 
 // How an instance that runs only the design's AI Engine graph meets the
-// host's software tasks (see `hybrid_run`).
+// host's software tasks (see `kernel_run::execute`).
 enum class AieSimulation {
   kNone,    // not an AI Engine simulator
   kLive,    // relays every stream while the simulator runs
