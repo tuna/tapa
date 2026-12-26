@@ -84,11 +84,11 @@ pub fn publish_zip<E: From<std::io::Error>>(
     Ok(())
 }
 
-/// Lossy conversion to `Utf8PathBuf` (TAPA paths are UTF-8 in
-/// practice; a non-UTF-8 path degrades to its lossy form rather than
-/// failing the whole operation).
-pub fn utf8(p: impl AsRef<std::path::Path>) -> Utf8PathBuf {
-    Utf8PathBuf::from(p.as_ref().to_string_lossy().into_owned())
+/// Convert a local path for the toolchain. Keep owned UTF-8 storage and
+/// replace invalid sequences using the standard lossy path spelling.
+pub fn utf8(path: impl Into<std::path::PathBuf>) -> Utf8PathBuf {
+    Utf8PathBuf::from_path_buf(path.into())
+        .unwrap_or_else(|p| p.to_string_lossy().into_owned().into())
 }
 
 /// Absolute form of `p`: already-absolute paths pass through; relative
@@ -101,7 +101,7 @@ pub fn absolutize(p: impl AsRef<camino::Utf8Path>) -> Utf8PathBuf {
     }
     let joined = std::env::current_dir()
         .map_or_else(|_| Utf8PathBuf::from(".").join(p), |cwd| utf8(cwd).join(p));
-    std::fs::canonicalize(&joined).map_or_else(|_| joined.clone(), utf8)
+    std::fs::canonicalize(&joined).map(utf8).unwrap_or(joined)
 }
 
 /// Overlay `src` onto `dest`. Returns `true` if `dest` already existed
@@ -162,8 +162,7 @@ pub fn copy_tree(
         }
         let src_path = entry.path();
         let rel = src_path.strip_prefix(src).expect("prefix must match");
-        let rel = utf8(rel);
-        let dest_path = dest.join(&rel);
+        let dest_path = dest.join(rel.to_string_lossy().as_ref());
         if let Some(parent) = dest_path.parent() {
             fs_err::create_dir_all(parent)?;
         }

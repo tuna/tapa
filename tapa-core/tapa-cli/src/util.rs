@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use camino::Utf8PathBuf;
 use tapa_ir::ClockPeriod;
+pub use tapa_xilinx::utf8;
 
 use crate::error::CliError;
 
@@ -24,13 +24,6 @@ pub fn shell_quote(arg: &str) -> String {
 /// Parse a synthesis target in decimal nanoseconds.
 pub fn parse_clock_period(value: &str) -> Result<ClockPeriod, tapa_ir::clock::ClockPeriodError> {
     ClockPeriod::from_nanoseconds_str(value)?.require_target()
-}
-
-/// Convert a path to a [`Utf8PathBuf`] via a lossy conversion. The
-/// synth/pack paths all originate from TAPA-controlled directories, so
-/// the lossy branch is a last resort rather than a real data path.
-pub fn utf8(p: impl AsRef<std::path::Path>) -> Utf8PathBuf {
-    Utf8PathBuf::from(p.as_ref().to_string_lossy().into_owned())
 }
 
 /// Regular files in walk order. Prune excluded directories before
