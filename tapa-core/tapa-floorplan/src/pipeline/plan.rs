@@ -12,7 +12,7 @@ use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel
 
 use crate::device::model::{Coor, Device};
 use crate::graph::floor_graph::{
-    fifo_area, handshake_payload_width, stream_storage_area, AxiNet, ControlNet, FloorGraph, Stream,
+    fifo_area, handshake_payload_width, stream_storage_area, DirectedNet, FloorGraph, NetKind,
 };
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
@@ -70,42 +70,37 @@ fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
     }
 }
 
-/// A generated pipeline keeps its graph edge through resource accounting.
-/// Only the published route needs a copy of the channel name.
-#[derive(Clone, Copy)]
-enum Channel<'g> {
-    Stream(&'g Stream),
-    Axi(&'g AxiNet),
-    Control(&'g ControlNet),
-}
-
-impl Channel<'_> {
-    fn net(self, regions: &[Cell]) -> RouteNet {
-        let (src, dst, width) = match self {
-            Self::Stream(e) => (e.src, e.dst, e.width),
-            Self::Axi(e) => (e.src, e.dst, e.width),
-            Self::Control(e) => (e.src, e.dst, e.width),
-        };
+impl DirectedNet {
+    fn route_net(&self, regions: &[Cell]) -> RouteNet {
         RouteNet {
-            src: regions[src],
-            dst: regions[dst],
-            width,
+            src: regions[self.src],
+            dst: regions[self.dst],
+            width: self.width,
         }
     }
 
-    fn routed(self) -> RoutedChannel {
-        match self {
-            Self::Stream(edge) => RoutedChannel::Stream {
-                fifo: edge.link.clone(),
+    fn is_control(&self, expected: ControlChannel) -> bool {
+        matches!(self.kind, NetKind::Control { channel, .. } if channel == expected)
+    }
+
+    fn routed(&self) -> RoutedChannel {
+        match &self.kind {
+            NetKind::Stream { link, .. } => RoutedChannel::Stream {
+                fifo: link.to_string(),
             },
-            Self::Axi(edge) => RoutedChannel::Axi {
-                endpoint: edge.endpoint.clone(),
-                bank: edge.bank,
-                channel: edge.channel,
+            NetKind::Axi {
+                endpoint,
+                bank,
+                channel,
+                ..
+            } => RoutedChannel::Axi {
+                endpoint: endpoint.as_ref().clone(),
+                bank: *bank,
+                channel: *channel,
             },
-            Self::Control(edge) => RoutedChannel::Control {
-                instance: edge.instance.clone(),
-                channel: edge.channel,
+            NetKind::Control { instance, channel } => RoutedChannel::Control {
+                instance: instance.to_string(),
+                channel: *channel,
             },
         }
     }
@@ -113,29 +108,23 @@ impl Channel<'_> {
 
 /// Launch and Reset share only the path. Each remains an independent
 /// channel for publication and resource accounting.
-type Crossing<'g> = (Channel<'g>, Option<&'g ControlNet>);
+type Crossing<'g> = (&'g DirectedNet, Option<&'g DirectedNet>);
 
 fn cross_slot_nets<'g>(
     graph: &'g FloorGraph,
     regions: &[Cell],
 ) -> (Vec<RouteNet>, Vec<Crossing<'g>>) {
-    let streams = graph.streams().iter().map(Channel::Stream);
-    let axi = graph.axi_nets().iter().map(Channel::Axi);
-    // Each forward pair precedes the optional reverse Completion.
-    let controls = graph
-        .control_nets()
+    graph
+        .nets()
         .chunk_by(|a, b| {
-            a.channel == ControlChannel::Launch
-                && b.channel == ControlChannel::Reset
+            a.is_control(ControlChannel::Launch)
+                && b.is_control(ControlChannel::Reset)
                 && (a.src, a.dst) == (b.src, b.dst)
         })
-        .map(|group| (Channel::Control(&group[0]), group.get(1)));
-    streams
-        .chain(axi)
-        .map(|edge| (edge, None))
-        .chain(controls)
-        .filter_map(|(edge, reset)| {
-            let mut net = edge.net(regions);
+        .filter_map(|group| {
+            let edge = &group[0];
+            let reset = group.get(1);
+            let mut net = edge.route_net(regions);
             if let Some(reset) = reset {
                 // Placement already checked the total for this vertex pair.
                 net.width += reset.width;
@@ -180,7 +169,7 @@ fn routed<'g>(
     available: BTreeMap<Cell, u64>,
     solver: &dyn Solver,
     opts: &SolveOpts,
-) -> Result<impl Iterator<Item = (Channel<'g>, PipelineRoute)> + 'g, PipelineError> {
+) -> Result<impl Iterator<Item = (&'g DirectedNet, PipelineRoute)> + 'g, PipelineError> {
     if regions.len() != graph.vertices().len() {
         return Err(accounting_error(
             "placement",
@@ -198,7 +187,7 @@ fn routed<'g>(
         .into_iter()
         .zip(routes)
         .flat_map(move |((edge, reset), route)| {
-            let publish = |edge: Channel<'g>, route, reg_regions| {
+            let publish = |edge: &'g DirectedNet, route, reg_regions| {
                 (
                     edge,
                     PipelineRoute {
@@ -210,8 +199,7 @@ fn routed<'g>(
                 )
             };
             let registers = bodies(&route);
-            let reset =
-                reset.map(|r| publish(Channel::Control(r), route.clone(), registers.clone()));
+            let reset = reset.map(|r| publish(r, route.clone(), registers.clone()));
             std::iter::once(publish(edge, route, registers)).chain(reset)
         }))
 }
@@ -267,27 +255,26 @@ pub(crate) fn route_assignment(
     Ok(routes)
 }
 
-impl Channel<'_> {
-    fn error(self, detail: &str) -> PipelineError {
-        let link = match self {
-            Self::Stream(stream) => stream.link.clone(),
-            Self::Axi(net) => format!(
-                "{}.{} {:?}",
-                net.endpoint.instance, net.endpoint.port, net.channel
-            ),
-            Self::Control(net) => {
-                format!("{} {}", net.instance, net.channel.rtl_name())
+impl DirectedNet {
+    fn error(&self, detail: &str) -> PipelineError {
+        let link = match &self.kind {
+            NetKind::Stream { link, .. } => link.to_string(),
+            NetKind::Axi {
+                endpoint, channel, ..
+            } => format!("{}.{} {channel:?}", endpoint.instance, endpoint.port),
+            NetKind::Control { instance, channel } => {
+                format!("{} {}", instance, channel.rtl_name())
             }
         };
         accounting_error(link, detail)
     }
 
     fn checked_net(
-        self,
+        &self,
         regions: &[Cell],
         route: &PipelineRoute,
     ) -> Result<RouteNet, PipelineError> {
-        let net = self.net(regions);
+        let net = self.route_net(regions);
         for (endpoint, actual, placed) in [
             ("Head", route.route.first(), net.src),
             ("Tail", route.route.last(), net.dst),
@@ -305,18 +292,18 @@ impl Channel<'_> {
     }
 
     fn account(
-        self,
+        &self,
         usage: &mut BTreeMap<Cell, Area>,
         regions: &[Cell],
         route: &PipelineRoute,
     ) -> Result<(), PipelineError> {
         let RouteNet { src, dst, width } = self.checked_net(regions, route)?;
         // Only a stream has storage already charged to its destination.
-        let storage = match self {
-            Self::Stream(stream) => {
+        let storage = match self.kind {
+            NetKind::Stream { depth, .. } => {
                 let payload = handshake_payload_width(width)
                     .ok_or_else(|| self.error("inconsistent stream width metadata"))?;
-                let original = stream_storage_area(payload, stream.depth);
+                let original = stream_storage_area(payload, depth);
                 let current = usage
                     .get_mut(&dst)
                     .ok_or_else(|| self.error(&format!("missing baseline usage for `{dst:?}`")))?;
@@ -325,10 +312,10 @@ impl Channel<'_> {
                         "baseline usage in `{dst:?}` does not contain its FIFO estimate"
                     ))
                 })?;
-                Some((payload, stream.depth))
+                Some((payload, depth))
             }
-            Self::Axi(net) => Some((net.payload_width, AXI_PIPELINE_DEPTH)),
-            Self::Control(_) => None,
+            NetKind::Axi { payload_width, .. } => Some((payload_width, AXI_PIPELINE_DEPTH)),
+            NetKind::Control { .. } => None,
         };
         let mut add = |region, area| {
             let current = usage.entry(region).or_default();
@@ -518,7 +505,7 @@ mod tests {
         for route in routes {
             crossings
                 .iter()
-                .flat_map(|&(edge, reset)| std::iter::once(edge).chain(reset.map(Channel::Control)))
+                .flat_map(|&(edge, reset)| std::iter::once(edge).chain(reset))
                 .find(|edge| edge.routed() == route.channel)
                 .expect("test route must name a crossing")
                 .account(&mut usage, regions, route)?;
@@ -532,27 +519,18 @@ mod tests {
         Ok(usage)
     }
 
-    fn read_data_route(
-        graph: &FloorGraph,
-        scheme: PipelineScheme,
-        reg_regions: Vec<Cell>,
-    ) -> (&AxiNet, PipelineRoute) {
-        let read_data = graph
-            .axi_nets()
-            .iter()
-            .find(|net| net.channel == tapa_ir::AxiChannel::ReadData)
-            .expect("read data");
-        let route = PipelineRoute {
+    fn read_data_route(scheme: PipelineScheme, reg_regions: Vec<Cell>) -> PipelineRoute {
+        let bus = mmap_interface();
+        PipelineRoute {
             channel: RoutedChannel::Axi {
-                endpoint: read_data.endpoint.clone(),
-                bank: read_data.bank,
-                channel: read_data.channel,
+                endpoint: bus.endpoint,
+                bank: bus.bank,
+                channel: tapa_ir::AxiChannel::ReadData,
             },
             route: vec![(0, 0), (1, 0)],
             scheme,
             reg_regions,
-        };
-        (read_data, route)
+        }
     }
 
     fn stream_route(route: &[Cell], reg_regions: &[Cell]) -> PipelineRoute {
@@ -621,7 +599,7 @@ mod tests {
             }
         }
 
-        let (_, route) = read_data_route(&graph, PipelineScheme::Single, Vec::new());
+        let route = read_data_route(PipelineScheme::Single, Vec::new());
         let realized = realize_slot_usage(
             &graph,
             &regions,
@@ -658,7 +636,7 @@ mod tests {
             }
         );
         assert_eq!(
-            reset.map(|edge| Channel::Control(edge).routed()),
+            reset.map(DirectedNet::routed),
             Some(RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: ControlChannel::Reset,
@@ -1069,14 +1047,17 @@ mod tests {
         // An AXI Double crossing of one hop: BODY_LEVEL 2. The Bodies add
         // only flip-flops, so the Tail shows in the LUT count.
         let (graph, regions) = one_mmap_graph();
-        let (read_data, route) =
-            read_data_route(&graph, PipelineScheme::Double, vec![(0, 0), (1, 0)]);
+        let route = read_data_route(PipelineScheme::Double, vec![(0, 0), (1, 0)]);
         let baseline = baseline_usage(&graph, &regions);
         let realized =
             realize_slot_usage(&graph, &regions, &baseline, &[route]).expect("AXI crossing");
         assert_eq!(
             realized[&(1, 0)].lut - baseline[&(1, 0)].lut,
-            area(read_data.payload_width, codegen_rtl_tail_depth(2, 2)).lut,
+            area(
+                mmap_interface().channel_widths.read_data - 2,
+                codegen_rtl_tail_depth(2, 2)
+            )
+            .lut,
         );
     }
 }

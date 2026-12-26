@@ -142,6 +142,14 @@ and unresolved pins use the declared widths. The planner uses this data
 width for storage estimates and adds two handshake wires for crossings.
 The graph and its saved port widths stay unchanged.
 
+`FloorGraph::nets()` lists directed connections in routing order. Streams
+come first, followed by enabled fabric AXI channels and then distributed
+control channels in child order. Each `DirectedNet` records the source
+and destination vertex indices and physical width. Match its `NetKind`
+to read the FIFO name and depth, the AXI endpoint and bank, or the child
+and control channel. `FloorGraph::placement_edges()` sums widths by
+unordered vertex pair and tracks both directions for register costs.
+
 The planner resolves the partition strategy and whole-channel boundary
 budgets once per sweep. In multilevel placement, column refinement and
 any flat retry reuse the utilization limits still feasible after the

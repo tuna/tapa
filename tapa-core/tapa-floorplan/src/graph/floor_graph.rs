@@ -5,8 +5,10 @@
 //! internal FIFO is clustered into its consumer (producer fallback), because
 //! the pipelined stream's storage is implemented at its destination.  The
 //! FIFO's area is charged to that cluster and its name is retained as a
-//! co-location alias for the final XDC. Placement aggregates stream widths by
-//! task pair, while routing retains each named stream independently.
+//! co-location alias for the final XDC. Placement sums widths by vertex pair.
+//! Routing retains each directed stream, AXI and control channel.
+
+use std::sync::Arc;
 
 use tapa_ir::{Area, AxiChannel, AxiChannelWidths, AxiEndpoint, ControlChannel, MemoryBank};
 
@@ -72,44 +74,36 @@ pub struct PlacementEdge {
     pub reverse_width: u32,
 }
 
-/// One directed, named stream retained for routing and code generation.
+/// One independent physical channel, in routing order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stream {
-    /// Internal FIFO/interconnect name used by codegen.
-    pub link: String,
+pub struct DirectedNet {
     /// Source vertex index.
     pub src: usize,
     /// Destination vertex index.
     pub dst: usize,
-    /// Physical stream width: payload + eot + forward and reverse handshake.
+    /// Physical wire count, including `EoT` for streams and any handshake wires.
     pub width: u32,
-    /// Requested FIFO depth before pipeline in-flight capacity is added.
-    pub(crate) depth: u32,
+    /// Identity and storage specific to this channel.
+    pub kind: NetKind,
 }
 
-/// One directed AXI channel retained for routing and code generation.
+/// Identity and storage metadata for a [`DirectedNet`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AxiNet {
-    pub endpoint: AxiEndpoint,
-    pub bank: MemoryBank,
-    pub channel: AxiChannel,
-    pub src: usize,
-    pub dst: usize,
-    /// Payload plus `VALID` and `READY`.
-    pub width: u32,
-    /// Concatenated payload width passed to the handshake pipeline.
-    pub payload_width: u32,
-}
-
-/// One directed control channel retained for routing and code generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ControlNet {
-    /// Canonical flattened child instance name.
-    pub instance: String,
-    pub channel: ControlChannel,
-    pub src: usize,
-    pub dst: usize,
-    pub width: u32,
+pub enum NetKind {
+    /// Internal FIFO name and depth before in-flight capacity is added.
+    Stream { link: Box<str>, depth: u32 },
+    /// One memory channel, with its concatenated payload width.
+    Axi {
+        endpoint: Arc<AxiEndpoint>,
+        bank: MemoryBank,
+        channel: AxiChannel,
+        payload_width: u32,
+    },
+    /// One control bundle on a flattened child instance.
+    Control {
+        instance: Arc<str>,
+        channel: ControlChannel,
+    },
 }
 
 /// A real RTL instance whose placement aliases a host vertex. Any resource
@@ -124,14 +118,12 @@ pub(crate) struct CoLocatedInstance {
     pub apart_from: Option<usize>,
 }
 
-/// The transient graph view shared by placement and stream routing.
+/// The transient graph shared by placement and routing.
 #[derive(Debug, Clone)]
 pub struct FloorGraph {
     pub(crate) vertices: Vec<Vertex>,
     pub(crate) placement_edges: Vec<PlacementEdge>,
-    pub(crate) streams: Vec<Stream>,
-    pub(crate) axi_nets: Vec<AxiNet>,
-    pub(crate) control_nets: Vec<ControlNet>,
+    pub(crate) nets: Box<[DirectedNet]>,
     pub(crate) co_located: Vec<CoLocatedInstance>,
 }
 

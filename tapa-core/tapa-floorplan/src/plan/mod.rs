@@ -557,7 +557,7 @@ mod tests {
             1,
             "scope controllers add no placement vertices"
         );
-        assert!(graph.control_nets().is_empty(), "there are no leaf routes");
+        assert!(graph.nets().is_empty(), "there are no leaf routes");
         let global = tapa_ir::global_controller_instance_name();
         let region = tapa_ir::Coor::slot(0, 0);
         let regions = graph

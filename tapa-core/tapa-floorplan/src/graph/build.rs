@@ -2,6 +2,7 @@
 //! optional memory/control interface expansion.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use tapa_ir::port::sanitize_array_name;
 use tapa_ir::task::PortDeclarations;
@@ -12,9 +13,8 @@ use tapa_ir::{
 };
 
 use crate::graph::floor_graph::{
-    handshake_payload_width, ram_area, stream_storage_area, AxiNet, CoLocatedInstance,
-    ControlInterface, ControlNet, FloorGraph, GraphError, MemoryInterface, PlacementEdge, Stream,
-    Vertex,
+    handshake_payload_width, ram_area, stream_storage_area, CoLocatedInstance, ControlInterface,
+    DirectedNet, FloorGraph, GraphError, MemoryInterface, NetKind, PlacementEdge, Vertex,
 };
 
 use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus, MemoryBinding};
@@ -27,6 +27,7 @@ struct FloorGraphBuilder<'g> {
     vertices: Vec<Vertex>,
     task_vertices: HashMap<&'g str, std::ops::Range<usize>>,
     placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
+    nets: Vec<DirectedNet>,
     co_located: Vec<CoLocatedInstance>,
 }
 
@@ -59,10 +60,11 @@ pub fn build_with_scopes(
         vertices: Vec::new(),
         task_vertices: HashMap::new(),
         placement_edges: BTreeMap::new(),
+        nets: Vec::new(),
         co_located: Vec::new(),
     };
     builder.add_task_vertices()?;
-    let streams = builder.cluster_internal_fifos(width)?;
+    builder.cluster_internal_fifos(width)?;
     let bindings = top
         .arguments()
         .filter(|(_, _, arg)| arg.cat.is_mmap_like())
@@ -73,7 +75,7 @@ pub fn build_with_scopes(
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
     let names = top.control_names();
-    let axi_nets = builder.add_memory_interfaces(&interfaces, banks, &names)?;
+    builder.add_memory_interfaces(&interfaces, banks, &names)?;
     let aliases = generated_aliases(
         top,
         &builder.vertices,
@@ -84,17 +86,13 @@ pub fn build_with_scopes(
         &names,
     )?;
     builder.co_located.extend(aliases);
-    let control_nets = if control.is_some() {
-        builder.add_control_interface(global_anchor)?
-    } else {
-        Vec::new()
-    };
+    if control.is_some() {
+        builder.add_control_interface(global_anchor)?;
+    }
     Ok(FloorGraph {
         vertices: builder.vertices,
         placement_edges: builder.placement_edges.into_values().collect(),
-        streams,
-        axi_nets,
-        control_nets,
+        nets: builder.nets.into_boxed_slice(),
         co_located: builder.co_located,
     })
 }
@@ -148,13 +146,12 @@ impl FloorGraphBuilder<'_> {
     /// that is a frame port, where codegen places that end's half of the
     /// channel when the ends land in different slots (the half's alias
     /// materializes only then); the stream between the halves is a short
-    /// element FIFO. Returns the directed logical streams in
+    /// element FIFO. Appends the directed logical streams in
     /// `top.fifos` order.
     fn cluster_internal_fifos(
         &mut self,
         width: &crate::StreamDataWidth<'_>,
-    ) -> Result<Vec<Stream>, GraphError> {
-        let mut streams = Vec::new();
+    ) -> Result<(), GraphError> {
         for (fifo_name, fifo) in self
             .ports
             .fifo_bindings(self.flat, &self.flat.top, self.top)
@@ -224,19 +221,16 @@ impl FloorGraphBuilder<'_> {
 
             if let (Some(src), Some(dst), Some(depth)) = (src, dst, depth) {
                 if src != dst {
-                    streams.push(Stream {
-                        link: fifo_name.to_owned(),
-                        src,
-                        dst,
-                        width: physical_width,
+                    let kind = NetKind::Stream {
+                        link: fifo_name.into(),
                         depth,
-                    });
-                    self.add_placement_width(src, dst, physical_width)
+                    };
+                    self.add_net(src, dst, physical_width, kind)
                         .ok_or_else(|| GraphError::PlacementWidthOverflow(fifo_name.to_owned()))?;
                 }
             }
         }
-        Ok(streams)
+        Ok(())
     }
 
     /// Expand fabric interfaces into bank terminals and directed AXI nets.
@@ -245,7 +239,7 @@ impl FloorGraphBuilder<'_> {
         interfaces: &[MemoryBinding<'_>],
         mut banks: BTreeMap<MemoryBank, BankPlacement>,
         names: &tapa_ir::port::ControlNames<'_>,
-    ) -> Result<Vec<AxiNet>, GraphError> {
+    ) -> Result<(), GraphError> {
         let mut count = 0;
         for binding in interfaces {
             validate_bus(binding, names)?;
@@ -254,7 +248,7 @@ impl FloorGraphBuilder<'_> {
                 count += interface.channel_widths.enabled_channels().count();
             }
         }
-        let mut nets = Vec::with_capacity(count);
+        self.nets.reserve(count);
         for binding in interfaces {
             let interface = binding.interface;
             let task_vertex = binding.task_vertex;
@@ -265,6 +259,7 @@ impl FloorGraphBuilder<'_> {
                 self.vertices[task_vertex].nmus += 1;
                 continue;
             };
+            let mut shared_endpoint = None;
             for (channel, width) in interface.channel_widths.enabled_channels() {
                 let terminal = *terminal.get_or_insert_with(|| {
                     let id = self.vertices.len();
@@ -293,31 +288,27 @@ impl FloorGraphBuilder<'_> {
                 } else {
                     (terminal, task_vertex)
                 };
-                self.add_placement_width(src, dst, width).ok_or_else(|| {
+                let kind = NetKind::Axi {
+                    endpoint: shared_endpoint
+                        .get_or_insert_with(|| Arc::new(endpoint.clone()))
+                        .clone(),
+                    bank: interface.bank,
+                    channel,
+                    payload_width,
+                };
+                self.add_net(src, dst, width, kind).ok_or_else(|| {
                     GraphError::PlacementWidthOverflow(format!(
                         "{}.{} {channel:?}",
                         endpoint.instance, endpoint.port
                     ))
                 })?;
-                nets.push(AxiNet {
-                    endpoint: endpoint.clone(),
-                    bank: interface.bank,
-                    channel,
-                    src,
-                    dst,
-                    width,
-                    payload_width,
-                });
             }
         }
-        Ok(nets)
+        Ok(())
     }
 
     /// Expand distributed control into the global controller vertex and control nets.
-    fn add_control_interface(
-        &mut self,
-        global_anchor: Option<&str>,
-    ) -> Result<Vec<ControlNet>, GraphError> {
+    fn add_control_interface(&mut self, global_anchor: Option<&str>) -> Result<(), GraphError> {
         let global = self.vertices.len();
         self.vertices.push(Vertex {
             name: global_controller_instance_name().to_owned(),
@@ -335,32 +326,29 @@ impl FloorGraphBuilder<'_> {
             nmus: 0,
         });
 
-        let mut nets = Vec::new();
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
             let canonical = &self.vertices[child].name;
             let launch_width = self.control_launch_width(definition, instance, canonical)?;
+            let name: Arc<str> = canonical.as_str().into();
             for channel in instance.control_channels() {
                 let (src, dst, width) = channel.connection(global, child, launch_width);
-                self.add_placement_width(src, dst, width).ok_or_else(|| {
+                let kind = NetKind::Control {
+                    instance: name.clone(),
+                    channel,
+                };
+                self.add_net(src, dst, width, kind).ok_or_else(|| {
                     GraphError::ControlWidthOverflow {
-                        instance: self.vertices[child].name.clone(),
+                        instance: name.to_string(),
                         channel,
                     }
                 })?;
-                nets.push(ControlNet {
-                    instance: self.vertices[child].name.clone(),
-                    channel,
-                    src,
-                    dst,
-                    width,
-                });
             }
         }
-        Ok(nets)
+        Ok(())
     }
 
-    /// Sum each unordered pair once, preserving both source directions.
-    fn add_placement_width(&mut self, src: usize, dst: usize, width: u32) -> Option<()> {
+    /// Charge the unordered placement edge and retain the directed net for routing.
+    fn add_net(&mut self, src: usize, dst: usize, width: u32, kind: NetKind) -> Option<()> {
         let key = (src.min(dst), src.max(dst));
         let edge = self.placement_edges.entry(key).or_insert(PlacementEdge {
             src: key.0,
@@ -376,6 +364,12 @@ impl FloorGraphBuilder<'_> {
         } else {
             edge.reverse_width += width;
         }
+        self.nets.push(DirectedNet {
+            src,
+            dst,
+            width,
+            kind,
+        });
         Some(())
     }
 
@@ -479,7 +473,7 @@ fn fifo_widths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::fixtures::vadd_graph;
+    use crate::graph::fixtures::{stream_nets, vadd_graph};
     use crate::graph::floor_graph::{fifo_area, FloorGraph};
     use tapa_ir::floorplanned_fifo_storage_depth;
 
@@ -564,10 +558,8 @@ mod tests {
         assert!(!regions.contains_key("q_Top_recv"));
         assert_eq!(regions["r_Top_recv"], tapa_ir::Coor::slot(1, 0));
 
-        let streams: Vec<_> = graph
-            .streams()
-            .iter()
-            .map(|stream| (stream.link.as_str(), stream.depth, stream.width))
+        let streams: Vec<_> = stream_nets(&graph)
+            .map(|(link, depth, net)| (link, depth, net.width))
             .collect();
         assert_eq!(streams, [("q_Top", 2, 35), ("r_Top", 2, 35)]);
     }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
-use crate::graph::fixtures::{design, logic_area, stream_graph, vadd_graph};
+use crate::graph::fixtures::{design, logic_area, stream_graph, stream_nets, vadd_graph};
 use crate::partition::cut::find_cuts_for_regions;
 use crate::solver::fixtures::{solution, uniform};
 use crate::solver::model::ConstraintDef;
@@ -385,7 +385,7 @@ fn parallel_streams_share_one_placement_edge_plane() {
     let graph = parallel_floor_graph(2);
     let lp = two_slot_model(&graph, 70.0, 21_000.0);
 
-    assert_eq!(graph.streams().len(), 2);
+    assert_eq!(stream_nets(&graph).count(), 2);
     assert_eq!(graph.placement_edges().len(), 1);
     assert_eq!(graph.placement_edges()[0].width, 70);
     assert_eq!(
@@ -723,7 +723,7 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
     let graph = parallel_floor_graph(300);
     let device = select_device("u280").expect("u280");
 
-    assert_eq!(graph.streams().len(), 300);
+    assert_eq!(stream_nets(&graph).count(), 300);
     assert_eq!(graph.placement_edges().len(), 1);
     let options = crate::PlanOptions {
         partition_strategy: Auto,

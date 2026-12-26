@@ -9,9 +9,7 @@ use tapa_ir::TaskGraph;
 
 #[cfg(test)]
 use super::{ControlInterface, MemoryInterface};
-use crate::graph::floor_graph::{
-    AxiNet, ControlNet, FloorGraph, GraphError, PlacementEdge, Stream, Vertex,
-};
+use crate::graph::floor_graph::{DirectedNet, FloorGraph, GraphError, PlacementEdge, Vertex};
 
 impl FloorGraph {
     /// All placeable task-rooted clusters, in creation order.
@@ -20,28 +18,17 @@ impl FloorGraph {
         &self.vertices
     }
 
-    /// Width-summed, unordered task-pair edges used by placement.
+    /// Width-summed, unordered vertex pairs used by placement.
     #[must_use]
     pub fn placement_edges(&self) -> &[PlacementEdge] {
         &self.placement_edges
     }
 
-    /// Directed, named FIFO streams used by routing and code generation.
+    /// Directed nets in routing order. Internal FIFOs precede enabled fabric AXI
+    /// channels, followed by distributed control channels in child order.
     #[must_use]
-    pub fn streams(&self) -> &[Stream] {
-        &self.streams
-    }
-
-    /// Directed external-memory channels used by routing and code generation.
-    #[must_use]
-    pub fn axi_nets(&self) -> &[AxiNet] {
-        &self.axi_nets
-    }
-
-    /// Directed distributed-control channels used by routing and codegen.
-    #[must_use]
-    pub fn control_nets(&self) -> &[ControlNet] {
-        &self.control_nets
+    pub fn nets(&self) -> &[DirectedNet] {
+        &self.nets
     }
 
     /// The vertex at `index`.
@@ -147,6 +134,7 @@ mod tests {
     use super::*;
     use crate::graph::fixtures::*;
     use crate::graph::floor_graph::CONTROL_S_AXI_INSTANCE;
+    use crate::graph::NetKind;
     use tapa_ir::{
         global_controller_instance_name, local_controller_instance_name, Area, AxiChannel,
         ControlChannel,
@@ -154,7 +142,9 @@ mod tests {
 
     #[test]
     fn distributed_control_tracks_exact_widths_and_autorun_inventory() {
-        let flat = tapa_ir::flatten(&distributed_control_graph()).expect("flatten");
+        let mut design = distributed_control_graph();
+        connect(&mut design, "q", ("Ticker", "out"), ("Worker", "in"), 32, 2);
+        let flat = tapa_ir::flatten(&design).expect("flatten");
         let graph = FloorGraph::build_with_interfaces(
             &flat,
             &[control_memory_interface()],
@@ -175,17 +165,19 @@ mod tests {
         );
         let worker = graph.index_of("worker#0").expect("worker");
         let ticker = graph.index_of("ticker[1]").expect("ticker");
-        let channels = graph
-            .control_nets()
+        let (fifo, rest) = graph.nets().split_first().expect("internal FIFO");
+        assert!(matches!(fifo.kind, NetKind::Stream { .. }));
+        let (memory, control) = rest.split_at(5);
+        assert!(memory
+            .iter()
+            .all(|net| matches!(net.kind, NetKind::Axi { .. })));
+        let channels = control
             .iter()
             .map(|net| {
-                (
-                    net.instance.as_str(),
-                    net.channel,
-                    net.src,
-                    net.dst,
-                    net.width,
-                )
+                let NetKind::Control { instance, channel } = &net.kind else {
+                    panic!("expected a control channel");
+                };
+                (instance.as_ref(), *channel, net.src, net.dst, net.width)
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -241,10 +233,8 @@ mod tests {
             .expect("explicit disabled graph");
         assert_eq!(baseline.vertices, explicit.vertices);
         assert_eq!(baseline.placement_edges, explicit.placement_edges);
-        assert_eq!(baseline.streams, explicit.streams);
-        assert_eq!(baseline.axi_nets, explicit.axi_nets);
-        assert!(baseline.control_nets().is_empty());
-        assert!(explicit.control_nets().is_empty());
+        assert_eq!(baseline.nets(), explicit.nets());
+        assert_eq!(stream_nets(&baseline).count(), baseline.nets().len());
     }
 
     #[test]
@@ -261,7 +251,7 @@ mod tests {
         )
         .expect("empty control topology");
         assert!(graph.vertices().is_empty());
-        assert!(graph.control_nets().is_empty());
+        assert!(graph.nets().is_empty());
         assert!(graph.index_of(global_controller_instance_name()).is_none());
     }
 
@@ -294,13 +284,13 @@ mod tests {
             ),
             (a.min(b), a.max(b), 35)
         );
-        let streams = graph.streams();
-        assert_eq!(streams.len(), 1);
-        assert_eq!(streams[0].link, "fifo_VecAdd");
+        let mut streams = stream_nets(&graph);
+        let (link, _, net) = streams.next().expect("logical stream");
         assert_eq!(
-            (streams[0].src, streams[0].dst, streams[0].width),
-            (a, b, 35)
+            (link, net.src, net.dst, net.width),
+            ("fifo_VecAdd", a, b, 35)
         );
+        assert!(streams.next().is_none());
 
         // Result/XDC still names and locates the actual FIFO/relay at the
         // destination that owns its area.
@@ -322,10 +312,10 @@ mod tests {
         let a = graph.index_of("A_0").expect("A");
         let b = graph.index_of("B_0").expect("B");
 
-        assert_eq!(graph.streams().len(), 3);
-        assert!(graph.streams().iter().any(|stream| {
-            stream.link == "reply_Top" && (stream.src, stream.dst, stream.width) == (b, a, 11)
-        }));
+        assert_eq!(stream_nets(&graph).count(), 3);
+        assert!(stream_nets(&graph).any(
+            |(link, _, net)| link == "reply_Top" && (net.src, net.dst, net.width) == (b, a, 11)
+        ));
         assert_eq!(
             graph.placement_edges(),
             [PlacementEdge {
@@ -348,9 +338,17 @@ mod tests {
         let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
         assert_eq!(graph.vertices().len(), 2, "one task plus one terminal");
-        assert_eq!(graph.axi_nets().len(), 5);
-        for net in graph.axi_nets() {
-            match net.channel {
+        assert_eq!(graph.nets().len(), 5);
+        for net in graph.nets() {
+            let NetKind::Axi {
+                channel,
+                payload_width,
+                ..
+            } = net.kind
+            else {
+                panic!("expected memory channel");
+            };
+            match channel {
                 AxiChannel::ReadAddress | AxiChannel::WriteAddress | AxiChannel::WriteData => {
                     assert_eq!((net.src, net.dst), (task, bank));
                 }
@@ -358,7 +356,7 @@ mod tests {
                     assert_eq!((net.src, net.dst), (bank, task));
                 }
             }
-            assert_eq!(net.payload_width + 2, net.width);
+            assert_eq!(payload_width + 2, net.width);
         }
         assert_eq!(
             graph.placement_edges(),
@@ -394,13 +392,19 @@ mod tests {
             let task = graph.index_of("Reader_0").expect("reader");
             let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
-            assert_eq!(graph.axi_nets().len(), expected_channels);
+            assert_eq!(graph.nets().len(), expected_channels);
             assert_eq!(graph.placement_edges()[0].width, expected_width);
-            assert!(graph.axi_nets().iter().all(|net| match net.channel {
-                AxiChannel::ReadAddress | AxiChannel::ReadData => read,
-                AxiChannel::WriteAddress | AxiChannel::WriteData | AxiChannel::WriteResponse =>
-                    write,
-            }));
+            for net in graph.nets() {
+                let NetKind::Axi { channel, .. } = net.kind else {
+                    panic!("expected memory channel");
+                };
+                assert!(match channel {
+                    AxiChannel::ReadAddress | AxiChannel::ReadData => read,
+                    AxiChannel::WriteAddress
+                    | AxiChannel::WriteData
+                    | AxiChannel::WriteResponse => write,
+                });
+            }
 
             let regions = graph
                 .materialize_regions(&[(1, 1), (0, 0)])
@@ -421,7 +425,7 @@ mod tests {
 
         assert_eq!(graph.vertices().len(), 1);
         assert!(graph.index_of("__tapa_bank_hbm_0").is_none());
-        assert!(graph.axi_nets().is_empty());
+        assert!(graph.nets().is_empty());
         assert!(graph.placement_edges().is_empty());
         let regions = graph
             .materialize_regions(&[(1, 1)])

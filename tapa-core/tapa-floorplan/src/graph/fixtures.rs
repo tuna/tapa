@@ -1,6 +1,6 @@
 //! Shared task graphs for graph construction, partitioning and routing tests.
 
-use super::{FloorGraph, MemoryInterface};
+use super::{DirectedNet, FloorGraph, MemoryInterface, NetKind};
 use std::collections::BTreeMap;
 use tapa_ir::{
     async_mmap_bridge_instance_name, Area, Arg, ArgCategory, AxiChannelWidths, AxiEndpoint,
@@ -265,4 +265,12 @@ pub fn stream_graph(
     graph.validate().expect("stream graph");
     let flat = tapa_ir::flatten(&graph).expect("flatten streams");
     FloorGraph::build(&flat).expect("floor graph")
+}
+
+/// Recover names and unpipelined depths for stream-only assertions.
+pub fn stream_nets(graph: &FloorGraph) -> impl Iterator<Item = (&str, u32, &DirectedNet)> {
+    graph.nets().iter().filter_map(|net| match &net.kind {
+        NetKind::Stream { link, depth } => Some((link.as_ref(), *depth, net)),
+        NetKind::Axi { .. } | NetKind::Control { .. } => None,
+    })
 }

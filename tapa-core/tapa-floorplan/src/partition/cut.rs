@@ -41,12 +41,7 @@ pub fn find_cuts_for_regions(device: &Device, regions: &[Coor]) -> Vec<Cut> {
 /// relaxation. Routing still moves Launch and Reset together.
 pub(crate) fn placement_boundaries(device: &Device, graph: &FloorGraph) -> Vec<Boundary> {
     let mut borders = device.boundaries();
-    let widths = graph
-        .streams()
-        .iter()
-        .map(|s| s.width)
-        .chain(graph.axi_nets().iter().map(|n| n.width))
-        .chain(graph.control_nets().iter().map(|n| n.width));
+    let widths = graph.nets().iter().map(|s| s.width);
     let total: u64 = widths.clone().map(u64::from).sum();
     // This optional tightening uses 16-bit counts. Larger borders keep
     // their original budgets. A smaller border cannot fit 65,536 channels.
