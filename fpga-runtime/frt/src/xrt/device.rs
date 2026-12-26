@@ -347,10 +347,7 @@ pub(super) fn bootstrap_emulation_env_once(target: XclbinTarget, platform: &str)
     static BOOTSTRAP: std::sync::OnceLock<std::result::Result<(), String>> =
         std::sync::OnceLock::new();
     BOOTSTRAP
-        .get_or_init(|| {
-            apply_emulation_mode_env(target);
-            ensure_xrt_emulation_bootstrap(platform).map_err(|e| e.to_string())
-        })
+        .get_or_init(|| configure_emulation(target, platform).map_err(|e| e.to_string()))
         .clone()
         .map_err(FrtError::MetadataParse)
 }
@@ -365,18 +362,12 @@ fn emulation_mode_env_value(target: XclbinTarget) -> Option<&'static str> {
     }
 }
 
-fn apply_emulation_mode_env(target: XclbinTarget) {
-    if std::env::var_os("XCL_EMULATION_MODE").is_some() {
-        return;
-    }
-    if let Some(value) = emulation_mode_env_value(target) {
-        std::env::set_var("XCL_EMULATION_MODE", value);
-    }
-}
-
-fn ensure_xrt_emulation_bootstrap(platform: &str) -> Result<()> {
+fn configure_emulation(target: XclbinTarget, platform: &str) -> Result<()> {
     if std::env::var_os("XCL_EMULATION_MODE").is_none() {
-        return Ok(());
+        let Some(mode) = emulation_mode_env_value(target) else {
+            return Ok(());
+        };
+        std::env::set_var("XCL_EMULATION_MODE", mode);
     }
 
     // Preserve parent environment and overlay Xilinx toolchain settings.
@@ -386,7 +377,7 @@ fn ensure_xrt_emulation_bootstrap(platform: &str) -> Result<()> {
 
     // SAFETY: geteuid() is always safe to call; it has no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let user = current_username().unwrap_or_else(|| uid.to_string());
+    let user = current_username(uid).unwrap_or_else(|| uid.to_string());
     std::env::set_var("USER", user);
 
     let tmp_root = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_owned());
@@ -602,52 +593,38 @@ impl Device for XrtDevice {
     }
 }
 
-fn current_username() -> Option<String> {
-    #[cfg(unix)]
-    {
-        // SAFETY: geteuid() has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::zeroed();
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let mut buf = vec![0u8; 1024];
-
-        loop {
-            // SAFETY: getpwuid_r is called with a properly-sized buffer,
-            // a zeroed MaybeUninit<passwd>, and a valid result pointer.
-            // The buffer is resized on ERANGE and retried.
-            let rc = unsafe {
-                libc::getpwuid_r(
-                    uid,
-                    pwd.as_mut_ptr(),
-                    buf.as_mut_ptr().cast::<libc::c_char>(),
-                    buf.len(),
-                    &raw mut result,
-                )
-            };
-            if rc == 0 {
-                if result.is_null() {
-                    break;
-                }
-                // SAFETY: getpwuid_r returned 0 with a non-null result,
-                // so pwd is fully initialized and pw_name (if non-null)
-                // points to a NUL-terminated string inside buf.
-                let pwd = unsafe { pwd.assume_init() };
-                if pwd.pw_name.is_null() {
-                    break;
-                }
-                // SAFETY: pw_name is non-null (checked above) and points
-                // to a NUL-terminated string within buf.
-                let name = unsafe { CStr::from_ptr(pwd.pw_name) };
-                return name.to_str().ok().map(std::borrow::ToOwned::to_owned);
-            }
-            if rc == libc::ERANGE {
-                buf.resize(buf.len().saturating_mul(2).max(1024), 0);
-                continue;
-            }
+fn current_username(uid: libc::uid_t) -> Option<String> {
+    let mut pwd = std::mem::MaybeUninit::zeroed();
+    let mut result = std::ptr::null_mut();
+    let mut buf = vec![0u8; 1024];
+    loop {
+        // SAFETY: both output pointers and the full scratch buffer stay
+        // writable for this call. Retry with more space on ERANGE.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &raw mut result,
+            )
+        };
+        if rc == libc::ERANGE {
+            buf.resize(buf.len().saturating_mul(2), 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() {
             break;
         }
+        // SAFETY: a successful lookup points at the populated passwd.
+        let name = unsafe { (*result).pw_name };
+        if name.is_null() {
+            break;
+        }
+        // SAFETY: pw_name is NUL-terminated and borrowed from buf.
+        let name = unsafe { CStr::from_ptr(name) };
+        return name.to_str().ok().map(str::to_owned);
     }
-
     env_non_empty("USER")
 }
 
