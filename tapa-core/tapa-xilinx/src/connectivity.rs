@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use tapa_ir::port::is_ascii_identifier;
 use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint};
 
 use crate::platform::kernel_xml::{memory_interfaces, KernelXmlPort};
@@ -121,7 +122,7 @@ impl<'a> ParsedBindings<'a> {
             });
         }
         let key = (kernel.trim(), port.trim());
-        if !is_identifier(key.0) || !is_port_name(key.1) {
+        if !is_ascii_identifier(key.0) || !is_port_name(key.1) {
             return Err(ConnectivityParseError::MalformedEndpoint {
                 line,
                 endpoint: format!("{kernel}.{port}").trim().into(),
@@ -328,7 +329,7 @@ fn parse_slash<'a>(
                     .split_once(':')
                     .filter(|(kernel, _)| *kernel == top)
                     .and_then(|(_, rest)| rest.strip_prefix("1:"))
-                    .filter(|name| instance.is_none() && is_identifier(name))
+                    .filter(|name| instance.is_none() && is_ascii_identifier(name))
                     .ok_or_else(|| format!("expected one SLASH `nk={top}:1:<instance>`"))?;
                 instance = Some(name);
             }
@@ -445,21 +446,13 @@ fn parse_section(line: &str, line_number: usize) -> Result<&str, ConnectivityPar
         })
 }
 
-fn is_identifier(value: &str) -> bool {
-    let mut characters = value.chars();
-    characters
-        .next()
-        .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
-        && characters.all(|character| character == '_' || character.is_ascii_alphanumeric())
-}
-
-/// Like [`is_identifier`] but also allows one or more `[N]` array-index
+/// Like [`is_ascii_identifier`] but also allows one or more `[N]` array-index
 /// suffixes, e.g. `edge_list_ch[0]`. The expanded ports of a `tapa::mmaps<T, N>`
 /// argument are named with brackets, and the connectivity file must reference
 /// them by that exact name (just as the memory bank uses `HBM[0]`).
 fn is_port_name(value: &str) -> bool {
     let mut parts = value.split('[');
-    is_identifier(parts.next().unwrap_or_default())
+    is_ascii_identifier(parts.next().unwrap_or_default())
         && parts.all(|index| {
             index.strip_suffix(']').is_some_and(|digits| {
                 !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())

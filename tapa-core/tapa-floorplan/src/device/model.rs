@@ -14,6 +14,7 @@
 //!   is subtracted; the usage limit derates it further at ILP time.
 
 use serde::{Deserialize, Serialize};
+use tapa_ir::port::is_ascii_identifier;
 use tapa_ir::Area;
 
 pub use tapa_ir::floorplan::Coor;
@@ -472,15 +473,7 @@ impl Device {
         }
 
         if let Some(name) = &self.user_pblock_name {
-            let mut characters = name.chars();
-            let valid_first = characters
-                .next()
-                .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
-            if !valid_first
-                || name.starts_with("__")
-                || !characters
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
-            {
+            if name.starts_with("__") || !is_ascii_identifier(name) {
                 return Err(DeviceValidationError::InvalidUserPblockName(name.clone()));
             }
         }
@@ -702,10 +695,7 @@ fn valid_pblock_range(range: &str) -> bool {
 }
 
 fn valid_site_name(site: &str) -> bool {
-    site.starts_with("NOC_")
-        && site
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    site.starts_with("NOC_") && is_ascii_identifier(site)
 }
 
 /// Return 70% of the raw wire capacity, rounded to the nearest integer (ties up).

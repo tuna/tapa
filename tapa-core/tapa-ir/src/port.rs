@@ -57,6 +57,18 @@ pub fn channel_index(digits: &str) -> Option<u32> {
     }
 }
 
+/// True for a letter or underscore followed by letters, digits or underscores,
+/// all ASCII. Escaped names, Verilog `$` and array indices are separate syntax.
+#[must_use]
+pub fn is_ascii_identifier(name: &str) -> bool {
+    identifier_fragment(name, false)
+}
+
+fn identifier_fragment(name: &str, continuation: bool) -> bool {
+    (continuation || name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// The frontend spells an array channel as `identifier[digits]`. RTL
 /// projections may add a suffix and preserve the index's original digits.
 pub(crate) fn array_channel(name: &str) -> Option<(&str, &str, &str)> {
@@ -66,14 +78,10 @@ pub(crate) fn array_channel(name: &str) -> Option<(&str, &str, &str)> {
 // A fragment appended to an identifier may start with a digit or a subscript.
 fn channel_fragment(name: &str, continuation: bool) -> Option<(&str, &str, &str)> {
     let (base, index, suffix) = array_parts(name)?;
-    let identifier = |s: &str, continued: bool| {
-        (continued || s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    (identifier(base, continuation)
+    (identifier_fragment(base, continuation)
         && !index.is_empty()
         && index.bytes().all(|b| b.is_ascii_digit())
-        && (suffix.is_empty() || identifier(suffix, false)))
+        && (suffix.is_empty() || is_ascii_identifier(suffix)))
     .then_some((base, index, suffix))
 }
 

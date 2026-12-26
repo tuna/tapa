@@ -1,5 +1,6 @@
 use super::Backend;
 use std::borrow::Cow;
+use tapa_ir::port::is_ascii_identifier;
 
 impl<'a> Backend<'a> {
     /// Render the host's UTF-8 lookup key independently of the physical pin.
@@ -34,7 +35,7 @@ impl<'a> Backend<'a> {
     pub(super) fn ident<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
         use std::fmt::Write;
         let name = name.into();
-        if is_bare_verilog_identifier(&name) {
+        if is_ascii_identifier(&name) {
             return name;
         }
         let mut out = String::with_capacity(name.len());
@@ -59,7 +60,7 @@ impl<'a> Backend<'a> {
             Self::Verilator(pins, _) => pins
                 .get(name.as_ref())
                 .map_or_else(|| self.ident(name).into_owned(), |pin| (*pin).to_owned()),
-            Self::Xsim if is_bare_verilog_identifier(&name) => name.into_owned(),
+            Self::Xsim if is_ascii_identifier(&name) => name.into_owned(),
             Self::Xsim => format!("\\{name} "),
         }
     }
@@ -68,7 +69,7 @@ impl<'a> Backend<'a> {
     // require spelling the entire pin before writing it to the template.
     pub(super) fn signal(self, name: &'a str, suffix: &'a str) -> impl std::fmt::Display + 'a {
         std::fmt::from_fn(move |f| {
-            if is_bare_verilog_identifier(name)
+            if is_ascii_identifier(name)
                 && !matches!(self, Self::Verilator(pins, _) if !pins.is_empty())
             {
                 write!(f, "{name}{suffix}")
@@ -85,11 +86,6 @@ pub(super) fn fifo_names(name: &str, peek: bool) -> impl Iterator<Item = String>
     let stem = name.strip_suffix("_s").unwrap_or(name);
     let array = tapa_protocol::split_fifo_index(name).map(|(base, index)| (base, index, ""));
     tapa_protocol::fifo_names(stem, array, peek)
-}
-
-fn is_bare_verilog_identifier(name: &str) -> bool {
-    name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
-        && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
 }
 
 #[cfg(test)]
