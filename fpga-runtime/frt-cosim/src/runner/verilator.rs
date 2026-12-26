@@ -6,6 +6,7 @@ use crate::tb::verilator::VerilatorTbGenerator;
 use crate::tb::{rtl_code, rtl_tokens};
 use askama::Template;
 use regex_lite::Regex;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -262,13 +263,12 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
                 implemented.insert(name.to_owned());
             }
         }
-        let code = LazyLock::new(|| rtl_code(&content));
+        let code = std::cell::LazyCell::new(|| rtl_code(&content));
         if content.contains("_ip") {
             required.extend(IP.captures_iter(&code).map(|caps| caps[1].to_owned()));
         }
-        if content.contains("always @(*)") {
-            let fixed = rewrite_combinational_nba(&content, &code);
-            if fixed != content {
+        if content.contains("always @(*)") && content.contains("<=") {
+            if let Cow::Owned(fixed) = rewrite_combinational_nba(&content, &code) {
                 std::fs::write(path, fixed)?;
             }
         }
@@ -288,13 +288,14 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
 
 /// Verilator converts non-blocking assignments inside combinational
 /// `always @(*)` blocks to blocking ones. Apply that conversion explicitly.
-fn rewrite_combinational_nba(content: &str, code: &str) -> String {
+fn rewrite_combinational_nba<'a>(content: &'a str, code: &str) -> Cow<'a, str> {
     // Match plain assignments immediately after a statement boundary. A line
     // break alone can also occur inside a comparison or a larger expression.
     static NBA: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*\w+[ \t]*(<=)[^\n;]*;").unwrap());
 
-    let mut result = String::with_capacity(content.len());
+    let mut matches = NBA.capture_locations();
+    let mut result = None;
     let mut copied = 0;
     // Depth zero means a single statement or a 'begin' still to come.
     let mut depth = None;
@@ -328,16 +329,19 @@ fn rewrite_combinational_nba(content: &str, code: &str) -> String {
         if depth.is_none() || parentheses != 0 {
             continue;
         }
-        if let Some(caps) = NBA.captures(tail) {
-            if word == "always" || caps[0].contains('\n') {
-                let operator = code.len() - tail.len() + caps.get(1).unwrap().start();
-                result.push_str(&content[copied..operator]);
+        if let Some(stmt) = NBA.captures_read(&mut matches, tail) {
+            if word == "always" || stmt.as_str().contains('\n') {
+                let operator = code.len() - tail.len() + matches.get(1).unwrap().0;
+                let out = result.get_or_insert_with(|| String::with_capacity(content.len()));
+                out.push_str(&content[copied..operator]);
                 copied = operator + 1;
             }
         }
     }
-    result.push_str(&content[copied..]);
-    result
+    result.map_or(Cow::Borrowed(content), |mut out| {
+        out.push_str(&content[copied..]);
+        Cow::Owned(out)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
