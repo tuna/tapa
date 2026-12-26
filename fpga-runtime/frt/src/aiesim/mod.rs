@@ -159,7 +159,14 @@ impl AieSimDevice {
             FrtError::AieSim(format!("the stream `{}` was never bound", plio.name))
         })?;
         let queue = SharedMemoryQueue::open(path)?;
-        check_width(&queue, plio)?;
+        if queue.width() <= eot_offset(plio) {
+            return Err(FrtError::AieSim(format!(
+                "the host stream `{}` has {}-byte slots, too narrow for {}-word elements",
+                plio.name,
+                queue.width(),
+                plio.element_words
+            )));
+        }
         Ok(queue)
     }
 
@@ -490,14 +497,12 @@ fn make_fifo(path: &Path) -> Result<()> {
 /// end the host program.
 fn block_sigpipe() {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-    // SAFETY: `sigemptyset` initializes the set it is given.
+    // SAFETY: libc initializes the set in place.
     unsafe { libc::sigemptyset(set.as_mut_ptr()) };
-    // SAFETY: `set` was initialized just above.
-    let mut set = unsafe { set.assume_init() };
-    // SAFETY: `set` is an initialized signal set.
-    unsafe { libc::sigaddset(&raw mut set, libc::SIGPIPE) };
-    // SAFETY: changes only the calling thread's signal mask.
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut()) };
+    // SAFETY: the initialized signal set stays in the same storage.
+    unsafe { libc::sigaddset(set.as_mut_ptr(), libc::SIGPIPE) };
+    // SAFETY: only this worker blocks SIGPIPE.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut()) };
 }
 
 /// A host queue slot holds one `elem_t<T>`: the element's data, then its
@@ -537,19 +542,6 @@ fn queue_words<'a>(
         pos += 4;
         Some(u32::from_le_bytes(word))
     })
-}
-
-/// Whether the queue's slots can hold the PLIO's elements and their flag.
-fn check_width(queue: &SharedMemoryQueue, plio: &Plio) -> Result<()> {
-    if queue.width() <= eot_offset(plio) {
-        return Err(FrtError::AieSim(format!(
-            "the host stream `{}` has {}-byte slots, too narrow for {}-word elements",
-            plio.name,
-            queue.width(),
-            plio.element_words
-        )));
-    }
-    Ok(())
 }
 
 /// Host queue -> named pipe, until the host closes the queue.
