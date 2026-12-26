@@ -106,8 +106,7 @@ void SourceRecorder::LexedFileChanged(clang::FileID file,
     return;
   auto& record = log_[pending_];
   pending_ = log_.size();
-  if (record.resolved_entry &&
-      record.resolved_entry == sm_.getFileEntryRefForID(file))
+  if (record.target && record.target->entry == sm_.getFileEntryRefForID(file))
     record.entries.push_back(file);
 }
 
@@ -123,13 +122,17 @@ void SourceRecorder::InclusionDirective(
   pending_ = log_.size();
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
-  const auto path = [&](llvm::StringRef name) -> const std::string& {
-    auto [it, fresh] = paths_.try_emplace(name);
-    if (fresh) it->second = CanonicalPath(name);
+  const auto bind = [&](clang::FileEntryRef ref) {
+    auto [it, fresh] = files_.try_emplace(&ref.getMapEntry());
+    if (fresh) {
+      using File = IncludeDirective::File;
+      it->second =
+          std::make_shared<File>(File{ref, CanonicalPath(ref.getName())});
+    }
     return it->second;
   };
   auto& record = log_.emplace_back();
-  record.writing_file = path(writing->getName());
+  record.writer = bind(*writing);
   record.offset = sm_.getFileOffset(hash_loc);
   record.spelling = file_name.str();
   record.angled = is_angled;
@@ -143,10 +146,7 @@ void SourceRecorder::InclusionDirective(
   // A computed header name belongs to the preprocessor. Its spelling
   // can be in a file with no parser tokens at all.
   record.filename_range = sm_.getExpansionRange(filename_range);
-  if (file) {
-    record.resolved = path(file->getName());
-    record.resolved_entry = file;
-  }
+  if (file) record.target = bind(*file);
   const auto [it, fresh] = sites_.insert(log_.size() - 1);
   if (!fresh) log_.pop_back();
   pending_ = *it;
@@ -160,24 +160,22 @@ MirroredFiles MirrorFiles(clang::ASTContext& ctx,
   // materialization agree about whether a source file is user code.
   std::set<llvm::StringRef> mirrored(main_files.begin(), main_files.end());
   for (const IncludeDirective& record : log) {
-    if (!record.resolved.empty() && !record.from_system_search) {
-      mirrored.insert(record.resolved);
-    }
+    if (record.MirrorsTarget()) mirrored.insert(record.target->path);
   }
   MirroredFiles files;
   if (const auto main = sm.getFileEntryRefForID(sm.getMainFileID()))
     files[CanonicalPath(main->getName())].insert(sm.getMainFileID());
   for (const auto& record : log) {
-    if (mirrored.count(record.writing_file))
-      files[record.writing_file].insert(
+    if (mirrored.count(record.writer->path))
+      files[record.writer->path].insert(
           sm.getFileID(record.filename_range.getBegin()));
-    if (!record.resolved_entry || !mirrored.count(record.resolved)) continue;
-    auto& ids = files[record.resolved];
+    if (!record.target || !mirrored.count(record.target->path)) continue;
+    auto& ids = files[record.target->path];
     ids.insert(record.entries.begin(), record.entries.end());
     // Even a guard-skipped header contributes its source.
     if (ids.empty())
       ids.insert(
-          sm.getOrCreateFileID(*record.resolved_entry, clang::SrcMgr::C_User));
+          sm.getOrCreateFileID(record.target->entry, clang::SrcMgr::C_User));
   }
   return files;
 }
@@ -261,23 +259,23 @@ static std::string RelativeKey(llvm::StringRef key, llvm::StringRef dir) {
 
 std::string TreeLayout::IncludeReplacement(
     const IncludeDirective& record) const {
-  if (record.resolved.empty() || record.from_system_search) return {};
+  if (!record.MirrorsTarget()) return {};
   const auto resolves_from = [&](llvm::StringRef dir) {
     llvm::SmallString<256> path(dir);
     llvm::sys::path::append(path, record.spelling);
     llvm::sys::path::remove_dots(path, /*remove_dot_dot=*/true);
-    return path.str() == record.resolved;
+    return path.str() == record.target->path;
   };
-  const bool in_root = InRoot(record.resolved);
-  const auto key = TreeKey(record.resolved);
+  const bool in_root = InRoot(record.target->path);
+  const auto key = TreeKey(record.target->path);
   if (!record.angled) {
     // Two in-root files keep their positions relative to each other.
-    if (in_root && InRoot(record.writing_file) &&
-        resolves_from(llvm::sys::path::parent_path(record.writing_file)))
+    if (in_root && InRoot(record.writer->path) &&
+        resolves_from(llvm::sys::path::parent_path(record.writer->path)))
       return {};
     // A quoted key tries the includer's directory before the tree root.
     // If that finds a different mirrored file, name the target directly.
-    const auto writer = TreeKey(record.writing_file);
+    const auto writer = TreeKey(record.writer->path);
     const auto dir = llvm::sys::path::parent_path(writer);
     if (!record.include_next && !dir.empty() &&
         search_.count((dir + "/" + key).str()))
@@ -326,25 +324,26 @@ bool TreeWriter::AddTu(EditSink& edits,
   const auto& sm = edits.getSourceMgr();
   std::map<std::pair<llvm::StringRef, unsigned>, std::string> sites;
   for (const auto& record : log) {
-    TreeFileBuffer* const buffer = edits.BufferForPath(record.writing_file);
+    TreeFileBuffer* const buffer = edits.BufferForPath(record.writer->path);
     if (!buffer) continue;
     const auto replacement = layout_.IncludeReplacement(record);
     // A repeated macro include can resolve to several headers. All can
     // keep the original macro, or all must need the same replacement.
     const auto [it, first] =
-        sites.try_emplace({record.writing_file, record.offset}, replacement);
+        sites.try_emplace({record.writer->path, record.offset}, replacement);
     if (!first && it->second != replacement) {
       const auto line =
           sm.getSpellingLineNumber(record.filename_range.getBegin());
       return Fail(
-          error, "include directive in '" + record.writing_file + "' at line " +
+          error, "include directive in '" + record.writer->path + "' at line " +
                      std::to_string(line) +
                      " needs different rewrites on repeated inclusions");
     }
     if (!first || replacement.empty()) continue;
     if (!buffer->ReplaceWithLineResnap(record.filename_range, replacement))
-      return Fail(error, "cannot rewrite the include of '" + record.resolved +
-                             "' in '" + record.writing_file + "'");
+      return Fail(error, "cannot rewrite the include of '" +
+                             record.target->path + "' in '" +
+                             record.writer->path + "'");
   }
 
   // The first TU that sees a file owns it. A header shared by multiple

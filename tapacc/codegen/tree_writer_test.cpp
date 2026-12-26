@@ -153,25 +153,27 @@ TEST(IncludeRecorder, RecordsResolutionKindAndSpelling) {
   const RunResult run = RunComposition(TempRoot("tree_writer", "records"));
   ASSERT_TRUE(run.ok) << run.error;
   ASSERT_EQ(run.log.size(), 3u);
+  for (const auto& record : run.log)
+    ASSERT_TRUE(record.writer && record.target);
 
   const IncludeDirective& keep = run.log[0];
-  EXPECT_EQ(keep.writing_file, "/w/src/main.cpp");
+  EXPECT_EQ(keep.writer->path, "/w/src/main.cpp");
   EXPECT_EQ(keep.spelling, "keep.h");
   EXPECT_FALSE(keep.angled);
   EXPECT_FALSE(keep.from_system_search);
-  EXPECT_EQ(keep.resolved, "/w/src/keep.h");
+  EXPECT_EQ(keep.target->path, "/w/src/keep.h");
 
   const IncludeDirective& move = run.log[1];
   EXPECT_EQ(move.spelling, "move.h");
   EXPECT_FALSE(move.angled);
   EXPECT_FALSE(move.from_system_search);
-  EXPECT_EQ(move.resolved, "/w/vendor/move.h");
+  EXPECT_EQ(move.target->path, "/w/vendor/move.h");
 
   const IncludeDirective& sys = run.log[2];
   EXPECT_EQ(sys.spelling, "syshdr.h");
   EXPECT_TRUE(sys.angled);
   EXPECT_TRUE(sys.from_system_search);
-  EXPECT_EQ(sys.resolved, "/w/sys/syshdr.h");
+  EXPECT_EQ(sys.target->path, "/w/sys/syshdr.h");
 }
 
 TEST(TreeWriter, MirrorsTheTreeAndRewritesOnlyMovedIncludes) {

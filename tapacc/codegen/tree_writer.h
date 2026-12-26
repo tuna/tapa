@@ -31,14 +31,16 @@ namespace tapa::cc {
 
 // One resolved `#include` directive as written in user source.
 struct IncludeDirective {
-  // The file the directive is written in (canonical absolute path), and
-  // where in it: one site, however often its file is entered.
-  std::string writing_file;
+  // Preserve the exact file reference for virtual paths. Copied records
+  // retain the canonical spelling after Clang releases the source manager.
+  struct File {
+    clang::FileEntryRef entry;
+    std::string path;
+  };
+  std::shared_ptr<const File> writer, target;  // No target when unresolved.
   unsigned offset = 0;
   // The expanded include argument, without quotes or brackets.
   std::string spelling;
-  // The resolved file (canonical absolute path); empty when unresolved.
-  std::string resolved;
   // True for <...>, which a rewrite keeps.
   bool angled = false;
   // #include_next resumes after the directory that supplied the includer.
@@ -47,14 +49,13 @@ struct IncludeDirective {
   // or a system framework dir): such targets are not mirrored, per the
   // "include closure reached through a non-isystem include" rule.
   bool from_system_search = false;
+  bool MirrorsTarget() const {
+    return target && !target->path.empty() && !from_system_search;
+  }
   // The quoted, bracketed or computed argument in the writing file, driving
   // in-place rewriting. Only valid against the SourceManager of the TU that
   // recorded it.
   clang::CharSourceRange filename_range;
-  // The resolved file's entry (null when unresolved), so the writer can
-  // fetch the file's bytes without a path re-lookup -- canonical paths do
-  // not round-trip through virtual files.
-  clang::OptionalFileEntryRef resolved_entry;
   // Actual entries, excluding guard skips. Each gets its own Clang FileID.
   std::vector<clang::FileID> entries;
 };
@@ -102,14 +103,18 @@ class SourceRecorder : public clang::PPCallbacks {
     const std::vector<IncludeDirective>& log;
     auto Key(size_t index) const {
       const auto& r = log[index];
-      return std::tie(r.offset, r.writing_file, r.spelling, r.resolved,
-                      r.angled);
+      static const std::string unresolved;
+      return std::tie(r.offset, r.writer->path, r.spelling,
+                      r.target ? r.target->path : unresolved, r.angled);
     }
     bool operator()(size_t a, size_t b) const { return Key(a) < Key(b); }
   };
   std::set<size_t, ByResolution> sites_{ByResolution{log_}};
   size_t pending_ = 0;
-  std::map<llvm::StringRef, std::string> paths_;  // FileManager owns the keys.
+  // FileEntryRef equality ignores distinct spellings of the same file.
+  std::map<const clang::FileEntryRef::MapEntry*,
+           std::shared_ptr<const IncludeDirective::File>>
+      files_;
 };
 
 // Where each mirrored file lands in the tree. In-root files mirror their
