@@ -1,21 +1,31 @@
-# C++ Quick Reference
+# C++ quick reference
 
-Common patterns for writing TAPA kernels. For full API details see [C++ API](api.md).
-
----
+Use the first two sections to build a working two-task kernel. It copies
+four numbers through a FIFO and checks every output. For individual types,
+jump to [streams](#stream-types), [memory](#memory-types) or
+[attributes](#synthesis-attributes). See the [C++ API](api.md) for overloads.
 
 ## Task structure
 
-```cpp
-// Upper-level task: declare streams, invoke leaf tasks. No computation.
-void Top(tapa::mmap<const float> in, tapa::mmap<float> out, uint64_t n) {
-  tapa::stream<float, 16> q("q");
-  tapa::task()
-      .invoke(Load, in, n, q)
-      .invoke(Store, q, out, n);
-}
+Create three files in an empty directory. Start with **`kernel.h`** so
+both translation units agree on the top signature.
 
-// Leaf task: contains all computation.
+```cpp
+#pragma once
+
+#include <cstdint>
+#include <tapa.h>
+
+void Top(tapa::mmap<const float> src, tapa::mmap<float> dst, uint64_t n);
+```
+
+Put the task definitions in **`kernel.cpp`**. `Load` and `Store` can
+run concurrently. Both loops transfer exactly `n` elements. `Top` only
+creates the channel and connects the tasks.
+
+```cpp
+#include "kernel.h"
+
 void Load(tapa::mmap<const float> mem, uint64_t n, tapa::ostream<float>& q) {
   for (uint64_t i = 0; i < n; ++i) q.write(mem[i]);
 }
@@ -23,29 +33,76 @@ void Load(tapa::mmap<const float> mem, uint64_t n, tapa::ostream<float>& q) {
 void Store(tapa::istream<float>& q, tapa::mmap<float> mem, uint64_t n) {
   for (uint64_t i = 0; i < n; ++i) mem[i] = q.read();
 }
-```
 
----
+void Top(tapa::mmap<const float> src, tapa::mmap<float> dst, uint64_t n) {
+  tapa::stream<float> q("q");
+  tapa::task().invoke(Load, src, n, q).invoke(Store, q, dst, n);
+}
+```
 
 ## Host code
 
+Save this as **`host.cpp`**. The host owns the input and output buffers.
+An empty bitstream path selects software simulation.
+
 ```cpp
+#include <iostream>
+#include <vector>
+
 #include <gflags/gflags.h>
-#include <tapa.h>
 
-DEFINE_string(bitstream, "", "XO or xclbin path. Empty = software simulation.");
+#include "kernel.h"
 
-int main(int argc, char* argv[]) {
+DEFINE_string(bitstream, "", "Path to a compiled kernel");
+
+int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
-
-  std::vector<float, tapa::aligned_allocator<float>> a(n), b(n);
+  std::vector<float> input{1, 2, 3, 4};
+  std::vector<float> output(input.size());
+  const uint64_t n = input.size();
 
   tapa::invoke(Top, FLAGS_bitstream,
-               tapa::read_only_mmap<const float>(a),
-               tapa::write_only_mmap<float>(b),
-               (uint64_t)n);
+               tapa::read_only_mmap<const float>(input),
+               tapa::write_only_mmap<float>(output), n);
+  if (output != input) {
+    std::cerr << "FAIL!\n";
+    return 1;
+  }
+  std::cout << "PASS!\n";
+  return 0;
 }
 ```
+
+## Build and run
+
+With [TAPA and g++ installed](../start/installation.md), build the host
+and kernel together. Analyze only the kernel.
+
+```bash
+tapa g++ -- kernel.cpp host.cpp -o app
+./app
+tapa analyze --top Top -f kernel.cpp
+```
+
+Look for `PASS!` and `work.out/tapa.json`. The remaining commands require
+the [FPGA toolchain](../start/full-compilation.md). For a U55C platform
+and xsim, compile and check the RTL.
+
+```bash
+tapa compile --top Top --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
+  --clock-period 3.33 -f kernel.cpp -o kernel.xo
+./app --bitstream=kernel.xo
+```
+
+For [hardware execution](../howto/build-and-run.md), link the XO and use
+the xclbin with XRT on the matching board.
+
+```bash
+tapa link --package kernel.xo -o app.hw.xclbin
+./app --bitstream=app.hw.xclbin
+```
+
+### Choose the invocation backend
 
 | `FLAGS_bitstream` value | Backend |
 |-------------------------|---------|
@@ -54,8 +111,6 @@ int main(int argc, char* argv[]) {
 | `kernel.xclbin` | Vitis hardware emulation or on-board execution, as the xclbin was built (`hw_emu` or `hw`) |
 | `kernel.vbin` | SLASH on the V80, through VRT (hardware or simulation vbin) |
 | `tapa compile --aie-sim` package directory | AI Engine graph in `x86simulator` or `aiesimulator` |
-
----
 
 ## Stream types
 
@@ -70,35 +125,22 @@ int main(int argc, char* argv[]) {
 | `tapa::iframes<T, N>&` | leaf task parameter | whole frames of N, read in any order |
 | `tapa::oframes<T, N>&` | leaf task parameter | whole frames of N, written in any order |
 
-```cpp
-// Read
-T val = in.read();             // blocking
-bool ok = in.try_read(val);    // non-blocking, returns true on success
+For PL tasks, use the operation that matches the protocol.
 
-// Write
-out.write(val);                // blocking
-bool ok = out.try_write(val);  // non-blocking
+| Goal | Operation |
+|---|---|
+| Wait for data or space | `T value = in.read()` or `out.write(value)` |
+| Try once | `in.try_read(value)` or `out.try_write(value)` returns true on success |
+| Inspect this endpoint | `in.empty()` or `out.full()` |
+| End a transaction | `out.close()` sends a marker, `in.open()` consumes it |
+| Hold a frame | `auto view = frames.acquire()` waits for a frame and releases it at scope exit |
 
-// State checks
-bool e = in.empty();
-bool f = out.full();
-
-// End-of-transaction
-out.close();                   // send EoT marker
-in.open();                     // consume EoT marker
-TAPA_WHILE_NOT_EOT(in) { ... } // loop until EoT
-
-// Frame ports
-auto src = frames_in.acquire();  // blocks for a whole frame
-auto dst = frames_out.acquire(); // blocks for a free frame
-dst[j] = src[i];                 // any order; released at scope end
-```
+See the [AI Engine restrictions](../howto/aie.md#what-an-ai-engine-task-may-use)
+before moving a task across targets.
 
 Stream depth defaults to 2. Increasing it provides more buffering but uses
 more FPGA resources. Start with the default and tune it from backpressure
 observations and the synthesis resource report.
-
----
 
 ## Memory types
 
@@ -106,7 +148,8 @@ observations and the synthesis resource report.
 |------|-----------|-------------|
 | `tapa::mmap<T>` | by value | synchronous, pointer-like |
 | `tapa::async_mmap<T>` | by reference `&` | decoupled AXI channels |
-| `tapa::hmap<T, chan_count, chan_size>` | by value | one buffer over `chan_count` memory channels; upper tasks only |
+| `tapa::mmaps<T, N>` | by value | array of memory ports |
+| `tapa::hmap<T, chan_count, chan_size>` | by value | one buffer across memory channels in an upper task |
 
 ```cpp
 // mmap — simple loop
@@ -120,29 +163,29 @@ for (int i = 0; i < n; ++i) out[i] = in[i];
 }
 ```
 
-Writes must also drain `write_resp` in the same loop — see
-[Memory Access: async_mmap](../concepts/async-mmap.md#writes-must-drain-write_resp)
+For overlapping PL writes, drain `write_resp` as requests are issued.
+See [asynchronous memory](../concepts/async-mmap.md#writes-must-drain-write_resp)
 for the write pattern.
-
----
 
 ## Parallel task instances
 
+In an upper task, pass a [channel array](../concepts/streams.md#stream-arrays)
+to a replicated worker. The worker takes one `tapa::istream<float>&` and
+an integer index. Each instance gets one lane and an index from `tapa::seq`.
+Here `Produce` writes all four channels.
+
 ```cpp
-// Invoke N instances; each gets a unique index via tapa::seq
 tapa::streams<float, 4> ch("ch");
-tapa::task().invoke<tapa::join, 4>(Worker, ch, tapa::seq{});
-
-void Worker(tapa::istream<float>& in, int idx) { /* ... */ }
+tapa::task()
+    .invoke(Produce, ch)
+    .invoke<tapa::join, 4>(Worker, ch, tapa::seq{});
 ```
-
----
 
 ## Synthesis attributes
 
-Write these instead of `#pragma HLS ...`; on a loop the attribute applies to
-that loop. `tapa analyze` warns when a vendor pragma is used and names the
-portable form.
+Apply a loop attribute immediately before the loop. `tapa analyze` can
+suggest a portable form for vendor pragmas. For the full placement rules
+and target differences, see the [C++ API](api.md).
 
 ```cpp
 // On the loop itself (or the function, for pipeline); the region
@@ -151,7 +194,7 @@ portable form.
 [[tapa::pipeline(1)]]                     // initiation interval 1
 [[tapa::pipeline(false)]]                 // do NOT pipeline this loop
 [[tapa::unroll(4)]]                       // partially unroll; omit to unroll fully
-[[tapa::tripcount(1, 800)]]               // trip-count estimate only
+[[tapa::tripcount(1, 800)]]               // HLS estimate, binding range on AI Engine
 [[tapa::flatten(false)]]                  // do not flatten this nest
 [[tapa::latency(1, 2)]]                   // constrain region latency
 [[tapa::dependence("buf", "", "inter", "", 1, 8)]]  // real dependence, distance 8
@@ -173,39 +216,17 @@ portable form.
 [[tapa::target("aie")]]                   // run the task on the AI Engine array
 ```
 
-Inlining follows the `inline` keyword, not an attribute: `inline` emits the
-inline pragma plus `always_inline`, and its absence emits `inline off` plus
-`noinline`.
-
----
+For HLS, `inline` emits the inline pragma and `always_inline`.
+Omitting it emits `inline off` and `noinline`.
 
 ## End-of-transaction macros
+
+Each loop tests for a marker before the body reads data. Consume the
+marker on the input with `open()` when it reaches the head of the queue.
+Follow the [stream protocol](../concepts/streams.md) for multiple inputs.
 
 ```cpp
 TAPA_WHILE_NOT_EOT(in)          { out.write(in.read(nullptr)); }
 TAPA_WHILE_NEITHER_EOT(in1,in2) { /* both have data */ }
 TAPA_WHILE_NONE_EOT(a, b, c)    { /* all three have data */ }
-```
-
----
-
-## Build and run
-
-```bash
-# Software simulation
-tapa g++ -- kernel.cpp host.cpp -o app
-./app
-
-# RTL synthesis
-tapa compile --top Top --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
-  --clock-period 3.33 -f kernel.cpp -o kernel.xo
-
-# Fast cosimulation
-./app --bitstream=kernel.xo
-
-# Bitstream link (v++, platform recorded in kernel.xo)
-tapa link --package kernel.xo -o app.hw.xclbin
-
-# On-board run
-./app --bitstream=app.hw.xclbin
 ```

@@ -615,11 +615,13 @@ up to the end of the final transfer are allowed.
   padding discussed under [memory](#memory) if values look equal but
   comparison fails.
 
-For example, a report for a stream named `dst_q` can show the following.
+Here is the output for 256 four-float elements with Vitis 2025.2.
+Absolute times can vary. Check the count and the comparison message.
 
 ```text
-dst_q: 256 of 256 words, beats at 256.0..656.0 ns (6.35 ns apart)
+c_q: 1024 of 1024 words, beats at 233.6..1865.6 ns (6.40 ns apart)
 AI Engine simulation matches software simulation
+PASS!
 ```
 
 The times describe the AI Engine alone, fed as fast as its inputs allow.
