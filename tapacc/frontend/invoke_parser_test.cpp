@@ -214,18 +214,29 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
     T&& move(T&);
     template <typename T>
     T&& forward(T&);
+    template <typename T>
+    struct reference_wrapper {
+      reference_wrapper(T&);
+      operator T&() const;
+      T& get() const;
+    };
+    template <typename T>
+    reference_wrapper<T> ref(T&);
     }  // namespace std
+    using Ref = std::reference_wrapper<tapa::seq>;
     void Worker(unsigned char left, unsigned char right) {}
     void Top() {
       tapa::seq next{START}, spare{17};
       tapa::seq& alias{next};
       constexpr bool positive = START > 0;
       auto& selected = positive ? std::forward<tapa::seq&>(*(&alias)) : spare;
+      tapa::seq& wrapped = Ref(selected);
+      auto& last = static_cast<Ref&&>(Ref{std::ref(next)}).get();
       tapa::task()
           .invoke<0, 0>(Worker, std::move(next), tapa::seq{})
-          .invoke<0, 2>(Worker, std::move(selected),
+          .invoke<0, 2>(Worker, std::move(wrapped),
                         std::move(!positive ? spare : next))
-          .invoke(Worker, static_cast<tapa::seq&&>(next), tapa::seq{-2});
+          .invoke(Worker, static_cast<tapa::seq&&>(last), tapa::seq{-2});
     }
   )cpp";
   const auto inspect = [&](int other) {
