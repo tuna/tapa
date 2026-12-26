@@ -442,12 +442,15 @@ impl Device for CosimDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        let is_ring = self
-            .spec
-            .rings
-            .binary_search_by_key(&index, |&(id, _)| id)
-            .is_ok();
-        let name = mmap_name(&self.spec.args, index, is_ring)?;
+        // The segment is keyed by its physical argument name. Another XML
+        // index can name that same mapping, even on a different AXI port.
+        let args = &self.spec.args;
+        let name = mmap_name(args, index, |arg| {
+            self.spec
+                .rings
+                .iter()
+                .any(|&(id, _)| argument(args, id).is_some_and(|ring| ring.name == arg.name))
+        })?;
         self.ctx
             .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
         self.pending_buffers.insert(name.to_owned(), host);
@@ -1044,10 +1047,15 @@ mod tests {
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;
         let mut dev = device_with_output_ring(0.01);
-        // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut word) };
-        dev.set_buffer_arg(0, buffer)
-            .expect_err("ring storage belongs to the pump");
+        dev.spec.args.push(ArgSpec { id: 7, ..buf0() });
+        let path = dev.ctx.buffers["buf0"].path().to_owned();
+        for index in [0, 7] {
+            // SAFETY: the word outlives the device and is idle during transfers.
+            let buffer = unsafe { word_buffer(&raw mut word) };
+            dev.set_buffer_arg(index, buffer)
+                .expect_err("ring storage belongs to the pump");
+        }
+        assert_eq!(dev.ctx.buffers["buf0"].path(), path);
         assert!(dev.pending_buffers.is_empty());
     }
 

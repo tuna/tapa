@@ -311,6 +311,9 @@ the FIFO) is in memory.
   until it is free. XRT and cosimulation use those final registers and
   leave the original argument visible to the host. The runtime owns the
   ring buffer and rejects a host mmap binding at that argument index.
+  Cosimulation shares one memory segment per argument name. If another
+  mmap index in `kernel.xml` names the same segment, the runtime rejects
+  a host mmap binding there too.
 - If an ordinary memory `q` has user arguments named `q_host_frames`,
   `q_kernel_frames` and `q_ring_shape`, the Vitis package records the
   memory type as `tapa::mmap<T>`. This keeps all four arguments visible

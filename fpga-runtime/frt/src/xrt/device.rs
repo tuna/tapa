@@ -437,7 +437,7 @@ impl Device for XrtDevice {
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.execution_state
             .ensure_not_running("change a buffer", "XRT")?;
-        mmap_name(&self.args, index, self.ring(index).is_some())?;
+        mmap_name(&self.args, index, |arg| self.ring(arg.id).is_some())?;
         let (ptr, bytes) = host.raw_parts();
         let kernel = &self.kernel;
         let api = kernel.api();

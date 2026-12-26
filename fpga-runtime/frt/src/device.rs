@@ -144,20 +144,23 @@ pub fn scalar_width(args: &[ArgSpec], index: u32) -> Result<u32> {
 
 /// A frame ring is physically an mmap, but the host binds a stream.
 /// Replacing its backing storage disconnects the pump from the kernel.
-pub fn mmap_name(args: &[ArgSpec], index: u32, is_ring: bool) -> Result<&str> {
-    if is_ring {
+pub fn mmap_name(
+    args: &[ArgSpec],
+    index: u32,
+    is_ring: impl FnOnce(&ArgSpec) -> bool,
+) -> Result<&str> {
+    let Some(arg) = argument(args, index).filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
+    else {
+        return Err(FrtError::MetadataParse(format!(
+            "the kernel metadata declares no mmap argument at index {index}"
+        )));
+    };
+    if is_ring(arg) {
         return Err(FrtError::MetadataParse(format!(
             "argument {index} is a frame ring and requires a stream"
         )));
     }
-    argument(args, index)
-        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
-        .map(|arg| arg.name.as_str())
-        .ok_or_else(|| {
-            FrtError::MetadataParse(format!(
-                "the kernel metadata declares no mmap argument at index {index}"
-            ))
-        })
+    Ok(&arg.name)
 }
 
 /// A stream argument the host binds, as the kernel metadata declares it.
