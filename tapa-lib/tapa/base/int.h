@@ -219,7 +219,7 @@ inline void negate_limbs(limbs<W>& value) {
 }
 
 template <int W, typename A, typename B>
-inline void mul_limbs(const A& a, const B& b, limbs<W>& out) {
+inline void mul_add_limbs(const A& a, const B& b, limbs<W>& out) {
   for (int bi = 0; bi < limbs<W>::count; ++bi) {
     const uint64_t y = b.extended_limb(bi);
     if (y == 0) continue;
@@ -552,12 +552,12 @@ class int_base {
   // so converting the RHS here first equals vendor compute-then-truncate.
   // /,% and shifts are templates: their semantics depend on the RHS's own
   // width or signedness.
-  int_base& operator+=(int_base x) { return *this = *this + x; }
-  int_base& operator-=(int_base x) { return *this = *this - x; }
-  int_base& operator*=(int_base x) { return *this = *this * x; }
-  int_base& operator&=(int_base x) { return *this = *this & x; }
-  int_base& operator|=(int_base x) { return *this = *this | x; }
-  int_base& operator^=(int_base x) { return *this = *this ^ x; }
+  int_base& operator+=(int_base x);
+  int_base& operator-=(int_base x);
+  int_base& operator*=(int_base x);
+  int_base& operator&=(int_base x);
+  int_base& operator|=(int_base x);
+  int_base& operator^=(int_base x);
 
   // Keep the width and sign of a builtin or a selected bit range.
 #define TAPA_INT_RHS_ASSIGN(op, result)                            \
@@ -853,14 +853,20 @@ inline std::istream& operator>>(std::istream& in, int_base<W, S>& x) {
   }
   const auto first = pos;
   const auto* digits = internal::kDigits;
-  u<W> v(0);
+  internal::limbs<W> v;
+  const u<5> radix(base);  // Up to 16.
   for (; pos < str.size(); ++pos) {
     const auto digit = std::find(digits, digits + base, str[pos]) - digits;
     if (digit == base) break;
-    v = v * u<5>(base) + u<4>(digit);  // Base up to 16, digit up to 15.
+    // Accumulate v * radix + digit. Bits above W can be dropped at the end.
+    internal::limbs<W> next;
+    next[0] = digit;
+    internal::mul_add_limbs(v, radix, next);
+    v = next;
   }
   if (pos == first) in.setstate(std::ios_base::failbit);
-  x.raw() = v.raw();
+  v.trim();
+  x.raw() = v;
   if (sign == '-') internal::negate_limbs(x.raw());
   return in;
 }
@@ -1084,18 +1090,26 @@ struct mixed_result {
   inline typename rtype<W1, S1, W2, S2>::rt operator op( \
       const int_base<W1, S1>& a, const int_base<W2, S2>& b)
 
-#define TAPA_INT_LIMB_OP(op, rt, combine)         \
-  TAPA_INT_BIN_OP(op, rt, lhs) {                  \
-    using R = typename rtype<W1, S1, W2, S2>::rt; \
-    R r;                                          \
-    internal::combine(a, b, r.raw());             \
-    r.raw().trim();                               \
-    return r;                                     \
+#define TAPA_INT_LIMB_OP(op, rt, combine)                               \
+  TAPA_INT_BIN_OP(op, rt, lhs) {                                        \
+    using R = typename rtype<W1, S1, W2, S2>::rt;                       \
+    R r;                                                                \
+    internal::combine(a, b, r.raw());                                   \
+    r.raw().trim();                                                     \
+    return r;                                                           \
+  }                                                                     \
+  template <int W, bool S>                                              \
+  inline int_base<W, S>& int_base<W, S>::operator op## = (int_base x) { \
+    storage result;                                                     \
+    internal::combine(*this, x, result);                                \
+    result.trim();                                                      \
+    v_ = result;                                                        \
+    return *this;                                                       \
   }
 
 TAPA_INT_LIMB_OP(+, plus, sum_limbs<false>)
 TAPA_INT_LIMB_OP(-, minus, sum_limbs<true>)
-TAPA_INT_LIMB_OP(*, mult, mul_limbs)
+TAPA_INT_LIMB_OP(*, mult, mul_add_limbs)
 TAPA_INT_LIMB_OP(&, logic, bitwise_limbs<std::bit_and<>>)
 TAPA_INT_LIMB_OP(|, logic, bitwise_limbs<std::bit_or<>>)
 TAPA_INT_LIMB_OP(^, logic, bitwise_limbs<std::bit_xor<>>)
