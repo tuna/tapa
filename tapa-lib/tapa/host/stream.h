@@ -495,15 +495,8 @@ class istream : virtual public internal::basic_stream<T> {
     return val;
   }
 
+#define TAPA_HOST_STREAM_
 #include "tapa/base/istream.inc"
-
-  /// Blocking read of @p n values of @c U into @p dst, lined up with the
-  /// elements byte for byte (see `internal::bulk_layout`).
-  template <typename U>
-  void read(U* dst, int n) {
-    internal::check_bulk_count<T, U>(n);
-    internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
-  }
 
   /// Non-blocking consume of an EoT token; returns true if consumed.
   bool try_open() {
@@ -565,19 +558,8 @@ class ostream : virtual public internal::basic_stream<T> {
     queue.push({value, false});
   }
 
-  /// Blocking write of @p value; returns @c *this.
-  ostream& operator<<(const T& value) {
-    write(value);
-    return *this;
-  }
-
-  /// Blocking write of @p n values of @c U from @p src, lined up with the
-  /// elements byte for byte (see `internal::bulk_layout`).
-  template <typename U>
-  void write(const U* src, int n) {
-    internal::check_bulk_count<T, U>(n);
-    internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
-  }
+#include "tapa/base/ostream.inc"
+#undef TAPA_HOST_STREAM_
 
   /// Non-blocking write of an EoT token; returns true on success.
   bool try_close() {

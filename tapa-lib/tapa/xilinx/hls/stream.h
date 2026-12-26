@@ -110,12 +110,6 @@ class tapa_stream {
 
 #include "tapa/base/istream.inc"
 
-  template <typename U>
-  void read(U* dst, int n) {
-#pragma HLS inline
-    internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
-  }
-
   bool try_open() {
 #pragma HLS inline
     Token elem;
@@ -145,17 +139,7 @@ class tapa_stream {
     _.write({value, false});
   }
 
-  tapa_stream& operator<<(const T& value) {
-#pragma HLS inline
-    write(value);
-    return *this;
-  }
-
-  template <typename U>
-  void write(const U* src, int n) {
-#pragma HLS inline
-    internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
-  }
+#include "tapa/base/ostream.inc"
 
   bool try_close() {
 #pragma HLS inline

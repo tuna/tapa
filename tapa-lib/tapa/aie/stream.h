@@ -254,14 +254,8 @@ class istream {
     value = read();
     return true;
   }
-  TAPA_AIE_INLINE istream& operator>>(T& value) {
-    value = read();
-    return *this;
-  }
-  template <typename U>
-  TAPA_AIE_INLINE void read(U* dst, int n) {
-    internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
-  }
+
+#include "tapa/base/istream.inc"
 
  private:
   template <typename U>
@@ -285,14 +279,8 @@ class ostream {
     write(value);
     return true;
   }
-  TAPA_AIE_INLINE ostream& operator<<(const T& value) {
-    write(value);
-    return *this;
-  }
-  template <typename U>
-  TAPA_AIE_INLINE void write(const U* src, int n) {
-    internal::bulk_transfer</*Write=*/true, T, U>(*this, src, n);
-  }
+
+#include "tapa/base/ostream.inc"
 
  private:
   template <typename U>
