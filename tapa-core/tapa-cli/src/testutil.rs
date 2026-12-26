@@ -16,6 +16,30 @@ pub use document::{arg, fifo, typed_port};
 mod tasks;
 pub use tasks::{graph, port, task};
 
+pub fn aie_compiler_report(kernel: &str) -> serde_json::Value {
+    serde_json::json!({
+        "blockTypes": {"kernel": {"type": "function", "function": format!("tapa_aie_{kernel}")}},
+        "blockInstances": {"k": {"blockType": "kernel", "fabric": "me"}},
+        "mapping": {"blockInstanceMapping": {
+            "k": {"coreInfo": {"column": 1, "row": 0}}
+        }}
+    })
+}
+
+/// One placed kernel and the program memory map of its tile.
+pub fn aie_reports(kernel: &str, bytes: u64) -> [(&'static str, String); 2] {
+    [
+        (
+            "Work/reports/compiler_report.json",
+            aie_compiler_report(kernel).to_string(),
+        ),
+        (
+            "Work/aie/1_0/Release/1_0.map",
+            format!("Memory map for memory 'PM':\n  Width = 8 bits\n  Used = {bytes}\n"),
+        ),
+    ]
+}
+
 /// Build the ZIP bytes for a tool result or an on-disk input fixture.
 #[track_caller]
 pub fn zip_bytes<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {

@@ -286,7 +286,7 @@ mod tests {
         fixtures::{self, parse_synth},
         hls_run::apply_hls_report,
     };
-    use crate::testutil::ctx_at;
+    use crate::testutil::{aie_compiler_report, aie_reports, ctx_at};
 
     fn synthesize(
         args: &SynthArgs,
@@ -331,40 +331,14 @@ mod tests {
         parse_synth(&["--aie-only", "--part-num", part, "--clock-period", clock])
     }
 
-    fn compiler_report() -> serde_json::Value {
-        serde_json::json!({
-            "blockTypes": {"kernel": {"type": "function", "function": "tapa_aie_Add_0"}},
-            "blockInstances": {"k": {"blockType": "kernel", "fabric": "me"}},
-            "mapping": {"blockInstanceMapping": {
-                "k": {"coreInfo": {"column": 1, "row": 0}}
-            }}
-        })
-    }
-
     fn mock_aie_compile(work: &Path, program_bytes: u64) -> MockToolRunner {
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "aiecompiler",
-            ToolOutput {
-                exit_code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            },
-        );
-        let reports = work.join("aie/hw/Work/reports");
-        runner.attach_download(
-            crate::util::utf8(work.join("aie/hw/unverified.a")),
-            b"compiled graph".to_vec(),
-        );
-        runner.attach_download(
-            crate::util::utf8(reports.join("compiler_report.json")),
-            compiler_report().to_string().into_bytes(),
-        );
-        runner.attach_download(
-            crate::util::utf8(work.join("aie/hw/Work/aie/1_0/Release/1_0.map")),
-            format!("Memory map for memory 'PM':\n  Width = 8 bits\n  Used = {program_bytes}\n")
-                .into_bytes(),
-        );
+        runner.push_ok("aiecompiler", ToolOutput::default());
+        let graph = crate::aie::dir(work, "hw");
+        runner.attach_download(graph.join("unverified.a"), b"compiled graph");
+        for (name, contents) in aie_reports("Add_0", program_bytes) {
+            runner.attach_download(graph.join(name), contents);
+        }
         runner
     }
 
@@ -605,9 +579,9 @@ mod tests {
 
     #[test]
     fn aie_only_checks_the_mapping_even_without_a_top_report() {
-        let mut misnamed = compiler_report();
+        let mut misnamed = aie_compiler_report("Add_0");
         misnamed["blockTypes"]["kernel"]["function"] = "tapa_aie_Other_0".into();
-        let mut extra = compiler_report();
+        let mut extra = aie_compiler_report("Add_0");
         extra["blockTypes"]["in"] = serde_json::json!({"type": "plio"});
         extra["blockInstances"]["p"] =
             serde_json::json!({"blockType": "in", "logicalName": "unexpected"});

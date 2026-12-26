@@ -61,7 +61,7 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
         partition: partition.as_ref(),
         target_mhz,
     };
-    ctx.with_tool_runner(|runner| package.write(runner, &hdl_dir, &args.output_path("xo"), true))?;
+    ctx.with_tool_runner(|runner| package.write(runner, &hdl_dir, &args.output_path("xo"), None))?;
     Ok(())
 }
 
@@ -554,7 +554,7 @@ impl VitisPackage<'_> {
         runner: &dyn ToolRunner,
         rtl_dir: &Path,
         xo_path: &Path,
-        reports: bool,
+        candidate_root: Option<&Path>,
     ) -> Result<Utf8PathBuf> {
         use tapa_xilinx::tools::aie::pl_control;
         let (inputs, _staged_rtl) = prepare_package_inputs(
@@ -562,7 +562,7 @@ impl VitisPackage<'_> {
             self.design,
             rtl_dir,
             xo_path,
-            reports.then_some(self.work_dir),
+            candidate_root.is_none().then_some(self.work_dir),
         )?;
         let xo = xilinx_pack_xo(runner, &inputs)?;
         let Some((output, run_forever)) = self.stage_aie_graph(xo.as_std_path())? else {
@@ -579,10 +579,13 @@ impl VitisPackage<'_> {
         // A failed v++ may leave a partial file. Keep it out of the paths
         // that link discovers, including when repacking an existing design.
         let staging = tempfile::tempdir_in(output.parent().unwrap_or_else(|| Path::new(".")))?;
+        // Candidates share the compiled graph, but v++ writes sources,
+        // compiler scratch and HOME under the job directory.
+        let root = candidate_root.unwrap_or(self.work_dir);
         let job = pl_control::AiePlControlJob::builder()
             .platform(platform.to_string())
             .target_mhz(self.target_mhz)
-            .work_dir(crate::aie::dir(self.work_dir, "pl-control"))
+            .work_dir(crate::aie::dir(root, "pl-control"))
             .output(crate::util::utf8(staging.path().join("controller.xo")))
             .tiles(tiles)
             .reset(reset)
@@ -899,7 +902,7 @@ mod tests {
 
         let state = packaging_state();
         let output = package(dir.path(), &state, None)
-            .write(&runner, &rtl_dir, &xo_path, false)
+            .write(&runner, &rtl_dir, &xo_path, Some(dir.path()))
             .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
@@ -935,7 +938,7 @@ mod tests {
         let old_graph = xo_path.with_extension("libadf.a");
         fs_err::write(&old_graph, "old graph").unwrap();
         package(dir.path(), &state, None)
-            .write(&runner, &rtl_dir, &xo_path, true)
+            .write(&runner, &rtl_dir, &xo_path, None)
             .expect("package normal output");
         assert!(!old_graph.exists());
 
@@ -964,7 +967,7 @@ mod tests {
         crate::state::work::store(work, &state).unwrap();
         let runner = mock_pack_runner();
         let xo = package(work, &state, None)
-            .write(&runner, &write_prepared_rtl(work), &requested, true)
+            .write(&runner, &write_prepared_rtl(work), &requested, None)
             .unwrap();
         assert_eq!(xo, published);
         assert!(xo.is_file() && !old_graph.exists());

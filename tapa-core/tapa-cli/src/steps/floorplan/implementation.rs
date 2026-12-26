@@ -272,7 +272,7 @@ impl Implementation<'_> {
                     self.runner,
                     &paths.rtl,
                     &paths.package.join(format!("{top}.xo")),
-                    false,
+                    Some(&paths.root),
                 )?;
                 (xo, "xclbin")
             }
@@ -992,6 +992,47 @@ ap_clk              0.400        0.000
         .unwrap();
         assert_eq!(&restored, state);
         plan
+    }
+
+    #[test]
+    fn candidate_controllers_share_only_the_compiled_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let mut state = super::super::tests::mixed_vadd_state();
+        state.flow.platform = Some("xilinx_vck5000_gen4x8_qdma_2_202220_1".into());
+        let graph = crate::aie::dir(work, "hw");
+        let reports = graph.join("Work/reports");
+        for (name, contents) in crate::testutil::aie_reports("B_0", 1) {
+            let path = graph.join(name);
+            fs_err::create_dir_all(path.parent().unwrap()).unwrap();
+            fs_err::write(path, contents).unwrap();
+        }
+        fs_err::write(graph.join("libadf.a"), b"graph").unwrap();
+        fs_err::write(
+            reports.join("packet_switching_report.json"),
+            r#"{"Internal":[
+            {"Input":{"Control":"tapa_aie.control_B_0"},"PacketID":[0]},
+            {"Output":{"Control":"tapa_aie.control_B_0"},"PacketID":[1]}]}"#,
+        )
+        .unwrap();
+
+        for index in [0, 1] {
+            let runner = MockToolRunner::new();
+            runner.push_ok("v++", ToolOutput::default());
+            runner.attach_output(b"controller");
+            let job = vitis_job_for(work, index, &state, &runner, true);
+            let root = crate::aie::dir(&candidate_root(work, index), "pl-control");
+            let calls = runner.calls();
+            let compile = calls.iter().find(|c| c.program == "v++").unwrap();
+            assert_eq!(compile.cwd.as_ref(), Some(&root));
+            assert_eq!(compile.env["HOME"], tapa_xilinx::ToolValue::path(&root));
+            assert!(!compile.uploads.is_empty());
+            assert!(compile.uploads.iter().all(|path| path.starts_with(&root)));
+            assert_eq!(
+                fs_err::read(job.xo.with_extension("aie_control.xo")).unwrap(),
+                b"controller"
+            );
+        }
     }
 
     #[test]

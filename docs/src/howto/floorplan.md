@@ -188,7 +188,9 @@ The sweep starts at `--dse-max` and moves toward `--dse-min`.
 `--dse-jobs` limits concurrent package/link jobs; `--vivado-threads` controls
 Vivado synthesis parallelism within each job. Increasing either can
 substantially increase memory use. Each worker writes diagnostics in its
-own `dse/candidate_NNN/` directory as it finishes. The final
+own `dse/candidate_NNN/` directory as it finishes. On VCK5000 the workers
+read the same compiled AI Engine graph and build the PL controller under
+their own `aie/pl-control/` directories. The final
 `dse/candidates.json` lists attempts in sweep order, including infeasible
 plans. Equal frequencies favor the earlier attempt. See
 `floorplan-metrics.json` for the winner.
