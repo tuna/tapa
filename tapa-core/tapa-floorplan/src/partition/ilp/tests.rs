@@ -223,9 +223,9 @@ fn model_for_domains(
     cuts: &[Cut],
 ) -> FloorplanModel {
     let regions: Vec<_> = domains.iter().flatten().copied().collect();
-    let capacities = region_capacities(device, &regions).expect("capacities");
-    let budgets = derate(&capacities, |_, _| DEFAULT_USAGE_LIMIT);
-    FloorplanModel::build(graph, device, &budgets, domains, cuts).expect("placement model")
+    let mut budgets = region_capacities(device, &regions).expect("capacities");
+    derate(&mut budgets, |_, _| DEFAULT_USAGE_LIMIT);
+    FloorplanModel::build(graph, device, &mut budgets, domains, cuts).expect("placement model")
 }
 
 /// One source-major 2×2 route plane. Only the off-diagonal terms
@@ -452,10 +452,8 @@ fn sparse_domains_encode_exact_terminals() {
     let graph = mmap_floor_graph();
     let device = select_device("u280").expect("u280");
     let regions = atomic_regions(&device);
-    let budgets = derate(
-        &region_capacities(&device, &regions).expect("capacities"),
-        |_, _| DEFAULT_USAGE_LIMIT,
-    );
+    let mut budgets = region_capacities(&device, &regions).expect("capacities");
+    derate(&mut budgets, |_, _| DEFAULT_USAGE_LIMIT);
     let domains = candidate_domains(&graph, &device, &budgets, None).expect("domains");
 
     let reader = graph.index_of("R_0").expect("reader");
@@ -475,7 +473,7 @@ fn sparse_domains_encode_exact_terminals() {
     let model = FloorplanModel::build(
         &graph,
         &device,
-        &budgets,
+        &mut budgets,
         domains,
         &find_cuts_for_regions(&device, &regions),
     )
@@ -566,15 +564,15 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
         "row primary and refinement, rejected parent-atomic primary, atomic-fallback primary and refinement"
     );
     let regions = atomic_regions(&device);
-    let budgets = derate(
-        &region_capacities(&device, &regions).expect("capacities"),
-        |_, resource| resource_limit(&device, resource, logic_limit, block_limit),
-    );
+    let mut budgets = region_capacities(&device, &regions).expect("capacities");
+    derate(&mut budgets, |_, resource| {
+        resource_limit(&device, resource, logic_limit, block_limit)
+    });
     let domains = candidate_domains(&graph, &device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
         &graph,
         &device,
-        &budgets,
+        &mut budgets,
         domains,
         &find_cuts_for_regions(&device, &regions),
     )
@@ -615,15 +613,15 @@ fn resource_overrides_use_total_region_capacity() {
     let device = select_device("u280").expect("u280");
     let region = Coor::slot(0, 0);
     let domains = vec![vec![region]; graph.vertices().len()];
-    let capacities = region_capacities(&device, &[region]).expect("capacities");
-    let budgets = derate(&capacities, |slot, resource| {
+    let mut budgets = region_capacities(&device, &[region]).expect("capacities");
+    derate(&mut budgets, |slot, resource| {
         if slot == region && resource == Resource::Lut {
             0.5
         } else {
             DEFAULT_USAGE_LIMIT
         }
     });
-    let model = FloorplanModel::build(&graph, &device, &budgets, domains, &[]).expect("model");
+    let model = FloorplanModel::build(&graph, &device, &mut budgets, domains, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = row(&model.lp, &format!("node_{region}_LUT_usage"));
     assert!(
