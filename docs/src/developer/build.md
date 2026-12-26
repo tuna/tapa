@@ -1,318 +1,272 @@
-# Building from Source
+<a id="building-from-source"></a>
 
-```admonish note
-This guide is for **developers** contributing to or extending TAPA,
-or **advanced users** building TAPA from source for custom OS support.
-For FPGA accelerator development with TAPA, use the release installer in
-[Installation](../start/installation.md) unless you specifically need a
-source build.
-```
+# Build from source
 
-```admonish tip
-If your OS isn't officially supported, consider using a virtual machine
-or file a [feature request on GitHub](https://github.com/tuna/tapa/issues).
-```
+Use this path to work on TAPA itself or try a change on `main`. To build
+an accelerator with a published compiler, [install a release](../start/installation.md).
+For a documentation change, go straight to
+[the manual build](#build-the-documentation) after cloning.
 
-## System Prerequisites
+## System prerequisites
 
-To build TAPA from source, you need:
+For a Linux x86-64 build, install [Bazel](https://bazel.build/install)
+9.1.0 or later, Git, Python 3, Binutils 2.30 or later, and your
+system's C and C++ development files. Include the C startup objects
+and the libstdc++ headers and libraries for your newest installed GCC.
 
-- [Bazel](https://bazel.build) 9.1.0 or later
-- [Binutils](https://www.gnu.org/software/binutils/) 2.30 or later
-- [Git](https://git-scm.com)
-- C library headers, startup files, and libraries for your system
-- [Libstdc++](https://gcc.gnu.org/libstdc++/) headers and libraries matching
-  the most recent GCC version installed on your system
-- [Python](https://www.python.org) 3 or later for Bazel
-- [Rust](https://www.rust-lang.org) 1.99.1 (via [rustup](https://rustup.rs)) for
-  building via `cargo` directly — pre-commit's fmt/clippy hooks use it. The
-  version is pinned in `rust-toolchain.toml` and must match the Bazel toolchain
-  pinned in `MODULE.bazel`; bump both together.
-- [Other TAPA dependencies](../start/installation.md)
-
-Install these tools using your OS package manager. For Ubuntu:
+On Ubuntu, install the host tools and [CBC](../start/installation.md#install-cbc)
+with the following commands. Follow [Bazel's Ubuntu instructions](https://bazel.build/install/ubuntu)
+to install Bazel, then check that `bazel --version` works.
 
 ```bash
-# Install bazel
-sudo apt-get install apt-transport-https ca-certificates gnupg
-curl -fsSL https://releases.bazel.build/bazel-release.pub.gpg \
-  | gpg --dearmor | sudo tee /usr/share/keyrings/bazel-archive-keyring.gpg
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/bazel-archive-keyring.gpg] \
-    https://storage.googleapis.com/bazel-apt stable jdk1.8" \
-  | sudo tee /etc/apt/sources.list.d/bazel.list
 sudo apt-get update
-sudo apt-get install bazel
-
-# Install Rust (rustup honors the version pinned in rust-toolchain.toml)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Install other tools
-sudo apt-get install g++ binutils git python3 coinor-cbc
+sudo apt-get install g++ binutils git python3 coinor-cbc pre-commit
 ```
 
-```admonish tip
-For Bazel installation on other OS, see the
-[Bazel documentation](https://docs.bazel.build/versions/main/install.html).
-```
+For direct Cargo builds and the formatting and Clippy hooks, install
+[rustup](https://rustup.rs/). In the checkout, `rust-toolchain.toml`
+selects Rust 1.99.1 with `rustfmt` and `clippy`. Keep that version in
+sync with the Rust toolchain in `MODULE.bazel`.
 
-```admonish note
-The [Dockerfile in the TAPA repository](https://github.com/tuna/tapa/blob/main/.github/docker/build-env/Dockerfile.binary)
-provides a complete build environment. Use it for containerized builds or
-run the Ubuntu commands to install required tools.
-```
+See the [CI build image](https://github.com/tuna/tapa/blob/main/.github/docker/build-env/Dockerfile.binary)
+for the full set of system packages. Which [vendor tools](../start/installation.md)
+you need depends on the tests you plan to run.
 
-## Clone the Repository
-
-To get started with building TAPA from source, you'll need to clone the repository from GitHub:
+## Clone the repository
 
 ```bash
 git clone https://github.com/tuna/tapa.git
 cd tapa
 ```
 
-If you are contributing to TAPA, fork the repository and clone your fork
-instead. When you're ready to contribute, create a new branch for your
-changes, commit your work, and open a pull request to contribute your
-changes back to the main repository.
+Use your fork's URL if you plan to submit a pull request. Run the
+remaining commands from the repository root, in a shell where `bazel`
+is on `PATH`.
 
-## Modify the Build Configuration
+## Modify the build configuration
 
-Create a git-ignored `VARS.local.bzl` in the repository root for local
-overrides; do not edit `VARS.bzl`, which holds the shared defaults. The
-default tool installation is `/opt/tools/xilinx` with version `2024.2`, so
-the expected paths are `/opt/tools/xilinx/Vivado/2024.2` and
-`/opt/tools/xilinx/Vitis/2024.2`.
+Bazel reads shared defaults from [`VARS.bzl`](https://github.com/tuna/tapa/blob/main/VARS.bzl).
+Put machine-specific values in **`VARS.local.bzl`** at the root. Git
+ignores this file. For example, this configuration uses a unified AMD
+installation on a machine without XRT.
 
-If your tools are elsewhere, set `XILINX_TOOL_PATH` and
-`XILINX_TOOL_VERSION` in `VARS.local.bzl`. Both classic
-`<root>/<Tool>/<version>` and AMD unified `<root>/<version>/<Tool>` layouts
-are probed. If XRT is unavailable, set `HAS_XRT = False` there to mark
-XRT-dependent test targets incompatible instead of failing them. Bazel also
-probes the HLS headers and runner and the Vivado executable; targets that
-require unavailable tools are marked incompatible and skipped, while host,
-unit, and tapacc analysis tests remain available. Remote configurations stay
-enabled. See `bazel/vars.bzl` for the override mechanism and `VARS.bzl` for
-all available settings.
-
-The full analyze -> synth -> pack -> cosim chain also has a vendor-free
-tier: `//tests/apps/vadd:vadd-fixture-zipsim` synthesizes against
-checked-in HLS-output fixtures (`tapa_xo` with `hls_fixtures`, which runs
-`tapa synth --hls-fixtures` over the staged fixtures) and
-simulates the resulting zip with frt-cosim's Verilator backend, so TAPA's
-own analyze, codegen, pack, and cosim are exercised end-to-end on hosts
-with no Xilinx tools at all. The fixtures and their interface contract are
-documented in `tests/apps/vadd/hls-fixtures/PROVENANCE.md`.
-
-## Build TAPA from Source
-
-To build TAPA, navigate to the root directory of the cloned repository and execute the following command:
-
-```bash
-bazel build //...
+```python
+XILINX_TOOL_PATH = "/opt/AMDDesignTools"
+XILINX_TOOL_VERSION = "2025.2"
+HAS_XRT = False
 ```
 
-This command compiles all TAPA targets, including the compiler, runtime
-library, and tests.
+- Defaults point to `/opt/tools/xilinx/Vivado/2024.2` and
+  `/opt/tools/xilinx/Vitis/2024.2`. Bazel probes both
+  `<root>/<Tool>/<version>` and `<root>/<version>/<Tool>`.
+- On a host without an XRT installation, set `HAS_XRT = False` even if
+  you leave the tool paths at their defaults.
+- Bazel probes the HLS headers, HLS runner and Vivado. Targets that
+  require missing tools become incompatible and drop out of wildcard
+  builds. CPU, unit and frontend analysis checks remain available.
+  [Remote configurations](../howto/remote-execution.md) stay enabled.
 
-On Linux x86_64, the compiler, linker, and binary utilities used by Bazel C/C++
-actions are static LLVM 23.1.2 binaries from the published hermetic-llvm
-archive. Headers and compiler-rt libraries come from the same version's
-official archive. These action tools run without host libxml2, zlib, or
-libstdc++ shared libraries. Retained auxiliary LLVM programs keep their
-upstream runtime dependencies.
-Generated programs still use the system's C and C++ headers and libraries;
-this is not a bundled sysroot. Other execution platforms use the distributions
-selected by `toolchains_llvm`. The LLVM source dependency used to build
-`tapacc` is pinned separately in `MODULE.bazel` (currently 23.1.2). See the
-[toolchain details](https://github.com/tuna/tapa/tree/main/tools/llvm-toolchain)
-for archive provenance and the optional source build. `--config=vck190`
-cross-builds for the VCK190's Arm processor against the aarch64 sysroot that
-ships with the configured Vitis, in either install layout.
+The [override mechanism](https://github.com/tuna/tapa/blob/main/bazel/vars.bzl)
+defines which settings each build rule receives.
 
-Hardware-emulation builds explicitly select XSIM's bundled Clang for generated
-simulation code, rather than relying on the host GCC's default C standard.
-SystemC compilation and linking use AMD's bundled GCC and libraries.
+## Build TAPA from source
 
-For building a specific target, replace `//...` with the desired target
-name. For instance, to build only the TAPA compiler:
+Start with the compiler and its runtime files. The first build compiles
+LLVM and Clang for the C++ frontend. Subsequent builds reuse those outputs.
 
 ```bash
 bazel build //tapa-core:tapa
+bazel-bin/tapa-core/tapa --version
 ```
 
-```admonish note
-To view all available targets, run `bazel query //...`.
-```
+Use the wrapper under `bazel-bin` so the compiler can locate `tapacc`,
+its headers and the runtime libraries. Rebuild the target after editing
+those components.
 
-To skip targets under `tests/`, use:
+| Goal | Command |
+|---|---|
+| List targets in this checkout | `bazel query //...` |
+| Build compatible targets | `bazel build //...` |
+| Omit the `tests/` tree | `bazel build -- //... -//tests/...` |
+
+### Which compiler builds the tools?
+
+On Linux x86-64, Bazel's compiler, linker and binary utilities come from
+the published static LLVM 23.1.2 toolchain. Its headers and compiler-rt
+libraries come from the official archive of the same version. The main
+action tools can run without shared host copies of libxml2, zlib or
+libstdc++. Auxiliary programs retain their upstream runtime requirements.
+Generated binaries still use the system's C and C++ headers and libraries.
+
+Other execution platforms use the distributions selected by
+`toolchains_llvm`. The LLVM source dependency for `tapacc` is pinned
+separately in `MODULE.bazel`. See the
+[LLVM toolchain guide](https://github.com/tuna/tapa/tree/main/tools/llvm-toolchain)
+for archive provenance and source builds.
+
+For the VCK190 Arm processor, `--config=vck190` uses the aarch64 sysroot
+in the configured Vitis installation. Hardware emulation uses XSIM's
+bundled Clang for generated simulation code and AMD's bundled GCC and
+libraries for SystemC.
+
+## Use the built TAPA
+
+Analyze the vector adder in this checkout. This checks the frontend and
+its include paths without running Vitis.
 
 ```bash
-bazel build -- //... -//tests/...
+bazel-bin/tapa-core/tapa -w build/vecadd analyze \
+  --top VecAdd -f tests/apps/vadd/vadd.cpp
+test -s build/vecadd/tapa.json
 ```
 
-After the build process completes, you can find the compiled binaries in the
-`bazel-bin` directory. For example, the TAPA compiler binary is located at
-`bazel-bin/tapa-core/tapa`.
-
-```admonish note
-The build process duration may vary depending on your system's performance.
-LLVM and Clang, which `tapacc` is built on, require considerable time to
-build. Bazel will cache them after the initial build.
-```
-
-## Use the Built TAPA
-
-```admonish important
-Source the Vitis/Vivado settings script before commands that invoke those
-tools. It is not needed for `tapa analyze` or software simulation.
-```
-
-Once TAPA is built, you can use the compiled TAPA compiler to compile your
-designs. For example:
+Inspect the [task graph](../start/first-run.md) in `build/vecadd/`.
+To go further, source the matching Vitis `settings64.sh` and check the
+platform with `platforminfo -l`. This example targets a U55C.
 
 ```bash
-bazel-bin/tapa-core/tapa compile \
- -f tests/apps/bandwidth/bandwidth.cpp \
- --cflags -Itests/apps/bandwidth/ \
- -t Bandwidth \
- --clock-period 3 \
- --part-num xcu250-figd2104-2L-e
+bazel-bin/tapa-core/tapa -w build/vecadd compile \
+  --top VecAdd -f tests/apps/vadd/vadd.cpp \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
+  --clock-period 3.33 -o build/vecadd.xo
 ```
 
-Remember to rerun the `bazel build` command whenever you make changes to the
-TAPA compiler or runtime library to ensure you're using the latest version.
+The resulting [XO](../reference/output-files.md) can be simulated or linked.
 
-## Build the Documentation
+## Build the documentation
 
-The documentation is written in Markdown and built with [mdBook](https://rust-lang.github.io/mdBook/). The Bazel build rules fetch the correct mdBook and mdbook-admonish binaries automatically — no separate install is needed.
-
-**Build a static HTML site:**
-
-```bash
-bazel build //docs:build
-```
-
-The output is a tarball at `bazel-bin/docs/book.tar.gz`. Extract it to browse the HTML locally.
-
-**Serve with live reload during editing:**
+Edit Markdown in `docs/src/`. [`SUMMARY.md`](https://github.com/tuna/tapa/blob/main/docs/src/SUMMARY.md)
+defines the chapter order and navigation. For a local preview with
+live reload, run the following target and open
+[localhost:3000](http://localhost:3000).
 
 ```bash
 bazel run //docs:serve
 ```
 
-This starts a local server (default: `http://localhost:3000`) that reloads automatically when source files change. Supported on Linux x86\_64, macOS x86\_64, and macOS arm64.
+The preview uses mdBook's own theme. Bazel supplies mdBook and
+mdbook-admonish on Linux x86-64 and macOS x86-64 or arm64. The targets
+handle admonition setup. Build the HTML archive separately with
+`bazel build //docs:build`. Its output is `bazel-bin/docs/book.tar.gz`.
 
-```admonish note
-The documentation source lives under `docs/src/`. The Bazel targets handle mdbook-admonish preprocessing automatically; do not run `mdbook-admonish install` manually in the source tree.
-```
+### Preview the public site
 
-## Run TAPA Tests
-
-To run all TAPA tests, including unit tests and integration tests, use the
-following command in the repository's root directory:
-
-```bash
-bazel test //...
-```
-
-For running a specific test, replace `//...` with the test name. For example,
-to test only a specific app:
+Use Python 3.13 and an internet connection for the package install and
+GitHub release metadata. This renders the manual inside the public
+layout and creates the release, example and research pages.
 
 ```bash
-bazel test //tests/apps/vadd:vadd-xosim
+bazel build //docs:build
+python3.13 -m venv build/site-env
+build/site-env/bin/python -m pip install -r docs/site/requirements.txt
+build/site-env/bin/python docs/site/build.py
+build/site-env/bin/python -m http.server 8080 --bind 127.0.0.1 --directory build/website
 ```
 
-## Build Binary Distribution
+Open [localhost:8080](http://localhost:8080) and follow a link into the
+manual. For the Read the Docs layout, URL checks and deployment, see the
+[site guide](https://github.com/tuna/tapa/blob/main/docs/site/README.md).
 
-To create a binary distribution of TAPA, navigate to the root directory of the
-cloned repository and execute the following command:
+## Run TAPA tests
+
+Choose the smallest check that exercises your change. These labels all
+use the vector adder.
+
+| Test | What it runs |
+|---|---|
+| `//tests/apps/vadd:vadd` | C++ simulation |
+| `//tests/apps/vadd:vadd-fixture-zipsim` | Analysis, fixture-based synthesis, ZIP packaging and Verilator |
+| `//tests/apps/vadd:vadd-xosim` | HLS and fast RTL cosimulation with xsim |
+| `//tests/apps/vadd:vadd-hw-emu` | Vitis hardware emulation with XRT |
+
+```bash
+bazel test --test_output=errors //tests/apps/vadd:vadd-fixture-zipsim
+```
+
+The [fixtures](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/hls-fixtures/PROVENANCE.md)
+supply HLS outputs, so this test can run through TAPA's code generator
+and cosimulator without Xilinx tools. To check new HLS output, use
+a test that invokes the vendor compiler.
+
+Before submitting a change, [run the full checks](contributing.md#testing).
+
+## Build binary distribution
+
+Build a portable archive with the same Bazel configuration used for
+[releases](release.md). Inspect its layout before installing.
 
 ```bash
 bazel build --config=release //:tapa-pkg-tar
+tar -tf bazel-bin/tapa-pkg-tar.tar | head
 ```
 
-Find the generated binary distribution in the `bazel-bin` directory,
-as a tarball named `tapa-pkg-tar.tar`.
+## Install the binary distribution
 
-## Install the Binary Distribution
-
-To install the binary distribution, extract the tarball to a directory of your
-choice:
+Extract into a new directory so you can compare the local build with
+an existing release. These exports apply to the current shell.
 
 ```bash
-tar -xvf bazel-bin/tapa-pkg-tar.tar -C /path/to/install
+export TAPA_HOME="$(mktemp -d)"
+tar -xf bazel-bin/tapa-pkg-tar.tar -C "$TAPA_HOME"
+export PATH="$TAPA_HOME/usr/bin:$PATH"
+tapa --version
 ```
 
-Access the TAPA compiler binary at `/path/to/install/usr/bin/tapa`.
+For a compressed archive compatible with the installer, run
+`gzip -c bazel-bin/tapa-pkg-tar.tar > build/tapa.tar.gz` after creating
+`build/`. See [installing a binary distribution](#installing-the-binary-distribution).
 
-## Containerized Build (Advanced)
+<a id="containerized-build-advanced"></a>
 
-For those who prefer a containerized build environment, TAPA offers a GitHub
-Actions workflow that can be run locally using `act`. This approach ensures
-a consistent build environment across different systems.
+## Reproduce the CI build locally
 
 ### Prerequisites
 
-1. Install `act` by following the instructions in the
-   [act repository](https://nektosact.com).
-
-2. Ensure Docker is installed on your system, as `act` requires it to run
-   the workflow.
+Use this path to investigate a difference between your local build
+and the CI environment. Install Docker and [act](https://nektosact.com).
+Run it on a dedicated Docker host. The
+[container action](https://github.com/tuna/tapa/blob/main/.github/actions/run-docker/action.yml)
+stops other containers with the `tapa-github-runner` label before a run.
 
 ### Configuration
 
-Create a git-ignored `.ci-secrets` file in the repository root (the filename
-already referenced by `.actrc`):
+`.actrc` reads a Git-ignored `.ci-secrets` file in the repository root.
+Set `UBUNTU_PRO_TOKEN` for the build image and `MAC_ADDRESS` for your
+Vivado license. Keep credentials and license files out of commits and logs.
 
-```text
-UBUNTU_PRO_TOKEN=[YOUR_UBUNTU_PRO_TOKEN]
-MAC_ADDRESS=de:ed:be:ef:ca:fe
-```
+| Host setting | Default | Container mount |
+|---|---|---|
+| `TAPA_LICENSE_DIR` | `/share/software/licenses` | `/opt/licenses` |
+| `TAPA_TOOLS_DIR` | `/share/software/tools` | `/opt/tools` |
+| `TAPA_PLATFORMS_DIR` | `/share/software/xilinx/platforms` | `/opt/xilinx/platforms` |
 
-Replace the placeholders with your Ubuntu Pro token and the MAC address used
-by your Vivado license. If your license and installation locations differ
-from the defaults (`/share/software/licenses/xilinx-ci.lic` and
-`/share/software/tools`), adjust them for your local run without committing
-those local changes.
+The license file inside the container is `/opt/licenses/xilinx-ci.lic`.
+Use `act --env NAME=value` to pass an alternative host directory to the job.
 
-### Running Containerized Tests
-
-To test TAPA in the containerized environment:
+### Running containerized tests
 
 ```bash
 act -W .github/workflows/dev-branches.yml -j test
 ```
 
-This method often provides more consistent results than local testing due to
-the isolated environment. It also benefits from a shared Bazel cache between
-runs, potentially speeding up the build process.
+The container shares a Bazel cache between runs. To debug using binaries
+in the checkout's own `bazel-bin`, build the target locally.
 
-```admonish note
-Build artifacts are not saved to the local `bazel-bin` directory in
-containerized builds. For debugging, you may need to build TAPA in your
-local environment. However, you can still add test cases and use `act`
-for testing your changes.
-```
-
-### Creating a Binary Distribution
-
-To create a binary distribution of TAPA:
+### Creating a binary distribution
 
 ```bash
-act -W .github/workflows/staging-build.yml -j build
+act workflow_dispatch -W .github/workflows/staging-build.yml -j build
 ```
 
-Act writes uploaded artifacts under `artifacts.out`; inspect its output for
-the exact `tapa.tar.gz` path.
+Find `tapa.tar.gz` under `artifacts.out/`. The workflow log gives its
+exact path.
 
-### Installing the Binary Distribution
+### Installing the binary distribution
 
-To install the binary distribution:
+Pass the compressed local archive to the installer. Adjust the file path
+to the archive you built. Check the proposed installation directory before
+confirming replacement.
 
-1. Extract the tarball to your preferred directory, or
-2. Use the provided `install.sh` script to install TAPA to the default
-   location:
-
-   ```bash
-   TAPA_LOCAL_PACKAGE=/path/to/tapa.tar.gz ./install.sh
-   ```
+```bash
+TAPA_LOCAL_PACKAGE=./build/tapa.tar.gz sh install.sh
+```
