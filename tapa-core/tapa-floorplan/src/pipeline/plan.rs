@@ -235,13 +235,10 @@ fn register_budgets(
         .slots
         .iter()
         .map(|slot| {
-            let capacity = if slot.has_fabric() {
-                scaled_amount(slot.area.ff, logic_capacity_limit)
-            } else {
-                0
-            };
-            let placed = baseline.get(&(slot.x, slot.y)).map_or(0, |area| area.ff);
-            ((slot.x, slot.y), capacity.saturating_sub(placed))
+            let cell = (slot.x, slot.y);
+            let capacity = scaled_amount(slot.area.ff, logic_capacity_limit);
+            let placed = baseline.get(&cell).map_or(0, |area| area.ff);
+            (cell, capacity.saturating_sub(placed))
         })
         .collect()
 }
@@ -392,8 +389,7 @@ fn validate_realized_usage(
             .ok_or_else(|| PipelineError::BadRegion(coor.region_name()))?;
         for resource in device.placement_resources() {
             let used = resource.amount(used_area);
-            let limit =
-                resource_limit(device, resource, logic_capacity_limit, block_capacity_limit);
+            let limit = resource_limit(resource, logic_capacity_limit, block_capacity_limit);
             let allowed = scaled_amount(resource.amount(&slot.area), limit);
             if used > allowed {
                 return Err(PipelineError::RealizedCapacity {

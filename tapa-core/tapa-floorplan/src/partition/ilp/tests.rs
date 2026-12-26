@@ -534,7 +534,7 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     let regions = atomic_regions(&device);
     let mut budgets = region_capacities(&device, &regions).expect("capacities");
     derate(&mut budgets, |_, resource| {
-        resource_limit(&device, resource, logic_limit, block_limit)
+        resource_limit(resource, logic_limit, block_limit)
     });
     let domains = candidate_domains(&graph, &device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(

@@ -63,9 +63,8 @@ pub enum PartitionStrategy {
 #[derive(Default)]
 struct RegionBudget {
     total: Area,
-    available: Area,
-    has_fabric: bool,
-    fabric: Vec<(Resource, LinExpr)>,
+    // Planned resource, current integer limit and usage in solver order.
+    fabric: Vec<(Resource, u64, LinExpr)>,
     active: bool,
     nmu_usage: LinExpr,
     nmus: u64,
@@ -76,14 +75,14 @@ impl RegionBudget {
     // Charge tasks first, then the Head registers of each crossing.
     fn place(&mut self, vertex: &Vertex, var: LpVar) {
         self.active = true;
-        for (resource, row) in &mut self.fabric {
+        for (resource, _, row) in &mut self.fabric {
             row.push(resource.amount(&vertex.area).as_f64(), var);
         }
         self.nmu_usage.push(f64::from(vertex.nmus), var);
     }
 
     fn head(&mut self, width: u32, var: LpVar) {
-        if let Some((_, ff)) = self.fabric.iter_mut().find(|(r, _)| *r == Resource::Ff) {
+        if let Some((_, _, ff)) = self.fabric.iter_mut().find(|(r, ..)| *r == Resource::Ff) {
             ff.push(f64::from(width), var);
         }
     }
@@ -91,12 +90,12 @@ impl RegionBudget {
     fn fits(&self, vertex: &Vertex) -> bool {
         // Even a weightless vertex needs actual fabric. A usable region
         // derated to zero can still host it.
-        self.has_fabric
+        self.total != Area::default()
             && u64::from(vertex.nmus) <= self.nmus
             && self
                 .fabric
                 .iter()
-                .all(|(r, _)| r.amount(&vertex.area) <= r.amount(&self.available))
+                .all(|(r, limit, _)| r.amount(&vertex.area) <= *limit)
     }
 }
 
@@ -253,22 +252,19 @@ fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets,
         let mut ur = dl;
         let mut area = dl.area;
         let mut nmus = u64::from(dl.nmus);
-        let mut has_fabric = dl.has_fabric();
         for slot in cells {
             ur = slot.ok_or_else(invalid)?;
             area = area.checked_add(ur.area).ok_or_else(invalid)?;
             nmus += u64::from(ur.nmus);
-            has_fabric |= ur.has_fabric();
         }
         // Row-major iteration starts and ends at opposite corners.
         // Quarter units preserve half-integral midpoints and anchor offsets.
         let budget = RegionBudget {
             total: area,
-            has_fabric,
             nmus,
             fabric: device
                 .placement_resources()
-                .map(|r| (r, LinExpr::new()))
+                .map(|r| (r, 0, LinExpr::new()))
                 .collect(),
             centroid: (
                 2 * (dl.centroid_x + ur.centroid_x),
@@ -377,7 +373,7 @@ impl PreparedPlan<'_> {
         let probe = |usage_limit| {
             let block = block_limit.unwrap_or(usage_limit);
             derate(&mut budgets, |_, resource| {
-                resource_limit(self.device, resource, usage_limit, block)
+                resource_limit(resource, usage_limit, block)
             });
             let domains = candidate_domains(&self.graph, self.device, &budgets, parents)?;
             let model =
@@ -463,7 +459,8 @@ fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets)
             .sum();
         let supply: u64 = budgets
             .values()
-            .map(|budget| resource.amount(&budget.available))
+            .flat_map(|budget| &budget.fabric)
+            .filter_map(|(r, amount, _)| (*r == resource).then_some(amount))
             .sum();
         if demand > supply
             && worst.is_none_or(|(_, worst_demand, worst_supply)| {
@@ -542,8 +539,8 @@ fn candidate_domains(
 }
 
 /// Placement and post-routing checks use the same split and rounding.
-pub(crate) fn resource_limit(device: &Device, resource: Resource, logic: f64, block: f64) -> f64 {
-    if resource.is_logic() || !device.plans_resource(resource) {
+pub(crate) fn resource_limit(resource: Resource, logic: f64, block: f64) -> f64 {
+    if resource.is_logic() {
         logic
     } else {
         block
@@ -554,9 +551,9 @@ pub(crate) fn resource_limit(device: &Device, resource: Resource, logic: f64, bl
 /// building the LP. Each override is relative to the unscaled region.
 fn derate(budgets: &mut RegionBudgets, limit: impl Fn(Coor, Resource) -> f64) {
     for (&region, budget) in budgets {
-        budget.available = Area::from_amounts(|resource| {
-            scaled_amount(resource.amount(&budget.total), limit(region, resource))
-        });
+        for (resource, available, _) in &mut budget.fabric {
+            *available = scaled_amount(resource.amount(&budget.total), limit(region, *resource));
+        }
     }
 }
 
@@ -761,11 +758,11 @@ fn emit_capacity_rows(lp: &mut LpModel, budgets: &mut RegionBudgets, wires: Vec<
         if !std::mem::take(&mut budget.active) {
             continue;
         }
-        for (resource, row) in &mut budget.fabric {
+        for (resource, available, row) in &mut budget.fabric {
             limit(
                 format!("node_{region}_{}_usage", resource.name()),
                 std::mem::take(row),
-                resource.amount(&budget.available),
+                *available,
             );
         }
     }
