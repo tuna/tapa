@@ -71,6 +71,37 @@ pub fn vitis_state(top: &str, tasks: serde_json::Value) -> WorkState {
     WorkState::new(document::task_graph(top, Target::XilinxVitis, tasks))
 }
 
+/// Two HLS tasks communicating over one internal stream.
+pub fn synthed_vadd_state() -> WorkState {
+    let mut state = vitis_state(
+        "VecAdd",
+        serde_json::json!({
+            "VecAdd": {"level": "upper", "tasks": {
+                "A": [{"args": {"out": arg("fifo", "ostream")}}],
+                "B": [{"args": {"in": arg("fifo", "istream")}}]
+            }, "fifos": {"fifo": fifo(2, ("A", 0), ("B", 0))}},
+            "A": {"level": "lower", "ports": [typed_port("ostream", "out", "float", 32)],
+                "self_area": {"lut": 100, "ff": 200}},
+            "B": {"level": "lower", "ports": [typed_port("istream", "in", "float", 32)],
+                "self_area": {"lut": 50, "ff": 60}}
+        }),
+    );
+    state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
+    state.flow.synthed = true;
+    state
+}
+
+/// The tasks occupy separate slots but the saved stream route is missing.
+pub fn unrouted_vadd_state() -> WorkState {
+    use tapa_ir::Coor;
+    let mut state = synthed_vadd_state();
+    let mut plan = mock_floorplan_result("u280", (2, 3));
+    plan.regions.insert("A_0".into(), Coor::slot(0, 0));
+    plan.regions.insert("B_0".into(), Coor::slot(0, 1));
+    state.floorplan = Some(plan);
+    state
+}
+
 /// The default source and C++ name of a task called `Top`.
 pub fn top_task(level: TaskLevel) -> Task {
     Task {

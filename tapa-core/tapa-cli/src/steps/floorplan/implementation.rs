@@ -278,7 +278,7 @@ impl Implementation<'_> {
                     &rtl,
                     &package_path("zip"),
                     self.work_dir,
-                    Some((self.rtl.design, floorplan)),
+                    (self.rtl.design, Some(floorplan)),
                 )?;
                 (zip, "vbin")
             }

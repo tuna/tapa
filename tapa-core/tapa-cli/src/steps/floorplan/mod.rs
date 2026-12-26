@@ -516,31 +516,12 @@ mod tests {
     use std::collections::BTreeMap;
     use tapa_ir::{AxiChannelWidths, AxiEndpoint, MemoryBank};
 
-    use crate::testutil::{arg, ctx_at, fifo, typed_port, vitis_state};
+    use crate::testutil::{arg, ctx_at, synthed_vadd_state, typed_port, vitis_state};
     use serde_json::json;
 
     /// The default flag surface every `run` test starts from.
     pub(super) fn test_args() -> FloorplanArgs {
         FloorplanArgs::try_parse_from(["floorplan", "--max-seconds", "60"]).unwrap()
-    }
-
-    pub fn synthed_vadd_state() -> WorkState {
-        let mut state = vitis_state(
-            "VecAdd",
-            json!({
-                "VecAdd": {"level": "upper", "tasks": {
-                    "A": [{"args": {"out": arg("fifo", "ostream")}}],
-                    "B": [{"args": {"in": arg("fifo", "istream")}}]
-                }, "fifos": {"fifo": fifo(2, ("A", 0), ("B", 0))}},
-                "A": {"level": "lower", "ports": [typed_port("ostream", "out", "float", 32)],
-                    "self_area": {"lut": 100, "ff": 200}},
-                "B": {"level": "lower", "ports": [typed_port("istream", "in", "float", 32)],
-                    "self_area": {"lut": 50, "ff": 60}}
-            }),
-        );
-        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
-        state.flow.synthed = true;
-        state
     }
 
     /// A synthesized direct-M-AXI state: top `Top` forwards `mem` to `Reader`.
@@ -955,16 +936,11 @@ mod tests {
     #[test]
     fn pack_rejects_an_unrouted_crossing_but_floorplan_can_replace_it() {
         use crate::steps::pack::{self, PackArgs};
-        use tapa_ir::Coor;
 
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path();
-        let mut state = synthed_vadd_state();
+        let mut state = crate::testutil::unrouted_vadd_state();
         state.graph.target = tapa_ir::Target::XilinxHls;
-        let mut plan = crate::testutil::mock_floorplan_result("u280", (2, 3));
-        plan.regions.insert("A_0".into(), Coor::slot(0, 0));
-        plan.regions.insert("B_0".into(), Coor::slot(0, 1));
-        state.floorplan = Some(plan);
         work_io::store(work, &state).unwrap();
         fs_err::create_dir(work.join("rtl")).unwrap();
         fs_err::write(work.join(FLOORPLAN_XDC), "").unwrap();

@@ -52,10 +52,10 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
         });
     }
 
-    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
-
     let design = projected.as_ref().unwrap_or(&state.graph);
     super::check_streams(design, state.floorplan.as_ref())?;
+    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
+
     let package = VitisPackage {
         work_dir: work,
         state,
@@ -93,28 +93,38 @@ fn pack_aie_zip(
 /// IP-XACT core is saved rather than manufacturing an intermediate XO.
 pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     validate_slash_top(&state)?;
+    let state = super::stamp_cosim_port_metadata(state);
+    let projected = crate::aie::split(&state)?.1;
+    let design = projected.as_ref().unwrap_or(&state.graph);
+    let plan = state.floorplan.as_ref();
+    super::check_streams(design, plan)?;
     let hdl_dir = ctx.work_dir.join("rtl");
     super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
-    let output_path = args.output_path("zip");
-    let state = super::stamp_cosim_port_metadata(state);
     ctx.with_tool_runner(|runner| {
-        package_prepared_slash_zip(runner, &state, &hdl_dir, &output_path, &ctx.work_dir, None)
+        package_prepared_slash_zip(
+            runner,
+            &state,
+            &hdl_dir,
+            &args.output_path("zip"),
+            &ctx.work_dir,
+            (design, plan),
+        )
     })?;
     Ok(())
 }
 
 /// Package an already prepared RTL tree with the K5 SLASH ZIP layout.
 ///
-/// The caller supplies the cosim-stamped state. A candidate also borrows
-/// the PL graph and placement it rendered. The synthesis report comes from
-/// the original, read-only `report_work_dir`.
+/// The caller supplies the cosim-stamped state and the physical PL graph
+/// and placement used for this RTL. The synthesis report comes from the
+/// original, read-only `report_work_dir`.
 pub fn package_prepared_slash_zip(
     runner: &dyn ToolRunner,
     state: &WorkState,
     rtl_dir: &Path,
     zip_path: &Path,
     report_work_dir: &Path,
-    candidate: Option<(&Design, &FloorplanResult)>,
+    (design, plan): (&Design, Option<&FloorplanResult>),
 ) -> Result<Utf8PathBuf> {
     validate_slash_top(state)?;
     if !rtl_dir.is_dir() {
@@ -129,17 +139,6 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let ip_dir = staging.path().join("impl/ip");
-    // A candidate already rendered this exact PL projection.
-    let projected;
-    let (design, plan) = if let Some((design, plan)) = candidate {
-        (design, Some(plan))
-    } else {
-        projected = crate::aie::split(state)?.1;
-        let design = projected.as_ref().unwrap_or(&state.graph);
-        let plan = state.floorplan.as_ref();
-        super::check_streams(design, plan)?;
-        (design, plan)
-    };
     let (inputs, _staged_rtl) = prepare_package_inputs(state, design, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
@@ -1004,12 +1003,12 @@ mod tests {
         let rtl_dir = write_prepared_rtl(dir.path());
         let top_rtl = rtl_dir.join("Top.v");
         let original = fs_err::read(&top_rtl).expect("read original RTL");
-        let replacement = dir.path().join("replacement.v");
+        let replacement = dir.path().join("Top.v");
         fs_err::write(&replacement, "module Top; endmodule\n").expect("write replacement");
         let mut state = packaging_state();
         state.graph.tasks.remove("Top");
         let args = PackArgs {
-            output: None,
+            output: Some(dir.path().join("out")),
             custom_rtl: vec![replacement],
         };
         let ctx = crate::testutil::ctx_at(dir.path());
@@ -1019,9 +1018,33 @@ mod tests {
 
         assert!(matches!(error, CliError::Codegen(_)));
         assert_eq!(
-            fs_err::read(top_rtl).expect("read RTL after failure"),
+            fs_err::read(&top_rtl).expect("read RTL after failure"),
             original
         );
+
+        // Exercise each packer directly. The public dispatcher also blocks
+        // all overlays on an active plan before it selects a target.
+        let mut state = crate::testutil::unrouted_vadd_state();
+        state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
+        let top = state.graph.tasks.get_mut("VecAdd").unwrap();
+        top.ports.push(crate::testutil::port(
+            "n",
+            tapa_ir::ArgCategory::Scalar,
+            "int",
+            32,
+        ));
+        fs_err::write(dir.path().join("report.yaml"), "").unwrap();
+        for target in [Target::XilinxVitis, Target::XilinxSlash, Target::XilinxHls] {
+            state.graph.target = target;
+            let error = match target {
+                Target::XilinxVitis => pack_vitis(&args, &ctx, &state),
+                Target::XilinxSlash => pack_slash(&args, &ctx, state.clone()),
+                Target::XilinxHls => super::super::pack_hls_zip(&args, &ctx, state.clone()),
+            }
+            .expect_err("unrouted crossing");
+            assert!(matches!(error, CliError::Floorplan(_)), "{error}");
+            assert_eq!(fs_err::read(&top_rtl).unwrap(), original, "{target:?}");
+        }
     }
 
     /// Negative, infinite, and non-numeric periods cannot reach here — the
