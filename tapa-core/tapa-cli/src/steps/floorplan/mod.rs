@@ -418,14 +418,7 @@ pub(crate) fn run_from(
     let implementation_target = if args.run_impl || dse.is_some() {
         Some(implementation::validate_target(&state, args)?)
     } else {
-        match state.graph.target {
-            tapa_ir::Target::XilinxSlash => {
-                args.programs.slash()?;
-            }
-            tapa_ir::Target::XilinxVitis | tapa_ir::Target::XilinxHls => {
-                args.programs.vitis()?;
-            }
-        }
+        args.programs.validate(state.graph.target)?;
         None
     };
 

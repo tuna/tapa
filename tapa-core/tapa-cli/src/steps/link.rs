@@ -59,38 +59,33 @@ pub struct ToolPrograms {
 }
 
 impl ToolPrograms {
-    /// The `v++` of a Vitis link; SLASH's programs are rejected.
-    pub(crate) fn vitis(&self) -> Result<&str> {
-        for (flag, value) in [("--slashkit", &self.slashkit), ("--vivado", &self.vivado)] {
-            if value.is_some() {
-                return Err(wrong_target(flag, Target::XilinxSlash, Target::XilinxVitis));
+    /// HLS floorplanning accepts the Vitis programs even without a link.
+    pub(crate) fn validate(&self, target: Target) -> Result<()> {
+        use Target::{XilinxSlash, XilinxVitis};
+        let backend = match target {
+            XilinxSlash => XilinxSlash,
+            XilinxVitis | Target::XilinxHls => XilinxVitis,
+        };
+        for (flag, value, owner) in [
+            ("--slashkit", &self.slashkit, XilinxSlash),
+            ("--vivado", &self.vivado, XilinxSlash),
+            ("--vpp", &self.vpp, XilinxVitis),
+        ] {
+            if owner != backend && value.is_some() {
+                return Err(CliError::InvalidArg(format!(
+                    "`{flag}` names a `{}` program, but this design targets `{}`",
+                    owner.as_str(),
+                    backend.as_str()
+                )));
             }
         }
+        Ok(())
+    }
+
+    fn vitis(&self) -> Result<&str> {
+        self.validate(Target::XilinxVitis)?;
         Ok(self.vpp.as_deref().unwrap_or("v++"))
     }
-
-    /// The `slashkit` and `vivado` of a SLASH link; `--vpp` is rejected.
-    pub(crate) fn slash(&self) -> Result<(&str, &str)> {
-        if self.vpp.is_some() {
-            return Err(wrong_target(
-                "--vpp",
-                Target::XilinxVitis,
-                Target::XilinxSlash,
-            ));
-        }
-        Ok((
-            self.slashkit.as_deref().unwrap_or("slashkit"),
-            self.vivado.as_deref().unwrap_or("vivado"),
-        ))
-    }
-}
-
-fn wrong_target(flag: &str, applies_to: Target, target: Target) -> CliError {
-    CliError::InvalidArg(format!(
-        "`{flag}` names a `{}` program, but this design targets `{}`",
-        applies_to.as_str(),
-        target.as_str(),
-    ))
 }
 
 #[derive(Debug)]
@@ -260,11 +255,11 @@ impl PlTarget {
                 }
             }
             Target::XilinxSlash => {
-                let (slashkit, vivado) = programs.slash()?;
+                programs.validate(Target::XilinxSlash)?;
                 PlBackend::Slash {
                     platform: slash_platform(state)?,
-                    slashkit: slashkit.into(),
-                    vivado: vivado.into(),
+                    slashkit: programs.slashkit.as_deref().unwrap_or("slashkit").into(),
+                    vivado: programs.vivado.as_deref().unwrap_or("vivado").into(),
                 }
             }
             Target::XilinxHls => return Err(CliError::InvalidArg(
