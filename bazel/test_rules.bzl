@@ -1,8 +1,8 @@
 """Macros generating the standard TAPA kernel test target sets.
 
 The macros in this file stamp out the sh_test/cc_binary/tapa_xo/vpp_xclbin
-targets shared by tests/apps and tests/functional packages. Only attributes
-that actually vary across those packages are parameterized; everything else
+targets shared by the app, functional and regression suites. Only the
+attributes that vary across those packages are parameterized. Everything else
 stays literal so the generated targets keep their historical names and
 attributes.
 """
@@ -397,6 +397,29 @@ def aie_functional_test(name, kernel, top_name, host_args = []):
         host = host,
         kernel = kernel,
         top_name = top_name,
+    )
+
+def regression_kernel(
+        name,
+        srcs,
+        top_name,
+        hdrs = None,
+        part_num = "xcu55c-fsvh2892-2L-e",
+        clock_period = "3.33",
+        defines = []):
+    """Pin each regression target independently of local board defaults.
+
+    The host and kernel consume the same preprocessor definitions.
+    """
+    return struct(
+        name = name,
+        srcs = srcs,
+        hdrs = hdrs,
+        top_name = top_name,
+        part_num = part_num,
+        clock_period = clock_period,
+        defines = defines,
+        cflags = " ".join(["-D" + define for define in defines]) or None,
     )
 
 def regression_xosim(name, xo, host_srcs, host_defines = [], hw_test_args = [], extra_test_data = []):

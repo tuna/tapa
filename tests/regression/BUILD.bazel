@@ -1,16 +1,15 @@
 """Full-scale regression designs compiled to .xo.
 
-Each `tapa_xo` selects the canonical source variant and validated target
-parameters for one design. XO and xsim targets are `manual`: they need vendor
-tools and substantial wall time. The `:nightly` filegroup aggregates every
-canonical XO. A design with a `tapa::invoke` host also exposes a manual
+The nightly list selects the source and validated target parameters of each
+canonical XO. The manual KNN simulation variant shares the source but runs
+a smaller workload. A design with a `tapa::invoke` host also exposes a manual
 `<name>-xosim` target. OpenCL-only hosts cannot directly drive TAPA fast
 cosimulation.
 """
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("//bazel:tapa_rules.bzl", "tapa_xo")
-load("//bazel:test_rules.bzl", "regression_xosim", "tapa_v80_recipes")
+load("//bazel:test_rules.bzl", "regression_kernel", "regression_xosim", "tapa_v80_recipes")
 
 cc_test(
     name = "sparse-fixture-test",
@@ -25,221 +24,158 @@ cc_test(
     ],
 )
 
-tapa_xo(
-    name = "callipepla-xo",
-    srcs = ["callipepla/tapa/src_noconst/callipepla.cpp"],
-    hdrs = ["callipepla/tapa/src_noconst/callipepla.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Callipepla",
-)
-
-tapa_xo(
-    name = "serpens-24ch-xo",
-    srcs = ["serpens-24ch/tapa/src/serpens-noconst.cpp"],
-    hdrs = ["serpens-24ch/tapa/src/serpens-noconst.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Serpens",
-)
-
-tapa_xo(
-    name = "serpens-32ch-xo",
-    srcs = ["serpens-32ch/tapa/src/serpens_tapa_256.cpp"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "serpens",
-)
-
-tapa_xo(
-    name = "sextans-xo",
-    srcs = ["spmm/sextans-u55c-3x3floorplan/tapa/src/sextans-no-const-para.cpp"],
-    hdrs = ["spmm/sextans-u55c-3x3floorplan/tapa/src/sextans-no-const-para.h"],
-    clock_period = "3.00",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Sextans",
-)
-
-tapa_xo(
-    name = "autosa-mm-u250-xo",
-    srcs = ["autosa/mm/10x13/u250/tapa/src/kernel_kernel.cpp"],
-    hdrs = [
-        "autosa/mm/10x13/u250/tapa/src/kernel_kernel.h",
-    ],
-    clock_period = "3.00",
-    jobs = 8,
-    part_num = "xcu250-figd2104-2L-e",
-    tags = ["manual"],
-    top_name = "kernel0",
-)
-
-tapa_xo(
-    name = "autosa-mm-u55c-xo",
-    srcs = ["autosa/mm/10x13/u55c/tapa/src/kernel_kernel.cpp"],
-    hdrs = [
-        "autosa/mm/10x13/u55c/tapa/src/kernel_kernel.h",
-    ],
-    clock_period = "3.00",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "kernel0",
-)
-
-tapa_xo(
-    name = "cnn-xo",
-    srcs = ["cnn/tapa/src/tapa_kernel.cpp"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu250-figd2104-2L-e",
-    tags = ["manual"],
-    top_name = "kernel3",
-)
-
-tapa_xo(
+_HBM = regression_kernel(
     name = "hbm-bandwidth-xo",
     srcs = ["hbm-bandwidth/src/bandwidth.cpp"],
     hdrs = ["hbm-bandwidth/src/bandwidth.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
     top_name = "Bandwidth",
 )
 
-tapa_xo(
+_HBM_ONE = regression_kernel(
     name = "hbm-bandwidth-1-ch-xo",
-    srcs = ["hbm-bandwidth/src/bandwidth.cpp"],
-    hdrs = ["hbm-bandwidth/src/bandwidth.h"],
-    cflags = "-DBANDWIDTH_BANK_COUNT=1",
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Bandwidth",
+    srcs = _HBM.srcs,
+    hdrs = _HBM.hdrs,
+    defines = ["BANDWIDTH_BANK_COUNT=1"],
+    top_name = _HBM.top_name,
 )
 
-tapa_xo(
+_KNN = regression_kernel(
     name = "knn-xo",
     srcs = ["knn/src/knn.cpp"],
     hdrs = ["knn/src/knn.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
     top_name = "Knn",
 )
+
+_CALLIPEPLA = regression_kernel(
+    name = "callipepla-xo",
+    srcs = ["callipepla/tapa/src_noconst/callipepla.cpp"],
+    hdrs = ["callipepla/tapa/src_noconst/callipepla.h"],
+    top_name = "Callipepla",
+)
+
+# Each entry declares one canonical XO and adds it to :nightly.
+_NIGHTLY = [
+    regression_kernel(
+        name = "autosa-mm-u250-xo",
+        srcs = ["autosa/mm/10x13/u250/tapa/src/kernel_kernel.cpp"],
+        hdrs = ["autosa/mm/10x13/u250/tapa/src/kernel_kernel.h"],
+        clock_period = "3.00",
+        part_num = "xcu250-figd2104-2L-e",
+        top_name = "kernel0",
+    ),
+    regression_kernel(
+        name = "autosa-mm-u55c-xo",
+        srcs = ["autosa/mm/10x13/u55c/tapa/src/kernel_kernel.cpp"],
+        hdrs = ["autosa/mm/10x13/u55c/tapa/src/kernel_kernel.h"],
+        clock_period = "3.00",
+        top_name = "kernel0",
+    ),
+    _CALLIPEPLA,
+    regression_kernel(
+        name = "cnn-xo",
+        srcs = ["cnn/tapa/src/tapa_kernel.cpp"],
+        part_num = "xcu250-figd2104-2L-e",
+        top_name = "kernel3",
+    ),
+    _HBM_ONE,
+    _HBM,
+    _KNN,
+    regression_kernel(
+        name = "lu-decompose-xo",
+        srcs = ["lu_decompose/tapa/src/kernel_kernel.cpp"],
+        part_num = "xcu250-figd2104-2L-e",
+        top_name = "kernel0",
+    ),
+    regression_kernel(
+        name = "page-rank-xo",
+        srcs = ["page_rank/tapa/src/page-rank.cpp"],
+        hdrs = [
+            "page_rank/tapa/src/page-rank.h",
+            "page_rank/tapa/src/page-rank-kernel.h",
+        ],
+        top_name = "PageRank",
+    ),
+    regression_kernel(
+        name = "serpens-16ch-xo",
+        srcs = ["serpens-16ch/tapa/src/serpens.cpp"],
+        hdrs = ["serpens-16ch/tapa/src/serpens.h"],
+        top_name = "Serpens",
+    ),
+    regression_kernel(
+        name = "serpens-24ch-xo",
+        srcs = ["serpens-24ch/tapa/src/serpens-noconst.cpp"],
+        hdrs = ["serpens-24ch/tapa/src/serpens-noconst.h"],
+        top_name = "Serpens",
+    ),
+    regression_kernel(
+        name = "serpens-32ch-xo",
+        srcs = ["serpens-32ch/tapa/src/serpens_tapa_256.cpp"],
+        top_name = "serpens",
+    ),
+    regression_kernel(
+        name = "sextans-split-bram-uram-xo",
+        srcs = ["spmm/sextans-u280-split-bram-uram/tapa/src/sextans.cpp"],
+        hdrs = ["spmm/sextans-u280-split-bram-uram/tapa/src/sextans.h"],
+        top_name = "Sextans",
+    ),
+    regression_kernel(
+        name = "sextans-xo",
+        srcs = ["spmm/sextans-u55c-3x3floorplan/tapa/src/sextans-no-const-para.cpp"],
+        hdrs = ["spmm/sextans-u55c-3x3floorplan/tapa/src/sextans-no-const-para.h"],
+        clock_period = "3.00",
+        top_name = "Sextans",
+    ),
+    regression_kernel(
+        name = "spmv-hisparse-mmap-xo",
+        srcs = ["spmv-hisparse-mmap/tapa/src/spmv.cpp"],
+        top_name = "spmv",
+    ),
+    regression_kernel(
+        name = "stencil-dilate-xo",
+        srcs = ["stencil-dilate/tapa/src/unikernel.cpp"],
+        hdrs = ["stencil-dilate/tapa/src/DILATE.h"],
+        top_name = "unikernel",
+    ),
+]
 
 # This test-only configuration keeps all 18 processing elements and their
 # merge tree, but processes one tile per PE instead of the canonical 64.
-tapa_xo(
+_KNN_SIM = regression_kernel(
     name = "knn-xosim-xo",
-    srcs = ["knn/src/knn.cpp"],
-    hdrs = ["knn/src/knn.h"],
-    cflags = "-DKNN_NUM_TILES=1",
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Knn",
+    srcs = _KNN.srcs,
+    hdrs = _KNN.hdrs,
+    defines = ["KNN_NUM_TILES=1"],
+    top_name = _KNN.top_name,
 )
 
-tapa_xo(
-    name = "lu-decompose-xo",
-    srcs = ["lu_decompose/tapa/src/kernel_kernel.cpp"],
-    clock_period = "3.33",
+[tapa_xo(
+    name = kernel.name,
+    srcs = kernel.srcs,
+    hdrs = kernel.hdrs,
+    cflags = kernel.cflags,
+    clock_period = kernel.clock_period,
     jobs = 8,
-    part_num = "xcu250-figd2104-2L-e",
+    part_num = kernel.part_num,
     tags = ["manual"],
-    top_name = "kernel0",
-)
+    top_name = kernel.top_name,
+) for kernel in _NIGHTLY + [_KNN_SIM]]
 
-tapa_xo(
-    name = "page-rank-xo",
-    srcs = ["page_rank/tapa/src/page-rank.cpp"],
-    hdrs = [
-        "page_rank/tapa/src/page-rank.h",
-        "page_rank/tapa/src/page-rank-kernel.h",
-    ],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "PageRank",
-)
-
-tapa_xo(
-    name = "serpens-16ch-xo",
-    srcs = ["serpens-16ch/tapa/src/serpens.cpp"],
-    hdrs = ["serpens-16ch/tapa/src/serpens.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Serpens",
-)
-
-tapa_xo(
-    name = "sextans-split-bram-uram-xo",
-    srcs = ["spmm/sextans-u280-split-bram-uram/tapa/src/sextans.cpp"],
-    hdrs = ["spmm/sextans-u280-split-bram-uram/tapa/src/sextans.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "Sextans",
-)
-
-tapa_xo(
-    name = "spmv-hisparse-mmap-xo",
-    srcs = ["spmv-hisparse-mmap/tapa/src/spmv.cpp"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "spmv",
-)
-
-tapa_xo(
-    name = "stencil-dilate-xo",
-    srcs = ["stencil-dilate/tapa/src/unikernel.cpp"],
-    hdrs = ["stencil-dilate/tapa/src/DILATE.h"],
-    clock_period = "3.33",
-    jobs = 8,
-    part_num = "xcu55c-fsvh2892-2L-e",
-    tags = ["manual"],
-    top_name = "unikernel",
-)
+_BANDWIDTH_HOST_SRCS = _HBM.srcs + ["hbm-bandwidth/src/bandwidth-host.cpp"] + _HBM.hdrs
 
 regression_xosim(
     name = "hbm-bandwidth-1-ch",
-    host_defines = ["BANDWIDTH_BANK_COUNT=1"],
-    host_srcs = [
-        "hbm-bandwidth/src/bandwidth.cpp",
-        "hbm-bandwidth/src/bandwidth-host.cpp",
-        "hbm-bandwidth/src/bandwidth.h",
-    ],
+    host_defines = _HBM_ONE.defines,
+    host_srcs = _BANDWIDTH_HOST_SRCS,
     hw_test_args = ["64"],
-    xo = ":hbm-bandwidth-1-ch-xo",
+    xo = ":" + _HBM_ONE.name,
 )
 
 regression_xosim(
     name = "hbm-bandwidth",
-    host_srcs = [
-        "hbm-bandwidth/src/bandwidth.cpp",
-        "hbm-bandwidth/src/bandwidth-host.cpp",
-        "hbm-bandwidth/src/bandwidth.h",
-    ],
+    host_defines = _HBM.defines,
+    host_srcs = _BANDWIDTH_HOST_SRCS,
     hw_test_args = ["64"],
-    xo = ":hbm-bandwidth-xo",
+    xo = ":" + _HBM.name,
 )
 
 regression_xosim(
@@ -261,13 +197,9 @@ regression_xosim(
 
 regression_xosim(
     name = "knn",
-    host_defines = ["KNN_NUM_TILES=1"],
-    host_srcs = [
-        "knn/src/knn.cpp",
-        "knn/src/knn-host.cpp",
-        "knn/src/knn.h",
-    ],
-    xo = ":knn-xosim-xo",
+    host_defines = _KNN_SIM.defines,
+    host_srcs = _KNN.srcs + ["knn/src/knn-host.cpp"] + _KNN.hdrs,
+    xo = ":" + _KNN_SIM.name,
 )
 
 regression_xosim(
@@ -329,15 +261,12 @@ regression_xosim(
         "sparse_fixture.h",
         "include/mmio.h",
         "callipepla/include/sparse_helper.h",
-        "callipepla/tapa/src_noconst/callipepla.cpp",
-        "callipepla/tapa/src_noconst/callipepla-host.cpp",
-        "callipepla/tapa/src_noconst/callipepla.h",
-    ],
+    ] + _CALLIPEPLA.srcs + ["callipepla/tapa/src_noconst/callipepla-host.cpp"] + _CALLIPEPLA.hdrs,
     hw_test_args = [
         "$(rootpath testdata/spd-14.mtx)",
         "16",
     ],
-    xo = ":callipepla-xo",
+    xo = ":" + _CALLIPEPLA.name,
 )
 
 regression_xosim(
@@ -384,31 +313,14 @@ tapa_v80_recipes(
         "16",
     ],
     jobs = 1,
-    kernel_hdrs = ["callipepla/tapa/src_noconst/callipepla.h"],
-    kernel_srcs = ["callipepla/tapa/src_noconst/callipepla.cpp"],
+    kernel_hdrs = _CALLIPEPLA.hdrs,
+    kernel_srcs = _CALLIPEPLA.srcs,
     other_hls_configs = "config_op dadd -impl fabric -latency 4",
-    top_name = "Callipepla",
+    top_name = _CALLIPEPLA.top_name,
 )
 
 filegroup(
     name = "nightly",
-    srcs = [
-        ":autosa-mm-u250-xo",
-        ":autosa-mm-u55c-xo",
-        ":callipepla-xo",
-        ":cnn-xo",
-        ":hbm-bandwidth-1-ch-xo",
-        ":hbm-bandwidth-xo",
-        ":knn-xo",
-        ":lu-decompose-xo",
-        ":page-rank-xo",
-        ":serpens-16ch-xo",
-        ":serpens-24ch-xo",
-        ":serpens-32ch-xo",
-        ":sextans-split-bram-uram-xo",
-        ":sextans-xo",
-        ":spmv-hisparse-mmap-xo",
-        ":stencil-dilate-xo",
-    ],
+    srcs = [":" + kernel.name for kernel in _NIGHTLY],
     tags = ["manual"],
 )
