@@ -1,61 +1,93 @@
-# Releasing TAPA Builds
+<a id="releasing-tapa-builds"></a>
 
-```admonish note
-This section explains how to release TAPA builds. It is intended for
-**maintainers** with write access to the TAPA repository.
-```
+# Release TAPA
 
-## Automated Release Process
+This guide is for maintainers with write access to
+[tuna/tapa](https://github.com/tuna/tapa). To use an existing build,
+[install a release](../start/installation.md).
 
-Releases are automated via GitHub Actions. The `publish-release.yml`
-workflow builds and publishes a release to GitHub Releases.
+Three versions can differ. `VERSION` is compiled into the binary.
+The Git tag identifies its source. The latest published GitHub release
+is what [the installer](https://tapa.sh/) downloads by default.
 
-To create a release:
+## Automated release process
 
-1. Update the `VERSION` file on `main` with the desired version string
-   (e.g. `0.1.20260721`). The nightly `Bump Version` job already sets its
-   date part to the current date (UTC-10) when anything outside `docs/`,
-   `tests/`, and `README.md` changed since the last bump, landing the commit
-   on `main` through the `ci/next` branch.
+### Choose the revision
 
-2. Trigger the `Publish Release` workflow via `workflow_dispatch` from
-   the GitHub Actions UI. Optionally override the version in the input field;
-   if left blank, the contents of the `VERSION` file are used.
+1. Check the [staging results](https://github.com/tuna/tapa/actions/workflows/staging-build.yml)
+   for the intended `main` commit. Confirm the version in `VERSION` and
+   check that `v<version>` is available for the release.
+2. If a version change is needed, land it through the
+   [normal checks](contributing.md#continuous-integration) before publishing.
+   The nightly version job advances the date in UTC−10 when changes since
+   the last bump include paths outside `docs/`, `tests/` and `README.md`.
+   It pushes to `ci/next`. A version bump alone creates no download.
 
-The workflow will:
+### Publish the archive
 
-- Build the release tarball on a self-hosted runner
-- Create the tag `v<version>` and publish `tapa.tar.gz` to GitHub Releases
+Run [Publish Release](https://github.com/tuna/tapa/actions/workflows/publish-release.yml)
+with **Run workflow** on the intended branch. Leave the version input
+empty to use `VERSION`. The optional input sets the release name and
+tag after the build. It cannot change the version compiled into the
+binary. Supply only the number if you use it.
 
-After the release is published, re-pin the hand-maintained `TAPA_VERSION`
-examples (`README.md` and `docs/src/start/installation.md`) to the new tag;
-nothing bumps them automatically.
+The build job creates `tapa.tar.gz` on a self-hosted runner. The publish
+job uses `v<version>`, attaches the archive to a full GitHub release and
+generates release notes. The workflow allows updates to an existing
+release, so verify the tag before running it.
 
-## Staging Builds
+### Verify and announce the version
 
-Every push to `main` triggers the `staging-build.yml` workflow, which
-builds the release artifact and runs the staging test matrix across supported
-OS and Vitis version combinations. The artifact is retained as a workflow
-artifact for 7 days; it is not published as a full release. A pushed tag
-also runs the workflow; a tag whose name does not start with `v` then
-publishes the artifact as a GitHub prerelease named `Staging Build <commit>`.
+1. Open the [published release](https://github.com/tuna/tapa/releases/latest).
+   Compare the tag and the release commit. Confirm `tapa.tar.gz` is
+   present and check its SHA-256 digest against the release metadata.
+2. [Test the package](#installing-a-release) in a clean directory.
+   Compare `tapa --version` to the tag and run [vector addition](../start/first-run.md).
+3. Update the hand-maintained `TAPA_VERSION` examples in `README.md` and
+   `docs/src/start/installation.md` to the published version. Check that
+   the pinned download works. The nightly job deliberately leaves these
+   pins alone.
+4. [Rebuild and publish the website](https://github.com/tuna/tapa/blob/main/docs/site/README.md).
+   The download page reads GitHub metadata at build time. Check the new
+   [release listing](https://tapa.build/releases/) and the
+   [manual](https://tapa.readthedocs.io/en/latest/) on Read the Docs.
+   A release alone requires no change to the installer script.
 
-## Installing a Release
+## Staging builds
 
-Users can install a published release with:
+A push to `main` or a matching tag runs
+[Staging](https://github.com/tuna/tapa/actions/workflows/staging-build.yml).
+It builds the archive, stores it as a workflow artifact for seven days
+and tests it across the OS and Vitis combinations in the workflow
+matrix. A push of a tag whose name starts with a character other than
+`v` also creates a prerelease named `Staging Build <commit>` after
+the tests pass.
+
+## Installing a release
+
+Check the [installer source](https://github.com/tuna/tapa/blob/main/install.sh)
+against the file served on `tapa.sh`. Run from the repository root as
+an ordinary user. This test uses a fresh prefix and leaves profiles
+unchanged.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuna/tapa/main/install.sh | sh -s -- -q
+prefix="$(mktemp -d)"
+curl -fsSL https://tapa.sh -o "$prefix/install.sh"
+cmp install.sh "$prefix/install.sh"
 ```
 
-To install a specific version by tag:
+Continue only if `cmp` succeeds. From the checkout used for the
+release, test the version recorded in `VERSION`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuna/tapa/main/install.sh | TAPA_VERSION=x.y.z sh -s -- -q
+TAPA_VERSION="$(cat VERSION)" sh "$prefix/install.sh" \
+  --target "$prefix/tapa" --no-modify-path
+export TAPA_HOME="$prefix/tapa"
+export PATH="$TAPA_HOME/usr/bin:$PATH"
+tapa --version
 ```
 
-To install from a local release tarball:
-
-```bash
-TAPA_LOCAL_PACKAGE=./tapa.tar.gz ./install.sh -q
-```
+Omit `TAPA_VERSION` to test the default published version. To test a
+local staging artifact before publication, set
+`TAPA_LOCAL_PACKAGE=/path/to/tapa.tar.gz` instead. Keep those installs
+in separate directories.
