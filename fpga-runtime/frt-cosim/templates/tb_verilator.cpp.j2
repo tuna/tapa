@@ -94,13 +94,13 @@ struct AxiRequest {
 // Bind the DUT pins by reference once, keeping the native width of each.
 // Buses with the same signal types share the same protocol implementation.
 template <
-{% for pin in verilator::axi_signals() %}    class T{{ pin.suffix }}{% if !loop.last %},{% endif %}
+{% for pin in self::axi_signals() %}    class T{{ pin.suffix }}{% if !loop.last %},{% endif %}
 {% endfor %}>
 struct AxiBus {
   const char* port;
   size_t bus_bytes;
   MemRegion& (*memory)(uint64_t);
-{% for pin in verilator::axi_signals() %}  T{{ pin.suffix }}& {{ pin.suffix.trim_start_matches('_') }};
+{% for pin in self::axi_signals() %}  T{{ pin.suffix }}& {{ pin.suffix.trim_start_matches('_') }};
 {% endfor %}
   std::deque<AxiRequest<T_ARID>> rd_q{};
   bool rd_have_data = false;
@@ -119,7 +119,7 @@ struct AxiBus {
   }
 
   void reset_pins() {
-{% for pin in verilator::axi_signals() %}{% if pin.direction == tapa_protocol::PortDir::Input %}    {{ pin.suffix.trim_start_matches('_') }} = {};
+{% for pin in self::axi_signals() %}{% if pin.direction == tapa_protocol::PortDir::Input %}    {{ pin.suffix.trim_start_matches('_') }} = {};
 {% endif %}{% endfor %}  }
 
   // Commit the handshakes sampled before the rising edge.
@@ -196,7 +196,7 @@ static auto& axi_bus_{{ arg.ident }}() {
 {% endfor %}  };
   static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
       [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
-{% for pin in verilator::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
+{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
 {% endfor %}  );
   return bus;
 }

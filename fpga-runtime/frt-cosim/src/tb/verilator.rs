@@ -6,13 +6,6 @@ use crate::error::Result;
 use crate::metadata::KernelSpec;
 use crate::tb::Backend;
 
-/// The memory model advances by the transfer size and retires writes on
-/// WLAST. Do not require burst-type pins or AWLEN on a custom master.
-pub(super) fn axi_signals() -> impl Iterator<Item = &'static tapa_protocol::AxiPort> {
-    tapa_protocol::m_axi_compact_ports()
-        .filter(|pin| !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST"))
-}
-
 pub struct VerilatorTbGenerator<'a> {
     spec: &'a KernelSpec,
     base_addresses: &'a HashMap<String, u64>,

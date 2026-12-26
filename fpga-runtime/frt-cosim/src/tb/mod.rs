@@ -776,6 +776,13 @@ impl MmapArg<'_> {
     }
 }
 
+/// The memory model advances by the transfer size and retires writes on
+/// WLAST. Do not require burst-type pins or AWLEN on a custom master.
+fn axi_signals() -> impl Iterator<Item = &'static tapa_protocol::AxiPort> {
+    tapa_protocol::m_axi_compact_ports()
+        .filter(|pin| !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST"))
+}
+
 /// One handshake and queue set per physical port. Arguments retain their
 /// own registers and buffers in host order, independent of bus grouping.
 struct MmapBus<'a> {

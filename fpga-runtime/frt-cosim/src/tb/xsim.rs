@@ -1,5 +1,6 @@
 use askama::Template;
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
@@ -10,14 +11,15 @@ use crate::tb::{Backend, MmapBus};
 impl super::Testbench<'_> {
     /// The testbench drives the AXI-Lite master. It shares the catalog's
     /// direction and width rules with the memory master, with 32-bit data.
-    pub(super) fn control_port(&self, signal: &str) -> (&'static AxiPort, Option<u32>) {
+    pub(super) fn control_port(&self, signal: &str) -> (&'static AxiPort, impl fmt::Display) {
         let port = tapa_protocol::m_axi_ports()
             .find(|port| port.suffix.strip_prefix('_') == Some(signal))
             .expect("AXI-Lite is a subset of AXI");
         let width = port.width(32, self.control_addr_width, 1);
-        (port, (width != 1).then_some(width))
+        (port, range((width != 1).then_some(width as usize), ""))
     }
 }
+
 pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
     match (port.direction == driven, port.suffix) {
         (false, _) => ("wire", ""),
@@ -27,21 +29,27 @@ pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static 
     }
 }
 
-impl MmapBus<'_> {
-    pub(super) fn pin_width(&self, pin: &AxiPort) -> Option<usize> {
-        // Keep a packed range for parameterized pins even at one bit.
-        // AXI3 modules declare two-bit LOCK signals instead of AXI4's one.
-        Some(match (pin.width_rule(), pin.suffix) {
-            (AxiWidth::Fixed(1), "_ARLOCK") => self.read_lock_width,
-            (AxiWidth::Fixed(1), "_AWLOCK") => self.write_lock_width,
-            (AxiWidth::Fixed(1), _) => return None,
-            (AxiWidth::Data, _) => self.port.data_width_bytes() * 8,
-            (AxiWidth::Id, "_AWID" | "_BID") => self.write_id_width,
-            (AxiWidth::Id, _) => self.read_id_width,
-            (AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Strobe, _) => {
-                pin.width(self.port.data_width, AXI_ADDR_WIDTH, 1) as usize
-            }
-        })
+fn range(bits: Option<usize>, symbolic: &'static str) -> impl fmt::Display {
+    fmt::from_fn(move |f| match bits {
+        Some(width) => write!(f, "[{}:0] ", width - 1),
+        None => f.write_str(symbolic),
+    })
+}
+
+/// One range rule for both the generic memory interface and its wired pins.
+/// AXI3 can have two-bit LOCKs. AW and B share an ID width, as do AR and R.
+pub(super) fn pin_range(pin: &AxiPort, bus: Option<&MmapBus>) -> impl fmt::Display {
+    match (pin.width_rule(), pin.suffix) {
+        (AxiWidth::Fixed(1), "_ARLOCK") => range(bus.map(|b| b.read_lock_width), ""),
+        (AxiWidth::Fixed(1), "_AWLOCK") => range(bus.map(|b| b.write_lock_width), ""),
+        (AxiWidth::Fixed(1), _) => range(None, ""),
+        (AxiWidth::Data, _) => range(bus.map(|b| b.port.data_width_bytes() * 8), "[8*N-1:0] "),
+        (AxiWidth::Strobe, _) => range(bus.map(|b| b.port.data_width_bytes()), "[N-1:0] "),
+        (AxiWidth::Id, "_AWID" | "_BID") => range(bus.map(|b| b.write_id_width), "[W-1:0] "),
+        (AxiWidth::Id, _) => range(bus.map(|b| b.read_id_width), "[R-1:0] "),
+        (AxiWidth::Fixed(_) | AxiWidth::Address, _) => {
+            range(Some(pin.width(0, AXI_ADDR_WIDTH, 1) as usize), "")
+        }
     }
 }
 

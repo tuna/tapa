@@ -783,9 +783,8 @@ For names containing quotes, backslashes, spaces or non-ASCII characters,
 XSim casts packed bytes to a string and Verilator uses three-digit octal
 escapes in C++.
 If two host names escape to the same testbench identifier, the later
-argument uses its numeric ID for its private state. XSim also uses
-distinct prefixes for the address and data blocks of each memory.
-The host queue and DUT pin keep their separate names.
+argument uses its numeric ID for its private state. The host queue and
+DUT pin keep their separate names.
 
 Both testbenches hold an HLS kernel's `ap_start` until the rising edge
 that samples `ap_ready` or completion. They retire stream transfers on
@@ -843,9 +842,13 @@ Both backends select the greatest base at or below the beat address,
 falling back to the first buffer below its base. Each checks the selected
 buffer's bounds. Verilator searches a sorted table. XSim tests bases in
 descending order and selects once for both halves of a masked write.
-Both generators use the M-AXI pin catalog and crossbar queue limit from
-`tapa-protocol`. At reset, Verilator binds one `AxiBus` to each master's
-DUT pins. The read queue returns `ARID` on `RID` and the write queue
+Both generators use the same M-AXI pin catalog and crossbar queue limit
+from `tapa-protocol`. Each physical bus owns its request and response
+queues. XSim shares the memory model across buses of the same data and
+ID widths. On each rising edge it samples the pins, handles the buses
+in order and updates their responses with nonblocking assignments.
+At reset, Verilator binds one `AxiBus` to each master's DUT pins.
+The read queue returns `ARID` on `RID` and the write queue
 returns `AWID` on `BID`. The two ID widths can differ. A request advances its
 beat address on a data handshake.
 A stalled read holds its offered data even across concurrent writes.

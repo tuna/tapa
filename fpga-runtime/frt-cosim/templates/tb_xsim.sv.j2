@@ -1,12 +1,124 @@
 {%- macro declare(port, width, name, driven) -%}
 {%- let (kind, init) = xsim::drive(port, *driven) -%}
-{{ kind }} {% if let Some(bits) = width %}[{{ bits - 1 }}:0] {% endif %}{{ name }}{{ port.suffix }}{{ init }};
+{{ kind }} {{ width }}{{ name }}{{ port.suffix }}{{ init }};
 {%- endmacro -%}
 `timescale 1ns/1ps
+{% let memory %}tb_{{ spec.top_name }}$axi{% endlet -%}
+{% if !buses.is_empty() %}
+// N counts bytes, R and W count ID bits. Reference ports update the
+// original testbench registers in the nonblocking assignment phase.
+interface {{ memory }} #(int N, R, W) (
+{% for pin in self::axi_signals() %}  {% if pin.direction == tapa_protocol::PortDir::Input %}ref logic {% else %}input wire {% endif -%}
+{{ xsim::pin_range(pin, None) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
+{% endfor %});
+
+  import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
+  import "DPI-C" function void tapa_axi_write(input string port, input longint unsigned addr, input int unsigned width, input byte unsigned data[]);
+
+  function automatic string axi_port(input int bus, input longint unsigned addr);
+    case (bus)
+{% for bus in buses %}
+      {{ loop.index0 }}: begin
+{% for region in bus.regions.iter().rev() %}        {% if !loop.last %}if (addr >= 64'h{{ "{:016x}"|format(region.base_addr) }}) {% endif %}return {{ backend.dpi_port(region.name) }};
+{% endfor %}      end
+{% endfor %}
+    endcase
+    return "";
+  endfunction
+
+  byte unsigned data[0:N-1];
+  logic [W-1:0] b_q[$];
+{% for (channel, width) in [("rd", "R"), ("wr", "W")] %}
+  typedef struct {
+    logic [63:0] addr;
+    logic [7:0] len;
+    logic [{{ width }}-1:0] id;
+    int unsigned bytes;
+  } {{ channel }}_req_t;
+  {{ channel }}_req_t {{ channel }}_q[$];
+{% endfor %}
+
+  // Select the buffer once per beat, including the read in a masked write.
+  function automatic string load(
+      input int bus, input string name, input longint unsigned addr,
+      input int unsigned bytes, output int unsigned lane);
+    string port;
+    lane = int'(addr % 64'(N));
+    if (bytes > N - lane)
+      $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the %0d-byte data bus", name, bytes, addr, N);
+    port = axi_port(bus, addr);
+    tapa_axi_read(port, addr, bytes, data);
+    return port;
+  endfunction
+
+  // Each bus owns its queues. A single caller steps it once per edge.
+  task static step(input int bus, input string name);
+    int unsigned lane;
+    rd_req_t rd;
+    wr_req_t wr;
+    string port;
+
+{% for (pin, req, len) in [("AR", "rd", "ARLEN"), ("AW", "wr", "8'd0")] %}
+    {{ pin }}READY <= {{ req }}_q.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }} && !({{ pin }}VALID && {{ pin }}READY);
+    if ({{ pin }}VALID && {{ pin }}READY)
+      {{ req }}_q.push_back({{ req }}_req_t'{ {{ pin }}ADDR, {{ len }}, {{ pin }}ID, 1 << {{ pin }}SIZE });
+{% endfor %}
+
+    // Hold an offered beat through stalls. Keep one idle cycle between bursts.
+    if (RVALID && RREADY && RLAST) begin
+      void'(rd_q.pop_front());
+      RVALID <= 0;
+    end else if (!RVALID || RREADY) begin
+      RVALID <= rd_q.size() > 0;
+      if (rd_q.size() > 0) begin
+        rd = rd_q[0];
+        if (RVALID) begin
+          rd.addr += 64'(rd.bytes);
+          rd.len--;
+          rd_q[0] = rd;
+        end
+        void'(load(bus, name, rd.addr, rd.bytes, lane));
+        RDATA <= '0;
+        for (int i = 0; i < rd.bytes; ++i)
+          RDATA[(lane+i)*8 +: 8] <= data[i];
+        RLAST <= rd.len == 0;
+        RID <= rd.id;
+        RRESP <= 0;
+      end
+    end
+
+    // Match W against the head AW. Preserve bytes with inactive strobes.
+    WREADY <= wr_q.size() > 0 && !(WVALID && WREADY && WLAST);
+    if (WVALID && WREADY && wr_q.size() > 0) begin
+      wr = wr_q[0];
+      port = load(bus, name, wr.addr, wr.bytes, lane);
+      for (int i = 0; i < wr.bytes; ++i)
+        if (WSTRB[lane+i])
+          data[i] = WDATA[(lane+i)*8 +: 8];
+      tapa_axi_write(port, wr.addr, wr.bytes, data);
+      if (WLAST) begin
+        b_q.push_back(wr.id);
+        void'(wr_q.pop_front());
+      end else begin
+        wr.addr += 64'(wr.bytes);
+        wr_q[0] = wr;
+      end
+    end
+
+    // Consume the response sampled at this edge before driving the next one.
+    if (BVALID && BREADY)
+      void'(b_q.pop_front());
+    BVALID <= b_q.size() > 0;
+    if (b_q.size() > 0) begin
+      BID <= b_q[0];
+      BRESP <= 0;
+    end
+  endtask
+endinterface
+{% endif %}
+
 module tb_{{ spec.top_name }};
 
-import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
-import "DPI-C" function void tapa_axi_write(input string port, input longint unsigned addr, input int unsigned width, input byte unsigned data[]);
 import "DPI-C" function bit tapa_stream_istream_step(input string port, input bit consume, output byte unsigned out[]);
 import "DPI-C" function bit tapa_stream_try_read(input string port, output byte unsigned out[]);
 import "DPI-C" function bit tapa_stream_try_write(input string port, input byte unsigned data[]);
@@ -85,39 +197,13 @@ bit control_finished = 1'b0;
 {% for bus in buses %}{% let arg = bus.port %}
 {% let name %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.ident }}{% endlet -%}
 {% for port in tapa_protocol::m_axi_ports() -%}
-{{ declare(port, bus.pin_width(port), name, tapa_protocol::PortDir::Input) }}
+{{ declare(port, xsim::pin_range(port, Some(bus)), name, tapa_protocol::PortDir::Input) }}
 {% endfor -%}
-byte unsigned axi_{{ arg.ident }}_bytes[0:{{ arg.data_width_bytes() - 1 }}];
-
-// One queued request per accepted address. The head points to the
-// current beat. RLAST follows the remaining length, WLAST comes from the DUT.
-{% for (channel, queue) in [("AR", "rd"), ("AW", "wr")] %}
-typedef struct {
-  logic [63:0] addr;
-  logic [7:0]  len;
-  logic [$bits(m_axi_{{ arg.ident }}_{{ channel }}ID)-1:0] id;
-  int unsigned bytes;
-} axi_{{ arg.ident }}_{{ queue }}_req_t;
-axi_{{ arg.ident }}_{{ queue }}_req_t axi_{{ arg.ident }}_{{ queue }}_q[$];
+{{ memory }} #({{ arg.data_width_bytes() }}, {{ bus.read_id_width }}, {{ bus.write_id_width }}) axi_{{ arg.ident }}_bus (
+{% for pin in self::axi_signals() %}  .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %}
+{% endfor %});
 {% endfor %}
-logic [$bits(m_axi_{{ arg.ident }}_BID)-1:0] axi_{{ arg.ident }}_b_q[$];
 
-function automatic string axi_{{ arg.ident }}_port(input longint unsigned addr);
-{% for region in bus.regions.iter().rev() %}  {% if !loop.last %}if (addr >= 64'h{{ "{:016x}"|format(region.base_addr) }}) {% endif %}return {{ backend.dpi_port(region.name) }};
-{% endfor %}endfunction
-
-// Select the buffer once per beat, including the read in a masked write.
-function automatic string axi_{{ arg.ident }}_load(
-    input longint unsigned addr, input int unsigned bytes, output int unsigned lane);
-  string port;
-  lane = int'(addr % {{ arg.data_width_bytes() }});
-  if (bytes > {{ arg.data_width_bytes() }} - lane)
-    $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the {{ arg.data_width_bytes() }}-byte data bus", {{ backend.dpi_port(arg.name) }}, bytes, addr);
-  port = axi_{{ arg.ident }}_port(addr);
-  tapa_axi_read(port, addr, bytes, axi_{{ arg.ident }}_bytes);
-  return port;
-endfunction
-{% endfor %}
 
 {% for arg in args.inputs %}
 reg [{{ arg.width_bytes * 8 - 1 }}:0] stream_in_data_{{ arg.ident }} = 0;
@@ -262,84 +348,12 @@ initial begin
 {% endif %}
 end
 
+{% if !buses.is_empty() %}
+// Keep reads and writes in bus order at each rising edge.
 always @(posedge ap_clk) begin
-{% for bus in buses %}{% let arg = bus.port %}
-{% for (channel, queue) in [("AR", "rd"), ("AW", "wr")] %}
-{% let pin %}m_axi_{{ arg.ident }}_{{ channel }}{% endlet %}
-{% let pending %}axi_{{ arg.ident }}_{{ queue }}_q{% endlet %}
-  {{ pin }}READY <= ({{ pending }}.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }}) && !({{ pin }}VALID && {{ pin }}READY);
-  if ({{ pin }}VALID && {{ pin }}READY) begin : {{ queue }}_addr_{{ arg.ident }}
-    automatic axi_{{ arg.ident }}_{{ queue }}_req_t req;
-    req.addr = {{ pin }}ADDR;
-    req.len = {{ pin }}LEN;
-    req.id = {{ pin }}ID;
-    req.bytes = 1 << {{ pin }}SIZE;
-    {{ pending }}.push_back(req);
-  end
-{% endfor %}
-
-  // Hold an offered beat through stalls. Keep one idle cycle between bursts.
-  if (m_axi_{{ arg.ident }}_RVALID && m_axi_{{ arg.ident }}_RREADY && m_axi_{{ arg.ident }}_RLAST) begin
-    void'(axi_{{ arg.ident }}_rd_q.pop_front());
-    m_axi_{{ arg.ident }}_RVALID <= 1'b0;
-  end else if (!m_axi_{{ arg.ident }}_RVALID || m_axi_{{ arg.ident }}_RREADY) begin
-    m_axi_{{ arg.ident }}_RVALID <= axi_{{ arg.ident }}_rd_q.size() > 0;
-    if (axi_{{ arg.ident }}_rd_q.size() > 0) begin : rd_data_{{ arg.ident }}
-      automatic axi_{{ arg.ident }}_rd_req_t req;
-      automatic int unsigned lane;
-      req = axi_{{ arg.ident }}_rd_q[0];
-      if (m_axi_{{ arg.ident }}_RVALID) begin
-        req.addr = req.addr + 64'(req.bytes);
-        req.len = req.len - 1'b1;
-        axi_{{ arg.ident }}_rd_q[0] = req;
-      end
-      void'(axi_{{ arg.ident }}_load(req.addr, req.bytes, lane));
-      m_axi_{{ arg.ident }}_RDATA <= '0;
-      for (int i = 0; i < req.bytes; i = i + 1) begin
-        m_axi_{{ arg.ident }}_RDATA[(lane+i)*8 +: 8] <= axi_{{ arg.ident }}_bytes[i];
-      end
-      m_axi_{{ arg.ident }}_RLAST <= (req.len == 0);
-      m_axi_{{ arg.ident }}_RID <= req.id;
-      m_axi_{{ arg.ident }}_RRESP <= 2'b00;
-    end
-  end
-
-  // ---- W channel: match data with head AW entry ----
-  m_axi_{{ arg.ident }}_WREADY <= (axi_{{ arg.ident }}_wr_q.size() > 0) && !(m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && m_axi_{{ arg.ident }}_WLAST);
-  if (m_axi_{{ arg.ident }}_WVALID && m_axi_{{ arg.ident }}_WREADY && axi_{{ arg.ident }}_wr_q.size() > 0) begin : wr_data_{{ arg.ident }}
-    automatic string port;
-    automatic int unsigned lane;
-    automatic axi_{{ arg.ident }}_wr_req_t req;
-    req = axi_{{ arg.ident }}_wr_q[0];
-    // Read-modify-write only the requested bytes, preserving inactive strobes.
-    port = axi_{{ arg.ident }}_load(req.addr, req.bytes, lane);
-    for (int i = 0; i < req.bytes; i = i + 1) begin
-      if (m_axi_{{ arg.ident }}_WSTRB[lane+i])
-        axi_{{ arg.ident }}_bytes[i] = m_axi_{{ arg.ident }}_WDATA[(lane+i)*8 +: 8];
-    end
-    tapa_axi_write(port, req.addr, req.bytes, axi_{{ arg.ident }}_bytes);
-    if (m_axi_{{ arg.ident }}_WLAST) begin
-      axi_{{ arg.ident }}_b_q.push_back(req.id);
-      void'(axi_{{ arg.ident }}_wr_q.pop_front());
-    end else begin
-      req.addr = req.addr + 64'(req.bytes);
-      axi_{{ arg.ident }}_wr_q[0] = req;
-    end
-  end
-
-  // ---- B channel: respond from completed-write queue ----
-  // Consume the response sampled at this edge before driving the next one.
-  if (m_axi_{{ arg.ident }}_BVALID && m_axi_{{ arg.ident }}_BREADY) begin
-    void'(axi_{{ arg.ident }}_b_q.pop_front());
-  end
-  m_axi_{{ arg.ident }}_BVALID <= axi_{{ arg.ident }}_b_q.size() > 0;
-  if (axi_{{ arg.ident }}_b_q.size() > 0) begin
-    m_axi_{{ arg.ident }}_BID <= axi_{{ arg.ident }}_b_q[0];
-    m_axi_{{ arg.ident }}_BRESP <= 2'b00;
-  end
-{% endfor %}
-
-end
+{% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.ident }}_bus.step({{ loop.index0 }}, {{ backend.dpi_port(arg.name) }});
+{% endfor %}end
+{% endif %}
 
 {% let frame %}tb_{{ spec.top_name }}_frame{% endlet -%}
 {% if !args.inputs.is_empty() || !args.outputs.is_empty() %}

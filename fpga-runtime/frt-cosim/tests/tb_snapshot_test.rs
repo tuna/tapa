@@ -297,19 +297,17 @@ fn verilator_hls_stream_input_refills_without_bubble() {
 #[test]
 fn xsim_hls_escapes_banked_mmap_names() {
     let mut spec = banked_hls_spec();
-    for name in ["addr_mem", "mem_blk"] {
+    let names = ["addr_mem", "mem_blk", "port"];
+    for name in names {
         let mut arg = buffer(name, 512);
         arg.id = spec.args.len() as u32;
         spec.args.push(arg);
     }
     let tb = xsim(&spec, 7);
-    // A data block for addr_mem used to shadow the address block for mem_blk.
-    for channel in ["rd", "wr"] {
-        assert_eq!(
-            tb.matches(&format!("begin : {channel}_addr_mem_blk"))
-                .count(),
-            1
-        );
+    // Each bus owns its queues and stays distinct from the address decoder.
+    // The generated blocks for addr_mem and mem_blk used to alias.
+    for name in names {
+        assert_eq!(tb.matches(&format!("axi_{name}_bus (")).count(), 1);
     }
     tb.require("m_axi_chan__05b0__05d_ARADDR");
     tb.require("\\m_axi_chan[0]_ARADDR");
@@ -350,7 +348,8 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     cpp.require("static MemRegion mem_result(0x0000000000001000ULL);");
     cpp.require("static MemRegion* const regions[] = {\n    &mem_result,\n    &mem_a,");
     cpp.require("return MemRegion::lookup(regions, addr);");
-    sv.require("if (addr >= 64'h0000000000002000) return \"a\";\n  return \"result\";");
+    let higher = sv.require("if (addr >= 64'h0000000000002000) return \"a\";");
+    assert!(higher < sv.require("return \"result\";"));
     sv.require("ctrl_write(8'h10, 32'h00002000)");
     sv.require("ctrl_write(8'h1c, 32'h00001000)");
 
