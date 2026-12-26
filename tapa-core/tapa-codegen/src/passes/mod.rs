@@ -483,26 +483,26 @@ pub fn instrument_task(
     } else {
         None
     };
-    let mut parent = if let Some(source) = source {
+    let mut parent = None;
+    let mut pins = if let Some(source) = source {
         wires.lower_masters(&mut connections, source);
-        let mut module = MutableModule::from_interface(source.module.clone());
+        let module = parent.insert(MutableModule::from_interface(source.module.clone()));
         let reset_n = distributed
             .as_ref()
             .map(DistributedControlPlan::fabric_reset_n);
-        cleanup::cleanup_hls_artifacts(&mut module, reset_n)?;
-        if top {
+        cleanup::cleanup_hls_artifacts(module, reset_n)?;
+        Some(if top {
             let find = |key: &str| interfaces.declarations.port(name, key);
             module.inner.ports.retain(|pin| {
                 !tapa_rtl::module::is_input_peek_port_with(find, &pin.name, &source.pins)
             });
+            module.declarations()
         } else {
-            frames::thread_views(interfaces, &mut module, name, source, views)?;
-        }
-        Some(module)
+            frames::thread_views(interfaces, module, name, source, views)?
+        })
     } else {
         None
     };
-    let mut pins = parent.as_mut().map(MutableModule::declarations);
     let mut fsm = None;
     let control = if let Some(plan) = &distributed {
         TaskControl::Distributed(plan)

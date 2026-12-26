@@ -226,16 +226,16 @@ pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
     mm.drive([from, "_read"].concat(), moves());
 }
 
-/// Replace the stream ports of the upper task that carry a view
-/// (see [`tapa_ir::TaskGraph::view_frame`]) with that view's frame-port signals,
-/// which its tasks bind straight through.
-pub(super) fn thread_views(
+/// Replace forwarded streams with their frame pins (see
+/// [`tapa_ir::TaskGraph::view_frame`]). Keep the same declaration batch
+/// for the remaining parent wiring so each pin is indexed once.
+pub(super) fn thread_views<'a>(
     interfaces: &Interfaces<'_>,
-    mm: &mut MutableModule,
+    mm: &'a mut MutableModule,
     owner: &str,
     source: &ModulePorts<'_>,
     view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
-) -> Result<(), BuilderError> {
+) -> Result<Declarations<'a>, BuilderError> {
     let task = &interfaces.graph.tasks[owner];
     // Bindings name each channel of an array separately. Only a channel
     // forwarded to a view changes interface, even in a mixed array.
@@ -269,7 +269,7 @@ pub(super) fn thread_views(
         stale.extend(data.chain(peek).map(|pin| identifier(&pin.name)));
     }
     if views.is_empty() {
-        return Ok(());
+        return Ok(mm.declarations());
     }
     // A replacement may need the name of a different, obsolete FIFO pin.
     mm.inner
@@ -283,5 +283,5 @@ pub(super) fn thread_views(
                 .try_for_each(|p| pins.require_port(p))?;
         }
     }
-    Ok(())
+    Ok(pins)
 }
