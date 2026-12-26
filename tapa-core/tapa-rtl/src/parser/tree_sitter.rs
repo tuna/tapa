@@ -325,30 +325,36 @@ fn malformed_signal(module: &str, node: Node, src: &str) -> ParseError {
     }
 }
 
-/// Extract editable wire/reg declarations. Standalone logic variables stay
+fn signal_fields<'a>(node: Node<'a>, src: &'a str) -> impl Iterator<Item = (&'a str, Node<'a>)> {
+    children_of(node)
+        .filter(|n| n.kind().ends_with("_decl_assignments"))
+        .flat_map(|list| assignments(list, src))
+}
+
+/// Extract editable wire/reg declarations. Other declarations stay
 /// in the body and can supply storage to a non-ANSI port.
 fn extract_signals<'a>(
     node: Node<'a>,
     start: usize,
     src: &'a str,
     module: &mut VerilogModule,
-    body_logic: Option<&mut BTreeSet<&'a str>>,
+    body_storage: Option<&mut BTreeSet<&'a str>>,
 ) -> Result<(), ParseError> {
-    let mut names = children_of(node)
-        .filter(|n| n.kind().ends_with("_decl_assignments"))
-        .flat_map(|list| assignments(list, src))
-        .peekable();
+    let mut names = signal_fields(node, src).peekable();
     let Some(kind) = signal_kind_of(node) else {
         if first_token(node) == "supply1" {
-            for (name, _) in names {
+            for (name, _) in signal_fields(node, src) {
                 supply_high(module, name);
             }
-        } else if let Some(body_logic) = body_logic.filter(|_| {
-            node.kind() == "data_declaration"
-                && children_of(node)
-                    .any(|ty| ty.kind() == "data_type_or_implicit" && first_token(ty) == "logic")
+        }
+        if let Some(storage) = body_storage.filter(|_| {
+            children_of(node).any(|ty| {
+                matches!(ty.kind(), "net_type" | "var")
+                    || (ty.kind() == "data_type_or_implicit"
+                        && matches!(first_token(ty), "logic" | "bit"))
+            })
         }) {
-            body_logic.extend(names.map(|(name, _)| identifier(name)));
+            storage.extend(names.map(|(name, _)| identifier(name)));
         }
         return Ok(());
     };
@@ -511,7 +517,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     // Attribute nodes precede their declarations. Carry their start across
     // comments so each declaration needs no backward scan over siblings.
     let mut attributes = None;
-    let mut body_logic = BTreeSet::new();
+    let mut body_storage = BTreeSet::new();
     for (parent, node) in declarations(module).filter(|&(_, node)| !is_comment(node)) {
         let start = attributes.take().unwrap_or_else(|| node.start_byte());
         match node.kind() {
@@ -523,7 +529,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
                 extract_ports(node, src, &mut parsed);
             }
             "net_declaration" | "data_declaration" => {
-                let names = non_ansi.is_some().then_some(&mut body_logic);
+                let names = non_ansi.is_some().then_some(&mut body_storage);
                 extract_signals(node, start, src, &mut parsed, names)?;
             }
             "ERROR" if signal_kind_of(node).is_some() => {
@@ -536,8 +542,8 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
     // the body groups declarations by direction or type.
     if let Some(list) = non_ansi {
         let ports = parsed.ports.iter().map(|p| identifier(&p.name));
-        if !body_logic.is_empty() {
-            for pin in ports.clone().filter(|pin| body_logic.contains(pin)) {
+        if !body_storage.is_empty() {
+            for pin in ports.clone().filter(|pin| body_storage.contains(pin)) {
                 parsed.signal_syntax.entry(pin.into()).or_insert(None);
             }
         }
@@ -563,9 +569,65 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
 }
 
 impl VerilogModule {
+    // XSim propagates signedness through a whole comma group. Change
+    // the shared type only when every name inherits the same sign.
+    fn inherited_sign(&self, node: Node, renamed: &HashSet<&str>) -> Option<usize> {
+        let src = self.source();
+        let mut aliased = false;
+        for (name, _) in signal_fields(node, src) {
+            let id = identifier(name);
+            let ty = self.port_syntax.get(id)?;
+            if ty.kind.is_some() || !src[ty.prefix.clone()].starts_with("signed") {
+                return None;
+            }
+            aliased |= renamed.contains(id);
+        }
+        if !aliased {
+            return None;
+        }
+
+        // Only an implicit net or vector variable can inherit a sign from a port.
+        // Skip dimensions, initializers and all explicitly signed or unsigned types.
+        let ty = children_of(node).find(|n| n.kind() == "data_type_or_implicit");
+        if let Some(ty) = ty.filter(|&t| first_token(t) != "[") {
+            let data = ty.child(0)?;
+            let base = data.child(0)?;
+            return (node.kind() == "data_declaration"
+                && base.kind() == "integer_vector_type"
+                && !children_of(data).any(|n| matches!(n.kind(), "signed" | "unsigned")))
+            .then(|| base.end_byte());
+        }
+        children_of(node)
+            .filter(|n| {
+                matches!(
+                    n.kind(),
+                    "var" | "net_type" | "drive_strength" | "vectored" | "scalared"
+                )
+            })
+            .last()
+            .map(|n| n.end_byte())
+    }
+
+    fn bridge(&self, out: &mut String, port: &Port, logical: &str) -> Result<(), ParseError> {
+        let external = port.name.as_str();
+        let (lhs, rhs) = match port.direction {
+            Direction::Input => (logical, external),
+            Direction::Output => (external, logical),
+            Direction::Inout => {
+                let message =
+                    format!("cannot alias bidirectional pin `{logical}` with an assignment");
+                return Err(parse_failure(Some(&self.name), message));
+            }
+        };
+        let _ = writeln!(out, "assign {} = {};", ident(lhs), ident(rhs));
+        Ok(())
+    }
+
     /// Bridge external names to the existing pins in a copy of the parsed source.
     /// Map each logical identifier consistently across header and body declarations.
     /// Return a fresh name for a renamed input or output and `None` to keep a pin.
+    /// A separate backing declaration keeps the sign inherited from its
+    /// ports when they agree on the shared type.
     /// Parameters, internal declarations and procedural logic pass through
     /// verbatim, including initializers and unpacked arrays.
     pub fn with_port_aliases(
@@ -577,7 +639,8 @@ impl VerilogModule {
         let selected = modules(tree.root_node())
             .find(|m| m.byte_range().contains(&self.original.body.end))
             .ok_or(ParseError::NoModuleFound)?;
-        let existing: HashSet<_> = self.signals.iter().map(|s| identifier(&s.name)).collect();
+        let existing = self.port_storage(true);
+        let mut renamed = HashSet::new();
         let mut out = String::with_capacity(src.len());
         let mut assigns = String::new();
         let mut end = 0;
@@ -590,9 +653,19 @@ impl VerilogModule {
             let ansi = match item.kind() {
                 "list_of_ports" => {
                     for name in header_ports(item, src) {
-                        if let Some(alias) = alias(identifier(name)) {
+                        let id = identifier(name);
+                        if let Some(alias) = alias(id) {
                             replace(src.substr_range(name).unwrap().into(), &ident(&alias));
+                            if existing.contains_key(id) {
+                                renamed.insert(id);
+                            }
                         }
+                    }
+                    continue;
+                }
+                "net_declaration" | "data_declaration" if !renamed.is_empty() => {
+                    if let Some(at) = self.inherited_sign(item, &renamed) {
+                        replace(at..at, &" signed");
                     }
                     continue;
                 }
@@ -637,7 +710,7 @@ impl VerilogModule {
                 let port = Port::new(alias, direction, width);
                 let pin = ident(logical);
                 replace(start..end, &port);
-                if !existing.contains(identifier(logical)) {
+                if !existing.contains_key(identifier(logical)) {
                     let net = match ty.map(first_token) {
                         None => "wire",
                         Some("[" | "signed" | "unsigned") => "wire ",
@@ -646,20 +719,7 @@ impl VerilogModule {
                     let suffix = &src[name.end_byte()..end];
                     let _ = writeln!(wires, "{net}{raw} {pin}{suffix};");
                 }
-                let alias = ident(&port.name);
-                let (lhs, rhs) = match direction {
-                    Direction::Input => (pin, alias),
-                    Direction::Output => (alias, pin),
-                    Direction::Inout => {
-                        return Err(parse_failure(
-                            Some(&self.name),
-                            format!(
-                                "cannot alias bidirectional pin `{logical}` with an assignment"
-                            ),
-                        ))
-                    }
-                };
-                let _ = writeln!(assigns, "assign {lhs} = {rhs};");
+                self.bridge(&mut assigns, &port, logical)?;
             }
             // Declare the logical pin after its port list, before even a
             // leading wire initializer can read it. Assignments can wait for

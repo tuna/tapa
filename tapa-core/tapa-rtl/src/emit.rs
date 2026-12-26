@@ -1,6 +1,5 @@
 //! Verilog text emission (Display implementations) for all AST types.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use crate::builder::{
@@ -290,18 +289,7 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 /// header and emit the port and storage declarations in the body.
 pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
-        let mut storage = HashMap::new();
-        if !module.signals.is_empty() || (preserve && !module.signal_syntax.is_empty()) {
-            storage.extend(module.ports.iter().map(|p| (identifier(&p.name), None)));
-            for signal in &module.signals {
-                if let Some(kind) = storage.get_mut(identifier(&signal.name)) {
-                    *kind = Some(signal.kind);
-                }
-            }
-        }
-        storage.retain(|&name, kind| {
-            kind.is_some() || (preserve && matches!(module.signal_syntax.get(name), Some(None)))
-        });
+        let storage = module.port_storage(preserve);
         // Storage with its own initializer or qualifiers must stay in
         // declaration order. It can refer to signals outside the header.
         let body_ports = preserve

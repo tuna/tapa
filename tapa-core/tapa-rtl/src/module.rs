@@ -1,6 +1,6 @@
 //! Top-level `VerilogModule` type aggregating parsed interface elements.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -98,6 +98,24 @@ impl VerilogModule {
     #[must_use]
     pub fn source(&self) -> &str {
         &self.original.text
+    }
+
+    /// Backing declarations of the ports in this module. Storage kept
+    /// in the original body has no editable signal kind.
+    pub(crate) fn port_storage(&self, preserve: bool) -> HashMap<&str, Option<SignalKind>> {
+        let mut storage = HashMap::new();
+        if !self.signals.is_empty() || (preserve && !self.signal_syntax.is_empty()) {
+            storage.extend(self.ports.iter().map(|p| (identifier(&p.name), None)));
+            for signal in &self.signals {
+                if let Some(kind) = storage.get_mut(identifier(&signal.name)) {
+                    *kind = Some(signal.kind);
+                }
+            }
+        }
+        storage.retain(|&name, kind| {
+            kind.is_some() || (preserve && matches!(self.signal_syntax.get(name), Some(None)))
+        });
+        storage
     }
 
     /// Names driven by plain module-scope zero assignments in the original

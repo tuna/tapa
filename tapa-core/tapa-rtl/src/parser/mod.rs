@@ -175,6 +175,29 @@ endmodule
         VerilogModule::parse("logic stray;\nmodule M;\nendmodule\n").unwrap_err();
     }
 
+    #[test]
+    fn alias_preserves_separate_port_storage_and_inherited_sign() {
+        let rtl = VerilogModule::parse(
+            "module M(i,q,r,v,h); input signed [7:0] i; wire [7:0] i;
+             (* keep = 1 *) reg [7:0] q=0, r=1; output signed [7:0] q,r;
+             output signed [7:0] v; logic signed [7:0] v; output h; supply1 h;
+             always @* begin q=i>>>1; r=q>>>1; v=r; end endmodule",
+        )
+        .unwrap()
+        .with_port_aliases(|pin| (pin != "r").then(|| format!("phys_{pin}")))
+        .unwrap();
+        assert!(rtl.contains("wire signed [7:0] i;"), "{rtl}");
+        assert!(
+            rtl.contains("(* keep = 1 *) reg signed [7:0] q=0, r=1;"),
+            "{rtl}"
+        );
+        assert!(rtl.contains("logic signed [7:0] v;"), "{rtl}");
+        assert_eq!(
+            signal_names(&VerilogModule::parse(&rtl).unwrap()),
+            ["i", "q", "r"]
+        );
+    }
+
     /// Verilog-2001 declares a body port as a variable with `output reg`;
     /// hand-written custom RTL commonly does, and the ANSI header path
     /// already accepts the same form.

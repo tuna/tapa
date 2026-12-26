@@ -418,10 +418,11 @@ standalone `wire` and `reg` declarations.
 The first packed dimension is editable. Signedness, other dimensions and
 initializers stay with inline net and register ports and standalone
 signals, including names grouped under one type. Standalone signals also
-retain synthesis attributes. For a non-ANSI port backed by a separate
-`logic` or `var logic` declaration, the port and its storage stay in the
-body. Only standalone `wire` and `reg` declarations enter the editable
-signal list. A port with separate storage supplies its own width.
+retain synthesis attributes. For non-ANSI ports, separate nets and
+variables such as `tri`, `logic`, `var logic` and `bit` stay in the body
+with their port declarations. Only standalone `wire` and `reg` declarations
+enter the editable signal list. A port with separate storage supplies
+its own width.
 Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
@@ -765,9 +766,13 @@ M-AXI masters differ only in case, the packer gives the later one a
 overlap a declared stream gets the same treatment. Only the packaging
 copy of the top RTL and the XML port binding use the new name. Argument
 names, IDs, offsets and the synthesis tree stay unchanged. The packer
-bridges each renamed pin at the module boundary. The logical pins keep their
-signedness and register storage. Parameter declarations, internal initializers
-and procedural logic remain in the original source order.
+bridges each renamed pin at the module boundary and reuses its storage.
+When a separate net or variable declaration inherits `signed` from all
+its ports, the packer makes that sign explicit. It leaves explicit types
+and mixed groups alone. Vivado and XSim can apply one port’s sign to an
+entire comma group, while Verilator and Icarus apply it to that port
+alone. Use separate declarations for different signs. Parameters,
+initializers and procedural logic stay in source order.
 
 In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
 register maps extend through the word HLS reserves after the final
