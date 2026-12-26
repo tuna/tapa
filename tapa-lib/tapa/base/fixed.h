@@ -72,10 +72,10 @@ namespace internal {
 
 // Scale by 2^shift and round once. A negative shift already floors the
 // signed result. Nearest modes agree except on an exact half.
-template <int Wq, int Wm, bool Sm>
-inline i<Wq> quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
-  i<Wq> result;
-  result.raw() = limbs<Wq>::read(m, -int64_t{shift});
+template <typename Raw, int Wm, bool Sm>
+inline Raw quantize(const int_base<Wm, Sm>& m, int shift, q_mode mode) {
+  Raw result;
+  result.raw() = Raw::storage::read(m, -int64_t{shift});
   const bool nearest = mode >= q_mode::rnd && mode <= q_mode::rnd_conv;
   if (shift >= 0 || (!nearest && mode != q_mode::trn_zero)) return result;
 
@@ -98,6 +98,13 @@ constexpr int clamp(int64_t value, int lo, int hi) {
   return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
 }
 
+// Past the source's sign extension a further right shift cannot change a
+// rounding decision. Past the high discarded bit every retained bit is
+// zero, and only the direction of overflow still matters.
+constexpr int fixed_shift(int64_t scale, int source, int width) {
+  return clamp(scale, -source - 1, width + 1);
+}
+
 // Convert a raw integer by a binary scale, retaining the low `width` bits.
 // The host knows the format statically. The compiler reads it from the
 // declaration and uses the same conversion when binding a constant.
@@ -108,11 +115,8 @@ inline auto fixed_bits(const int_base<Wm, Sm>& src, int64_t scale, int width,
   assert(width > 0 && width <= MaxWidth);
   // Hold the shifted source, target range and a rounding carry.
   constexpr int Wq = Wm + MaxWidth + 3;
-  // Past the source's sign extension a further right shift cannot change a
-  // rounding decision. Past the high discarded bit every retained bit is
-  // zero, and only the direction of overflow still matters.
-  const int shift = clamp(scale, -Wm - 1, width + 1);
-  auto raw = quantize<Wq>(src, shift, rounding);
+  const int shift = fixed_shift(scale, Wm, width);
+  auto raw = quantize<i<Wq>>(src, shift, rounding);
   if (overflow == o_mode::wrap && saturation_bits == 0) return raw;
 
   i<Wq> lo(i<Wq>(-1) << (width - sign));
@@ -236,7 +240,7 @@ class fixed_base {
     if constexpr (I <= 0) {
       return S && V.get_bit(W - 1) ? -1 : 0;
     } else {
-      return internal::quantize<64>(V, I - W, q_mode::trn_zero).to_int64();
+      return internal::quantize<i<64>>(V, I - W, q_mode::trn_zero).to_int64();
     }
   }
   /// An `int`, as the vendor's: the integer part's low 32 bits.
@@ -294,7 +298,12 @@ class fixed_base {
 
   template <int W2, bool S2>
   void assign_raw(const int_base<W2, S2>& src, int64_t scale = kScale) {
-    V = internal::fixed_bits<W>(src, scale, W, S, Q, O, N);
+    // Plain wrap discards any carry out of the rounded result.
+    if (O == o_mode::wrap && N == 0)
+      V = internal::quantize<raw_type>(src, internal::fixed_shift(scale, W2, W),
+                                       Q);
+    else
+      V = internal::fixed_bits<W>(src, scale, W, S, Q, O, N);
   }
 };
 
@@ -347,7 +356,7 @@ inline decltype(auto) aligned(const fixed_base<W, I, S, Q, O, N>& x) {
     return (x.V);
   } else if constexpr (Mode == alignment::arithmetic) {
     using raw = std::conditional_t<S, i<W + shift>, u<W + shift>>;
-    return raw(x.V) << shift;
+    return quantize<raw>(x.V, shift, Q);
   } else {
     constexpr int guard = Mode == alignment::compare_left;
     return fixed_base<W + shift + guard, I + guard, S, Q, O, N>(x).V;
