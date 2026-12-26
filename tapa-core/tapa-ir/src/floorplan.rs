@@ -405,7 +405,7 @@ impl AxiChannel {
     /// Pipeline instance of this channel on a resolved physical memory bus.
     #[must_use]
     pub fn pipeline_instance_name(self, bus: &str) -> String {
-        format!("__tapa_axi_{}_{}", rtl_identifier(bus), self.rtl_name())
+        pipeline_name("__tapa_axi_", bus, self.rtl_name())
     }
 }
 
@@ -421,7 +421,7 @@ pub fn axi_pipeline_instance_name(endpoint: &AxiEndpoint, channel: AxiChannel) -
 /// signal prefix, so inserting an AXI pipeline does not change RTL hierarchy.
 #[must_use]
 pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
-    format!("{}__m_axi", rtl_identifier(top_port))
+    [rtl_identifier(top_port).as_ref(), "__m_axi"].concat()
 }
 
 /// Deterministic generated instance names of the two halves of a frame
@@ -433,7 +433,7 @@ pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
 #[must_use]
 pub fn frame_channel_half_instance_names(fifo: &str) -> [String; 2] {
     let base = crate::port::rtl_array_name(fifo);
-    [format!("{base}_send"), format!("{base}_recv")]
+    ["_send", "_recv"].map(|suffix| [base.as_ref(), suffix].concat())
 }
 
 /// Deterministic generated instance name for the global task controller.
@@ -445,14 +445,14 @@ pub const fn global_controller_instance_name() -> &'static str {
 /// Deterministic generated instance name for a nested upper scope's controller.
 #[must_use]
 pub fn scope_controller_instance_name(scope: &str) -> String {
-    format!("__tapa_control_scope_{}", rtl_identifier(scope))
+    ["__tapa_control_scope_", &rtl_identifier(scope)].concat()
 }
 
 /// Deterministic generated instance name for a flattened task's local
 /// controller.
 #[must_use]
 pub fn local_controller_instance_name(instance: &str) -> String {
-    format!("__tapa_local_controller_{}", rtl_identifier(instance))
+    ["__tapa_local_controller_", &rtl_identifier(instance)].concat()
 }
 
 /// Physical bit widths of the five independent AXI ready/valid channels.
@@ -543,11 +543,11 @@ impl ControlChannel {
 /// pipeline.
 #[must_use]
 pub fn control_pipeline_instance_name(instance: &str, channel: ControlChannel) -> String {
-    format!(
-        "__tapa_control_{}_{}",
-        rtl_identifier(instance),
-        channel.rtl_name(),
-    )
+    pipeline_name("__tapa_control_", instance, channel.rtl_name())
+}
+
+fn pipeline_name(prefix: &str, owner: &str, channel: &str) -> String {
+    [prefix, &rtl_identifier(owner), "_", channel].concat()
 }
 
 /// Identity of one channel carried by a [`PipelineRoute`].
