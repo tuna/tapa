@@ -1,47 +1,50 @@
 # Streams
 
-**Purpose:** Communicate between TAPA tasks using typed FIFO streams.
+A `tapa::stream<T, Depth>` is a bounded first-in, first-out channel
+(FIFO) with one writer and one reader. Use it when a consumer needs the
+producer's values in order. Use a [memory map](mmap.md) when the task
+chooses an address for each access.
 
-**Prerequisites:** [Tasks](tasks.md)
+<a id="why-this-exists"></a>
 
----
+## Choose a protocol
 
-## Why this exists
+| If the reader needs… | Use… | Agree before writing the tasks |
+|---|---|---|
+| Exactly `n` values | [Blocking reads and writes](#blocking-read-and-write) | Both ends use the same count. |
+| To make progress on several channels | [Non-blocking operations](#non-blocking-read-and-write) | Decide who retains a token when a write fails. |
+| A variable-length transaction | [An end marker](#end-of-transaction-eot) | The producer sends one marker and the reader consumes it. |
+| A whole block in arbitrary index order | [Frame ports](#frame-ports) | Both ends agree on the frame size. |
 
-Streams are the primary inter-task communication mechanism in TAPA. They are
-typed, directional FIFOs that appear explicitly in task signatures, making data
-flow visible in the source code. Unlike shared memory, streams enforce a
-single-writer/single-reader discipline and make producer–consumer relationships
-unambiguous to both the programmer and the compiler.
+<a id="mental-model"></a>
 
----
+## Declare the channel and its endpoints
 
-## Mental model
-
-An inter-task stream instance lives in an upper-level task. Leaf tasks receive
-directional references to it:
+An upper task owns the channel. Its children take **directional
+references**. In this pair, the writer sends one integer and the reader
+stores it in the first element of a memory buffer.
 
 ```cpp
-// Upper-level task instantiates the stream and wires it to two leaf tasks
-void Upper(/* ... */) {
-  tapa::stream<float, 16> data_q("data_q");  // depth = 16 elements
-
-  tapa::task()
-      .invoke(Producer, data_q)   // Producer writes to data_q
-      .invoke(Consumer, data_q);  // Consumer reads from data_q
+void Producer(tapa::ostream<int>& out) {
+  out.write(42);
 }
 
-// Leaf task signatures use directional references
-void Producer(tapa::ostream<float>& out) { /* ... */ }
-void Consumer(tapa::istream<float>& in)  { /* ... */ }
+void Consumer(tapa::istream<int>& in, tapa::mmap<int> result) {
+  result[0] = in.read();
+}
+
+void Send(tapa::mmap<int> result) {
+  tapa::stream<int, 16> data_q("data_q");
+  tapa::task()
+      .invoke(Producer, data_q)
+      .invoke(Consumer, data_q, result);
+}
 ```
 
-`stream<T, Depth>` requests a FIFO depth of `Depth` (default 2). A larger
-depth can reduce stalls at the cost of FPGA resources. Hardware may buffer
-extra words in registers for prefetch or pipelining. Design the tasks to
-make progress with the requested depth alone.
-
----
+Here `16` requests space for 16 elements. The default is two. A larger
+FIFO can absorb a burst at the cost of additional FPGA resources. Hardware
+may buffer extra words in prefetch or pipeline registers. Design the tasks
+to make progress with the requested depth alone.
 
 ## Blocking read and write
 
@@ -52,19 +55,18 @@ void Task(tapa::istream<int>& in, tapa::ostream<int>& out) {
 }
 ```
 
-The `<<` and `>>` operator aliases are equivalent:
+The same operations have operator forms. A read from an empty FIFO waits.
+A write to a full FIFO waits.
 
 ```cpp
 out << data;   // same as out.write(data)
 in >> data;    // same as data = in.read()
 ```
 
----
-
 ## Non-blocking read and write
 
 Non-blocking variants report whether they transferred a token. Always check
-the result: a failed read consumes nothing, and a failed write sends nothing.
+the result. A failed read consumes nothing. A failed write sends nothing.
 
 ```cpp
 int next_value = 42;
@@ -81,34 +83,41 @@ if (in.try_read(data)) {
 If a consumer must forward data through a full output stream, retain the value
 and retry the write before reading another input token.
 
----
-
 ## Readiness checks
 
-Check stream state before committing to a read or write:
-
-```cpp
-if (!in.empty())  { /* safe to read  */ }
-if (!out.full())  { /* safe to write */ }
-```
-
-For non-destructive inspection, `peek` returns the front element and a validity
-flag without consuming it:
+`in.empty()` and `out.full()` report whether an operation would block.
+Neither transfers a value. If you need the front value to make a routing
+decision, use `peek`. This fragment forwards only when the output is ready.
+It assumes an ordinary data stream without end markers.
 
 ```cpp
 bool valid;
-auto val = in.peek(valid);   // does not remove the token
-if (valid && /* routing decision */) {
-  in.read(nullptr);          // consume now
+auto value = in.peek(valid);
+if (valid && out.try_write(value)) {
+  in.read(nullptr);
 }
 ```
 
----
+The successful write makes it safe to consume that input. The input
+still holds the value on a failed write. `read(nullptr)` makes one
+non-blocking attempt and returns a default value on an empty FIFO.
+Use it only when you know data is available.
 
 ## End-of-Transaction (EoT)
 
-A producer marks the end of a transaction by calling `close()`. The consumer
-detects the marker with `try_eot()`, which inspects but does not consume it:
+The marker occupies a position in the FIFO. `try_eot(eot)` returns
+whether it inspected a token. The output argument tells you which kind
+of token it was. Inspecting one leaves it in place.
+
+| Return | `eot` | Next action |
+|---|---|---|
+| `false` | Ignore | Try again later. |
+| `true` | `false` | Consume the value with a read. |
+| `true` | `true` | Consume the marker with `open()`. |
+
+Never read an end marker as data. In this example the producer knows
+the count. The consumer uses the marker and needs enough output space
+for the transaction.
 
 ```cpp
 // Producer
@@ -135,13 +144,14 @@ void Stream2Mmap(tapa::istream<float>& stream, tapa::mmap<float> mem) {
 
 ### EoT loop helper macros
 
-TAPA provides macros that encapsulate the non-blocking EoT check pattern:
+| Macro | When the body runs | When the loop ends |
+|---|---|---|
+| `TAPA_WHILE_NOT_EOT(stream)` | Data is available. | The next token is EoT. |
+| `TAPA_WHILE_NEITHER_EOT(s1, s2)` | Both inputs have data. | Either reaches EoT. |
+| `TAPA_WHILE_NONE_EOT(s1, s2, s3)` | All three inputs have data. | Any reaches EoT. |
 
-- `TAPA_WHILE_NOT_EOT(stream)` — loops until `stream` delivers an EoT token;
-  body executes only when a valid non-EoT token is available.
-- `TAPA_WHILE_NEITHER_EOT(s1, s2)` — loops until either stream delivers EoT;
-  body executes only when both have a valid token.
-- `TAPA_WHILE_NONE_EOT(s1, s2, s3)` — three-stream variant.
+The loop leaves markers in the FIFO. For unequal input lengths, plan how
+to drain the other inputs when the first one finishes.
 
 ```cpp
 void Consumer(tapa::istream<int>& in, tapa::ostream<int>& out) {
@@ -155,24 +165,19 @@ void Consumer(tapa::istream<int>& in, tapa::ostream<int>& out) {
 
 ```admonish tip
 After observing EoT, the consumer calls `stream.open()` to consume the marker.
-`close()` and `open()` delimit transactions; they do not destroy and recreate
-the stream. Consume the marker before starting the next transaction or ending
-the task.
+The same channel can carry another transaction after the marker is consumed.
 ```
-
----
 
 ## Stream arrays
 
-For parameterized designs, TAPA provides arrays of streams:
+Declare `tapa::streams<T, N, Depth>` for `N` channels of the same type.
+The depth applies to each channel and defaults to two. A task can receive
+an array through `tapa::istreams<T, N>&` or `tapa::ostreams<T, N>&`.
 
-- `tapa::streams<T, N, Depth>` — array of N streams (instantiation in an
-  upper-level task; `Depth` defaults to 2)
-- `tapa::istreams<T, N>&` / `tapa::ostreams<T, N>&` — directional array
-  references in leaf task signatures
-
-When invoking `N` parallel instances of a leaf task, use `invoke<tag, N>(...)`
-and TAPA distributes the array elements automatically:
+When a replicated task takes single endpoints, `invoke<tag, N>` distributes
+lanes across instances. For example, this stage of the
+[network switch](https://github.com/tuna/tapa/tree/main/tests/apps/network)
+replicates a two-input, two-output switch.
 
 ```cpp
 void InnerStage(int b, tapa::istreams<pkt_t, kN / 2>& in_q0,
@@ -203,14 +208,13 @@ including any unread elements and EoT markers. A new software invocation
 can wait for transfers on its stream arguments even after a kernel that
 used those queues has finished.
 
----
-
 ## Frame ports
 
-A stream can also move whole frames. A leaf task takes its end as a frame
-port, `tapa::iframes<T, N>&` or `tapa::oframes<T, N>&`, and works on one
-frame of `N` elements at a time, in any order, through the view `acquire()`
-returns:
+A transposition reads rows and writes columns. To index a block in any
+order, give the leaf a `tapa::iframes<T, N>&` or `tapa::oframes<T, N>&`
+port. `acquire()` returns a view of one frame. The following leaf
+transposes each 32 × 32 matrix. The [FFT example](https://tapa.build/examples/#fft2d)
+uses this kind of access.
 
 ```cpp
 void Corner(tapa::iframes<float, 1024>& in, tapa::oframes<float, 1024>& out,
@@ -242,41 +246,40 @@ call `tapa::fence()` between the release and the first read. This keeps
 HLS from scheduling the read before the frame is available. See the
 [fence reference](../reference/api.md#tapafence).
 
-- **On PL** the stream becomes a frame channel: `max(2, Depth / N)` banks of
-  `N` elements in one memory, handed between the two ends in turn. A frame
-  port reaches its task as a memory port of the current bank, so a frame is
-  read or written in place without a copy, and the producer fills one bank
-  while the consumer works on another. The channel sits where the stream is
-  declared; an upper task in between carries the frame port's signals in
-  place of the stream's. A stream to the AI Engine gets a channel of two
-  banks in the PL kernel's top, filled from or drained to its PLIO element
-  by element; so does a stream argument of the kernel itself, which on
-  Vitis comes from the host as described below. When `tapa floorplan`
-  puts the two ends in different slots, the channel is copied, as an AI
-  Engine tile DMA copies a buffer between distant tiles: each frame-port end
-  gets its own channel of the same banks, and the elements cross the slots
-  through the stream's pipeline. A copy costs the extra banks and delays the
-  consumer by a frame; ends in one slot share one channel. Synthesizing a
-  task with a frame port takes Vitis HLS 2024.1 or newer, whose port-group
-  `hls::fence` holds a frame's release behind its accesses; with an earlier
-  release `tapa synth` stops with a message saying so.
-- **On the AI Engine** a frame port is the kernel's buffer port, filled or
-  drained by DMA. Between two AI Engine frame ports the graph connects the
-  buffers directly, so neighbouring kernels share tile memory.
-- **In software simulation** `acquire()` copies the frame out of the stream
-  (input) or into a buffer the release writes to the stream (output), so the
-  stream holds up to its depth besides the frame each end holds.
+### How each target holds a frame
 
-Rules:
+| Target | Where the view points |
+|---|---|
+| Programmable logic (PL) | One bank in a frame channel. The producer can fill one bank while the consumer accesses another. |
+| AI Engine | A kernel buffer filled or drained by DMA. Two connected AI Engine frame ports use a direct buffer connection so neighboring kernels can share tile memory. |
+| Software simulation | A local buffer. Input acquisition copies from the FIFO and output release copies back into it. The FIFO capacity is in addition to the frames held at the two ends. |
 
-- Each end of a stream holds one view at a time. Release the frame before
-  acquiring the next through that port or any of its aliases. The other end
-  may hold a view at the same time. In software simulation a view stays with
-  its original queue even when a local port copy is reassigned. Moving a
-  view transfers responsibility for release. A view cannot be copied.
+**PL storage.** The channel at the stream declaration contains
+`max(2, Depth / N)` banks of `N` elements in one memory. The port accesses
+the current bank in place. An intervening upper task forwards the frame
+signals. At an AI Engine boundary a two-bank channel in the PL top moves
+elements over the PLIO. An external stream argument gets a two-bank
+channel there too.
+
+**Placement.** When `tapa floorplan` separates the ends across slots,
+each frame-port end gets a local channel with the same number of banks.
+Elements travel over a pipelined stream. This costs extra banks and
+delays the consumer by a frame. Ends in one slot share the channel.
+
+**Tool version.** Vitis HLS 2024.1 or later provides the port-group
+`hls::fence` needed to release a frame after its accesses. Earlier
+releases cannot synthesize a task with a frame port.
+
+### Frame lifetime
+
+- Each end of the stream can hold one view at a time. Release the current
+  frame before acquiring another through the same port or any alias.
+  The opposite end can hold a view concurrently. In software simulation,
+  reassigning a local port copy leaves its view with the original queue.
+  Moving a view transfers responsibility for release. A view cannot be copied.
 - Indexing an input view returns a value on every target. A saved value
   remains valid after release. Indexing an output view selects a write-only
-  slot in that frame. Use the slot before releasing the view.
+  slot. Write to it before releasing the frame.
 - A frame port's stream carries no end-of-transmission token; loop over a
   frame count.
 - Frames on one port never overlap in time. In HLS the loop around an
@@ -288,26 +291,32 @@ Rules:
 
 ### Frames from and to the host
 
-XRT has no streams between host and kernel, so on Vitis a stream argument
-of the top that reaches a frame port, or a leaf's `[[tapa::frame(N)]]`
-stream port, moves through device memory: a ring of frame slots, 4 unless
-the top's parameter says otherwise,
-`[[tapa::ring(S)]] tapa::istream<float>& rows`. The host program is the
-same as in software simulation: it passes a `tapa::stream`, and TAPA's
-runtime moves each frame between it and a free slot while the kernel runs.
-In the kernel a mover streams each frame between its slot and the
-argument's frame channel, or for a `[[tapa::frame(N)]]` stream port on PL
-an ordinary FIFO; for an output, the kernel is done only once everything
-it released into that channel (every frame, or every element written into
-the FIFO) is in memory.
+XRT uses device memory for host-to-kernel frame transfers. On Vitis,
+a top-level stream that reaches a frame port or a leaf's
+`[[tapa::frame(N)]]` stream port uses a **ring of frame slots**.
 
-- Every Vitis flow runs the ring: xosim, Verilator cosimulation, hardware
+1. The host supplies a `tapa::stream`, just as in software simulation.
+2. The runtime moves each frame between the host stream and a free slot.
+3. A kernel mover connects the slot to the frame channel. For a PL stream
+   marked `[[tapa::frame(N)]]` the kernel side is an ordinary FIFO.
+4. The kernel can finish only after its released output frames (or all
+   written FIFO elements) have reached memory.
+
+There are four slots by default. To change the count, annotate the top
+parameter, for example `[[tapa::ring(8)]] tapa::istream<float>& rows`.
+
+### Where the ring is used
+
+- Every Vitis flow uses the ring, including xosim, Verilator cosimulation, hardware
   emulation and hardware. A stream argument that reaches neither stays an
   AXIS port, which only simulation can feed.
 - An [AI Engine top on a VCK5000](../howto/aie.md#on-a-vck5000) gets
   the same rings in a PL kernel TAPA builds for it. Each lane of a stream
   array gets its own ring. A `[[tapa::ring(S)]]` on the array gives every
   lane `S` slots.
+
+### Package and runtime details
+
 - In `kernel.xml` the argument is a memory argument (its own `m_axi` port,
   placed by connectivity like any other), followed after every argument
   of the top by three registers per ring: the host's and the kernel's frame
@@ -325,8 +334,11 @@ the FIFO) is in memory.
   memory type as `tapa::mmap<T>`. This keeps all four arguments visible
   to XRT. The runtime recognizes ring controls only at the end of the
   argument list, in host counter, kernel counter and shape order.
-- Per frame the host pays a DMA transfer and a few register accesses; a
-  larger frame, or more slots, amortizes them. In hardware emulation each
+
+### Capacity and cost
+
+- Each frame needs a DMA transfer and several register accesses. A larger
+  frame or more slots can amortize that cost. In hardware emulation each
   of them waits behind XRT's own polling of the running kernel, so a few
   frames there take minutes, at times over an hour.
 - The host reads the kernel's registers during the run, so XRT opens the
@@ -341,8 +353,6 @@ the FIFO) is in memory.
   their 32-bit frame counts wrap. Each element occupies a power of two
   from 1 through 64 bytes. The entire ring must fit in a host mapping.
 
----
-
 ## Rules
 
 - Always pass TAPA task stream ports by reference: `istream<T>&`,
@@ -353,7 +363,7 @@ the FIFO) is in memory.
   in its body. A top-level kernel likewise exposes external stream ports as
   `istream`/`ostream`.
 - Each stream instance must have exactly one reader and exactly one writer.
-- Software simulation enforces `Depth` for `tapa::stream<T, Depth>`. The
+- Software simulation enforces `Depth` for `tapa::stream<T, Depth>`. An
   optional third template argument overrides the simulation depth.
   `tapa::hls::stream<T, Depth>` uses an effectively infinite simulation
   depth and requests `Depth` in hardware.
@@ -366,56 +376,18 @@ the FIFO) is in memory.
   more storage. Check the synthesis resource report after changing it. A
   stream holds at least one element: `tapa analyze` rejects a depth of 0.
 
----
-
 ## Common mistakes
 
-**Wrong** — stream passed by value (loses the required endpoint identity and
-is rejected by TAPA):
-
-```cpp
-void Leaf(tapa::istream<float> in) { /* ... */ }  // missing &
-```
-
-**Right** — stream passed by reference:
-
-```cpp
-void Leaf(tapa::istream<float>& in) { /* ... */ }
-```
-
-**Wrong** — a channel where a port belongs (a `stream` has no direction, so
-there is no interface for it to become):
-
-```cpp
-void Task(tapa::stream<float>& data_q) { /* ... */ }
-```
-
-```
-error: tapa::stream parameter 'data_q' declares a channel rather than a port;
-a task reads a channel through tapa::istream and writes one through
-tapa::ostream. tapa::stream belongs in the body of an upper task, where it
-connects two invocations
-```
-
-**Right** — the channel stays in the upper task, the port carries a direction:
-
-```cpp
-void Task(tapa::ostream<float>& data_q) { /* ... */ }
-
-void Upper() {
-  tapa::stream<float> data_q("data_q");
-  tapa::task().invoke(Task, data_q);
-}
-```
-
----
+| Symptom | Check |
+|---|---|
+| A diagnostic says the parameter declares a channel | Put `tapa::stream<T>` inside the upper task. Give the writer `tapa::ostream<T>&` and the reader `tapa::istream<T>&`. |
+| A value disappears under load | Advance the producer only on a successful `try_write`. Preserve any value already read. |
+| A consumer reads a closed channel | Inspect EoT before a data read and consume exactly one marker with `open()`. |
+| A run hangs only with finite queues | Check the handshake order and peak occupancy. An unbounded compatibility stream can hide a circular wait. |
 
 ## See also
 
-- [Tasks](tasks.md)
-- [Deadlocks & Hangs](../troubleshoot/deadlocks-and-hangs.md)
-- [C++ API](../reference/api.md)
-
----
-
-**Next step:** [Memory Access: mmap](mmap.md)
+- [Task hierarchy](tasks.md)
+- [Diagnose blocked readers and writers](../troubleshoot/deadlocks-and-hangs.md)
+- [Stream API](../reference/api.md#streams)
+- [Memory maps](mmap.md)

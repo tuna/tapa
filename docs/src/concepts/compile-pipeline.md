@@ -1,208 +1,132 @@
-# The Compile Pipeline
+<a id="the-compile-pipeline"></a>
 
-**Purpose:** Understand the stages of the TAPA compile pipeline.
+# Compilation stages
 
-**Prerequisites:** [The Programming Model](programming-model.md)
+Start with `tapa compile` to turn a kernel into a package. Use separate
+commands when you need to inspect an intermediate result, add a floorplan
+or replace one task's RTL.
 
-Each `tapa` subcommand maps to one pipeline stage. Knowing the stages helps
-diagnose failures, parallelize synthesis, and use remote execution correctly.
+<a id="why-this-exists"></a>
 
----
+## Decide where to stop
 
-## Why this exists
+| Goal | Last step | Evidence |
+|---|---|---|
+| Check the algorithm on a CPU | [`tapa g++` and the host](../start/first-run.md) | The host compares results with its reference. |
+| Check the graph boundary | `analyze` | `work.out/tapa.json` contains the selected top and its ports. |
+| Inspect generated modules | `synth` | `work.out/rtl/` and the area and timing estimates are available. |
+| Assign tasks to device regions | [`floorplan`](../howto/floorplan.md) | The design has placement constraints and updated crossings. |
+| Test RTL with the host | `pack`, then [fast cosimulation](../howto/fast-cosim.md) | The host checks the packaged design. |
+| Run a board | `link`, then the host | Check implementation timing and verify results on the target. |
 
-Compiling a TAPA design involves three distinct concerns: parsing C++ and
-extracting the task graph, synthesizing each task to RTL with Vitis HLS, and
-packaging the RTL into an `.xo` or `.zip` artifact. Separating these stages lets
-you re-run only the parts that changed, run synthesis on a remote machine with
-Xilinx tools, and parallelize synthesis across tasks.
+<a id="mental-model"></a>
 
----
+## How files move through the compiler
 
-## Mental model
-
+```text
+C++ kernel sources
+    │  tapa analyze
+    ▼
+task graph and rewritten sources
+    │  tapa synth
+    ▼
+per-task RTL and reports
+    │  tapa floorplan (optional)
+    ▼
+RTL, with placement constraints if planned
+    │  tapa pack
+    ├─ Vitis XO or AI Engine graph ZIP ── tapa link ──► .xclbin
+    ├─ SLASH ZIP ──────────────────────── tapa link ──► .vbin
+    └─ HLS ZIP ───────────────────────────────────────► RTL consumer
 ```
-C++ source
-    │
-    ▼  tapa analyze   (always local)
-task graph JSON
-    │
-    ▼  tapa synth     (can run remotely, parallelizable with -j)
-per-task RTL (Verilog)
-    │
-    ▼  tapa floorplan (optional; supported multi-SLR devices)
-placement + timing constraints
-    │
-    ▼  tapa pack      (XO/SLASH packaging can run remotely)
-    ├─ .xo (xilinx-vitis) ── tapa link (v++ --link) → .xclbin
-    ├─ .zip (xilinx-vitis, AI Engine top, no PL kernel) ─ tapa link → .xclbin
-    ├─ .zip (xilinx-slash) ─ tapa link (slashkit) → .vbin
-    └─ .zip (xilinx-hls) → fast cosim or a downstream RTL flow
-```
 
-**`tapa analyze`** — Parses the input C++ files and records the task graph
-in the work directory. Each `-f` is one translation unit; all inputs use the
-same compiler flags, so tasks may be defined in one input and invoked from
-another. No vendor tools are required for this step. See
-[Multi-File Designs](../howto/multi-file.md) for source organization and
-commands.
+- **Analyze** parses C++ locally and records the graph. Each `-f` names
+  a translation unit. Units share the compiler flags and can invoke tasks
+  defined in other units. Portable kernels need no vendor tools at this step.
+- **Synthesize** runs Vitis HLS for leaf tasks and builds the connecting
+  RTL. For [AI Engine tasks](../howto/aie.md), this stage also compiles
+  the graph unless you specify `--skip-aie`. Use `--aie-place` for
+  placement on the array before graph compilation.
+- **Floorplan** balances resources across regions of a supported device
+  and pipelines crossings. Package the modified RTL, then pass the
+  generated constraints to `link` with `--floorplan-xdc`.
+- **Pack** gathers the RTL and metadata. A `xilinx-vitis` design normally
+  produces an XO. An [AI Engine top without a PL kernel](../howto/aie.md#a-top-with-no-pl-kernel)
+  produces a graph ZIP except on VCK5000, where TAPA adds a PL kernel
+  and produces an XO. `xilinx-slash` and `xilinx-hls` both produce ZIPs
+  for different consumers.
 
-**`tapa synth`** — Runs Vitis HLS and produces the design's RTL. This is
-usually the most time-consuming step. With `-j N`, up to N tasks are
-synthesized in parallel. With `--remote-host`, synthesis runs on a remote
-Linux machine that has Vitis HLS installed. For a design with AI Engine
-tasks it also compiles the AI Engine graph, unless `--skip-aie` leaves it out.
-With `--aie-place` it places the kernels on the array before graph compilation
-(see [AI Engine Tasks](../howto/aie.md)).
+<a id="minimal-correct-example"></a>
 
-**`tapa floorplan`** *(optional)* — Assigns tasks to SLRs on a supported
-multi-die device, balances resource usage across them, and inserts pipeline
-registers on channels that cross SLR boundaries. `pack` then packages the
-floorplanned RTL, and `tapa link` applies the `floorplan.xdc` it writes
-(`--floorplan-xdc`). Skip it if your design already meets
-timing; see [Floorplan for Timing Closure](../howto/floorplan.md) for when it
-helps and how to run it.
+## Compile the vector adder
 
-**`tapa pack`** — Combines the generated RTL into an `.xo` for the default
-`xilinx-vitis` target, a `.zip` SLASH package for `xilinx-slash`, or a
-`.zip` for `xilinx-hls`. For `xilinx-vitis`, an AI Engine top with no PL
-kernel packs a `.zip` of its graph instead, except on a VCK5000, where it
-packs an `.xo` with TAPA's PL kernel ([AI Engine
-Tasks](../howto/aie.md#a-top-with-no-pl-kernel)). The XO, that graph ZIP and
-the SLASH package feed `tapa link`; the `xilinx-hls` ZIP is for direct RTL
-consumers and fast cosimulation.
+Use the kernel from [your first run](../start/first-run.md), with
+[Vitis and Vivado available](../start/full-compilation.md#what-you-need).
 
-**Shortcut:** `tapa compile` runs analyze, synth, and pack in the correct
-order in a single command. It does not floorplan or link — for those, run
-`tapa floorplan` between `synth` and `pack`, and `tapa link` on the package.
-With `--aie-sim`, it runs `analyze` and then builds only the AI Engine graph,
-as a simulator package at `--output`.
+<a id="all-in-one-most-common"></a>
 
-**`tapa link`** — Links a package into a bitstream on the tool host: `v++`
-for `xilinx-vitis` (`.xclbin`, including AI Engine designs) or SLASH's
-`slashkit` for `xilinx-slash` (`.vbin`). See [CLI Commands — tapa
-link](../reference/cli.md#tapa-link), [Build & Run on
-Board](../howto/build-and-run.md), and [Alveo V80 with
-SLASH](../howto/v80.md).
-
----
-
-## Minimal correct example
-
-### All-in-one (most common)
+### Build a package in one command
 
 ```bash
-tapa compile \
-  --top VecAdd \
-  --part-num xcu250-figd2104-2L-e \
-  --clock-period 3.33 \
-  -f vadd.cpp \
-  -o vecadd.xo
+tapa compile --top VecAdd -f vadd.cpp \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
+  --clock-period 3.33 -o vecadd.xo
 ```
 
-Use `--platform` instead of `--part-num` when targeting a full Vitis platform:
-
-```bash
-tapa compile \
-  --top VecAdd \
-  --platform xilinx_u250_gen3x16_xdma_4_1_202210_1 \
-  --clock-period 3.33 \
-  -f vadd.cpp \
-  -o vecadd.xo
-```
+This runs `analyze`, `synth` and `pack`. Floorplanning and linking are
+separate. The `--aie-sim` variant is a different shortcut. It analyzes
+the sources and builds just the AI Engine graph simulator package.
 
 ### Running stages separately
 
-`--work-dir` is a top-level `tapa` flag that applies to all subcommands. It
-must be the same across all three stages when running them separately (default:
-`work.out`).
-
-Run `tapa analyze` first to extract the task graph (no vendor tools needed):
-
 ```bash
-tapa --work-dir work.out analyze \
-  --top VecAdd \
-  -f vadd.cpp
+tapa -w work.out analyze --top VecAdd -f vadd.cpp
+tapa -w work.out synth --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
+  --clock-period 3.33 -j 4
+tapa -w work.out pack -o vecadd.xo
 ```
 
-Then run `tapa synth` to synthesize each task to RTL, optionally in parallel
-and/or on a remote host:
-
-```bash
-tapa --work-dir work.out synth \
-  --part-num xcu250-figd2104-2L-e \
-  --clock-period 3.33 \
-  -j 4
-```
-
-Finally, run `tapa pack` to produce the `.xo` file:
-
-```bash
-tapa --work-dir work.out pack \
-  -o vecadd.xo
-```
-
----
+Pause after `synth` to [inspect the reports](../reference/output-files.md)
+or [add a floorplan](../howto/floorplan.md). If you only need RTL, you
+can replace `--platform …` with `--part-num xcu55c-fsvh2892-2L-e` and
+keep the explicit clock period. Use a platform when you need to link.
 
 ## Rules
 
-- `tapa analyze` **always runs locally**, even when `--remote-host` is set.
-- `tapa synth`, packaging, and `tapa link` run on the remote host when
-  `--remote-host` is provided, as does `tapa floorplan` when it is measuring an
-  implementation (`--run-impl` / `--dse`). Planning-only floorplanning and HLS
-  ZIP assembly remain local.
-- `tapa compile` is the shortcut for analyze, synth, and pack, and handles
-  stage ordering automatically. Floorplanning requires running the steps
-  separately.
-- The `-j` / `--jobs` flag on `tapa synth` controls how many Vitis HLS
-  processes run in parallel; it defaults to the core count of the machine
-  running `tapa`. Keep it at or below the available core count on the
-  synthesis machine.
-- `--work-dir` is a top-level flag: `tapa --work-dir DIR <subcommand>`.
+Use the same `-w` or `--work-dir` before each subcommand. The default
+is `work.out`. The stages share `tapa.json`. Independent tops or builds
+need their own directories.
 
----
+- **Parallelism** — `synth -j N` limits simultaneous HLS jobs. The
+  default follows the available parallelism where `tapa` runs. Check
+  memory as well as CPU capacity on the synthesis machine.
+- **Remote execution** — with `--remote-host`, synthesis, vendor
+  packaging and linking use the tool host. Floorplanning uses it for
+  implementation measurements (`--run-impl` or `--dse`). Analysis,
+  planning alone and HLS ZIP assembly stay local.
 
 ## Common mistakes
 
-### Wrong: running `tapa synth` before `tapa analyze`
+<a id="wrong-running-tapa-synth-before-tapa-analyze"></a>
+<a id="right-always-run-tapa-analyze-first-or-use-tapa-compile"></a>
 
-```bash
-# WRONG — the task graph JSON does not exist yet; tapa synth will fail
-# with a missing file error.
-tapa --work-dir work.out synth --part-num xcu250-figd2104-2L-e --clock-period 3.33
-```
-
-### Right: always run `tapa analyze` first, or use `tapa compile`
-
-```bash
-# RIGHT — explicit ordering
-tapa --work-dir work.out analyze --top VecAdd -f vadd.cpp
-tapa --work-dir work.out synth   --part-num xcu250-figd2104-2L-e --clock-period 3.33
-tapa --work-dir work.out pack    -o vecadd.xo
-
-# RIGHT — shortcut that handles ordering automatically
-tapa compile --top VecAdd --part-num xcu250-figd2104-2L-e \
-             --clock-period 3.33 -f vadd.cpp -o vecadd.xo
-```
-
----
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| `synth` cannot find the graph | Analysis failed, or the work directory changed. | Confirm `tapa.json` exists in the selected directory. |
+| The package still contains an older design | A source or placement changed after packaging. | Repeat the changed stage and every dependent stage. |
+| The linker has no platform | Synthesis selected only a part. | Build with the installed platform identifier. |
+| Placement has no effect on linking | The linker did not receive the constraints. | Supply the XDC from the same build as the package. |
 
 ## Hardware implementation
 
-```admonish note
-The linking step runs the vendor toolchain: `v++ --link` for `xilinx-vitis`
-and SLASH's `slashkit` for `xilinx-slash`. `tapa link` stages the package,
-connectivity, and floorplan constraints, invokes the tool, and reports the
-achieved clock. See [Build & Run on Board](../howto/build-and-run.md) and
-[Alveo V80 with SLASH](../howto/v80.md) for the full workflows.
-```
-
----
+`tapa link` stages the package, connectivity and any constraints for
+the vendor tools. It invokes `v++` for Vitis and `slashkit` for SLASH.
+Compare the achieved frequency with the target. HLS estimates alone
+cannot predict post-route timing.
 
 ## See also
 
-- [Build & Run on Board](../howto/build-and-run.md)
-- [Remote Execution](../howto/remote-execution.md)
-- [CLI Commands](../reference/cli.md)
-
-**Next step:** [Tasks](tasks.md)
+- [Link and run on an Alveo board](../howto/build-and-run.md)
+- [Use the SLASH flow on V80](../howto/v80.md)
+- [Run tools on a remote machine](../howto/remote-execution.md)
+- [Look up a command](../reference/cli.md)
