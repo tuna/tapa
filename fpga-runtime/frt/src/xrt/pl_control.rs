@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use frt_cosim::metadata::scalar_words;
@@ -25,10 +24,13 @@ impl PlControl {
         Ok(Self { run, kernel })
     }
 
-    /// Runs the controller on `commands`. With `reset`, it first restarts
-    /// the graph: it resets the cores, and the DMA channels and locks of
-    /// the buffers `tapa pack` compiled into it.
-    pub(super) fn execute(&self, commands: &[u8], reset: bool) -> Result<()> {
+    /// `Some(values)` starts the graph, even with no scalar arguments.
+    /// `None` disables the cores. A run-forever graph may have stopped
+    /// mid-run, so reset its cores, DMA channels and locks on every start.
+    /// A terminating graph restarts on enable.
+    pub(super) fn execute(&self, graph: &AieGraph, values: Option<&Scalars>) -> Result<()> {
+        let reset = values.is_some() && graph.run_forever;
+        let commands = program(graph, values)?;
         if commands.is_empty() {
             return Err(FrtError::Xrt("empty AIE PL control command".into()));
         }
@@ -64,40 +66,13 @@ impl PlControl {
     }
 }
 
-/// One register write the controller sends to one tile.
-type Write = (AieTile, u32, u32);
-
-/// The program the controller runs: the word count, then per write the
-/// tile's key, the tile-local address and the value. Every program ends
-/// with the same control write to each core, in graph order.
-fn encode(setup: &[Write], cores: &[AieTile], control: u32) -> Result<Vec<u8>> {
-    let words = (setup.len() + cores.len())
-        .checked_mul(3)
-        .and_then(|words| u32::try_from(words).ok())
-        .ok_or_else(|| FrtError::Xrt("AIE PL control program is too large".into()))?;
-    let mut out = Vec::with_capacity((words as usize + 1) * 4);
-    out.extend_from_slice(&words.to_le_bytes());
-    let controls = cores.iter().map(|&tile| (tile, CORE_CONTROL, control));
-    for (tile, address, value) in setup.iter().copied().chain(controls) {
-        let key = tile_key(tile).map_err(|err| FrtError::Xrt(err.0))?;
-        if address > MAX_CONTROL_ADDRESS {
-            return Err(FrtError::Xrt(format!(
-                "AIE PL control address {address:#x} exceeds 18 bits"
-            )));
-        }
-        for word in [key, address, value] {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-    }
-    Ok(out)
-}
-
 /// The controller reaches the kernels' tiles only, each through its own
 /// packet controller; every runtime parameter and iteration count must lie
 /// there, as the graph keeps them (each kernel's stack, and the iteration
 /// count beside it, is pinned to the kernel's tile).
 fn validate(graph: &AieGraph) -> Result<()> {
-    let cores = graph.cores.iter().copied().collect::<BTreeSet<_>>();
+    let mut cores = graph.cores.clone();
+    cores.sort_unstable();
     if cores.is_empty() {
         return Err(FrtError::Xrt("AIE graph has no kernel tile".into()));
     }
@@ -114,44 +89,61 @@ fn validate(graph: &AieGraph) -> Result<()> {
                 rtp.alias
             )));
         }
-        if !cores.contains(&rtp.tile) {
+        if cores.binary_search(&rtp.tile).is_err() {
             return Err(unreachable(&format!("RTP `{}`", rtp.alias), rtp.tile));
         }
     }
     for (tile, _) in &graph.iterations {
-        if !cores.contains(tile) {
+        if cores.binary_search(tile).is_err() {
             return Err(unreachable("an iteration count", *tile));
         }
     }
     Ok(())
 }
 
-/// The program that starts `graph`. The controller runs it after restarting
-/// a run-forever graph (see [`PlControl::execute`]), as an earlier run (in
-/// this process or another one on the same loaded xclbin) left it stopped
-/// mid-run: its tasks restart from their entry, as in software simulation.
-/// A terminating graph's cores halted at their end and restart on enable.
-pub(super) fn start(graph: &AieGraph, values: &Scalars) -> Result<Vec<u8>> {
-    validate(graph)?;
-    let mut writes = Vec::new();
-    for rtp in &graph.rtps {
-        let value = rtp.scalar_value(values)?;
-        for (offset, word) in (0..).step_by(4).zip(scalar_words(value)) {
-            let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
-                FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
-            })?;
-            writes.push((rtp.tile, address, word));
+/// The word count, then each tile key, tile-local address and value.
+/// Start programs set each parameter and iteration count before enabling
+/// every core. Stop programs only disable the cores.
+fn program(graph: &AieGraph, values: Option<&Scalars>) -> Result<Vec<u8>> {
+    let cores = &graph.cores;
+    let mut setup = Vec::new();
+    let (iterations, control) = if let Some(values) = values {
+        validate(graph)?;
+        setup.reserve(graph.rtps.len());
+        for rtp in &graph.rtps {
+            let value = rtp.scalar_value(values)?;
+            for (offset, word) in (0..).step_by(4).zip(scalar_words(value)) {
+                let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
+                    FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
+                })?;
+                setup.push((rtp.tile, address, word));
+            }
+        }
+        (graph.iterations.as_slice(), CORE_ENABLE)
+    } else {
+        (&[][..], CORE_DISABLE)
+    };
+    let words = (setup.len() + iterations.len() + cores.len())
+        .checked_mul(3)
+        .and_then(|words| u32::try_from(words).ok())
+        .ok_or_else(|| FrtError::Xrt("AIE PL control program is too large".into()))?;
+    let mut out = Vec::with_capacity((words as usize + 1) * 4);
+    out.extend_from_slice(&words.to_le_bytes());
+    let count = if graph.run_forever { u32::MAX } else { 1 };
+    let iterations = iterations.iter().map(|&(tile, addr)| (tile, addr, count));
+    let controls = cores.iter().map(|&tile| (tile, CORE_CONTROL, control));
+    for (tile, address, value) in setup.into_iter().chain(iterations).chain(controls) {
+        let key = tile_key(tile).map_err(|err| FrtError::Xrt(err.0))?;
+        if address > MAX_CONTROL_ADDRESS {
+            return Err(FrtError::Xrt(format!(
+                "AIE PL control address {address:#x} exceeds 18 bits"
+            )));
+        }
+        for word in [key, address, value] {
+            out.extend_from_slice(&word.to_le_bytes());
         }
     }
-    let count = if graph.run_forever { u32::MAX } else { 1 };
-    for (tile, address) in &graph.iterations {
-        writes.push((*tile, *address, count));
-    }
-    encode(&writes, &graph.cores, CORE_ENABLE)
-}
-
-pub(super) fn stop(graph: &AieGraph) -> Result<Vec<u8>> {
-    encode(&[], &graph.cores, CORE_DISABLE)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -187,56 +179,39 @@ mod tests {
         Scalars::from([(3, frt_cosim::metadata::scalar_word(raw))])
     }
 
-    fn words(program: &[u8]) -> Vec<u32> {
-        program
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| u32::from_le_bytes(*word))
-            .collect()
-    }
-
     #[track_caller]
-    fn assert_program(program: &[u8], count: u32, writes: &[[u32; 3]]) {
-        let mut expected = vec![count];
-        expected.extend_from_slice(writes.as_flattened());
-        assert_eq!(words(program), expected);
+    fn assert_program(actual: &[u8], count: u32, writes: &[[u32; 3]]) {
+        let words = std::iter::once(count).chain(writes.as_flattened().iter().copied());
+        assert_eq!(actual, words.flat_map(u32::to_le_bytes).collect::<Vec<_>>());
     }
 
     #[test]
-    fn forever_start_encodes_rtp_endless_iterations_and_core_enable() {
-        let program = start(&graph(true), &bindings(&[64, 0, 0, 0])).expect("encode start");
-        assert_program(
-            &program,
-            12,
-            &[
-                [K0, 0x1fe0, 64],
-                [K0, 0x2004, u32::MAX],
-                [K0, CORE_CONTROL, CORE_ENABLE],
-                [K1, CORE_CONTROL, CORE_ENABLE],
-            ],
-        );
-    }
-
-    #[test]
-    fn bounded_start_and_stop_have_exact_programs() {
-        let program = start(&graph(false), &bindings(&[7])).expect("encode start");
-        assert_program(
-            &program,
-            12,
-            &[
-                [K0, 0x1fe0, 7],
-                [K0, 0x2004, 1],
-                [K0, CORE_CONTROL, CORE_ENABLE],
-                [K1, CORE_CONTROL, CORE_ENABLE],
-            ],
-        );
-        let stopped = [
-            [K0, CORE_CONTROL, CORE_DISABLE],
-            [K1, CORE_CONTROL, CORE_DISABLE],
-        ];
-        assert_program(&stop(&graph(false)).expect("stop"), 6, &stopped);
-        assert_program(&stop(&graph(true)).expect("stop forever"), 6, &stopped);
+    fn start_and_stop_have_exact_programs() {
+        for (graph, raw, value, iterations) in [
+            (graph(true), &[64, 0, 0, 0][..], 64, u32::MAX),
+            (graph(false), &[7], 7, 1),
+        ] {
+            let start = program(&graph, Some(&bindings(raw))).expect("encode start");
+            assert_program(
+                &start,
+                12,
+                &[
+                    [K0, 0x1fe0, value],
+                    [K0, 0x2004, iterations],
+                    [K0, CORE_CONTROL, CORE_ENABLE],
+                    [K1, CORE_CONTROL, CORE_ENABLE],
+                ],
+            );
+            let stop = program(&graph, None).expect("encode stop");
+            assert_program(
+                &stop,
+                6,
+                &[
+                    [K0, CORE_CONTROL, CORE_DISABLE],
+                    [K1, CORE_CONTROL, CORE_DISABLE],
+                ],
+            );
+        }
     }
 
     #[test]
@@ -244,9 +219,9 @@ mod tests {
         let mut graph = graph(false);
         graph.rtps[0].bytes = 8;
         graph.cores.pop();
-        let program = start(&graph, &bindings(&[1, 2])).expect("encode wide RTP");
+        let start = program(&graph, Some(&bindings(&[1, 2]))).expect("encode wide RTP");
         assert_program(
-            &program,
+            &start,
             12,
             &[
                 [K0, 0x1fe0, 0x0201],
@@ -261,21 +236,42 @@ mod tests {
     fn each_iteration_count_goes_to_its_own_tile() {
         let mut graph = graph(false);
         graph.iterations.push((T1, 0x2004));
-        let program = start(&graph, &bindings(&[64])).expect("encode multi-kernel start");
-        assert_eq!(
-            &words(&program)[4..10],
-            [K0, 0x2004, 1, K1, 0x2004, 1],
-            "the same address on two tiles is two writes"
+        let start = program(&graph, Some(&bindings(&[64]))).expect("encode multi-kernel start");
+        // The same address on two tiles is two writes.
+        assert_program(
+            &start,
+            15,
+            &[
+                [K0, 0x1fe0, 64],
+                [K0, 0x2004, 1],
+                [K1, 0x2004, 1],
+                [K0, CORE_CONTROL, CORE_ENABLE],
+                [K1, CORE_CONTROL, CORE_ENABLE],
+            ],
         );
     }
 
     #[test]
     fn oversized_control_words_do_not_alias_another_tile_or_address() {
         let command = |column, row, address| {
-            encode(&[(AieTile { column, row }, address, 7)], &[], CORE_ENABLE)
+            let tile = AieTile { column, row };
+            let mut g = graph(false);
+            g.cores = vec![tile];
+            g.iterations.clear();
+            g.rtps[0].tile = tile;
+            g.rtps[0].ping_address = address;
+            g.rtps[0].pong_address = address;
+            program(&g, Some(&bindings(&[7])))
         };
         let last = command(0xffff, 0xffff, 0x3_ffff).expect("all command bits usable");
-        assert_program(&last, 3, &[[u32::MAX, 0x3_ffff, 7]]);
+        assert_program(
+            &last,
+            6,
+            &[
+                [u32::MAX, 0x3_ffff, 7],
+                [u32::MAX, CORE_CONTROL, CORE_ENABLE],
+            ],
+        );
         command(0x1_0000, 0, 0).expect_err("column overflows");
         command(0, 0x1_0000, 0).expect_err("row overlaps column");
 
@@ -283,15 +279,16 @@ mod tests {
         let values = bindings(&[7]);
         graph.rtps[0].ping_address = 0x3_fffc;
         graph.rtps[0].pong_address = 0x3_fffc;
-        start(&graph, &values).expect("last aligned word");
+        program(&graph, Some(&values)).expect("last aligned word");
         graph.rtps[0].bytes = 8;
-        let err = start(&graph, &values).expect_err("second word crosses address limit");
+        let err = program(&graph, Some(&values)).expect_err("second word crosses address limit");
         assert!(err.to_string().contains("18 bits"), "{err}");
     }
 
     #[test]
     fn parameters_outside_the_kernels_tiles_or_double_buffered_are_rejected() {
-        let error = |graph: &AieGraph| start(graph, &Scalars::new()).unwrap_err().to_string();
+        let values = Scalars::new();
+        let error = |graph: &AieGraph| program(graph, Some(&values)).unwrap_err().to_string();
         let mut double = graph(false);
         double.rtps[0].pong_address = 0x2000;
         assert!(error(&double).contains("single-buffered"));
@@ -309,7 +306,7 @@ mod tests {
 
     #[test]
     fn missing_scalars_are_errors() {
-        let error = start(&graph(false), &Scalars::new()).unwrap_err();
+        let error = program(&graph(false), Some(&Scalars::new())).unwrap_err();
         assert!(error.to_string().contains("not a scalar"), "{error}");
     }
 }

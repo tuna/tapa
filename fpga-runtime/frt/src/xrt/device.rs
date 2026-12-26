@@ -5,7 +5,7 @@ use super::api::{
 use super::metadata::{
     extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp, Scalars,
 };
-use super::pl_control::{self, PlControl};
+use super::pl_control::PlControl;
 use super::rings::{self, XrtRing};
 use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
@@ -196,10 +196,7 @@ impl XrtDevice {
         };
         let (handle, has_run) = match &mut graph.control {
             Control::Native { handle, has_run } => (handle, has_run),
-            Control::Pl(control) => {
-                let start = pl_control::start(&graph.meta, &self.scalars)?;
-                return control.execute(&start, graph.meta.run_forever);
-            }
+            Control::Pl(control) => return control.execute(&graph.meta, Some(&self.scalars)),
         };
         if graph.meta.run_forever && *has_run {
             check(handle.reset(), "reset the AI Engine graph")?;
@@ -220,7 +217,7 @@ impl XrtDevice {
             return Ok(());
         };
         match &graph.control {
-            Control::Pl(control) => control.execute(&pl_control::stop(&graph.meta)?, false),
+            Control::Pl(control) => control.execute(&graph.meta, None),
             Control::Native { handle, .. } if completed => {
                 let cycles = u64::from(graph.meta.run_forever);
                 check(handle.wait(cycles), "wait for the AI Engine graph")
