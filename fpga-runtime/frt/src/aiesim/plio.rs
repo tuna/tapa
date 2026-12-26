@@ -56,6 +56,8 @@ pub fn read_output(
     mut emit: impl FnMut(u32) -> bool,
 ) -> io::Result<String> {
     let (mut count, mut first, mut last) = (0u32, 0., 0.);
+    // A simulator prints each word as a signed or unsigned 32-bit decimal.
+    let words = i64::from(i32::MIN)..=i64::from(u32::MAX);
     let mut reader = None;
     let mut line = Vec::new();
     loop {
@@ -95,13 +97,8 @@ pub fn read_output(
             }
             count = count.saturating_add(1);
         } else if fields.peek() != Some(&"TLAST") {
-            for word in fields {
-                let value = if word.starts_with('-') {
-                    word.parse::<i32>().map(i32::cast_unsigned)
-                } else {
-                    word.parse::<u32>()
-                };
-                if value.is_ok_and(|word| !emit(word)) {
+            for value in fields.filter_map(|field| field.parse::<i64>().ok()) {
+                if words.contains(&value) && !emit(value as u32) {
                     return Ok(String::new());
                 }
             }
@@ -142,16 +139,14 @@ pub fn compare_output(
     let index = mismatch
         .map(|(i, _)| i)
         .or_else(|| (count < want.len()).then_some(count));
-    if let Some(i) = index {
-        if let Some((_, got)) = mismatch.filter(|_| i < want.len()) {
-            let _ = write!(
-                line,
-                ", first mismatch at word {i}: got {got}, expected {}",
-                want[i]
-            );
-        } else {
-            let _ = write!(line, ", unexpected data at word {i}");
-        }
+    if let Some((i, got)) = mismatch.filter(|&(i, _)| i < want.len()) {
+        let _ = write!(
+            line,
+            ", first mismatch at word {i}: got {got}, expected {}",
+            want[i]
+        );
+    } else if let Some(i) = index {
+        let _ = write!(line, ", unexpected data at word {i}");
     }
     Ok((line, index))
 }
