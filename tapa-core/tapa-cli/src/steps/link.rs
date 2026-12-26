@@ -238,22 +238,17 @@ impl PlTarget {
         jobs: u32,
     ) -> Result<Self> {
         let backend = match state.graph.target {
-            Target::XilinxVitis => {
-                let platform = vitis_platform(state)?;
-                // Only older packages rely on a locally installed platform.
-                let versal = if let Some(versal) = state.flow.versal {
-                    versal
-                } else if let Some(dir) = crate::steps::synth::resolve_platform_dir(&platform) {
-                    tapa_xilinx::platform_is_versal(&dir)?
-                } else {
-                    false
-                };
-                PlBackend::Vitis {
-                    versal,
-                    platform,
-                    vpp: programs.vitis()?.into(),
-                }
-            }
+            Target::XilinxVitis => PlBackend::Vitis {
+                platform: vitis_platform(state)?,
+                versal: state.flow.versal.ok_or_else(|| {
+                    CliError::InvalidArg(
+                        "Vitis PL implementation requires `flow.versal`. Rerun `tapa synth \
+                         --platform <name>` and rebuild any `.xo` with `tapa pack`."
+                            .into(),
+                    )
+                })?,
+                vpp: programs.vitis()?.into(),
+            },
             Target::XilinxSlash => {
                 programs.validate(Target::XilinxSlash)?;
                 PlBackend::Slash {
@@ -486,6 +481,7 @@ mod tests {
             state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".into());
         } else {
             state.flow.platform = Some("platform_from_package".into());
+            state.flow.versal = Some(false);
         }
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
         state
@@ -786,15 +782,21 @@ mod tests {
         parsed.package = dir.path().join("Top.xo");
         let mut state = state(Target::XilinxVitis);
         // The linking host has no local copy of this platform.
-        for (recorded, expected) in [(None, false), (Some(true), true), (Some(false), false)] {
-            state.flow.versal = recorded;
+        for versal in [true, false] {
+            state.flow.versal = Some(versal);
             write_package(&parsed.package, &state, &[]);
             let plan = read_package_plan(&parsed, dir.path()).expect("packaged flow");
             let LinkPlan::Vitis(job) = plan else {
                 panic!("expected a Vitis link");
             };
-            assert_eq!(job.versal, expected, "packaged flag {recorded:?}");
+            assert_eq!(job.versal, versal);
         }
+        state.flow.versal = None;
+        write_package(&parsed.package, &state, &[]);
+        let error = read_package_plan(&parsed, dir.path()).expect_err("missing architecture");
+        assert!(matches!(error, CliError::InvalidArg(message)
+            if message.contains("flow.versal") && message.contains("tapa synth")
+                && message.contains("tapa pack")));
         assert!(!dir.path().join("tapa.json").exists());
     }
 }

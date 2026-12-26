@@ -4,8 +4,8 @@
 //! one upper top), this module drives the full Vitis HLS + RTL codegen
 //! pipeline natively:
 //!
-//!   1. Resolve the device (part / clock / platform) via
-//!      `tapa_xilinx::parse_device_info` and persist into
+//!   1. Resolve the part, clock and Versal flag via
+//!      `tapa_xilinx::parse_platform_info` and persist them in
 //!      `<work_dir>/tapa.json`.
 //!   2. Stage the per-task source manifests against
 //!      `<work_dir>/rewritten/` (written by `tapa analyze`).

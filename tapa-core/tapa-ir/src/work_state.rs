@@ -205,7 +205,7 @@ pub struct FlowSettings {
     #[serde(default)]
     pub synthed: bool,
     /// Whether the Vitis platform declares the Versal architecture.
-    /// With older checkpoints the linker checks the local installation.
+    /// Required for Vitis PL linking and floorplan implementation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub versal: Option<bool>,
 }

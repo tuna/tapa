@@ -1202,6 +1202,7 @@ ap_clk              0.400        0.000
         let mut state = state_with_top(Target::XilinxVitis, top);
         state.flow.part_num = Some("xcu280-fsvh2892-2L-e".to_string());
         state.flow.platform = Some("xilinx_u280_test".to_string());
+        state.flow.versal = Some(false);
         state.flow.clock_period = Some(ClockPeriod::from_picoseconds(3330));
         let args = super::super::tests::test_args();
         let target = validate_target(&state, &args).expect("valid target");
@@ -1232,10 +1233,15 @@ ap_clk              0.400        0.000
 
         state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".to_string());
         state.flow.platform = Some("xilinx_vck190_base_202410_1".to_string());
+        state.flow.versal = Some(true);
         let target = validate_target(&state, &args).expect("Vitis implementation accepts Versal");
-        assert!(matches!(target.backend, PlBackend::Vitis { .. }));
+        assert!(matches!(
+            target.backend,
+            PlBackend::Vitis { versal: true, .. }
+        ));
 
         state.graph.target = Target::XilinxSlash;
+        state.flow.versal = None;
         state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".to_string());
         state.flow.platform = Some("slash_v80_service".to_string());
         let args = super::super::FloorplanArgs {

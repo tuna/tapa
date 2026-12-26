@@ -467,12 +467,10 @@ versions instead of attempting to interpret stale data.
 
 For `xilinx-vitis` builds with `--platform`, synthesis records
 `flow.versal` from the same hardware archive as the part and clock.
-A part or clock override leaves this flag unchanged. Both `tapa link`
-and floorplan implementation use the recorded value, including `false`,
-and check the local platform only for older states that omit the field.
-The optional field keeps those states readable. Older readers that reject
-unknown fields cannot open states containing it. Rust struct literals
-that list every `FlowSettings` field must include `versal`.
+A part or clock override leaves this flag unchanged. Linking an `.xo`
+and implementing a Vitis floorplan both require the recorded value,
+including `false`. The field is absent before synthesis, for other
+targets and for builds without a platform.
 
 A FIFO with a depth requires a `produced_by` reference for its writer and
 a `consumed_by` reference for its reader. Validation and wiring match the
