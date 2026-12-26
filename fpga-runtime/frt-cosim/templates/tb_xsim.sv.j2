@@ -33,9 +33,7 @@ wire ap_idle;
 {{ declare(port, width, tapa_protocol::S_AXI_NAME, tapa_protocol::PortDir::Output) }}
 {% endfor -%}
 wire interrupt;
-{% endif %}
 
-{% if !hls %}
 task automatic ctrl_write(input [{{ control_addr_width - 1 }}:0] addr, input [31:0] data);
 begin
   // Drive on falling edges so that both endpoints sample the same
@@ -340,59 +338,68 @@ always @(posedge ap_clk) begin
 
 end
 
+{% let frame %}tb_{{ spec.top_name }}_frame{% endlet -%}
+{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
+// A host frame stores low bytes first and the marker after any padding.
+// Cast narrow, unsigned HLS pins to the padded host width before packing.
+class {{ frame }} #(int N);
+  typedef byte unsigned frame_t[0:N];
+  typedef bit [8*N-1:0] payload_t;
+
+  static function automatic payload_t unpack(input frame_t frame);
+    for (int i = 0; i < N; ++i)
+      unpack[i*8 +: 8] = frame[i];
+  endfunction
+
+  static function automatic frame_t pack(input payload_t data, input bit last);
+    for (int i = 0; i < N; ++i)
+      pack[i] = data[i*8 +: 8];
+    pack[N] = {7'd0, last};
+  endfunction
+endclass
+{% endif %}
+
 always @(posedge ap_clk) begin
-{% for arg in args.inputs %}
-{% if hls %}
-  begin
+{%- for arg in args.inputs %}
+  {% if !hls %}if (ap_rst_n && !stream_in_have_{{ arg.ident }}) {% endif %}begin
     bit got;
+{%- if hls %}
     got = tapa_stream_istream_step(
         {{ backend.dpi_port(arg.name) }},
         stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
         stream_in_bytes_{{ arg.ident }});
-{% else %}
-  if (ap_rst_n && !stream_in_have_{{ arg.ident }}) begin
-    bit got;
+{%- else %}
     got = tapa_stream_try_read({{ backend.dpi_port(arg.name) }}, stream_in_bytes_{{ arg.ident }});
-{% endif %}
+{%- endif %}
     stream_in_have_{{ arg.ident }} <= got;
     if (got) begin
-      for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
-        stream_in_data_{{ arg.ident }}[i*8 +: 8] <= stream_in_bytes_{{ arg.ident }}[i];
-      end
-{% if hls %}
+      stream_in_data_{{ arg.ident }} <= {{ frame }}#({{ arg.width_bytes }})::unpack(stream_in_bytes_{{ arg.ident }});
+{%- if hls %}
       stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
-{% endif %}
-{% if arg.axis %}
+{%- endif %}
+{%- if arg.axis %}
       stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
-{% endif %}
+{%- endif %}
     end
   end
-{% if !hls %}
+{%- if !hls %}
   if (stream_in_have_{{ arg.ident }} && stream_ready_{{ arg.ident }}) begin
     stream_in_have_{{ arg.ident }} <= 1'b0;
   end
-{% endif %}
-{% endfor %}
+{%- endif %}
+{%- endfor %}
 
-{% for arg in args.outputs %}
-{% if hls %}
-  for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
-    stream_out_bytes_{{ arg.ident }}[i] = byte'(stream_out_data_{{ arg.ident }} >> (i * 8));
-  end
-  stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_eos_{{ arg.ident }}};
+{%- for arg in args.outputs %}
+{%- if hls %}
+  stream_out_bytes_{{ arg.ident }} = {{ frame }}#({{ arg.width_bytes }})::pack({{ arg.width_bytes * 8 }}'(stream_out_data_{{ arg.ident }}), stream_out_eos_{{ arg.ident }});
   stream_out_full_n_{{ arg.ident }} <= tapa_hls_stream_ostream_step(
       {{ backend.dpi_port(arg.name) }},
       stream_out_full_n_{{ arg.ident }} && stream_out_write_{{ arg.ident }},
       stream_out_bytes_{{ arg.ident }});
-{% else %}
+{%- else %}
   // Commit only on the registered ready seen by the DUT at this edge.
   if (stream_out_valid_{{ arg.ident }} && stream_out_ready_{{ arg.ident }}) begin
-    for (int i = 0; i < {{ arg.width_bytes }}; i = i + 1) begin
-      stream_out_bytes_{{ arg.ident }}[i] = stream_out_data_{{ arg.ident }}[i*8 +: 8];
-    end
-{% if arg.axis %}
-    stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = {7'd0, stream_out_tlast_{{ arg.ident }}};
-{% endif %}
+    stream_out_bytes_{{ arg.ident }} = {{ frame }}#({{ arg.width_bytes }})::pack(stream_out_data_{{ arg.ident }}, {% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% else %}1'b0{% endif %});
     // tready was only raised after the queue reported room, and this
     // testbench is the queue's only producer, so the push cannot fail.
     if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}))
@@ -400,8 +407,8 @@ always @(posedge ap_clk) begin
   end
   // Sampled after the push so the next cycle's tready accounts for it.
   stream_out_ready_{{ arg.ident }} <= tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
-{% endif %}
-{% endfor %}
+{%- endif %}
+{%- endfor %}
 end
 
 initial begin
@@ -419,7 +426,6 @@ initial begin
 {% endfor %}
     end while (!idle);
   end
-  repeat (2) @(posedge ap_clk);
 {% else %}
   wait (interrupt === 1'b1);
 {% if !args.outputs.is_empty() %}
@@ -455,8 +461,8 @@ initial begin
 {% if control %}
   wait (control_finished === 1'b1);
 {% endif %}
-  repeat (2) @(posedge ap_clk);
 {% endif %}
+  repeat (2) @(posedge ap_clk);
   $finish;
 end
 
