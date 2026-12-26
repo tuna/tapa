@@ -58,8 +58,9 @@ struct instance {
   std::function<void()> body;
 };
 
-// The top-level task's body, which runs outside any scheduled task and
-// whose path is empty; reset when an invoke starts.
+// Host scopes share the top-level task. The scheduler lock protects its
+// invoke counters. Its path stays empty even across scheduler restarts.
+std::mutex mtx;
 instance root_instance;
 thread_local instance* current_instance = &root_instance;
 
@@ -120,11 +121,18 @@ std::string instance_path(const char* function) {
 invoke_slot next_invoke_slot(const char* invoker, const void* task,
                              const std::string& name) {
   instance& self = *current_instance;
-  return {instance_path(invoker), name, self.invokes++,
-          self.task_invokes[task]++};
+  invoke_slot slot{instance_path(invoker), name};
+  std::unique_lock lock(mtx, std::defer_lock);
+  if (&self == &root_instance) lock.lock();
+  slot.index = self.invokes++;
+  slot.task_index = self.task_invokes[task]++;
+  return slot;
 }
 
-void reset_root_instance() { root_instance = instance(); }
+void reset_root_instance() {
+  root_instance.invokes = 0;
+  root_instance.task_invokes.clear();
+}
 
 binding_scope::binding_scope() : previous_(std::exchange(binding, {})) {}
 binding_scope::~binding_scope() { binding = previous_; }
@@ -657,7 +665,6 @@ void ensure_split_stack_runtime_ready() {
 thread_pool* pool = nullptr;
 const task* top_task = nullptr;
 void (*previous_sigint)(int);
-mutex mtx;
 
 // SIGINT flow: main thread receives -> each worker sets signal ->
 // each worker consumes its signal and logs one round of blocked calls.
@@ -731,7 +738,6 @@ std::deque<std::thread>* joined = nullptr;
 const task* top_task = nullptr;
 size_t host_scopes = 0;
 std::condition_variable host_done;
-std::mutex mtx;
 
 // The invokes whose top task was constructed (under `mtx`), and those whose
 // top task has returned. A task's thread serves the invoke it was scheduled

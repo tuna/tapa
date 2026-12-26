@@ -4,6 +4,7 @@
 
 #include "tapa/host/task.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -319,6 +321,33 @@ TEST(TaskTest, TapaConcurrencyBelowOneFallsBackToOneWorker) {
     CheckBoundedTransfer("bounded0w", "result0w");
     if (HasFatalFailure()) return;
   }
+}
+
+TEST(TaskTest, ConcurrentHostScopesReserveDistinctRootInvokeSlots) {
+  tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
+  task root;
+  auto next = [&] { return internal::next_invoke_slot("Top", &root, ""); };
+  next();  // All hosts invoke the same, already known task.
+  constexpr int kHosts = 4;
+  constexpr int kCalls = 1000;
+  std::array<std::thread, kHosts> hosts;
+  std::array<std::pair<int, int>, kHosts * kCalls> slots;
+  std::atomic<int> ready{0};
+  for (int h = 0; h < kHosts; ++h) {
+    hosts[h] = std::thread([&, h] {
+      task scope;
+      ++ready;
+      while (ready != kHosts) std::this_thread::yield();
+      for (int i = 0; i < kCalls; ++i) {
+        const auto slot = next();
+        slots[h * kCalls + i] = {slot.index, slot.task_index};
+      }
+    });
+  }
+  for (auto& host : hosts) host.join();
+  std::sort(slots.begin(), slots.end());
+  for (int i = 0; i < kHosts * kCalls; ++i)
+    ASSERT_EQ(slots[i], std::make_pair(i + 1, i + 1));
 }
 
 void NestedJoinNoOp() {}
