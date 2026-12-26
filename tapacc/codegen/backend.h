@@ -36,7 +36,6 @@ enum class PragmaRegion { kFunction, kLoop, kStatement };
 class Backend {
  public:
   Backend(const TaskDecl& task, bool vitis_kernel);
-  const TaskDecl& task() const { return task_; }
 
   void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
   std::string GenerateWrapper() const;

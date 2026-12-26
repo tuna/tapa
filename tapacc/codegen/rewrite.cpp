@@ -476,44 +476,35 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       return;
     }
 
-    const auto rewrite = [](const Backend& backend, EditSink& sink) {
-      const auto& task = backend.task();
-      const bool keep_body = backend.RewriteTaskFunc(sink);
-      if (keep_body) LowerSignaturePragmas(task.def, task.target, sink);
-      LowerAttrs(task.def->getBody(), task.target, sink, keep_body);
+    // One backend can keep the original line mapping. Multiple targets
+    // need independent edits in scratch buffers and a shared fallback.
+    const bool single = variants.size() == 1;
+    const auto rewrite = [&](SynthTarget target, EditSink& sink) {
+      const TaskDecl task{model.signature, model.def, model.invoker, target};
+      const auto backend = backend_for(task);
+      std::string stub;
+      if (single) {
+        sink.Describe("signature of task '" + name + "'");
+        backend.RewriteSignature(sink);
+        stub = CaptureStub(task, definition.getBegin(), sink);
+        sink.Describe("definition of task '" + name + "'");
+        if (!sink.CanRewrite(definition) ||
+            sink.InsertTextAfter(definition.getBegin(),
+                                 GuardOpening(variants.begin()->second)))
+          return;
+      } else {
+        CleanSignature(task.def, sink, &task);
+        if (name == top_ && target == SynthTarget::HLS)
+          return backend.RewritePlKernel(sink);
+      }
+      const bool keep = backend.RewriteTaskFunc(sink);
+      if (keep) LowerSignaturePragmas(task.def, target, sink);
+      LowerAttrs(task.def->getBody(), target, sink, keep);
+      if (single)
+        sink.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
     };
-    // Multiple backends need independent edits. A single backend can
-    // preserve the original line mapping by guarding the source in place.
-    if (variants.size() != 1) {
-      GuardVariants(
-          edits, attrs, definition, variants,
-          [&](SynthTarget target, EditSink& sink) {
-            const auto backend = backend_for(
-                {model.signature, model.def, model.invoker, target});
-            CleanSignature(model.def, sink, &backend.task());
-            if (name == top_ && target == SynthTarget::HLS)
-              backend.RewritePlKernel(sink);
-            else
-              rewrite(backend, sink);
-          },
-          &model);
-      return;
-    }
-    const auto& defines = variants.begin()->second;
-    const auto backend = backend_for(model);
-    edits.Describe("signature of task '" + name + "'");
-    // A template keeps its portable signature. Its mangled wrapper carries
-    // the interface specific to each instantiation.
-    if (!model.signature.is_template_spec) {
-      backend.RewriteSignature(edits);
-    }
-    const auto stub = CaptureStub(model, definition.getBegin(), edits);
-    edits.Describe("definition of task '" + name + "'");
-    if (!edits.CanRewrite(definition) ||
-        edits.InsertTextAfter(definition.getBegin(), GuardOpening(defines)))
-      return;
-    rewrite(backend, edits);
-    edits.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
+    if (single) return rewrite(model.target, edits);
+    GuardVariants(edits, attrs, definition, variants, rewrite, &model);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -537,7 +528,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     llvm::SmallVector<Variant, 2> variants;
     variants.push_back({model.target, {TaskGuardDefine(name)}});
     // An AI Engine top with frame rings also has a host-facing PL kernel.
-    if (name == top_ && model.signature.HasPlKernelVariant())
+    if (model.signature.HasPlKernelVariant())
       variants.push_back({SynthTarget::HLS, {PlKernelGuardDefine(name)}});
     guard_task(model, variants);
   }
