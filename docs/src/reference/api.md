@@ -201,6 +201,11 @@ upper-level task and pass directional views to children as `istream<T>&`
 trivially destructible, since software simulation copies elements byte for
 byte; `tapa::hls::stream` takes any type.
 
+A direct C++ reference to a stream names the same FIFO. For example, after
+`tapa::stream<int>& alias{q}`, calls using `alias` and `q` together must
+still have a single writer and a single reader. A reference to an array of
+streams also shares its position when successive calls take one lane each.
+
 ```cpp
 template <typename T, uint64_t Depth = 2>
 class stream;

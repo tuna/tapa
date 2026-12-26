@@ -955,7 +955,8 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
     void Send(tapa::ostream<int>& out) {}
     void Read(tapa::istream<int>& in) {}
     void Top(tapa::istreams<int, 3>& inputs) {
-      auto& same = inputs;
+      auto& direct = inputs;
+      tapa::istreams<int, 3>& same{direct};
       auto&& last = same[2];
       tapa::streams<int, 1> q;
       auto local = q[0];
@@ -974,6 +975,25 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
     EXPECT_EQ(BoundArg(reads[i], "in"), "inputs[" + std::to_string(i) + "]");
   EXPECT_EQ(BoundArg(reads[3], "in"), "q[0]");
   EXPECT_EQ(top.streams.size(), 4u);
+}
+
+TEST(InvokeParser, AReferenceCannotCreateASecondFifo) {
+  const auto run = Analyze("fifo_ref", R"cpp(
+    void Send(tapa::ostream<int>& out) {}
+    void Read(tapa::istream<int>& in) {}
+    void Top() {
+      tapa::stream<int> q;
+      tapa::stream<int>& alias{q};
+      auto& same = static_cast<tapa::stream<int>&>(alias);
+      tapa::task()
+          .invoke(Send, q)
+          .invoke(Read, q)
+          .invoke(Send, same)
+          .invoke(Read, alias);
+    }
+  )cpp");
+  EXPECT_THAT(run.diags, MessageSubstrings("'q' produced more than once",
+                                           "'q' consumed more than once"));
 }
 
 TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {

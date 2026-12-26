@@ -939,7 +939,8 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
                    tapa::ostream<float>& out) {
            for (int i = 0; i < n; ++i) out.write(mem[i]);
            auto& alias = out;
-           (alias).close();
+           tapa::ostream<float>& same{alias};
+           (same).close();
          })cpp"},
       {"copied_alias_eot", R"cpp(
          void Finish(tapa::ostream<float> out) {

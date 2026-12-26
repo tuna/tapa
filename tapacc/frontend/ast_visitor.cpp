@@ -406,7 +406,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
 
     // Follow casts, stream subscripts and local aliases by declaration.
     std::optional<PortIndex> PortOf(const clang::Expr* expr) const {
-      const auto source = GetStreamCloseSource(expr);
+      const auto source = GetNamedSource(expr, &ctx);
       if (!source) return std::nullopt;
       const auto it = aliases.find(source->decl);
       if (it == aliases.end()) return std::nullopt;

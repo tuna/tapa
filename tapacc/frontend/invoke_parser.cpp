@@ -10,14 +10,11 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
-#include "clang/AST/IgnoreExpr.h"
-#include "clang/Basic/Builtins.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/JSON.h"
 
 #include "classify.h"
@@ -65,7 +62,9 @@ bool FitsIn64Bits(const clang::Expr::EvalResult& result) {
 // refers to the caller's endpoint, even if it has a default argument.
 std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
   if (llvm::isa<clang::ParmVarDecl>(var)) return std::nullopt;
-  auto source = GetNamedSource(var->getInit());
+  const auto* ctx =
+      var->getType()->isReferenceType() ? &var->getASTContext() : nullptr;
+  auto source = GetNamedSource(var->getInit(), ctx);
   return source && IsStream(source->kind) ? source : std::nullopt;
 }
 
@@ -91,88 +90,6 @@ constexpr InvokeArguments::Error kUnbound{
     "parameter, or an integer constant",
     /*show_expr_kind=*/true};
 
-// An explicit cast can expose another materialized temporary.
-const clang::Expr* IgnoreReferenceCasts(const clang::Expr* expr,
-                                        const clang::ASTContext& ctx) {
-  return clang::IgnoreExprNodes(
-      expr, clang::IgnoreImplicitSingleStep,
-      [&](clang::Expr* e) { return e->IgnoreParenNoopCasts(ctx); });
-}
-
-llvm::StringRef StdName(const clang::NamedDecl* decl) {
-  return decl && decl->isInStdNamespace() && decl->getIdentifier()
-             ? decl->getName()
-             : llvm::StringRef();
-}
-
-// Follow builtins and known forwarding calls. Only a reference wrapper
-// can be passed by value without copying the referenced object.
-const clang::Expr* ForwardedOperand(const clang::Expr* expr,
-                                    const clang::ASTContext& ctx) {
-  if (const auto* list = llvm::dyn_cast<clang::InitListExpr>(expr);
-      list && list->getNumInits() == 1)
-    return list->getInit(0);
-  if (const auto* cond = llvm::dyn_cast<clang::ConditionalOperator>(expr)) {
-    if (auto test = cond->getCond()->getIntegerConstantExpr(ctx))
-      return test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr();
-  }
-  if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(expr);
-      op && op->getOpcode() == clang::BO_Comma &&
-      !op->getLHS()->HasSideEffects(ctx))
-    return op->getRHS();
-
-  const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
-  const bool deref = op && op->getOpcode() == clang::UO_Deref;
-  if (deref) {
-    expr = op->getSubExpr()->IgnoreParens();
-    if (const auto* addr = llvm::dyn_cast<clang::UnaryOperator>(expr);
-        addr && addr->getOpcode() == clang::UO_AddrOf)
-      return addr->getSubExpr();
-  }
-  const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
-  if (!call || call->getNumArgs() != 1) return nullptr;
-  const auto* fn = call->getDirectCallee();
-  if (!fn) return nullptr;
-  if (deref && fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof)
-    return call->getArg(0);
-  // -ffreestanding and -fno-builtin hide std::move's builtin ID.
-  if (fn->isVariadic()) return nullptr;
-  const auto name = StdName(fn);
-  if (!deref && expr->isPRValue())
-    return name == "ref" || name == "cref" ? call->getArg(0) : nullptr;
-  if (deref ? name == "addressof"
-            : name == "move" || name == "forward" || name == "forward_like" ||
-                  name == "as_const" || name == "move_if_noexcept")
-    return call->getArg(0);
-  return nullptr;
-}
-
-// Each temporary wrapper, including a copy, must lead back to an lvalue
-// of the accessor's result type. Never look through a value-owning proxy.
-const clang::Expr* ReferenceOperand(const clang::Expr* expr,
-                                    const clang::ASTContext& ctx) {
-  if (!expr->isGLValue()) return nullptr;
-  const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(expr);
-  if (!member) return ForwardedOperand(expr, ctx);
-  const auto* method = member->getMethodDecl();
-  if (!method || !member->isLValue() || member->getNumArgs() ||
-      !(llvm::isa<clang::CXXConversionDecl>(method) ||
-        (method->getIdentifier() && method->getName() == "get")))
-    return nullptr;
-  const clang::Expr* arg = member->getImplicitObjectArgument();
-  do {
-    arg = IgnoreReferenceCasts(arg, ctx);
-    if (StdName(arg->getType()->getAsRecordDecl()) != "reference_wrapper")
-      return nullptr;
-    if (const auto* init = llvm::dyn_cast<clang::CXXConstructExpr>(arg);
-        init && init->getNumArgs() == 1)
-      arg = init->getArg(0);
-    else
-      arg = ForwardedOperand(arg, ctx);
-  } while (arg && !ctx.hasSameUnqualifiedType(arg->getType(), expr->getType()));
-  return arg && arg->isLValue() ? arg : nullptr;
-}
-
 // Passing a seq as an rvalue does not copy it. Follow std::move and local
 // references to the object whose pos the host increments. Preserve the
 // per-invoke zero start when there is no statically known initializer.
@@ -181,12 +98,9 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
   auto& ctx = caller->getASTContext();
   const clang::VarDecl* object = nullptr;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> seen;
-  while (arg && !arg->isValueDependent()) {
-    arg = IgnoreReferenceCasts(arg, ctx);
-    if (const auto* source = ReferenceOperand(arg, ctx)) {
-      arg = source;
-      continue;
-    }
+  while (arg) {
+    arg = Referent(arg, ctx);
+    if (arg->isValueDependent()) break;
     if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(arg)) {
       object = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
       if (!object || object->getDeclContext() != caller ||

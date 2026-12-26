@@ -97,9 +97,13 @@ struct NamedSource {
   bool indexed = false;
   std::optional<uint32_t> index = std::nullopt;
 };
-std::optional<NamedSource> GetNamedSource(const clang::Expr* expr);
-// A close can reach the same handle through an explicit reference cast.
-std::optional<NamedSource> GetStreamCloseSource(const clang::Expr* expr);
+// Sequences and stream references follow the same C++ forwarding forms.
+const clang::Expr* Referent(const clang::Expr* expr,
+                            const clang::ASTContext& ctx);
+// Supply the context to trace a reference initializer or a close. An
+// invoke argument itself must still name a declaration or a channel.
+std::optional<NamedSource> GetNamedSource(
+    const clang::Expr* expr, const clang::ASTContext* ctx = nullptr);
 
 // --- category predicates (enum checks, no strings) ---
 
