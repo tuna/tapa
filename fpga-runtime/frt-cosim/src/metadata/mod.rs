@@ -271,8 +271,8 @@ impl KernelSpec {
                     .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. })),
             );
             for ring in rings {
-                let name = tapa_ir::port::sanitize_array_name(&ring.port);
-                let arg = args.get(name.as_str()).ok_or_else(|| {
+                let name = tapa_ir::port::rtl_array_name(&ring.port);
+                let arg = args.get(name.as_ref()).ok_or_else(|| {
                     CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
                 })?;
                 self.rings.push((arg.id, ring));

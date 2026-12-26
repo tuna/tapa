@@ -87,7 +87,7 @@ pub(crate) fn rewrite_vitis_sp<'a>(
         if !is_port_name(port) {
             continue;
         }
-        let arg = tapa_ir::port::sanitize_array_name(port);
+        let arg = tapa_ir::port::rtl_array_name(port);
         let linked = physical(kernel, &arg).unwrap_or(&arg);
         if linked != port {
             output.push_str(&input[cursor..span.start]);

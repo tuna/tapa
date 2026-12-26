@@ -70,7 +70,7 @@ impl KernelXmlPort {
         match self.category {
             PortCategory::Register { .. } => S_AXI_NAME.into(),
             PortCategory::MAxi => {
-                let base = tapa_ir::port::sanitize_array_name(self.interface());
+                let base = tapa_ir::port::rtl_array_name(self.interface());
                 format!("{M_AXI_PREFIX}{base}").into()
             }
             _ => self.interface().into(),

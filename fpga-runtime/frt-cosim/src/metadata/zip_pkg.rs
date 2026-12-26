@@ -1,7 +1,7 @@
 use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
 
 use crate::error::{CosimError, Result};
-use tapa_ir::port::{sanitize_array_name, ArgCategory, Port};
+use tapa_ir::port::{rtl_array_name, ArgCategory, Port};
 use tapa_ir::{Target, TaskGraph, TaskLevel};
 
 /// Older archives and custom RTL have only the declarations themselves.
@@ -44,7 +44,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
                 if port.chan_count == Some(0) {
                     return Err(CosimError::Metadata(format!(
                         "hmap channel count is 0 for argument '{}'",
-                        sanitize_array_name(&port.name)
+                        rtl_array_name(&port.name)
                     )));
                 }
                 ArgKind::Mmap {
@@ -75,7 +75,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
             }
         };
         let template = (top_task.synth == tapa_ir::SynthTarget::Ignore && port.cat.is_stream())
-            .then(|| sanitize_array_name(&port.name));
+            .then(|| rtl_array_name(&port.name));
         let names = port.kernel_arg_names(Target::XilinxHls);
         let count = names.len();
         for (index, name) in names.enumerate() {
@@ -102,7 +102,7 @@ fn required_cosim_metadata<T>(value: Option<T>, port: &Port, field: &str) -> Res
     value.ok_or_else(|| {
         CosimError::Metadata(format!(
             "port '{}' has no {field}; archive predates cosim port metadata; re-run `tapa pack`",
-            sanitize_array_name(&port.name)
+            rtl_array_name(&port.name)
         ))
     })
 }
