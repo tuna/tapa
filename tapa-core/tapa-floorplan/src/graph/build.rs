@@ -574,53 +574,32 @@ mod tests {
 
     #[test]
     fn dangling_fifo_endpoints_fail_closed() {
+        use tapa_ir::interconnect::EndpointRole::{Consumer, Producer};
+
         let flat = tapa_ir::flatten(&vadd_graph()).expect("flatten");
-        let top = flat.top.clone();
-        let fifo_name = flat.tasks[&top].fifos.keys().next().expect("fifo").clone();
+        for (role, task, index) in [(Producer, "A", 7), (Consumer, "NotATask", 0)] {
+            let mut broken = flat.clone();
+            let top = broken.tasks.get_mut(&broken.top).unwrap();
+            let fifo = top.fifos.get_mut("fifo_VecAdd").unwrap();
+            let (end, expected) = match role {
+                Producer => (&mut fifo.produced_by, "producer"),
+                Consumer => (&mut fifo.consumed_by, "consumer"),
+            };
+            *end = Some(tapa_ir::EndpointRef(task.into(), index));
 
-        // A producer reference to an instance index that does not exist.
-        let mut broken = flat.clone();
-        broken
-            .tasks
-            .get_mut(&top)
-            .expect("top")
-            .fifos
-            .get_mut(&fifo_name)
-            .expect("fifo")
-            .produced_by = Some(tapa_ir::EndpointRef("A".to_string(), 7));
-        let error = FloorGraph::build(&broken).expect_err("unknown producer instance");
-        assert!(
-            matches!(
-                error,
-                GraphError::DanglingFifoEndpoint {
-                    role: "producer",
-                    index: 7,
-                    ..
-                }
-            ),
-            "got {error}"
-        );
-
-        // A consumer reference to a definition that does not exist.
-        let mut broken = flat;
-        broken
-            .tasks
-            .get_mut(&top)
-            .expect("top")
-            .fifos
-            .get_mut(&fifo_name)
-            .expect("fifo")
-            .consumed_by = Some(tapa_ir::EndpointRef("NotATask".to_string(), 0));
-        let error = FloorGraph::build(&broken).expect_err("unknown consumer definition");
-        assert!(
-            matches!(
-                error,
-                GraphError::DanglingFifoEndpoint {
-                    role: "consumer",
-                    ..
-                } if error.to_string().contains("NotATask")
-            ),
-            "got {error}"
-        );
+            let error = FloorGraph::build(&broken).expect_err("unknown endpoint");
+            assert!(
+                matches!(
+                    &error,
+                    GraphError::DanglingFifoEndpoint { fifo, role, definition, index: i }
+                        if fifo == "fifo_VecAdd" && *role == expected && definition == task && *i == index
+                ),
+                "{error}"
+            );
+            assert!(
+                error.to_string().contains(&format!("{task}[{index}]")),
+                "{error}"
+            );
+        }
     }
 }

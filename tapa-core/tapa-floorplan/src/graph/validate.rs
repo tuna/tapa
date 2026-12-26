@@ -397,7 +397,7 @@ mod tests {
     use super::*;
     use crate::graph::fixtures::{
         async_mmap_graph, async_mmap_interface, control_memory_interface, design,
-        distributed_control_graph, mmap_graph, vadd_graph, vadd_with_fifo,
+        distributed_control_graph, mmap_graph, vadd_with_fifo,
     };
     use crate::graph::floor_graph::FloorGraph;
     use tapa_ir::TaskGraph;
@@ -442,68 +442,36 @@ mod tests {
     }
 
     #[test]
-    fn fifo_and_task_public_key_collision_fails_closed() {
-        // Flattening globally names the stream `q` as `q_VecAdd`, which would
-        // share one `regions` key with a task explicitly named `q_VecAdd`:
-        // the co-location alias would silently overwrite that placement.
-        let mut design = vadd_with_fifo("q");
-        design
-            .tasks
-            .get_mut("VecAdd")
-            .unwrap()
-            .tasks
-            .get_mut("B")
-            .unwrap()[0]
-            .name = Some("q_VecAdd".into());
-        design.validate().expect("named consumer");
-        let flat = tapa_ir::flatten(&design).expect("flatten");
-        let error = FloorGraph::build(&flat).expect_err("stream named q_VecAdd must fail");
-        assert!(
-            matches!(error, GraphError::NameConflict { .. }),
-            "got {error}"
-        );
+    fn fifo_and_task_names_must_be_disjoint_in_placement_and_rtl() {
+        // Flattening qualifies the placement key. The RTL instance adds _fifo.
+        for (fifo, child, name) in [("q", "B", "q_VecAdd"), ("fifo", "A", "fifo_VecAdd_fifo")] {
+            let mut design = vadd_with_fifo(fifo);
+            let top = design.tasks.get_mut(&design.top).unwrap();
+            top.tasks.get_mut(child).unwrap()[0].name = Some(name.into());
+            design.validate().expect("named endpoint");
+            let flat = tapa_ir::flatten(&design).expect("flatten");
+            let error = FloorGraph::build(&flat).expect_err("ambiguous FIFO");
+            assert!(
+                matches!(&error, GraphError::NameConflict { name: key, .. } if key == name),
+                "{error}"
+            );
+        }
     }
 
-    /// `sanitize_array_name` passes a malformed bracket expression through, so
-    /// the emitted `{name}_fifo` instance would carry characters no Verilog
-    /// identifier can. The XDC cell pattern sanitizes as an identifier and
-    /// would then match nothing; reject the design instead.
     #[test]
     fn stream_name_that_cannot_become_an_identifier_fails_closed() {
-        let design = vadd_with_fifo("q[bad]");
-        let flat = tapa_ir::flatten(&design).expect("flatten");
+        // Brackets survive array sanitization when the index is not numeric.
+        let flat = tapa_ir::flatten(&vadd_with_fifo("q[bad]")).expect("flatten");
         let error = FloorGraph::build(&flat).expect_err("unrepresentable stream name");
         assert!(
             matches!(
-                error,
-                GraphError::UnrepresentableStreamName { ref rtl, .. } if !rtl.contains('[')
-                    || rtl.contains(']')
+                &error,
+                GraphError::UnrepresentableStreamName { fifo, rtl }
+                    if fifo == "q[bad]_VecAdd" && rtl == "q[bad]_VecAdd_fifo"
             ),
-            "got {error}",
+            "{error}"
         );
         assert!(error.to_string().contains("legal identifier"), "{error}");
-    }
-
-    #[test]
-    fn fifo_rtl_name_collision_with_task_name_fails_closed() {
-        // A task `fifo_VecAdd_fifo` would be claimed by stream `fifo_VecAdd`'s
-        // emitted `{sanitized}_fifo` hierarchy.
-        let mut design = vadd_graph();
-        design
-            .tasks
-            .get_mut("VecAdd")
-            .unwrap()
-            .tasks
-            .get_mut("A")
-            .unwrap()[0]
-            .name = Some("fifo_VecAdd_fifo".into());
-        design.validate().expect("named producer");
-        let flat = tapa_ir::flatten(&design).expect("flatten");
-        let error = FloorGraph::build(&flat).expect_err("task name fifo_VecAdd_fifo must fail");
-        assert!(
-            matches!(error, GraphError::NameConflict { .. }),
-            "got {error}"
-        );
     }
 
     #[test]
