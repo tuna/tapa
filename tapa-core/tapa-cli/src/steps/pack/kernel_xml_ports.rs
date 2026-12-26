@@ -198,7 +198,7 @@ pub(super) fn ring_register_ports(
         .iter()
         .find(|(name, _)| declared.len() > 1 && *name == slave)
         .map_or(control_s_axi, |(_, body)| *body);
-    let offsets = tapa_protocol::control_register_bindings(body, &names);
+    let offsets = tapa_protocol::try_control_register_bindings(body, &names)?;
     let mut out = Vec::new();
     for register in registers {
         let offset = offsets
@@ -261,8 +261,14 @@ mod tests {
             ADDR_Q_KERNEL_FRAMES_DATA_0 = 6'h2c,
             ADDR_Q_RING_SHAPE_DATA_0    = 6'h34;
             endmodule";
+        let rings = [ring];
         let registers =
-            ring_register_ports(&[ring], &ports, &args, "Top_control_s_axi", slave).unwrap();
+            |slave| ring_register_ports(&rings, &ports, &args, "Top_control_s_axi", slave);
+        let unresolved = slave.replace("6'h24", "6'h20 + STEP");
+        assert!(registers(&unresolved)
+            .unwrap_err()
+            .contains("ADDR_Q_HOST_FRAMES_R_DATA_0"));
+        let registers = registers(slave).unwrap();
         assert_eq!(registers[0].name, "q_host_frames");
         assert_eq!(
             registers[0].category,

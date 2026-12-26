@@ -340,3 +340,4 @@ pub const fn tapa_protocol::stream_ports(bool) -> &'static [tapa_protocol::Strea
 pub fn tapa_protocol::stream_signals<'a>(impl core::convert::AsRef<str> + 'a, &'a [tapa_protocol::StreamPort]) -> impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::StreamPort)> + 'a
 pub fn tapa_protocol::task_handshake() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
 pub fn tapa_protocol::template_stream_names(&str, usize, usize) -> (alloc::string::String, alloc::string::String)
+pub fn tapa_protocol::try_control_register_bindings(&str, &[alloc::string::String]) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>, alloc::string::String>

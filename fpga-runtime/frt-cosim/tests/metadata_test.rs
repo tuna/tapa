@@ -516,21 +516,26 @@ fn archive_dispatch_respects_metadata_paths() {
 fn control_registers_follow_the_simulated_module() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vadd.xo");
-    let load = |top: &str, other: &str| {
+    let load = |top: &str, other: &str, declaration: &str| {
+        let slave = format!(
+            r"module Unused;
+                localparam ADDR_N_0 = 8'h24;
+                localparam ADDR_HELPER_0 = OTHER;
+              endmodule
+              module /* endmodule */ \Actual ;
+                // 0x10 : Data signal of n
+                if (1) localparam ADDR_N_0 = 8'h10;
+                initial begin : helper localparam ADDR_N_0 = 8'h10; end
+                localparam ADDR_N_OFFSET_DATA_0 = 8'h10;
+                {declaration}
+              endmodule"
+        );
         write_archive(
             &path,
             &[
                 ("kernel.xml", KERNEL_XML),
                 ("top.v", top),
-                (
-                    "s_axi_control.v",
-                    r"module Unused;
-                        localparam ADDR_N_0 = 8'h24;
-                      endmodule
-                      module /* endmodule */ \Actual ;
-                        localparam ADDR_N_0 = 8'h10;
-                      endmodule",
-                ),
+                ("s_axi_control.v", &slave),
                 (
                     other,
                     "module Helper;\nlocalparam ADDR_N_0 = 8'h20;\nendmodule",
@@ -541,12 +546,29 @@ fn control_registers_follow_the_simulated_module() {
     };
     let top = "module Child; Helper h(); endmodule
              module vadd; /* Helper h(); */ Actual #(.W(8)) u(); endmodule";
-    assert_eq!(load(top, "vadd_control_s_axi.v").unwrap(), 0x10);
-    assert_eq!(load("", "vadd_control_s_axi.v").unwrap(), 0x20);
-    let error = load("", "child_control_s_axi.v").unwrap_err();
+    let other = "vadd_control_s_axi.v";
+    let literal = "localparam ADDR_N_0 = 8'h10;";
+    assert_eq!(load(top, other, literal).unwrap(), 0x10);
+    assert_eq!(load("", other, literal).unwrap(), 0x20);
+    let error = load("", "child_control_s_axi.v", literal).unwrap_err();
     assert!(error
         .to_string()
         .contains("ambiguous control register maps"));
+
+    // A prefix, comment or the N_OFFSET alias would all give 0x10.
+    let group = "localparam [7:0] ADDR_A_DATA_0=8'h24, ADDR_N_DATA_0=8'h10 + 12;";
+    assert_eq!(load(top, other, group).unwrap(), 0x1c);
+    for declaration in [
+        "localparam ADDR_N_0 = 8'h10 + displacement;",
+        "localparam [3:0] ADDR_N_0 = 8'h1c;",
+        "localparam ADDR_N_DATA_0 = 8'h1c, ADDR_N_0 = 8'h10;",
+    ] {
+        let error = load(top, other, declaration).unwrap_err().to_string();
+        assert!(
+            error.contains("s_axi_control.v") && error.contains("ADDR_N_0"),
+            "{error}"
+        );
+    }
 }
 
 /// HLS emits distinct registers even when folding case would bind two

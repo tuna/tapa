@@ -405,22 +405,31 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
             .filter(|_| shared && matched.next().is_none())
             .map_or(text.as_str(), |(_, body)| *body);
         let rank = (first.is_some(), first.is_none() && file == expected);
-        maps.push((
-            rank,
-            file,
-            tapa_protocol::control_register_bindings(scope, &logical),
-        ));
+        // A helper's uncertain map is irrelevant when the top selects
+        // a different slave. Direct HLS pins need no register map.
+        let bindings = if spec.mode == Mode::Hls {
+            Ok(tapa_protocol::control_register_bindings(scope, &logical))
+        } else {
+            tapa_protocol::try_control_register_bindings(scope, &logical)
+                .map_err(|message| format!("{file:?}: {message}"))
+        };
+        maps.push((rank, file, bindings));
     }
     maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));
     let Some((rank, file, registers)) = maps.pop() else {
         return Ok(HashMap::new());
     };
-    if let Some((_, other, _)) = maps
+    if let Some((_, other, map)) = maps
         .iter()
         .find(|(priority, _, map)| *priority == rank && *map != registers)
     {
+        let reason = registers
+            .as_ref()
+            .and(map.as_ref())
+            .err()
+            .map_or_else(String::new, |message| format!(" ({message})"));
         return Err(CosimError::Metadata(format!(
-            "ambiguous control register maps for kernel {:?} in {other:?} and {file:?}",
+            "ambiguous control register maps for kernel {:?} in {other:?} and {file:?}{reason}",
             spec.top_name
         )));
     }
@@ -431,7 +440,10 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
     // Only what both state is compared: a stream has no register, a foreign
     // `kernel.xml` may give no offsets, and a hand-written slave may not name
     // every argument.
-    let registers = registers.into_iter().collect();
+    let registers = registers
+        .map_err(CosimError::Metadata)?
+        .into_iter()
+        .collect();
     {
         let lookup = register_lookup(&registers);
         for (arg, control) in args.into_iter().zip(logical) {

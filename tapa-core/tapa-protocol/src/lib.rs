@@ -369,47 +369,77 @@ pub fn kernel_port_index<'a, P: Copy + Eq>(
 /// an `ADDR_<NAME>_DATA_0 = 6'h10,` line per register, Vitis HLS 2020 (and
 /// hand-written slaves) `localparam ADDR_<NAME>_0 = 8'h10;`. A slave with
 /// neither falls back to the `// 0x10 : Data signal of <name>` comments.
+/// An uncertain low word invalidates the map. Use
+/// [`try_control_register_bindings`] to diagnose that register.
 #[must_use]
 pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
-    let params = verilog.lines().filter_map(|line| {
-        let line = line.trim_start();
-        let rest = line.strip_prefix("localparam").unwrap_or(line).trim_start();
-        let (prefix, rest) = rest.split_at_checked("addr_".len())?;
-        if !prefix.eq_ignore_ascii_case("addr_") {
-            return None;
-        }
-        let (name, value) = rest.split_once('=')?;
-        let name = name.trim_end().strip_suffix("_0")?;
-        let name = match name.rsplit_once('_') {
-            Some((base, tag)) if tag.eq_ignore_ascii_case("data") => base,
-            _ => name,
-        };
-        let (_, hex) = value.split_once(['h', 'H'])?;
-        let (digits, _) = verilog::tokens(hex, |c| !c.is_ascii_hexdigit() && c != '_').next()?;
-        let offset = u32::from_str_radix(&verilog::digits(digits), 16).ok()?;
-        Some((name, offset))
-    });
-    // The first matching entry describes the low word of a wide argument.
-    let mut params = params.peekable();
-    let comments = params.peek().is_none().then(|| register_comments(verilog));
-    let mut map = BTreeMap::new();
-    for (name, offset) in params.chain(comments.into_iter().flatten()) {
-        map.entry(name.to_lowercase()).or_insert(offset);
+    register_offsets(verilog).unwrap_or_default()
+}
+
+fn register_name(word: &str) -> Option<&str> {
+    let (prefix, rest) = word.split_at_checked("addr_".len())?;
+    if !prefix.eq_ignore_ascii_case("addr_") {
+        return None;
     }
-    map
+    let name = rest.strip_suffix("_0")?;
+    Some(match name.rsplit_once('_') {
+        Some((base, tag)) if tag.eq_ignore_ascii_case("data") => base,
+        _ => name,
+    })
+}
+
+fn register_offsets(verilog: &str) -> Result<BTreeMap<String, u32>, String> {
+    let unresolved = |word: &str| format!("cannot resolve address of control register `{word}`");
+    let mut map = BTreeMap::new();
+    let mut conditional = Vec::new();
+    for declaration in verilog::register_values(verilog) {
+        let (word, value) = match declaration {
+            verilog::Parameter::Conditional(word) => {
+                conditional.push(word);
+                continue;
+            }
+            verilog::Parameter::Declared(word, value) => (word, value),
+        };
+        let Some(name) = register_name(word) else {
+            continue;
+        };
+        let offset = value.ok_or_else(|| unresolved(word))?;
+        if let Some(prev) = map
+            .insert(name.to_lowercase(), offset)
+            .filter(|&prev| prev != offset)
+        {
+            return Err(format!(
+                "conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"
+            ));
+        }
+    }
+    for word in conditional {
+        if register_name(word).is_some_and(|name| !map.contains_key(&name.to_lowercase())) {
+            return Err(unresolved(word));
+        }
+    }
+    if map.is_empty() {
+        for (name, offset) in register_comments(verilog) {
+            map.entry(name.to_lowercase()).or_insert(offset);
+        }
+    }
+    Ok(map)
 }
 
 fn register_comments(verilog: &str) -> impl Iterator<Item = (&str, u32)> {
-    verilog.lines().filter_map(|line| {
-        let (_, line) = line.split_once("0x")?;
-        let (offset, label) = line.split_once(':')?;
-        let name = label
-            .trim()
-            .strip_prefix("Data signal of")?
-            .split_whitespace()
-            .next()?;
-        Some((name, u32::from_str_radix(offset.trim(), 16).ok()?))
-    })
+    verilog::words(verilog)
+        .filter(|(word, _)| word.starts_with("//") || word.starts_with("/*"))
+        .flat_map(|(comment, _)| comment.lines())
+        .filter_map(|line| {
+            let (_, line) = line.split_once("0x")?;
+            let (offset, label) = line.split_once(':')?;
+            let name = label
+                .trim()
+                .strip_prefix("Data signal of")?
+                .split_whitespace()
+                .next()?;
+            Some((name, u32::from_str_radix(offset.trim(), 16).ok()?))
+        })
 }
 
 /// Group possible aliases, including a numbered name like `q_r1`
@@ -453,12 +483,24 @@ fn hls_alias(expected: &str, physical: &str) -> bool {
 ///
 /// Pass scalar names and memory address pins in declaration order. The
 /// result retains lowercase register names for handwritten slaves and
-/// includes the exact logical names for HLS-renamed arguments.
+/// includes the exact logical names for HLS-renamed arguments. An
+/// uncertain map returns no bindings.
 pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<String, u32> {
-    let mut map = control_register_offsets(verilog);
+    try_control_register_bindings(verilog, names).unwrap_or_default()
+}
+
+/// Resolve [`control_register_bindings`] or identify the low-word
+/// declaration whose address is unresolved or conflicts with another
+/// spelling. Partial maps could bind a caller to the wrong HLS alias.
+pub fn try_control_register_bindings(
+    verilog: &str,
+    names: &[String],
+) -> Result<BTreeMap<String, u32>, String> {
+    let mut map = register_offsets(verilog)?;
     if names.is_empty() || map.is_empty() {
-        return map;
+        return Ok(map);
     }
+
     let mut physical: Vec<_> = map
         .iter()
         .map(|(name, &offset)| (offset, name, None))
@@ -505,7 +547,7 @@ pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<St
         })
         .collect();
     map.extend(bindings);
-    map
+    Ok(map)
 }
 
 pub const M_AXI_PREFIX: &str = "m_axi_";

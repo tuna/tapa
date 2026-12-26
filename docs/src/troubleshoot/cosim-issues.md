@@ -76,6 +76,17 @@ someone edits `kernel.xml` by hand. Rebuild the `.xo` with the current
 
 ---
 
+## `cannot resolve address of control register ...`
+
+Check the named low word in the selected control slave. For a handwritten
+slave, give it a module-level `localparam` with a literal byte offset such
+as `localparam ADDR_N_DATA_0 = 8'h1c;`. Check the size of both the literal
+and its declared type. For example, `[3:0]` cannot hold byte offset 28.
+If the reader reports conflicting addresses, check that `ADDR_N_0` and
+`ADDR_N_DATA_0` agree. A comment cannot override a named declaration.
+
+---
+
 ## `ambiguous control register maps for kernel ...`
 
 A package can include control slaves for helper modules. Fast cosim
