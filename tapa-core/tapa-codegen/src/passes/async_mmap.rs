@@ -281,61 +281,60 @@ impl Bridge {
         mut wire: impl FnMut(AxiChannel, &FifoChannel<'_>),
     ) -> Option<Self> {
         let fifos = module.async_fifos.get_or_init(|| fifo_members(module));
-        let primary_width = |group: &FifoChannel<'_>| module.pin_width(&group.pins[0][0]?.name);
-        let read = fifos.get(&(port, ReadAddress)).and_then(primary_width);
-        let write = fifos.get(&(port, WriteAddress)).and_then(primary_width);
-        // Both pipelines in async_mmap.v share a request format. Keep
-        // that width on an opaque pin whose own format is unknown.
-        let request_width = read.max(write).unwrap_or(AXI_ADDR_WIDTH);
-        let mut channels = BTreeMap::new();
-        let mut enabled = EnabledAxiDirections::default();
-        for channel in fifo_channels() {
-            let Some(group) = fifos.get(&(port, channel)) else {
-                continue;
-            };
+        let width = |channel| {
+            let primary = fifos.get(&(port, channel))?.pins[0][0]?;
+            module.pin_width(&primary.name)
+        };
+        let channels = fifo_channels().filter_map(|channel| {
+            let group = fifos.get(&(port, channel))?;
             // Even an otherwise absent channel can have an unused peek pin.
             wire(channel, group);
-            if !group.present {
-                continue;
-            }
+            group.present.then_some((channel, group.idle != Some(true)))
+        });
+        let bridge = Self::new(data_width, AXI_ADDR_WIDTH, channels, width);
+        (!bridge.channels.is_empty()).then_some(bridge)
+    }
+
+    pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
+        let channels = if read { &READ[..] } else { &WRITE[..] };
+        let active = channels.iter().map(|&channel| (channel, true));
+        Self::new(data_width, request_width, active, |_| None)
+    }
+
+    /// Ring movers use the same token widths as leaves without HLS padding.
+    fn new(
+        data_width: u32,
+        default_request_width: u32,
+        present: impl Iterator<Item = (AxiChannel, bool)>,
+        measured: impl Fn(AxiChannel) -> Option<u32>,
+    ) -> Self {
+        // Both pipelines share a request format. An opaque address inherits
+        // the width of its peer.
+        let read = measured(ReadAddress);
+        let write = measured(WriteAddress);
+        let request_width = read.max(write).unwrap_or(default_request_width);
+        let mut enabled = EnabledAxiDirections::default();
+        let mut channels = BTreeMap::new();
+        for (channel, active) in present {
             let width = match channel {
                 ReadAddress => read.unwrap_or(request_width),
                 WriteAddress => write.unwrap_or(request_width),
                 ReadData => data_width,
                 WriteData => data_width
-                    .checked_add(token_padding(primary_width(group), data_width))
+                    .checked_add(token_padding(measured(channel), data_width))
                     .expect("validated data FIFO width"),
                 WriteResponse => u8::BITS,
             };
             channels.insert(channel, width);
             if READ.contains(&channel) {
-                enabled.read |= group.idle != Some(true);
+                enabled.read |= active;
             } else {
-                enabled.write |= group.idle != Some(true);
+                enabled.write |= active;
             }
         }
-
-        (!channels.is_empty()).then_some(Self {
+        Self {
             channels,
             enabled,
-            data_width,
-            request_width,
-        })
-    }
-
-    pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
-        Self {
-            channels: if read {
-                [(ReadAddress, request_width), (ReadData, data_width)].into()
-            } else {
-                [
-                    (WriteAddress, request_width),
-                    (WriteData, data_width + 1),
-                    (WriteResponse, u8::BITS),
-                ]
-                .into()
-            },
-            enabled: EnabledAxiDirections { read, write: !read },
             data_width,
             request_width,
         }
