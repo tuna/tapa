@@ -10,9 +10,9 @@ use camino::Utf8PathBuf;
 use tapa_ir::ClockPeriod;
 use typed_builder::TypedBuilder;
 
+use self::report::{csynth_report_path, normalized_report, parse_csynth_xml, CsynthReport};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
-use crate::tools::hls::report::{normalize_hls_report_text, parse_csynth_xml, CsynthReport};
 
 pub mod report;
 
@@ -130,9 +130,9 @@ fn normalize_staged_reports(files: &[Utf8PathBuf]) -> std::io::Result<()> {
         }
         let bytes = fs_err::read(path)?;
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            let normalized = normalize_hls_report_text(text);
+            let normalized = normalized_report(text);
             if normalized != text {
-                fs_err::write(path, normalized)?;
+                fs_err::write(path, normalized.as_bytes())?;
             }
         }
     }
@@ -155,11 +155,11 @@ fn harvest_and_stage(
     let syn_abs = stage_dir.join(&syn_rel);
     let reports = syn_abs.join("report");
     let hdl = syn_abs.join("verilog");
-    let report_xml = crate::tools::hls::report::csynth_report_path(&reports, &job.top_name);
-    let bytes = fs_err::read(&report_xml).map_err(|_| {
-        XilinxError::HlsReportParse(format!("missing csynth.xml at {}", report_xml.as_str()))
-    })?;
+    let xml = csynth_report_path(&reports, &job.top_name);
+    let bytes = fs_err::read(&xml)
+        .map_err(|_| XilinxError::HlsReportParse(format!("missing csynth.xml at {xml}")))?;
     let csynth = parse_csynth_xml(&bytes)?;
+    drop(bytes);
     if !has_verilog(&hdl)? {
         return Err(XilinxError::ToolFailure {
             program: "vitis_hls".into(),

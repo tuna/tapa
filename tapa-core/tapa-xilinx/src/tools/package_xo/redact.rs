@@ -12,11 +12,11 @@ use zip::write::SimpleFileOptions;
 
 use crate::error::{Result, XilinxError};
 
-fn redact_rpt(text: &str) -> String {
-    let report = crate::tools::hls::report::normalize_hls_report_text(text);
+fn redact_rpt(text: &str) -> Cow<'_, str> {
+    let report = crate::tools::hls::report::normalized_report(text);
     match redact_cpp_paths(&report) {
         Cow::Borrowed(_) => report,
-        Cow::Owned(redacted) => redacted,
+        Cow::Owned(redacted) => redacted.into(),
     }
 }
 
@@ -238,11 +238,11 @@ fn write_entry(
     let text = || std::str::from_utf8(&bytes).ok();
     let normalized = match name.rsplit_once('.') {
         Some((_, "rpt")) => text().map(redact_rpt),
-        Some((_, "xml")) => text().map(redact_xml_payload),
+        Some((_, "xml")) => text().map(redact_xml_payload).map(Cow::Owned),
         _ => None,
     };
     writer.start_file(name, opts.unix_permissions(mode))?;
-    writer.write_all(normalized.as_ref().map_or(&bytes, String::as_bytes))?;
+    writer.write_all(normalized.as_deref().map_or(&bytes, str::as_bytes))?;
     Ok(())
 }
 
