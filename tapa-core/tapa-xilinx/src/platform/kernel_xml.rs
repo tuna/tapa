@@ -118,14 +118,13 @@ pub(crate) struct KernelAbi<'a> {
     name: &'a str,
     control_range: Option<u128>,
     args: Vec<XmlArg<'a>>,
-    interfaces: Vec<usize>,
 }
 
 struct XmlArg<'a> {
     source: &'a KernelXmlPort,
-    id: usize,
     port: Cow<'a, str>,
-    axis: Option<(&'static str, u32)>,
+    // Only the first argument on a bus declares the physical interface.
+    interface_width: Option<u32>,
     size_bytes: u64,
     offset_bytes: u64,
     host_size_bytes: u64,
@@ -134,6 +133,14 @@ struct XmlArg<'a> {
 impl XmlArg<'_> {
     fn is_mmap(&self) -> bool {
         self.source.category == PortCategory::MAxi
+    }
+
+    fn stream_mode(&self) -> Option<&'static str> {
+        match self.source.category {
+            PortCategory::IStream => Some("read_only"),
+            PortCategory::OStream => Some("write_only"),
+            _ => None,
+        }
     }
 
     fn register_words<'a>(&self, label: &'a str) -> impl Iterator<Item = (String, u64)> + 'a {
@@ -168,18 +175,17 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
         next += register_span(size);
         offset
     };
-    for (id, source) in kernel.ports.iter().enumerate() {
-        let mut axis = None;
+    for source in &kernel.ports {
         let width = u64::from(source.width);
-        let (size_bytes, host_size_bytes, offset_bytes) = match source.category {
+        let (size_bytes, host_size_bytes, offset_bytes, interface_width) = match source.category {
             PortCategory::Scalar => {
                 // HLS gives an 80-bit scalar three data words, but its host
                 // object occupies a power of two bytes (16 for tapa::u<80>).
                 let host_size = width.div_ceil(8).max(1).next_power_of_two();
                 let size = width.div_ceil(32).max(1) * 4;
-                (size, host_size, allocate(size))
+                (size, host_size, allocate(size), None)
             }
-            PortCategory::MAxi => (8, 8, allocate(8)),
+            PortCategory::MAxi => (8, 8, allocate(8), Some(source.width)),
             PortCategory::Register { offset } => {
                 let host_size = width / 8;
                 let size = host_size.max(4);
@@ -189,29 +195,22 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
                         source.name
                     )));
                 }
-                (size, host_size, offset)
+                (size, host_size, offset, None)
             }
             PortCategory::IStream | PortCategory::OStream => {
-                let mode = if source.category == PortCategory::IStream {
-                    "read_only"
-                } else {
-                    "write_only"
-                };
                 let data_width = axis_data_width(source.width).ok_or_else(|| {
                     XilinxError::KernelXml(format!(
                         "byte-aligned AXI4-Stream width for `{}` ({} bits) exceeds u32",
                         source.name, source.width
                     ))
                 })?;
-                axis = Some((mode, data_width));
-                (8, 8, 0)
+                (8, 8, 0, Some(data_width))
             }
         };
         args.push(XmlArg {
             source,
-            id,
             port: source.compiled_port(),
-            axis,
+            interface_width,
             size_bytes,
             offset_bytes,
             host_size_bytes,
@@ -221,7 +220,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     // reserved word still have to fit in the XML range.
     let control_range = args
         .iter()
-        .filter(|arg| arg.axis.is_none())
+        .filter(|arg| arg.stream_mode().is_none())
         .map(|arg| u128::from(arg.offset_bytes) + u128::from(register_span(arg.size_bytes)))
         .max()
         .map(|bytes| bytes.max(0x1000));
@@ -229,43 +228,44 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     // Shared masters have separate address registers, but two streams
     // cannot share a single ready/valid handshake.
     let mut owners = HashMap::new();
-    let mut interfaces = Vec::new();
-    for arg in args
-        .iter()
-        .filter(|arg| arg.axis.is_some() || arg.is_mmap())
-    {
+    for (id, arg) in args.iter_mut().enumerate() {
+        if arg.interface_width.is_none() {
+            continue;
+        }
         if control_range.is_some() && arg.port == S_AXI_NAME {
             return Err(XilinxError::KernelXml(format!(
                 "stream argument {} `{}` shadows control port `{S_AXI_NAME}`",
-                arg.id, arg.source.name
+                id, arg.source.name
             )));
         }
         // Shared masters inherit the first declaration. A conflicting stream
         // names the immediately preceding binding in its diagnostic.
-        let (first, previous) = owners.entry(arg.port.as_ref()).or_insert((arg, arg));
-        if first.id == arg.id {
-            interfaces.push(arg.id);
-        } else if first.is_mmap() && arg.is_mmap() {
-            first.source.check_alias(arg.source)?;
-            *previous = arg;
-        } else {
+        let (first, previous) = owners.entry(arg.port.as_ref()).or_insert((arg.source, id));
+        if *previous == id {
+            continue;
+        }
+        if first.category != PortCategory::MAxi || !arg.is_mmap() {
             return Err(XilinxError::KernelXml(format!(
                 "physical port `{}` is bound to argument {} `{}` and argument {} `{}`; an AXI stream has one binding",
-                arg.port, previous.id, previous.source.name, arg.id, arg.source.name
+                arg.port, previous, kernel.ports[*previous].name, id, arg.source.name
             )));
         }
+        first.check_alias(arg.source)?;
+        *previous = id;
+        arg.interface_width = None;
     }
     Ok(KernelAbi {
         name: &kernel.top_name,
         control_range,
         args,
-        interfaces,
     })
 }
 
 impl KernelAbi<'_> {
-    fn interfaces(&self) -> impl Iterator<Item = &XmlArg<'_>> {
-        self.interfaces.iter().map(|&id| &self.args[id])
+    fn interfaces(&self) -> impl Iterator<Item = (&XmlArg<'_>, u32)> {
+        self.args
+            .iter()
+            .filter_map(|arg| arg.interface_width.map(|width| (arg, width)))
     }
 
     pub(crate) fn xml(&self) -> Result<String> {
@@ -315,25 +315,25 @@ impl KernelAbi<'_> {
     /// Preserve the physical memory label when a scalar and lane coincide.
     pub(crate) fn slash_abi(&self) -> Result<SlashAbi<'_>> {
         let mut owners = HashMap::new();
-        for arg in &self.args {
-            if arg.axis.is_some() || !matches!(arg.size_bytes, 4 | 8) {
+        for (id, arg) in self.args.iter().enumerate() {
+            if arg.stream_mode().is_some() || !matches!(arg.size_bytes, 4 | 8) {
                 return Err(XilinxError::KernelXml(
                     "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
                      scalar and mmap arguments"
                         .into(),
                 ));
             }
-            let owner = owners.entry(arg.source.name.as_str()).or_insert(arg.id);
+            let owner = owners.entry(arg.source.name.as_str()).or_insert(id);
             if arg.is_mmap() {
-                *owner = arg.id;
+                *owner = id;
             }
         }
         let mut args = Vec::with_capacity(self.args.len());
-        for arg in &self.args {
+        for (id, arg) in self.args.iter().enumerate() {
             let name = arg.source.name.as_str();
             let mut label = Cow::Borrowed(name);
-            if owners[name] != arg.id {
-                label = format!("tapa_arg_{}", arg.id).into();
+            if owners[name] != id {
+                label = format!("tapa_arg_{id}").into();
                 while owners.contains_key(label.as_ref()) {
                     label.to_mut().push('_');
                 }
@@ -380,7 +380,7 @@ fn serialize_args<S: serde::Serializer>(
         },
     }
 
-    serializer.collect_map(args.iter().map(|(arg, label)| {
+    serializer.collect_map(args.iter().enumerate().map(|(index, (arg, label))| {
         let mut hw_refs = Vec::new();
         for (name, _) in arg.register_words(label) {
             hw_refs.push(Reference::Register {
@@ -395,7 +395,7 @@ fn serialize_args<S: serde::Serializer>(
             });
         }
         let entry = Argument {
-            index: arg.id,
+            index,
             src_type: &arg.source.ctype,
             src_size: arg.host_size_bytes * 8,
             hw_refs,
