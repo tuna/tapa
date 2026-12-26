@@ -26,12 +26,35 @@ namespace tapa::cc {
 
 namespace {
 
+// Share one instantiation of Clang's iterative visitor. Its statement
+// queue keeps deeply nested expressions off the C++ call stack.
 // Visit explicit arguments by formal position, including constructors.
 // Initializers are part of a constructor's execution, ahead of its body.
-template <typename Visitor>
-class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
+class CallVisitor : public clang::RecursiveASTVisitor<CallVisitor> {
  public:
   using Args = llvm::ArrayRef<clang::Expr*>;
+
+  virtual ~CallVisitor() = default;
+  virtual void Follow(const clang::FunctionDecl*, Args) = 0;
+  virtual void EnterBody(const clang::FunctionDecl*) {}
+  virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) = 0;
+  virtual bool VisitVarDecl(clang::VarDecl*) = 0;
+  virtual bool VisitDeclRefExpr(clang::DeclRefExpr*) { return true; }
+  virtual bool TraverseMemberExpr(clang::MemberExpr* member,
+                                  DataRecursionQueue* queue = nullptr) {
+    return RecursiveASTVisitor::TraverseMemberExpr(member, queue);
+  }
+  virtual bool TraverseIfStmt(clang::IfStmt* stmt,
+                              DataRecursionQueue* queue = nullptr) {
+    return RecursiveASTVisitor::TraverseIfStmt(stmt, queue);
+  }
+
+  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
+    const auto* method = call->getMethodDecl();
+    if (method && method->getDeclName().isIdentifier())
+      MemberCall(call, method->getName());
+    return true;
+  }
 
   bool VisitCallExpr(clang::CallExpr* call) {
     const auto* callee = call->getDirectCallee();
@@ -43,13 +66,12 @@ class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
     if (llvm::isa<clang::CXXOperatorCallExpr>(call) && method &&
         method->isImplicitObjectMemberFunction())
       args = args.drop_front();
-    this->getDerived().Follow(callee, args);
+    Follow(callee, args);
     return true;
   }
 
   bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) {
-    this->getDerived().Follow(call->getConstructor(),
-                              {call->getArgs(), call->getNumArgs()});
+    Follow(call->getConstructor(), {call->getArgs(), call->getNumArgs()});
     return true;
   }
 
@@ -60,18 +82,15 @@ class CallVisitor : public clang::RecursiveASTVisitor<Visitor> {
     if (func->hasBody(def)) work_.push_back(def);
   }
 
-  void EnterBody(const clang::FunctionDecl*) {}
-
   void TraverseBodies() {
     while (!work_.empty()) {
       const auto* def = work_.front();
       work_.pop_front();
-      this->getDerived().EnterBody(def);
+      EnterBody(def);
       if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
-        for (const auto* init : ctor->inits())
-          this->TraverseStmt(init->getInit());
+        for (const auto* init : ctor->inits()) TraverseStmt(init->getInit());
       }
-      this->TraverseStmt(def->getBody());
+      TraverseStmt(def->getBody());
     }
   }
 
@@ -99,7 +118,7 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 // The AI Engine compiler inlines callees and constructors into the kernel.
 // Check stream operations and count local storage once per definition.
 // Only the kernel's formal memory ports can name PL movers.
-class KernelVisitor : public CallVisitor<KernelVisitor> {
+class KernelVisitor final : public CallVisitor {
  public:
   KernelVisitor(const clang::FunctionDecl* def, const TaskModel& task)
       : def_(def), task_(task), ctx_(def->getASTContext()) {}
@@ -120,29 +139,23 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
     return true;
   }
 
-  void Follow(const clang::FunctionDecl* callee, Args = {}) {
+  void Follow(const clang::FunctionDecl* callee, Args = {}) override {
     if (callee && visited_.insert(callee->getCanonicalDecl()).second)
       QueueBody(callee);
   }
 
-  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-    if (!replay_.empty()) return true;
+  void MemberCall(clang::CXXMemberCallExpr* call, llvm::StringRef op) override {
+    if (!replay_.empty()) return;
     const auto* object = call->getImplicitObjectArgument();
-    const auto* method = call->getMethodDecl();
-    if (!object || !method || !method->getDeclName().isIdentifier())
-      return true;
-    const auto kind = ClassifyTapaType(object->getType());
-    if (!IsStream(kind)) return true;
-    const auto op = method->getName();
+    if (!object || !IsStream(ClassifyTapaType(object->getType()))) return;
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs())) {
       ErrorAt(ctx_, call->getExprLoc(),
               "'%0' in AI Engine task '%1' has no AI Engine form: %2")
           << op << task_.name << problem;
     }
-    return true;
   }
 
-  bool VisitVarDecl(clang::VarDecl* var) {
+  bool VisitVarDecl(clang::VarDecl* var) override {
     const clang::QualType type = var->getType();
     // Clang visits a lambda both at its definition and through operator().
     // Only concrete declarations occupy storage, once per specialization.
@@ -159,7 +172,7 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
   // A recognized field consumes its direct reference to the port.
   // Every other use can hand the full interface to a helper.
   bool TraverseMemberExpr(clang::MemberExpr* member,
-                          DataRecursionQueue* queue = nullptr) {
+                          DataRecursionQueue* queue) override {
     const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(
         member->getBase()->IgnoreParenImpCasts());
     if (auto* use = Memory(ref)) {
@@ -171,10 +184,10 @@ class KernelVisitor : public CallVisitor<KernelVisitor> {
         return true;
       }
     }
-    return CallVisitor<KernelVisitor>::TraverseMemberExpr(member, queue);
+    return CallVisitor::TraverseMemberExpr(member, queue);
   }
 
-  bool VisitDeclRefExpr(clang::DeclRefExpr* ref) {
+  bool VisitDeclRefExpr(clang::DeclRefExpr* ref) override {
     if (auto* use = Memory(ref)) {
       // A reference to the whole interface may use every channel in a helper.
       use->active = {true, true};
@@ -275,7 +288,7 @@ void ProgramBuilder::FillAieTask(Function& task,
 }
 
 void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
-  struct Visitor : CallVisitor<Visitor> {
+  struct Visitor final : CallVisitor {
     Visitor(StreamCloses& graph, clang::ASTContext& ctx)
         : graph(graph), ctx(ctx), names(ctx) {}
     StreamCloses& graph;
@@ -304,7 +317,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       return *it->second;
     }
 
-    void EnterBody(const clang::FunctionDecl* def) {
+    void EnterBody(const clang::FunctionDecl* def) override {
       current = &Bind(def);
       aliases.clear();
       for (const auto* param : def->parameters())
@@ -323,32 +336,28 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
 
     // A constexpr if still executes its initializer. Only a discarded
     // branch cannot close a stream or pass one to a helper.
-    bool TraverseIfStmt(clang::IfStmt* stmt) {
+    bool TraverseIfStmt(clang::IfStmt* stmt,
+                        DataRecursionQueue* queue) override {
       if (const auto active = stmt->getNondiscardedCase(ctx))
         return TraverseStmt(stmt->getInit()) &&
                TraverseStmt(stmt->getConditionVariableDeclStmt()) &&
                TraverseStmt(*active);
-      return CallVisitor<Visitor>::TraverseIfStmt(stmt);
+      return CallVisitor::TraverseIfStmt(stmt, queue);
     }
 
-    bool VisitVarDecl(clang::VarDecl* var) {
+    bool VisitVarDecl(clang::VarDecl* var) override {
       if (auto port = PortOf(var->getInit())) aliases[var] = *port;
       return true;
     }
 
-    bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) {
-      const auto* method = call->getMethodDecl();
-      if (method != nullptr && method->getDeclName().isIdentifier()) {
-        const auto op = method->getName();
-        if (op == "close" || op == "try_close") {
-          if (auto port = PortOf(call->getImplicitObjectArgument()))
-            graph.pending_.emplace_back(current, *port);
-        }
-      }
-      return true;
+    void MemberCall(clang::CXXMemberCallExpr* call,
+                    llvm::StringRef op) override {
+      if (op == "close" || op == "try_close")
+        if (auto port = PortOf(call->getImplicitObjectArgument()))
+          graph.pending_.emplace_back(current, *port);
     }
 
-    void Follow(const clang::FunctionDecl* callee, Args args) {
+    void Follow(const clang::FunctionDecl* callee, Args args) override {
       for (unsigned i = 0; i < callee->getNumParams() && i < args.size(); ++i)
         if (auto source = PortOf(args[i]))
           Bind(callee).callers[i].emplace_back(current, *source);
