@@ -70,22 +70,6 @@ class ufixed;
 
 namespace internal {
 
-constexpr int clamp(int64_t value, int lo, int hi) {
-  return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
-}
-
-// Whether any bit in [0, k] is set. Beyond the width the sign bit
-// repeats, so the full-width reduction already includes it.
-template <int W, bool S>
-inline bool any_up_to(const int_base<W, S>& x, int k) {
-  if (k < 0) return false;
-  if (k >= W - 1) return x.or_reduce();
-  for (int li = 0; li < k / 64; ++li) {
-    if (x.raw()[li]) return true;
-  }
-  return (x.raw()[k / 64] << (63 - k % 64)) != 0;
-}
-
 // Scale by 2^shift and round once. A negative shift already floors the
 // signed result. Nearest modes agree except on an exact half.
 template <int Wq, int Wm, bool Sm>
@@ -238,8 +222,8 @@ class fixed_base {
   }
 
   /// Round the scaled value once, to the destination precision.
-  double to_double() const { return to_floating<double>(); }
-  float to_float() const { return to_floating<float>(); }
+  double to_double() const { return internal::scaled_float<double, kScale>(V); }
+  float to_float() const { return internal::scaled_float<float, kScale>(V); }
   /// Truncated toward zero, like a C++ cast of the exact value -- and like
   /// the vendor's, which does the same whatever the type's own Q mode says.
   /// Except where the vendor's own result overflows, as hardware's does: a
@@ -304,28 +288,6 @@ class fixed_base {
     return fixed_base<fwidth + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
   }
   static constexpr int64_t kScale = int64_t{W} - I;
-
-  template <typename F>
-  F to_floating() const {
-    using format = std::numeric_limits<F>;
-    // The least subnormal unit sets a floor on the rounding position.
-    constexpr int64_t min_shift =
-        kScale + format::min_exponent - format::digits;
-    if constexpr (W <= 64 && min_shift <= 0) {
-      return std::ldexp(static_cast<F>(V), -kScale);
-    } else {
-      // A full-width integer can overflow before scaling. Keep just the
-      // significand and its rounding carry, then restore the binary point.
-      const u<W> magnitude(V.magnitude());
-      const int bits = internal::bit_width(magnitude.raw());
-      const int shift =
-          std::max(bits - format::digits, internal::clamp(min_shift, 0, W + 1));
-      const auto rounded =
-          internal::quantize<64>(magnitude, -shift, q_mode::rnd_conv);
-      const F result = std::ldexp(static_cast<F>(rounded), shift - kScale);
-      return S && V.negative() ? -result : result;
-    }
-  }
 
   template <int W2, bool S2>
   void assign_raw(const int_base<W2, S2>& src, int64_t scale = kScale) {

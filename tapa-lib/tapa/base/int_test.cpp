@@ -345,6 +345,15 @@ TEST(IntTest, FloatInterop) {
   EXPECT_DOUBLE_EQ(tapa::u<8>(100) * 2.0, 200.0);
   EXPECT_DOUBLE_EQ(1.5 + tapa::i<4>(2), 3.5);
   EXPECT_DOUBLE_EQ(tapa::u<100>(1).to_double() * 0, 0.0);
+
+  // Each value is one above a midpoint. Rounding through double or
+  // rounding the low limb first loses the deciding bit.
+  const tapa::u<61> x = (uint64_t{1} << 60) + (uint64_t{1} << 36) + 1;
+  EXPECT_EQ(x.to_float(), 0x1.000002p60f);
+  tapa::u<65> y = (uint64_t{1} << 63) + 2049;
+  y[64] = true;
+  EXPECT_EQ(y.to_double(), 0x1.8000000000001p64);
+  EXPECT_EQ((-y).to_double(), -0x1.8000000000001p64);
 }
 
 TEST(IntTest, WideArithmeticBeyond64) {

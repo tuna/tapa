@@ -221,6 +221,12 @@ TEST(FixedTest, RoundsOnceAtTheDestinationPrecision) {
   ufixed<1024, 0> fraction;
   fraction.V = -1;  // 1 - 2^-1024
   EXPECT_EQ(fraction.to_double(), 1.0);
+
+  // A subnormal rounds in units of 2^-149. Rounding the raw integer
+  // first would put this value exactly on a midpoint.
+  fixed<27, -125> tiny;
+  tiny.V = -((1 << 25) + 5);
+  EXPECT_EQ(tiny.to_float(), -0x1.000004p-127f);
 }
 
 TEST(FixedTest, RoundTripsThroughNative) {

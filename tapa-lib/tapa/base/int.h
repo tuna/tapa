@@ -264,6 +264,58 @@ inline limbs<W> shift_limbs(const A& x, uint32_t count, bool left) {
   return out;
 }
 
+constexpr int clamp(int64_t value, int lo, int hi) {
+  return value < lo ? lo : value > hi ? hi : static_cast<int>(value);
+}
+
+// Whether any bit in [0, k] is set. Beyond the width the sign bit
+// repeats, so the full-width reduction already includes it.
+template <int W, bool S>
+inline bool any_up_to(const int_base<W, S>& x, int k) {
+  if (k < 0) return false;
+  if (k >= W - 1) return x.or_reduce();
+  for (int li = 0; li < k / 64; ++li) {
+    if (x.raw()[li]) return true;
+  }
+  return (x.raw()[k / 64] << (63 - k % 64)) != 0;
+}
+
+// Write the value as a signed integer times a power of two. Keep a guard
+// bit and fold all lower bits into one sticky bit for the native cast.
+template <int W, bool S>
+inline std::pair<int64_t, int64_t> binary_parts(const int_base<W, S>& x,
+                                                int digits, int64_t min_shift) {
+  const u<W> magnitude(x.magnitude());
+  const int normal = bit_width(magnitude.raw()) - digits;
+  const int64_t shift = std::max<int64_t>(normal, min_shift) - 2;
+  limbs<64> top;
+  copy_bits(top, 0, 63, magnitude, shift);
+  const int64_t bits = top[0] | any_up_to(magnitude, clamp(shift - 1, -1, W));
+  return {S && x.negative() ? -bits : bits, shift};
+}
+
+template <typename F, int64_t Scale, int W, bool S>
+inline F scaled_float(const int_base<W, S>& x) {
+  constexpr int digits = std::numeric_limits<F>::digits;
+  // The least subnormal unit sets a floor on the rounding position.
+  constexpr int64_t min_shift =
+      Scale + std::numeric_limits<F>::min_exponent - digits;
+  if constexpr (W <= 64 && min_shift <= 0) {
+    const auto value = static_cast<F>(x);
+    return Scale == 0 ? value : std::ldexp(value, -Scale);
+  } else {
+    const auto [bits, shift] = binary_parts(x, digits, min_shift);
+    // A subnormal lacks the leading bit that sets the cast's precision.
+    // Supply it temporarily. Subtracting it after the cast is exact.
+    constexpr int64_t lead = int64_t{1} << (digits + 1);
+    const auto bias = min_shift > 0 && std::abs(bits) < lead ? lead : 0;
+    F result = static_cast<F>(bits < 0 ? bits - bias : bits + bias);
+    if (bias)
+      result = std::copysign(std::abs(result) - static_cast<F>(bias), result);
+    return std::ldexp(result, shift - Scale);
+  }
+}
+
 template <typename Op, int W, typename A, typename B>
 inline void bitwise_limbs(const A& a, const B& b, limbs<W>& out) {
   for (int li = 0; li < limbs<W>::count; ++li)
@@ -383,11 +435,8 @@ class int_base {
   uint64_t to_uint64() const {
     return static_cast<uint64_t>(operator RetType());
   }
-  float to_float() const { return static_cast<float>(to_double()); }
-  double to_double() const {
-    return S && negative() ? -magnitude().to_double_unsigned()
-                           : to_double_unsigned();
-  }
+  float to_float() const { return internal::scaled_float<float, 0>(*this); }
+  double to_double() const { return internal::scaled_float<double, 0>(*this); }
 
   // ── Slice and bit proxies ───────────────────────────────────────────
   // Mutable proxies bind only to lvalues (a proxy into a temporary would
@@ -599,13 +648,6 @@ class int_base {
     const int count = (n % W + W) % W;
     const u<W> bits(*this);  // a logical shift even for a signed value
     return *this = (bits >> count) | (bits << (W - count));
-  }
-
-  double to_double_unsigned() const {
-    double d = 0;
-    for (int li = storage::count - 1; li >= 0; --li)
-      d = d * 18446744073709551616.0 + v_[li];
-    return d;
   }
 };
 

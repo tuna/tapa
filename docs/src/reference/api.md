@@ -639,8 +639,15 @@ Both types support construction from builtin integers and floating-point
 values, arithmetic and bitwise operations with builtins, bit selection
 (`x[i]`, `x.set_bit(i, v)`), concatenation (`tapa::concat(a, b)` and
 `(a, b)`), reductions (`and_reduce`, `or_reduce`, `xor_reduce` and their
-complements), conversions (`to_int64`, `to_uint64`, `to_double`, implicit
-`RetType`) and `reverse()`.
+complements), conversions (`to_int64`, `to_uint64`, `to_float`, `to_double`,
+implicit `RetType`) and `reverse()`.
+
+In software simulation with the default rounding mode, `to_float()` and
+`to_double()` round all the declared bits directly to the requested
+precision, with ties to even. An implicit integer conversion through
+`RetType` keeps only the low 64 bits. Vitis 2025.2 C simulation can also
+discard high bits in an explicit conversion. For example, calling
+`to_double()` on an `ap_uint<65>` holding 2^64 returns zero there.
 
 ### `tapa::fixed<W, I, Q, O, N>` / `tapa::ufixed<W, I, Q, O, N>`
 
