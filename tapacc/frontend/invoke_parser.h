@@ -62,12 +62,15 @@ struct InvokeArguments {
   };
   struct Constant {
     uint64_t width;
-    // Literals have fixed bits. A seq keeps its distinct progressions
-    // until the owner can compare the bits at the child port.
-    std::optional<uint64_t> bits;
+    // Only literals have fixed bits. Compare sequences at the child port.
     llvm::SmallVector<Sequence, 1> sequences;
+    uint64_t bits = 0;
+    bool Fits() const { return width && width <= 64; }
+    std::optional<uint64_t> LiteralBits() const {
+      return Fits() && sequences.empty() ? std::optional{bits} : std::nullopt;
+    }
     bool operator==(const Constant& other) const {
-      return width == other.width && bits == other.bits;
+      return width == other.width && LiteralBits() == other.LiteralBits();
     }
   };
   // Each failure refers to one static diagnostic. Compare its identity

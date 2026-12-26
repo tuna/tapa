@@ -266,9 +266,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   }
   if (!FitsIn64Bits(eval)) return &kWideConstant;
   const ScalarType dest(ctx, type);
-  InvokeArguments::Constant value{dest.Width(), std::nullopt, {}};
-  if (value.width && value.width <= 64)
-    value.bits = dest.Convert(eval.Val.getInt());
+  InvokeArguments::Constant value{dest.Width(), {}};
+  if (value.Fits()) value.bits = dest.Convert(eval.Val.getInt());
   return value;
 }
 
@@ -355,9 +354,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
     auto& value = binding.emplace<Constant>(
-        Constant{ScalarType(caller->getASTContext(), type).Width(),
-                 std::nullopt,
-                 {{start}}});
+        Constant{ScalarType(caller->getASTContext(), type).Width(), {{start}}});
     if (object) uses[object].push_back(&value.sequences.front());
   }
   // Each replica binds ports left to right, so an object consumed by
@@ -535,16 +532,15 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
-    const auto width = value->width;
-    if (width == 0 || width > 64) {
+    if (!value->Fits()) {
       ErrorAt(ctx, loc,
               "integer constant bound to the %0-bit task "
               "port '%1' does not fit the task graph's "
               "64-bit constant form")
-          << width << port;
+          << value->width << port;
       return;
     }
-    auto bits = value->bits;
+    auto bits = value->LiteralBits();
     for (const auto& seq : value->sequences) {
       const auto next = ScalarType(ctx, type).Convert(
           llvm::APSInt::get(seq.first + instance.lane * seq.stride));
@@ -558,7 +554,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
       bits = next;
     }
     instance.args.push_back(
-        {param, ConstantArg{*bits, static_cast<uint32_t>(width)}});
+        {param, ConstantArg{*bits, static_cast<uint32_t>(value->width)}});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ErrorAt(ctx, loc,
             "floating-point argument '%0' for task port '%1' must name "
