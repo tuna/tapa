@@ -557,6 +557,11 @@ determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
 The second pass checks those links before expanding invocation lanes.
+A mangled template name can retain a dependent parameter type. Every
+visible specialization of a selected task must agree on the substituted
+signature, including channel directions. Type aliases may differ.
+Whenever two files can both determine a port width, the scalar or
+payload widths must agree. A declaration can leave a record incomplete.
 The rewriter uses this index to distinguish tasks from same-name
 helpers. The stream-close check uses it to locate each PL leaf definition.
 An implicit specialization links to its primary template and records

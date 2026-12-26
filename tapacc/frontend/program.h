@@ -40,7 +40,7 @@ struct Port {
   std::string name;
   TapaKind kind;
   std::string element;  // Scalar or payload, including qualifiers and aliases.
-  uint64_t width = 0;   // Stream payload at index time, all widths at emission.
+  uint64_t width = 0;   // Payload or scalar width in bits.
   uint32_t channels = 1;  // Stream lanes or memory regions, including hmap.
   std::optional<uint32_t> chan_size = std::nullopt;  // hmap
   std::optional<uint32_t> frame = std::nullopt;      // Attribute or frame port.

@@ -749,7 +749,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
     InvokeArguments::Operands operands;
     InvokeArguments args(call.invoke, source.decl, call.callee, positions,
                          argument_names_, &operands);
-    if (next == edges.end() || &next->callee != tu.Lookup(call.callee) ||
+    if (next == edges.end() || &next->callee != tu.Lookup(call.callee).task ||
         next->arity != call.invoke->getNumArgs() || !(next->args == args)) {
       complete = false;
       break;

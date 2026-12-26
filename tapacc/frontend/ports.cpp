@@ -47,6 +47,15 @@ void CheckParamShape(const clang::ParmVarDecl* param, TapaKind kind) {
 
 }  // namespace
 
+uint64_t PortWidth(const clang::ParmVarDecl* param, TapaKind kind) {
+  if (param->getType()->isDependentType()) return 0;
+  if (IsStreamInterface(kind)) return StreamElementWidth(param);
+  const auto& ctx = param->getASTContext();
+  if (IsMmapInterface(kind))
+    return BitWidth(ctx, TemplateArgType(ElementArgument(param)));
+  return ScalarType(ctx, param->getType()).Width();
+}
+
 std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
   std::vector<Port> parameters;
   parameters.reserve(def->getNumParams());
@@ -58,8 +67,7 @@ std::vector<Port> IndexPorts(const clang::FunctionDecl* def) {
     formal.name = param->getNameAsString();
     formal.kind = ClassifyTapaType(param);
     if (formal.IsArray()) formal.channels = ArraySize(param);
-    if (IsStreamInterface(formal.kind) && !param->getType()->isDependentType())
-      formal.width = StreamElementWidth(param);
+    formal.width = PortWidth(param, formal.kind);
     if (pattern) formal.primary_index = param->getFunctionScopeIndex();
   }
   if (!pattern || llvm::none_of(pattern->parameters(), [](const auto* p) {
@@ -116,9 +124,7 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       scalar_type = scalar_type.getCanonicalType().getUnqualifiedType();
     port.element = scalar ? scalar_type.getAsString(ctx.getPrintingPolicy())
                           : TemplateArgName(arg);
-    const uint64_t bits = scalar   ? ScalarType(ctx, scalar_type).Width()
-                          : stream ? port.width
-                                   : BitWidth(ctx, type);
+    const auto bits = port.width;
     if (!bits || bits > UINT32_MAX) {
       // A stream of arbitrary-precision numbers can carry its declared
       // width even if only a declaration of its element is visible.
@@ -138,7 +144,6 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       port.width = 0;
       continue;
     }
-    port.width = bits;
     if (port.IsArray()) {
       const bool hmap = kind == TapaKind::kHmap;
       port.channels = ArraySize(param, hmap ? "chan_count" : "channel count");

@@ -9,7 +9,10 @@
 
 namespace tapa::cc {
 
-// Capture parameter names, categories and stream layouts before merging TUs.
+// Width of this parameter at its declaration, zero if not yet known.
+uint64_t PortWidth(const clang::ParmVarDecl* param, TapaKind kind);
+
+// Capture parameter names, categories and widths before merging TUs.
 std::vector<Port> IndexPorts(const clang::FunctionDecl* def);
 
 // Complete the same ports at the owning definition after merging annotations.

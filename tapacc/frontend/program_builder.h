@@ -136,6 +136,8 @@ class ProgramBuilder {
     std::string site;       // canonical file and offset in the mirror
     std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
+    void CheckInterface(const clang::FunctionDecl* decl,
+                        const TranslationUnit& unit) const;
     std::string Where() const { return loc + " (" + tu->file + ")"; }
 
     std::string_view key;          // Owned by functions_.
@@ -204,8 +206,8 @@ class ProgramBuilder {
       }
     };
     using Table = std::map<std::string, Binding, std::less<>>;
-    Function* Lookup(const clang::FunctionDecl* func) {
-      return Get(func).second.task;
+    const Binding& Lookup(const clang::FunctionDecl* func) {
+      return Get(func).second;
     }
     Function& Bind(const clang::FunctionDecl* func);
     // Only the exact redeclaration chain of a bound task owns its edits.

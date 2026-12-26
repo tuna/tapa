@@ -5,6 +5,7 @@
 #include <tuple>
 #include <variant>
 
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/QualTypeNames.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
@@ -804,12 +805,48 @@ void ProgramBuilder::BindGuards(Function& task) {
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
 
+void ProgramBuilder::Function::CheckInterface(
+    const clang::FunctionDecl* decl, const TranslationUnit& unit) const {
+  // Only the definition needs a complete layout. Equal type names in
+  // different files need not imply equal payload widths.
+  bool mismatch = false;
+  for (const auto& [formal, param] : llvm::zip(ports, decl->parameters())) {
+    if (!formal.width) continue;
+    const auto bits = PortWidth(param, formal.kind);
+    if (bits == formal.width || (!bits && &unit != tu)) continue;
+    mismatch = true;
+    DeclError(param,
+              "%0 parameter '%1' of task '%2' has width %3 "
+              "bits, but its definition at %4 has width %5 bits")
+        << (IsStreamInterface(formal.kind) ? "stream"
+            : IsMmapInterface(formal.kind) ? "memory"
+                                           : "scalar")
+        << formal.name << name << bits << loc << formal.width;
+  }
+  // The mangled name can describe a dependent type instead of its
+  // substitution. Even a declaration without a body must match.
+  if (!mismatch && is_template_spec && &unit != tu &&
+      CanonicalSignature(decl) != signature)
+    DeclError(decl,
+              "task '%0' has a different signature from its definition at %1")
+        << name << loc;
+}
+
 void ProgramBuilder::BindTasks(TuIndex& tu) {
   for (auto& [key, source] : tu.visible) {
     if (!source.decl || !source.task) continue;
     auto& task = *source.task;
     const auto* def = source.decl;
     if (task.variants && def->getDescribedFunctionTemplate()) {
+      // A specialization may be instantiated here without a local invoke.
+      if (units_.size() > 1) {
+        for (const auto* local :
+             def->getDescribedFunctionTemplate()->specializations()) {
+          const auto& sighting = tu.Lookup(local);
+          if (!sighting.decl && sighting.task && sighting.task->selected)
+            sighting.task->CheckInterface(local, tu.unit);
+        }
+      }
       const auto& spec = *task.variants->signature;
       source.primary = std::make_unique<TaskSignature>(
           TaskSignature{spec.name, spec.readable_name, spec.aie_entry,
@@ -824,19 +861,7 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     if (def->isThisDeclarationADefinition() &&
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
-    // Only the definition needs the payload layout. Wherever visible,
-    // it must agree with the width shared by the graph and all shells.
-    for (const auto* param : def->parameters()) {
-      const auto& formal = task.Parameter(param);
-      if (!IsStreamInterface(formal.kind) || !formal.width) continue;
-      const auto bits = StreamElementWidth(param);
-      if (!bits && &tu.unit != task.tu) continue;
-      if (bits != formal.width)
-        DeclError(param,
-                  "stream parameter '%0' of task '%1' has width %2 "
-                  "bits, but its definition at %3 has width %4 bits")
-            << formal.name << task.name << bits << task.loc << formal.width;
-    }
+    task.CheckInterface(def, tu.unit);
     // Reuse the owner's mover splices wherever their definition is visible.
     // A macro changing them still fails the shared header byte comparison.
     if (task.IsAieKernel() && def->isThisDeclarationADefinition() &&

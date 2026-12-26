@@ -433,6 +433,48 @@ TEST(Merge, IdenticalSharedUpperInvokesMerge) {
 
 // ── Rule 3: template specializations merge by mangled key ──────────────
 
+TEST(Merge, SharedSpecializationsAgreeOnTheSubstitutedInterface) {
+  // The Itanium name retains T::Port, even when the files disagree on
+  // what that member means. The caller sees only a declaration.
+  const std::string decl =
+      "template <class T> void Worker(typename T::Port& data);";
+  const auto call = [&](const std::string& direction) {
+    return RunTwoTus(
+        "struct Types { using Port = tapa::istream<int>; };" + decl +
+            "void Top(Types::Port& q) { tapa::task().invoke(Worker<Types>, q); "
+            "}",
+        "using Word = int; struct Types { using Port = tapa::" + direction +
+            "<Word>; };" + decl +
+            "template <> void Worker<Types>(Types::Port& data) {}");
+  };
+  EXPECT_TRUE(call("istream").ok);
+  const auto reversed = call("ostream");
+  ASSERT_FALSE(reversed.ok);
+  EXPECT_THAT(reversed.diags,
+              ::testing::Contains(HasSubstr("different signature")));
+
+  // An instantiation without an invoke can expose a different layout
+  // even when the canonical parameter names match.
+  const auto wide = RunTwoTus(
+      R"cpp(
+        struct Packet {
+          int x;
+        };
+#include "shared.h"
+        void Top(tapa::mmap<Packet> q) { tapa::task().invoke(Leaf<Packet>, q); }
+      )cpp",
+      R"cpp(
+        struct Packet {
+          long long x;
+        };
+#include "shared.h"
+        template void Leaf<Packet>(tapa::mmap<Packet> data);
+      )cpp",
+      "Top", "template <class T> void Leaf(tapa::mmap<T> data) {}");
+  ASSERT_FALSE(wide.ok);
+  EXPECT_THAT(wide.diags, ::testing::Contains(HasSubstr("has width 64 bits")));
+}
+
 // Each invoking TU has only a declaration of the specialization. The
 // wrapper it emits must name the ports of the definition in the other TU.
 TEST(Merge, SpecializationWrappersUseTheDefinitionsPortNames) {
