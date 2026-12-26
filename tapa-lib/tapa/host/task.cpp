@@ -300,10 +300,7 @@ void cross_memories(recorded_invoke& invoke,
   for (const auto& port : ports) {
     const memory_crossing crossing{port, mode != frt::AieSimulation::kNone,
                                    returned, added};
-    auto binding = port.param < invoke.memories.size()
-                       ? std::exchange(invoke.memories[port.param], nullptr)
-                       : nullptr;
-    if (!binding || !binding(&crossing)) {
+    if (!invoke.memories || !invoke.memories->bind(crossing)) {
       LOG(FATAL) << "the compiler expects AI Engine async_mmap parameter "
                  << port.param << " here; rebuild the kernel from this source";
     }
@@ -320,9 +317,8 @@ void close_replay(frt::Instance& instance) {
 // tasks count down after running their own completion actions.
 void schedule_invoke(recorded_invoke& invoke, frt::Instance& instance,
                      const std::shared_ptr<std::atomic_size_t>& replay) {
-  for (const auto& serve : invoke.memories) {
-    if (serve) serve(/*crossing=*/nullptr);
-  }
+  if (auto bindings = std::exchange(invoke.memories, nullptr))
+    bindings->serve();
   auto joined = invoke.detach ? nullptr : replay;
   if (joined || !invoke.on_return.empty()) {
     invoke.functor = [run = std::move(invoke.functor),

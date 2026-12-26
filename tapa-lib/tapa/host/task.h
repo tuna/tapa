@@ -141,10 +141,22 @@ struct recorded_invoke {
   bool detach;
   std::function<void()> functor;
   std::vector<stream_use> uses;
-  // Indexed by parameter if the call takes async memory. A crossing takes
-  // its binding, leaving the other servers to start with the task.
-  std::vector<std::function<bool(const memory_crossing*)>> memories;
+  // A crossing consumes its binding before the remaining servers start.
+  struct memory_bindings {
+    virtual bool bind(const memory_crossing&) = 0;
+    virtual void serve() = 0;
+    virtual ~memory_bindings() = default;
+  };
+  std::shared_ptr<memory_bindings> memories;
   std::vector<std::function<void()>> on_return = {};
+
+  template <typename T>
+  void record_stream(const T& value) {
+    if constexpr (stream_port<T>::value)
+      stream_access::queues<T>(value, [&](auto queue) {
+        uses.push_back({stream_port<T>::reads, std::move(queue)});
+      });
+  }
 };
 
 // A compiler-selected memory port. A bridge watches its task return, a
@@ -222,24 +234,6 @@ struct memory_crossing {
     }
   }
 };
-
-template <typename T>
-void record_argument(recorded_invoke& invoke, size_t param_count, size_t param,
-                     const T& value) {
-  if constexpr (is_async_mmap<T>) {
-    if (invoke.memories.empty()) invoke.memories.resize(param_count);
-    invoke.memories[param] =
-        [mem = value](const memory_crossing* crossing) mutable {
-          if (crossing) return crossing->bind(mem);
-          mem.serve();
-          return true;
-        };
-  } else if constexpr (stream_port<T>::value) {
-    stream_access::queues<T>(value, [&](auto queue) {
-      invoke.uses.push_back({stream_port<T>::reads, std::move(queue)});
-    });
-  }
-}
 
 // Expand the compiler's plan in source order, retaining the software
 // calls and the tasks that serve their memory crossings.
@@ -444,9 +438,42 @@ struct invoker {
       recorded_invoke invoke{detach, {}, {}, {}};
       invoke.uses.reserve(
           (size_t{} + ... + stream_port<std::decay_t<param<Is>>>::lanes));
-      (record_argument(invoke, sizeof...(Is), Is, std::get<Is>(values)), ...);
-      invoke.functor = std::move(*this);
+      (invoke.record_stream(std::get<Is>(values)), ...);
+      if constexpr ((is_async_mmap<std::decay_t<param<Is>>> || ...)) {
+        auto owner = std::make_shared<memory_call<Is...>>(std::move(*this));
+        invoke.memories = owner;
+        invoke.functor = [owner] { (*owner)(); };
+      } else {
+        invoke.functor = std::move(*this);
+      }
       recording->push_back(std::move(invoke));
+    }
+  };
+
+  // Bind and run the same arguments. Slots point to code, never into the
+  // tuple, so moving a recorded invoke cannot invalidate them.
+  template <size_t... Is>
+  struct memory_call final : call<Is...>, recorded_invoke::memory_bindings {
+    explicit memory_call(call<Is...>&& body) : call<Is...>(std::move(body)) {}
+    using Slot = bool (*)(memory_call&, const memory_crossing*);
+    std::array<Slot, sizeof...(Is)> slots{
+        [](memory_call& task, const memory_crossing* crossing) {
+          if constexpr (is_async_mmap<std::decay_t<param<Is>>>) {
+            auto& mem = std::get<Is>(task.values);
+            if (crossing) return crossing->bind(mem);
+            mem.serve();
+          }
+          return false;
+        }...};
+
+    bool bind(const memory_crossing& crossing) override {
+      const auto i = crossing.port.param;
+      auto slot = i < slots.size() ? std::exchange(slots[i], nullptr) : nullptr;
+      return slot && slot(*this, &crossing);
+    }
+    void serve() override {
+      for (auto slot : slots)
+        if (slot) slot(*this, nullptr);
     }
   };
 
