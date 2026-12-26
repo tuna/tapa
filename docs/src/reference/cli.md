@@ -1,37 +1,53 @@
-# CLI Commands
+# CLI commands
 
-Reference for all `tapa` CLI subcommands. For task-oriented guides, see [Build and Run](../howto/build-and-run.md) and the other How-To pages. The general invocation form is:
+Choose the stage you need. Use `tapa --version` to identify an installation
+and `tapa <command> --help` to confirm its flags. The manual tracks the
+development branch. A [published build](https://tapa.build/releases/) can
+have a different command set.
 
+| Command | Input | Result |
+|---|---|---|
+| [`tapa g++`](#tapa-g) | Host and kernel C++ | Host executable for simulation and runtime checks |
+| [`tapa compile`](#tapa-compile) | Kernel C++ and target | Analyze, synthesize and package in one command |
+| [`tapa analyze`](#tapa-analyze) | Kernel sources and top task | Task graph and `tapa.json` |
+| [`tapa synth`](#tapa-synth) | Analyzed graph and device | RTL, synthesis reports and any AI Engine graph |
+| [`tapa floorplan`](#tapa-floorplan) | Synthesized design | Planned RTL and separate constraints |
+| [`tapa pack`](#tapa-pack) | Synthesized or planned design | `.xo` or `.zip` |
+| [`tapa link`](#tapa-link) | Package and required companion files | `.xclbin` or `.vbin` |
+| [`tapa version`](#tapa-version) | Installed binary | Version string |
+| [`tapa update`](#tapa-update) | Existing installation | Latest published version |
+
+See [runtime flags](runtime-flags.md) for arguments passed to the host
+executable, such as `-cosim_work_dir` and `-xocl_bdf`.
+
+## Command order and state
+
+```text
+tapa [global options] <command> [command options]
 ```
-tapa [global options] <subcommand> [subcommand options]
-```
 
-```admonish note
-`tapa compile` is a shortcut that runs `tapa analyze`, `tapa synth`, and `tapa pack` in sequence in a single command. When using the individual subcommands, pass `--work-dir` as a **global** flag before the subcommand name: `tapa --work-dir DIR <subcommand>`.
-```
-
-Subcommands are also chainable — they are processed left to right, sharing one work directory, so `tapa analyze … synth … pack …` is a single invocation:
+Put global options before the first command. Build stages can share a
+work directory in one invocation. This U55C example uses the kernel from
+[vector addition](../start/first-run.md).
 
 ```bash
-tapa --work-dir work.out \
+tapa -w work.out \
   analyze --top VecAdd -f vadd.cpp \
-  synth --part-num xcu250-figd2104-2L-e --clock-period 3.33 \
-  pack -o vadd.xo
+  synth --platform xilinx_u55c_gen3x16_xdma_3_202210_1 --clock-period 3.33 \
+  pack -o vecadd.xo
 ```
 
-Each of `analyze`, `synth` and `floorplan` saves its state in `tapa.json`.
-An immediately following `synth`, `floorplan` or `pack` uses that same
-snapshot in memory. A separate invocation reads it from the work directory.
+TAPA parses the entire chain before creating the work directory or loading
+remote settings. Ending with `pack --help` prints help without running
+analysis. Stages execute left to right. `analyze`, `synth` and `floorplan`
+save state in `tapa.json`. A following `synth`, `floorplan` or `pack` uses
+that state in memory. Separate invocations read it from disk, so repeat
+`-w work.out` when using a custom directory.
 
-TAPA parses the whole chain before it creates the work directory or loads
-remote settings. For example, ending the chain above with `pack --help`
-prints the packaging options and exits before analysis starts.
+## Global options
 
-This page lists every flag, including a few for build-system plumbing and internal testing; `tapa <subcommand> --help` prints the same surface from the installed binary.
-
-## Global Options
-
-These options must appear before the subcommand name.
+The default work directory is `./work.out/`. See [remote execution](../howto/remote-execution.md)
+for where files live when vendor tools run over SSH.
 
 | Flag | Description |
 |------|-------------|
@@ -46,20 +62,21 @@ These options must appear before the subcommand name.
 | `--remote-ssh-control-persist DURATION` | How long the SSH master socket stays alive (default: `30m`). |
 | `--remote-disable-ssh-mux` | Disable SSH connection multiplexing. |
 | `--version` / `-V` | Print the TAPA version and exit. |
-
----
+| `--help` / `-h` | Print full or short help. Place after a command to see that command's options. |
 
 ## tapa compile
 
-Run analyze, synth, and pack in a single command. It accepts the options
-documented for those three stages.
+Use this shortcut for a straight build. It accepts options from
+`analyze`, `synth` and `pack`. Run the stages separately to insert
+[floorplanning](#tapa-floorplan). For an RTL build, also supply
+`--platform` or a part and clock as described under [synthesis](#tapa-synth).
 
 ### Required flags
 
 | Flag | Description |
 |------|-------------|
 | `--top TASK` / `-t TASK` | Top-level task function name. |
-| `--input FILE` / `-f FILE` | Kernel source file; each flag is one translation unit. Repeat for multi-file programs. |
+| `--input FILE` / `-f FILE` | Kernel source file. Each flag is one translation unit. Repeat for multi-file programs. |
 
 ### Commonly used optional flags
 
@@ -73,25 +90,23 @@ documented for those three stages.
 | `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Also takes `TASK:TARGET` mappings, see `analyze`. |
 | `-j N` / `--jobs N` | Number of parallel HLS jobs. |
 | `--custom-rtl PATH` | Custom RTL file or directory to include in the output archive. Repeatable. Check older [Boolean scalar ports](api.md#boolean-scalar-ports) against the generated templates. |
-| `--aie-sim {x86sim,aiesim}` | Build only the AI Engine graph, with no HLS run, as a package directory at `--output` (a new path or a directory marked by an earlier `--aie-sim` build) for `x86simulator` or the cycle-approximate `aiesimulator`. The host program runs it with `--bitstream=<package>`: against `x86simulator` live, its PL tasks in software; against `aiesimulator` as a replay of a software run, checked and timed. See [AI Engine Tasks](../howto/aie.md). |
+| `--aie-sim {x86sim,aiesim}` | Compile an [AI Engine simulator package](../howto/aie.md#simulating-the-ai-engine-tasks) without HLS. Use a fresh output directory or one marked by a previous build. Run the host with `--bitstream=<package>`. The x86 simulator interacts with live software tasks. The cycle simulator replays a trace and checks its outputs. |
 
 ### Example
 
 ```bash
 tapa compile \
   --top VecAdd \
-  --part-num xcu250-figd2104-2L-e \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
   --clock-period 3.33 \
   -f vadd.cpp \
-  -o vadd.xo
+  -o vecadd.xo
 ```
-
----
 
 ## tapa analyze
 
 Parse C++ sources and record the task graph in the work directory. Repeat
-`--input` for multi-file programs; all files use the same compiler flags.
+`--input` for multi-file programs. All files use the same compiler flags.
 This stage always runs locally and does not require vendor tools. See
 [Multi-File Designs](../howto/multi-file.md) for a complete example.
 
@@ -100,15 +115,15 @@ This stage always runs locally and does not require vendor tools. See
 | Flag | Description |
 |------|-------------|
 | `--top TASK` / `-t TASK` | Top-level task function name. |
-| `--input FILE` / `-f FILE` | Kernel source file; each flag is one translation unit. Repeat for multi-file programs. |
+| `--input FILE` / `-f FILE` | Kernel source file. Each flag is one translation unit. Repeat for multi-file programs. |
 
 ### Optional flags
 
 | Flag | Description |
 |------|-------------|
 | `--cflags FLAG` / `-c FLAG` | Compiler flag passed through to the kernel frontend, such as an include path. Repeat the flag for multiple. |
-| `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Controls the synthesis and linking flow; `xilinx-slash` builds for the SLASH service shell, see [Alveo V80 with SLASH](../howto/v80.md). |
-| `--target TASK:TARGET` | Build task `TASK` as `aie`, `hls` or `ignore`, overriding its `[[tapa::target]]`. Repeatable; a `TASK` that is no task under the top, such as a typo or a helper function, is an error. See [AI Engine Tasks](../howto/aie.md). |
+| `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Select one flow. `xilinx-slash` supports [V80 service and compute shells](../howto/v80.md). |
+| `--target TASK:TARGET` | Build task `TASK` as `aie`, `hls` or `ignore`, overriding its `[[tapa::target]]`. Repeat for distinct tasks. The name must refer to a task under the top. See [AI Engine Tasks](../howto/aie.md). |
 | `--aie-location TASK:COL,ROW[,INSTANCE]` | Pin AI Engine leaf task `TASK` to a tile by [graph key or unique C++ name](../howto/aie.md#configure-frames-ports-and-placement). For multiple instances, specify the zero-based `INSTANCE` in task-graph order across all parents. Repeatable. |
 | `--aie-plio TASK.PORT:WIDTH` | Set the PLIO width on a stream crossing between the PL and AI Engine task `TASK` to 32, 64 or 128 bits. Use a graph key or unique C++ name. A stream array name covers all crossing lanes. The default is the widest of these that divides the element width. Wide elements take [several beats](../howto/aie.md#plio-beats). Repeatable. A leaf port and any upper ports forwarding the stream must agree on the width. |
 | `--flatten-hierarchy` | Emit flattened RTL while preserving task behavior. The stored task graph remains hierarchical. |
@@ -122,29 +137,31 @@ This stage always runs locally and does not require vendor tools. See
 tapa --work-dir work.out analyze \
   --top VecAdd \
   -f vadd.cpp \
-  -c -Iinclude
+  --cflags=-Iinclude
 ```
 
 ### Vendor-usage warnings
 
-`analyze` emits soft `remark:` diagnostics when a program uses vendor-specific constructs — vendor headers (`ap_int.h`, `hls_stream.h`, …), `#pragma HLS …`, or wait intrinsics like `ap_wait()`. Each remark names the portable TAPA form:
+Vendor headers such as `ap_int.h` and `hls_stream.h`, `#pragma HLS`
+and intrinsics such as `ap_wait()` can trigger a `remark:` that names
+the portable equivalent. For example, a pipeline pragma can produce
+this diagnostic.
 
 ```
 vadd.cpp:5:13: remark: '#pragma HLS pipeline' is vendor-specific; the portable TAPA form is [[tapa::pipeline(II)]]
 ```
 
-The usage diagnostics are remarks, not errors; unrelated syntax or semantic
-errors can still reject the program. The remarks point to the vendor-agnostic
-spelling (see the [API reference](api.md)).
-
----
+A remark alone leaves analysis running. Fix any syntax or semantic
+errors separately. See the [attribute reference](api.md#synthesis-pragmas-c-attributes).
 
 ## tapa synth
 
-Run Vitis HLS using the task graph produced by `tapa analyze` and generate
-the design's RTL, compiling the AI Engine graph of a design with AI Engine
-tasks, or rebuild only that graph with `--aie-only`.
-This stage can run on a remote host via `--remote-host`.
+Synthesize the PL tasks with Vitis HLS, generate RTL and compile the
+hardware graph for AI Engine tasks. Use `--aie-only` to rebuild just
+that graph. Vendor tools can run on a [remote host](../howto/remote-execution.md).
+
+Check the [upper-task port names](../troubleshoot/common-errors.md#argument-is-a-reserved-keyword)
+before launching a long build.
 
 ### Required flags
 
@@ -158,8 +175,8 @@ This stage can run on a remote host via `--remote-host`.
 | Flag | Description |
 |------|-------------|
 | `--clock-period NS` | Target clock period in nanoseconds. Defaults to the platform clock and is required with `--part-num` alone. The selected period must stay positive after rounding to the nearest picosecond. Half-picosecond ties round up. |
-| `--skip-aie` | Build only the PL half of a design with AI Engine tasks, without compiling the AI Engine graph; the `.xo` then serves hybrid cosimulation. Rejected for a top on the AI Engine with no PL kernel; on a VCK5000, the PL kernel TAPA builds for such a top's rings is its PL half. |
-| `--aie-only` | Build only the hardware AI Engine graph. Requires an AI Engine partition and conflicts with `--skip-aie`; does not run HLS, RTL codegen, post-synthesis utilization, or PL timing reporting. |
+| `--skip-aie` | Build only the PL half of a design with AI Engine tasks, without compiling the AI Engine graph. The `.xo` then serves hybrid cosimulation. Rejected for a top on the AI Engine with no PL kernel. On a VCK5000, the PL kernel TAPA builds for such a top's rings is its PL half. |
+| `--aie-only` | Build only the hardware AI Engine graph. Requires an AI Engine partition and conflicts with `--skip-aie`. Skips HLS, RTL codegen, post-synthesis utilization, or PL timing reporting. |
 | `--aie-place` | Assign unpinned AI Engine kernels to tiles on a VC1902 before graph compilation, respecting `--aie-location`. Requires an AI Engine task and conflicts with `--skip-aie`. Also works with `--aie-only` and `compile --aie-sim`. See [AI Engine placement](../howto/aie.md#configure-frames-ports-and-placement). |
 | `-j N` / `--jobs N` | Number of parallel HLS and post-synthesis jobs (default: the host's available parallelism). |
 | `--enable-synth-util` | Measure area with out-of-context Vivado synthesis once per distinct child task of the emitted top. With `--flatten-hierarchy`, this uses the flattened hierarchy. TAPA reuses a task's report under `report/` only when the part, generated RTL and sources are unchanged and the report matches its recorded digest. If the report cannot be parsed, synthesis fails and the next run rebuilds that report. |
@@ -172,13 +189,13 @@ This stage can run on a remote host via `--remote-host`.
 
 A successful synthesis replaces the generated `rtl/` and `template/` trees
 and each regenerated task's HLS reports and Verilog. Outputs from removed
-HLS tasks are discarded; retained HLS project directories remain available
+HLS tasks are discarded. Retained HLS project directories remain available
 for diagnostics. Keep custom RTL outside these generated directories and
 supply it with `pack --custom-rtl`.
 
 An AIE-only build (`--aie-only`) preserves synthesized PL artifacts and
 floorplan state only when the part number, platform, and clock period match
-the previous PL synthesis; see [Iterating on the AI Engine
+the previous PL synthesis. See [Iterating on the AI Engine
 only](../howto/aie.md#iterating-on-the-ai-engine-only) for the full
 state-preservation and report-refresh rules.
 
@@ -186,21 +203,18 @@ state-preservation and report-refresh rules.
 
 ```bash
 tapa --work-dir work.out synth \
-  --part-num xcu250-figd2104-2L-e \
+  --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
   --clock-period 3.33 \
   -j 4
 ```
 
----
-
 ## tapa floorplan
 
-Floorplan a design for a supported multi-die (multi-SLR) FPGA. Run it after
-`synth` and before `pack` to place tasks, balance resource usage, and pipeline
-connections between SLRs. It regenerates the RTL that `pack` packages and
-writes `floorplan.xdc`, which the package does not carry: pass it to `tapa
-link --floorplan-xdc`. See [Floorplan for Timing
-Closure](../howto/floorplan.md) for the guided workflow.
+Run after `synth` and before `pack` on a supported multi-SLR FPGA.
+This step places tasks, balances resources, pipelines crossings and
+regenerates the RTL. It writes `floorplan.xdc` separately from the
+package. Pass this file with `tapa link --floorplan-xdc`. See
+[floorplanning](../howto/floorplan.md) for a complete example.
 
 For a mixed PL and AI Engine design, floorplanning places only the PL tasks
 and keeps the AXI streams connecting them to the AI Engine graph. This also
@@ -209,7 +223,8 @@ floorplan. Use `synth --aie-place` to place AI Engine kernels.
 
 ### Supported devices
 
-Floorplanning needs a device table describing the slot grid and where each memory bank and control interface attaches. Tables ship for:
+The following tables describe the slot grids and where memory and
+control interfaces attach. Match the platform exactly.
 
 | Device | Reference part | Banks | Platform the table was built from |
 |---|---|---|---|
@@ -220,28 +235,63 @@ Floorplanning needs a device table describing the slot grid and where each memor
 | Alveo V80 (SLASH compute shell) | `xcv80-lsva4737-2MHP-e-S` | `HBM[0]`–`HBM[63]`, `DDR[0]`–`DDR[11]` | `slash_v80_compute` |
 | VCK190 | `xcvc1902-vsva2197-2MP-e-S` | `DDR`, `LPDDR`, through the NoC | `xilinx_vck190_base_202410_1` |
 
-Floorplanning also accepts other part strings in these same device families;
-an unknown family is rejected with `no floorplan device table matches ...`.
-A table's slots and pblocks describe the shell it was built from, so a design
-synthesized with another `--platform` on the same part is rejected with
-`platform ... does not match floorplan device platform ...`, whatever it binds.
-Without `--platform`, a design with no direct M-AXI port is planned by part
-alone.
-The other steps (`analyze`, `synth`, `pack`) work on parts supported by Vitis
-HLS; only floorplanning has this restricted device table.
+Other parts in these families can match by family. For an unknown
+family the planner reports `no floorplan device table matches ...`.
+A different platform on the same part still has a different shell, so
+TAPA rejects it with `platform ... does not match floorplan device platform ...`.
+This table limits floorplanning. Other stages support parts available
+to the corresponding synthesis tools.
 
-Following TAPA's coarse-grained floorplan model (TRETS 2023, Section 4.1), each V80 table uses one slot per physical SLR in a 1-column by 3-row grid. Its `area` values represent the capacity exposed to the SLASH reconfigurable module after applying `pblock_slash`; the service shell exposes 96 URAM sites in SLR1 and 496 in SLR2. All five resource classes constrain placement; for example, a 512-URAM design cannot assign every URAM hierarchy to SLR2. SLR0 has no TAPA RM placement region in the service shell. HBM ports are anchored to SLR2. DDR and control ports are anchored to the SLR of their RM-side NoC site: in the service shell, `DDR[1]` is in SLR1 while `DDR[0]`, `DDR[2]`, `DDR[3]` and the control port are in SLR2; in the compute shell, `DDR[3]`–`DDR[11]` are in SLR1 while `DDR[0]`–`DDR[2]` and the control port are in SLR2. The V80 XDC assigns task and pipeline hierarchy roots with `USER_SLR_ASSIGNMENT`, letting their descendants inherit placement without duplicate RAM accounting. It retains the SLR/NOC and logic/DSP ranges, omits explicit BRAM/URAM site ranges, and clips generated slot ranges to `pblock_slash`. The service shell's two SLR boundaries each have an 18,870-SLL capacity in the routed shell report.
+#### V80 placement and routing
 
-The 64 `HBM[n]` tags name SLASH AXI endpoints (`HBM_AXI_00`–`HBM_AXI_63`); they are not a claim that V80 has 64 HBM pseudo-channels. AVED describes 32 pseudo-channels, while the exact endpoint-to-pseudo-channel pairing is a property of the installed SLASH service shell. AVED places the HBM_NMUs across the top of SLR2. The RM-side HBM terminal is therefore anchored in SLR2. The DDR and control terminals follow the RM-side NoC units of the routed shell, not the external DDR controllers or the nearest usable SLR, which keeps them out of static SLR0. This table models the RM-side slot anchor and SLR crossing budget; it does not model HNoC/VNoC/NPS routes, NoC bandwidth, or per-bank NoC locality. Vivado/SLASH implements and times those hard-NoC paths.
+Each V80 table uses a single column with three rows, one per SLR, following
+the [TAPA floorplanning model](https://doi.org/10.1145/3609335) in section
+4.1. The `area` values measure the reconfigurable module (RM) inside
+`pblock_slash`. All five resource classes constrain placement.
 
-On the VCK190 base platform, `DDR` and `LPDDR` are reached through the NoC: every slot holds NoC master units (NMUs), and Vitis picks one for each kernel port at link time. A port bound to either tag therefore pins no placement and gets no fabric pipeline, but it takes one NMU in its task's slot: each direct M-AXI port counts, that is each `tapa::mmap` or `tapa::async_mmap` parameter of the top task and each region of a `tapa::mmaps`; streams take none. The table records each slot's PL NMUs, eight in each lower slot and six in each upper one, 28 in all for `DDR` and `LPDDR` together. The planner puts no more of these ports in a slot than it has NMUs, so the NoC compiler never takes one from another slot across fabric the plan did not budget, and it rejects a design with more than 28 of them, or a task with more than eight.
+| Shell | DDR anchored in SLR1 | DDR anchored in SLR2 | Control and HBM |
+|---|---|---|---|
+| Service | `DDR[1]` | `DDR[0]`, `DDR[2]`, `DDR[3]` | SLR2 |
+| Compute | `DDR[3]`–`DDR[11]` | `DDR[0]`–`DDR[2]` | SLR2 |
 
-### Synthesizing with `--platform`, not `--part-num`
+- **Service capacity.** SLR0 has no RM placement region. SLR1 exposes
+  96 URAM sites and SLR2 exposes 496. A 512-URAM design therefore needs
+  both. Each SLR boundary has 18,870 super long lines (SLLs) in the routed
+  shell report.
+- **XDC.** `USER_SLR_ASSIGNMENT` applies to task and pipeline roots.
+  Children inherit it, avoiding duplicate RAM accounting. The XDC keeps
+  SLR/NoC and logic/DSP ranges, omits explicit BRAM and URAM site ranges,
+  and clips each slot to `pblock_slash`.
+- **HBM numbering.** The 64 tags represent `HBM_AXI_00` through
+  `HBM_AXI_63`. AVED describes 32 pseudo-channels and places the HBM
+  master units across the top of SLR2. The installed shell determines
+  the endpoint mapping. Use `HBM0`, `HBM1` and so on in the actual
+  [SLASH file](../howto/v80.md#the-slash-configuration).
+- **NoC.** DDR and control follow the RM-side NoC units in the routed
+  shell. The table accounts for slot anchors and SLR crossings.
+  Vivado and SLASH handle HNoC, VNoC and NPS routes and timing. The
+  model omits NoC bandwidth and per-bank locality.
 
-When the top task has direct M-AXI ports, synthesize with the exact
-`--platform` shown in the table rather than `--part-num`. Memory-bank
-placement is platform-specific, and a different platform is rejected.
-`--part-num` is sufficient only when there are no direct M-AXI ports.
+#### VCK190 memory capacity
+
+On the base platform, Vitis chooses a NoC master unit (NMU) at link
+time for each `DDR` or `LPDDR` port. These tags neither fix placement
+nor insert a fabric pipeline. The planner reserves one NMU in the
+task's slot for each direct top `mmap` or `async_mmap` port and each
+region of `mmaps`. Streams use none.
+
+Each lower slot provides eight NMUs and each upper slot six, giving 28
+across both memory types. Reserving them locally avoids unbudgeted
+cross-slot routing. The planner rejects more than 28 such ports overall
+or more than eight in one task.
+
+<a id="synthesizing-with---platform-not---part-num"></a>
+
+### Choose a part or platform
+
+For direct M-AXI ports, synthesize with the exact `--platform` from the
+table. Memory-bank placement depends on that shell. A design without
+direct M-AXI can be planned by part alone.
 
 The `--run-impl` and `--dse` flows also require the `xilinx-vitis` or
 `xilinx-slash` target and a platform accepted by the installed `v++` or
@@ -266,7 +316,7 @@ still work. Try a different `--partition-strategy` or `--usage-limit`.
 
 ### Connectivity file
 
-A standard Vitis link config, one `sp=` line per direct M-AXI port:
+Use one `sp=` line per direct M-AXI port in a Vitis configuration.
 
 ```ini
 [connectivity]
@@ -277,10 +327,10 @@ sp=VecAdd.c:HBM[2]
 
 The left-hand side is `<top-task>.<parameter>`, using the names from your
 C++ signature. Use the bare top-task name, such as `VecAdd`, without a numeric
-suffix. Bank targets are the platform's own sp tags: `HBM[n]` or `DDR[n]` on
+suffix. Bank targets are the platform's own tags. Use `HBM[n]` or `DDR[n]` on
 the Alveo platforms, `DDR` or `LPDDR` on the VCK190 base platform.
 
-For a `tapa::mmaps<T, N>` parameter, use bracket indices for the channels:
+For a `tapa::mmaps<T, N>` parameter, use bracket indices for the channels.
 
 ```ini
 [connectivity]
@@ -297,12 +347,15 @@ or physical interface shares a memory argument’s name, TAPA passes its
 physical port from `kernel.xml` to `v++`.
 
 On V80, write slashkit's own
-configuration instead (`nk=`, `sp=<instance>.m_axi_x:HBMn`, optional
-`[clock]`); see [Alveo V80 with SLASH](../howto/v80.md#the-slash-configuration).
+[configuration](../howto/v80.md#the-slash-configuration) with `nk=`,
+`sp=<instance>.m_axi_x:HBMn` and an optional `[clock]` section.
 
 ### Optional flags (implementation / DSE)
 
-These run the floorplanned design through the device's implementation backend to measure Fmax. U-series devices use `v++ --link`; V80 uses SLASH to build the service-shell `.vbin`. They require a `xilinx-vitis` or `xilinx-slash` TAPA target, the exact platform used at synthesis, and Vivado plus either Vitis or SLASH (`slashkit`) on the tool host.
+Use the device's implementation backend to measure Fmax. U-series uses
+`v++ --link`, and SLASH builds a `.vbin` for the selected V80 shell.
+Use the platform recorded at synthesis and install Vivado with Vitis
+or `slashkit` on the tool host.
 
 | Flag | Description |
 |------|-------------|
@@ -317,35 +370,34 @@ These run the floorplanned design through the device's implementation backend to
 
 ### Example
 
+For a U55C build, create the [connectivity file](#connectivity-file)
+and run this after synthesis. DSE includes implementation and can take
+hours. For a single plan without implementation, omit the DSE and Vivado
+options.
+
 ```bash
-tapa --work-dir work.out synth --platform xilinx_u55c_gen3x16_xdma_3_202210_1 --clock-period 3
-tapa --work-dir work.out floorplan \
+tapa -w work.out floorplan \
   --partition-strategy multi-level \
   --pp-scheme double \
   --connectivity connectivity.ini \
   --dse --dse-min 0.55 --dse-max 0.90 --dse-step 0.05 \
   --vivado-threads 2
-tapa --work-dir work.out pack -o kernel.xo
 ```
 
-A published floorplan stages `floorplan.xdc` and the connectivity config
-(`floorplan-connectivity.ini`) in the work directory; pass them to `tapa
-link` (`--floorplan-xdc`, `--connectivity`) when building the bitstream.
-
----
+A successful plan stages `floorplan.xdc` and `floorplan-connectivity.ini`
+in the work directory. Use both if you link the selected design again.
 
 ## tapa pack
 
-Package RTL from the work directory into a single output artifact: an XO for
-the default `xilinx-vitis` target, or a ZIP for `xilinx-hls` and
-`xilinx-slash`. Reads RTL produced by `tapa synth`. A design with AI Engine
-tasks also gets `<name>.libadf.a` and `<name>.aie.cfg` next to the XO, and on
-a VCK5000 `<name>.aie_control.xo`; a top on the AI Engine with no PL kernel
-packs into a ZIP instead. See [AI Engine Tasks](../howto/aie.md) and
-[Output Files](output-files.md). On `xilinx-slash`, the ZIP carries the
-packaged IP directory, `kernel.xml`, and `hls_data.json` for slashkit, and
-fast cosim loads it unchanged. The packaged artifact feeds `tapa link`,
-which produces the `.xclbin` (or `.vbin`) bitstream.
+Package the synthesized or planned RTL. The [output files](output-files.md)
+depend on the target stored in `tapa.json`.
+
+| Target | Output | Companion files |
+|---|---|---|
+| `xilinx-vitis`, PL kernel | `.xo` | For AI Engine designs, `<name>.libadf.a` and `<name>.aie.cfg`. A VCK5000 also needs `<name>.aie_control.xo`. |
+| `xilinx-vitis`, AI Engine top without a PL kernel | `.zip` | The graph and argument list travel together. |
+| `xilinx-hls` | `.zip` | Use the RTL archive for fast cosimulation. |
+| `xilinx-slash` | `.zip` | Includes the packaged IP, `kernel.xml` and `hls_data.json`. Fast cosimulation loads the same archive. |
 
 Before copying custom RTL for an XO or SLASH package, `pack` requires a
 target part and a positive clock period in `tapa.json`. SLASH reports
@@ -377,25 +429,24 @@ and skips them when collecting files for a package.
 ### Example
 
 ```bash
-tapa --work-dir work.out pack -o vadd.xo
+tapa -w work.out pack -o vecadd.xo
 ```
-
----
 
 ## tapa link
 
-Link a packaged TAPA kernel into a hardware or simulation bitstream. The
-package's recorded flow target picks the backend: `xilinx-vitis` runs
-`v++ --link` (and `v++ --package` with AI Engine sidecars, on a Versal
-platform such as the VCK5000, whose link makes an `.xsa`, or on the graph
-alone for a top on the AI Engine), `xilinx-slash` runs SLASH's `slashkit`
-against the service shell. Both run through the tool
-runner, so they execute on the `--remote-host` machine when one is configured.
-`xilinx-hls` has no link backend. A Vitis link takes the platform recorded
-in the package, so synthesize with `--platform`; an `.xo` link needs an
-installed platform name there, not a directory. See [Build & Run on
-Board](../howto/build-and-run.md) and [Alveo V80 with SLASH](../howto/v80.md)
-for the guided workflows.
+The target recorded in the package selects the linker. With
+`--remote-host`, linking runs on the selected tool host.
+
+| Target | Backend | Required setup |
+|---|---|---|
+| `xilinx-vitis` | `v++ --link` and, where required, `v++ --package` | Synthesize with `--platform`. An XO link needs an installed platform name. Use the name in place of a directory path. |
+| `xilinx-slash` | `slashkit` | Matching [service or compute shell](../howto/v80.md) and configuration |
+| `xilinx-hls` | None | Use the packaged RTL directly. |
+
+Versal builds such as the VCK5000 can link to an `.xsa`. The packaging
+step also handles AI Engine companion files or a graph-only design.
+For the complete flows see [Alveo](../howto/build-and-run.md) and
+[AI Engine tasks](../howto/aie.md#building-and-linking).
 
 For a Vitis kernel link, TAPA selects Vivado's `Explore` placement directive
 on Versal, including designs with an AI Engine graph. Other Vitis platforms
@@ -445,11 +496,10 @@ links defer graph startup until the runtime has set the parameters.
 ### Example
 
 ```bash
-tapa --work-dir work.out link --package vadd.zip \
-  --connectivity v80.cfg -o vadd.vbin
+tapa -w work.out link --package vecadd.xo -o vecadd.xclbin
 ```
 
----
+When using a floorplan, supply the [matching XDC and connectivity file](../howto/floorplan.md#package-and-validate).
 
 ## tapa g++
 
@@ -474,11 +524,11 @@ kernel objects use the headers that match the runtime library.
 tapa g++ -- vadd.cpp vadd-host.cpp -o vadd
 ```
 
-The `--` separator is optional — it is only needed when your first forwarded argument could be mistaken for one of `tapa g++`'s own flags. `tapa g++` is terminal: no further subcommand can be chained after it.
+Use `--` to put the rest of the command line under the C++ compiler's
+control. It is optional when the first forwarded argument is unambiguous.
+Put `tapa g++` last in a chain.
 
 See [Software Simulation](../howto/software-simulation.md) for how to run the resulting executable.
-
----
 
 ## tapa version
 
@@ -487,8 +537,6 @@ Print the installed TAPA version.
 ```bash
 tapa version
 ```
-
----
 
 ## tapa update
 
@@ -503,11 +551,17 @@ for a system-wide install. Run the update as a standalone command.
 tapa update
 ```
 
-Separately, `tapa` checks for new releases automatically: at most once every 24 hours it fetches the latest release tag in the background (a detached process that never blocks or fails your command), caches the result, and prints a warning at the end of the **next** invocation when a newer release exists. Set `TAPA_NO_UPDATE_CHECK=1` to disable the check.
+### Automatic update checks
 
-```admonish note
-The automatic check requests only
-`https://api.github.com/repos/tuna/tapa/releases/latest` and writes its cache
-under `$XDG_CACHE_HOME/tapa/` (or `~/.cache/tapa/`). It does not send project
-sources or design data; the HTTPS request itself still goes to GitHub.
+At most once per 24 hours, a detached process checks the latest GitHub
+release and caches its tag. If a newer version is available, the next
+invocation prints a warning when it finishes. The background check does
+not block or fail the build. To disable it, set the following variable.
+
+```bash
+export TAPA_NO_UPDATE_CHECK=1
 ```
+
+The check requests `https://api.github.com/repos/tuna/tapa/releases/latest`
+over HTTPS and caches the result under `$XDG_CACHE_HOME/tapa/` or
+`~/.cache/tapa/`. Source and design data stay local.
