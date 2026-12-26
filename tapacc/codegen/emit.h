@@ -43,18 +43,6 @@ void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma);
 std::vector<PortContext> ProjectPorts(
     const TaskDecl& task, const clang::FunctionDecl* decl = nullptr);
 
-void EmitDummyRead(const std::string& name, CodeSink& out,
-                   bool is_const = false);
-
-// Insert an HLS pragma at the start of a loop body (after the opening brace of
-// a compound statement, or via `_Pragma` before a single statement).
-void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,
-                     const std::string& pragma);
-
-// Insert an HLS pragma line just after a statement (e.g. a stream declaration).
-void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
-                        const std::string& pragma);
-
 // A zero-lane expansion contributes no argument or separator to the shell.
 void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
                           bool has_previous, EditSink& edits);

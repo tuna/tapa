@@ -200,28 +200,6 @@ Backend::Backend(const TaskDecl& task, bool vitis_kernel)
                  ? ProjectPorts(task)
                  : std::vector<PortContext>{}) {}
 
-void EmitDummyRead(const std::string& name, CodeSink& out, bool is_const) {
-  // Unary + reads the volatile byte before discarding it. A named
-  // temporary could shadow the very parameter being read.
-  out.Line("void(+reinterpret_cast<volatile ", is_const ? "const " : "",
-           "uint8_t&>(", name, "));");
-}
-
-void AddPragmaToBody(EditSink& edits, const clang::Stmt* body,
-                     const std::string& pragma) {
-  if (const auto* compound = llvm::dyn_cast<clang::CompoundStmt>(body)) {
-    edits.InsertTextAfterToken(compound->getLBracLoc(),
-                               "\n#pragma " + pragma + "\n");
-  } else {
-    edits.InsertTextBefore(body->getBeginLoc(), "_Pragma(\"" + pragma + "\")");
-  }
-}
-
-void AddPragmaAfterStmt(EditSink& edits, const clang::Stmt* stmt,
-                        const std::string& pragma) {
-  edits.InsertTextAfterToken(stmt->getEndLoc(), "\n#pragma " + pragma + "\n");
-}
-
 namespace {
 
 // In [[using tapa: ...]] Clang can anchor an attribute at the namespace
