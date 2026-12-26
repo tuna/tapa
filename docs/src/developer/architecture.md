@@ -760,6 +760,9 @@ asserted for AXIS. A held write keeps its place until the handshake.
 XSim keeps each input's refill result local to the sampling block. An
 HLS FIFO can consume and refill on the same edge, even when another
 input is named `next_q` alongside `q`. AXIS inputs refill when empty.
+The HLS FIFO pin packs EoT directly above the payload. The host queue
+stores it in the last byte of the frame, after any padding. Verilator
+uses the same packing operation for a read pin and its peek pin.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.

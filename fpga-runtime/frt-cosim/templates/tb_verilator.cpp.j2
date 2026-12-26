@@ -204,6 +204,27 @@ static bool kernel_done = false;
 static uint32_t control_data = 0;
 {% endif %}
 
+{% if hls && (!args.inputs.is_empty() || !args.outputs.is_empty()) -%}
+// HLS packs EoT just above the payload. The host stores it after any padding.
+template <size_t Bits, typename Pin, size_t N>
+static void drive_fifo(Pin& pin, const std::array<uint8_t, N>& frame) {
+  constexpr size_t byte = Bits / 8, shift = Bits % 8;
+  auto* data = reinterpret_cast<uint8_t*>(&pin);
+  std::memset(data, 0, sizeof(pin));
+  std::memcpy(data, frame.data(), byte);
+  data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
+}
+
+template <size_t Bits, typename Pin, size_t N>
+static void capture_fifo(std::array<uint8_t, N>& frame, const Pin& pin) {
+  constexpr size_t byte = Bits / 8, shift = Bits % 8;
+  const auto* data = reinterpret_cast<const uint8_t*>(&pin);
+  std::memcpy(frame.data(), data, byte);
+  frame[byte] = data[byte] & ((1u << shift) - 1);
+  frame.back() = (data[byte] >> shift) & 1u;
+}
+
+{% endif -%}
 static void tick() {
   // Settle every driven input before sampling the edge handshakes.
   dut->ap_clk = 0;
@@ -240,15 +261,13 @@ static void tick() {
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
-      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.payload_width_bits.div_ceil(8) }});
-{% if hls %}
-{% if arg.payload_width_bits % 8 != 0 %}
-      stream_out_bytes_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
-{% endif %}
-      stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = (reinterpret_cast<const uint8_t*>(&dut->{{ arg.data }})[{{ arg.payload_width_bits / 8 }}] >> {{ arg.payload_width_bits % 8 }}) & 1u;
-{% else if arg.axis %}
+{%- if hls %}
+      capture_fifo<{{ arg.payload_width_bits }}>(stream_out_bytes_{{ arg.ident }}, dut->{{ arg.data }});
+{% else %}
+      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.width_bytes }});
+{% if arg.axis %}
       stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.last }};
-{% endif %}
+{% endif %}{% endif %}
       if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}.data())) {
         std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", {{ backend.dpi_port(arg.name) }});
         std::exit(EXIT_FAILURE);
@@ -353,17 +372,9 @@ static void service_streams() {
   dut->{{ peek_valid }} = stream_in_have_{{ arg.ident }} ? 1 : 0;
 {% endif %}
   if (stream_in_have_{{ arg.ident }}) {
-    std::array<uint8_t, {{ (arg.payload_width_bits + 1).div_ceil(8) }}> packed_{{ arg.ident }}{};
-    std::memcpy(packed_{{ arg.ident }}.data(), stream_in_data_{{ arg.ident }}.data(), {{ arg.payload_width_bits.div_ceil(8) }});
-{% if arg.payload_width_bits % 8 != 0 %}
-    packed_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] &= (1u << {{ arg.payload_width_bits % 8 }}) - 1;
-{% endif %}
-    packed_{{ arg.ident }}[{{ arg.payload_width_bits / 8 }}] |= (stream_in_data_{{ arg.ident }}[{{ arg.width_bytes }}] & 1u) << {{ arg.payload_width_bits % 8 }};
-    std::memset(&dut->{{ arg.data }}, 0, sizeof(dut->{{ arg.data }}));
-    std::memcpy(&dut->{{ arg.data }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
+    drive_fifo<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, stream_in_data_{{ arg.ident }});
 {% if let Some((peek_data, _)) = arg.peek %}
-    std::memset(&dut->{{ peek_data }}, 0, sizeof(dut->{{ peek_data }}));
-    std::memcpy(&dut->{{ peek_data }}, packed_{{ arg.ident }}.data(), packed_{{ arg.ident }}.size());
+    drive_fifo<{{ arg.payload_width_bits }}>(dut->{{ peek_data }}, stream_in_data_{{ arg.ident }});
 {% endif %}
   }
 {% endfor %}
