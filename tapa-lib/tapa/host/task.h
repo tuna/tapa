@@ -286,10 +286,76 @@ template <typename C, typename R, bool Noexcept, typename... Args>
 struct task_signature<R (C::*)(Args...) const noexcept(Noexcept)>
     : task_signature<R(Args...)> {};
 
+// The PL kernel carries an AI Engine top's stream arguments through rings.
+// Software tasks take independent queues named for the PLIOs. The instance
+// owns their names, and the replacement queues must survive the whole run.
+struct plio_bindings {
+  explicit plio_bindings(const frt::Instance& instance) {
+    for (const auto& port : instance.HostStreams())
+      if (port.ring && !port.ring->count) ports.emplace(port.ring->arg, &port);
+  }
+  std::map<size_t, const frt::HostStream*> ports;
+  std::vector<std::shared_ptr<void>> substitutes;
+};
+
+// Each top parameter owns any array cursor. Binding to the device and
+// recording the top body each start at the first lane of the same view.
+template <typename Param, typename Arg>
+struct top_argument {
+  using View = std::decay_t<Param>;
+  using Object = std::decay_t<Arg>;
+  using Input = std::conditional_t<is_stream_array<View>, Object, Arg&&>;
+
+  template <typename Actual>
+  static decltype(auto) from_start(Actual&& arg) {
+    if constexpr (is_stream_array<View>)
+      return accessor<Param, Actual>::from_start(std::forward<Actual>(arg));
+    else
+      return std::forward<Actual>(arg);  // retain buffer access tags
+  }
+
+  template <bool Start = true, typename Actual>
+  static decltype(auto) host(Actual&& arg) {
+    if constexpr (stream_port<View>::value) {
+      Param port = from_start(std::forward<Actual>(arg));
+      // A recorded body shares the current transaction.
+      if constexpr (Start) stream_access::begin_software(port);
+      return port;
+    } else if constexpr (is_memory_handle<View>) {
+      return accessor<Param, Actual&>::access(arg);
+    } else {
+      return forward_scalar<Param>(std::forward<Actual>(arg));
+    }
+  }
+
+  // Record from an lvalue with the caller's qualifiers, even when Input
+  // is a private copy of a stream array.
+  static Param recorded(size_t index, plio_bindings& plios, Arg& arg) {
+    if constexpr (is_tapa_stream<Object>::value) {
+      const auto port = plios.ports.find(index);
+      if (port != plios.ports.end()) {
+        auto substitute = std::make_shared<Object>();
+        if constexpr (is_stream_array<View>) {
+          for (size_t i = 0; i < View::length; ++i)
+            (*substitute)[i].set_name(plios.ports.at(index + i)->name);
+        } else {
+          substitute->set_name(port->second->name);
+        }
+        plios.substitutes.push_back(substitute);
+        return *substitute;
+      }
+    }
+    return host<false>(arg);
+  }
+};
+
 template <typename F>
 struct invoker {
   using FuncType = std::decay_t<F>;
   using Params = typename task_signature<std::remove_reference_t<F>>::params;
+
+  template <size_t I>
+  using param = std::tuple_element_t<I, Params>;
 
   // `invoking` is the function whose body invokes, `name` the invoke's own
   // name ("" if it has none); they place the new instance (see
@@ -309,47 +375,44 @@ struct invoker {
       // Braces sequence array slices and seq counters left to right.
       return typename call<Is...>::Values{
           (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),
-           accessor<std::tuple_element_t<Is, Params>, Args>::access(
-               std::forward<Args>(args)))...};
+           accessor<param<Is>, Args>::access(std::forward<Args>(args)))...};
     };
     call<Is...>{bind(), FuncType(f)}.dispatch(detach, slot, recording);
   }
 
-  // A top-level call shares the queues, but owns its array cursors. The
-  // device binding and the recorded body each start from the same view.
   template <size_t I, typename Arg>
-  using top_arg = std::conditional_t<
-      is_stream_array<std::decay_t<std::tuple_element_t<I, Params>>>,
-      std::decay_t<Arg>, Arg&&>;
-
-  template <typename Param, bool Device = false, typename Arg>
-  static decltype(auto) top_value(Arg&& arg) {
-    using View = std::decay_t<Param>;
-    if constexpr (is_stream_array<View>) {
-      return accessor<Param, Arg>::from_start(std::forward<Arg>(arg));
-    } else if constexpr (Device) {
-      return std::forward<Arg>(arg);  // retain buffer access tags
-    } else if constexpr (is_memory_handle<View>) {
-      return accessor<Param, Arg&>::access(arg);
-    } else {
-      return forward_scalar<Param>(std::forward<Arg>(arg));
-    }
-  }
+  using top = top_argument<param<I>, Arg>;
 
   template <typename... Args, size_t... Is>
   static int64_t invoke_top(F&& f, const std::string& bitstream,
                             std::index_sequence<Is...> indices,
-                            top_arg<Is, Args>... args) {
-    if (!bitstream.empty()) {
-      return invoke_frt(f, bitstream, indices, std::forward<Args>(args)...);
+                            typename top<Is, Args>::Input... args) {
+    if (bitstream.empty()) {
+      LOG(INFO) << "running software simulation with TAPA library";
+      const auto tic = std::chrono::steady_clock::now();
+      f(top<Is, Args>::host(std::forward<Args>(args))...);
+      const auto toc = std::chrono::steady_clock::now();
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
+          .count();
     }
-    LOG(INFO) << "running software simulation with TAPA library";
-    const auto tic = std::chrono::steady_clock::now();
-    f(software_value<std::tuple_element_t<Is, Params>>(
-        std::forward<Args>(args))...);
-    const auto toc = std::chrono::steady_clock::now();
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
-        .count();
+
+    frt::Instance instance(bitstream);
+    scoped_frt_sigint_handler sigint_handler(instance);
+
+    const auto offsets =
+        set_fpga_args(instance, indices,
+                      top<Is, Args>::from_start(std::forward<Args>(args))...);
+    plio_bindings plios(instance);
+    if (!hybrid_run(instance, offsets.back(), [&] {
+          f(top<Is, Args>::recorded(offsets[Is], plios, args)...);
+        })) {
+      instance.WriteToDevice();
+      instance.Exec();
+      instance.ReadFromDevice();
+      instance.Finish();
+    }
+
+    return instance.ComputeTimeNanoSeconds();
   }
 
   // Bind in declaration order. Return each parameter's first argument
@@ -359,10 +422,9 @@ struct invoker {
       frt::Instance& instance, std::index_sequence<Is...>,
       CapturedArgs&&... args) {
     int idx = 0;
-    return {0,
-            (accessor<std::tuple_element_t<Is, Params>, CapturedArgs>::access(
-                 instance, idx, std::forward<CapturedArgs>(args)),
-             idx)...};
+    return {0, (accessor<param<Is>, CapturedArgs>::access(
+                    instance, idx, std::forward<CapturedArgs>(args)),
+                idx)...};
   }
 
  private:
@@ -370,8 +432,7 @@ struct invoker {
   // only the signature and the number of supplied arguments matter.
   template <size_t... Is>
   struct call {
-    using Values =
-        std::tuple<std::decay_t<std::tuple_element_t<Is, Params>>...>;
+    using Values = std::tuple<std::decay_t<param<Is>>...>;
     Values values;
     FuncType func;
 
@@ -386,77 +447,6 @@ struct invoker {
       recording->push_back(std::move(invoke));
     }
   };
-
-  // Only a new software top rebinds its ports. Nested calls and the
-  // recorded body of a hybrid run share the current transaction.
-  template <typename Param, typename Arg>
-  static decltype(auto) software_value(Arg&& arg) {
-    if constexpr (stream_port<std::decay_t<Param>>::value) {
-      Param view = top_value<Param>(std::forward<Arg>(arg));
-      stream_access::begin_software(view);
-      return view;
-    } else {
-      return top_value<Param>(std::forward<Arg>(arg));
-    }
-  }
-
-  template <size_t... Is, typename... Args>
-  static int64_t invoke_frt(F&& f, const std::string& bitstream,
-                            std::index_sequence<Is...> indices,
-                            Args&&... args) {
-    auto instance = frt::Instance(bitstream);
-
-    scoped_frt_sigint_handler sigint_handler(instance);
-
-    const auto offsets =
-        set_fpga_args(instance, indices,
-                      top_value<std::tuple_element_t<Is, Params>, true>(
-                          std::forward<Args>(args))...);
-    // The PL kernel TAPA builds for an AI Engine top carries the top's
-    // stream arguments through rings to PLIOs: the top's tasks, which run in
-    // software, take streams named after the PLIOs in place of the host's,
-    // which feed the rings (see `hybrid_run`).
-    std::map<size_t, std::string> plios;
-    for (const frt::HostStream& stream : instance.HostStreams()) {
-      if (stream.ring && !stream.ring->count) {
-        plios.emplace(stream.ring->arg, stream.name);
-      }
-    }
-    std::vector<std::shared_ptr<void>> substitutes;
-    if (!hybrid_run(instance, offsets.back(), [&] {
-          f(on_plio<std::tuple_element_t<Is, Params>>(offsets[Is], plios,
-                                                      substitutes, args)...);
-        })) {
-      instance.WriteToDevice();
-      instance.Exec();
-      instance.ReadFromDevice();
-      instance.Finish();
-    }
-
-    return instance.ComputeTimeNanoSeconds();
-  }
-
-  template <typename Param, typename Arg>
-  static Param on_plio(size_t index, const std::map<size_t, std::string>& plios,
-                       std::vector<std::shared_ptr<void>>& substitutes,
-                       Arg& arg) {
-    if constexpr (is_tapa_stream<std::decay_t<Arg>>::value) {
-      const auto plio = plios.find(index);
-      if (plio != plios.end()) {
-        auto substitute = std::make_shared<std::decay_t<Arg>>();
-        if constexpr (is_stream_array<std::decay_t<Param>>) {
-          for (size_t i = 0; i < std::decay_t<Param>::length; ++i) {
-            (*substitute)[i].set_name(plios.at(index + i));
-          }
-        } else {
-          substitute->set_name(plio->second);
-        }
-        substitutes.push_back(substitute);
-        return *substitute;
-      }
-    }
-    return top_value<Param>(arg);
-  }
 
   // Number the parent's invokes by the function or functor's own address.
   // The key is never dereferenced, even for a volatile functor.

@@ -136,7 +136,7 @@ TEST(MmapAccessorTest, HybridBodyCanReuseTemporaryBufferArray) {
                                           std::vector<int>(3)};
   BufferRecorder instance;
   int index = 4;
-  // invoke_frt forwards the wrapper to the device, then reuses it as an
+  // invoke_top forwards the wrapper to the device, then reuses it as an
   // lvalue to record the top body for hybrid simulation.
   auto run = [&](auto&& arg) {
     using Accessor =
