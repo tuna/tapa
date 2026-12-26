@@ -30,6 +30,7 @@ pub struct MutableModule {
     pub inner: VerilogModule,
     /// Raw body text between port declarations and `endmodule`.
     pub body_text: String,
+    preserve_syntax: bool,
     /// New instances in emission order and whether each may move.
     added_instances: Vec<(ModuleInstance, bool)>,
     /// New continuous assigns to append.
@@ -120,20 +121,22 @@ impl Declarations<'_> {
 impl MutableModule {
     /// Create a mutable module from a parsed `VerilogModule`.
     ///
-    /// Only the editable body is copied. Emit surrounding modules directly
-    /// from the original source.
+    /// Preserve leading standalone signal qualifiers, dimensions and
+    /// initializers as well as the editable body and surrounding modules.
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
             body_text: module.source()[module.original.body.clone()].to_owned(),
+            preserve_syntax: true,
             ..Self::from_interface(module)
         }
     }
 
-    /// Start with the parsed declarations and an empty body. Replacing the
-    /// selected module's logic leaves the surrounding modules intact.
+    /// Start with the typed interface and no original initializers or body.
+    /// Modules around the selected one remain intact.
     pub fn from_interface(module: VerilogModule) -> Self {
         Self {
             body_text: String::new(),
+            preserve_syntax: false,
             inner: module,
             added_instances: Vec::new(),
             added_assigns: Vec::new(),
@@ -273,6 +276,7 @@ impl MutableModule {
             }
             return Ok(&mut self.inner.signals[index]);
         }
+        self.inner.signal_syntax.remove(identifier(&signal.name));
         position.signal = Some(self.inner.signals.len());
         Ok(self.inner.signals.push_mut(signal))
     }
@@ -379,7 +383,7 @@ impl MutableModule {
                 name,
             });
         }
-        let mut out = crate::emit::declarations(&self.inner).to_string();
+        let mut out = crate::emit::declarations(&self.inner, self.preserve_syntax).to_string();
         let body = self.body_text.trim();
         if !body.is_empty() {
             let _ = writeln!(out, "{body}\n");
@@ -682,6 +686,34 @@ endmodule
                 "declaration prefixes must not be duplicated in the body"
             );
         }
+    }
+
+    #[test]
+    fn standalone_declarators_survive_edits_but_not_logic_replacement() {
+        let source = r#"module Stage(i, o);
+input [7:0] i;
+output [7:0] o;
+(* keep = "true" *) reg signed [3:0] seed = -1, mem [0:3];
+wire signed [3:0][0:0] lo = i[3:0] , sum = lo + seed;
+assign o = {sum, mem[0]};
+endmodule"#;
+        let module = VerilogModule::parse(source).unwrap();
+        let mut edit = MutableModule::from_parsed(module.clone());
+        let lo = edit.require_wire("lo", 4).unwrap();
+        lo.width = Width::bits(8);
+        lo.attribute = Some("max_fanout = 4".into());
+        let rtl = edit.emit().unwrap();
+        assert!(
+            rtl.contains(
+                r#"(* keep = "true" *) reg signed [3:0] seed = -1;
+(* keep = "true" *) reg signed [3:0] mem [0:3];
+(* max_fanout = 4 *) wire signed [7:0][0:0] lo = i[3:0];
+wire signed [3:0][0:0] sum = lo + seed;"#
+            ),
+            "{rtl}"
+        );
+        let replacement = MutableModule::from_interface(module).emit().unwrap();
+        assert!(!replacement.contains('='), "{replacement}");
     }
 
     /// A `localparam` is not an interface parameter, and a Verilog-2001

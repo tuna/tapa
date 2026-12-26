@@ -4,7 +4,7 @@
 //! and parameter declarations.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{Display, Write};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -14,7 +14,7 @@ use tree_sitter::{Language, Node, Parser};
 use crate::emit::ident;
 use crate::error::ParseError;
 use crate::expression::tokenize_expression;
-use crate::module::{identifier, OriginalSource};
+use crate::module::{identifier, OriginalSource, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
@@ -95,7 +95,10 @@ fn first_node<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 }
 
 fn extract_width(node: Node, src: &str) -> Option<Width> {
-    let dimension = first_node(node, "packed_dimension")?;
+    dimension_width(first_node(node, "packed_dimension")?, src)
+}
+
+fn dimension_width(dimension: Node, src: &str) -> Option<Width> {
     let range = children_of(dimension).find(|child| child.kind() == "constant_range")?;
     let mut bounds = children_of(range)
         .filter(|child| child.kind() == "constant_expression")
@@ -256,7 +259,12 @@ fn malformed_signal(module: &str, node: Node, src: &str) -> ParseError {
 
 /// Extract signals from a wire/reg declaration, rejecting malformed
 /// declarations.
-fn extract_signals(node: Node, src: &str, module: &mut VerilogModule) -> Result<(), ParseError> {
+fn extract_signals(
+    node: Node,
+    start: usize,
+    src: &str,
+    module: &mut VerilogModule,
+) -> Result<(), ParseError> {
     let list_kind = if node.kind() == "net_declaration" {
         "list_of_net_decl_assignments"
     } else {
@@ -271,23 +279,59 @@ fn extract_signals(node: Node, src: &str, module: &mut VerilogModule) -> Result<
                 "net_decl_assignment" | "variable_decl_assignment"
             )
         })
-        .filter_map(|assignment| identifiers(assignment, src).next())
+        .filter_map(|assignment| Some((identifiers(assignment, src).next()?, assignment)))
         .peekable();
     let Some(kind) = signal_kind_of(node) else {
         if first_token(node) == "supply1" {
-            for name in names {
+            for (name, _) in names {
                 supply_high(module, name);
             }
         }
         return Ok(());
     };
-    if node.has_error() || names.peek().is_none() {
+    let Some((_, first)) = names.peek().filter(|_| !node.has_error()) else {
         return Err(malformed_signal(&module.name, node, src));
+    };
+    let dimension = first_node(node, "packed_dimension");
+    let width = dimension.and_then(|dim| dimension_width(dim, src));
+    // A shared type precedes the first name in a comma-separated list.
+    let name_start = first.start_byte();
+    let packed = dimension
+        .filter(|d| d.end_byte() <= name_start)
+        .map_or(name_start..name_start, |d| d.byte_range());
+    let head = src[start..packed.start].trim_end_matches([' ', '\t']);
+    let rest = &src[packed.end..name_start];
+    let qualified = head.trim_end() != first_token(node) || !rest.trim().is_empty();
+    for (name, assignment) in names {
+        module.signals.push(Signal::new(name, kind, width.clone()));
+        let end = assignment.end_byte();
+        let mut suffix = src.substr_range(name).unwrap().end..end;
+        if end <= module.original.body.start && (qualified || !suffix.is_empty()) {
+            // The identifier formatter already terminates the declared name.
+            // A final escaped reference needs its own trailing whitespace.
+            if !suffix.is_empty() {
+                if name.starts_with('\\') {
+                    suffix.start = end - src[suffix.clone()].trim_start().len();
+                }
+                if assignment
+                    .descendant_for_byte_range(end - 1, end)
+                    .is_some_and(|n| n.kind() == "escaped_identifier")
+                {
+                    suffix.end +=
+                        usize::from(src.as_bytes().get(end).is_some_and(u8::is_ascii_whitespace));
+                }
+            }
+            module.signal_syntax.insert(
+                identifier(name).into(),
+                SignalSyntax {
+                    kind,
+                    prefix: start..start + head.len(),
+                    after_width: packed.end..name_start,
+                    suffix,
+                },
+            );
+        }
     }
-    let width = extract_width(node, src);
-    module
-        .signals
-        .extend(names.map(|name| Signal::new(name, kind, width.clone())));
     Ok(())
 }
 
@@ -418,6 +462,7 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         ports: Vec::new(),
         signals: Vec::new(),
         port_regs: BTreeSet::new(),
+        signal_syntax: BTreeMap::new(),
         original: OriginalSource {
             text: src.into(),
             body,
@@ -426,15 +471,25 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         }
         .into(),
     };
+    // Attribute nodes precede their declarations. Carry their start across
+    // comments so each declaration needs no backward scan over siblings.
+    let mut attributes = None;
     for (parent, node) in declarations(module) {
+        if is_comment(node) {
+            continue;
+        }
+        let start = attributes.take().unwrap_or_else(|| node.start_byte());
         match node.kind() {
+            "attribute_instance" => attributes = Some(start),
             "list_of_param_assignments" => {
                 extract_parameters(parent, node, src, &mut parsed.parameters);
             }
             "list_of_port_declarations" | "port_declaration" => {
                 extract_ports(node, src, &mut parsed);
             }
-            "net_declaration" | "data_declaration" => extract_signals(node, src, &mut parsed)?,
+            "net_declaration" | "data_declaration" => {
+                extract_signals(node, start, src, &mut parsed)?;
+            }
             "ERROR" if signal_kind_of(node).is_some() => {
                 return Err(malformed_signal(&parsed.name, node, src));
             }

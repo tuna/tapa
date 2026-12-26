@@ -1,6 +1,6 @@
 //! Top-level `VerilogModule` type aggregating parsed interface elements.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use crate::error::ParseError;
 use crate::param::Parameter;
 use crate::parser;
 use crate::port::{Direction, Port};
-use crate::signal::Signal;
+use crate::signal::{Signal, SignalKind};
 
 /// A parsed Verilog module interface.
 ///
@@ -32,6 +32,7 @@ pub struct VerilogModule {
     /// Inline `output reg` is a port qualifier. A separate backing
     /// declaration is still allowed and determines the final storage.
     pub(crate) port_regs: BTreeSet<Box<str>>,
+    pub(crate) signal_syntax: BTreeMap<Box<str>, SignalSyntax>,
     pub(crate) original: Arc<OriginalSource>,
 }
 
@@ -44,6 +45,15 @@ pub(crate) struct OriginalSource {
     // Replace this span on emission, retaining helpers on either side.
     pub(crate) declaration: Range<usize>,
     pub(crate) zero_driven: BTreeSet<String>,
+}
+
+/// Source around the editable first packed dimension and identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SignalSyntax {
+    pub(crate) kind: SignalKind,
+    pub(crate) prefix: Range<usize>,
+    pub(crate) after_width: Range<usize>,
+    pub(crate) suffix: Range<usize>,
 }
 
 /// The port-name convention belongs to the schema, so that `tapa-codegen`,

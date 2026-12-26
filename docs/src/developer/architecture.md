@@ -411,6 +411,14 @@ HLS cleanup recognizes escaped and ordinary spellings of the same signal.
 It clears old assignments to `ap_done`, `ap_idle` and `ap_ready` so the
 task controller can drive those nets.
 
+`MutableModule::from_parsed` preserves the leading standalone `wire` and
+`reg` declarations in order. The editable width is the first packed
+dimension. Additional packed dimensions, unpacked dimensions, signedness,
+synthesis attributes and initializers stay with each signal.
+Upper tasks and custom shells use `MutableModule::from_interface`.
+They start with the typed declarations and inherit no wire drivers
+or register initializers from the original body.
+
 Local FSMs and distributed Launch bundles take their scalars and base
 addresses from the original invocation, even after datapath flattening.
 Launch requires a positive declared scalar width that agrees with any

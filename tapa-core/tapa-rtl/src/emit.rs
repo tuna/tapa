@@ -7,7 +7,7 @@ use crate::builder::{
     AlwaysBlock, BinOperator, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
 };
 use crate::expression::Expression;
-use crate::module::identifier;
+use crate::module::{identifier, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
@@ -150,18 +150,26 @@ fn write_net(
     kind: SignalKind,
     width: Option<&Width>,
     name: &str,
+    original: Option<(&str, &SignalSyntax)>,
 ) -> fmt::Result {
-    write!(f, "{kind}")?;
+    let (gap, suffix) = if let Some((src, raw)) = original {
+        f.write_str(&src[raw.prefix.clone()])?;
+        (&src[raw.after_width.clone()], &src[raw.suffix.clone()])
+    } else {
+        write!(f, "{kind}")?;
+        ("", "")
+    };
     if let Some(w) = width {
         write!(f, " {w}")?;
     }
-    write!(f, " {}", ident(name))
+    f.write_str(if gap.is_empty() { " " } else { gap })?;
+    write!(f, "{}{suffix}", ident(name))
 }
 
 fn port_declaration(port: &Port, kind: SignalKind) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         write!(f, "{} ", port.direction)?;
-        write_net(f, kind, port.width.as_ref(), &port.name)
+        write_net(f, kind, port.width.as_ref(), &port.name, None)
     })
 }
 
@@ -171,13 +179,23 @@ impl fmt::Display for Port {
     }
 }
 
-impl fmt::Display for Signal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Signal {
+    fn write(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        original: Option<(&str, &SignalSyntax)>,
+    ) -> fmt::Result {
         if let Some(attribute) = &self.attribute {
             write!(f, "(* {attribute} *) ")?;
         }
-        write_net(f, self.kind, self.width.as_ref(), &self.name)?;
+        write_net(f, self.kind, self.width.as_ref(), &self.name, original)?;
         f.write_str(";")
+    }
+}
+
+impl fmt::Display for Signal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, None)
     }
 }
 
@@ -250,7 +268,7 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 
 /// A port absorbs its signal declaration. Only outputs can inherit reg
 /// storage, and the port determines the width. Preserve both source orders.
-pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
+pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let mut regs: BTreeMap<_, _> = module
             .ports
@@ -278,9 +296,16 @@ pub fn declarations(module: &VerilogModule) -> impl fmt::Display + '_ {
         write!(f, "{prefix}{}", module.name)?;
         write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
         writeln!(f)?;
+        let syntax = preserve.then_some(&module.signal_syntax);
         for signal in &module.signals {
-            if !regs.contains_key(identifier(&signal.name)) {
-                writeln!(f, "{signal}")?;
+            let name = identifier(&signal.name);
+            if !regs.contains_key(name) {
+                let original = syntax
+                    .and_then(|m| m.get(name))
+                    .filter(|s| s.kind == signal.kind)
+                    .map(|s| (module.source(), s));
+                signal.write(f, original)?;
+                writeln!(f)?;
             }
         }
         writeln!(f)
