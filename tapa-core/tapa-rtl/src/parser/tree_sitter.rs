@@ -3,7 +3,6 @@
 //! Provides CST-based extraction for module headers, port declarations,
 //! and parameter declarations.
 
-use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{Display, Write};
 use std::ops::Range;
@@ -530,20 +529,28 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
             _ => {}
         }
     }
-    // Non-ANSI headers list names whose declarations follow in the body.
-    let ports = parsed.ports.iter().map(|p| identifier(&p.name));
-    let declared = LazyCell::new(|| ports.collect::<HashSet<_>>());
-    let missing = children_of(header)
-        .filter(|n| n.kind() == "list_of_ports")
-        .flat_map(|n| header_ports(n, src))
-        .find(|p| !declared.contains(identifier(p)));
-    if let Some(missing) = missing {
-        return Err(parse_failure(
-            Some(name),
-            format!("port `{missing}` listed in header but has no declaration"),
-        ));
+    // For positional connections the header fixes the order, even when
+    // the body groups declarations by direction or type.
+    if let Some(list) = children_of(header).find(|n| n.kind() == "list_of_ports") {
+        let ports = parsed.ports.iter().map(|p| identifier(&p.name));
+        if !header_ports(list, src).map(identifier).eq(ports.clone()) {
+            let declared = ports.collect::<HashSet<_>>();
+            let mut order = BTreeMap::new();
+            for (index, pin) in header_ports(list, src).enumerate() {
+                let id = identifier(pin);
+                if !declared.contains(id) {
+                    return Err(parse_failure(
+                        Some(name),
+                        format!("port `{pin}` listed in header but has no declaration"),
+                    ));
+                }
+                order.entry(id).or_insert(index);
+            }
+            parsed
+                .ports
+                .sort_by_cached_key(|p| order.get(identifier(&p.name)).unwrap_or(&usize::MAX));
+        }
     }
-
     Ok(parsed)
 }
 

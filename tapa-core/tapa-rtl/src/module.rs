@@ -23,7 +23,7 @@ pub struct VerilogModule {
     pub fifos: Arc<tapa_ir::port::HlsFifos>,
     /// Scalar and async memory pins from the same optional report.
     pub leaf_ports: Option<Arc<tapa_ir::port::HlsLeafPorts>>,
-    /// Ports with direction and width.
+    /// Ports in the header's connection order, with direction and width.
     pub ports: Vec<Port>,
     /// Module parameters with defaults.
     pub parameters: Vec<Parameter>,

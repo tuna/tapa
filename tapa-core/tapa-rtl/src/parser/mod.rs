@@ -202,8 +202,8 @@ endmodule
     fn declared_ports_exclude_dimension_and_initializer_references() {
         let source = r"module Body(a, q, r);
 parameter N = 4, \seed.bits = 8'hff;
-input [7:0] a [0:N-1];
 output reg [7:0] q = \seed.bits , r;
+input [7:0] a [0:N-1];
 endmodule";
         let module = VerilogModule::parse(source).expect("parse non-ANSI declarations");
         let names: Vec<_> = module.ports.iter().map(|port| port.name.as_str()).collect();
