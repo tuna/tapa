@@ -2,6 +2,7 @@
 // All rights reserved. The contributor(s) of this file has/have agreed to the
 // RapidStream Contributor License Agreement.
 
+#include <algorithm>
 #include <cstdint>
 
 #include <tapa.h>
@@ -45,6 +46,14 @@ void VecAdd(tapa::mmaps<float, M> a, tapa::mmaps<float, M> b,
   tapa::streams<float, M> a_q("a");
   tapa::streams<float, M> b_q("b");
   tapa::streams<float, M> c_q("c");
+
+  // Analysis and host compilation must deduce the same type even at
+  // the largest hardware FIFO depth.
+  static_assert(
+      std::max({uint64_t{0}, tapa::stream<float, UINT32_MAX, 2>::depth,
+                decltype(a_q)::depth, decltype(a_q)::length,
+                tapa::istreams<float, M>::length,
+                tapa::ostreams<float, M>::length}) == UINT32_MAX);
 
   tapa::task()
       // Test 3: Invoking multiple task instances with one invoke

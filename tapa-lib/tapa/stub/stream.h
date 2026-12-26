@@ -92,7 +92,7 @@ template <typename T, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
 class stream : public istream<T>, public ostream<T> {
  public:
-  constexpr static int depth = N;
+  constexpr static uint64_t depth = N;
   stream();
   template <size_t S>
   stream(const char (&name)[S]);
@@ -101,14 +101,14 @@ class stream : public istream<T>, public ostream<T> {
 template <typename T, uint64_t S>
 class istreams {
  public:
-  constexpr static int length = S;
+  constexpr static uint64_t length = S;
   istream<T> operator[](int pos) const;
 };
 
 template <typename T, uint64_t S>
 class ostreams {
  public:
-  constexpr static int length = S;
+  constexpr static uint64_t length = S;
   ostream<T> operator[](int pos) const;
 };
 
@@ -116,8 +116,8 @@ template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
 class streams : public istreams<T, S>, public ostreams<T, S> {
  public:
-  constexpr static int length = S;
-  constexpr static int depth = N;
+  constexpr static uint64_t length = S;
+  constexpr static uint64_t depth = N;
   streams();
   template <size_t name_length>
   streams(const char (&name)[name_length]);
