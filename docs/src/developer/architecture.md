@@ -1,95 +1,105 @@
 # Architecture
 
-This page describes the compiler and runtime as they are organized today.
-Read it before moving code between components or changing a cross-component
-schema. User-facing pipeline commands are covered in
-[The Compile Pipeline](../concepts/compile-pipeline.md).
+Trace one kernel through four representations. The frontend extracts a
+task graph, the compiler stores typed state, the backend emits connected
+RTL and a package, and the host runtime binds the package to an execution
+backend. For the commands and files, see
+[compilation stages](../concepts/compile-pipeline.md) and
+[output files](../reference/output-files.md).
 
 ## Component map
 
-TAPA has three main implementation areas:
+| If the first unexpected result is… | Start at | Check next |
+|---|---|---|
+| A missing task or an argument in `tapacc.json` | [C++ frontend](https://github.com/tuna/tapa/tree/main/tapacc/frontend) | [Declaration and invocation binding](#frontend-and-ir-conformance) |
+| A rejected graph or stale checkpoint | [WorkState](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-ir/src/work_state.rs) | [State versions and endpoints](#one-typed-state-document) |
+| A wrong pin, FIFO or control signal | [Code generation passes](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-codegen/src/passes) | [Pin resolution](#resolve-hls-pins) and [RTL declarations](#edit-the-verilog-interface) |
+| A placement or crossing width | [Floorplanning](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-floorplan/src) | [Placement inputs](#plan-with-the-physical-widths) and [storage](#serialize-placement-and-select-fifo-storage) |
+| An unexpected tool invocation | [CLI steps](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-cli/src/steps) | [Tool drivers](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-xilinx/src/tools) |
+| A simulation that disagrees with C++ | [Host library](https://github.com/tuna/tapa/tree/main/tapa-lib) and [FRT](https://github.com/tuna/tapa/tree/main/fpga-runtime) | [Register layout](#interpret-kernelxml) and [sampled transfers](#sample-stream-and-control-handshakes) |
 
-- `tapacc/`: the C++/Clang frontend.
-- `tapa-core/`: the Rust compiler workspace.
-- `fpga-runtime/` and `tapa-lib/`: the Rust and C++ runtime used for software
-  simulation, cosimulation, and XRT execution.
+The CLI owns the compilation sequence. The engines share contracts
+through `tapa-protocol` and `tapa-ir`. Runtime code can read the resulting
+package without importing the compiler engines.
 
 ```text
-C++ sources
-    │
-    ▼
-tapacc ──task-graph JSON──► tapa-cli
-                              │ analyze
-                              │ synth
-                              │ floorplan (optional)
-                              │ pack
-                              ▼
-                         .xo or .zip
-
-tapa-protocol port names, directions, widths, and handshake constants
-tapa-ir       typed graph, work state, bindings, and floorplan results
-tapa-rtl      Verilog parsing, transformation, and emission
-tapa-codegen  connected RTL and artifact manifests
-tapa-xilinx   Xilinx tool drivers, packaging, and remote transport
-tapa-floorplan placement, routing, pipelining, DSE, and XDC
-
-tapa-lib      C++ task/stream/mmap API and host runtime
-frt           execution backends and C ABI used by tapa-lib
-frt-cosim     archive metadata, testbenches, and simulator runners
-frt-shm       shared-memory queues and DPI configuration
-frt-dpi-*     xsim and Verilator DPI adapters
+C++ sources ──► tapacc ──► task-graph JSON
+                                 │
+                         tapa-cli + tapa-ir
+                                 │
+                     HLS, RTL, placement, pack
+                                 ▼
+C++ host ──► tapa-lib ──► frt ◄── package or linked image
 ```
 
-`tapacc` extracts the task graph. `tapa-cli` orchestrates compilation and
-persists typed state from `tapa-ir`. The engines produce floorplans and RTL;
-`tapa-xilinx` drives Xilinx tools and packages their outputs.
+For CPU simulation the C++ host and kernel run together. Start with
+[`tapa::invoke`](../reference/api.md#tapainvoke) and the
+[task scheduler](../howto/software-simulation.md) when debugging that path.
 
 ## Pipeline stages
 
-1. **Analyze.** `tapa analyze` runs `tapacc` locally. The frontend rewrites
-   the required source tree and emits the task graph. The CLI stores a typed
-   `WorkState` in `<work-dir>/tapa.json` and keeps raw `tapacc` output in
-   `tapacc.json` for debugging.
-2. **Synthesize.** `tapa synth` runs Vitis HLS for each non-ignored task,
-   collects reports and Verilog, and asks `tapa-codegen` for the connected RTL
-   tree. For a design with AI Engine tasks it also compiles the graph with
-   `aiecompiler` (unless `--skip-aie`), and HLS and codegen see only the PL
-   tasks. With `--aie-place`, `tapa-floorplan` assigns kernels to VC1902 tiles
-   on the derived partition before graph emission. Only explicit pins persist
-   in the analyzed graph. Work can run locally or through the remote tool runner.
-3. **Floorplan (optional).** `tapa floorplan` reads the synthesized graph and
-   per-task areas. It places and routes the design, inserts pipeline stages,
-   stores the typed floorplan in `tapa.json`, and publishes `floorplan.xdc`.
-   Planning uses the external CBC solver. Implementation feedback (`--run-impl`
-   or `--dse`) additionally invokes Vitis/Vivado.
-4. **Pack.** `tapa pack` creates an XO for `xilinx-vitis` or a ZIP for
-   `xilinx-slash` and `xilinx-hls`. Packaging includes generated RTL,
-   metadata, and any accepted custom-RTL overlays. For XO and SLASH, the
-   packer resolves the saved part and clock before copying replacements.
-   IP generation uses those settings. TAPA stages regular files
-   with buffered writes, preserves their permissions and leaves files already
-   in place untouched, including hard links on Unix. XO and SLASH packaging can
-   use the remote runner; `xilinx-hls` ZIP assembly is local. A
-   `xilinx-vitis` top on the AI Engine has no PL kernel, so it packs a ZIP of
-   the work state, the compiled graph, and its argument list; on a VCK5000,
-   TAPA builds the top's PL kernel, which packs as an XO.
-5. **Link (optional).** `tapa link` turns a package into an `.xclbin`
-   through `v++` or a `.vbin` through SLASH.
+### Analyze and synthesize
 
-By default, `tapa compile` passes the typed state directly from analyze to
-synth to pack. To insert floorplanning between synth and pack, run the
-individual commands separately or in a chain.
+1. `tapa analyze` runs `tapacc` locally. The frontend rewrites the
+   required source tree and emits the task graph. The CLI keeps the raw
+   graph in `tapacc.json` and saves a typed `WorkState` in
+   `<work-dir>/tapa.json`.
+2. `tapa synth` runs Vitis HLS on the non-ignored PL tasks, collects
+   reports and Verilog and asks `tapa-codegen` to connect the RTL.
+   In a mixed design, HLS and code generation see only the PL partition.
+   The same stage invokes `aiecompiler` for the AI Engine graph unless
+   `--skip-aie` is set. With `--aie-place`, `tapa-floorplan` assigns
+   kernels to VC1902 tiles on the derived partition before graph emission.
+   Only explicit pins persist in the analyzed graph.
+
+Analysis stays local. Synthesis can use the
+[remote runner](../howto/remote-execution.md).
+
+### Place and package
+
+An optional `tapa floorplan` consumes the synthesized graph and per-task
+areas. It computes placement and routes, inserts pipeline stages, saves
+a typed `FloorplanResult` in `tapa.json` and writes `floorplan.xdc`. The
+planner invokes the external CBC solver directly. For `--run-impl` or
+`--dse` it also runs the platform's implementation flow.
+
+`tapa pack` gathers generated RTL, metadata and accepted custom RTL
+overlays. For XO and SLASH packages, it reads the saved part and clock
+before copying replacements. IP generation uses those settings.
+The packer stages regular files with buffered writes, preserves permissions
+and leaves files already in place untouched, including hard links on Unix.
+
+| Target | Package | Consumer |
+|---|---|---|
+| `xilinx-vitis` with a PL kernel | XO, plus a separate AI Engine graph when present | `v++` via `tapa link` for an `.xclbin` |
+| `xilinx-vitis` with only an AI Engine graph | ZIP of work state, compiled graph and argument list | `v++` via `tapa link` for an `.xclbin` |
+| `xilinx-slash` | SLASH ZIP | SLASH via `tapa link` for a `.vbin` |
+| `xilinx-hls` | HLS ZIP | RTL consumer |
+
+VCK5000 adds a PL kernel for an AI Engine top, so it uses the XO path.
+XO and SLASH packaging can run remotely. TAPA assembles an HLS ZIP
+locally. Check [fast cosimulation](../howto/fast-cosim.md) for packages
+that can run without linking.
+
+### Pass state between steps
+
+By default, `tapa compile` passes the typed state from analysis to
+synthesis to packaging. Use [individual commands or a chain](../reference/cli.md#command-order-and-state)
+to insert floorplanning between synthesis and packaging.
 
 `analyze`, `synth` and `floorplan` each publish `tapa.json`. An immediately
-following `synth`, `floorplan` or `pack` in the same chain uses that
+following `synth`, `floorplan` or `pack` in the same chain reads the
 checkpoint in memory. A separate invocation or an intervening command
 such as `version` makes the next consumer load it from the work directory.
 
 ## Crate responsibilities and layer rule
 
-Dependencies point toward contracts and models, not sideways between engines
-or up into the CLI. Cross-component data uses typed values rather than
-string-keyed maps or ad hoc JSON.
+Point dependencies toward contract and model crates. Put orchestration
+in the CLI so engines stay independent of the CLI and of one another.
+Use typed values for cross-component data. The
+[protocol crate](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-protocol)
+defines the shared signals and [the IR](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-ir)
+defines their place in a design.
 
 | Component | Owns | Must not own |
 |---|---|---|
@@ -100,6 +110,8 @@ string-keyed maps or ad hoc JSON.
 | `tapa-codegen` | Conversion from IR and parsed modules to a complete RTL artifact manifest | Process execution and output packaging |
 | `tapa-xilinx` | Xilinx tool discovery and invocation, platform/XML handling, XO packaging, local/remote runners, SSH transport | Vendor-neutral transforms or floorplan algorithms |
 | `tapa-cli` | Command parsing, step ordering, work-directory layout, state I/O, reports, and user-facing errors | Duplicate engine algorithms |
+
+### Map memory banks and port declarations
 
 The connectivity parser, floorplanner and RTL generator share
 `tapa_ir::MemoryBank`. Its four forms match the
@@ -119,6 +131,8 @@ PLIOs use that same index. Memory passes select arguments in
 their parent and child declarations. Frame forwarding uses the index
 only for the parent port of a stream passed through the task. Exact
 declarations take precedence over indexed stream channels.
+
+### Plan with the physical widths
 
 Synthesis owns its design in `TopologyWithRtl`. Floorplanning
 borrows the checkpoint graph or the PL part of a mixed design and shares
@@ -155,6 +169,8 @@ budgets once per sweep. In multilevel placement, column refinement and
 any flat retry reuse the utilization limits still feasible after the
 row search.
 
+### Wire frames and asynchronous memory
+
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
 Frame lookup borrows the original connections and indexes the lanes
@@ -162,10 +178,12 @@ that appear in calls. A large channel count alone allocates no edges.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
+
 Each AXI channel in `tapa-protocol` records its `async_mmap` FIFO name
 and its offset or peek input. Custom shells, bridge wiring and HLS report
 lookup use those names. For an array lane the primary signal starts
 with `q_2_s` and its peek starts with `q_peek_2`.
+
 Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
 AXI channel on the first bridge lookup per module. Reserve the resolved
 address input of each direct memory first. For instance, in a custom
@@ -175,14 +193,19 @@ in either declaration order. Only unconditional constant zeros on every
 activity output prove a channel idle. A preprocessor guard,
 an explicit drive strength or a `supply1` net prevents a zero assignment
 from proving a tie-off. Missing activity pins keep the channel live.
+
 Editing a local copy of each upper task keeps wiring independent of
 emission order and repeated generation.
+
+#### Private bridge signals
 
 Each async bridge and its user share one set of private FIFO wires.
 An ordinary memory named `out_ring` and the ring mover for `out` have
 separate bundles. A direct bridge keeps the instance name used by XDC,
 even when the AXI data path goes through a pipeline. On a shared master,
 each bridge takes its crossbar slave's private name.
+
+#### Transfer size and burst formation
 
 The `async_mmap` bridge transfers one element per AXI beat. The three-bit
 `ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
@@ -206,10 +229,13 @@ merges adjacent pieces subject to its burst limit. Each write burst sends
 the same length to two independent queues. One drives `WLAST` and the other
 returns the completed length when the write response arrives.
 
+### Resolve HLS pins
+
 Both HLS cosimulation testbenches use the same pin resolver. A scalar
 keeps its declared pin when its name merely resembles a memory offset or
 FIFO signal. When a master declares both direct address pins, codegen and
 cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
+
 HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one
@@ -217,14 +243,18 @@ for its AXI master and one for its address. If the declared masters
 match the complete set of memory argument names, keep those names
 even when HLS renames the address inputs. Otherwise, claim each
 master only once, even when its name matches a later argument.
+
 After reserving explicit offsets, match a complete group of memory
 addresses with the same stem in declaration order. Use that assignment
 before probing individual `<bus>_r` inputs. A later master's usual input
 can already belong to an earlier memory. An address candidate remains
 usable only if no scalar resolves to that pin.
+
 An upper HLS task fixes the bus name and passes its address to HLS as a
 scalar. Floorplanning, wiring and cosimulation use the declared master.
 The graph and host buffer keep the logical port name.
+
+#### Scalars and AXI-Lite registers
 
 Upper task ports and the top's AXI-Lite slave share the same ordered
 scalar and address inputs. The slave adds ring counters at the end.
@@ -236,12 +266,15 @@ address and ring registers. This keeps a counter distinct from an earlier
 scalar when the slave's address constants fold their names to the same case.
 A kernel-written counter tied to a constant in the HLS shell retains its
 physical name on the corresponding `_ap_vld` signal.
+
 Handshake pins and AXI-Lite pins keep their protocol names. HLS can
 append `_r` to a scalar that collides with one of these pins, a complete
 FIFO or an AXI master pin, repeating it for reserved spellings. A declared
 `m_axi_<bus>_ARADDR` output identifies the master even when a scalar has
 that name. This also protects input pins such as `m_axi_<bus>_RDATA` and
 the extra `WID` and `USER` pins of a native HLS master.
+
+#### Aliases and reserved names
 
 An HDL keyword can shift every name in a group. For example, `logic` and
 `LOGIC` can become `logic_r` and `LOGIC_r_r`. A pin can also be the source
@@ -254,9 +287,12 @@ the same case-folded name. A direct memory with a separate `<bus>_offset`
 input takes its address there and occupies no slot among the `_r` pins.
 An address in the group must match its position. Keep a complete
 assignment when ordinary scalars and addresses have distinct inputs.
+
 If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with
 the FIFO base can number the entire interface.
+
+#### Data and peek signals
 
 Native HLS names the FIFO data and peek groups independently. The
 aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
@@ -282,6 +318,8 @@ The AXI master and its address can have different suffixes. If the
 report does not establish a complete set of distinct inputs, use the
 declarations for the whole set.
 
+#### Custom RTL and fallback bindings
+
 For a custom RTL top, cosimulation uses the same pin names as the generated
 template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
 while a one-channel array binds it to `q_s_dout`. When bindings are
@@ -293,6 +331,7 @@ A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies
 `in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
 through private wires. A scalar called `in_read` stays independent.
+
 Peek lookup prefers
 the stream's own name before aliases such as `q_s_peek`, which can
 belong to a stream named `q_s`.
@@ -300,6 +339,8 @@ The peek for `q[0]` and the primary for `q_peek[0]` can both request
 `q_peek_0`. When the RTL supplies both complete groups, the first declaration
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also
 serve as another stream's peek.
+
+### Reserve names for generated RTL
 
 Each parent reserves one prefix for private RTL names. It starts with
 `__tapa_` and adds underscores until it is distinct from declarations,
@@ -335,6 +376,8 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
+### Route shared memory through a crossbar
+
 Each parent memory lists its child ports in graph argument order.
 Wiring follows that order and checks each instance and port against
 the plan. An `hmap` port consumes consecutive crossbar lanes.
@@ -358,8 +401,10 @@ sideband, and uses `tapa_axi_register_channel` on both sides. The read
 instance ties off the write data inputs. Vivado can report these inputs
 as unused when it removes the write logic.
 
-TAPA includes the support files in generated packages. A standalone
-Icarus elaboration from the RTL directory uses the following sources.
+TAPA includes the support files in generated packages. Run Icarus
+Verilog from the package's RTL directory or from the
+[Verilog source directory](https://github.com/tuna/tapa/tree/main/tapa-core/tapa-codegen/assets/verilog)
+to check standalone elaboration.
 
 ```bash
 iverilog -g2005 -tnull -s axi_crossbar \
@@ -367,6 +412,8 @@ iverilog -g2005 -tnull -s axi_crossbar \
   tapa_axi_crossbar_path.v tapa_axi_register_channel.v \
   axi_crossbar_addr.v arbiter.v priority_encoder.v
 ```
+
+#### Arbitration and return IDs
 
 Address decoding supplies the region. The arbiter tags the selected ID
 with its source, and the return path drops that tag after routing.
@@ -389,10 +436,13 @@ for the address accepted this cycle before granting the next one. A final
 read beat or write response frees a slot for that grant in the same cycle.
 An active ID stays on one destination until its outstanding count reaches
 zero. A new ID takes the first free slot.
+
 An unmapped address selects the local decode-error responder. It consumes
 the same transaction capacity as a memory access. A failed read returns
 the requested number of beats. A failed write drains through the last
 data beat before offering its response.
+
+### Edit the Verilog interface
 
 Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
 declaration index per parent. A separate index covers the local FSM.
@@ -424,6 +474,8 @@ Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
 
+### Coordinate launch and completion
+
 Local FSMs and distributed Launch bundles take their scalars and base
 addresses from the original invocation, even after datapath flattening.
 Launch requires a positive declared scalar width that agrees with any
@@ -433,16 +485,17 @@ functions, both use the resolved pin width or fall back to the graph width.
 
 Local and floorplanned control use the same two modules from
 `tapa_control.v`. Compile each generated `<task>_fsm.v` with the support
-file from the **same build**. TAPA packages include both files. A
-standalone script can check a task named `Top` from the work directory
-with Icarus Verilog in Verilog 2005 mode.
+file from the **same build**. TAPA packages include both files. From the
+[VecAdd work directory](../start/full-compilation.md), check the generated
+controller with Icarus Verilog in Verilog 2005 mode.
 
 ```sh
-iverilog -g2005 -s Top_fsm -tnull rtl/Top_fsm.v rtl/tapa_control.v
+iverilog -g2005 -s VecAdd_fsm -tnull rtl/VecAdd_fsm.v rtl/tapa_control.v
 ```
 
-The external ports and timing stay the same. For waveform inspection,
-look inside the controller instances for the state registers. The local
+For both local and floorplanned control, the external ports and timing
+stay the same. To [inspect waveforms](../howto/fast-cosim.md), look
+inside the controller instances for the state registers. The local
 FSM lets synthesis optimize across the controllers.
 It accepts start while idle and releases its joined children on done.
 A floorplanned controller keeps its placement boundary, waits for the
@@ -453,23 +506,32 @@ one route through separate pipeline stages. Only joined children send
 Completion back. In both modes, a detached child can hold a start and
 queue one more while waiting for ready.
 
-The external CBC process used by `tapa-floorplan` is intentionally separate
-from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend
-process, not a Xilinx tool invocation.
+#### Tool process ownership
+
+`tapa-floorplan` owns the external CBC process. Keep the `tapacc`
+frontend process in the analysis step. The drivers in `tapa-xilinx`
+own Xilinx tool invocations.
 
 ## Work-state and frontend contracts
 
+Use the [local analysis example](build.md#use-the-built-tapa) to produce
+both graph files from the same C++ source. If a binding differs between
+those files, start at the schema boundary. If it differs only in the
+emitted RTL, check [hierarchy lowering](#preserve-the-logical-hierarchy).
+
 ### One typed state document
 
-`<work-dir>/tapa.json` is the only JSON task-graph and flow state file shared
-between compiler steps. `WorkState` has a version stamp, and the nested
-`TaskGraph` has its own frontend schema version. Readers reject unsupported
-versions instead of attempting to interpret stale data.
+Start from `<work-dir>/tapa.json` when a step cannot resume. It is the
+single JSON file that passes graph and flow state between steps. Check
+both the version stamp on `WorkState` and the frontend schema version on
+its nested `TaskGraph`. Readers reject unsupported versions.
 
 Every `istreams` and `ostreams` declaration carries `chan_count` in
 the graph, including an array of one channel. That channel keeps its
 index in both graph bindings and kernel argument names. A single
 `istream` or `ostream` is a distinct declaration.
+
+#### Record the platform
 
 For `xilinx-vitis` builds with `--platform`, synthesis records
 `flow.versal` from the same hardware archive as the part and clock.
@@ -478,6 +540,8 @@ and implementing a Vitis floorplan both require the recorded value,
 including `false`. The field is absent before synthesis, for other
 targets and for builds without a platform.
 
+#### Check FIFO endpoints
+
 A FIFO with a depth requires a `produced_by` reference for its writer and
 a `consumed_by` reference for its reader. Validation and wiring match the
 child task name and instance index in each direction. The hierarchy walk
@@ -485,9 +549,12 @@ checks for missing references when reading the graph, before flattening
 or AI Engine partitioning, and on the physical graph used for RTL generation.
 An unbound direction or a depthless external port such as a projected PLIO
 needs no such reference.
+
 A depthless entry on a nested stream port forwards its pins, including
 frame views, just as when the entry is omitted. Only the kernel connects
 external streams to adapters.
+
+#### Identify the AI Engine entry point
 
 An AI Engine kernel includes the translation unit that defines its entry
 point. For an explicit specialization this is the definition's own file.
@@ -496,6 +563,8 @@ qualified symbol of its concrete entry in `aie_entry`. An explicit
 specialization defines that entry directly. An implicit instantiation uses
 its wrapper so other specializations still see the original declaration.
 Kernels without an `aie_entry` call `readable_name` directly.
+
+### Preserve the logical hierarchy
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
 selects physical RTL lowering without replacing that semantic graph.
@@ -510,6 +579,7 @@ partitioning, host scheduling and RTL generation use these same names.
 Flattening follows each binding directly. A kernel argument such as `q[0]`
 keeps its identity when there is a local FIFO called `q`, even if the
 graph omits the argument's depthless FIFO entry.
+
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
@@ -518,6 +588,8 @@ invocation. Each controller collects completions from its own joined
 children. The root also waits for output rings to drain. Generated RTL,
 constraints, reports, and metadata are fixed-name artifacts around the
 state file, not additional task-graph schemas.
+
+### Serialize placement and select FIFO storage
 
 In `FloorplanResult`, placement regions are inclusive `Coor` rectangles and
 route stages are individual `Slot` coordinates. The state file encodes them
@@ -541,14 +613,18 @@ including at power-of-two depths. A tail lowers ready early to cover the
 return path and stores writes already in flight. Its shift-register read
 address has a separate fanout-limited register.
 
-The CLI writes the state file and its small JSON side artifacts atomically
-through `tapa-core/tapa-cli/src/state/json.rs`. Vendor tools still write their
-own reports and projects directly.
+The [JSON writer](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-cli/src/state/json.rs)
+atomically publishes state and small JSON side files. Vendor tools write
+their own projects and reports directly.
 
-### `tapacc` ↔ `tapa-ir` conformance
+<a id="tapacc--tapa-ir-conformance"></a>
 
-The C++ frontend and Rust IR must agree on every schema field and invocation
-binding. `tapacc` tracks one port per C++ parameter position, so a
+### Frontend and IR conformance
+
+Compare [frontend output](https://github.com/tuna/tapa/blob/main/tapacc/frontend/program_builder.cpp)
+with [graph bindings](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-ir/src/bindings.rs)
+when changing a schema field or invocation. `tapacc` tracks one port
+per C++ parameter position, so a
 declaration can rename or omit a parameter without changing its binding.
 The first translation unit that defines a task supplies its port names
 and owns its body analysis. Each later translation unit compares the
@@ -557,6 +633,7 @@ retained copy. Differences stay in input order until task targets
 determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
+
 The second pass checks those links before expanding invocation lanes.
 A mangled template name can retain a dependent parameter type. Every
 visible specialization of a selected task must agree on the substituted
@@ -565,11 +642,13 @@ Whenever two files can both determine a port width, the scalar or
 payload widths must agree. A declaration can leave a record incomplete.
 The rewriter uses this index to distinguish tasks from same-name
 helpers. The stream-close check uses it to locate each PL leaf definition.
+
 An implicit specialization links to its primary template and records
 which parameter each expanded port came from. Discovery selects reachable
 functions in place. Each owns its graph signature and resolved target.
 Only upper tasks have a graph of instances, streams and forwarded ports.
 Generated movers have no source declaration.
+
 Hierarchy checks use canonical declaration order and keep overloads
 distinct until name validation. The same invocation list supplies both
 the selected definitions and the calls that issue hardware instances.
@@ -577,6 +656,8 @@ Only positive-count calls reachable from the top propagate synthesis
 targets and frame routes. Cycle checks also cover dormant definitions.
 The guard table reserves source names when choosing generated names.
 Only discovered tasks can conflict over the same guard.
+
+#### Template selection and replay
 
 The merged graph selects helper guards once. Each template's guards
 belong to the function that spells its body. Each variant uses the
@@ -599,11 +680,15 @@ source's cursor, and a copied handle advances its own. An `async_mmap`
 can pass to only one child port. Each local FIFO has a link to its
 declaration for diagnostics until the parser checks its endpoints.
 
+#### Sequences and replicas
+
 For each `tapa::seq` argument the index records the first position and
 the number of uses of that object per replica. This keeps large repeats
 compact and preserves the host's left-to-right binding order. When a
 shared upper definition supplies different sequences, the owner checks
 that each emitted lane agrees after conversion to the child port type.
+
+#### Namespaces and generated movers
 
 When a wrapper or mover crosses namespaces, the rewriter qualifies
 its parameter types from Clang declarations. A definition can use an
@@ -623,6 +708,8 @@ once. The retained graph holds no AST pointers. JSON emission uses the
 task index and groups instances by child task identity in hardware name
 order.
 
+#### Emit formal port bindings
+
 An instance stores each source name or converted constant with its
 child's formal port and optional lane, in parameter order. The task
 index owns the ports and the rewrite fills them in place. JSON emission
@@ -638,6 +725,8 @@ AI Engine movers.
 Before writing the rewritten tree, `tapacc` serializes the graph as UTF-8
 JSON. A serialization error leaves the previous tree intact. The CLI
 prints the graph only after the source files have been written.
+
+### Rewrite source files and includes
 
 Within each translation unit, a header is user code if any lookup reaches
 it through a user search path, even when a system lookup came first and
@@ -669,8 +758,11 @@ spelling of an expansion, including arguments after a macro alias.
 Insertions and replacements share token boundaries inside an expansion.
 Each original token can be replaced once, and the expansion retains its
 `_Pragma` operators.
+
 Generated `#line` directives preserve user locations and identify
 inserted lines with a `tapa:` prefix.
+
+### Represent arrays and vectors
 
 In the graph, `mmaps<T, N>` expands into `N` individually named memory
 ports. Stream arrays and `hmap` each keep one port with a channel count.
@@ -686,6 +778,8 @@ Only `upper` tasks can invoke children. The hierarchy walk rejects any
 invocation under a `lower` task, even a call with no arguments, so that
 flattening cannot silently discard work. An empty list of instances
 invokes no task.
+
+### Assign control names
 
 An upper PL task keeps the names of scalar and non-ring stream
 parameters. `Task::control_names` resolves a memory or ring from its source
@@ -710,6 +804,8 @@ Floorplan candidates already have the top in memory. When rendering a
 saved plan with colliding source names, pass the flattened top to
 `render_xdc_with_top` to resolve the pipeline and FIFO hierarchy.
 
+#### Distinguish rings from ordinary memory lanes
+
 Only Vitis XOs need to distinguish a user memory lane from a ring in the
 absence of the task graph. If the signature occupies all three natural
 register names for an ordinary lane, `kernel.xml` retains its logical
@@ -724,19 +820,25 @@ The packer and runtime first check for an argument ending in
 `_ring_shape`. Even if the generated shape register needs a suffix,
 the argument that claimed its original name still has that ending.
 
-`//tapa-core:tapacc_conformance_test` runs the real frontend on reference
-kernels and parses its output with the production Rust types. This catches
-schema drift that hand-written fixtures cannot detect.
+#### Run the conformance test
+
+On Linux, [run the frontend conformance test](contributing.md#testing).
+It invokes `tapacc` on reference kernels and parses their graphs with
+production Rust types. A fixture written by hand can miss a disagreement
+between the C++ producer and its Rust consumer.
 
 ## Runtime boundaries
 
-The C++ public API lives in `tapa-lib`. For host execution, it uses the `frt`
-C ABI for artifact-specific execution while retaining the same task, stream,
-and mmap interfaces for software simulation.
+The public task, stream and memory interfaces live in `tapa-lib`.
+When the host supplies a package or a bitstream, the library enters
+`frt` through its C ABI. For CPU simulation the host uses the same
+C++ interfaces.
 
 The host headers and library share private C++ types for recording task
 calls. Use both from the same TAPA build. After an upgrade, recompile all
 host and kernel objects linked into the executable and relink it.
+
+### Divide responsibility across runtime crates
 
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
   exchanged with simulator processes. Only the creator unlinks a segment.
@@ -766,6 +868,8 @@ host and kernel objects linked into the executable and relink it.
   It leaves user-specified work directories and any replacements of
   released directories untouched.
 
+#### SLASH completion and cleanup
+
 The VRT board and SLASH simulator share argument checks, register writes,
 completion polling and the 60-second wait in `frt/src/vrt/ctrl.rs`. Each
 backend supplies its memory transfers and register access.
@@ -773,9 +877,13 @@ For simulation, the controller sends `exit` only after `vpp_sim` has
 acknowledged `start`. The backend closes the socket and reaps the child
 before releasing the extracted files, even if startup failed.
 
+#### Shared compiler contracts
+
 `frt-cosim` depends on `tapa-ir` and `tapa-protocol` as its contract crates,
 so archive schema changes are checked by Rust types across the two Cargo
 workspaces. It does not depend on compiler engines or the CLI.
+
+### Package memory and stream interfaces
 
 The packer identifies an M-AXI pin by its Verilog identifier, including
 both the prefix and the channel suffix. Escape markers belong to the
@@ -797,6 +905,8 @@ and mixed groups alone. Vivado and XSim can apply one port’s sign to an
 entire comma group, while Verilator and Icarus apply it to that port
 alone. Use separate declarations for different signs. Parameters,
 initializers and procedural logic stay in source order.
+
+### Interpret kernel.xml
 
 In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
 register maps extend through the word HLS reserves after the final
@@ -825,6 +935,8 @@ that name if it is the only kernel with that name, no other user kernel
 exists and its vendor, library, name and version (VLNV) match
 `tapa:xrtl:tapa_aie_pl_control:1.0`.
 
+### Prepare the simulator
+
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
 extend to the next whitespace, even across `//` or `/*`. The
@@ -839,6 +951,8 @@ XSim rejects a literal width too small to address the highest register.
 Both backends warn about writes that would truncate on the elaborated
 AXI-Lite port. XSim checks the port in SystemVerilog and Verilator
 supplies the bounds in its generated header.
+
+#### Verilator input files
 
 Verilator stages a private copy of each input before changing assignments
 or replacing protected IP. Reusing a simulation directory replaces any
@@ -855,17 +969,21 @@ If two host names escape to the same testbench identifier, the later
 argument uses its numeric ID for its private state. The host queue and
 DUT pin keep their separate names.
 
+### Sample stream and control handshakes
+
 Both testbenches hold an HLS kernel's `ap_start` until the rising edge
 that samples `ap_ready` or completion. They retire stream transfers on
 the completion edge before finishing. A stream output transfers with
 `write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
 asserted for AXIS. A held write keeps its place until the handshake.
+
 XSim shares the transfer functions for streams of the same host payload
 width. Local macros declare each stream's signals and expand its transfer
 in the clocked block. Inputs use separate scopes for their next values.
 Each input updates its own valid bit, marker and data together
 after sampling the edge. Each output uses the ready bit the DUT saw on
 that edge before advertising space for the next one.
+
 Verilator groups the frame, validity and sampled FIFO read by input.
 An HLS FIFO can consume and refill on the same edge, even when another
 input is named `next_q` alongside `q`. AXIS inputs refill when empty.
@@ -875,6 +993,8 @@ uses the same packing operation for a read pin and its peek pin. Each
 accepted output gets a fresh host frame. Its last byte carries the HLS
 EoT bit or the AXIS `TLAST` value, and stays zero without either marker.
 
+#### AXI-Lite register transfers
+
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.
 Packaging and cosimulation read the same control register offsets. When
@@ -882,9 +1002,12 @@ several modules share a file, packaging reads the ring counters from
 `<top>_control_s_axi` and cosimulation uses the unique module instantiated
 by the top. Digit separators in a hexadecimal address leave its value
 unchanged, so `8'h1_c` and `8'h1c` both select byte 28.
+
 A frame ring can also issue a read during the run. The drivers sample
 address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.
+
+### Size and bind host buffers
 
 An HLS ZIP stores each mmap element's width in the graph. Both simulators
 size the byte lanes from the master's data pins when the RTL declares
@@ -908,6 +1031,8 @@ pending request, and `finish` still copies the other outputs.
 Each new run needs its own readback request, even when the previous run
 failed. A launch rejected before startup leaves existing requests in place.
 
+#### Shared memory buses
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register and bounded host segment. The host
@@ -926,22 +1051,28 @@ queues. XSim shares the memory model across buses of the same data and
 ID widths. The testbench expands a local macro once per physical master
 to declare and bind its pins. Each bus keeps its waveform names, with
 independent ranges for read and write IDs and locks.
+
 On each rising edge XSim samples the pins, handles the buses
 in order and updates their responses with nonblocking assignments.
+
 At reset, Verilator binds one `AxiBus` to each master's DUT pins.
 The read queue returns `ARID` on `RID` and the write queue
 returns `AWID` on `BID`. The two ID widths can differ. A request advances its
 beat address on a data handshake.
 A stalled read holds its offered data even across concurrent writes.
 
+### Manage frame rings across launches
+
 Both runtimes check scalar and memory bindings against the argument kind
 before changing device state. When opening an XO, fast cosimulation
 resolves each frame ring to its argument ID. The ring pump and the PLIO
 bindings for data and frame counts use that ID throughout the run.
-`frt/src/ring.rs` owns each pump and joins it before releasing the mapping.
+[`frt/src/ring.rs`](https://github.com/tuna/tapa/blob/main/fpga-runtime/frt/src/ring.rs)
+owns each pump and joins it before releasing the mapping.
 XRT retains pumps across launches and restores each host counter on close.
 If a pump fails, polls and waits report an error while the kernel is
 still running or the pump has undelivered output.
+
 Cosimulation owns its pumps for one run and closes the register queues
 before joining them. Only the pump samples the final kernel count in
 cosimulation, so a pending register reply cannot block host polling.
@@ -949,7 +1080,10 @@ Before starting the next simulation, the host discards any pending ring
 register requests and replies from the previous run. This leaves the
 host stream queues and their bindings intact.
 
-`tapa-ir::aie::package` defines the AI Engine simulator manifest and the
+### Run an AI Engine graph
+
+[`tapa_ir::aie::package`](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-ir/src/aie/package.rs)
+defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package
 readers check that each GMIO transfer carries one frame of whole elements.
 The simulator checks that PLIO transfers contain whole 32-, 64- or
@@ -962,6 +1096,8 @@ For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
 The runtime writes `rtp.txt` in the order the simulator entry point reads
 host arguments.
+
+#### Mixed PL and AI Engine partitions
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. The compiler checks tile pins and
@@ -990,6 +1126,8 @@ a private FIFO bundle. The adapter's instance name comes from that bundle.
 Each instance keeps its name through emission. The RTL builder rejects a
 conflict with another instance or a declared port, parameter or signal.
 
+#### Host scheduling
+
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding
 the calls. It stores the host schedule as `host_tasks` in `tapa.json`
@@ -1012,8 +1150,11 @@ inlined ports.
 Each recorded `async_mmap` has one binding at its parameter index.
 An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
+
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging.
+
+#### Hybrid PLIO transfers
 
 Hybrid cosimulation visits the host plan once to mark the AI Engine
 stream slots and memory channels as PLIOs in the DPI configuration.
@@ -1023,49 +1164,66 @@ one element at a time, least significant beat first. Even on a one-beat
 PLIO, it sets outgoing TLAST on the last beat of each element and ignores
 incoming TLAST. PLIO TLAST does not terminate the TAPA stream.
 
+### Keep the C ABI consistent
+
 When tapa-lib opens a device, `frt_instance_bindings` visits the streams and
 plan once. The C++ instance copies the length-delimited names, optional
 ring information, stream slots and memory bindings during the callbacks.
 
-The generated C header is another guarded boundary:
-`frt/tests/c_api_header_test.rs` compares the checked-in `c_api.h` with fresh
-cbindgen output. Regenerate it with:
+[`frt/tests/c_api_header_test.rs`](https://github.com/tuna/tapa/blob/main/fpga-runtime/frt/tests/c_api_header_test.rs)
+compares the checked-in `c_api.h` with fresh cbindgen output. From the
+repository root, generate a candidate outside the source tree and review
+the diff.
 
 ```bash
-cd fpga-runtime
-cargo run -p frt --example gen_c_api > ../tapa-lib/tapa/host/frt/c_api.h
+mkdir -p build
+(cd fpga-runtime && cargo run -p frt --example gen_c_api) > build/c_api.h
+diff -u tapa-lib/tapa/host/frt/c_api.h build/c_api.h
 ```
+
+A clean comparison prints nothing. For an intentional change, update
+the consumers and copy the reviewed header into `tapa-lib/tapa/host/frt/`.
+Run the header test again.
 
 ## Implementation conventions
 
-- Keep reusable logic in one typed home; do not copy adapters between crates.
-- Alias colliding type names once at the consuming module, such as
-  `tapa_ir::Port as IrPort` and `tapa_rtl::Port as RtlPort`.
-- Use structured domain errors. Engines return errors; the CLI renders
-  user-facing diagnostics.
-- Keep unit tests next to implementation, functional behavior in
-  `tests/functional/`, and larger design regressions in `tests/regression/`.
-  Golden outputs are semantic references and require semantic review.
-- Keep files and functions small, but treat that as review guidance, not as
-  a reason to add new abstractions.
+- Give reusable logic one typed implementation. Add a local alias for
+  colliding names, such as `tapa_ir::Port as IrPort` and
+  `tapa_rtl::Port as RtlPort`.
+- Return structured errors from engines. Render diagnostics at the CLI.
+- Keep a unit test near the behavior it checks. Use `tests/functional/`
+  for interactions and `tests/regression/` for larger designs. Review
+  golden changes for their effect on semantics and byte equality.
+- Keep functions focused. Introduce an abstraction only when it simplifies
+  a real use case.
 
 ## Public API surface audit
 
-The development-branch CI runs `cargo public-api` for `tapa-protocol`,
-`tapa-ir`, and `tapa-rtl`, then diffs the output against `docs/api/`. Revert
-accidental changes or re-bless intentional API changes in the same pull
-request.
-
-Use the pinned toolchain from the CI workflow when regenerating a baseline:
+[Development CI](https://github.com/tuna/tapa/blob/main/.github/workflows/dev-branches.yml)
+compares the public Rust API of `tapa-protocol`, `tapa-ir` and `tapa-rtl`
+with the baselines in [`docs/api/`](https://github.com/tuna/tapa/tree/main/docs/api).
+Use the same versions as CI to distinguish a tool change from an API
+change. These are the pins for the audit only.
 
 ```bash
 rustup toolchain install nightly-2026-07-30 \
   --profile minimal --component rust-docs-json
 cargo +nightly-2026-07-30 install cargo-public-api --locked --version 0.52.0
+```
 
-cd tapa-core
+Generate candidate listings in `build/`. The first command runs from the
+repository root. Each Cargo invocation runs from its own subshell.
+
+```bash
+mkdir -p build/public-api
 for crate in tapa-protocol tapa-ir tapa-rtl; do
-  cargo +nightly-2026-07-30 public-api --package "$crate" \
-    > "../docs/api/$crate.public-api.txt"
+  (cd tapa-core && cargo +nightly-2026-07-30 public-api --package "$crate") \
+    > "build/public-api/$crate.public-api.txt"
+  diff -u "docs/api/$crate.public-api.txt" "build/public-api/$crate.public-api.txt"
 done
 ```
+
+An empty diff means the listing matches. Revert an accidental API change
+in the implementation. For an intentional change, review every difference,
+copy the affected listings into `docs/api/` and update the relevant
+documentation in the same commit.
