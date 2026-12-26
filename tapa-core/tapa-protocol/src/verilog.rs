@@ -140,6 +140,7 @@ fn parameters(
     let (mut depth, mut conditional, mut nested) = (0usize, 0usize, 0usize);
     let (mut start, mut header, mut kind) = (true, true, "");
     let mut field = Vec::<&str>::new();
+    let (mut declarator, mut assigned) = (None, false);
     std::iter::from_fn(move || loop {
         let (word, tail) = tokens.next()?;
         match word {
@@ -156,9 +157,9 @@ fn parameters(
             "`endif" => conditional = conditional.saturating_sub(1),
             _ if conditional > 0 => {
                 if depth == 0
-                    && tokens
-                        .peek()
-                        .is_some_and(|&(next, rest)| next == "=" && !rest.starts_with('='))
+                    && tokens.peek().is_some_and(|&(next, rest)| {
+                        next == "[" || next == "=" && !rest.starts_with('=')
+                    })
                 {
                     return Some(Parameter::Conditional(
                         word.strip_prefix('\\').unwrap_or(word),
@@ -194,16 +195,20 @@ fn parameters(
                 field.clear();
             }
             ";" | "," | ")" if nested == 0 => {
-                // Comma groups inherit the first declarator's storage type.
-                let result = field.iter().position(|&s| s == "=").and_then(|eq| {
-                    let (name, ty) = field[..eq].split_last()?;
+                // A leading packed dimension applies to every name in
+                // the group. A trailing array dimension belongs to one
+                // name and has no scalar initializer to bind.
+                let result = declarator.take().map(|index: usize| {
+                    let name = field[index];
+                    let expr = field[index + 1..].strip_prefix(&["="]).unwrap_or_default();
                     let entry = Parameter::Declared(
                         name.strip_prefix('\\').unwrap_or(name),
-                        value(kind, ty, &field[eq + 1..]),
+                        value(kind, &field[..index], expr),
                     );
-                    field.truncate(ty.len());
-                    Some(entry)
+                    field.truncate(index);
+                    entry
                 });
+                assigned = false;
                 start = word == ";" || header && word == ",";
                 header &= word != ";";
                 if word != "," {
@@ -219,6 +224,8 @@ fn parameters(
                 match word {
                     "(" | "[" | "{" => nested += 1,
                     ")" | "]" | "}" => nested = nested.saturating_sub(1),
+                    "=" if nested == 0 => assigned = true,
+                    _ if nested == 0 && !assigned => declarator = Some(field.len()),
                     _ => {}
                 }
                 start = false;

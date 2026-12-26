@@ -392,6 +392,7 @@ fn register_offsets(verilog: &str) -> Result<BTreeMap<String, u32>, String> {
     let unresolved = |word: &str| format!("cannot resolve address of control register `{word}`");
     let mut map = BTreeMap::new();
     let mut conditional = Vec::new();
+    let mut declared = BTreeSet::new();
     for declaration in verilog::register_values(verilog) {
         let (word, value) = match declaration {
             verilog::Parameter::Conditional(word) => {
@@ -404,6 +405,7 @@ fn register_offsets(verilog: &str) -> Result<BTreeMap<String, u32>, String> {
             continue;
         };
         let offset = value.ok_or_else(|| unresolved(word))?;
+        declared.insert(word);
         if let Some(prev) = map
             .insert(name.to_lowercase(), offset)
             .filter(|&prev| prev != offset)
@@ -413,8 +415,10 @@ fn register_offsets(verilog: &str) -> Result<BTreeMap<String, u32>, String> {
             ));
         }
     }
+    // Fold case and the DATA suffix only for binding. Another spelling
+    // can be enabled independently, even when the folded names agree.
     for word in conditional {
-        if register_name(word).is_some_and(|name| !map.contains_key(&name.to_lowercase())) {
+        if register_name(word).is_some() && !declared.contains(word) {
             return Err(unresolved(word));
         }
     }

@@ -889,8 +889,11 @@ minus a decimal displacement within the nonnegative signed 32-bit
 range. For example, `8'h1_c` and `8'h10 + 12` both select byte 28.
 
 A selected slave with an unresolved or conflicting low word fails
-before HLS alias recovery. A slave without low-word declarations can
-supply the offsets in HLS register comments.
+before HLS alias recovery. An unpacked address array has no single
+offset. A conditional declaration needs an unconditional declaration
+of that exact physical name, including case and the `_DATA` suffix.
+A slave without low-word declarations can supply the offsets in HLS
+register comments.
 A frame ring can also issue a read during the run. The drivers sample
 address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.
