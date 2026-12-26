@@ -133,20 +133,19 @@ void ForValues(Check check) {
   (check(std::integral_constant<decltype(Values), Values>{}), ...);
 }
 
-template <int W>
-void CheckIntLayout() {
-  EXPECT_EQ(sizeof(u<W>), sizeof(ap_uint<W>)) << "unsigned width " << W;
-  EXPECT_EQ(alignof(u<W>), alignof(ap_uint<W>)) << "unsigned width " << W;
-  EXPECT_EQ(sizeof(i<W>), sizeof(ap_int<W>)) << "signed width " << W;
-  EXPECT_EQ(alignof(i<W>), alignof(ap_int<W>)) << "signed width " << W;
-}
+template <typename T>
+constexpr auto kLayout = std::pair{sizeof(T), alignof(T)};
 
 TEST(VendorParity, IntegerObjectLayout) {
   // Both sides of every rounding boundary, plus the limb counts that are not
   // powers of two -- 3 limbs (192) and 5 (320) are where the two rules first
   // disagreed.
   ForValues<1, 7, 8, 9, 16, 17, 24, 32, 33, 48, 64, 65, 96, 128, 129, 192, 256,
-            288, 320, 448, 512, 576, 1024>([](auto w) { CheckIntLayout<w>(); });
+            288, 320, 448, 512, 576, 1024>([](auto w) {
+    SCOPED_TRACE(w);
+    EXPECT_EQ(kLayout<u<w> >, kLayout<ap_uint<w> >);
+    EXPECT_EQ(kLayout<i<w> >, kLayout<ap_int<w> >);
+  });
 }
 
 template <typename T, typename Vendor>
@@ -233,31 +232,27 @@ TEST(VendorParity, SignedMemoryWrites) {
 
 // A struct is where a wrong alignment shows up: the size alone can agree
 // while every member after the value sits somewhere else.
-template <int W>
-void CheckMixedStructLayout() {
-  struct Tapa {
-    u<W> wide;
-    uint8_t tag;
-  };
-  struct Vendor {
-    ap_uint<W> wide;
-    uint8_t tag;
-  };
-  EXPECT_EQ(sizeof(Tapa), sizeof(Vendor)) << "width " << W;
-  EXPECT_EQ(offsetof(Tapa, tag), offsetof(Vendor, tag)) << "width " << W;
-}
+template <typename T>
+struct Tagged {
+  T wide;
+  uint8_t tag;
+};
 
 TEST(VendorParity, IntegerInsideAStruct) {
-  ForValues<32, 64, 96, 192, 288, 512>(
-      [](auto w) { CheckMixedStructLayout<w>(); });
+  ForValues<32, 64, 96, 192, 288, 512>([](auto w) {
+    using T = Tagged<u<w> >;
+    using V = Tagged<ap_uint<w> >;
+    SCOPED_TRACE(w);
+    EXPECT_EQ(kLayout<T>, kLayout<V>);
+    EXPECT_EQ(offsetof(T, tag), offsetof(V, tag));
+  });
 }
 
 template <int W, int WUser, int WId, int WDest>
 void CheckAxisLayout() {
   using T = axis<u<W>, WUser, WId, WDest>;
   using V = ap_axiu<W, WUser, WId, WDest>;
-  EXPECT_EQ(sizeof(T), sizeof(V)) << "axis width " << W;
-  EXPECT_EQ(alignof(T), alignof(V)) << "axis width " << W;
+  EXPECT_EQ(kLayout<T>, kLayout<V>) << "axis width " << W;
   EXPECT_EQ(offsetof(T, data), offsetof(V, data)) << "axis width " << W;
   EXPECT_EQ(offsetof(T, keep), offsetof(V, keep)) << "axis width " << W;
   EXPECT_EQ(offsetof(T, strb), offsetof(V, strb)) << "axis width " << W;
@@ -770,32 +765,29 @@ TEST(VendorParity, FixedUnusualShapes) {
 }
 
 TEST(VendorParity, FixedObjectLayout) {
-  EXPECT_EQ(sizeof(ufixed<32, 8>), sizeof(ap_ufixed<32, 8>));
-  EXPECT_EQ(alignof(ufixed<32, 8>), alignof(ap_ufixed<32, 8>));
-  EXPECT_EQ(sizeof(fixed<18, 4>), sizeof(ap_fixed<18, 4>));
-  EXPECT_EQ(sizeof(fixed<64, 32>), sizeof(ap_fixed<64, 32>));
-  EXPECT_EQ(sizeof(fixed<96, 32>), sizeof(ap_fixed<96, 32>));
-  EXPECT_EQ(alignof(fixed<96, 32>), alignof(ap_fixed<96, 32>));
+  EXPECT_EQ((kLayout<ufixed<32, 8> >), (kLayout<ap_ufixed<32, 8> >));
+  EXPECT_EQ((kLayout<fixed<18, 4> >), (kLayout<ap_fixed<18, 4> >));
+  EXPECT_EQ((kLayout<fixed<64, 32> >), (kLayout<ap_fixed<64, 32> >));
+  EXPECT_EQ((kLayout<fixed<96, 32> >), (kLayout<ap_fixed<96, 32> >));
 }
+
+// Copy the vendor constants just as for kWidth.
+template <typename T>
+constexpr auto kFixedWidths = std::pair{int{T::width}, int{T::iwidth}};
 
 TEST(VendorParity, FixedArithmeticResultWidths) {
   ufixed<32, 8> a;
   fixed<18, 4> b;
   ap_ufixed<32, 8> va;
   ap_fixed<18, 4> vb;
-#define TAPA_CHECK_FX_WIDTH(mine, theirs)                               \
-  EXPECT_EQ(int{decltype(mine)::width}, int{decltype(theirs)::width})   \
-      << #mine " width";                                                \
-  EXPECT_EQ(int{decltype(mine)::iwidth}, int{decltype(theirs)::iwidth}) \
-      << #mine " iwidth"
-  TAPA_CHECK_FX_WIDTH(a + b, va + vb);
-  TAPA_CHECK_FX_WIDTH(a - b, va - vb);
-  TAPA_CHECK_FX_WIDTH(a * b, va * vb);
-  TAPA_CHECK_FX_WIDTH(a / b, va / vb);
-  TAPA_CHECK_FX_WIDTH(b + a, vb + va);
-  TAPA_CHECK_FX_WIDTH(b - a, vb - va);
-  TAPA_CHECK_FX_WIDTH(b / a, vb / va);
-#undef TAPA_CHECK_FX_WIDTH
+  EXPECT_EQ(kFixedWidths<decltype(a + b)>, kFixedWidths<decltype(va + vb)>);
+  EXPECT_EQ(kFixedWidths<decltype(a - b)>, kFixedWidths<decltype(va - vb)>);
+  EXPECT_EQ(kFixedWidths<decltype(a * b)>, kFixedWidths<decltype(va * vb)>);
+  EXPECT_EQ(kFixedWidths<decltype(a / b)>, kFixedWidths<decltype(va / vb)>);
+  EXPECT_EQ(kFixedWidths<decltype(b + a)>, kFixedWidths<decltype(vb + va)>);
+  EXPECT_EQ(kFixedWidths<decltype(b - a)>, kFixedWidths<decltype(vb - va)>);
+  EXPECT_EQ(kFixedWidths<decltype(b * a)>, kFixedWidths<decltype(vb * va)>);
+  EXPECT_EQ(kFixedWidths<decltype(b / a)>, kFixedWidths<decltype(vb / va)>);
 }
 
 template <int W1, int I1, bool S1, int W2, int I2, bool S2,
@@ -845,15 +837,9 @@ TEST(VendorParity, FixedArithmeticWithNativeIntegers) {
   fixed<18, 4> b = -2.25;
   ap_fixed<18, 4> vb = -2.25;
 
-#define TAPA_CHECK_MIXED(expr_mine, expr_theirs)                  \
-  EXPECT_EQ(int{decltype(expr_mine)::width},                      \
-            int{decltype(expr_theirs)::width})                    \
-      << #expr_mine " width";                                     \
-  EXPECT_EQ(int{decltype(expr_mine)::iwidth},                     \
-            int{decltype(expr_theirs)::iwidth})                   \
-      << #expr_mine " iwidth";                                    \
-  EXPECT_EQ(TapaBits((expr_mine).V), VendorBits((expr_theirs).V)) \
-      << #expr_mine " value"
+#define TAPA_CHECK_MIXED(mine, theirs)                                     \
+  EXPECT_EQ(kFixedWidths<decltype(mine)>, kFixedWidths<decltype(theirs)>); \
+  EXPECT_EQ(TapaBits((mine).V), VendorBits((theirs).V))
 
   TAPA_CHECK_MIXED(a * 2, va * 2);
   TAPA_CHECK_MIXED(2 * a, 2 * va);
