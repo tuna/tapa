@@ -67,14 +67,14 @@ pub fn set_last_error(msg: impl Into<String>) {
     if text.contains('\0') {
         text = text.replace('\0', " ");
     }
-    LAST_ERROR.with(|cell| *cell.borrow_mut() = CString::new(text).ok());
+    LAST_ERROR.set(CString::new(text).ok());
 }
 
 /// Drop any previously recorded error on this thread's slot. Exported
 /// functions call this on entry so a stale message from an earlier call is
 /// not misattributed to a later, successful one.
 pub fn clear_last_error() {
-    LAST_ERROR.with(|cell| *cell.borrow_mut() = None);
+    LAST_ERROR.set(None);
 }
 
 // Only the backend needs to copy a string it retains beyond this call.
@@ -115,11 +115,7 @@ fn parse_simulator(sim: Option<&str>) -> Result<Simulator, String> {
 /// string if it must outlive that point.
 #[no_mangle]
 pub extern "C" fn frt_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map_or(std::ptr::null(), |s: &CString| s.as_ptr())
-    })
+    LAST_ERROR.with_borrow(|slot| slot.as_deref().map_or(std::ptr::null(), CStr::as_ptr))
 }
 
 #[no_mangle]
