@@ -110,10 +110,32 @@ pub fn port_bound<'a>(
     }
 }
 
+/// Separate the shared type from the complete list of packed dimensions.
+fn split_type<'a>(ty: &'a [&'a str]) -> (&'a [&'a str], &'a [&'a str]) {
+    ty.split_at(ty.iter().position(|&t| t == "[").unwrap_or(ty.len()))
+}
+
+/// A scalar has zero packed dimensions and occupies one bit.
+fn packed_width<'a>(
+    tokens: impl Iterator<Item = &'a str>,
+    parameter: impl Fn(&str) -> Option<u32>,
+) -> Option<u64> {
+    let mut words = tokens.peekable();
+    let mut product = 1u64;
+    while words.next_if_eq(&"[").is_some() {
+        let msb = port_bound(&mut words, &parameter)?;
+        words.next_if_eq(&":")?;
+        let lsb = port_bound(&mut words, &parameter)?;
+        words.next_if_eq(&"]")?;
+        product = product.checked_mul(msb.abs_diff(lsb).checked_add(1)?)?;
+    }
+    words.next().is_none().then_some(product)
+}
+
 /// Keep possible register names from conditional compilation so an
 /// alias or a stale comment cannot supply a missing address.
-pub(crate) enum Parameter<'a> {
-    Declared(&'a str, Option<u32>),
+pub(crate) enum Parameter<'a, T> {
+    Declared(&'a str, T),
     Conditional(&'a str),
 }
 
@@ -127,45 +149,83 @@ fn after_macro(mut line: &str) -> usize {
     0
 }
 
+fn declaration_tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut limit = text.len();
+    words(text).filter(move |&(word, tail)| {
+        if tail.len() >= limit {
+            return false;
+        }
+        if word == "`define" {
+            limit = after_macro(tail);
+            return false;
+        }
+        !word.starts_with("//") && !word.starts_with("/*")
+    })
+}
+
+// A typedef or a packed aggregate can make each element wider than one bit.
+const BIT_QUALIFIERS: &[&str] = &[
+    "wire", "tri", "tri0", "tri1", "wand", "wor", "triand", "trior", "supply0", "supply1", "uwire",
+    "trireg", "var", "reg", "logic", "bit", "signed", "unsigned",
+];
+
+/// Remember names from conditional port declarations without assuming
+/// which branch is active. The width cannot come from another pin.
+fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
+    match word {
+        "input" | "output" | "inout" => *kind = word,
+        ";" | ")" => *kind = "",
+        _ => {
+            return matches!(*kind, "input" | "output" | "inout")
+                && !BIT_QUALIFIERS.contains(&word)
+                && matches!(
+                    next,
+                    "," | ";" | ")" | "`else" | "`endif" | "`elsif" | "=" | "["
+                )
+                && word.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '\\'))
+        }
+    }
+    false
+}
+
 /// A bare `generate` region shares the enclosing scope. A conditional
 /// generate can own just one declaration without a `begin` block, so
 /// admit a declaration only at a module item or parameter-list boundary.
-fn parameters(
-    text: &str,
-    value: fn(&str, &[&str], &[&str]) -> Option<u32>,
-) -> impl Iterator<Item = Parameter<'_>> {
-    let mut tokens = words(text)
-        .filter(|(w, _)| !w.starts_with("//") && !w.starts_with("/*"))
-        .peekable();
+fn parameters<'src, T>(
+    text: &'src str,
+    value: fn(&str, &[&str], &[&str]) -> T,
+    mut port: impl FnMut(&'src str, &str, Option<&[&'src str]>),
+) -> impl Iterator<Item = Parameter<'src, T>> {
+    let mut tokens = declaration_tokens(text).peekable();
     let (mut depth, mut conditional, mut nested) = (0usize, 0usize, 0usize);
     let (mut start, mut header, mut kind) = (true, true, "");
+    let mut guard = "";
     let mut field = Vec::<&str>::new();
     let (mut declarator, mut assigned) = (None, false);
     std::iter::from_fn(move || loop {
-        let (word, tail) = tokens.next()?;
+        let (word, _) = tokens.next()?;
         match word {
-            "`define" => {
-                let end = after_macro(tail);
-                while tokens.next_if(|&(_, rest)| rest.len() >= end).is_some() {}
-            }
             "`ifdef" | "`ifndef" => {
-                if !kind.is_empty() {
-                    field.push(word);
+                if conditional == 0 {
+                    guard = kind;
+                    if !kind.is_empty() {
+                        field.push(word);
+                    }
                 }
                 conditional += 1;
             }
             "`endif" => conditional = conditional.saturating_sub(1),
-            _ if conditional > 0 => {
-                if depth == 0
-                    && tokens.peek().is_some_and(|&(next, rest)| {
-                        next == "[" || next == "=" && !rest.starts_with('=')
-                    })
-                {
-                    return Some(Parameter::Conditional(
-                        word.strip_prefix('\\').unwrap_or(word),
-                    ));
+            _ if conditional > 0 && depth == 0 => {
+                let &(next, rest) = tokens.peek()?;
+                let name = word.strip_prefix('\\').unwrap_or(word);
+                if conditional_port(&mut guard, word, next) {
+                    port(name, guard, None);
+                }
+                if next == "[" || next == "=" && !rest.starts_with('=') {
+                    return Some(Parameter::Conditional(name));
                 }
             }
+            _ if conditional > 0 => {}
             "begin" | "task" | "function" | "case" | "casez" | "casex" | "fork" | "class"
             | "specify" => depth += 1,
             "end" | "endtask" | "endfunction" | "endcase" | "join" | "join_any" | "join_none"
@@ -189,7 +249,8 @@ fn parameters(
                     }
                 }
             }
-            "localparam" | "parameter" if start => {
+            "(" if header && kind.is_empty() => start = true,
+            "input" | "output" | "inout" | "localparam" | "parameter" if start => {
                 kind = word;
                 start = false;
                 field.clear();
@@ -198,15 +259,19 @@ fn parameters(
                 // A leading packed dimension applies to every name in
                 // the group. A trailing array dimension belongs to one
                 // name and has no scalar initializer to bind.
-                let result = declarator.take().map(|index: usize| {
-                    let name = field[index];
-                    let expr = field[index + 1..].strip_prefix(&["="]).unwrap_or_default();
-                    let entry = Parameter::Declared(
-                        name.strip_prefix('\\').unwrap_or(name),
-                        value(kind, &field[..index], expr),
-                    );
+                let result = declarator.take().and_then(|index: usize| {
+                    let name = field[index].strip_prefix('\\').unwrap_or(field[index]);
+                    let ty = &field[..index];
+                    let rhs = &field[index + 1..];
+                    let result = if matches!(kind, "localparam" | "parameter") {
+                        let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
+                        Some(Parameter::Declared(name, value(kind, ty, expr)))
+                    } else {
+                        port(name, kind, (!rhs.starts_with(&["["])).then_some(ty));
+                        None
+                    };
                     field.truncate(index);
-                    entry
+                    result
                 });
                 assigned = false;
                 start = word == ";" || header && word == ",";
@@ -242,14 +307,7 @@ fn fits(value: u32, width: u64, signed: bool) -> Option<u32> {
 }
 
 fn stored(ty: &[&str], value: u32) -> Option<u32> {
-    let (base, width) = match ty {
-        [base @ .., "[", a, ":", b, "]"] => {
-            let a = digits(a).parse::<u32>().ok()?;
-            let b = digits(b).parse::<u32>().ok()?;
-            (base, Some(u64::from(a.abs_diff(b)) + 1))
-        }
-        _ => (ty, None),
-    };
+    let (base, dimensions) = split_type(ty);
     let (base, sign) = match base {
         [base @ .., "signed"] => (base, Some(true)),
         [base @ .., "unsigned"] => (base, Some(false)),
@@ -265,14 +323,22 @@ fn stored(ty: &[&str], value: u32) -> Option<u32> {
         ["time"] => (64, false),
         _ => return None,
     };
-    fits(value, width.unwrap_or(bits), sign.unwrap_or(signed))
+    let width = if dimensions.is_empty() {
+        bits
+    } else {
+        packed_width(dimensions.iter().copied(), |_| None)?
+    };
+    fits(value, width, sign.unwrap_or(signed))
 }
 
-fn decimal(ty: &[&str], expr: &[&str]) -> Option<u32> {
+fn decimal(ty: &[&str], expr: &[&str]) -> Option<ParameterDefault> {
     let mut words = expr.iter().copied().peekable();
     let value = u32::try_from(port_bound(&mut words, |_| None)?).ok()?;
-    words.next().is_none().then_some(())?;
-    stored(ty, fits(value, 32, true)?)
+    let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
+    words
+        .next()
+        .is_none()
+        .then_some(ParameterDefault { value, fits })
 }
 
 /// An address can be hexadecimal with an optional decimal displacement.
@@ -283,7 +349,7 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
         return None;
     }
     if !expr.iter().any(|word| word.contains('\'')) {
-        return decimal(ty, expr);
+        return decimal(ty, expr)?.checked();
     }
     while let ["(", inner @ .., ")"] = expr {
         expr = inner;
@@ -321,6 +387,78 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
     stored(ty, value)
 }
 
-pub(crate) fn register_values(text: &str) -> impl Iterator<Item = Parameter<'_>> {
-    parameters(text, address)
+pub(crate) fn register_values(text: &str) -> impl Iterator<Item = Parameter<'_, Option<u32>>> {
+    parameters(text, address, |_, _, _| {})
+}
+
+/// The decimal spelling of an interface parameter and whether it fits
+/// the declaration's storage without truncation or a sign change.
+pub struct ParameterDefault {
+    value: u32,
+    fits: bool,
+}
+
+impl ParameterDefault {
+    /// Value of the decimal expression before storage conversion.
+    pub fn value(&self) -> u32 {
+        self.value
+    }
+
+    /// Return the value only if the literal and its declared type preserve it.
+    pub fn checked(&self) -> Option<u32> {
+        self.fits.then_some(self.value)
+    }
+}
+
+/// The packed dimensions of a module port, if known. Conditional ports
+/// and unpacked arrays have no single proven bus width.
+#[derive(Clone, Copy)]
+pub struct PinWidth<'src>(Option<&'src str>);
+
+impl<'src> PinWidth<'src> {
+    fn dimensions(text: &'src str, ty: &[&str]) -> Option<&'src str> {
+        let (base, ranges) = split_type(ty);
+        if !base.iter().all(|word| BIT_QUALIFIERS.contains(word)) {
+            return None;
+        }
+        match ranges {
+            [] => Some(""),
+            [first, .., last] => {
+                Some(&text[text.substr_range(first)?.start..text.substr_range(last)?.end])
+            }
+            [_] => None,
+        }
+    }
+
+    /// Use module defaults for symbolic bounds. Both endpoints must be known.
+    pub fn bits(self, bound: impl Fn(&str) -> Option<u32>) -> Option<usize> {
+        let tokens = declaration_tokens(self.0?).map(|(token, _)| token);
+        usize::try_from(packed_width(tokens, bound)?).ok()
+    }
+}
+
+/// Visit each module port in declaration order, retaining the packed
+/// dimensions until all parameter defaults are known.
+pub fn module_interface<'src>(
+    text: &'src str,
+    mut port: impl FnMut(&'src str, PinWidth<'src>, Option<crate::PortDir>),
+) -> std::collections::HashMap<&'src str, ParameterDefault> {
+    parameters(
+        text,
+        |_, ty, expr| decimal(ty, expr),
+        |name, kind, ty| {
+            let width = PinWidth(ty.and_then(|ty| PinWidth::dimensions(text, ty)));
+            let dir = match kind {
+                "input" => Some(crate::PortDir::Input),
+                "output" => Some(crate::PortDir::Output),
+                _ => None,
+            };
+            port(name, width, dir);
+        },
+    )
+    .filter_map(|decl| match decl {
+        Parameter::Declared(name, value) => Some((name, value?)),
+        Parameter::Conditional(_) => None,
+    })
+    .collect()
 }

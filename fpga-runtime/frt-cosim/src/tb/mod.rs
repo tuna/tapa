@@ -66,8 +66,8 @@ fn register_lookup(map: &HashMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Opt
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
 struct Dut<'src> {
-    ports: IndexMap<&'src str, (Option<&'src str>, Option<PortDir>)>,
-    parameters: HashMap<&'src str, &'src str>,
+    ports: IndexMap<&'src str, (tapa_protocol::verilog::PinWidth<'src>, Option<PortDir>)>,
+    parameters: HashMap<&'src str, tapa_protocol::verilog::ParameterDefault>,
 }
 
 fn comment_or_string(word: &str) -> bool {
@@ -121,84 +121,51 @@ impl<'src> Dut<'src> {
     }
 
     fn parse(code: &'src str) -> Self {
-        // Save references to ranges and parameter defaults. A non-ANSI
-        // module can put a parameter after the port that uses it.
-        let mut dut = Self::default();
-        let (mut declaration, mut range, mut name) = ("", None, "");
-        let mut tokens = code_tokens(code).peekable();
-        while let Some((token, rest)) = tokens.next() {
-            match token {
-                "function" | "task" => {
-                    tokens.find(|(word, _)| matches!(*word, "endfunction" | "endtask"));
-                }
-                "parameter" | "localparam" | "input" | "output" | "inout" => {
-                    (declaration, range, name) = (token, None, "");
-                }
-                _ if declaration.is_empty() => {}
-                _ if matches!(declaration, "parameter" | "localparam") => {
-                    if token == ";" {
-                        declaration = "";
-                    } else if let Some(&("=", rhs)) = tokens.peek() {
-                        // A nonliteral default still owns the name. A nested
-                        // localparam cannot supply its value.
-                        let key = token.strip_prefix('\\').unwrap_or(token);
-                        dut.parameters.entry(key).or_insert(rhs);
-                    }
-                }
-                "," | ";" | ")" | "=" => {
-                    if !name.is_empty() {
-                        let port_dir = match declaration {
-                            "input" => Some(PortDir::Input),
-                            "output" => Some(PortDir::Output),
-                            _ => None,
-                        };
-                        dut.ports.entry(name).or_insert((range, port_dir));
-                    }
-                    name = "";
-                    // Comma-separated names share the last direction and packed range.
-                    if token != "," {
-                        declaration = "";
-                    }
-                }
-                "[" => {
-                    tokens.find(|(word, _)| *word == "]");
-                    range = Some(rest);
-                }
-                "(" | "/" => {}
-                _ => name = token.trim_start_matches('\\'),
-            }
-        }
-        dut
+        // A non-ANSI module can put a parameter after the port that uses it.
+        let mut ports = IndexMap::default();
+        let parameters = tapa_protocol::verilog::module_interface(code, |name, width, dir| {
+            ports.entry(name).or_insert((width, dir));
+        });
+        Self { ports, parameters }
     }
 
     fn parameter(&self, name: &str) -> Option<u32> {
-        let rhs = self.parameters.get(name)?;
-        let mut tokens = code_tokens(rhs).map(|(t, _)| t).peekable();
-        let value = tapa_protocol::verilog::port_bound(&mut tokens, |_| None)?;
-        matches!(tokens.next(), Some("," | ";" | ")")).then_some(u32::try_from(value).ok()?)
+        Some(self.parameters.get(name)?.value())
+    }
+
+    fn pin_width(&self, name: &str) -> Option<tapa_protocol::verilog::PinWidth<'src>> {
+        Some(self.ports.get(name.trim_start_matches('\\').trim_end())?.0)
     }
 
     fn width(&self, name: &str) -> Option<usize> {
-        let &(range, _) = self.ports.get(name.trim_start_matches('\\').trim_end())?;
-        let Some(text) = range else { return Some(1) };
-        let mut tokens = code_tokens(text).map(|(t, _)| t).peekable();
-        let bound = |name: &str| self.parameter(name);
-        let msb = tapa_protocol::verilog::port_bound(&mut tokens, bound)?;
-        tokens.next_if_eq(&":")?;
-        let lsb = tapa_protocol::verilog::port_bound(&mut tokens, bound)?;
-        tokens.next_if_eq(&"]")?;
-        usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
+        self.pin_width(name)?.bits(|key| self.parameter(key))
     }
 
     /// A ZIP records the element width. HLS may put a 96-bit element
     /// on a 128-bit master. Trust only unambiguous whole-byte pins.
-    fn axi_data_width(&self, bus: &str) -> Option<u32> {
-        let mut widths = ["_RDATA", "_WDATA"].into_iter().filter_map(|suffix| {
-            let bits = u32::try_from(self.width(&[bus, suffix].concat())?).ok()?;
-            bits.is_multiple_of(8).then_some(bits)
-        });
-        let width = widths.next()?;
-        widths.all(|other| other == width).then_some(width)
+    fn axi_data_width(&self, bus: &str) -> Result<Option<u32>> {
+        let mut width = None;
+        for suffix in ["_RDATA", "_WDATA"] {
+            let name = [bus, suffix].concat();
+            let Some(pin) = self.pin_width(&name) else {
+                continue;
+            };
+            let bits = pin
+                .bits(|key| self.parameters.get(key)?.checked())
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| n.is_multiple_of(8))
+                .ok_or_else(|| {
+                    CosimError::Metadata(format!(
+                        "cannot resolve whole-byte width of HLS AXI data pin '{name}'"
+                    ))
+                })?;
+            if let Some(previous) = width.replace(bits).filter(|&old| old != bits) {
+                return Err(CosimError::Metadata(format!(
+                    "conflicting HLS AXI data widths for '{bus}': RDATA is {previous} bits and WDATA is {bits} bits"
+                )));
+            }
+        }
+        Ok(width)
     }
 
     /// A primary needs one unambiguous three-pin group. A peek takes the
@@ -598,7 +565,7 @@ fn classify_args<'a>(
                     } else {
                         backend.port(dut.direct_offset(&arg.name, &pins)?)
                     };
-                    (offset, dut.axi_data_width(&axi).unwrap_or(*data_width))
+                    (offset, dut.axi_data_width(&axi)?.unwrap_or(*data_width))
                 } else {
                     (String::new(), *data_width)
                 };
@@ -755,8 +722,8 @@ impl Backend<'_> {
             let width = control_width.unwrap_or_else(|| required_control_width.max(8));
             if width < required_control_width {
                 let message = format!(
-                "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
-            );
+                    "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
+                );
                 match self {
                     Self::Xsim => return Err(CosimError::Metadata(message)),
                     Self::Verilator(..) if spec.mode == Mode::Vitis => {
@@ -1087,13 +1054,15 @@ mod tests {
             (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1:0", 16),
             (Mode::Hls, "DATA_BITS-1:0", 16),
             (Mode::Hls, r"BASE:\127 ", 16),
-            (Mode::Hls, "CUSTOM_WIDTH - 1:0", 12),
+            (Mode::Hls, "0:1][63:0", 16),
             (Mode::Vitis, "127:0", 12),
+            (Mode::Vitis, "CUSTOM_WIDTH - 1:0", 12),
         ] {
             spec.mode = mode;
             let code = format!(
                 r"parameter C_M_AXI_SRC_DATA_WIDTH = 128;
                  parameter CUSTOM_WIDTH = 64 + 64;
+                 if (1) localparam BUS = 32;
                  parameter BUS = (1_28);
                  input [63:0] src_r;
                  input [{range}] m_axi_src_RDATA;
@@ -1105,6 +1074,46 @@ mod tests {
             );
             let args = classify(&spec, &Dut::parse(&code)).unwrap();
             assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
+        }
+
+        spec.mode = Mode::Hls;
+        let lanes = |pins: &str| {
+            let code = format!("input [63:0] src_r; {pins}");
+            classify(&spec, &Dut::parse(&code)).map(|args| args.mmaps[0].data_width_bytes())
+        };
+        assert_eq!(lanes("").unwrap(), 12);
+        assert_eq!(
+            lanes(r"input signed [127:0] other, \m_axi_src_RDATA ;").unwrap(),
+            16
+        );
+        assert_eq!(lanes("output [1:0][63:0] m_axi_src_WDATA;").unwrap(), 16);
+        for (pins, needle) in [
+            (
+                "parameter BUS=64+64; input [BUS-1:0] m_axi_src_RDATA; output [127:0] m_axi_src_WDATA;",
+                "m_axi_src_RDATA",
+            ),
+            (
+                "parameter signed [7:0] BUS=128; output [BUS-1:0] m_axi_src_WDATA;",
+                "m_axi_src_WDATA",
+            ),
+            ("input [6:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
+            ("input word_t [7:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
+            ("input [127:0] m_axi_src_RDATA [0:N[1]];", "m_axi_src_RDATA"),
+            (
+                "input [127:0] m_axi_src_RDATA;\n`ifndef B\noutput [95:0] m_axi_src_WDATA;\n`endif",
+                "m_axi_src_WDATA",
+            ),
+            (
+                "input [4294967295:0][4294967295:0] m_axi_src_RDATA;",
+                "m_axi_src_RDATA",
+            ),
+            (
+                "input [127:0] m_axi_src_RDATA; output reg [95:0] x={32'b0,64'b0}, m_axi_src_WDATA;",
+                "conflicting HLS AXI data widths",
+            ),
+        ] {
+            let error = lanes(pins).unwrap_err().to_string();
+            assert!(error.contains(needle), "{pins}: {error}");
         }
     }
 
@@ -1237,6 +1246,17 @@ mod tests {
         );
         // A name that is only a prefix of another port is not a match.
         assert_eq!(dut.width("m_axi_mem_ARI"), None);
+
+        // A symbolic storage range leaves the decimal defaults usable for
+        // stream, ID and control pins. A local shadow cannot supply them.
+        let dut = Dut::parse(
+            "if (1) begin : hidden localparam PAYLOAD=17, ID=3, CTRL=5; end
+            parameter W=8; parameter [W-1:0] PAYLOAD=33, ID=7, CTRL=9;
+            input [PAYLOAD-1:0] q_dout; output [ID-1:0] m_axi_mem_ARID;",
+        );
+        assert_eq!(dut.width("q_dout"), Some(33));
+        assert_eq!(dut.width("m_axi_mem_ARID"), Some(7));
+        assert_eq!(dut.parameter("CTRL"), Some(9));
     }
 
     #[test]

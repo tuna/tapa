@@ -829,9 +829,12 @@ The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
 extend to the next whitespace, even across `//` or `/*`. The
 scanner borrows the top module's declarations and resolves ranges after
-collecting parameter defaults. Each XSim bus keeps its ID and LOCK widths
-alongside its address and data widths. This lets the renderer release the
-RTL source before expanding the template.
+collecting module-level parameter defaults. A shadow in a task, function
+or generate block cannot set a port width. Stream, ID, LOCK and control
+pins can use a decimal default even when its declared storage width is
+symbolic. Each XSim bus keeps its ID and LOCK widths alongside its address
+and data widths. This lets the renderer release the RTL source before
+expanding the template.
 
 XSim uses a literal decimal control address width when available. For
 an expression such as `8 + 1`, it sizes the testbench from the register offsets.
@@ -899,18 +902,24 @@ address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.
 
 An HLS ZIP stores each mmap element's width in the graph. Both simulators
-size the byte lanes from the master's data pins when the RTL declares
-a numeric range or simple parameter bounds. Each bound can be a decimal
-number or a parameter with a decimal default, optionally followed by `- 1`.
-The readers share the rules for escaped identifiers, parentheses and
-decimal digit separators.
+size the byte lanes from the master's `RDATA` and `WDATA` pins. Each
+declared pin must have a known whole-byte width, and both must agree
+when present. The graph supplies the width only when both pins are absent.
+Packages with `kernel.xml` use the bus width in that file.
+
+Each range bound can be a decimal number or a parameter with a decimal
+default, optionally followed by `- 1`. For a data pin the default must
+provably fit its declared storage without truncation or a sign change.
 For example, HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 128`, the compiler and simulators recognize
 `[127:0]`, `[(1_28 - 1):0]` and `[DATA_BITS - 1:0]` as the same width.
-Unresolved ranges fall back to the graph width. Packages with `kernel.xml`
-use the bus width in that file. For nonempty host mmaps, `frt` rounds
-simulated storage up to 4 KiB pages to accommodate the last beat.
-Upload and readback copy only the bytes in the host buffer.
+The simulators multiply packed dimensions of bit elements. A typedef
+with an unknown element width, an unpacked array or a conditionally
+declared data port cannot establish a single bus width.
+
+For nonempty host mmaps, `frt` rounds simulated storage up to 4 KiB pages
+to accommodate the last beat. Upload and readback copy only the bytes in
+the host buffer.
 
 For fast cosimulation and PL kernels on XRT, calling `read_from_device`
 during a run schedules a copy at `finish` for each bound output buffer.

@@ -98,6 +98,17 @@ offsets, check that the archive contains the top and its matching slave.
 
 ---
 
+## `cannot resolve whole-byte width of HLS AXI data pin ...`
+
+For an HLS ZIP, check the named pin on the top module. Use a packed range
+such as `[127:0]` or `[DATA_BITS-1:0]` with `parameter DATA_BITS = 128`.
+A default such as `64 + 64` cannot establish the width. If the reader
+reports conflicting widths, check that `RDATA` and `WDATA` on the same
+bus agree. The graph's element width can differ from the physical bus
+width, so it cannot resolve a conflict.
+
+---
+
 ## xsim issues
 
 ### ``cosim error: simulator tool `vivado` not found``
