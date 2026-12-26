@@ -121,8 +121,9 @@ impl Declarations<'_> {
 impl MutableModule {
     /// Create a mutable module from a parsed `VerilogModule`.
     ///
-    /// Preserve leading standalone signal qualifiers, dimensions and
-    /// initializers as well as the editable body and surrounding modules.
+    /// Preserve leading declaration qualifiers, dimensions and initializers
+    /// even when an output declares its storage separately. Keep the
+    /// editable body and surrounding modules.
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
             body_text: module.source()[module.original.body.clone()].to_owned(),
@@ -331,7 +332,7 @@ impl MutableModule {
     pub fn demote_output_port_regs_to_wires(&mut self) {
         self.inner
             .port_syntax
-            .retain(|_, s| s.kind != SignalKind::Reg);
+            .retain(|_, s| s.kind != Some(SignalKind::Reg));
         let output_ports: BTreeSet<_> = self
             .inner
             .ports
@@ -631,6 +632,11 @@ endmodule
             !emitted.contains("\nwire ap_ready;"),
             "duplicate port-name wire declaration should be skipped:\n{emitted}"
         );
+
+        let signed = source.replace("output ap_done;", "output signed ap_done;");
+        let rtl = mutable(&signed).emit().unwrap();
+        assert!(rtl.contains("output signed ap_done;"), "{rtl}");
+        assert!(rtl.contains(r"reg \ap_done ;"), "{rtl}");
     }
 
     #[test]
@@ -709,11 +715,14 @@ endmodule
 
     #[test]
     fn standalone_declarators_survive_edits_but_not_logic_replacement() {
-        let source = r#"module Stage(i, o);
+        let source = r#"module Stage(i, o, q, debug);
 input [7:0] i;
 output [7:0] o;
+output signed [3:0] q, debug;
 (* keep = "true" *) reg signed [3:0] seed = -1, mem [0:3];
 wire signed [3:0][0:0] lo = i[3:0] , sum = lo + seed;
+reg signed [3:0] q = seed;
+wire signed [3:0] debug = sum;
 assign o = {sum, mem[0]};
 endmodule"#;
         let module = VerilogModule::parse(source).unwrap();
@@ -727,10 +736,14 @@ endmodule"#;
                 r#"(* keep = "true" *) reg signed [3:0] seed = -1;
 (* keep = "true" *) reg signed [3:0] mem [0:3];
 (* max_fanout = 4 *) wire signed [7:0][0:0] lo = i[3:0];
-wire signed [3:0][0:0] sum = lo + seed;"#
+wire signed [3:0][0:0] sum = lo + seed;
+reg signed [3:0] q = seed;
+wire signed [3:0] debug = sum;"#
             ),
             "{rtl}"
         );
+        assert!(rtl.contains("output signed [3:0] q;"), "{rtl}");
+        assert!(rtl.contains("output signed [3:0] debug;"), "{rtl}");
         let replacement = MutableModule::from_interface(module).emit().unwrap();
         assert!(!replacement.contains('='), "{replacement}");
     }

@@ -147,13 +147,13 @@ impl fmt::Display for Width {
 
 fn write_net(
     f: &mut fmt::Formatter<'_>,
-    kind: SignalKind,
+    kind: Option<SignalKind>,
     width: Option<&Width>,
     name: &str,
     original: Option<(&str, &SignalSyntax)>,
 ) -> fmt::Result {
     let (prefix, gap, suffix) = original
-        .filter(|(_, raw)| raw.kind == kind)
+        .filter(|(_, raw)| raw.kind.is_none() || raw.kind == kind)
         .map(|(src, raw)| {
             (
                 &src[raw.prefix.clone()],
@@ -162,10 +162,10 @@ fn write_net(
             )
         })
         .unwrap_or_default();
-    if prefix.is_empty() {
-        write!(f, "{kind}")?;
-    } else {
+    if !prefix.is_empty() {
         f.write_str(prefix)?;
+    } else if let Some(kind) = kind {
+        write!(f, "{kind}")?;
     }
     if let Some(w) = width {
         write!(f, " {w}")?;
@@ -179,18 +179,21 @@ fn write_net(
 
 fn port_declaration<'a>(
     port: &'a Port,
-    kind: SignalKind,
+    kind: Option<SignalKind>,
     original: Option<(&'a str, &'a SignalSyntax)>,
 ) -> impl fmt::Display + 'a {
     fmt::from_fn(move |f| {
-        write!(f, "{} ", port.direction)?;
+        write!(f, "{}", port.direction)?;
+        if kind.is_some() || original.is_some_and(|(_, raw)| !raw.prefix.is_empty()) {
+            f.write_str(" ")?;
+        }
         write_net(f, kind, port.width.as_ref(), &port.name, original)
     })
 }
 
 impl fmt::Display for Port {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        port_declaration(self, SignalKind::Wire, None).fmt(f)
+        port_declaration(self, Some(SignalKind::Wire), None).fmt(f)
     }
 }
 
@@ -203,7 +206,8 @@ impl Signal {
         if let Some(attribute) = &self.attribute {
             write!(f, "(* {attribute} *) ")?;
         }
-        write_net(f, self.kind, self.width.as_ref(), &self.name, original)?;
+        let width = self.width.as_ref();
+        write_net(f, Some(self.kind), width, &self.name, original)?;
         f.write_str(";")
     }
 }
@@ -281,8 +285,9 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
     })
 }
 
-/// A port absorbs its signal declaration. Only outputs can inherit reg
-/// storage, and the port determines the width. Preserve both source orders.
+/// Fold plain storage into the port list. If preserving a separate
+/// declaration requires its original position, keep the names in the
+/// header and emit the port and storage declarations in the body.
 pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let mut storage = HashMap::new();
@@ -295,30 +300,50 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
             }
         }
         storage.retain(|_, kind| kind.is_some());
+        // Storage with its own initializer or qualifiers must stay in
+        // declaration order. It can refer to signals outside the header.
+        let body_ports = preserve
+            && storage.keys().any(|&name| {
+                module.signal_syntax.contains_key(name)
+                    || module
+                        .port_syntax
+                        .get(name)
+                        .is_some_and(|s| s.kind.is_none())
+            });
         let source = preserve.then_some(module.source());
         let ports = module.ports.iter().map(|port| {
             let name = identifier(&port.name);
             let separate = storage.get(name).copied().flatten();
-            let raw = module.port_syntax.get(name).filter(|_| separate.is_none());
-            let kind = if port.direction == Direction::Output {
-                separate
-                    .or_else(|| raw.map(|s| s.kind))
-                    .unwrap_or(SignalKind::Wire)
-            } else {
-                SignalKind::Wire
-            };
-            port_declaration(port, kind, source.zip(raw))
+            let raw = module.port_syntax.get(name);
+            if body_ports && separate.is_some() {
+                return port_declaration(port, None, source.zip(raw));
+            }
+            let raw = raw.filter(|_| separate.is_none());
+            let kind = match port.direction {
+                Direction::Output => separate.or_else(|| raw.and_then(|s| s.kind)),
+                Direction::Input | Direction::Inout => None,
+            }
+            .unwrap_or(SignalKind::Wire);
+            port_declaration(port, Some(kind), source.zip(raw))
         });
         let prefix = match module.original.declaration.start {
             0 => "module ",
             start => &module.source()[..start],
         };
         write!(f, "{prefix}{}", module.name)?;
-        write_signature(f, module.parameters.iter().map(parameter), None, ports)?;
+        let params = module.parameters.iter().map(parameter);
+        if body_ports {
+            write_signature(f, params, None, module.ports.iter().map(|p| ident(&p.name)))?;
+            for port in ports {
+                writeln!(f, "{port};")?;
+            }
+        } else {
+            write_signature(f, params, None, ports)?;
+        }
         writeln!(f)?;
         for signal in &module.signals {
             let name = identifier(&signal.name);
-            if !storage.contains_key(name) {
+            if body_ports || !storage.contains_key(name) {
                 let raw = source.and_then(|src| Some((src, module.signal_syntax.get(name)?)));
                 signal.write(f, raw)?;
                 writeln!(f)?;

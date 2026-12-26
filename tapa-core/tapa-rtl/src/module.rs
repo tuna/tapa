@@ -50,7 +50,8 @@ pub(crate) struct OriginalSource {
 /// Source around the editable first packed dimension and identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SignalSyntax {
-    pub(crate) kind: SignalKind,
+    /// Absent on an implicitly typed port, which can have separate storage.
+    pub(crate) kind: Option<SignalKind>,
     pub(crate) prefix: Range<usize>,
     pub(crate) after_width: Range<usize>,
     pub(crate) suffix: Range<usize>,

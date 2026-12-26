@@ -181,7 +181,7 @@ impl SignalSyntax {
 // can belong to a whole declaration, with a different suffix per name.
 fn signal_syntax(
     src: &str,
-    kind: SignalKind,
+    kind: Option<SignalKind>,
     ty: Range<usize>,
     dimension: Option<Node>,
     name: &str,
@@ -232,8 +232,9 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
                 supply_high(module, name);
                 continue;
             }
-            Some("reg") if direction == Direction::Output => SignalKind::Reg,
-            None | Some("wire" | "[" | "signed" | "unsigned") => SignalKind::Wire,
+            Some("reg") if direction == Direction::Output => Some(SignalKind::Reg),
+            Some("wire") => Some(SignalKind::Wire),
+            None | Some("[" | "signed" | "unsigned") => None,
             _ => continue,
         };
         // Each identifier owns just the suffix up to the next comma.
@@ -245,7 +246,7 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
         let start = field.start_byte();
         let ty = storage.map_or(start..start, |t| t.byte_range());
         let raw = signal_syntax(src, kind, ty, dimension, name, last);
-        if kind == SignalKind::Reg || raw.is_qualified(src) {
+        if kind == Some(SignalKind::Reg) || raw.is_qualified(src) {
             module.port_syntax.insert(identifier(name).into(), raw);
         }
     }
@@ -359,7 +360,7 @@ fn extract_signals(
     for (name, assignment) in names {
         module.signals.push(Signal::new(name, kind, width.clone()));
         if assignment.end_byte() <= module.original.body.start {
-            let raw = signal_syntax(src, kind, ty.clone(), dimension, name, assignment);
+            let raw = signal_syntax(src, Some(kind), ty.clone(), dimension, name, assignment);
             if raw.is_qualified(src) {
                 module.signal_syntax.insert(identifier(name).into(), raw);
             }
