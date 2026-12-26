@@ -37,8 +37,8 @@ pub(super) enum ShellType {
 pub(super) enum ArgKind {
     /// Register value once the host has bound the scalar.
     Scalar(Option<u64>),
-    /// Resolved memory destination.
-    Buffer(MemoryTarget),
+    /// Resolved memory destination and binding slot, in argument ID order.
+    Buffer(MemoryTarget, usize),
     /// Unresolved AXI port, possibly absent. Fail only if the host binds it.
     UnconnectedBuffer(String),
 }
@@ -67,6 +67,7 @@ pub(super) struct Kernel {
     pub(super) name: String,
     pub(super) base_address: u64,
     pub(super) args: Box<[Arg]>,
+    pub(super) buffer_count: usize,
 }
 
 impl Kernel {
@@ -120,10 +121,10 @@ impl Kernel {
     }
 
     /// Validate the argument before either backend stages an allocation.
-    pub(super) fn buffer_target(&self, index: u32) -> Result<MemoryTarget> {
+    pub(super) fn buffer_target(&self, index: u32) -> Result<(MemoryTarget, usize)> {
         let arg = &self.args[self.position(index)?];
         match (&arg.kind, arg.bits) {
-            (ArgKind::Buffer(target), 64) => Ok(*target),
+            (ArgKind::Buffer(target, slot), 64) => Ok((*target, *slot)),
             (ArgKind::UnconnectedBuffer(port), 64) => Err(FrtError::Vrt(if port.is_empty() {
                 format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
             } else {
@@ -400,10 +401,12 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
             )));
         }
     }
+    let mut buffer_count = 0;
     for arg in &mut args {
         if let ArgKind::UnconnectedBuffer(port) = &arg.kind {
             if let Some(&target) = connections.get(port.as_str()).filter(|_| !port.is_empty()) {
-                arg.kind = ArgKind::Buffer(target);
+                arg.kind = ArgKind::Buffer(target, buffer_count);
+                buffer_count += 1;
             }
         }
     }
@@ -411,6 +414,7 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
         name,
         base_address,
         args,
+        buffer_count,
     };
     kernel.validate_registers(Ok)?;
     Ok(Metadata {
@@ -571,8 +575,8 @@ mod tests {
             assert_eq!(vbin.metadata.kernel.base_address, 0x202_0000_0000);
             let args = &vbin.metadata.kernel.args;
             assert_eq!(args.len(), 3);
-            assert_eq!(args[0].kind, ArgKind::Buffer(MemoryTarget::Hbm(0)));
-            assert_eq!(args[1].kind, ArgKind::Buffer(MemoryTarget::Ddr));
+            assert_eq!(args[0].kind, ArgKind::Buffer(MemoryTarget::Hbm(0), 0));
+            assert_eq!(args[1].kind, ArgKind::Buffer(MemoryTarget::Ddr, 1));
             assert_eq!(args[2].kind, ArgKind::Scalar(None));
             assert_eq!(vbin.pdi_paths.len(), 1);
             assert!(vbin.pdi_paths[0].is_file());
@@ -591,7 +595,7 @@ mod tests {
         let kernel = parse_system_map(&xml).expect("parse metadata").kernel;
         assert_eq!(kernel.args[0].name, "n");
         assert_eq!(kernel.args[2].name, "a");
-        assert_eq!(kernel.args[2].kind, ArgKind::Buffer(MemoryTarget::HbmVnoc));
+        assert_eq!(kernel.buffer_target(2).unwrap(), (MemoryTarget::HbmVnoc, 0));
         assert!(kernel
             .buffer_target(1)
             .expect_err("only binding the disconnected port should fail")
@@ -627,7 +631,7 @@ mod tests {
         assert_eq!(metadata.shell, ShellType::Compute);
         assert_eq!(
             metadata.kernel.args[1].kind,
-            ArgKind::Buffer(MemoryTarget::Ddr)
+            ArgKind::Buffer(MemoryTarget::Ddr, 1)
         );
 
         let xml = VADD_MAP.replace("<Platform>", "<ShellType>bogus</ShellType><Platform>");

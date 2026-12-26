@@ -1,6 +1,5 @@
 //! One VBIN device lifecycle over the board and simulator transports.
 
-use std::collections::BTreeMap;
 use std::mem::MaybeUninit;
 use std::time::{Duration, Instant};
 
@@ -36,24 +35,24 @@ pub(super) struct Control<B: Backend> {
     kernel: Kernel,
     state: ExecutionState,
     // Drop device allocations before the connection that owns them.
-    pub(super) buffers: BTreeMap<u32, (HostBuffer, B::Buffer)>,
+    pub(super) buffers: Vec<Option<(u32, HostBuffer, B::Buffer)>>,
     pub(super) backend: B,
 }
 
 impl<B: Backend> Control<B> {
     pub(super) fn new(kernel: Kernel, backend: B) -> Self {
         Self {
+            buffers: (0..kernel.buffer_count).map(|_| None).collect(),
             kernel,
             state: ExecutionState::Idle,
-            buffers: BTreeMap::new(),
             backend,
         }
     }
 
     fn transfer(&mut self, select: impl Fn(&mut HostBuffer) -> Option<Transfer<'_>>) -> Result<()> {
-        for (&index, (host, buffer)) in &mut self.buffers {
+        for (index, host, buffer) in self.buffers.iter_mut().flatten() {
             if let Some(data) = select(host) {
-                self.backend.transfer(index, buffer, data)?;
+                self.backend.transfer(*index, buffer, data)?;
             }
         }
         Ok(())
@@ -92,10 +91,11 @@ impl<B: Backend> Device for Control<B> {
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.state
             .ensure_not_running("change an argument", B::LABEL)?;
-        let target = self.kernel.buffer_target(index)?;
+        let (target, pos) = self.kernel.buffer_target(index)?;
         let size = u64::try_from(host.allocation_bytes())
             .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
-        let old = self.buffers.get(&index).map(|(_, b)| b);
+        let slot = &mut self.buffers[pos];
+        let old = slot.as_ref().map(|(_, _, b)| b);
         let spec = BufferSpec {
             index,
             target,
@@ -103,7 +103,7 @@ impl<B: Backend> Device for Control<B> {
             size,
         };
         let buffer = self.backend.allocate(spec, old)?;
-        self.buffers.insert(index, (host, buffer));
+        *slot = Some((index, host, buffer));
         Ok(())
     }
 
@@ -128,19 +128,14 @@ impl<B: Backend> Device for Control<B> {
     fn exec(&mut self) -> Result<()> {
         self.state
             .ensure_not_running("start the kernel again", B::LABEL)?;
-        // Both lists follow argument ID order. Advance the buffer cursor
-        // even for read-only registers, whose buffers still transfer.
-        let mut buffers = self.buffers.iter().peekable();
-        let values = self.kernel.args.iter().filter_map(move |arg| {
-            let (kind, value) = match arg.kind {
-                ArgKind::Scalar(value) => ("scalar", value),
-                ArgKind::UnconnectedBuffer(_) => ("buffer", None),
-                ArgKind::Buffer(_) => {
-                    let buffer = buffers.next_if(|(id, _)| **id == arg.index);
-                    ("buffer", buffer.map(|(_, (_, b))| B::address(b)))
-                }
-            };
-            arg.writable.then_some((arg, kind, value))
+        let writable = self.kernel.args.iter().filter(|arg| arg.writable);
+        let values = writable.map(|arg| match arg.kind {
+            ArgKind::Scalar(value) => (arg, "scalar", value),
+            ArgKind::UnconnectedBuffer(_) => (arg, "buffer", None),
+            ArgKind::Buffer(_, i) => {
+                let value = self.buffers[i].as_ref().map(|(_, _, b)| B::address(b));
+                (arg, "buffer", value)
+            }
         });
         // Validate the whole image before issuing the first write.
         if let Some((arg, kind, _)) = values.clone().find(|(_, _, v)| v.is_none()) {

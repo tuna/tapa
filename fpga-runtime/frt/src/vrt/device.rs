@@ -427,7 +427,7 @@ impl Backend for VrtDevice {
             // hardware may still address. Retain all native resources.
             device.backend.fd = -1;
             device.backend.bar = None;
-            for (_, (_, buffer)) in std::mem::take(&mut device.buffers) {
+            for (_, _, buffer) in device.buffers.drain(..).flatten() {
                 let _in_flight = std::mem::ManuallyDrop::new(buffer);
             }
         }
