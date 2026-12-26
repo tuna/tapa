@@ -206,26 +206,21 @@ class base_queue : public type_erased_queue,
   std::weak_ptr<stream_copy<T>> pushes_, pops_;
 };
 
+// Only infinite simulation streams keep their elements as C++ objects.
 template <typename T>
 class locked_queue : public base_queue<T> {
-  const size_t depth;
   mutable std::mutex mtx;
   std::deque<elem_t<T>> buffer;
 
  public:
-  locked_queue(size_t depth, const std::string& name,
-               const std::string& log_name)
-      : base_queue<T>(name, log_name), depth(depth) {}
+  locked_queue(const std::string& name, const std::string& log_name)
+      : base_queue<T>(name, log_name) {}
 
   bool empty() const override {
     std::lock_guard lock(mtx);
     return buffer.empty();
   }
-  bool full() const override {
-    if (depth == kStreamInfiniteDepth) return false;
-    std::lock_guard lock(mtx);
-    return buffer.size() >= depth;
-  }
+  bool full() const override { return false; }
   elem_t<T> front() const override {
     std::lock_guard lock(mtx);
     return buffer.front();
@@ -257,9 +252,10 @@ class locked_queue : public base_queue<T> {
 template <typename T>
 class frt_queue : public base_queue<T> {
  public:
-  explicit frt_queue(int64_t depth, const std::string& name)
+  explicit frt_queue(uint64_t depth, const std::string& name)
       : frt_queue(depth, name, name) {}
-  frt_queue(int64_t depth, const std::string& name, const std::string& log_name)
+  frt_queue(uint64_t depth, const std::string& name,
+            const std::string& log_name)
       : base_queue<T>(name, log_name), stream_(depth) {}
 
   ~frt_queue() override { this->check_leftover(); }
@@ -292,18 +288,6 @@ class frt_queue : public base_queue<T> {
   frt::Stream<elem_t<T>> stream_;
 };
 
-template <typename T>
-std::shared_ptr<base_queue<T>> make_queue(uint64_t depth,
-                                          const std::string& name,
-                                          const std::string& log_name) {
-  if (depth == ::tapa::kStreamInfiniteDepth) {
-    VLOG(1) << "channel '" << name << "' created as a locked queue";
-    return std::make_shared<locked_queue<T>>(depth, name, log_name);
-  }
-  VLOG(1) << "channel '" << name << "' created as a lock-free queue";
-  return std::make_shared<frt_queue<T>>(depth, name, log_name);
-}
-
 template <typename T, typename U>
 void check_bulk_count(int n) {
   constexpr int kValues = bulk_layout<T, U>::kValues;
@@ -318,13 +302,19 @@ class basic_stream {
   const std::string& get_name() const { return get_queue().get_name(); }
   void set_name(const std::string& name) { get_queue().set_name(name); }
 
-  // Not protected: used in std::vector<basic_stream<T>>.
-  basic_stream() {}
+  basic_stream() = default;
   basic_stream(const std::string& name, uint64_t depth)
       : basic_stream(name, depth, name) {}
   basic_stream(const std::string& name, uint64_t depth,
-               const std::string& log_name)
-      : queue(make_queue<T>(depth, name, log_name)) {}
+               const std::string& log_name) {
+    if (depth == kStreamInfiniteDepth) {
+      VLOG(1) << "channel '" << name << "' created as a locked queue";
+      queue = std::make_shared<locked_queue<T>>(name, log_name);
+    } else {
+      VLOG(1) << "channel '" << name << "' created as a lock-free queue";
+      queue = std::make_shared<frt_queue<T>>(depth, name, log_name);
+    }
+  }
 
   basic_stream(const basic_stream&) = default;
   basic_stream(basic_stream&&) = default;
