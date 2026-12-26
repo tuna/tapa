@@ -16,7 +16,7 @@
 pub mod package;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::Saturating;
 
 use self::package::AieTile;
@@ -498,8 +498,8 @@ impl AiePartition {
         }
         builder.visit()?;
         let mut partition = Self {
-            kernels: unique("kernel", builder.kernels, |k| &k.name)?,
-            streams: unique("stream", builder.streams, |s| &s.name)?,
+            kernels: unique("kernel", builder.kernels, |k| (&k.name, &k.name))?,
+            streams: unique("stream", builder.streams, |s| (&s.name, &s.fifo))?,
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
@@ -1613,14 +1613,16 @@ enum Binding<'g> {
 
 /// ADF declares one kernel member and source file per kernel name, and
 /// one connection per stream name. Their prefixes are distinct.
+/// Only keep a separate diagnostic path when the item lacks its source spelling.
 fn unique<T>(
     kind: &str,
-    items: Vec<(T, String)>,
-    identifier: impl Fn(&T) -> &str,
+    items: Vec<(T, Option<String>)>,
+    names: impl Fn(&T) -> (&String, &String),
 ) -> Result<Vec<T>, AieError> {
-    let mut used = BTreeMap::new();
+    let mut used = HashMap::with_capacity(items.len());
     for (item, source) in &items {
-        let name = identifier(item);
+        let (name, original) = names(item);
+        let source = source.as_ref().unwrap_or(original);
         if let Some(previous) = used.insert(name, source) {
             return Err(AieError(format!(
                 "AI Engine {kind}s `{previous}` and `{source}` both produce identifier `{name}`"
@@ -1647,8 +1649,8 @@ struct Builder<'g> {
     // prefix ends, so even a deep hierarchy needs one copy of its names.
     path: String,
     source: String,
-    kernels: Vec<(AieKernel, String)>,
-    streams: Vec<(AieStream, String)>,
+    kernels: Vec<(AieKernel, Option<String>)>,
+    streams: Vec<(AieStream, Option<String>)>,
 }
 
 impl<'g> Builder<'g> {
@@ -1810,11 +1812,7 @@ impl<'g> Builder<'g> {
         frame: Option<u32>,
         kind: AieStreamKind,
     ) -> usize {
-        let source = if self.source.is_empty() {
-            fifo.to_owned()
-        } else {
-            format!("{}/{fifo}", self.source)
-        };
+        let source = (!self.source.is_empty()).then(|| format!("{}/{fifo}", self.source));
         let stream = AieStream {
             name,
             fifo: fifo.to_string(),
@@ -1900,7 +1898,8 @@ impl<'g> Builder<'g> {
         };
         if def.level == TaskLevel::Lower {
             let kernel = self.kernel(def, scope)?;
-            self.kernels.push((kernel, self.source.clone()));
+            let source = (self.source != kernel.name).then(|| self.source.clone());
+            self.kernels.push((kernel, source));
             Ok(None)
         } else {
             self.bind_nets(def, &mut scope)?;
