@@ -582,6 +582,11 @@ TEST(IntTest, SlicesWiderThan64BitsKeepEveryBit) {
   tapa::u<300> narrow = 0;
   narrow(255, 0) = mem(255, 0);
   EXPECT_TRUE(tapa::u<256>(narrow(255, 0)).and_reduce());
+
+  // The mutable slice is also a full-width compound assignment operand.
+  tapa::i<130> x = -1;
+  x ^= x(128, 0);
+  EXPECT_EQ(x, tapa::i<130>(1) << 129);
 }
 
 TEST(IntTest, ToUint64SignExtendsLikeTheVendor) {

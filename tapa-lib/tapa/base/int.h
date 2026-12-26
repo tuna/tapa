@@ -897,8 +897,10 @@ class range_ref {
   }
 
   operator uint64_t() const { return value().to_uint64(); }  // NOLINT
+  // The int_base constructor owns implicit conversions. A second implicit
+  // path makes compound assignment from a mutable slice ambiguous.
   template <int W2, bool S2>
-  operator int_base<W2, S2>() const {  // NOLINT
+  explicit operator int_base<W2, S2>() const {
     return int_base<W2, S2>(value());
   }
 

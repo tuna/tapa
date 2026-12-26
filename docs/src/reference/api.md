@@ -659,6 +659,8 @@ different results for mixed signed and unsigned operands.
   whose width is the sum of the operand widths.
 - Slice and concatenation assignments read the entire source before writing.
   If a `tapa::u<8>` named `x` holds 5, then `x(7, 1) = x` leaves it holding 11.
+  A mutable slice can also supply the operand for compound assignment.
+  For `tapa::i<130> x = -1`, `x ^= x(128, 0)` leaves only bit 129 set.
   With two 80-bit destinations, `(hi, lo) = wide(159, 0)` copies all 160 bits
   of the selected range. When both destinations are the same variable, the
   low part is written last.
