@@ -296,32 +296,27 @@ impl AieSimDevice {
     /// A replay starts once every copy has closed. A live run completes
     /// after the simulator exits and its last transfer reaches the host.
     fn advance(&mut self, wait: bool) -> Result<bool> {
-        let mut run = match std::mem::replace(&mut self.state, State::Finished(0)) {
-            State::Running(run) => run,
-            State::Recording { dir, copies } if wait || copies.finished() => {
-                self.start_replay(dir, copies)?
+        loop {
+            if let (false, State::Running(run)) = (wait, &mut self.state) {
+                let Some(status) = run.child.try_wait()? else {
+                    return Ok(false);
+                };
+                run.exited.store(true, Ordering::Release);
+                // A consumer can share this coroutine worker. Let it drain
+                // the queue before Finish blocks the worker joining the relay.
+                return Ok(!status.success() || run.relays.finished());
             }
-            state @ (State::Idle | State::Recording { .. } | State::Finished(_)) => {
-                self.state = state;
-                return Ok(matches!(self.state, State::Finished(_)));
+            match std::mem::replace(&mut self.state, State::Finished(0)) {
+                State::Recording { dir, copies } if wait || copies.finished() => {
+                    self.state = State::Running(self.start_replay(dir, copies)?);
+                }
+                State::Running(run) => return self.reap(run).map(|()| true),
+                state @ (State::Idle | State::Recording { .. } | State::Finished(_)) => {
+                    self.state = state;
+                    return Ok(matches!(self.state, State::Finished(_)));
+                }
             }
-        };
-        if wait {
-            self.reap(run)?;
-            return Ok(true);
         }
-        let status = run.child.try_wait();
-        // A consumer can share this coroutine worker. Let it drain the
-        // queue before Finish blocks the worker joining the relay.
-        let ready = if let Ok(Some(status)) = &status {
-            run.exited.store(true, Ordering::Release);
-            !status.success() || run.relays.finished()
-        } else {
-            false
-        };
-        self.state = State::Running(run);
-        status?;
-        Ok(ready)
     }
 
     fn reap(&mut self, mut run: Run) -> Result<()> {
