@@ -68,8 +68,8 @@ std::string Rewrite(const std::string& name, const std::string& code,
   return std::move(run.files.at(name + ".cpp"));
 }
 
-TreePipelineRun VectorAdd() {
-  auto run = Analyze("vadd", kVadd, "VecAdd");
+const TreePipelineRun& VectorAdd() {
+  static const auto run = Analyze("vadd", kVadd, "VecAdd");
   EXPECT_TRUE(run.ok);
   EXPECT_EQ(run.files.size(), 1u);
   return run;

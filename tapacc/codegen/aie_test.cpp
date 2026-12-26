@@ -883,13 +883,19 @@ TEST(AieTest, MacroAliasesConsumeTheirArgumentsOnce) {
   EXPECT_THAT(tu, Not(HasSubstr("(++next)")));
 }
 
-TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
-  const std::string add = R"cpp(
+constexpr char kClosingLoad[] = R"tapa(
+    void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+      for (int i = 0; i < n; ++i) out.write(mem[i]);
+      out.close();
+    })tapa";
+
+constexpr char kAieCopy[] = R"tapa(
     [[tapa::target("aie")]]
     void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
       for (int i = 0; i < n; ++i) c.write(a.read());
-    }
-  )cpp";
+    })tapa";
+
+TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
   const struct {
     const char* name;
     const char* load;
@@ -975,7 +981,7 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
          })cpp"},
   };
   for (const auto& c : cases) {
-    const TreePipelineRun run = Analyze(c.name, Design(add, c.load));
+    const TreePipelineRun run = Analyze(c.name, Design(kAieCopy, c.load));
     EXPECT_FALSE(run.ok) << c.name;
     EXPECT_TRUE(AnyDiagContains(run, "closes its stream")) << c.name;
   }
@@ -1074,14 +1080,7 @@ TEST(AieTest, APlTaskMustNotCloseIntoAPlUpperTaskOfAnAiEngineTask) {
       tapa::task().invoke(Inner, a, c, n);
     }
   )cpp";
-  const TreePipelineRun run =
-      Analyze("upper_reader_eot", Design(add, R"cpp(
-                void Load(tapa::mmap<const float> mem, int n,
-                          tapa::ostream<float>& out) {
-                  for (int i = 0; i < n; ++i) out.write(mem[i]);
-                  out.close();
-                }
-              )cpp"));
+  const auto run = Analyze("upper_reader_eot", Design(add, kClosingLoad));
   EXPECT_FALSE(run.ok);
   EXPECT_TRUE(AnyDiagContains(
       run,
@@ -1117,17 +1116,7 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
 }
 
 TEST(AieTest, APlTaskMustNotCloseAStreamIntoTheAiEngine) {
-  constexpr char kLoad[] = R"tapa(
-    void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-      for (int i = 0; i < n; ++i) out.write(mem[i]);
-      out.close();
-    })tapa";
-  constexpr char kAdd[] = R"tapa(
-    [[tapa::target("aie")]]
-    void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-      for (int i = 0; i < n; ++i) c.write(a.read());
-    })tapa";
-  const auto run = Analyze("eot", Design(kAdd, kLoad));
+  const auto run = Analyze("eot", Design(kAieCopy, kClosingLoad));
   EXPECT_FALSE(run.ok);
   EXPECT_TRUE(AnyDiagContains(
       run,

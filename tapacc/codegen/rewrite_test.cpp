@@ -30,7 +30,7 @@ using test_support::Analyze;
 using test_support::Rewrite;
 using test_support::TreePipelineRun;
 
-std::string RewriteVadd() {
+const std::string& RewriteVadd() {
   return test_support::VectorAdd().files.at("vadd.cpp");
 }
 
@@ -569,7 +569,7 @@ TEST(Rewrite, PipelineOnDeclarationIsRejected) {
 }
 
 TEST(Rewrite, LowerTaskGetsFifoPragmas) {
-  const std::string code = RewriteVadd();
+  const auto& code = RewriteVadd();
 
   // istream ports get ap_fifo interface + peek pragmas and empty() stubs.
   EXPECT_THAT(code, HasSubstr("#pragma HLS interface ap_fifo port = a._"));
@@ -582,7 +582,7 @@ TEST(Rewrite, LowerTaskGetsFifoPragmas) {
 }
 
 TEST(Rewrite, EmitsGuardsAndExactRewrittenStubs) {
-  const std::string code = RewriteVadd();
+  const auto& code = RewriteVadd();
 
   EXPECT_THAT(code, HasSubstr("#ifdef TAPA_TASK_DEF_Add"));
   EXPECT_THAT(code, HasSubstr("#else\n"
@@ -602,7 +602,7 @@ TEST(Rewrite, EmitsGuardsAndExactRewrittenStubs) {
 }
 
 TEST(Rewrite, UpperTaskBecomesShellWithOffsets) {
-  const std::string code = RewriteVadd();
+  const auto& code = RewriteVadd();
 
   // mmap parameters are lowered to uint64 offsets in the signature.
   EXPECT_THAT(code, HasSubstr("uint64_t a_offset"));
@@ -766,7 +766,7 @@ void Top(Empty a, int n, Empty b, Empty c) {
 }
 
 TEST(Rewrite, UnreachableTaskIsStrippedLikeOtherTasks) {
-  const std::string code = RewriteVadd();
+  const auto& code = RewriteVadd();
 
   // UnusedTask is unreachable from the top, but its body still invokes
   // sub-tasks with mmap args; it must be stripped to its rewritten

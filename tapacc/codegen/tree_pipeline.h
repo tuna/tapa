@@ -96,8 +96,8 @@ TreePipelineRun Analyze(const std::string& name, const std::string& code,
 std::string Rewrite(const std::string& name, const std::string& code,
                     const std::string& top = "Top");
 
-// Run one vector-add design through both graph construction and rewriting.
-TreePipelineRun VectorAdd();
+// Read the same vector-add graph and rewritten text in each assertion.
+const TreePipelineRun& VectorAdd();
 
 }  // namespace tapa::cc::test_support
 

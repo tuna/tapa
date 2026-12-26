@@ -21,7 +21,7 @@ namespace tapa::cc {
 namespace {
 
 using test_support::BoundArg;
-using test_support::TreePipelineRun;
+using test_support::VectorAdd;
 
 TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
   const auto root = testing::TempDir() + "/build_program_path";
@@ -36,7 +36,7 @@ TEST(BuildProgram, InvalidGraphPathFailsBeforeWritingFiles) {
 }
 
 TEST(BuildProgram, TopAndTaskSet) {
-  const TreePipelineRun b = test_support::VectorAdd();
+  const auto& b = VectorAdd();
   EXPECT_EQ(b.Graph()["tasks"].size(), 4u);
   EXPECT_NE(b.builder.FindTask("VecAdd"), nullptr);
   EXPECT_EQ(b.Task("VecAdd").level, TaskLevel::kUpper);
@@ -238,7 +238,7 @@ TEST(BuildProgram, OnlyIssuedCallsPropagateTaskRequirements) {
 }
 
 TEST(BuildProgram, TopPorts) {
-  const TreePipelineRun b = test_support::VectorAdd();
+  const auto& b = VectorAdd();
   const std::vector<Port>& ports = b.Task("VecAdd").ports;
   ASSERT_EQ(ports.size(), 4u);
   EXPECT_EQ(ports[0].name, "a");
@@ -251,7 +251,7 @@ TEST(BuildProgram, TopPorts) {
 }
 
 TEST(BuildProgram, UpperStreamsAndInstances) {
-  const TreePipelineRun b = test_support::VectorAdd();
+  const auto& b = VectorAdd();
   const auto& top = b.Upper("VecAdd");
 
   ASSERT_EQ(top.streams.size(), 3u);
@@ -276,7 +276,7 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
 }
 
 TEST(BuildProgram, LeafPortsPopulated) {
-  const TreePipelineRun b = test_support::VectorAdd();
+  const auto& b = VectorAdd();
   const std::vector<Port>& add_ports = b.Task("Add").ports;
   ASSERT_EQ(add_ports.size(), 4u);
   EXPECT_STREQ(TapaKindCat(add_ports[0].kind), "istream");
