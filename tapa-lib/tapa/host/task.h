@@ -109,6 +109,7 @@ struct accessor<T, seq> {
 };
 
 void* allocate(size_t length);
+void* allocate_aligned(size_t length, size_t alignment);
 void deallocate(void* addr, size_t length);
 
 // Runs the kernel instance as a task.

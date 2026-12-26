@@ -428,8 +428,9 @@ Each form passes the same buffer addresses, element counts, and direction hints.
 
 ### `tapa::aligned_allocator<T>`
 
-STL-compatible allocator that returns page-aligned memory for host
-buffers passed to a kernel. See [Aligned allocator](../concepts/mmap.md#aligned-allocator)
+STL-compatible allocator that aligns host buffers to both the page size
+and `alignof(T)`, even when an element needs stricter alignment than a
+page. See [Aligned allocator](../concepts/mmap.md#aligned-allocator)
 for when XRT can use the buffer directly.
 
 ```cpp

@@ -85,6 +85,7 @@ tapa::invoke(
 
 XRT can use a page-aligned host buffer directly on a PCIe card. Give the
 vector a `tapa::aligned_allocator<T>` to avoid an alignment-related copy.
+The buffer also satisfies the alignment of `T` if that exceeds a page.
 
 ```cpp
 std::vector<float, tapa::aligned_allocator<float>> a(n);

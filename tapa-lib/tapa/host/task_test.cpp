@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "tapa.h"
+#include "tapa/host/private_util.h"
 #include "tapa/scoped_set_env.h"
 
 namespace tapa {
@@ -390,15 +391,32 @@ TEST(TaskTest, JoinsChildrenScheduledOntoAnEarlierIdleWorker) {
 // allocate/deallocate are mmap-backed; verify they return usable memory and
 // release cleanly — these stay in task.cpp after any scheduler split.
 TEST(TaskTest, AllocateDeallocateSharedMemory) {
-  constexpr size_t kSize = 4096;
-  void* addr = tapa::internal::allocate(kSize);
+  // Present a mapping one page past an object boundary, independent of
+  // where the kernel placed it. Both ends will need trimming.
+  const size_t page = ::getpagesize();
+  const size_t kSize = 4 * page;
+  const size_t mapped = 3 * kSize;
+  auto* raw = static_cast<char*>(internal::allocate(mapped));
+  const size_t offset = reinterpret_cast<uintptr_t>(raw) % kSize;
+  const size_t skip = (kSize + page - offset) % kSize;
+  auto* start = raw + skip;
+  if (skip) internal::deallocate(raw, skip);
+  void* addr = internal::trim_mapping(start, mapped - skip, kSize, kSize);
   ASSERT_NE(addr, nullptr);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(addr) % kSize, 0u);
   auto* data = static_cast<int*>(addr);
   data[0] = 0xDEAD;
   data[kSize / sizeof(int) - 1] = 0xBEEF;
   EXPECT_EQ(data[0], 0xDEAD);
   EXPECT_EQ(data[kSize / sizeof(int) - 1], 0xBEEF);
   tapa::internal::deallocate(addr, kSize);
+
+  using Wide = tapa::u<65536>;
+  tapa::aligned_allocator<Wide> alloc;
+  auto* words = alloc.allocate(2);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(words) % alignof(Wide), 0u);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(words) % page, 0u);
+  alloc.deallocate(words, 2);
 }
 
 // Detached invocations must not block task completion; the top-level task

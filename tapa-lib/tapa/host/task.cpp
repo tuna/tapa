@@ -15,6 +15,7 @@
 #include <exception>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -30,6 +31,7 @@
 
 #include <sys/mman.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "tapa/host/frt/instance.h"
 #include "tapa/host/private_util.h"
@@ -850,6 +852,38 @@ void* allocate(size_t length) {
 }
 void deallocate(void* addr, size_t length) {
   if (::munmap(addr, length) != 0) throw std::bad_alloc();
+}
+
+void* trim_mapping(void* addr, size_t mapped, size_t length, size_t alignment) {
+  void* data = addr;
+  size_t remaining = mapped;
+  try {
+    if (!std::align(alignment, length, data, remaining)) throw std::bad_alloc();
+    if (mapped != remaining) {
+      deallocate(addr, mapped - remaining);
+      addr = data;
+      mapped = remaining;
+    }
+    if (mapped != length)
+      deallocate(static_cast<char*>(addr) + length, mapped - length);
+    return addr;
+  } catch (...) {
+    deallocate(addr, mapped);
+    throw;
+  }
+}
+
+void* allocate_aligned(size_t length, size_t alignment) {
+  const size_t page = ::getpagesize();
+  if (alignment <= page || length == 0) return allocate(length);
+  // A page-aligned mapping can miss the next object boundary by at most
+  // this much. sizeof(T) is a multiple of alignof(T), so both ends of
+  // the retained range are page boundaries too.
+  const auto extra = alignment - page;
+  if (length > std::numeric_limits<size_t>::max() - extra)
+    throw std::bad_array_new_length();
+  const auto mapped = length + extra;
+  return trim_mapping(allocate(mapped), mapped, length, alignment);
 }
 
 }  // namespace internal

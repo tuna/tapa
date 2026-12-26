@@ -6,6 +6,7 @@
 
 // NOTE: This is a private header that is not exported for packaging.
 
+#include <cstddef>
 #include <functional>
 #include <istream>
 #include <string>
@@ -26,5 +27,9 @@ int get_physical_core_count();
 
 // TAPA_CONCURRENCY selects the worker count. Null selects the core count.
 int get_worker_count(const char* concurrency);
+
+// Takes ownership of a whole mapping and keeps only its aligned range.
+// Both the requested length and alignment must be whole pages.
+void* trim_mapping(void* addr, size_t mapped, size_t length, size_t alignment);
 
 }  // namespace tapa::internal

@@ -55,8 +55,8 @@ struct aligned_allocator {
     ::new (static_cast<void*>(ptr)) U(std::forward<Args>(args)...);
   }
   T* allocate(size_t count) {
-    return reinterpret_cast<T*>(
-        internal::allocate(internal::byte_count<T>(count)));
+    return static_cast<T*>(
+        internal::allocate_aligned(internal::byte_count<T>(count), alignof(T)));
   }
   void deallocate(T* ptr, std::size_t count) {
     internal::deallocate(ptr, internal::byte_count<T>(count));
