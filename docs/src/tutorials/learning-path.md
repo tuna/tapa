@@ -1,32 +1,34 @@
-# Learning Path
+# Learning path
 
-These labs walk through the TAPA programming model from first principles to advanced topics. Each lab builds on the previous one — you will understand each concept more deeply if you complete them in order. Allow roughly two and a half hours to work through all five labs.
+Choose a lab by the problem you want to solve. The first two run on a
+CPU. The last two use your machine's High-Level Synthesis (HLS) and RTL
+simulation tools.
 
 ## Labs
 
-| Lab | Topic | Prerequisites | Time | Skip if... |
-|-----|-------|--------------|------|-----------|
-| [Lab 1: Vector Add](lab-01-vadd.md) | Core programming model | [Your First Run](../start/first-run.md) | 20 min | You already understand task graphs and mmap |
-| [Lab 2: High-Bandwidth Memory](lab-02-async-mmap.md) | async\_mmap for memory throughput | Lab 1 | 30 min | You only need basic mmap |
-| [Lab 3: Migrating from Vitis HLS](lab-03-vitis-hls.md) | Porting existing HLS code | Lab 1 | 30 min | You are new to FPGA HLS |
-| [Lab 4: Custom RTL Modules](lab-04-custom-rtl.md) | Integrating hand-written RTL | Lab 1 | 45 min | You don't need to integrate RTL |
-| [Lab 5: Parallel RTL Emulation](lab-05-parallel-cosim.md) | Multi-kernel concurrent cosimulation | Lab 1, [Fast Hardware Simulation](../howto/fast-cosim.md) | 30 min | Your design is a single kernel |
+| Goal | Start here | A successful run |
+|---|---|---|
+| Understand the connections in a kernel | [1. Vector addition](lab-01-vadd.md) | You can predict a failing test, change the host's reference calculation and pass it again. |
+| Overlap reads and writes | [2. High-bandwidth memory](lab-02-async-mmap.md) | You can account for every request and every completed element in a four-bank trace. |
+| Bring existing Vitis HLS code to TAPA | [3. Migrate a kernel](lab-03-vitis-hls.md) | The analyzer extracts the task graph from the ported code. |
+| Put an RTL block in a C++ design | [4. Integrate custom RTL](lab-04-custom-rtl.md) | The host agrees with both the software model and the repacked RTL. |
+| Test part of a larger system in RTL | [5. Parallel RTL emulation](lab-05-parallel-cosim.md) | The matrix check passes with one kernel in RTL and the rest in software. |
 
 ## Where to start
 
-**New to FPGA HLS** — Start at Lab 1. It introduces the task graph model that every later lab assumes you understand.
-
-**Coming from Vitis HLS** — Lab 3 covers the mechanical differences, but reading Lab 1 first is worthwhile because TAPA's concurrency model is structurally different from standard HLS. If you have already read the [Programming Model](../concepts/programming-model.md) page, you can go directly to Lab 3.
-
-**Already ran vadd in First Run** — You have seen the commands; Lab 1 does the deep-dive explanation of why the code is structured the way it is. It is worth reading even if the output was correct.
-
-**Need HBM throughput** — Work through Lab 2 (async\_mmap) for memory throughput.
-
-**Building a multi-kernel pipeline** — Lab 5 covers parallel RTL emulation:
-per-kernel RTL validation with software-modeled streams between kernels.
+- **New to TAPA** — [install the compiler](../start/installation.md),
+  then [run vector addition](../start/first-run.md). Keep the directory.
+  Lab 1 changes just one line in the kernel.
+- **Migrating an existing design** — start with the
+  [translation tables](lab-03-vitis-hls.md#translate-the-interfaces).
+  Locate the loops that produce and consume each stream before moving them.
+- **Already have a working kernel** — go straight to the relevant lab.
+  For labs 4 and 5, get the [repository](https://github.com/tuna/tapa)
+  and set up the [vendor tools](../start/full-compilation.md#what-you-need).
+  Keep the checkout layout so the examples can share headers and hosts.
 
 ## Background reading
 
-The labs assume you have read the [Programming Model](../concepts/programming-model.md) page, which covers the vocabulary used throughout: task graphs, streams, mmap, and the compile pipeline.
-
-**Start here:** [Lab 1: Vector Add](lab-01-vadd.md)
+The [programming model](../concepts/programming-model.md) explains why
+tasks run concurrently. The [examples catalog](examples-catalog.md)
+lists complete designs with inputs, build commands and expected results.

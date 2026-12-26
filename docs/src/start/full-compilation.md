@@ -1,29 +1,33 @@
-# Full FPGA Compilation
+<a id="full-fpga-compilation"></a>
 
-Compile a TAPA design to an FPGA bitstream and run it on hardware.
+# Compile for an FPGA
 
-## When to use this
+Take the [working vector addition program](first-run.md) from a CPU check
+to an RTL simulation, then decide whether to build a bitstream. The first
+two stages need vendor tools but no card.
 
-Use this guide after software simulation passes (see [Your First Run](first-run.md))
-and you are ready to target real hardware or run a more accurate RTL-level
-simulation.
+<a id="when-to-use-this"></a>
 
 ## What you need
 
-- TAPA installed — see [Installation](installation.md)
-- Xilinx Vitis 2022.2 or newer
-- A compatible Alveo platform (the examples below use the U55C)
-- The vadd source files and a host executable built as described in
-  [Your First Run](first-run.md)
-- XRT for the on-board step
+Continue in `vadd/` with `vadd.cpp`, `vadd.h` and the `./vadd` host
+executable. This example targets an Alveo U55C. For another platform,
+use the matching platform identifier from your installation. For an
+[Alveo V80](#v80-slash-path) or [AI Engine](../howto/aie.md) design,
+follow the device-specific path.
+
+Source your Vitis environment (2022.2 or newer) in this shell and check
+that the platform and RTL simulator are available.
+
+```bash
+command -v v++ vivado xsim
+platforminfo -l
+```
 
 ## Stage 1 — Synthesize to RTL
 
-Run `tapa compile` to translate the C++ kernel into an RTL object (`.xo`):
-
 ```bash
-tapa \
-  compile \
+tapa compile \
   --top VecAdd \
   --platform xilinx_u55c_gen3x16_xdma_3_202210_1 \
   --clock-period 3.33 \
@@ -31,68 +35,79 @@ tapa \
   -o vecadd.xo
 ```
 
-| Flag | Meaning |
-|---|---|
-| `--top` | Name of the top-level TAPA task |
-| `--platform` | Target Vitis platform; it supplies the FPGA part, and Stage 3 links against it |
-| `--clock-period` | Target clock period in nanoseconds |
-| `-f` | Kernel source file |
-| `-o` | Output XO file |
+Pass only the kernel source with `-f`. `--top` selects the task whose
+children form the design. `--platform` supplies the part and records the
+board target for linking. `3.33` is a requested clock period in nanoseconds.
 
-```admonish note
-Without the platform installed, `--part-num xcu55c-fsvh2892-2L-e` in place
-of `--platform` still produces an `.xo` for Stage 2, but `tapa link` in Stage 3
-needs the platform recorded here.
+`tapa compile` analyzes the graph, synthesizes each task and packages the RTL.
+Check for `vecadd.xo` and the [reports](../reference/output-files.md)
+in `work.out/report.json` and `work.out/report.yaml`. The HLS estimates
+can change after placement and routing.
 
-Per-task HLS reports are written to `work.out/hls/<TASK>/report/`, and a
-combined timing and area summary to `work.out/report.json` and
-`work.out/report.yaml`. See [Output Files](../reference/output-files.md).
-```
-
-Artifact produced: `vecadd.xo`
-
-```admonish tip
-For a supported multi-SLR design with cross-SLR timing or congestion issues,
-run `tapa floorplan` and repack before cosimulation. `tapa compile` does not
-include that step; see [Floorplan for Timing Closure](../howto/floorplan.md).
-```
+- **Only need an RTL check?** Without a platform, substitute
+  `--part-num xcu55c-fsvh2892-2L-e`. To link later, rebuild with
+  `--platform`.
+- **Need placement constraints?** Follow the [floorplanning guide](../howto/floorplan.md)
+  for the separate stages. The shortcut skips floorplanning.
 
 ## Stage 2 — Fast hardware simulation
 
-Before waiting hours for a full bitstream, validate the RTL with TAPA's
-fast cosimulation. Pass the `.xo` file as the `--bitstream` argument:
+Run the same host with the packaged RTL. The host forwards the path to
+`tapa::invoke` and checks the result as before.
 
 ```bash
-# Rebuild the host only if you have not already done so in Your First Run.
-tapa g++ -- vadd.cpp vadd-host.cpp -o vadd
 ./vadd --bitstream=vecadd.xo 1000
 ```
 
-Fast cosim uses simplified models for external components (DRAM, AXI
-interconnect) so setup takes only a few seconds instead of the ten-plus
-minutes that Vitis cosimulation requires. A successful run prints `PASS!`.
+Look for `PASS!` and exit status zero. This exercises generated RTL with
+models for external memory and interconnect. You can stop here to iterate
+on the kernel. A mismatch after a successful CPU run is a reason to
+[debug cosimulation](../troubleshoot/cosim-issues.md) before linking.
 
-```admonish note
-The default simulator backend is `xsim`, which requires Vivado on Linux. To use
-Verilator instead (Linux or macOS, no Vivado required), pass
-`-cosim_simulator verilator` to the host executable:
+The default backend uses Vivado xsim. For Verilator 5.044+ use
 `./vadd --bitstream=vecadd.xo -cosim_simulator verilator 1000`.
-That path needs Verilator 5.044 or newer, which is ahead of most distribution
-packages — see [Fast Hardware Simulation](../howto/fast-cosim.md) before
-reaching for it.
+See [fast RTL cosimulation](../howto/fast-cosim.md) for setup and limitations.
+
+## Stage 3 — Link to xclbin
+
+Run this step for a hardware build with the platform installed.
+Allow several hours for implementation.
+
+```bash
+tapa link --package vecadd.xo -o vecadd.xclbin
 ```
+
+`tapa link` calls `v++ --link` using the package's kernel and platform.
+Check the link report and the resulting `vecadd.xclbin`. A
+[platform compatibility error](../troubleshoot/common-errors.md) means
+you need a platform your Vitis release accepts.
+
+For platform-level simulation of this programmable-logic kernel,
+[build for hardware emulation](../howto/vitis-cosim.md) instead.
+Embedded designs with AI Engine tasks have a separate
+[`tapa link --sim` flow](../howto/aie.md#hardware-emulation).
+
+## Stage 4 — On-board execution
+
+On the machine with the matching card and XRT installed, use the host and
+the hardware bitstream. Make sure the XRT environment is set up.
+
+```bash
+./vadd --bitstream=vecadd.xclbin 1000
+```
+
+Check for `PASS!`. To select a specific card or supply a connectivity file,
+see [run on an Alveo board](../howto/build-and-run.md).
 
 ## V80 SLASH path
 
-The Vitis `v++` and XRT stages below are for U-series Alveo cards. The V80
-goes through SLASH instead: select the `xilinx-slash` target at analysis,
-synthesize against the chosen shell, and link the `.zip` package with
-`tapa link`. Save the example [v80.cfg](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/v80.cfg)
-beside `vadd.cpp` for the floorplan and link commands below.
+The V80 packages a `.zip` and links a `.vbin`. Check the
+[SLASH prerequisites](../howto/v80.md#prerequisites) and save the example
+[`v80.cfg`](https://github.com/tuna/tapa/blob/main/tests/apps/vadd/v80.cfg)
+next to `vadd.cpp` before running this separate flow.
 
 ```bash
-tapa -w work analyze --top VecAdd --input vadd.cpp \
-  --target xilinx-slash
+tapa -w work analyze --top VecAdd --input vadd.cpp --target xilinx-slash
 tapa -w work synth --platform slash_v80_service
 tapa -w work floorplan --connectivity v80.cfg
 tapa -w work pack --output vecadd.zip
@@ -101,52 +116,12 @@ tapa -w work link --package vecadd.zip \
   --output vecadd.vbin
 ```
 
-`slash_v80_service` supplies part `xcv80-lsva4737-2MHP-e-S` and a 3.33 ns
-(300 MHz) default clock. Use `slash_v80_compute` for the compute shell, with
-the same 3.33 ns (300 MHz) default and `DDR0`–`DDR11` connectivity. This
-runs HLS, optionally TAPA's SLR placement and crossing-pipeline insertion,
-then SLASH/Vivado implementation. If routing misses the requested clock, the
-link warns and records the achieved frequency in the vbin instead of
-failing. Run the resulting `.vbin` through VRT with
-`--vrt_bdf`; see [Alveo V80 with SLASH](../howto/v80.md) for prerequisites
-and the full flow.
-
-## Stage 3 — Link to xclbin
-
-Link the `.xo` into a hardware bitstream with `tapa link`, which drives
-`v++ --link` using the kernel name and platform recorded in the package:
-
-```bash
-tapa link \
-  --package vecadd.xo \
-  -o vadd.xilinx_u55c_gen3x16_xdma_3_202210_1.hw.xclbin
-```
-
-Artifact produced: `vadd.xilinx_u55c_gen3x16_xdma_3_202210_1.hw.xclbin`
-
-```admonish note
-Building the hardware bitstream typically takes several hours. For Vitis
-hardware emulation of a PL-only kernel, invoke `v++ --target hw_emu`
-directly as shown in [Vitis Cosimulation](../howto/vitis-cosim.md).
-For an embedded design with AI Engine tasks, use
-[`tapa link --sim`](../howto/aie.md#hardware-emulation) on the mixed
-design's `.xo` or the graph-only design's `.zip`.
-If linking fails with `[v++ 60-1299]`, the platform is not supported by your
-Vitis version — see [Common Errors](../troubleshoot/common-errors.md).
-```
-
-## Stage 4 — On-board execution
-
-With an Alveo card installed and XRT configured, run the host binary and
-point it at the generated xclbin:
-
-```bash
-./vadd --bitstream=vadd.xilinx_u55c_gen3x16_xdma_3_202210_1.hw.xclbin
-```
-
-A successful on-board run prints `PASS!`, confirming the accelerator
-produced correct results on real hardware.
+The service and compute shells default to 3.33 ns. Check the achieved
+frequency recorded in the package if routing misses the requested clock.
+The [V80 guide](../howto/v80.md) covers shell-specific memory banks and
+running the result with VRT.
 
 ## Next step
 
-[The Programming Model](../concepts/programming-model.md)
+Explore [how the task graph works](../concepts/programming-model.md) or
+[read the timing and area reports](../howto/performance-tuning.md).
