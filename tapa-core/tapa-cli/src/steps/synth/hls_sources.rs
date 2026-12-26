@@ -73,23 +73,18 @@ pub(super) fn optional_mtime(path: impl AsRef<Path>) -> Option<SystemTime> {
 /// literally and breaks flags), the pipeline asserts the safe charset
 /// and rejects anything outside it with a clear error.
 pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources> {
+    const REBUILD: &str = "re-run `tapa analyze` to rebuild the rewritten tree";
     check_reserved_port_names(design)?;
     let tree = work_dir.join(crate::tapacc::REWRITTEN_DIR);
     let manifest = tree.join(TREE_MANIFEST_NAME);
-    let contents = fs::read_to_string(&manifest).map_err(|error| {
+    let problem = |action: &str, reason: &dyn std::fmt::Display| {
         CliError::Codegen(format!(
-            "cannot read rewritten-tree ownership manifest `{}`: {error}; \
-             re-run `tapa analyze` to rebuild the rewritten tree",
-            manifest.display(),
-        ))
-    })?;
-    let invalid = |reason: String| {
-        CliError::Codegen(format!(
-            "invalid rewritten-tree ownership manifest `{}`: {reason}; \
-             re-run `tapa analyze` to rebuild the rewritten tree",
-            manifest.display(),
+            "{action} rewritten-tree ownership manifest `{}`: {reason}; {REBUILD}",
+            manifest.display()
         ))
     };
+    let contents = fs::read_to_string(&manifest).map_err(|e| problem("cannot read", &e))?;
+    let invalid = |reason: String| problem("invalid", &reason);
     let owned = manifest_keys(&contents).map_err(invalid)?;
     let mut buf = PathBuf::new();
     let mut present = |key: &str| source_path(&tree, key, &mut buf).is_file();
@@ -127,14 +122,12 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
             if !owned.contains(src.as_str()) {
                 return Err(CliError::Codegen(format!(
                     "task `{task_name}` src `{src}` is not listed in the \
-                     rewritten-tree ownership manifest; re-run `tapa analyze` \
-                     to rebuild the rewritten tree",
+                     rewritten-tree ownership manifest; {REBUILD}",
                 )));
             }
             if !present(src) {
                 return Err(CliError::Codegen(format!(
-                    "task `{task_name}` src `{src}` does not exist under {}; \
-                     re-run `tapa analyze` to rebuild the rewritten tree",
+                    "task `{task_name}` src `{src}` does not exist under {}; {REBUILD}",
                     tree.display(),
                 )));
             }
