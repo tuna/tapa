@@ -383,7 +383,7 @@ mod tests {
     use crate::error::{FrtError, Result};
     use crate::vrt::tests::vbin_bytes;
     use crate::vrt::vbin::{MemoryTarget, Vbin};
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -407,40 +407,18 @@ mod tests {
   </Kernel>
 </SystemMap>"#;
 
-    #[derive(Debug)]
-    struct RecordedRequest {
-        command: Value,
-        frames: Vec<Vec<u8>>,
-    }
-
     #[derive(Default)]
     struct FakeState {
-        requests: Vec<RecordedRequest>,
+        requests: Vec<Value>,
         registers: BTreeMap<u64, u32>,
         lose_start_reply: bool,
         memory: BTreeMap<u64, Vec<u8>>,
-        closed: bool,
     }
 
+    #[derive(Default)]
     struct FakeTransport {
         state: Arc<Mutex<FakeState>>,
         exit_marker: Option<PathBuf>,
-    }
-
-    impl FakeTransport {
-        fn new(state: Arc<Mutex<FakeState>>) -> Self {
-            Self {
-                state,
-                exit_marker: None,
-            }
-        }
-
-        fn with_exit_marker(state: Arc<Mutex<FakeState>>, marker: PathBuf) -> Self {
-            Self {
-                state,
-                exit_marker: Some(marker),
-            }
-        }
     }
 
     impl FrameTransport for FakeTransport {
@@ -449,88 +427,63 @@ mod tests {
             frames: &[&[u8]],
             decode: impl FnOnce(&[u8]) -> Result<T>,
         ) -> Result<T> {
+            // Check the wire format before keeping just the decoded commands.
             let command: Value = serde_json::from_slice(frames[0])
                 .map_err(|error| FrtError::Vrt(format!("bad fake request: {error}")))?;
-            let name = command["command"].as_str().unwrap_or_default().to_owned();
-            self.state
-                .lock()
-                .expect("fake state")
-                .requests
-                .push(RecordedRequest {
-                    command: command.clone(),
-                    frames: frames.iter().map(|frame| frame.to_vec()).collect(),
-                });
-            match name.as_str() {
-                "start" => decode(b"OK"),
+            assert!(!frames[0].ends_with(&[0]), "NUL-terminated JSON command");
+            let populate = command["command"] == "populate";
+            assert_eq!(frames.len(), if populate { 2 } else { 1 }, "{command}");
+
+            let mut guard = self.state.lock().expect("fake state");
+            let state = &mut *guard;
+            state.requests.push(command);
+            let command = state.requests.last().expect("recorded command");
+            let name = command["command"].as_str().unwrap_or_default();
+            let address = || command["addr"].as_u64().expect("address");
+            let size = || command["size"].as_u64().expect("buffer size");
+            let mut reply = None;
+            match name {
+                "start" => {}
                 "exit" => {
                     if let Some(marker) = &self.exit_marker {
-                        fs::write(marker, []).map_err(FrtError::from)?;
+                        fs::write(marker, [])?;
                     }
-                    decode(b"OK")
                 }
                 "reg" => {
-                    let address = command["addr"].as_u64().expect("register address");
+                    let address = address();
                     let value = command["val"]
                         .as_u64()
                         .and_then(|value| u32::try_from(value).ok())
                         .expect("register value");
-                    let mut state = self.state.lock().expect("fake state");
                     state.registers.insert(address, value);
                     if address == BASE && state.lose_start_reply {
                         return Err(FrtError::Vrt("lost START reply".into()));
                     }
-                    decode(b"OK")
                 }
                 "populate" => {
-                    if frames.len() != 2 {
-                        return Err(FrtError::Vrt("populate needs two frames".into()));
-                    }
-                    let address = command["addr"].as_u64().expect("buffer address");
-                    let size = usize::try_from(command["size"].as_u64().expect("buffer size"))
-                        .expect("fake buffer size");
-                    if frames[1].len() != size {
+                    if frames[1].len() as u64 != size() {
                         return Err(FrtError::Vrt("populate size does not match frame 1".into()));
                     }
-                    self.state
-                        .lock()
-                        .expect("fake state")
-                        .memory
-                        .insert(address, frames[1].to_vec());
-                    decode(b"OK")
+                    state.memory.insert(address(), frames[1].to_vec());
                 }
                 "fetch" if command["type"] == "scalar" => {
-                    let address = command["addr"].as_u64().expect("scalar address");
-                    let value = self
-                        .state
-                        .lock()
-                        .expect("fake state")
-                        .registers
-                        .get(&address)
-                        .copied()
-                        .unwrap_or(0);
-                    decode(&serde_json::to_vec(&value).expect("scalar reply"))
+                    let value = state.registers.get(&address()).copied().unwrap_or(0);
+                    reply = Some(serde_json::to_vec(&value).expect("scalar reply"));
                 }
                 "fetch" if command["type"] == "buffer" => {
-                    let address = command["addr"].as_u64().expect("buffer address");
-                    let size = usize::try_from(command["size"].as_u64().expect("buffer size"))
-                        .expect("fake buffer size");
-                    let state = self.state.lock().expect("fake state");
+                    let address = address();
                     let data = state.memory.get(&address).ok_or_else(|| {
                         FrtError::Vrt(format!("fake has no buffer at {address:#x}"))
                     })?;
-                    if data.len() != size {
+                    if data.len() as u64 != size() {
                         return Err(FrtError::Vrt("fake buffer has the wrong size".into()));
                     }
-                    decode(&serde_json::to_vec(data).expect("buffer reply"))
+                    reply = Some(serde_json::to_vec(data).expect("buffer reply"));
                 }
-                _ => Err(FrtError::Vrt(format!("unknown fake command `{name}`"))),
+                _ => return Err(FrtError::Vrt(format!("unknown fake command `{name}`"))),
             }
-        }
-    }
-
-    impl Drop for FakeTransport {
-        fn drop(&mut self) {
-            self.state.lock().expect("fake state").closed = true;
+            drop(guard);
+            decode(reply.as_deref().unwrap_or(b"OK"))
         }
     }
 
@@ -552,13 +505,10 @@ mod tests {
         super::Control<SimDevice<FakeTransport>>,
         Arc<Mutex<FakeState>>,
     ) {
-        let state = Arc::new(Mutex::new(FakeState::default()));
-        let device = SimDevice::controller(
-            simulation_vbin(b"not launched"),
-            FakeTransport::new(Arc::clone(&state)),
-            None,
-        )
-        .expect("start");
+        let transport = FakeTransport::default();
+        let state = Arc::clone(&transport.state);
+        let device = SimDevice::controller(simulation_vbin(b"not launched"), transport, None)
+            .expect("start");
         (device, state)
     }
 
@@ -579,33 +529,18 @@ mod tests {
         drop(controller);
 
         let state = state.lock().expect("fake state");
-        let requests = &state.requests;
-        assert_eq!(requests.len(), 6);
         assert_eq!(
-            requests
-                .iter()
-                .map(|request| request.command["command"].as_str().expect("command"))
-                .collect::<Vec<_>>(),
-            vec!["start", "reg", "fetch", "populate", "fetch", "exit"]
+            state.requests,
+            [
+                json!({"command": "start"}),
+                json!({"command": "reg", "addr": BASE + 0x34, "val": 0x89ab_cdef_u32}),
+                json!({"command": "fetch", "type": "scalar", "addr": BASE + 0x34}),
+                json!({"command": "populate", "addr": HBM_BASE, "size": 3}),
+                json!({"command": "fetch", "type": "buffer", "addr": HBM_BASE, "size": 3}),
+                json!({"command": "exit"}),
+            ]
         );
-        assert_eq!(
-            requests
-                .iter()
-                .map(|request| request.frames.len())
-                .collect::<Vec<_>>(),
-            vec![1, 1, 1, 2, 1, 1]
-        );
-        assert_eq!(requests[1].command["addr"], BASE + 0x34);
-        assert_eq!(requests[1].command["val"], 0x89ab_cdef_u32);
-        assert_eq!(requests[2].command["type"], "scalar");
-        assert_eq!(requests[3].command["addr"], HBM_BASE);
-        assert_eq!(requests[3].command["size"], 3);
-        assert_eq!(requests[3].frames[1], vec![0, 1, 255]);
-        assert_eq!(requests[4].command["type"], "buffer");
-        assert!(requests.iter().all(|request| {
-            serde_json::from_slice::<Value>(&request.frames[0]).is_ok()
-                && !request.frames[0].ends_with(&[0])
-        }));
+        assert_eq!(state.memory[&HBM_BASE], [0, 1, 255]);
     }
 
     #[test]
@@ -631,25 +566,16 @@ mod tests {
         device.exec().expect("exec");
 
         let state = state.lock().expect("fake state");
-        let registers = state
-            .requests
-            .iter()
-            .filter(|request| request.command["command"] == "reg")
-            .map(|request| {
-                (
-                    request.command["addr"].as_u64().expect("address"),
-                    request.command["val"].as_u64().expect("value"),
-                )
-            })
-            .collect::<Vec<_>>();
+        let write = |addr: u64, val: u32| json!({"command": "reg", "addr": addr, "val": val});
         assert_eq!(
-            registers,
-            vec![
-                (BASE + 0x10, u64::from(HBM_BASE as u32)),
-                (BASE + 0x14, HBM_BASE >> 32),
-                (BASE + 0x34, 0x89ab_cdef),
-                (BASE + 0x38, 0x0123_4567),
-                (BASE, 1),
+            state.requests,
+            [
+                json!({"command": "start"}),
+                write(BASE + 0x10, HBM_BASE as u32),
+                write(BASE + 0x14, (HBM_BASE >> 32) as u32),
+                write(BASE + 0x34, 0x89ab_cdef),
+                write(BASE + 0x38, 0x0123_4567),
+                write(BASE, 1),
             ]
         );
     }
@@ -727,20 +653,10 @@ mod tests {
         state.lock().expect("fake state").registers.insert(BASE, 2);
         device.read_from_device().expect("finish and download");
         let state = state.lock().expect("fake state");
-        let commands = state
-            .requests
-            .iter()
-            .map(|request| request.command["command"].as_str().expect("command"))
-            .collect::<Vec<_>>();
-        assert!(!commands.contains(&"populate"), "{commands:?}");
-        assert_eq!(
-            state
-                .requests
-                .iter()
-                .filter(|request| request.command["type"] == "buffer")
-                .count(),
-            0
-        );
+        for command in &state.requests {
+            assert_ne!(command["command"], "populate", "{command}");
+            assert_ne!(command["type"], "buffer", "{command}");
+        }
         assert_eq!(state.registers[&(BASE + 0x10)], HBM_BASE as u32);
     }
 
@@ -817,9 +733,11 @@ exit 0
         let endpoint = endpoint(&vbin).expect("endpoint");
         let process = SimProcess::spawn(&executable, &root, &endpoint).expect("spawn fake vpp_sim");
         let pid = process.0.id();
-        let state = Arc::new(Mutex::new(FakeState::default()));
-        let transport =
-            FakeTransport::with_exit_marker(Arc::clone(&state), root.join("exit.requested"));
+        let transport = FakeTransport {
+            exit_marker: Some(root.join("exit.requested")),
+            ..FakeTransport::default()
+        };
+        let state = Arc::clone(&transport.state);
         let device = SimDevice::controller(vbin, transport, Some(process)).expect("start");
 
         for _ in 0..200 {
@@ -853,13 +771,11 @@ exit 0
         );
 
         drop(device);
-        assert!(state.lock().expect("fake state").closed);
-        assert!(state
-            .lock()
-            .expect("fake state")
-            .requests
-            .iter()
-            .any(|request| { request.command["command"] == "exit" }));
+        let state = Arc::into_inner(state)
+            .expect("transport closed")
+            .into_inner()
+            .expect("fake state");
+        assert_eq!(state.requests.last(), Some(&json!({"command": "exit"})));
         // Drop waited and reaped the direct child rather than leaving a running
         // simulator or a zombie behind.
         let pid = i32::try_from(pid).expect("pid fits C int");
