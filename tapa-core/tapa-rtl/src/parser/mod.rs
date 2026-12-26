@@ -163,8 +163,8 @@ endmodule
         let m = VerilogModule::parse(src).expect("parse");
         let names: Vec<&str> = m.parameters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["WIDTH", "DEPTH", "ap_ST_fsm_state1", "DATA_WIDTH"]);
-        assert!(m.parameters[3].width.is_some(), "typed param has width");
-        assert!(m.parameters[2].width.is_none(), "untyped param has none");
+        assert_eq!(m.parameters[3].data_type.as_str(), "[31:0]");
+        assert_eq!(m.parameters[2].data_type.as_str(), "");
     }
 
     #[test]

@@ -116,6 +116,24 @@ fn remove_port_excludes_it_from_the_emitted_interface() {
     assert!(round_trip(&module).find_port("ostreams_peek").is_none());
 }
 
+#[test]
+fn grouped_parameters_keep_their_type_and_only_prove_unchanged_values() {
+    let module = round_trip(&mutable(
+        "module M #(parameter signed [3:0] A=7, B=8, parameter [3:0] C=17)
+         (input [A-1:0] a, input [B-1:0] b, input [C-1:0] c); endmodule",
+    ));
+    assert_eq!(module.parameters[1].data_type.as_str(), "signed[3:0]");
+    let bits = |name| {
+        module
+            .find_port(name)
+            .unwrap()
+            .bit_width_with_parameters(&module.parameters)
+    };
+    assert_eq!(bits("a"), Some(7));
+    assert_eq!(bits("b"), None); // -8
+    assert_eq!(bits("c"), None); // 1
+}
+
 /// Vivado rejects a width parameter declared after a port that uses it.
 #[test]
 fn upper_header_declares_parameters_before_their_uses() {
@@ -124,7 +142,7 @@ fn upper_header_declares_parameters_before_their_uses() {
     module.inner.parameters.push(Parameter {
         name: name.into(),
         default: "6".into(),
-        width: None,
+        data_type: "".into(),
     });
     let addr = "s_axi_control_AWADDR";
     module

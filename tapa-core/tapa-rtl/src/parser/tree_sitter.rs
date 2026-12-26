@@ -264,9 +264,9 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
 // ── Parameter extraction ────────────────────────────────────────────
 
 fn extract_parameters(declaration: Node, list: Node, src: &str, out: &mut Vec<Parameter>) {
-    let width = children_of(declaration)
-        .filter(|child| matches!(child.kind(), "data_type_or_implicit" | "data_type"))
-        .find_map(|ty| dimension_width(packed_dimension(ty), src));
+    let data_type = children_of(declaration)
+        .find(|child| matches!(child.kind(), "data_type_or_implicit" | "data_type"))
+        .map_or("", |ty| text_of(ty, src));
     for (name, assignment) in assignments(list, src) {
         if let Some(value) =
             children_of(assignment).find(|n| n.kind() == "constant_param_expression")
@@ -274,7 +274,7 @@ fn extract_parameters(declaration: Node, list: Node, src: &str, out: &mut Vec<Pa
             out.push(Parameter {
                 name: name.into(),
                 default: text_of(value, src).into(),
-                width: width.clone(),
+                data_type: data_type.into(),
             });
         }
     }

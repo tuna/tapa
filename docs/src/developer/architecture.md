@@ -422,8 +422,11 @@ standalone `wire` and `reg` declarations.
 RTL bounds and parameter defaults use the same Verilog tokens as the
 simulator. `Expression::from` stores the source once, including spaces
 that separate operators or end escaped identifiers. `Expression::as_str`
-borrows this spelling. Read bounds from that same text when a numeric
-width is needed.
+borrows this spelling. Each `Parameter` retains the whole declared type
+in `data_type`, including signedness and all packed dimensions. A decimal
+default can establish a numeric RTL width only when the literal and its
+declared storage preserve the value. For example, `parameter [3:0] W=17`
+stores 1. Its spelling cannot establish a width of 17.
 
 The first packed dimension is editable. Signedness, other dimensions and
 initializers stay with inline net and register ports and standalone

@@ -65,7 +65,7 @@ pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
 /// Read one packed range endpoint. HLS uses a decimal literal or a
 /// parameter, optionally minus one. Leave the delimiter for the caller
 /// to check so a prefix of an opaque expression cannot supply a width.
-pub fn port_bound<'a>(
+fn bound<'a>(
     words: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
     parameter: impl FnOnce(&str) -> Option<u32>,
 ) -> Option<u64> {
@@ -112,9 +112,9 @@ fn packed_width<'a>(
     let mut words = tokens.peekable();
     let mut product = 1u64;
     while words.next_if_eq(&"[").is_some() {
-        let msb = port_bound(&mut words, &parameter)?;
+        let msb = bound(&mut words, &parameter)?;
         words.next_if_eq(&":")?;
-        let lsb = port_bound(&mut words, &parameter)?;
+        let lsb = bound(&mut words, &parameter)?;
         words.next_if_eq(&"]")?;
         product = product.checked_mul(msb.abs_diff(lsb).checked_add(1)?)?;
     }
@@ -320,14 +320,23 @@ fn stored(ty: &[&str], value: u32) -> Option<u32> {
     fits(value, width, sign.unwrap_or(signed))
 }
 
+fn single_bound<'a>(
+    tokens: impl Iterator<Item = &'a str>,
+    parameter: impl FnOnce(&str) -> Option<u32>,
+) -> Option<u32> {
+    let mut words = tokens.peekable();
+    let value = u32::try_from(bound(&mut words, parameter)?).ok()?;
+    words.next().is_none().then_some(value)
+}
+
+/// Read a complete range endpoint with a caller-supplied parameter lookup.
+pub fn port_bound(text: &str, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
+    single_bound(declaration_tokens(text).map(|(word, _)| word), parameter)
+}
+
 fn decimal(ty: &[&str], expr: &[&str]) -> Option<ParameterDefault> {
-    let mut words = expr.iter().copied().peekable();
-    let value = u32::try_from(port_bound(&mut words, |_| None)?).ok()?;
-    let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
-    words
-        .next()
-        .is_none()
-        .then_some(ParameterDefault { value, fits })
+    let value = single_bound(expr.iter().copied(), |_| None)?;
+    Some(ParameterDefault::new(ty, value))
 }
 
 /// An address can be hexadecimal with an optional decimal displacement.
@@ -388,6 +397,19 @@ pub struct ParameterDefault {
 }
 
 impl ParameterDefault {
+    fn new(ty: &[&str], value: u32) -> Self {
+        let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
+        Self { value, fits }
+    }
+
+    /// Read a parameter from its separately parsed type and default expression.
+    pub fn parse(data_type: &str, expression: &str) -> Option<Self> {
+        let ty: Vec<_> = declaration_tokens(data_type)
+            .map(|(word, _)| word)
+            .collect();
+        Some(Self::new(&ty, port_bound(expression, |_| None)?))
+    }
+
     /// Value of the decimal expression before storage conversion.
     pub fn value(&self) -> u32 {
         self.value

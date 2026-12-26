@@ -260,8 +260,9 @@ impl fmt::Display for ModuleInstance {
 fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         f.write_str("parameter")?;
-        if let Some(w) = &param.width {
-            write!(f, " {w}")?;
+        let ty = param.data_type.as_str();
+        if !ty.is_empty() {
+            write!(f, " {ty}")?;
         }
         if param.default.as_str().is_empty() {
             write!(f, " {}", ident(&param.name))

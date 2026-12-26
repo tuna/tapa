@@ -686,9 +686,9 @@ impl<T> core::convert::From<T> for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::from(T) -> T
 pub mod tapa_rtl::param
 pub struct tapa_rtl::param::Parameter
+pub tapa_rtl::param::Parameter::data_type: tapa_rtl::expression::Expression
 pub tapa_rtl::param::Parameter::default: tapa_rtl::expression::Expression
 pub tapa_rtl::param::Parameter::name: alloc::string::String
-pub tapa_rtl::param::Parameter::width: core::option::Option<tapa_rtl::port::Width>
 impl core::clone::Clone for tapa_rtl::param::Parameter
 pub fn tapa_rtl::param::Parameter::clone(&self) -> tapa_rtl::param::Parameter
 impl core::cmp::Eq for tapa_rtl::param::Parameter

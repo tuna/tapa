@@ -1,5 +1,6 @@
 //! Port types for Verilog module interfaces.
 
+use tapa_protocol::verilog::{port_bound, ParameterDefault};
 use tapa_protocol::PortDir;
 
 use crate::expression::Expression;
@@ -52,23 +53,15 @@ impl Width {
     // Two u32 endpoints can describe 2^32 bits. Keep that known span
     // distinct from an opaque bound when checking declaration conflicts.
     pub(crate) fn resolve(width: Option<&Self>, parameters: &[Parameter]) -> Option<u64> {
-        fn bound(expr: &Expression, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
-            let mut words = tapa_protocol::verilog::words(expr.as_str())
-                .map(|(word, _)| word)
-                .filter(|word| !word.starts_with("/*") && !word.starts_with("//"))
-                .peekable();
-            let value = tapa_protocol::verilog::port_bound(&mut words, parameter)?;
-            words.next().is_none().then_some(u32::try_from(value).ok()?)
-        }
         let Some(width) = width else {
             return Some(1);
         };
         let parameter = |name: &str| {
             let param = parameters.iter().find(|p| identifier(&p.name) == name)?;
-            bound(&param.default, |_| None)
+            ParameterDefault::parse(param.data_type.as_str(), param.default.as_str())?.checked()
         };
-        let msb = bound(&width.msb, parameter)?;
-        let lsb = bound(&width.lsb, parameter)?;
+        let msb = port_bound(width.msb.as_str(), parameter)?;
+        let lsb = port_bound(width.lsb.as_str(), parameter)?;
         Some(u64::from(msb.abs_diff(lsb)) + 1)
     }
 }
@@ -100,7 +93,8 @@ impl Port {
 
     /// Resolve decimal literals and literal parameter defaults at either
     /// end of the range. Both allow a trailing `- 1`.
-    /// Other symbolic expressions and unrepresentable spans return `None`.
+    /// Unknown storage, truncation, sign changes, other symbolic expressions
+    /// and unrepresentable spans return `None`.
     #[must_use]
     pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
         u32::try_from(Width::resolve(self.width.as_ref(), parameters)?).ok()

@@ -1,7 +1,6 @@
 //! Parameter types for Verilog module declarations.
 
 use crate::expression::Expression;
-use crate::port::Width;
 
 /// A parameter extracted from a Verilog module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +8,6 @@ pub struct Parameter {
     pub name: String,
     /// Default value as Verilog source.
     pub default: Expression,
-    /// Optional width `[msb:lsb]`.
-    pub width: Option<Width>,
+    /// Shared type including signedness and packed dimensions, empty if implicit.
+    pub data_type: Expression,
 }
