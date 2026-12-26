@@ -723,6 +723,10 @@ The C++ public API lives in `tapa-lib`. For host execution, it uses the `frt`
 C ABI for artifact-specific execution while retaining the same task, stream,
 and mmap interfaces for software simulation.
 
+The host headers and library share private C++ types for recording task
+calls. Use both from the same TAPA build. After an upgrade, recompile all
+host and kernel objects linked into the executable and relink it.
+
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
   exchanged with simulator processes. Only the creator unlinks a segment.
   Once cleanup removes a name or finds it missing, the mapping stays

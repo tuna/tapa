@@ -838,12 +838,6 @@ task::~task() {
 namespace tapa {
 namespace internal {
 
-void* allocate(size_t length) {
-  void* addr = ::mmap(nullptr, length, PROT_READ | PROT_WRITE,
-                      MAP_SHARED | MAP_ANONYMOUS, /*fd=*/-1, /*offset=*/0);
-  if (addr == MAP_FAILED) throw std::bad_alloc();
-  return addr;
-}
 void deallocate(void* addr, size_t length) {
   if (::munmap(addr, length) != 0) throw std::bad_alloc();
 }
@@ -869,15 +863,17 @@ void* trim_mapping(void* addr, size_t mapped, size_t length, size_t alignment) {
 
 void* allocate_aligned(size_t length, size_t alignment) {
   const size_t page = ::getpagesize();
-  if (alignment <= page || length == 0) return allocate(length);
-  // A page-aligned mapping can miss the next object boundary by at most
-  // this much. sizeof(T) is a multiple of alignof(T), so both ends of
-  // the retained range are page boundaries too.
-  const auto extra = alignment - page;
+  // Only objects aligned beyond a page need extra space. For these,
+  // sizeof(T) is a multiple of the page size, so both trims remove
+  // whole pages. Keep zero-length requests at zero.
+  const size_t extra = alignment > page && length != 0 ? alignment - page : 0;
   if (length > std::numeric_limits<size_t>::max() - extra)
     throw std::bad_array_new_length();
   const auto mapped = length + extra;
-  return trim_mapping(allocate(mapped), mapped, length, alignment);
+  void* addr = ::mmap(nullptr, mapped, PROT_READ | PROT_WRITE,
+                      MAP_SHARED | MAP_ANONYMOUS, /*fd=*/-1, /*offset=*/0);
+  if (addr == MAP_FAILED) throw std::bad_alloc();
+  return extra ? trim_mapping(addr, mapped, length, alignment) : addr;
 }
 
 }  // namespace internal

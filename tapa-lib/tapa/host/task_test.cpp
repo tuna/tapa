@@ -387,15 +387,13 @@ TEST(TaskTest, JoinsChildrenScheduledOntoAnEarlierIdleWorker) {
   EXPECT_EQ(result, 42);
 }
 
-// allocate/deallocate are mmap-backed; verify they return usable memory and
-// release cleanly — these stay in task.cpp after any scheduler split.
 TEST(TaskTest, AllocateDeallocateSharedMemory) {
   // Present a mapping one page past an object boundary, independent of
   // where the kernel placed it. Both ends will need trimming.
   const size_t page = ::getpagesize();
   const size_t kSize = 4 * page;
   const size_t mapped = 3 * kSize;
-  auto* raw = static_cast<char*>(internal::allocate(mapped));
+  auto* raw = static_cast<char*>(internal::allocate_aligned(mapped, page));
   const size_t offset = reinterpret_cast<uintptr_t>(raw) % kSize;
   const size_t skip = (kSize + page - offset) % kSize;
   auto* start = raw + skip;

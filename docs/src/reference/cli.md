@@ -448,6 +448,9 @@ Compile TAPA host and kernel C++ for software simulation. This is a wrapper arou
 system includes. When these paths include the system's `/usr/include`, TAPA
 keeps it after the C++ headers so `<cstdlib>` can find `<stdlib.h>`.
 
+After upgrading TAPA, rebuild the executable from source so its host and
+kernel objects use the headers that match the runtime library.
+
 ### Optional flags
 
 | Flag | Description |
