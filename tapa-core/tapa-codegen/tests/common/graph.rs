@@ -99,17 +99,34 @@ pub fn nested_shared_mmap(memory: Value, port: &str) -> Design {
     hls([top, mid, mmap_leaf("leaf", port)])
 }
 
+/// Pair each child port with its source in declaration order. Every copy
+/// has the same arguments. The top declares its own ports independently.
+#[track_caller]
+pub fn bound_tasks<A: Into<Value>>(
+    child: &str,
+    ports: impl IntoIterator<Item = Value>,
+    bindings: impl IntoIterator<Item = (Value, A)>,
+    count: usize,
+) -> [(String, Value); 2] {
+    let mut args = json!({});
+    let mut formals = Vec::new();
+    for (port, source) in bindings {
+        let name = port["name"].as_str().unwrap();
+        args[name] = json!({"arg": source.into(), "cat": port["cat"]});
+        formals.push(port);
+    }
+    let top = task("top", "upper", |t| {
+        t["ports"] = ports.into_iter().collect();
+        t["tasks"][child] = Value::Array(vec![json!({"args": args}); count]);
+    });
+    [top, leaf(child, formals)]
+}
+
 /// One memory forwarded to copies of the same leaf. The leaf declares
 /// whether its binding is a plain `mmap` or an `async_mmap`.
 pub fn memory_tasks(child: &str, memory: Value, port: Value, count: usize) -> [(String, Value); 2] {
-    let formal = port["name"].as_str().unwrap();
-    let arg = json!({"arg": memory["name"], "cat": port["cat"]});
-    let call = json!({"args": {(formal): arg}});
-    let top = task("top", "upper", |t| {
-        t["ports"] = Value::Array(vec![memory]);
-        t["tasks"][child] = Value::Array(vec![call; count]);
-    });
-    [top, leaf(child, [port])]
+    let arg = memory["name"].clone();
+    bound_tasks(child, [memory], [(port, arg)], count)
 }
 
 pub fn axi_range(bits: u32) -> String {

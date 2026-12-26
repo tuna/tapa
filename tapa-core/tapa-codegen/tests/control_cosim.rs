@@ -3,7 +3,7 @@
 mod common;
 
 use common::control_floorplan;
-use common::graph::{design, hls, leaf, plain, port, task};
+use common::graph::{bound_tasks, design, hls, plain, port, task};
 use common::run_manifest::{generate_manifest, prepare, reject_preserving_modules, rtl_file};
 use common::verilator::run_cosim;
 use serde_json::{json, Value};
@@ -853,26 +853,21 @@ fn run_worker(
 /// write strobe and the mover's completion signal.
 #[test]
 fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([
-            port("scalar", "n", "uint32_t", 32),
-            port("scalar", "out_write", "bool", 1),
-            port("scalar", "out_drained", "bool", 1),
-            {"cat": "ostream", "name": "out", "type": "uint32_t", "width": 32, "ring": 4}
-        ]);
-        t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
-            "count": {"arg": "n", "cat": "scalar"},
-            "o": {"arg": "out", "cat": "ostream"}
-        }}]});
-        t["fifos"] = json!({"out": {"produced_by": ["worker", 0]}});
-    });
-    let worker = leaf(
-        "worker",
-        [
-            port("scalar", "count", "uint32_t", 32),
-            json!({"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4}),
-        ],
-    );
+    let ports = [
+        port("scalar", "n", "uint32_t", 32),
+        port("scalar", "out_write", "bool", 1),
+        port("scalar", "out_drained", "bool", 1),
+        json!({"cat": "ostream", "name": "out", "type": "uint32_t", "width": 32, "ring": 4}),
+    ];
+    let output =
+        json!({"cat": "ostream", "name": "o", "type": "uint32_t", "width": 32, "frame": 4});
+    let args = [
+        (port("scalar", "count", "uint32_t", 32), "n"),
+        (output, "out"),
+    ];
+    let [mut top, worker] = bound_tasks("worker", ports, args, 1);
+    top.1["tasks"]["worker"][0]["name"] = "worker#0".into();
+    top.1["fifos"]["out"] = json!({"produced_by": ["worker", 0]});
     let mut plan = worker_floorplan();
     plan.regions.insert("out".into(), Coor::slot(1, 0));
     run_worker(
@@ -967,27 +962,18 @@ int main() {
 /// exposes the ordinary names of the child's state and launch wires.
 #[test]
 fn every_control_delivers_scalars_at_the_ports_width() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([
-            port("scalar", "worker_0__state", "uint64_t", 64),
-            port("scalar", "worker_0__ap_start", "bool", 1)
-        ]);
-        t["tasks"] = json!({"worker": [{"name": "worker#0", "args": {
-            "state": {"arg": "worker_0__state", "cat": "scalar"},
-            "state_in": {"arg": "worker_0__ap_start", "cat": "scalar"},
-            "state_reg": {"arg": "worker_0__state", "cat": "scalar"},
-            "is_done": {"arg": "worker_0__ap_start", "cat": "scalar"}
-        }}]});
-    });
-    let worker = leaf(
-        "worker",
-        [
-            port("scalar", "state", "uint32_t", 32),
-            port("scalar", "state_in", "bool", 1),
-            port("scalar", "state_reg", "uint8_t", 8),
-            port("scalar", "is_done", "bool", 1),
-        ],
-    );
+    let ports = [
+        port("scalar", "worker_0__state", "uint64_t", 64),
+        port("scalar", "worker_0__ap_start", "bool", 1),
+    ];
+    let args = [
+        (port("scalar", "state", "uint32_t", 32), "worker_0__state"),
+        (port("scalar", "state_in", "bool", 1), "worker_0__ap_start"),
+        (port("scalar", "state_reg", "uint8_t", 8), "worker_0__state"),
+        (port("scalar", "is_done", "bool", 1), "worker_0__ap_start"),
+    ];
+    let [mut top, worker] = bound_tasks("worker", ports, args, 1);
+    top.1["tasks"]["worker"][0]["name"] = "worker#0".into();
     run_worker(
         &hls([top, worker]),
         "input wire [63:0] worker_0__state, input wire worker_0__ap_start",

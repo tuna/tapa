@@ -3,9 +3,9 @@
 mod common;
 
 use common::graph::{
-    axi_range, channelized, compact_axi_declarations, design, hls, hmap_port, leaf, memory_parent,
-    memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, port, task,
-    typed_mmap_port,
+    axi_range, bound_tasks, channelized, compact_axi_declarations, design, hls, hmap_port, leaf,
+    memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, port,
+    task, typed_mmap_port,
 };
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
@@ -258,18 +258,15 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
     assert_eq!(fsm.matches("reg [31:0]").count(), 2, "{fsm}");
 }
 
-fn pe_design(arg: &Value) -> tapa_ir::Design {
-    let top = task("top", "upper", |t| {
-        t["tasks"] = json!({"child": [{"args": {"pe_id": {"arg": arg, "cat": "scalar"}}}]});
-    });
-    let child = leaf("child", [port("scalar", "pe_id", "uint32_t", 32)]);
-    hls([top, child])
+fn pe_design(arg: Value) -> tapa_ir::Design {
+    let id = port("scalar", "pe_id", "uint32_t", 32);
+    hls(bound_tasks("child", [], [(id, arg)], 1))
 }
 
 #[test]
 fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
     for msb in ["31", "PE_ID_WIDTH - 1", "(PE_ID_WIDTH / 8) * 8 - 1"] {
-        let prog = pe_design(&json!("1"));
+        let prog = pe_design(json!("1"));
         let rtl = format!(
             "module child #(parameter PE_ID_WIDTH = 32) (\n\
              input wire ap_clk, input wire ap_rst_n, input wire [{msb}:0] pe_id\n\
@@ -291,7 +288,7 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
 /// the RTL backend is the only place that spells it as a Verilog literal.
 #[test]
 fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
-    let prog = pe_design(&json!({"width": 32, "value": 7}));
+    let prog = pe_design(json!({"width": 32, "value": 7}));
     let manifest = run_manifest(
         prog,
         &[
@@ -552,21 +549,13 @@ fn frame_views_forward_only_their_own_array_channels() {
 /// writer share private frame pins. Moving a pin keeps the placement target.
 #[test]
 fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
-    let [mut top, mut writer] = forwarding_tasks(
-        "writer",
-        vec![
-            json!({"cat": "oframes", "name": "o", "type": "int", "width": 32, "frame": 4}),
-            port("scalar", "flag", "bool", 1),
-        ],
-        &json!({
-            "o": {"arg": "out", "cat": "oframes"},
-            "flag": {"arg": "out_w_buf_we0", "cat": "scalar"}
-        }),
-        json!({"out": {"produced_by": ["writer", 0]}}),
-    );
+    let output = json!({"cat": "oframes", "name": "o", "type": "int", "width": 32, "frame": 4});
+    let flag = |name| port("scalar", name, "bool", 1);
+    let ports = [port("ostream", "out", "int", 32), flag("out_w_buf_we0")];
+    let args = [(output, "out"), (flag("flag"), "out_w_buf_we0")];
+    let [mut top, mut writer] = bound_tasks("writer", ports, args, 1);
     writer.1["synth"] = json!("ignore");
-    top.1["ports"][0] = port("ostream", "out", "int", 32);
-    top.1["ports"][1]["name"] = json!("out_w_buf_we0");
+    top.1["fifos"]["out"] = json!({"produced_by": ["writer",0]});
     let header = module_src(
         "top",
         &[
@@ -1135,17 +1124,11 @@ fn floorplanned_stream_state(
 fn distributed_control_state() -> TopologyWithRtl {
     use tapa_ir::{local_controller_instance_name, Coor};
 
-    let top = task("top", "upper", |task| {
-        task["ports"] = json!([port("scalar", "n", "uint32_t", 17)]);
-        task["tasks"] = json!({
-            "worker": [{
-                "name": "worker#0",
-                "args": {"count": {"arg": "n", "cat": "scalar"}}
-            }],
-            "daemon": [{"name": "daemon#0", "step": -1, "args": {}}]
-        });
-    });
-    let worker = leaf("worker", [port("scalar", "count", "uint32_t", 17)]);
+    let count = port("scalar", "count", "uint32_t", 17);
+    let n = port("scalar", "n", "uint32_t", 17);
+    let [mut top, worker] = bound_tasks("worker", [n], [(count, "n")], 1);
+    top.1["tasks"]["worker"][0]["name"] = "worker#0".into();
+    top.1["tasks"]["daemon"] = json!([{"name": "daemon#0", "step": -1, "args": {}}]);
     let graph = hls([top, worker, plain("daemon", "lower")]);
     // A detached child still accepts start through an ordinary ap_ctrl_hs.
     let mut state = prepare(
@@ -1982,13 +1965,9 @@ fn test_generate_rtl_two_ports_of_one_task_share_a_memory() {
             Some(count) => channelized(mem, count, 1024),
             None => mem,
         };
-        let bind = mmap_arg("mem");
-        let top = task("top", "upper", |t| {
-            t["ports"] = json!([mem]);
-            t["tasks"] = json!({"copy": [{"args": {"src": bind, "dst": bind}}]});
-        });
-        let copy = leaf("copy", [port("src"), port("dst")]);
-        let manifest = run_manifest(hls([top, copy]), &[&stub("top"), &stub("copy")]);
+        let args = [(port("src"), "mem"), (port("dst"), "mem")];
+        let tasks = bound_tasks("copy", [mem], args, 1);
+        let manifest = run_manifest(hls(tasks), &[&stub("top"), &stub("copy")]);
 
         let crossbar = format!(".M_COUNT({})", chan_count.unwrap_or(1));
         rtl_file(&manifest, "top.v").assert_contains(&[
@@ -2127,7 +2106,7 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
     let [mut top, copy] = async_copy_tasks("mem", "mem", 1);
     top.1["tasks"]["mid"] = json!([{"args": {"data": mmap_arg("mem")}}]);
-    let data = typed_mmap_port("data", "Elem*", 512);
+    let data = elem_memory("data");
     let mid = memory_parent("mid", data, &[]);
     let manifest = run_manifest(
         hls([top, copy, mid]),
@@ -2215,11 +2194,12 @@ fn test_generate_rtl_hmap_uses_parent_channels() {
 /// shell has no AXI declarations.
 #[test]
 fn generated_master_prefix_keeps_child_scalars_off_the_bus() {
-    let [mut top, mut worker] = memory_tasks("worker", hmap_port("mem_", 1), mmap_port("data"), 1);
-    worker.1["ports"] = json!([mmap_port("data"), int_scalar("s0_WDATA")]);
-    let call = &mut top.1["tasks"]["worker"][0];
-    call["name"] = "m_axi_mem".into();
-    call["args"]["s0_WDATA"] = json!({"cat": "scalar", "arg": "32'd7"});
+    let args = [
+        (mmap_port("data"), "mem_"),
+        (int_scalar("s0_WDATA"), "32'd7"),
+    ];
+    let [mut top, worker] = bound_tasks("worker", [hmap_port("mem_", 1)], args, 1);
+    top.1["tasks"]["worker"][0]["name"] = "m_axi_mem".into();
     let manifest = run_manifest(hls([top, worker]), &[&stub("top"), &stub("worker")]);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
@@ -2290,22 +2270,28 @@ const ASYNC_COPY_MODULE_SRC: &str = "module copy(\n\
      assign mem_write_resp_s_read = 1'b0;\n\
      endmodule";
 
-/// A 512-bit memory read by one or more async copies.
-fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value); 2] {
-    let mut child = typed_mmap_port(port, "Elem*", 512);
-    child["cat"] = "async_mmap".into();
-    memory_tasks("copy", typed_mmap_port(memory, "Elem*", 512), child, copies)
+fn elem_memory(name: &str) -> Value {
+    typed_mmap_port(name, "Elem*", 512)
 }
 
-fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWithRtl {
+fn async_memory(name: &str) -> Value {
+    port("async_mmap", name, "Elem*", 512)
+}
+
+/// A 512-bit memory read by one or more async copies.
+fn async_copy_tasks(memory: &str, port: &str, copies: usize) -> [(String, Value); 2] {
+    memory_tasks("copy", elem_memory(memory), async_memory(port), copies)
+}
+
+fn async_mmap_state(
+    tasks: [(String, Value); 2],
+    child: &str,
+    routed_port: Option<&str>,
+) -> TopologyWithRtl {
     use tapa_ir::{async_mmap_bridge_instance_name, Coor};
 
-    let mut state = prepare(
-        hls(async_copy_tasks("chan[0]", port, 1)),
-        &[&module_src("top", &[HANDSHAKE]), child],
-    );
-
-    if floorplanned {
+    let mut state = prepare(hls(tasks), &[&module_src("top", &[HANDSHAKE]), child]);
+    if let Some(port) = routed_port {
         let endpoint = AxiEndpoint {
             instance: "copy_0".to_string(),
             port: port.to_owned(),
@@ -2323,7 +2309,8 @@ fn async_mmap_state(floorplanned: bool, port: &str, child: &str) -> TopologyWith
 
 #[test]
 fn an_async_binding_inheriting_a_plain_mmap_width_still_needs_one_beat() {
-    let mut state = async_mmap_state(false, "mem", ASYNC_COPY_MODULE_SRC);
+    let tasks = async_copy_tasks("chan[0]", "mem", 1);
+    let mut state = async_mmap_state(tasks, ASYNC_COPY_MODULE_SRC, None);
     state.design.tasks.get_mut("copy").unwrap().ports.clear();
     state.design.tasks.get_mut("top").unwrap().ports[0].width = 2048;
     let err = state.aggregate_mmap_connections("top").unwrap_err();
@@ -2334,7 +2321,8 @@ fn an_async_binding_inheriting_a_plain_mmap_width_still_needs_one_beat() {
 fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", "mem_0_");
     for planned in [false, true] {
-        let mut state = async_mmap_state(planned, "mem[0]", &child);
+        let tasks = async_copy_tasks("chan[0]", "mem[0]", 1);
+        let mut state = async_mmap_state(tasks, &child, planned.then_some("mem[0]"));
         rtl_file(&generate_manifest(&mut state), "top.v")
             .assert_contains(&[
                 "async_mmap #(",
@@ -2507,8 +2495,6 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
 /// interface, `mem_r` becomes `mem_r_r` and the base address becomes `mem_r1`.
 #[test]
 fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
-    use serde_json::from_value;
-
     let direct = compact_axi_module("copy", "mem", 512, "mem_r1");
     for (fifo, rtl, offset, scalar) in [
         (true, ASYNC_COPY_MODULE_SRC, "mem_read_addr_offset", "mem_r"),
@@ -2518,32 +2504,25 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
             "input wire [31:0] mem_offset, {scalar}, mem_read_addr_tag_din, input wire ap_clk"
         );
         let rtl = rtl.replace("input wire ap_clk", &inputs);
-        let mut state = async_mmap_state(fifo, "mem", &rtl);
-        for name in ["mem_offset", "mem_r", "mem_read_addr_tag_din"] {
-            let copy = state.design.tasks.get_mut("copy").unwrap();
-            copy.ports.push(from_value(int_scalar(name)).unwrap());
-            let top = state.design.tasks.get_mut("top").unwrap();
-            let args = &mut top.tasks.get_mut("copy").unwrap()[0].args;
-            let arg = json!({"cat": "scalar", "arg": {"width": 32, "value": 7}});
-            args.insert(name.into(), from_value(arg).unwrap());
-        }
+        let n = json!({"width": 32, "value": 7});
+        let args = [
+            (async_memory("mem"), "chan[0]".into()),
+            (int_scalar("mem_offset"), n.clone()),
+            (int_scalar("mem_r"), n.clone()),
+            (int_scalar("mem_read_addr_tag_din"), n),
+        ];
+        let tasks = bound_tasks("copy", [elem_memory("chan[0]")], args, 1);
+        let mut state = async_mmap_state(tasks, &rtl, fifo.then_some("mem"));
         let bus = state.direct_mmap_interfaces("top").unwrap();
         assert_eq!(bus[0].bridge_instance.is_some(), fifo);
         let manifest = generate_manifest(&mut state);
         let top = rtl_file(&manifest, "top.v");
         assert_eq!(top.matches(".mem_read_addr_tag_din(").count(), 1, "{top}");
-        assert!(
-            top.contains(".mem_offset(__tapa_i0_mem_offset_arg)"),
-            "{top}"
-        );
-        assert!(
-            top.contains(&format!(".{scalar}(__tapa_i0_mem_r_arg)")),
-            "{top}"
-        );
-        assert!(
-            top.contains(&format!(".{offset}(__tapa_i0_mem_offset)")),
-            "{top}"
-        );
+        top.assert_contains(&[
+            ".mem_offset(__tapa_i0_mem_offset_arg)",
+            &format!(".{scalar}(__tapa_i0_mem_r_arg)"),
+            &format!(".{offset}(__tapa_i0_mem_offset)"),
+        ]);
     }
 }
 
@@ -2571,29 +2550,21 @@ fn direct_memory_owns_its_offset_in_an_async_shell() {
 /// The last scalar's simple _r alias belongs to that address.
 #[test]
 fn direct_memory_and_scalar_aliases_follow_signature_order() {
-    let child = leaf(
-        "reader",
-        [
-            int_scalar("mem"),
-            int_scalar("mem_r"),
-            mmap_port("MEM"),
-            int_scalar("MEM_r_r"),
-        ],
-    );
-    let top = task("top", "upper", |t| {
-        let n = json!({"cat":"scalar", "arg":{"width":32,"value":7}});
-        t["ports"] = json!([mmap_port("data")]);
-        t["tasks"] = json!({"reader":[{"args":{
-            "mem":n, "mem_r":n, "MEM":mmap_arg("data"), "MEM_r_r":n
-        }}]});
-    });
+    let n = json!({"width": 32, "value": 7});
+    let args = [
+        (int_scalar("mem"), n.clone()),
+        (int_scalar("mem_r"), n.clone()),
+        (mmap_port("MEM"), "data".into()),
+        (int_scalar("MEM_r_r"), n),
+    ];
+    let tasks = bound_tasks("reader", [mmap_port("data")], args, 1);
     let rtl = compact_axi_module(
         "reader",
         "MEM_r_r",
         32,
         "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
     );
-    let mut state = prepare(hls([top, child]), &[&stub("top"), &rtl]);
+    let mut state = prepare(hls(tasks), &[&stub("top"), &rtl]);
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus[0].id_width, 3);
     let manifest = generate_manifest(&mut state);
@@ -2612,7 +2583,8 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
         512,
         "mem_offset, output wire mem_read_addr_s_write",
     );
-    let mut state = async_mmap_state(false, "mem", &source);
+    let tasks = async_copy_tasks("chan[0]", "mem", 1);
+    let mut state = async_mmap_state(tasks, &source, None);
 
     rtl_file(&generate_manifest(&mut state), "top.v")
         .assert_contains(&[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"])
@@ -2630,29 +2602,15 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
          output wire [63:0] {aux}_read_addr_s_din, input wire {aux}_read_addr_s_full_n, output wire {aux}_read_addr_s_write,
          input wire ap_clk"
     ));
-    let mut state = async_mmap_state(false, "mem", &rtl);
-    for name in ["top", "copy"] {
-        let task = state.design.tasks.get_mut(name).unwrap();
-        let mut memory = task.ports[0].clone();
-        memory.name = aux.into();
-        task.ports.push(memory);
-        task.ports.push(
-            serde_json::from_value(json!({
-                "name":stream,"cat":"ostream","width":32,"type":"int"
-            }))
-            .unwrap(),
-        );
-    }
-    let top = state.design.tasks.get_mut("top").unwrap();
-    let args = &mut top.tasks.get_mut("copy").unwrap()[0].args;
-    args.insert(
-        stream.into(),
-        tapa_ir::Arg::named(stream, tapa_ir::ArgCategory::Ostream),
-    );
-    args.insert(
-        aux.into(),
-        tapa_ir::Arg::named(aux, tapa_ir::ArgCategory::AsyncMmap),
-    );
+    let output = port("ostream", stream, "int", 32);
+    let ports = [elem_memory("chan[0]"), elem_memory(aux), output.clone()];
+    let args = [
+        (async_memory("mem"), "chan[0]"),
+        (async_memory(aux), aux),
+        (output, stream),
+    ];
+    let tasks = bound_tasks("copy", ports, args, 1);
+    let mut state = async_mmap_state(tasks, &rtl, None);
     let bus = state.direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
     assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));
@@ -2689,17 +2647,15 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
     let leaf =
         ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!("{output}, input wire ap_clk"));
     for pin in ["count", "out_ring_read_addr__din"] {
-        let [mut top, mut copy] = async_copy_tasks("out_ring", "mem", 1);
-        top.1["ports"] = json!([
-            top.1["ports"][0],
+        let ports = [
+            elem_memory("out_ring"),
             port("scalar", pin, "uint64_t", 64),
-            {"cat": "ostream", "name": "out", "type": "int", "width": 32, "ring": 4}
-        ]);
+            json!({"cat": "ostream", "name": "out", "type": "int", "width": 32, "ring": 4}),
+        ];
+        let output = json!({"cat": "ostream", "name": "o", "type": "int", "width": 32, "frame": 4});
+        let args = [(async_memory("mem"), "out_ring"), (output, "out")];
+        let [mut top, copy] = bound_tasks("copy", ports, args, 1);
         top.1["fifos"]["out"] = json!({"produced_by": ["copy", 0]});
-        top.1["tasks"]["copy"][0]["args"]["o"] = json!({"arg": "out", "cat": "ostream"});
-        copy.1["ports"].as_array_mut().unwrap().push(json!({
-            "cat": "ostream", "name": "o", "type": "int", "width": 32, "frame": 4
-        }));
         let source = module_src("top", &[HANDSHAKE, &format!("input wire [63:0] {pin}")]);
         let graph = design("top", "xilinx-vitis", [top, copy]);
         let manifest = run_manifest(graph, &[&source, &leaf]);
@@ -2756,7 +2712,8 @@ fn crossbar_slaves_keep_explicit_names_for_async_children() {
 
 #[test]
 fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
-    let mut state = async_mmap_state(true, "mem", ASYNC_COPY_MODULE_SRC);
+    let tasks = async_copy_tasks("chan[0]", "mem", 1);
+    let mut state = async_mmap_state(tasks, ASYNC_COPY_MODULE_SRC, Some("mem"));
     let manifest = generate_manifest(&mut state);
 
     let top_v = rtl_file(&manifest, "top.v");
@@ -2842,22 +2799,14 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
     // Vitis folds names for register constants. With n and n_r taken,
     // N becomes N_r_r_r, numbered to make room for the later N_r_r_r.
     let names = ["n", "n_r", "N", "N_r_r"];
-    let ports = |memory| {
-        let mut ports = vec![mmap_port(memory)];
-        ports.extend(names.map(|name| port("scalar", name, "uint64_t", 64)));
-        ports
-    };
-    let top = task("top", "upper", |t| {
-        t["ports"] = ports("mem").into();
-        let mut args = json!({"data": mmap_arg("mem")});
-        for name in names {
-            args[name] = json!({"arg": name, "cat": "scalar"});
-        }
-        t["tasks"]["worker"] = json!([{"args": args}]);
-    });
-    let worker = leaf("worker", ports("data"));
+    let scalar = |name| port("scalar", name, "uint64_t", 64);
+    let mut ports = vec![mmap_port("mem")];
+    ports.extend(names.map(scalar));
+    let mut args = vec![(mmap_port("data"), "mem")];
+    args.extend(names.map(|name| (scalar(name), name)));
+    let tasks = bound_tasks("worker", ports, args, 1);
     let manifest = run_manifest(
-        hls([top, worker]),
+        hls(tasks),
         &[
             &s_axi_top(
                 "wire [63:0] mem_offset;
