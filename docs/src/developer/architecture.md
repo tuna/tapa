@@ -503,9 +503,12 @@ selects physical RTL lowering without replacing that semantic graph.
 C++ calls can pass a whole stream array or a slice. The frontend records
 each binding explicitly. For example, passing two channels starting at
 `q[4]` to `in` binds `in[0]` to `q[4]` and `in[1]` to `q[5]`. An array name
-by itself cannot stand for a binding on either side. The declared channel
-count bounds the indices. Validation, frame and ring inference, AI Engine
-partitioning, host scheduling and RTL generation use these same names.
+by itself cannot stand for a binding on either side. Graph loading and
+direct lowering of a typed graph check the declared channel count and lane
+indices. A depthless FIFO cannot extend an array. Exact port declarations
+and local FIFOs with storage keep their own names. Frame and ring
+inference, AI Engine partitioning, host scheduling and RTL generation use
+these same bindings.
 
 Flattening follows each binding directly. A kernel argument such as `q[0]`
 keeps its identity when there is a local FIFO called `q`, even if the

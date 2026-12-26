@@ -314,8 +314,7 @@ impl TaskGraph {
         for (index, port) in task.ports.iter().enumerate() {
             port.check_width(name, task)
                 .map_err(|e| issue(index, "width", e))?;
-            port.check_stream_count()
-                .map_err(|e| issue(index, "chan_count", e))?;
+            port.validate_stream_count(name, index)?;
             port.requested_plio(name, &port.name)
                 .map_err(|e| issue(index, "aie_plio", e.0))?;
         }
@@ -593,18 +592,24 @@ impl TaskGraph {
         let mut lanes = None;
         self.walk_hierarchy(roots, edges, |name, task, children| {
             let result = summarize(name, task, children)?;
-            if lanes.is_none() && task.ports.iter().any(|p| p.stream_channels().is_some()) {
-                lanes = Some(PortDeclarations::of_tasks(&self.tasks));
+            for (index, port) in task.ports.iter().enumerate() {
+                if port.cat.stream_element().is_some() {
+                    port.validate_stream_count(name, index)?;
+                    lanes.get_or_insert_with(|| PortDeclarations::of_tasks(&self.tasks));
+                }
             }
             if let Some(ports) = &lanes {
-                for (arg, _) in task.stream_arguments() {
+                for (arg, (source, _)) in task.stream_arguments() {
                     let binding = ports.binding(name, arg);
-                    if [binding.port, binding.parent_port]
-                        .into_iter()
-                        .flatten()
-                        .any(|p| p.stream_channels().is_some())
+                    // A local FIFO with storage can own an array-like name.
+                    let forwarded = || {
+                        binding.parent_port.is_some()
+                            || task.fifos.get(source).is_none_or(|f| f.depth.is_none())
+                    };
+                    if ports.is_array(binding.invocation.0, binding.port_name, binding.port)
+                        || ports.is_array(name, source, binding.parent_port) && forwarded()
                     {
-                        binding.validate(name, task)?;
+                        binding.validate(name, task, ports)?;
                     }
                 }
             }
@@ -694,7 +699,29 @@ fn bound_lanes(port: &Port, edges: &[ForwardedPort<'_>]) -> Option<Vec<u32>> {
     Some(used)
 }
 
+impl PortDeclarations<'_> {
+    /// A failed lookup can still designate an array lane outside its bounds.
+    /// Exact declarations, including names with brackets, take precedence.
+    fn is_array(&self, task: &str, name: &str, resolved: Option<&Port>) -> bool {
+        let declaration = resolved.or_else(|| {
+            let (base, _, "") = crate::port::array_parts(name)? else {
+                return None;
+            };
+            self.exact(task, base)
+        });
+        declaration.is_some_and(|port| port.stream_channels().is_some())
+    }
+}
+
 impl Port {
+    fn validate_stream_count(&self, task: &str, index: usize) -> Result<(), ParseError> {
+        self.check_stream_count()
+            .map_err(|message| ParseError::Schema {
+                path: format!("tasks.{task}.ports[{index}].chan_count"),
+                message,
+            })
+    }
+
     /// AI Engine streams move whole words. An `async_mmap` bridge moves
     /// one element per AXI beat, a power of two of bytes.
     fn check_width(&self, name: &str, task: &Task) -> Result<(), String> {
@@ -723,6 +750,7 @@ impl<'g> PortBinding<'g> {
         self,
         owner: &str,
         task: &'g Task,
+        ports: &PortDeclarations<'g>,
     ) -> Result<(&'g Port, Option<&'g InterconnectDefinition>), ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
@@ -793,6 +821,9 @@ impl<'g> PortBinding<'g> {
                          its stream ports"
                     ),
                 });
+            }
+            (None, Some(fifo)) if fifo.depth.is_none() && ports.is_array(owner, bound, None) => {
+                format!("`{owner}` declares no stream lane `{bound}`")
             }
             _ => return Ok((port, fifo)),
         };
@@ -895,7 +926,7 @@ impl Task {
                 Some(_) => child_frames(child)?.get(name).copied(),
                 None => None,
             };
-            let (port, fifo) = binding.validate(task, self)?;
+            let (port, fifo) = binding.validate(task, self, ports)?;
             let Some(stream) = source else {
                 continue;
             };
@@ -1403,6 +1434,13 @@ mod tests {
             &alias,
             "tasks.Top.tasks.Sink.args.in",
             "declares no port or FIFO `arrays[00]`",
+        );
+        // A depthless FIFO forwards a declaration. It cannot add a lane.
+        alias["tasks"]["Top"]["fifos"]["arrays[00]"] = json!({"consumed_by": ["Sink", 0]});
+        reject(
+            &alias,
+            "tasks.Top.tasks.Sink.args.in",
+            "declares no stream lane `arrays[00]`",
         );
 
         let mut frame = graph();

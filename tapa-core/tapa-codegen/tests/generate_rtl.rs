@@ -501,6 +501,14 @@ fn frame_views_forward_only_their_own_array_channels() {
     saved.validate().unwrap();
     assert_eq!(manifest.files(), run_manifest(saved, &sources).files());
 
+    // An out-of-range child lane must not introduce phantom module pins.
+    let mut invalid = prog.clone();
+    let top = invalid.tasks.get_mut("top").unwrap();
+    let args = &mut top.tasks.get_mut("relay").unwrap()[0].args;
+    let input = args.remove("i[0]").unwrap();
+    args.insert("i[2]".into(), input);
+    reject_preserving_modules(prepare(invalid, &sources), &["declares no port `i[2]`"]);
+
     // Direct codegen must not invent a one-bit wire past the last channel.
     let top = prog.tasks.get_mut("top").unwrap();
     top.tasks.get_mut("relay").unwrap()[0].args.insert(
