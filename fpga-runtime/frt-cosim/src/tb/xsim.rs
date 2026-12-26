@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{Backend, MmapBus};
+use crate::tb::Backend;
 
 impl super::Testbench<'_> {
     /// The testbench drives the AXI-Lite master. It shares the catalog's
@@ -16,7 +16,7 @@ impl super::Testbench<'_> {
             .find(|port| port.suffix.strip_prefix('_') == Some(signal))
             .expect("AXI-Lite is a subset of AXI");
         let width = port.width(32, self.control_addr_width, 1);
-        (port, range((width != 1).then_some(width as usize), ""))
+        (port, range((width != 1).then_some(width), ""))
     }
 }
 
@@ -29,7 +29,7 @@ pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static 
     }
 }
 
-fn range(bits: Option<usize>, symbolic: &'static str) -> impl fmt::Display {
+fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {
     fmt::from_fn(move |f| match bits {
         Some(width) => write!(f, "[{}:0] ", width - 1),
         None => f.write_str(symbolic),
@@ -38,17 +38,18 @@ fn range(bits: Option<usize>, symbolic: &'static str) -> impl fmt::Display {
 
 /// One range rule for both the generic memory interface and its wired pins.
 /// AXI3 can have two-bit LOCKs. AW and B share an ID width, as do AR and R.
-pub(super) fn pin_range(pin: &AxiPort, bus: Option<&MmapBus>) -> impl fmt::Display {
+pub(super) fn pin_range(pin: &AxiPort, wires: bool) -> impl fmt::Display {
+    let bounds = |msb, generic| range(None, if wires { msb } else { generic });
     match (pin.width_rule(), pin.suffix) {
-        (AxiWidth::Fixed(1), "_ARLOCK") => range(bus.map(|b| b.read_lock_width), ""),
-        (AxiWidth::Fixed(1), "_AWLOCK") => range(bus.map(|b| b.write_lock_width), ""),
+        (AxiWidth::Fixed(1), "_ARLOCK") => bounds("[RL:0] ", ""),
+        (AxiWidth::Fixed(1), "_AWLOCK") => bounds("[WL:0] ", ""),
         (AxiWidth::Fixed(1), _) => range(None, ""),
-        (AxiWidth::Data, _) => range(bus.map(|b| b.port.data_width_bytes() * 8), "[8*N-1:0] "),
-        (AxiWidth::Strobe, _) => range(bus.map(|b| b.port.data_width_bytes()), "[N-1:0] "),
-        (AxiWidth::Id, "_AWID" | "_BID") => range(bus.map(|b| b.write_id_width), "[W-1:0] "),
-        (AxiWidth::Id, _) => range(bus.map(|b| b.read_id_width), "[R-1:0] "),
+        (AxiWidth::Data, _) => bounds("[D:0] ", "[8*N-1:0] "),
+        (AxiWidth::Strobe, _) => bounds("[B:0] ", "[N-1:0] "),
+        (AxiWidth::Id, "_AWID" | "_BID") => bounds("[W:0] ", "[W-1:0] "),
+        (AxiWidth::Id, _) => bounds("[R:0] ", "[R-1:0] "),
         (AxiWidth::Fixed(_) | AxiWidth::Address, _) => {
-            range(Some(pin.width(0, AXI_ADDR_WIDTH, 1) as usize), "")
+            range(Some(pin.width(0, AXI_ADDR_WIDTH, 1)), "")
         }
     }
 }

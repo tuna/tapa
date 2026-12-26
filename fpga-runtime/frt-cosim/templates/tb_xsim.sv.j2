@@ -9,7 +9,7 @@
 // original testbench registers in the nonblocking assignment phase.
 interface {{ memory }} #(int N, R, W) (
 {% for pin in self::axi_signals() %}  {% if pin.direction == tapa_protocol::PortDir::Input %}ref logic {% else %}input wire {% endif -%}
-{{ xsim::pin_range(pin, None) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
+{{ xsim::pin_range(pin, false) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
 {% endfor %});
 
   import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
@@ -194,16 +194,25 @@ endtask
 bit control_finished = 1'b0;
 {% endif %}
 
-{% for bus in buses %}{% let arg = bus.port %}
-{% let name %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.ident }}{% endlet -%}
+{% if !buses.is_empty() -%}
+// SHAPE sets bytes and ID widths. The other numbers are the upper bit indices.
+`define TAPA_COSIM_AXI(ARG, SHAPE, D, B, R, W, RL, WL) \
+{% let name %}{{ tapa_protocol::M_AXI_PREFIX }}``ARG``{% endlet -%}
 {% for port in tapa_protocol::m_axi_ports() -%}
-{{ declare(port, xsim::pin_range(port, Some(bus)), name, tapa_protocol::PortDir::Input) }}
+  {{ declare(port, xsim::pin_range(port, true), name, tapa_protocol::PortDir::Input) }} \
 {% endfor -%}
-{{ memory }} #({{ arg.data_width_bytes() }}, {{ bus.read_id_width }}, {{ bus.write_id_width }}) axi_{{ arg.ident }}_bus (
-{% for pin in self::axi_signals() %}  .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %}
-{% endfor %});
-{% endfor %}
-
+  {{ memory }} #SHAPE axi_``ARG``_bus ( \
+{% for pin in self::axi_signals() %}    .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %} \
+{% endfor %}  );
+{% for bus in buses -%}
+{% let n = bus.port.data_width_bytes() -%}
+{% let (r, w) = (bus.read_id_width, bus.write_id_width) -%}
+`TAPA_COSIM_AXI({{ bus.port.ident }}, ({{ n }}, {{ r }}, {{ w }}), {{
+    n * 8 - 1 }}, {{ n - 1 }}, {{ r - 1 }}, {{ w - 1 }}, {{
+    bus.read_lock_width - 1 }}, {{ bus.write_lock_width - 1 }})
+{% endfor -%}
+`undef TAPA_COSIM_AXI
+{% endif %}
 
 {% let marker %}{% if hls %}eos{% else %}tlast{% endif %}{% endlet -%}
 {% let take %}{% if hls %}read{% else %}ready{% endif %}{% endlet -%}

@@ -311,8 +311,10 @@ fn xsim_hls_escapes_banked_mmap_names() {
     let tb = xsim(&spec, 7);
     // Each bus owns its queues and stays distinct from the address decoder.
     // The generated blocks for addr_mem and mem_blk used to alias.
+    assert_eq!(tb.matches("axi_``ARG``_bus (").count(), 1);
     for name in names {
-        assert_eq!(tb.matches(&format!("axi_{name}_bus (")).count(), 1);
+        let call = format!("`TAPA_COSIM_AXI({name}, (64, 1, 1), 511, 63, 0, 0, 0, 0)");
+        assert_eq!(tb.matches(&call).count(), 1, "{tb}");
     }
     tb.require("m_axi_chan__05b0__05d_ARADDR");
     tb.require("\\m_axi_chan[0]_ARADDR");

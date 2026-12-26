@@ -881,7 +881,10 @@ descending order and selects once for both halves of a masked write.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
 from `tapa-protocol`. Each physical bus owns its request and response
 queues. XSim shares the memory model across buses of the same data and
-ID widths. On each rising edge it samples the pins, handles the buses
+ID widths. The testbench expands a local macro once per physical master
+to declare and bind its pins. Each bus keeps its waveform names, with
+independent ranges for read and write IDs and locks.
+On each rising edge XSim samples the pins, handles the buses
 in order and updates their responses with nonblocking assignments.
 At reset, Verilator binds one `AxiBus` to each master's DUT pins.
 The read queue returns `ARID` on `RID` and the write queue
