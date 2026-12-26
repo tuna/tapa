@@ -106,27 +106,6 @@ impl ArgSpec {
         })?;
         Ok(offset..=last)
     }
-
-    /// Prefer the generated control signal. Handwritten slaves sometimes
-    /// name an address directly or append `_offset` to a scalar instead.
-    pub(crate) fn register_offset(&self, map: &HashMap<String, u32>, control: &str) -> Option<u32> {
-        let lookup = |key: &str| {
-            map.get(key).copied().or_else(|| {
-                let mut matches = map.iter().filter_map(|(candidate, &offset)| {
-                    candidate.eq_ignore_ascii_case(key).then_some(offset)
-                });
-                let first = matches.next()?;
-                matches.all(|offset| offset == first).then_some(first)
-            })
-        };
-        match self.kind {
-            ArgKind::Mmap { .. } => lookup(control).or_else(|| lookup(&self.name)),
-            ArgKind::Scalar { .. } => {
-                lookup(control).or_else(|| lookup(&format!("{}_offset", self.name)))
-            }
-            ArgKind::Stream { .. } => None,
-        }
-    }
 }
 
 /// Keep the first-argument order of interfaces in the generated testbench.

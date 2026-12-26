@@ -5,9 +5,9 @@ pub mod xsim;
 use askama::Template;
 use indexmap::IndexMap;
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
-use std::sync::LazyLock;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::{verilog::modules, HlsPins, PortDir};
 
@@ -25,14 +25,50 @@ const CONTROL_WRITE: [(&str, &str); 3] = [
 ];
 const CONTROL_READ: [(&str, &str); 2] = [("ARVALID", "ARREADY"), ("RREADY", "RVALID")];
 
+/// A folded spelling is usable only if every occurrence agrees. Keep
+/// ambiguity distinct from absence for interface fallback.
+fn unique_aliases<K: Eq + std::hash::Hash, V: Copy + Eq>(
+    pairs: impl Iterator<Item = (K, V)>,
+) -> HashMap<K, Option<V>> {
+    let mut names = HashMap::with_capacity(pairs.size_hint().0);
+    for (key, value) in pairs {
+        let alias = names.entry(key).or_insert(Some(value));
+        if *alias != Some(value) {
+            *alias = None;
+        }
+    }
+    names
+}
+
+/// Exact registers take priority. A handwritten slave may use another
+/// case or swap the address suffix. Index only on a miss.
+fn register_lookup(map: &HashMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Option<u32> + '_ {
+    let index =
+        LazyCell::new(|| unique_aliases(map.iter().map(|(k, &v)| (k.to_ascii_lowercase(), v))));
+    move |arg, key| {
+        if map.is_empty() {
+            return None;
+        }
+        let get = |name: &str| {
+            map.get(name)
+                .copied()
+                .or_else(|| index.get(&name.to_ascii_lowercase()).copied().flatten())
+        };
+        match arg.kind {
+            ArgKind::Mmap { .. } => get(key).or_else(|| get(&arg.name)),
+            ArgKind::Scalar { .. } => get(key).or_else(|| get(&format!("{}_offset", arg.name))),
+            ArgKind::Stream { .. } => None,
+        }
+    }
+}
+
 /// Vitis programs scalars and addresses through `s_axi_control`. A missing
 /// offset would overwrite control registers. Direct HLS pins need no map.
 fn required_registers(
     spec: &KernelSpec,
-    arg: &ArgSpec,
-    control: &str,
-) -> Result<RangeInclusive<u32>> {
-    match arg.register_offset(&spec.scalar_register_map, control) {
+) -> impl Fn(&ArgSpec, &str) -> Result<RangeInclusive<u32>> + '_ {
+    let lookup = register_lookup(&spec.scalar_register_map);
+    move |arg, control| match lookup(arg, control) {
         Some(offset) => arg.register_span(offset),
         None if spec.mode == Mode::Hls => arg.register_span(0),
         None => Err(CosimError::Metadata(format!(
@@ -350,7 +386,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
                 .then_some((path, file))
         })
         .collect();
-    let instances = LazyLock::new(|| {
+    let instances = LazyCell::new(|| {
         // Both Type inst (...) and Type #(...) inst (...) identify Type.
         let mut names = HashSet::new();
         let mut pair = ["", ""];
@@ -414,18 +450,21 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
     // `kernel.xml` may give no offsets, and a hand-written slave may not name
     // every argument.
     let registers = registers.into_iter().collect();
-    for (arg, control) in args.into_iter().zip(logical) {
-        let Some(declared) = arg.offset else { continue };
-        let Some(decoded) = arg.register_offset(&registers, &control) else {
-            continue;
-        };
-        if declared != decoded {
-            return Err(CosimError::Metadata(format!(
-                "kernel.xml places arg {:?} at register offset {declared:#x}, but the control \
-                 slave decodes it at {decoded:#x}: on hardware XRT would write it to the wrong \
-                 register",
-                arg.name
-            )));
+    {
+        let lookup = register_lookup(&registers);
+        for (arg, control) in args.into_iter().zip(logical) {
+            let Some(declared) = arg.offset else { continue };
+            let Some(decoded) = lookup(arg, &control) else {
+                continue;
+            };
+            if declared != decoded {
+                return Err(CosimError::Metadata(format!(
+                    "kernel.xml places arg {:?} at register offset {declared:#x}, but the control \
+                     slave decodes it at {decoded:#x}: on hardware XRT would write it to the wrong \
+                     register",
+                    arg.name
+                )));
+            }
         }
     }
     Ok(registers)
@@ -438,15 +477,10 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
     let top = Dut::read(spec);
     spec.scalar_register_map = control_registers(spec, &top)?;
     let dut = Dut::parse(&top);
-    let mut aliases = HashMap::new();
-    for pin in dut.ports.keys() {
-        if let Some((base, suffix @ ("ARADDR" | "TDATA"))) = pin.rsplit_once('_') {
-            aliases
-                .entry((suffix, base.to_ascii_lowercase()))
-                .and_modify(|found| *found = None)
-                .or_insert(Some(base));
-        }
-    }
+    let aliases = unique_aliases(dut.ports.keys().filter_map(|pin| {
+        let (base, suffix) = pin.rsplit_once('_')?;
+        matches!(suffix, "ARADDR" | "TDATA").then(|| ((suffix, base.to_ascii_lowercase()), base))
+    }));
     for arg in &mut spec.args {
         let Some(port) = &mut arg.port else { continue };
         let (prefix, suffix) = match arg.kind {
@@ -504,6 +538,7 @@ fn classify_args<'a>(
 ) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
 
+    let required = required_registers(spec);
     let controls: Vec<_> = spec.control_args().collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
@@ -528,7 +563,7 @@ fn classify_args<'a>(
                 data_width,
                 addr_width,
             } => {
-                let registers = required_registers(spec, arg, control)?;
+                let registers = required(arg, control)?;
                 let memory = pins.memory(&arg.name);
                 let axi = arg.memory_port(memory);
                 let (offset_port, data_width) = if hls {
@@ -563,7 +598,7 @@ fn classify_args<'a>(
                 });
             }
             ArgKind::Scalar { width } => {
-                let registers = required_registers(spec, arg, control)?;
+                let registers = required(arg, control)?;
                 args.scalars.push(ScalarArg {
                     port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
                     registers,
@@ -927,18 +962,18 @@ mod tests {
     }
 
     #[test]
-    fn register_offset_matches_verilog_name_case_insensitively() {
-        let spec = scalar_spec(Mode::Vitis, HashMap::from([("N".to_owned(), 0x1c_u32)]));
-        assert_eq!(classify_offsets(&spec).expect("classify"), [0x1c]);
-    }
-
-    #[test]
-    fn register_offset_falls_back_to_offset_spelling() {
-        let spec = scalar_spec(
-            Mode::Vitis,
-            HashMap::from([("n_offset".to_owned(), 0x1c_u32)]),
-        );
-        assert_eq!(classify_offsets(&spec).expect("classify"), vec![0x1c]);
+    fn register_aliases_must_agree_unless_the_exact_pin_matches() {
+        let mut spec = scalar_spec(Mode::Vitis, HashMap::new());
+        let mut bind = |pin: &str, offset| {
+            spec.scalar_register_map.insert(pin.to_owned(), offset);
+            classify_offsets(&spec).ok()
+        };
+        assert_eq!(bind("N_Offset", 0x1c), Some(vec![0x1c]));
+        assert_eq!(bind("N_OFFSET", 0x1c), Some(vec![0x1c]));
+        assert_eq!(bind("N_OFFSET", 0x10), None);
+        assert_eq!(bind("n_offset", 0x1c), Some(vec![0x1c]));
+        assert_eq!(bind("N", 0x20), Some(vec![0x20]));
+        assert_eq!(bind("n", 0x30), Some(vec![0x30]));
     }
 
     #[test]
