@@ -205,35 +205,27 @@ bit control_finished = 1'b0;
 {% endfor %}
 
 
+{% let marker %}{% if hls %}eos{% else %}tlast{% endif %}{% endlet -%}
+{% let take %}{% if hls %}read{% else %}ready{% endif %}{% endlet -%}
+{% let valid %}{% if hls %}write{% else %}valid{% endif %}{% endlet -%}
+{% let ready %}{% if hls %}full_n{% else %}ready{% endif %}{% endlet -%}
 {% for arg in args.inputs %}
 reg [{{ arg.width_bytes * 8 - 1 }}:0] stream_in_data_{{ arg.ident }} = 0;
 reg stream_in_have_{{ arg.ident }} = 0;
+wire stream_{{ take }}_{{ arg.ident }};
 byte unsigned stream_in_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
-{% if arg.axis %}
+reg stream_in_{{ marker }}_{{ arg.ident }} = 0;
+{% if hls && arg.axis %}
 reg stream_in_tlast_{{ arg.ident }} = 0;
-{% endif %}
-{% if hls %}
-reg stream_in_eos_{{ arg.ident }} = 0;
-wire stream_read_{{ arg.ident }};
-{% else %}
-wire stream_ready_{{ arg.ident }};
 {% endif %}
 {% endfor %}
 {% for arg in args.outputs %}
-byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
-
 wire [{{ arg.payload_width_bits - 1 }}:0] stream_out_data_{{ arg.ident }};
-
-{% if hls %}
-wire stream_out_eos_{{ arg.ident }};
-wire stream_out_write_{{ arg.ident }};
-reg stream_out_full_n_{{ arg.ident }} = 1'b1;
-{% else %}
-wire stream_out_valid_{{ arg.ident }};
-reg stream_out_ready_{{ arg.ident }} = 1'b1;
-{% if arg.axis %}
-wire stream_out_tlast_{{ arg.ident }};
-{% endif %}
+wire stream_out_{{ valid }}_{{ arg.ident }};
+reg stream_out_{{ ready }}_{{ arg.ident }} = 1'b1;
+byte unsigned stream_out_bytes_{{ arg.ident }}[0:{{ arg.width_bytes }}];
+{% if hls || arg.axis %}
+wire stream_out_{{ marker }}_{{ arg.ident }};
 {% endif %}
 {% endfor %}
 
@@ -245,20 +237,33 @@ wire stream_out_tlast_{{ arg.ident }};
 {% for arg in args.mmaps %}
   .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
 {% endfor %}
+{% endif %}
 {% for arg in args.inputs %}
-  .{{ arg.data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
-  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
-  .{{ arg.ready }}(stream_read_{{ arg.ident }}),
+{% if hls %}
+{%- let packet %}{stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}{% endlet %}
+  .{{ arg.data }}({{ packet }}),
 {% if let Some((peek_data, peek_valid)) = arg.peek %}
-  .{{ peek_data }}({stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}),
+  .{{ peek_data }}({{ packet }}),
   .{{ peek_valid }}(stream_in_have_{{ arg.ident }}),
 {% endif %}
+{% else %}
+  .{{ arg.data }}(stream_in_data_{{ arg.ident }}),
+  .{{ arg.last }}({% if arg.axis %}stream_in_tlast_{{ arg.ident }}{% endif %}),
+{% endif %}
+  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
+  .{{ arg.ready }}(stream_{{ take }}_{{ arg.ident }}),
 {% endfor %}
 {% for arg in args.outputs %}
+{% if hls %}
   .{{ arg.data }}({stream_out_eos_{{ arg.ident }}, stream_out_data_{{ arg.ident }}}),
-  .{{ arg.ready }}(stream_out_full_n_{{ arg.ident }}),
-  .{{ arg.valid }}(stream_out_write_{{ arg.ident }}),
+{% else %}
+  .{{ arg.data }}(stream_out_data_{{ arg.ident }}),
+  .{{ arg.last }}({% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% endif %}),
+{% endif %}
+  .{{ arg.ready }}(stream_out_{{ ready }}_{{ arg.ident }}),
+  .{{ arg.valid }}(stream_out_{{ valid }}_{{ arg.ident }}),
 {% endfor %}
+{% if hls %}
 {% for arg in args.scalars %}
   .{{ arg.port }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
 {% endfor %}
@@ -269,18 +274,6 @@ wire stream_out_tlast_{{ arg.ident }};
   .ap_ready(ap_ready),
   .ap_idle(ap_idle)
 {% else %}
-{% for arg in args.inputs %}
-  .{{ arg.data }}(stream_in_data_{{ arg.ident }}),
-  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
-  .{{ arg.ready }}(stream_ready_{{ arg.ident }}),
-  .{{ arg.last }}({% if arg.axis %}stream_in_tlast_{{ arg.ident }}{% endif %}),
-{% endfor %}
-{% for arg in args.outputs %}
-  .{{ arg.data }}(stream_out_data_{{ arg.ident }}),
-  .{{ arg.valid }}(stream_out_valid_{{ arg.ident }}),
-  .{{ arg.ready }}(stream_out_ready_{{ arg.ident }}),
-  .{{ arg.last }}({% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% endif %}),
-{% endfor %}
 {% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS %}
 {%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet %}  .{{ port }}({{ port }}),
 {% endfor %}  .ap_clk(ap_clk),
@@ -363,68 +356,78 @@ class {{ frame }} #(int N);
   typedef byte unsigned frame_t[0:N];
   typedef bit [8*N-1:0] payload_t;
 
-  static function automatic payload_t unpack(input frame_t frame);
-    for (int i = 0; i < N; ++i)
-      unpack[i*8 +: 8] = frame[i];
-  endfunction
+{% if !args.inputs.is_empty() %}
+  typedef struct packed {
+    bit have;
+    bit last;
+    payload_t data;
+  } slot_t;
 
-  static function automatic frame_t pack(input payload_t data, input bit last);
-    for (int i = 0; i < N; ++i)
-      pack[i] = data[i*8 +: 8];
-    pack[N] = {7'd0, last};
+  static function automatic slot_t pull(
+      input string port, input slot_t held, input bit ready,
+      {% if !hls %}input bit reset_n, {% endif %}inout frame_t frame);
+{% if hls %}
+    // A FIFO can consume and refill on the same edge.
+    held.have = tapa_stream_istream_step(port, held.have && ready, frame);
+{% else %}
+    // AXIS consumes the held word before requesting another on a later edge.
+    if (held.have || !reset_n) begin
+      if (ready) held.have = 0;
+      return held;
+    end
+    held.have = tapa_stream_try_read(port, frame);
+{% endif %}
+    if (held.have) begin
+      held.last = frame[N][0];
+      for (int i = 0; i < N; ++i)
+        held.data[i*8 +: 8] = frame[i];
+    end
+    return held;
   endfunction
+{% endif %}
+{% if !args.outputs.is_empty() %}
+  static function automatic bit push(
+      input string port, input bit accepted, input payload_t data,
+      input bit last, inout frame_t frame);
+{% if !hls %}
+    // The queue has one writer. An accepted beat must still fit.
+    if (!accepted) return tapa_stream_can_write(port);
+{% endif %}
+    for (int i = 0; i < N; ++i)
+      frame[i] = data[i*8 +: 8];
+    frame[N] = {7'd0, last};
+{% if hls %}
+    return tapa_hls_stream_ostream_step(port, accepted, frame);
+{% else %}
+    if (!tapa_stream_try_write(port, frame))
+      $fatal(1, "stream '%s': dropped a beat accepted on tready", port);
+    // Count this push when advertising space on the next edge.
+    return tapa_stream_can_write(port);
+{% endif %}
+  endfunction
+{% endif %}
 endclass
 {% endif %}
 
 always @(posedge ap_clk) begin
 {%- for arg in args.inputs %}
-  {% if !hls %}if (ap_rst_n && !stream_in_have_{{ arg.ident }}) {% endif %}begin
-    bit got;
-{%- if hls %}
-    got = tapa_stream_istream_step(
-        {{ backend.dpi_port(arg.name) }},
-        stream_in_have_{{ arg.ident }} && stream_read_{{ arg.ident }},
-        stream_in_bytes_{{ arg.ident }});
-{%- else %}
-    got = tapa_stream_try_read({{ backend.dpi_port(arg.name) }}, stream_in_bytes_{{ arg.ident }});
+{%- let slot %}{ stream_in_have_{{ arg.ident }}, stream_in_{{ marker }}_{{ arg.ident }}, stream_in_data_{{ arg.ident }} }{% endlet %}
+  begin
+    {{ frame }}#({{ arg.width_bytes }})::slot_t next_slot;
+    next_slot = {{ frame }}#({{ arg.width_bytes }})::pull(
+        {{ backend.dpi_port(arg.name) }}, {{ slot }},
+        stream_{{ take }}_{{ arg.ident }}, {% if !hls %}ap_rst_n, {% endif %}stream_in_bytes_{{ arg.ident }});
+    {{ slot }} <= next_slot;
+{%- if hls && arg.axis %}
+    stream_in_tlast_{{ arg.ident }} <= next_slot.last;
 {%- endif %}
-    stream_in_have_{{ arg.ident }} <= got;
-    if (got) begin
-      stream_in_data_{{ arg.ident }} <= {{ frame }}#({{ arg.width_bytes }})::unpack(stream_in_bytes_{{ arg.ident }});
-{%- if hls %}
-      stream_in_eos_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
-{%- endif %}
-{%- if arg.axis %}
-      stream_in_tlast_{{ arg.ident }} <= stream_in_bytes_{{ arg.ident }}[{{ arg.width_bytes }}][0];
-{%- endif %}
-    end
   end
-{%- if !hls %}
-  if (stream_in_have_{{ arg.ident }} && stream_ready_{{ arg.ident }}) begin
-    stream_in_have_{{ arg.ident }} <= 1'b0;
-  end
-{%- endif %}
 {%- endfor %}
-
 {%- for arg in args.outputs %}
-{%- if hls %}
-  stream_out_bytes_{{ arg.ident }} = {{ frame }}#({{ arg.width_bytes }})::pack({{ arg.width_bytes * 8 }}'(stream_out_data_{{ arg.ident }}), stream_out_eos_{{ arg.ident }});
-  stream_out_full_n_{{ arg.ident }} <= tapa_hls_stream_ostream_step(
-      {{ backend.dpi_port(arg.name) }},
-      stream_out_full_n_{{ arg.ident }} && stream_out_write_{{ arg.ident }},
-      stream_out_bytes_{{ arg.ident }});
-{%- else %}
-  // Commit only on the registered ready seen by the DUT at this edge.
-  if (stream_out_valid_{{ arg.ident }} && stream_out_ready_{{ arg.ident }}) begin
-    stream_out_bytes_{{ arg.ident }} = {{ frame }}#({{ arg.width_bytes }})::pack(stream_out_data_{{ arg.ident }}, {% if arg.axis %}stream_out_tlast_{{ arg.ident }}{% else %}1'b0{% endif %});
-    // tready was only raised after the queue reported room, and this
-    // testbench is the queue's only producer, so the push cannot fail.
-    if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}))
-      $fatal(1, "stream '%s': dropped a beat accepted on tready", {{ backend.dpi_port(arg.name) }});
-  end
-  // Sampled after the push so the next cycle's tready accounts for it.
-  stream_out_ready_{{ arg.ident }} <= tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
-{%- endif %}
+  stream_out_{{ ready }}_{{ arg.ident }} <= {{ frame }}#({{ arg.width_bytes }})::push(
+      {{ backend.dpi_port(arg.name) }}, stream_out_{{ ready }}_{{ arg.ident }} && stream_out_{{ valid }}_{{ arg.ident }},
+      {{ arg.width_bytes * 8 }}'(stream_out_data_{{ arg.ident }}),
+      {% if hls || arg.axis %}stream_out_{{ marker }}_{{ arg.ident }}{% else %}1'b0{% endif %}, stream_out_bytes_{{ arg.ident }});
 {%- endfor %}
 end
 
