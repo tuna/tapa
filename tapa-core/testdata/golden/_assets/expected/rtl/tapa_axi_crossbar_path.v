@@ -135,6 +135,17 @@ wire [S_COUNT*M_COUNT-1:0] a_valid, a_ready, r_valid, r_ready, w_valid, w_ready;
         .grant(CH``_grant), .grant_valid(CH``_grant_valid), .grant_encoded(CH``_grant_encoded) \
     );
 
+// Each lane selects a two-bit register type. The payload and
+// valid travel together. Ready travels in the reverse direction.
+`define TAPA_XBAR_REGISTER(INSTANCE, BITS, TYPES, LANE, SOURCE, SINK) \
+    tapa_axi_register_channel #( \
+        .WIDTH(BITS), .REG_TYPE(TYPES[LANE*2 +: 2]) \
+    ) INSTANCE ( \
+        .clk(clk), .rst(rst), SOURCE, SINK \
+    );
+`define TAPA_XBAR_FROM(DATA, VALID, READY) .s_data(DATA), .s_valid(VALID), .s_ready(READY)
+`define TAPA_XBAR_TO(DATA, VALID, READY) .m_data(DATA), .m_valid(VALID), .m_ready(READY)
+
 genvar m, n;
 generate
     for (m = 0; m < S_COUNT; m = m + 1) begin : s_ifaces
@@ -148,18 +159,14 @@ generate
         assign addresses[m*RequestWidth +: RequestWidth] =
             {id, addr, len, prot, qos, region, attributes};
 
-        tapa_axi_register_channel #(
-            .WIDTH(AddrWidth), .REG_TYPE(S_A_REG_TYPE[m*2 +: 2])
-        ) a_reg (
-            .clk(clk), .rst(rst),
-            .s_data({s_aid[m*S_ID_WIDTH +: S_ID_WIDTH], s_aaddr[m*ADDR_WIDTH +: ADDR_WIDTH],
-                     s_alen[m*8 +: 8], s_aprot[m*3 +: 3], s_aqos[m*4 +: 4],
-                     s_asize[m*3 +: 3], s_aburst[m*2 +: 2], s_alock[m],
-                     s_acache[m*4 +: 4], s_auser[m*AUSER_WIDTH +: AUSER_WIDTH]}),
-            .s_valid(s_avalid[m]), .s_ready(s_aready[m]),
-            .m_data({id, addr, len, prot, qos, attributes}),
-            .m_valid(address_valid), .m_ready(address_ready)
-        );
+        `TAPA_XBAR_REGISTER(a_reg, AddrWidth, S_A_REG_TYPE, m,
+            `TAPA_XBAR_FROM(
+                {s_aid[m*S_ID_WIDTH +: S_ID_WIDTH], s_aaddr[m*ADDR_WIDTH +: ADDR_WIDTH],
+                 s_alen[m*8 +: 8], s_aprot[m*3 +: 3], s_aqos[m*4 +: 4],
+                 s_asize[m*3 +: 3], s_aburst[m*2 +: 2], s_alock[m],
+                 s_acache[m*4 +: 4], s_auser[m*AUSER_WIDTH +: AUSER_WIDTH]},
+                s_avalid[m], s_aready[m]),
+            `TAPA_XBAR_TO({id, addr, len, prot, qos, attributes}, address_valid, address_ready))
 
         wire [CL_M_COUNT-1:0] a_select, m_wc_select;
         wire m_axi_avalid, m_axi_aready;
@@ -198,15 +205,9 @@ generate
             wire write_valid, write_ready;
             wire [WriteWidth-1:0] beat;
             assign writes[m*WriteWidth +: WriteWidth] = beat;
-            tapa_axi_register_channel #(
-                .WIDTH(WriteWidth), .REG_TYPE(S_W_REG_TYPE[m*2 +: 2])
-            ) w_reg (
-                .clk(clk), .rst(rst),
-                .s_data(s_write[m*WriteWidth +: WriteWidth]),
-                .s_valid(s_wvalid[m]), .s_ready(s_wready[m]),
-                .m_data(beat),
-                .m_valid(write_valid), .m_ready(write_ready)
-            );
+            `TAPA_XBAR_REGISTER(w_reg, WriteWidth, S_W_REG_TYPE, m,
+                `TAPA_XBAR_FROM(s_write[m*WriteWidth +: WriteWidth], s_wvalid[m], s_wready[m]),
+                `TAPA_XBAR_TO(beat, write_valid, write_ready))
 
             // Pair each write command with its data through WLAST. A decode
             // error also reserves the local B slot until the response leaves.
@@ -301,15 +302,9 @@ generate
             assign r_acknowledge = r_grant & {M_COUNT_P1{s_cpl_valid || switch_source}};
         end
 
-        tapa_axi_register_channel #(
-            .WIDTH(ReplyWidth), .REG_TYPE(S_R_REG_TYPE[m*2 +: 2])
-        ) r_reg (
-            .clk(clk), .rst(rst),
-            .s_data(reply),
-            .s_valid(reply_valid), .s_ready(reply_ready),
-            .m_data(s_resp[m*ReplyWidth +: ReplyWidth]),
-            .m_valid(s_rvalid[m]), .m_ready(s_rready[m])
-        );
+        `TAPA_XBAR_REGISTER(r_reg, ReplyWidth, S_R_REG_TYPE, m,
+            `TAPA_XBAR_FROM(reply, reply_valid, reply_ready),
+            `TAPA_XBAR_TO(s_resp[m*ReplyWidth +: ReplyWidth], s_rvalid[m], s_rready[m]))
     end // s_ifaces
 
     for (n = 0; n < M_COUNT; n = n + 1) begin : m_ifaces
@@ -359,18 +354,14 @@ generate
 
         wire [AUSER_WIDTH-1:0] auser;
         assign m_auser[n*AUSER_WIDTH +: AUSER_WIDTH] = AUSER_ENABLE != 0 ? auser : 0;
-        tapa_axi_register_channel #(
-            .WIDTH(RoutedWidth), .REG_TYPE(M_A_REG_TYPE[n*2 +: 2])
-        ) a_reg (
-            .clk(clk), .rst(rst),
-            .s_data({routed_id, address}),
-            .s_valid(address_valid), .s_ready(address_ready),
-            .m_data({m_aid[n*M_ID_WIDTH +: M_ID_WIDTH], m_aaddr[n*ADDR_WIDTH +: ADDR_WIDTH],
-                     m_alen[n*8 +: 8], m_aprot[n*3 +: 3], m_aqos[n*4 +: 4],
-                     m_aregion[n*4 +: 4], m_asize[n*3 +: 3], m_aburst[n*2 +: 2],
-                     m_alock[n], m_acache[n*4 +: 4], auser}),
-            .m_valid(m_avalid[n]), .m_ready(m_aready[n])
-        );
+        `TAPA_XBAR_REGISTER(a_reg, RoutedWidth, M_A_REG_TYPE, n,
+            `TAPA_XBAR_FROM({routed_id, address}, address_valid, address_ready),
+            `TAPA_XBAR_TO(
+                {m_aid[n*M_ID_WIDTH +: M_ID_WIDTH], m_aaddr[n*ADDR_WIDTH +: ADDR_WIDTH],
+                 m_alen[n*8 +: 8], m_aprot[n*3 +: 3], m_aqos[n*4 +: 4],
+                 m_aregion[n*4 +: 4], m_asize[n*3 +: 3], m_aburst[n*2 +: 2],
+                 m_alock[n], m_acache[n*4 +: 4], auser},
+                m_avalid[n], m_aready[n]))
 
         if (WRITE != 0) begin : write
             reg [CL_S_COUNT-1:0] w_select_reg = 0;
@@ -383,15 +374,9 @@ generate
             wire write_ready;
             assign w_ready[n*S_COUNT +: S_COUNT] =
                 {{(S_COUNT-1){1'b0}}, w_select_valid_reg && write_ready} << w_select_reg;
-            tapa_axi_register_channel #(
-                .WIDTH(WriteWidth), .REG_TYPE(M_W_REG_TYPE[n*2 +: 2])
-            ) w_reg (
-                .clk(clk), .rst(rst),
-                .s_data(write_data),
-                .s_valid(write_valid), .s_ready(write_ready),
-                .m_data(m_write[n*WriteWidth +: WriteWidth]),
-                .m_valid(m_wvalid[n]), .m_ready(m_wready[n])
-            );
+            `TAPA_XBAR_REGISTER(w_reg, WriteWidth, M_W_REG_TYPE, n,
+                `TAPA_XBAR_FROM(write_data, write_valid, write_ready),
+                `TAPA_XBAR_TO(m_write[n*WriteWidth +: WriteWidth], m_wvalid[n], m_wready[n]))
 
             // A grant selects the data source once, even if the address stalls.
             wire select_write = a_grant_valid && !w_select_valid_reg && w_select_new_reg;
@@ -436,20 +421,17 @@ generate
         assign trans_complete = response_valid && response_ready &&
                                 (WRITE != 0 || response[RespWidth-1]);
         assign response_valids[n] = response_valid;
-        tapa_axi_register_channel #(
-            .WIDTH(ReturnWidth), .REG_TYPE(M_R_REG_TYPE[n*2 +: 2])
-        ) r_reg (
-            .clk(clk), .rst(rst),
-            .s_data(m_resp[n*ReturnWidth +: ReturnWidth]),
-            .s_valid(m_rvalid[n]), .s_ready(m_rready[n]),
-            .m_data({response_id, response}),
-            .m_valid(response_valid), .m_ready(response_ready)
-        );
+        `TAPA_XBAR_REGISTER(r_reg, ReturnWidth, M_R_REG_TYPE, n,
+            `TAPA_XBAR_FROM(m_resp[n*ReturnWidth +: ReturnWidth], m_rvalid[n], m_rready[n]),
+            `TAPA_XBAR_TO({response_id, response}, response_valid, response_ready))
     end // m_ifaces
 
 endgenerate
 
 `undef TAPA_XBAR_ARBITER
+`undef TAPA_XBAR_REGISTER
+`undef TAPA_XBAR_FROM
+`undef TAPA_XBAR_TO
 
 endmodule
 
