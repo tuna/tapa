@@ -234,8 +234,8 @@ pub fn project_master_aliases(
     let controls = top.control_names();
     for port in direct {
         let name = controls.memory(&port.name);
-        if let Some(alias) = aliases.get(name.as_ref()) {
-            port.port.clone_from(alias);
+        if let Some(&alias) = aliases.get(name.as_ref()) {
+            alias.clone_into(&mut port.port);
         }
     }
     Ok(())
@@ -244,20 +244,37 @@ pub fn project_master_aliases(
 fn assign_master_aliases<'a>(
     module: &VerilogModule,
     ports: &'a mut [KernelXmlPort],
-) -> BTreeMap<&'a str, String> {
+) -> BTreeMap<&'a str, &'a str> {
     // Vivado groups all interfaces without regard to case. Streams keep
     // their declared spelling, even if they come after a matching master.
+    let master = |name: &str| {
+        let (prefix, base) = name.split_at_checked(M_AXI_PREFIX.len())?;
+        prefix
+            .eq_ignore_ascii_case(M_AXI_PREFIX)
+            .then(|| base.to_ascii_lowercase())
+    };
     let mut first = BTreeMap::new();
-    for port in ports
+    for base in ports
         .iter()
         .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
+        .filter_map(|p| master(&p.name))
     {
-        if let Some(base) = port.name.to_ascii_lowercase().strip_prefix(M_AXI_PREFIX) {
-            first.insert(base.to_owned(), None);
-        }
+        first.insert(base, None);
     }
-    let mut taken = None;
-    let mut aliases = BTreeMap::new();
+    // Every alias ends in _tapa. Reserve matching prefixes of later
+    // masters and internal wires before choosing the first alias.
+    let mut taken = std::cell::LazyCell::new(|| {
+        module
+            .declared_names()
+            .filter_map(|pin| {
+                let (bus, _) = pin.rsplit_once('_')?;
+                let (_, suffix) = bus.rsplit_once('_')?;
+                suffix.eq_ignore_ascii_case("tapa").then_some(bus)
+            })
+            .filter_map(master)
+            .collect::<BTreeSet<_>>()
+    });
+    let mut aliases = BTreeMap::<_, &str>::new();
     for port in ports
         .iter_mut()
         .filter(|p| p.category == PortCategory::MAxi)
@@ -266,25 +283,16 @@ fn assign_master_aliases<'a>(
         if *first.entry(name.to_ascii_lowercase()).or_insert(Some(name)) == Some(name) {
             continue;
         }
-        // Reserve even later masters and any matching internal wires.
         // Repeated references to one shared bus keep the same spelling.
-        let used: &mut BTreeSet<_> = taken.get_or_insert_with(|| {
-            module
-                .declared_names()
-                .filter_map(|s| {
-                    s.rsplit_once('_')
-                        .map(|(base, _)| base.to_ascii_lowercase())
-                })
-                .collect()
-        });
-        let alias = aliases.entry(name).or_insert_with(|| {
-            let mut alias = format!("{name}_tapa");
-            while !used.insert(format!("{M_AXI_PREFIX}{alias}").to_ascii_lowercase()) {
-                alias.push_str("_tapa");
+        if let Some(&alias) = aliases.get(name) {
+            alias.clone_into(&mut port.port);
+        } else {
+            port.port = format!("{name}_tapa");
+            while !taken.insert(port.port.to_ascii_lowercase()) {
+                port.port.push_str("_tapa");
             }
-            alias
-        });
-        port.port.clone_from(alias);
+            aliases.insert(name, port.port.as_str());
+        }
     }
     aliases
 }
