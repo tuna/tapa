@@ -204,7 +204,7 @@ static bool kernel_done = false;
 static uint32_t control_data = 0;
 {% endif %}
 
-{% if hls && (!args.inputs.is_empty() || !args.outputs.is_empty()) -%}
+{% if hls && !args.inputs.is_empty() -%}
 // HLS packs EoT just above the payload. The host stores it after any padding.
 template <size_t Bits, typename Pin, size_t N>
 static void drive_fifo(Pin& pin, const std::array<uint8_t, N>& frame) {
@@ -215,13 +215,22 @@ static void drive_fifo(Pin& pin, const std::array<uint8_t, N>& frame) {
   data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
 }
 
-template <size_t Bits, typename Pin, size_t N>
-static void capture_fifo(std::array<uint8_t, N>& frame, const Pin& pin) {
-  constexpr size_t byte = Bits / 8, shift = Bits % 8;
+{% endif -%}
+{% if !args.outputs.is_empty() -%}
+template <size_t Bytes, typename Pin>
+static void write_stream(const char* port, const Pin& pin, {% if hls %}size_t bits{% else %}uint8_t last{% endif %}) {
+  std::array<uint8_t, Bytes + 1> frame{};
+{% if hls %}  const size_t byte = bits / 8, shift = bits % 8;
   const auto* data = reinterpret_cast<const uint8_t*>(&pin);
   std::memcpy(frame.data(), data, byte);
   frame[byte] = data[byte] & ((1u << shift) - 1);
   frame.back() = (data[byte] >> shift) & 1u;
+{% else %}  std::memcpy(frame.data(), &pin, Bytes);
+  frame.back() = last;
+{% endif %}  if (!tapa_stream_try_write(port, frame.data())) {
+    std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", port);
+    std::exit(EXIT_FAILURE);
+  }
 }
 
 {% endif -%}
@@ -260,18 +269,8 @@ static void tick() {
 {% endif %}
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
-      std::array<uint8_t, {{ arg.width_bytes + 1 }}> stream_out_bytes_{{ arg.ident }}{};
-{%- if hls %}
-      capture_fifo<{{ arg.payload_width_bits }}>(stream_out_bytes_{{ arg.ident }}, dut->{{ arg.data }});
-{% else %}
-      std::memcpy(stream_out_bytes_{{ arg.ident }}.data(), &dut->{{ arg.data }}, {{ arg.width_bytes }});
-{% if arg.axis %}
-      stream_out_bytes_{{ arg.ident }}[{{ arg.width_bytes }}] = dut->{{ arg.last }};
-{% endif %}{% endif %}
-      if (!tapa_stream_try_write({{ backend.dpi_port(arg.name) }}, stream_out_bytes_{{ arg.ident }}.data())) {
-        std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", {{ backend.dpi_port(arg.name) }});
-        std::exit(EXIT_FAILURE);
-      }
+      write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
+          {%- if hls %} {{ arg.payload_width_bits }}{% else if arg.axis %} dut->{{ arg.last }}{% else %} 0{% endif %});
     }
 {% endfor %}
   }
@@ -397,8 +396,7 @@ static void service_streams() {
   // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
-  bool can_write_{{ arg.ident }} = tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
-  dut->{{ arg.ready }} = can_write_{{ arg.ident }} ? 1 : 0;
+  dut->{{ arg.ready }} = tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
 {% endfor %}
 }
 

@@ -414,12 +414,13 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec());
     tb.require("bool tapa_stream_try_write(const char* port, const uint8_t* data);");
     tb.require("bool tapa_stream_can_write(const char* port);");
-    tb.require("bool can_write_s_out = tapa_stream_can_write(\"s_out\");");
-    tb.require("dut->s_out_TREADY = can_write_s_out ? 1 : 0;");
-    tb.require("if (!tapa_stream_try_write(\"s_out\", stream_out_bytes_s_out.data()))");
+    tb.require("dut->s_out_TREADY = tapa_stream_can_write(\"s_out\");");
+    tb.require("std::memcpy(frame.data(), &pin, Bytes);");
+    tb.require("frame.back() = last;");
+    tb.require("if (!tapa_stream_try_write(port, frame.data()))");
     let settle = tb.require("dut->eval();");
     let transfer = tb.require("if (dut->s_out_TVALID && dut->s_out_TREADY) {");
-    let capture = tb.require("std::memcpy(stream_out_bytes_s_out.data()");
+    let capture = tb.require("write_stream<4>(\"s_out\", dut->s_out_TDATA, dut->s_out_TLAST);");
     let edge = tb.require("dut->ap_clk = 1;");
     assert!(
         settle < transfer && transfer < capture && capture < edge,
@@ -427,16 +428,16 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     );
 }
 
-/// Every per-argument local in `tick` must carry the argument's
-/// identifier: a shared name compiles for one output stream but is a
-/// redefinition for two.
+/// Each transfer owns its frame, even when two ports have the same width.
 #[test]
-fn verilator_names_each_output_stream_buffer_after_its_argument() {
+fn verilator_keeps_output_streams_distinct() {
     for mode in [Mode::Hls, Mode::Vitis] {
         let tb = verilator(&two_stream_out_spec(mode));
-        tb.require("stream_out_bytes_s_out{};");
-        tb.require("stream_out_bytes_t_out{};");
-        assert!(!tb.contains("> data{};"), "{tb}");
+        let buffer = "std::array<uint8_t, Bytes + 1> frame{};";
+        assert_eq!(tb.matches(buffer).count(), 1);
+        for name in ["s_out", "t_out"] {
+            tb.require(&format!("write_stream<4>(\"{name}\", dut->{name}_"));
+        }
     }
 }
 
