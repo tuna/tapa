@@ -127,8 +127,14 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
       mem.read_addr.write(0);
       ran += mem.read_data.read();
     };
-    kernel.execute(0,
-                   [&] { task().invoke([&] { ++ran; }).invoke(pl, memory); });
+    const auto body = [&] { task().invoke([&] { ++ran; }).invoke(pl, memory); };
+    EXPECT_DEATH(
+        {
+          task outer;
+          kernel.execute(0, body);
+        },
+        "hybrid tapa::invoke must run outside");
+    kernel.execute(0, body);
     EXPECT_EQ(ran.load(), mode == "aiesim" ? 3 : 2);
     EXPECT_EQ(std::remove(simulator.c_str()), 0);
   }

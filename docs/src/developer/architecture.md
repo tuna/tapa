@@ -1071,7 +1071,9 @@ Each recorded `async_mmap` has one binding at its parameter index.
 An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
 The host checks call and stream counts before scheduling. Stream labels
-remain available for logging.
+remain available for logging. Hybrid execution uses one outermost
+`tapa::task` for recording and execution. Its destructor joins scheduled
+work before the synchronous call releases the replay queues and device.
 
 Hybrid cosimulation visits the host plan once to mark the AI Engine
 stream slots and memory channels as PLIOs in the DPI configuration.

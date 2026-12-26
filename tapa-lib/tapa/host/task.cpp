@@ -65,6 +65,7 @@ struct instance {
 // Host scopes share the top-level task. The scheduler lock protects its
 // invoke counters. Its path stays empty even across scheduler restarts.
 std::mutex mtx;
+const task* top_task = nullptr;
 instance root_instance;
 thread_local instance* current_instance = &root_instance;
 
@@ -363,9 +364,6 @@ std::vector<recorded_invoke> record_invokes(
   const bool live = aie == frt::AieSimulation::kLive;
   std::vector<recorded_invoke> pending, software, added;
   pending.push_back({false, body, {}, {}});
-  // Inlined bodies construct their own task scopes. Keep one enclosing
-  // scope so they share a scheduler throughout this recording.
-  task scope;
   for (const auto& task : tasks) {
     CHECK(!pending.empty())
         << "extra call in the compiler host plan; rebuild the kernel";
@@ -427,7 +425,17 @@ void kernel_run::execute(int bound_args,
     instance.Finish();
     return;
   }
-  auto invokes = record_invokes(top_body, tasks, aie);
+  // The device borrows the recorded bindings until the scheduler joins.
+  // A nested task would leave that join to its caller.
+  std::vector<type_erased_queue::Queue> originals;
+  std::vector<recorded_invoke> invokes;
+  task scope;
+  {
+    std::lock_guard lock(mtx);
+    CHECK(top_task == &scope)
+        << "hybrid tapa::invoke must run outside an active tapa::task";
+  }
+  invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
   struct binding {
     recorded_invoke& owner;
@@ -445,7 +453,6 @@ void kernel_run::execute(int bound_args,
     }
   }
   std::vector<std::function<void()>> forwards;
-  std::vector<type_erased_queue::Queue> originals;
   for (const auto& port : ports) {
     if (port.ring && port.ring->count) continue;
     if (port.index < bound_args) {
@@ -515,7 +522,6 @@ void kernel_run::execute(int bound_args,
               << "in software against the kernel's " << crossings
               << " AI Engine stream(s)";
   }
-  task scope;
   for (auto& forward : forwards) submit(/*detach=*/false, std::move(forward));
   for (auto& invoke : invokes) schedule_invoke(invoke, instance, replay);
   if (replaying) {
@@ -656,7 +662,6 @@ void ensure_split_stack_runtime_ready() {
 #include "tapa/host/private_scheduler.h"
 
 thread_pool* pool = nullptr;
-const task* top_task = nullptr;
 void (*previous_sigint)(int);
 
 // SIGINT flow: main thread receives -> each worker sets signal ->
@@ -728,7 +733,6 @@ namespace {
 // Owned by the top task. A static deque would destroy joinable threads
 // if the synchronous device handler exits with a simulation in flight.
 std::deque<std::thread>* joined = nullptr;
-const task* top_task = nullptr;
 size_t host_scopes = 0;
 std::condition_variable host_done;
 

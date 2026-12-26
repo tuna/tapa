@@ -34,6 +34,10 @@ all. The path selects the backend:
 
 Any other path is an error.
 
+For hybrid cosimulation and AI Engine simulation, call `tapa::invoke`
+outside any active `tapa::task` scope. The call owns the scheduler and
+waits for the joined software tasks and the simulator before returning.
+
 ### `tapa::task`
 
 An upper-level task builds the hierarchy by chaining `.invoke()` calls on
