@@ -79,11 +79,11 @@ requirements.
 **Example:**
 
 ```cpp
-void Top(tapa::istream<float>& in, tapa::ostream<float>& out, int n) {
+void Top(tapa::istream<float>& src, tapa::ostream<float>& dst, int n) {
   tapa::task()
-      .invoke(LoadData, in, n)
+      .invoke(LoadData, src, n)
       .invoke<tapa::detach>(MonitorTask, n)
-      .invoke(StoreData, out, n);
+      .invoke(StoreData, dst, n);
 }
 ```
 
