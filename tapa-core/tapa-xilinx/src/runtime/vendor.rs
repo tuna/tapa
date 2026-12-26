@@ -250,14 +250,18 @@ mod tests {
 
     type SshCannedResponse = (i32, Vec<u8>, Vec<u8>);
 
-    /// Mock implementation driving the algorithm through canned
-    /// responses. `ssh_exec_responses` is consumed FIFO; each call to
-    /// `ssh_exec` pops one. `download_dir` writes a synthetic file
-    /// tree into the destination so downstream logic (the macOS
-    /// patch, the marker write) exercises real filesystem paths.
+    const HLS: &str = "XILINX_HLS=/opt/xilinx/hls\n";
+
+    fn stdout(text: &str) -> SshCannedResponse {
+        (0, text.into(), Vec::new())
+    }
+
+    // Consume SSH replies in order and materialize each download in the
+    // temporary cache so marker and header checks read the actual files.
+    #[derive(Default)]
     struct MockFs {
         ssh_exec_responses: RefCell<VecDeque<SshCannedResponse>>,
-        download_fail_on: Option<String>,
+        download_fail_on: Option<&'static str>,
         recorded_downloads: RefCell<Vec<String>>,
         write_ap_special: bool,
     }
@@ -266,11 +270,25 @@ mod tests {
         fn new(responses: Vec<SshCannedResponse>) -> Self {
             Self {
                 ssh_exec_responses: RefCell::new(responses.into()),
-                download_fail_on: None,
-                recorded_downloads: RefCell::new(Vec::new()),
-                write_ap_special: false,
+                ..Self::default()
             }
         }
+
+        fn hls() -> Self {
+            Self::new(vec![stdout(HLS), stdout("")])
+        }
+
+        fn sync(&self, cache: &Path) -> Result<()> {
+            sync_vendor_includes_impl(self, "/opt/settings64.sh", cache)
+        }
+    }
+
+    fn special_header(include: &Path, tail: &str) -> std::path::PathBuf {
+        let etc = include.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let path = etc.join("ap_fixed_special.h");
+        std::fs::write(&path, format!("{AP_AUTOCC_COMPLEX_BLOCK}\n{tail}")).unwrap();
+        path
     }
 
     impl VendorRemoteFs for MockFs {
@@ -288,7 +306,6 @@ mod tests {
                 .push(remote_path.to_string());
             if self
                 .download_fail_on
-                .as_deref()
                 .is_some_and(|frag| remote_path.contains(frag))
             {
                 return Err(XilinxError::RemoteTransfer(format!(
@@ -301,10 +318,7 @@ mod tests {
             std::fs::write(local_dest.join(".mock_download"), remote_path)
                 .map_err(|e| XilinxError::RemoteTransfer(format!("mock write: {e}")))?;
             if self.write_ap_special && local_dest.ends_with("include") {
-                let etc = local_dest.join("etc");
-                std::fs::create_dir_all(&etc).unwrap();
-                let body = format!("{AP_AUTOCC_COMPLEX_BLOCK}\nstruct rest_of_header {{}};\n");
-                std::fs::write(etc.join("ap_fixed_special.h"), body).unwrap();
+                special_header(local_dest, "struct rest_of_header {};\n");
             }
             Ok(())
         }
@@ -345,186 +359,113 @@ mod tests {
     fn happy_path_downloads_include_and_gcc_dirs() {
         let (_td, cache) = isolate_cache();
         let mock = MockFs::new(vec![
-            (
-                0,
-                b"XILINX_HLS=/opt/xilinx/hls\nXILINX_VITIS=\n".to_vec(),
-                Vec::new(),
-            ),
-            (
-                0,
-                b"/opt/xilinx/hls/tps/lnx64/gcc-6.2.0/include\n".to_vec(),
-                Vec::new(),
-            ),
+            stdout("XILINX_HLS=/opt/xilinx/hls\nXILINX_VITIS=\n"),
+            stdout("/opt/xilinx/hls/tps/lnx64/gcc-6.2.0/include\n"),
         ]);
-        sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache).expect("sync must succeed");
-        assert!(cache.join("include").join(".mock_download").is_file());
+        mock.sync(&cache).expect("sync must succeed");
+        assert!(cache.join("include/.mock_download").is_file());
         assert!(cache
-            .join("tps/lnx64/gcc-6.2.0/include")
-            .join(".mock_download")
+            .join("tps/lnx64/gcc-6.2.0/include/.mock_download")
             .is_file());
         assert!(cache.join(".synced").is_file());
-        let dls = mock.recorded_downloads.borrow().clone();
         assert_eq!(
-            dls,
-            vec![
-                "/opt/xilinx/hls/include".to_string(),
-                "/opt/xilinx/hls/tps/lnx64/gcc-6.2.0/include".to_string(),
+            mock.recorded_downloads.borrow().as_slice(),
+            [
+                "/opt/xilinx/hls/include",
+                "/opt/xilinx/hls/tps/lnx64/gcc-6.2.0/include"
             ]
         );
     }
 
     #[test]
-    fn missing_remote_xilinx_paths_surfaces_typed_error() {
-        let (_td, cache) = isolate_cache();
-        let mock = MockFs::new(vec![(
-            0,
-            b"XILINX_HLS=\nXILINX_VITIS=\n".to_vec(),
-            Vec::new(),
-        )]);
-        let err = sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache)
-            .expect_err("must error when no tool paths");
-        match err {
-            XilinxError::RemoteTransfer(msg) => {
-                assert!(msg.contains("XILINX_HLS"));
+    fn failed_probes_and_downloads_leave_the_cache_unsynced() {
+        for (reply, failure, expected) in [
+            (
+                stdout("XILINX_HLS=\nXILINX_VITIS=\n"),
+                None,
+                &["XILINX_HLS"][..],
+            ),
+            (
+                (127, vec![], "settings64.sh: not found".into()),
+                None,
+                &["probe", "127"],
+            ),
+            (stdout(HLS), Some("/include"), &["mock tar-pipe failed"]),
+        ] {
+            let (_td, cache) = isolate_cache();
+            let mut mock = MockFs::new(vec![reply]);
+            mock.download_fail_on = failure;
+            let err = mock.sync(&cache).unwrap_err();
+            let XilinxError::RemoteTransfer(detail) = err else {
+                panic!("wrong variant: {err:?}");
+            };
+            for part in expected {
+                assert!(detail.contains(part), "{detail}");
             }
-            other => panic!("wrong variant: {other:?}"),
+            assert!(!cache.join(".synced").exists());
         }
-        assert!(!cache.join(".synced").exists());
-    }
-
-    #[test]
-    fn probe_nonzero_exit_surfaces_typed_error() {
-        let (_td, cache) = isolate_cache();
-        let mock = MockFs::new(vec![(
-            127,
-            Vec::new(),
-            b"settings64.sh: not found".to_vec(),
-        )]);
-        let err = sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache)
-            .expect_err("probe nonzero must error");
-        match err {
-            XilinxError::RemoteTransfer(msg) => {
-                assert!(msg.contains("probe"));
-                assert!(msg.contains("127"));
-            }
-            other => panic!("wrong variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn tar_pipe_failure_on_include_surfaces_typed_error() {
-        let (_td, cache) = isolate_cache();
-        let mut mock = MockFs::new(vec![(
-            0,
-            b"XILINX_HLS=/opt/xilinx/hls\n".to_vec(),
-            Vec::new(),
-        )]);
-        mock.download_fail_on = Some("/include".to_string());
-        let err = sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache)
-            .expect_err("download failure must error");
-        assert!(matches!(err, XilinxError::RemoteTransfer(_)));
     }
 
     #[test]
     fn idempotent_second_call_skips_runner() {
         let (_td, cache) = isolate_cache();
-        let mock = MockFs::new(vec![
-            (0, b"XILINX_HLS=/opt/xilinx/hls\n".to_vec(), Vec::new()),
-            (0, b"".to_vec(), Vec::new()),
-        ]);
-        sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache).unwrap();
-        let remaining_before = mock.ssh_exec_responses.borrow().len();
-        sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache).unwrap();
-        assert_eq!(remaining_before, mock.ssh_exec_responses.borrow().len());
+        let mock = MockFs::hls();
+        mock.sync(&cache).unwrap();
+        let remaining = mock.ssh_exec_responses.borrow().len();
+        mock.sync(&cache).unwrap();
+        assert_eq!(remaining, mock.ssh_exec_responses.borrow().len());
+        assert_eq!(mock.recorded_downloads.borrow().len(), 1);
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
-    fn macos_patch_rewrites_ap_special_headers() {
-        let (_td, cache) = isolate_cache();
-        let mut mock = MockFs::new(vec![
-            (0, b"XILINX_HLS=/opt/xilinx/hls\n".to_vec(), Vec::new()),
-            (0, b"".to_vec(), Vec::new()),
-        ]);
-        mock.write_ap_special = true;
-        sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache).unwrap();
-        let patched =
-            std::fs::read_to_string(cache.join("include").join("etc").join("ap_fixed_special.h"))
-                .expect("header");
-        assert!(patched.contains("#include <complex>"));
-        assert!(!patched.contains("template<typename _Tp> class complex"));
-        assert!(cache.join(".patched_macos_complex").is_file());
+    fn fresh_sync_patches_new_headers_even_after_a_stale_marker() {
+        for stale in [false, true] {
+            let (_td, cache) = isolate_cache();
+            let marker = cache.join(".patched_macos_complex");
+            if stale {
+                std::fs::create_dir_all(&cache).unwrap();
+                std::fs::write(&marker, b"stale\n").unwrap();
+            }
+            let mut mock = MockFs::hls();
+            mock.write_ap_special = true;
+            mock.sync(&cache).unwrap();
+
+            if cfg!(target_os = "macos") {
+                let patched =
+                    std::fs::read_to_string(cache.join("include/etc/ap_fixed_special.h")).unwrap();
+                assert!(patched.contains("#include <complex>"));
+                assert!(!patched.contains("template<typename _Tp> class complex"));
+                assert_eq!(std::fs::read_to_string(marker).unwrap(), "patched\n");
+            } else {
+                assert!(!marker.exists());
+            }
+        }
     }
 
     #[test]
     fn synced_marker_skips_download_but_still_applies_patch() {
         let (_td, cache) = isolate_cache();
-        std::fs::create_dir_all(&cache).unwrap();
+        let header = special_header(&cache.join("include"), "");
         std::fs::write(cache.join(".synced"), b"/opt/xilinx/hls\n").unwrap();
-        let etc = cache.join("include").join("etc");
-        std::fs::create_dir_all(&etc).unwrap();
-        std::fs::write(
-            etc.join("ap_fixed_special.h"),
-            format!("{AP_AUTOCC_COMPLEX_BLOCK}\n"),
-        )
-        .unwrap();
-
-        apply_macos_vendor_patch(&cache).unwrap();
-
+        let mock = MockFs::default();
+        mock.sync(&cache).unwrap();
+        assert!(mock.recorded_downloads.borrow().is_empty());
         if cfg!(target_os = "macos") {
             assert!(cache.join(".patched_macos_complex").is_file());
-            let patched = std::fs::read_to_string(etc.join("ap_fixed_special.h")).unwrap();
-            assert!(patched.contains("#include <complex>"));
-        }
-    }
-
-    #[test]
-    fn fresh_sync_removes_stale_patch_marker() {
-        let (_td, cache) = isolate_cache();
-        let mut mock = MockFs::new(vec![
-            (0, b"XILINX_HLS=/opt/xilinx/hls\n".to_vec(), Vec::new()),
-            (0, b"".to_vec(), Vec::new()),
-        ]);
-        mock.write_ap_special = true;
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(cache.join(".patched_macos_complex"), b"stale\n").unwrap();
-
-        sync_vendor_includes_impl(&mock, "/opt/settings64.sh", &cache).unwrap();
-
-        if cfg!(target_os = "macos") {
-            let marker_content =
-                std::fs::read_to_string(cache.join(".patched_macos_complex")).unwrap();
-            assert_eq!(marker_content, "patched\n");
-        } else {
-            // On non-macOS the stale marker is removed during fresh sync
-            // but not recreated because apply_macos_vendor_patch is a no-op.
-            assert!(!cache.join(".patched_macos_complex").exists());
+            assert!(std::fs::read_to_string(header)
+                .unwrap()
+                .contains("#include <complex>"));
         }
     }
 
     #[test]
     fn patch_marker_prevents_repeated_patching() {
         let (_td, cache) = isolate_cache();
-        std::fs::create_dir_all(&cache).unwrap();
+        let header = special_header(&cache.join("include"), "");
         std::fs::write(cache.join(".patched_macos_complex"), b"patched\n").unwrap();
-        let etc = cache.join("include").join("etc");
-        std::fs::create_dir_all(&etc).unwrap();
-        std::fs::write(
-            etc.join("ap_fixed_special.h"),
-            format!("{AP_AUTOCC_COMPLEX_BLOCK}\n"),
-        )
-        .unwrap();
-
-        let before = std::fs::metadata(etc.join("ap_fixed_special.h"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let modified = || std::fs::metadata(&header).unwrap().modified().unwrap();
+        let before = modified();
         apply_macos_vendor_patch(&cache).unwrap();
-        let after = std::fs::metadata(etc.join("ap_fixed_special.h"))
-            .unwrap()
-            .modified()
-            .unwrap();
-
-        assert_eq!(before, after, "marker must prevent file modification");
+        assert_eq!(before, modified(), "marker must prevent file modification");
     }
 }
