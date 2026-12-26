@@ -1,194 +1,171 @@
-# Common Errors
+# Common errors
 
-Symptom descriptions and fixes for the most common compile-time and runtime errors.
+Find the first failing command. A later error about a missing output
+often means that an earlier stage stopped.
 
-**When to use this page:** When `tapa g++` or `tapa compile` reports an error, or when software simulation crashes or produces wrong output.
+| Where you are | First check |
+|---|---|
+| `tapa g++` rejects a task call | [Argument types and order](#check-the-call-site) |
+| `tapa analyze` rejects a graph | [Upper-task body](#computation-in-upper-level-task-body) or [missing definitions](#task-has-no-definition-in-any-scanned-translation-unit) |
+| The CPU run never returns | [Identify the blocked channel](deadlocks-and-hangs.md) |
+| The CPU passes and RTL fails | [Cosimulation issues](cosim-issues.md) |
+| `v++` rejects a board or warns about an XO | [Linker messages](#linker-messages) |
 
----
+## Check the call site
 
-## Stream passed by value
+Compare the number, order, types and directions of the arguments after
+the task name in `.invoke()` with the C++ declaration and definition.
 
-`tapacc` reports `tapa::istream parameter 'in' must be passed by reference` (or `tapa::ostream`). The corresponding `tapa g++` diagnostic is `stream, frame and async_mmap task parameters must be passed by lvalue reference`.
+| Port | Declaration | Rule |
+|---|---|---|
+| Read a stream | `tapa::istream<int>& in` | Reference |
+| Write a stream | `tapa::ostream<int>& out` | Reference |
+| Read memory | `tapa::mmap<const int> mem` | Value |
+| Access asynchronous memory | `tapa::async_mmap<int>& mem` | Reference |
 
-**Cause:** The stream parameter is declared without `&`. A TAPA task port
-must preserve the endpoint's reference identity; passing it by value is
-rejected.
+### Stream passed by value
 
-**Fix:** Always pass streams by reference.
+When `tapacc` says `tapa::istream parameter 'in' must be passed by reference`,
+add `&` to the stream parameter in every declaration and in its definition.
+The same rule applies to `ostream` and frame endpoints. The reference
+preserves the identity of the endpoint.
 
 ```cpp
-// Wrong
-void Task(tapa::istream<int> in, tapa::ostream<int> out) { ... }
-
-// Right
-void Task(tapa::istream<int>& in, tapa::ostream<int>& out) { ... }
+void Copy(tapa::istream<int>& in, tapa::ostream<int>& out) {
+  out.write(in.read());
+}
 ```
 
----
+### `mmap` passed by reference
 
-## `mmap` passed by reference
-
-`tapacc` reports `tapa::mmap parameter 'mem' must be passed by value (not by reference)`. The corresponding `tapa g++` diagnostic is `mmap, mmaps and hmap task parameters must be passed by value`.
-
-**Cause:** `tapa::mmap<T>` is essentially a pointer to a memory region and must be passed by value, not by reference.
-
-**Fix:** Remove the `&` from `mmap` parameters.
+For `mmap, mmaps and hmap task parameters must be passed by value`,
+remove `&` from the parameter. Passing the map by value still gives the
+task access to the underlying memory.
 
 ```cpp
-// Wrong
-void Task(tapa::mmap<int>& mem) { ... }
-
-// Right
-void Task(tapa::mmap<int> mem) { ... }
+void Store(tapa::istream<int>& in, tapa::mmap<int> mem) {
+  mem[0] = in.read();
+}
 ```
 
----
+### Raw pointer used as a task memory port
 
-## Raw pointer used as a task memory port
-
-**Symptom:** `tapacc` reports that a raw pointer task parameter is not a TAPA
-memory port.
-
-**Cause:** Vitis HLS uses raw pointer parameters plus `m_axi` pragmas for
-off-chip memory. TAPA task ports encode that interface in the C++ type itself,
-so a raw pointer is not a valid task memory port.
-
-**Fix:** Replace the raw pointer with `tapa::mmap<T>` passed by value. No
-`m_axi` pragma is needed.
+When migrating from Vitis HLS, replace a parameter like `const int* mem`
+with a value of type `tapa::mmap<const int>`. The type describes the
+interface, so remove the corresponding `m_axi` pragma.
 
 ```cpp
-// Wrong
-void Load(const int* mem, tapa::ostream<int>& out) { /* ... */ }
-
-// Right
-void Load(tapa::mmap<const int> mem, tapa::ostream<int>& out) { /* ... */ }
+void Load(tapa::mmap<const int> mem, tapa::ostream<int>& out) {
+  out.write(mem[0]);
+}
 ```
 
----
+### `async_mmap` passed by value
 
-## `async_mmap` passed by value
+If `tapa g++` reports `stream, frame and async_mmap task parameters must be passed by lvalue reference`,
+check the memory port too. An [asynchronous map](../concepts/async-mmap.md)
+exposes channels. Use `tapa::async_mmap<int>& mem` on the task that
+consumes them. An ordinary `tapa::mmap<int>` at the top still passes by
+value.
 
-`tapacc` reports `tapa::async_mmap parameter 'mem' must be passed by reference`. The corresponding `tapa g++` diagnostic is `stream, frame and async_mmap task parameters must be passed by lvalue reference`.
+## Check the task graph
 
-**Cause:** `tapa::async_mmap<T>` is a set of streams that controls memory access. Like regular streams, it must be passed by reference.
+### Argument is a reserved keyword
 
-**Fix:** Always pass `async_mmap` by reference.
+Synthesis checks every **upper task** for port names that can cause
+inconsistent interface names in Vitis HLS. Avoid `begin`, `end`, `in`,
+`input`, `out`, `output`, `reg` and `wire` on those interfaces.
+For example, name the source and destination `src` and `dst`.
+A successful CPU run or analysis can precede this diagnostic.
+
+Update declarations, definitions and any connectivity entries that
+refer to the renamed ports. Rerun analysis and synthesis, or repeat
+the full `tapa compile` command. See the [two-task example](../reference/cheatsheet.md).
+
+### Computation in upper-level task body
+
+Two diagnostics point to the same boundary.
+
+- `upper task '<name>' computes outside its invokes`
+- `cannot bind a <Clang expression kind> here`
+
+An upper task declares channels and constants, checks assertions and
+connects tasks with `.invoke()`. Put computation and branches in leaves.
+For instance, `.invoke(Task2, s, n * 2, out)` tries to compute an argument in
+the parent. Use `.invoke(Task2, s, n, out)` and compute the bound in `Task2`. The
+producer must emit the same number of elements.
 
 ```cpp
-// Wrong
-void Task(tapa::async_mmap<int> mem) { ... }
-
-// Right
-void Task(tapa::async_mmap<int>& mem) { ... }
+void Task2(tapa::istream<int>& in, int n, tapa::mmap<int> out) {
+  for (int i = 0; i < n * 2; ++i) {
+    out[i] = in.read();
+  }
+}
 ```
 
----
+Bind channels, parent scalar parameters and integer constants as
+[task arguments](../concepts/tasks.md).
 
-## Computation in upper-level task body
+<a id="stream-array-declared-as-stream-instead-of-streams"></a>
 
-**Symptom:** `tapacc` reports `upper task '<name>' computes outside its invokes; hardware keeps only its channel declarations and invokes, so move this into a leaf task`, or, for computation inside an invoke argument, `cannot bind a <Clang expression kind> here; each invoke argument after the task must be a stream or mmap channel, a scalar naming a parent task parameter, or an integer constant`.
+### Replicated tasks receive the wrong stream
 
-**Cause:** Upper-level tasks (tasks that invoke other tasks) may only contain channel declarations, constants, `assert`s, and `.invoke()` chains. Any arithmetic, conditionals, or other function calls belong in leaf tasks. For example, computing `n * 2` directly in `TopLevel` is not allowed:
+Use `tapa::streams<int, 4>` for four channels. A raw C++ array such as
+`tapa::stream<int> q[4]` lacks TAPA's lane distribution. With the
+single-element `Load` and `Store` above, this upper task connects four
+independent reader/writer pairs.
 
 ```cpp
-// Wrong
-void TopLevel(int n, tapa::mmap<int> mem) {
-  tapa::stream<int> s("s");
+void Top(tapa::mmaps<const int, 4> src, tapa::mmaps<int, 4> dst) {
+  tapa::streams<int, 4> q("q");
   tapa::task()
-    .invoke(Task1, s, mem, n)
-    .invoke(Task2, s, n * 2);
+      .invoke<tapa::join, 4>(Load, src, q)
+      .invoke<tapa::join, 4>(Store, q, dst);
 }
 ```
 
-**Fix:** Move the computation into the child task that uses the result.
+For a fixed lane, use a constant index within the
+[stream array](../concepts/streams.md#stream-arrays).
 
-```cpp
-// Right
-void Task2(tapa::istream<int>& in, int n) {
-  n = n * 2;
-  // use n ...
-}
+### Task has no definition in any scanned translation unit
 
-void TopLevel(int n, tapa::mmap<int> mem) {
-  tapa::stream<int> s("s");
-  tapa::task()
-    .invoke(Task1, s, mem, n)
-    .invoke(Task2, s, n);
-}
-```
+`tapacc` lists the files it scanned. Pass each **kernel** translation
+unit with its own `-f`, including the one defining the missing task.
+One frontend process parses them with the same flags. A definition in
+an included header works too.
 
----
+If the message points to a function with the same name but a different
+signature, compare the declaration and definition. Check type qualifiers,
+template arguments and references. Try the [multi-file example](../howto/multi-file.md).
 
-## Stream array declared as `stream[]` instead of `streams<>`
+### Task builds a different task graph in two translation units
 
-**Symptom:** Compile error or incorrect behavior when defining or passing arrays of streams.
+When `tapacc` lists two files and their child tasks, check the macros
+that affect the shared upper task. Even if the children match by name,
+their invocation modes, lane counts, instance names, port bindings and
+channel dimensions must agree. A macro that changes only a FIFO depth
+can trigger this diagnostic.
 
-**Cause:** A raw `tapa::stream<T> arr[N]` does not provide TAPA's stream-array
-access and distribution machinery. Use the dedicated `tapa::streams<T, N>`
-type when passing indexed stream arrays to task invocations.
+Give each graph-defining macro the same value in every file. For
+intentional variants, define separate tasks and select the one you need
+at the parent's invoke site.
 
-**Fix:** Use `tapa::streams<T, N>` for stream arrays, and use `.invoke` with a count to distribute elements rather than indexing manually.
+### Task with internal linkage
 
-```cpp
-// Wrong
-tapa::stream<int> data_q[4];
-tapa::task().invoke(Task, data_q[0], mem[0])
-            .invoke(Task, data_q[1], mem[1]);
+If the error mentions `externally linked free function` or
+`externally linked global function`, move the task out of the anonymous
+namespace, remove `static` or turn the member function into a free
+function. A static class member is still a member. TAPA needs a task
+that its parent can reference across translation units.
 
-// Right
-void Top(tapa::mmaps<int, 4> mem) {
-  tapa::streams<int, 4> data_q;
-  tapa::task().invoke<tapa::join, 4>(Task, data_q, mem);
-}
-```
+## Check behavior across targets
 
----
+### `ap_wait` is not declared in software simulation
 
-## Task has no definition in any scanned translation unit
-
-**Symptom:** `tapacc` reports `task 'X' is invoked by 'Y' at <file>:<line> but has no definition in any scanned translation unit (…)`, listing the inputs it scanned.
-
-**Cause:** The translation unit that defines the task was not passed to `tapa analyze`. If a function with the same name but a different signature exists, the message points at it — the declaration and the definition must match.
-
-**Fix:** Pass every translation unit of the program, one per `-f`. A single `tapacc` process parses all inputs with the same cflags, so a task may be defined in any input file (or a header) and invoked from any other. See
-[Multi-File Designs](../howto/multi-file.md) for the complete workflow.
-
----
-
-## Task builds a different task graph in two translation units
-
-**Symptom:** `tapacc` reports `task 'X' builds a different task graph in two translation units` and lists the source files and invoked tasks.
-
-**Cause:** A shared upper task builds different hardware in each file. For example, a per-file macro can select a different child or change the depth of a local FIFO. Even when the lists of child tasks match, their modes, lane counts, instance names, port bindings, and channel dimensions must agree.
-
-**Fix:** Give each macro affecting the graph the same value in every translation unit that includes the shared definition. If the variants are intentional, give each its own task and choose between them at the parent's invoke site.
-
----
-
-## Task with internal linkage
-
-**Symptom:** `tapacc` reports that a task invoked by another `is not an externally linked free function (static, anonymous namespace, or a member function); tasks must be`, or that a function `builds a tapa::task() but is not an externally linked global function (static, anonymous namespace, or a member function), so it can never be a task`.
-
-**Cause:** A task is an RTL module instantiated by its parent, referenced across translation units. A `static` function, a function in an anonymous namespace, or a member function (a `static` one included) has internal or class linkage and can never fill that role.
-
-**Fix:** Give the task external linkage: move it out of the anonymous namespace, drop the `static`, or make it a free function.
-
----
-
-## `ap_wait` is not declared in software simulation
-
-**Symptom:** The host build fails with an undeclared `ap_wait` or `ap_wait_n`,
-although Vitis HLS accepts the kernel.
-
-**Cause:** These are vendor synthesis intrinsics that impose cycle boundaries
-in generated RTL. TAPA software simulation is transaction-based and does not
-provide a cycle-accurate host implementation.
-
-**Fix:** Use the portable form: `tapa::wait()` (or `tapa::wait(n)`) is a
-no-op in software simulation and lowers to `ap_wait`/`ap_wait_n` when
-synthesizing, so the kernel builds on both paths unchanged. If you must keep
-the vendor intrinsic (e.g. in code shared with a non-TAPA build), guard it
-explicitly:
+Use `tapa::wait()` or `tapa::wait(n)` for a synthesis cycle boundary.
+These lower to `ap_wait` or `ap_wait_n` in HLS and do nothing in
+transaction-based software simulation. When sharing code with a build
+that requires the vendor intrinsic, isolate that call.
 
 ```cpp
 #ifdef __SYNTHESIS__
@@ -196,81 +173,53 @@ explicitly:
 #endif
 ```
 
-Do not use the guard to hide synchronization required by the program's dataflow
-semantics. If another task must observe a phase boundary, express it with a
-stream token or another explicit handshake so software simulation and RTL obey
-the same contract.
+Only an explicit handshake, such as a stream token, can tell another
+task that a phase is complete. Preserve it on both targets.
 
----
+<a id="static-variables-behave-differently-in-simulation-vs-hardware"></a>
 
-## Static variables behave differently in simulation vs hardware
+### Task instances disagree about state
 
-**Symptom:** Software simulation produces different output than hardware execution.
+A function-local `static` belongs to a single function in the host
+process. Two concurrent instances that increment that variable can
+share state or race. In hardware, each synthesized task instance has
+its own storage. Avoid relying on a particular result from the shared
+counter in simulation.
 
-**Cause:** Static variables are shared across all invocations within a single simulation process. In hardware, each task instance synthesizes its own independent copy of the variable.
+Keep per-call state in an automatic variable. For state that must pass
+between tasks, make ownership and ordering explicit through streams or
+memory maps.
 
-For example:
+## Linker messages
 
-```cpp
-void Task() {
-  static int counter = 0;
-  counter++;
-}
+<a id="v-60-1299-platform-not-supported"></a>
 
-tapa::task().invoke(Task).invoke(Task);
+### `v++ 60-1299` — platform not supported
+
+`tapa synth` can read the platform and target its part even if the
+installed linker rejects that platform's version. Check the tools in
+your current shell.
+
+```bash
+v++ --version
+platforminfo -l
 ```
 
-In software simulation `counter` reaches 2 (one shared variable, incremented twice). In hardware each instance has its own `counter`, so both instances end at 1.
+Choose a platform supported by both this Vitis release and the physical
+board. Use it consistently from [compilation](../start/full-compilation.md)
+through [linking](../howto/build-and-run.md). Rebuild if it changes.
 
-**Fix:** Avoid function-static variables inside tasks. Use automatic state
-where possible, or pass explicit state through streams or mmaps so each task
-instance has well-defined behavior.
+<a id="v-17-1396-xo-container-failed-integrity-check"></a>
 
----
+### `v++ 17-1396` — XO container failed integrity check
 
-```admonish tip
-If a parameter type mismatch error is confusing, work through this checklist:
-1. Does the number of arguments at the call site match the task signature?
-2. Are stream directions correct — `istream` for reads, `ostream` for writes?
-3. Are passing conventions correct — streams and `async_mmap` by reference, `mmap` by value?
-4. Is the parameter order the same between the call site and the task definition?
-```
+You may see `The specified XO container failed integrity check` followed
+by a continuing link. Vivado's `package_xo` records a signature over the
+exact ZIP bytes in the archive comment. `tapa pack` then removes timestamps,
+absolute paths and random IDs for reproducibility and adds `tapa.json`
+and HLS reports. This changes those bytes.
 
----
-
-## `v++ 60-1299`: platform not supported
-
-**Symptom:** `v++ --link` fails with
-`ERROR: [v++ 60-1299] The specified platform is not supported. Platform '<name>.xpfm' (version <year>) is not supported by the current tool version`.
-
-**Cause:** The installed `v++` does not support the selected platform. TAPA
-can still read the platform and synthesize for its FPGA part, so the failure
-may not appear until `v++ --link`.
-
-**Fix:** Choose a platform supported by both your Vitis installation and your
-target board, then use that same platform for `tapa compile` and `v++ --link`.
-Do not switch to a platform for a different board merely to bypass the
-error.
-
----
-
-## `v++ 17-1396`: XO container failed integrity check
-
-**Symptom:** `tapa link` (or `v++ --link` on a TAPA `.xo`) logs
-`CRITICAL WARNING: [v++ 17-1396] The specified XO container failed integrity check: '<name>.xo'`,
-and the link then continues.
-
-**Cause:** Vivado's `package_xo` signs the archive it writes, in its ZIP
-comment, over the archive's exact bytes. `tapa pack` then rewrites the `.xo`:
-it removes timestamps, absolute paths and random IDs so that repeated builds
-are byte-identical, and adds `tapa.json` and the HLS reports, which `tapa
-link` and fast cosimulation read. Any rewrite, even one that keeps every
-entry's content, invalidates the signature, so every TAPA `.xo` triggers
-this warning.
-
-**Fix:** None is needed. The warning is harmless: `v++` links the `.xo`
-normally, and the kernel it contains is the one Vivado packaged.
-
----
-
-**See also:** [Deadlocks & Hangs](deadlocks-and-hangs.md) | [Cosimulation Issues](cosim-issues.md)
+For a package you just built successfully with TAPA, that rewrite explains
+the warning. Check the final link exit status and any later errors.
+If the origin of an XO is unclear, rebuild it from trusted source before
+using it.

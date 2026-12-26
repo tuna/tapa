@@ -1,51 +1,51 @@
-# Cosimulation Issues
+# Cosimulation issues
 
-**When to use this page:** When `--bitstream=vadd.xo` (fast cosim) runs differently from software simulation, or when cosim produces xsim or Verilator errors.
+Reproduce the failure with the same host, data and small input size on
+both backends. For [VecAdd](../start/full-compilation.md), run these
+commands from the directory containing the host and package.
 
----
-
-## Fast cosim vs software simulation mismatches
-
-If fast cosim fails (`FAIL!` or hangs) but software simulation passes, the most common causes are:
-
-- **Scheduling differences can expose missing synchronization.** Software
-  simulation interleaves coroutines over one or more workers; RTL advances
-  every task in parallel each cycle. An ordering assumption that happens to
-  hold in one software run may not hold in RTL. Fix: enforce ordering with
-  stream or memory handshakes rather than relying on scheduling.
-
-- **Blocking `async_mmap` calls.** A PL task can wait for a response
-  before sending the request, even without a loop. For a blocking access
-  to one element, [use `tapa::fence()`](../concepts/async-mmap.md#rules).
-  In pipelined loops, issue requests and drain responses with non-blocking
-  calls. Switching to `tapa::mmap` can simplify debugging.
-
-```admonish note
-Fast cosim models DRAM with a simplified functional model. Throughput and latency numbers from fast cosim are not representative of on-board performance. Use fast cosim only to verify functional correctness.
+```bash
+./vadd 1000
+./vadd --bitstream=vecadd.xo -cosim_timeout_seconds 600 1000
 ```
 
----
+| First symptom | Next check |
+|---|---|
+| CPU run fails or stalls | [Trace software values](../start/first-debug.md) or [find the blocked task](deadlocks-and-hangs.md) |
+| Missing tool, failed elaboration or parser error | [xsim](#xsim-issues) or [Verilator](#verilator-issues) |
+| Register offset or control map error | [Check package metadata](#check-package-metadata) |
+| No completion | [Bound the run](#fast-cosim-runs-indefinitely) and [inspect stream progress](#stream-diagnostics) |
+| Host returns `FAIL!` only with RTL | [Compare transfers](#compare-transfers-in-a-waveform) |
+
+<a id="fast-cosim-vs-software-simulation-mismatches"></a>
+
+## When software and RTL disagree
+
+1. **Check handshakes.** Software interleaves coroutines across workers.
+   RTL tasks advance concurrently on clock edges. Encode any required
+   ordering with stream or memory handshakes. Check for [shared static
+   state](common-errors.md#task-instances-disagree-about-state).
+2. **Check asynchronous memory.** A PL task can wait for a response
+   before issuing its request, even outside a loop. For a blocking
+   single-element access, [use `tapa::fence()`](../concepts/async-mmap.md#rules).
+   In a pipelined loop, overlap issue and drain with non-blocking calls.
+   To isolate the memory protocol, try a simpler `tapa::mmap` access.
+3. **Check the model.** Fast cosimulation uses functional DRAM models.
+   Use it to check values. Measure memory latency and sustained throughput
+   on the board.
 
 ## HBM cross-channel access limitation
 
-```admonish warning
-Fast cosimulation does not support cross-channel access for HBM. Each AXI interface can only access one HBM channel. Designs that require cross-channel HBM access must be validated on hardware rather than in fast cosim.
-```
-
-If your design uses multiple HBM pseudo-channels and the fast cosim result does not match software simulation, verify that no single AXI port accesses more than one HBM channel.
-
----
+Each AXI interface in fast cosimulation can access one HBM channel. Check
+the mapping for every port. If a single interface must reach multiple
+pseudo-channels, validate those accesses on hardware.
 
 ## Fast cosim runs indefinitely
 
-A run that never reaches `ap_done` may be deadlocked, but cycle-accurate
-simulation of a valid full-size workload can also take hours. TAPA therefore
-does not impose a timeout by default. For unattended runs, choose a limit that
-fits the workload:
-
-```bash
-./app --bitstream=kernel.xo -cosim_timeout_seconds=3600
-```
+A large valid workload can take hours to reach `ap_done`. The default
+timeout is zero, which leaves the run unbounded. Use a positive
+`-cosim_timeout_seconds` value that covers simulator startup and the
+workload. The command above allows ten minutes.
 
 When the limit expires, the runtime sends SIGINT to the xsim or Verilator
 process group. It gives the launcher and its workers five seconds to flush
@@ -55,9 +55,9 @@ case also stalls, keep a `-cosim_work_dir`, inspect the stream-progress
 diagnostics below, and debug the saved waveform. The timeout itself cannot
 identify which task or protocol is blocked.
 
----
+## Check package metadata
 
-## `kernel.xml places arg ... at register offset ...`
+### `kernel.xml places arg ... at register offset ...`
 
 XRT writes each argument at the offset in the `.xo`'s `kernel.xml`. Fast
 cosim checks those offsets against the control slave
@@ -74,20 +74,17 @@ wider than 64 bits (`tapa::u<80>`, `ap_uint<80>`). It can also happen when
 someone edits `kernel.xml` by hand. Rebuild the `.xo` with the current
 `tapa`.
 
----
+### `cannot resolve address of control register ...`
 
-## `cannot resolve address of control register ...`
+Check the named low word in the selected control slave. In handwritten
+RTL, use a module-level `localparam` with a literal byte offset such as
+`localparam ADDR_N_DATA_0 = 8'h1c;`. Both the literal and the declared
+type must hold that offset. For example, `[3:0]` is too narrow for byte 28.
 
-Check the named low word in the selected control slave. For a handwritten
-slave, give it a module-level `localparam` with a literal byte offset such
-as `localparam ADDR_N_DATA_0 = 8'h1c;`. Check the size of both the literal
-and its declared type. For example, `[3:0]` cannot hold byte offset 28.
-If the reader reports conflicting addresses, check that `ADDR_N_0` and
+If the reader reports a conflict, check that `ADDR_N_0` and
 `ADDR_N_DATA_0` agree. A comment cannot override a named declaration.
 
----
-
-## `ambiguous control register maps for kernel ...`
+### `ambiguous control register maps for kernel ...`
 
 A package can include control slaves for helper modules. Fast cosim
 prefers the slave instantiated by the top kernel. In a file with several
@@ -96,9 +93,7 @@ register offsets. If the instantiation cannot be identified, fast cosim
 looks for `<top>_control_s_axi.v`. If equally plausible files disagree on
 offsets, check that the archive contains the top and its matching slave.
 
----
-
-## `cannot resolve whole-byte width of HLS AXI data pin ...`
+### `cannot resolve whole-byte width of HLS AXI data pin ...`
 
 For an HLS ZIP, check the named pin on the top module. Use a packed range
 such as `[127:0]` or `[DATA_BITS-1:0]` with `parameter DATA_BITS = 128`.
@@ -107,98 +102,96 @@ reports conflicting widths, check that `RDATA` and `WDATA` on the same
 bus agree. The graph's element width can differ from the physical bus
 width, so it cannot resolve a conflict.
 
----
-
 ## xsim issues
 
 ### ``cosim error: simulator tool `vivado` not found``
 
-xsim is part of the Vivado installation, and fast cosim drives it through the
-`vivado` on `PATH`. Source the Vivado environment script before running cosim:
+Source the Vivado environment for the release installed on this machine.
+For example, on a 2025.2 installation under `/opt/AMDDesignTools`, run
+the following in the same shell as the host.
 
 ```bash
-source /opt/Xilinx/Vivado/2024.2/settings64.sh
-./vadd --bitstream=vadd.xo ...
+source /opt/AMDDesignTools/2025.2/Vivado/settings64.sh
+command -v vivado xsim
+./vadd --bitstream=vecadd.xo 1000
 ```
 
-Adjust the path to match your Vivado installation and version.
+<a id="xsim-hangs-at-elaboration"></a>
 
-### `xsim hangs at elaboration`
+### Elaboration stops or runs for a long time
 
-Check that the `.xo` file was produced by a successful `tapa compile` run. A partial or corrupt `.xo` (from a failed or interrupted compilation) can cause elaboration to hang silently. Re-run `tapa compile` from scratch and verify it exits with status 0 before running cosim.
+Verify that `tapa compile` exited with status zero. A partial archive can
+leave elaboration stuck. Rebuild in a fresh work directory and compare the
+first error in `elaborate.log` with the top-level log. For a failure during
+`v++ --target hw_emu`, check the [platform emulation guide](../howto/vitis-cosim.md).
 
 ### Segfault inside xsim
 
 Check the xsim and DPI logs for malformed RTL, a failing custom module, or a
 tool crash. Verify that the XO completed packaging successfully and that any
 custom RTL passes independent lint/simulation. If the evidence points to the
-simulator itself, retry with a supported Vitis/Vivado version; the repository
-CI configuration lists the versions TAPA tests.
-
----
+simulator itself, retry with a supported Vitis/Vivado version.
 
 ## Verilator issues
 
 ### ``cosim error: simulator tool `verilator` not found``
 
-Verilator is not on `PATH` and `VERILATOR_BIN` is unset. Install it, or set
-`VERILATOR_BIN` to a Verilator executable — but read the next section first
-and check the version you get, because the package managers ship releases too
-old for TAPA and the resulting failure looks like something else entirely:
+Check the executable the runtime will use. If several versions are
+installed, set `VERILATOR_BIN` to the full path of a compatible executable.
 
 ```bash
-# Debian/Ubuntu — check `verilator --version` afterwards
-sudo apt install verilator
+"${VERILATOR_BIN:-verilator}" --version
 ```
+
+For Debian and Ubuntu, `sudo apt install verilator` installs the
+distribution package. Check its version before running cosimulation.
 
 ### Verilator compilation error (Verilog parsing error)
 
-TAPA needs **Verilator 5.044 or newer** — the version pinned in the repository's
-`MODULE.bazel` and used by CI. Older releases reject the AXI master that Vitis
-HLS generates for any `mmap` port, so even the `vadd` example fails:
+Use **Verilator 5.044 or newer**. Older packages can reject the AXI
+master generated by Vitis HLS for an `mmap`, even in VecAdd. One
+diagnostic looks like this.
 
 ```
 %Error: rtl/Stream2Mmap_mmap_m_axi.v:2046:27: Expecting expression to be
         constant, but can't determine constant for FUNCREF 'log2'
 ```
 
-Distribution packages lag well behind (Ubuntu 24.04 ships 5.020), so check
-`verilator --version` and [build from source](https://verilator.org/guide/latest/install.html)
-if it is older. The xsim backend has no such constraint.
+If your package is older, [build a compatible version](https://verilator.org/guide/latest/install.html)
+or run with Vivado xsim.
 
-### No waveform support with Verilator
+<a id="no-waveform-support-with-verilator"></a>
 
-Verilator simulation does not support waveform capture via the Vivado GUI. If you need waveform debugging, use xsim and pass `-xsim_save_waveform` as described below.
+### Capture a Vivado waveform
 
----
+`-xsim_save_waveform` requires the xsim backend. Select that backend for
+Vivado waveform inspection.
 
-## Cosim produces wrong output (`FAIL!`) but xsim does not hang
+<a id="cosim-produces-wrong-output-fail-but-xsim-does-not-hang"></a>
 
-Run with waveform capture and a persistent work directory so you can inspect the simulation after it completes:
+## Compare transfers in a waveform
 
 ```bash
-./vadd --bitstream=vadd.xo \
+./vadd --bitstream=vecadd.xo \
   -cosim_work_dir ./cosim_work \
-  -xsim_save_waveform \
-  1000
+  -xsim_save_waveform 1000
 ```
 
-Then open
-`./cosim_work/run/cosim.sim/sim_1/behav/xsim/wave.wdb` in Vivado's
-waveform viewer. Do not source `run_cosim.tcl` merely to inspect an old
-waveform; that starts a new simulation.
+Open `./cosim_work/run/cosim.sim/sim_1/behav/xsim/wave.wdb` in Vivado.
+Running `run_cosim.tcl` again starts a new simulation.
 
-Add AXI memory signals and compare expected and actual data on each
-transaction. Look for read data that does not match host input or writes to
-unexpected addresses.
-
----
+1. Add the AXI address, data, VALID and READY signals.
+2. Count a transfer on each clock edge with VALID and READY both high.
+3. Compare reads with host inputs and writes with expected addresses.
+   Find the first incorrect transfer and trace its producer.
 
 ## Stream diagnostics
 
 After repeated stalled operations, the DPI runtime can report stream
 progress roughly every 10 seconds. These messages appear on stderr and
-include the port name and queue state:
+include the stalled port name and its queue state. The success and miss
+counters cover **all ports in the simulator process**. They cannot identify
+how many transfers one particular queue completed.
 
 ```
 frt-dpi: progress[a_fifo_s]: read_ok=16 read_empty=40000000 write_ok=0 write_full=0 q_head=8 q_tail=8
@@ -211,31 +204,26 @@ frt-dpi: progress[a_fifo_s]: read_ok=16 read_empty=40000000 write_ok=0 write_ful
 | `read_empty` | Total empty-read attempts (queue had no data). |
 | `write_ok` | Total successful writes across all ports. |
 | `write_full` | Total full-write attempts (queue had no space). |
-| `q_head` / `q_tail` | Shared-memory queue counters for the stalling port. `q_tail` = elements pushed by the producer; `q_head` = elements popped by the consumer. `q_head == q_tail` means the queue is empty. |
+| `q_head` / `q_tail` | Shared-memory queue counters for the stalling port. `q_tail` = elements pushed by the producer. `q_head` = elements popped by the consumer. `q_head == q_tail` means the queue is empty. |
 
 ### Enabling verbose per-element logging
 
-Set the `FRT_STREAM_DEBUG` environment variable to log every successful stream read and write:
+Use `FRT_STREAM_DEBUG=1` on a small test with host-bound streams. For
+example, with the [Lab 5 host and gather package](../tutorials/lab-05-parallel-cosim.md),
+log successful reads and writes to a file.
 
 ```bash
-FRT_STREAM_DEBUG=1 ./vadd --bitstream=vadd.xo 1000
+FRT_STREAM_DEBUG=1 ./cannon-host --gather_bitstream=gather.zip 2>streams.log
 ```
 
 ### Interpreting stall patterns
 
-- **`q_tail=0`** on a consumer port: the producer never wrote to this stream. Check that the producer's xsim started and that stream arguments are bound correctly.
-- **`q_head == q_tail` but `read_ok < expected`**: all produced elements were consumed but not enough were produced. The producer may have exited before flushing all writes.
-- **`write_full` growing**: the consumer is not draining the queue fast
-  enough, or the queue is too small for the burst. Check the consumer and
-  stream protocol. `TAPA_CONCURRENCY` controls host workers, not simulator
-  speed, so increasing it is not a general fix.
+| Observation over time | Check |
+|---|---|
+| A consumer's `q_tail` stays at zero | Verify that the producer started and both endpoints bind the same stream. |
+| `q_head == q_tail` and the consumer waits | The queue is empty. Check the producer's per-port trace against the required count. |
+| `write_full` keeps growing | Find the blocked writer. Check the consumer and whether the queue can hold the finite burst. |
 
----
-
-```admonish tip
-Always pass software simulation before running fast cosim. Software simulation runs faster and catches logic bugs in C++. Fast cosim catches RTL bugs introduced by synthesis and scheduling. Skipping software simulation wastes cosim time on bugs that are much faster to fix at the C++ level.
-```
-
----
-
-**See also:** [Common Errors](common-errors.md) | [Deadlocks & Hangs](deadlocks-and-hangs.md)
+`TAPA_CONCURRENCY` controls host workers. It does not change the
+simulator clock. For a stall on an internal RTL channel, inspect the
+[waveform handshakes](deadlocks-and-hangs.md#waveform-debugging-in-fast-cosim).
