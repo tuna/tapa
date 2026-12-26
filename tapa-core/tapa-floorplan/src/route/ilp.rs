@@ -473,15 +473,25 @@ mod tests {
     }
 
     #[test]
-    fn minimax_router_uses_a_detour_around_a_narrow_boundary() {
-        let device = toy_device(5);
-        let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device).expect("routing failed");
-        assert_eq!(
-            routes[0],
-            vec![(0, 0), (0, 1), (1, 1), (1, 0)],
-            "the direct edge is 200% utilized while the detour is 10%",
-        );
+    fn cbc_balances_legal_paths_then_minimizes_their_ranks() {
+        let direct = vec![(0, 0), (1, 0)];
+        let detour = vec![(0, 0), (0, 1), (1, 1), (1, 0)];
+        // Width 10 cannot cross a usable capacity of 4 or 7. At 10 it
+        // fits exactly, but the detour still uses only 10/70 of each edge.
+        // Only equal utilization lets the first candidate break the tie.
+        for (capacity, expected) in [(5, &detour), (10, &detour), (14, &detour), (100, &direct)] {
+            let routes = route_with_cbc(&[across(10)], &toy_device(capacity)).expect("route");
+            assert_eq!(
+                routes.as_slice(),
+                std::slice::from_ref(expected),
+                "capacity {capacity}"
+            );
+        }
+
+        // Equal nets share the load. Two take the zero-ranked direct
+        // path and symmetry puts the higher-ranked detour last.
+        let routes = route_with_cbc(&[across(10); 3], &toy_device(100)).expect("routes");
+        assert_eq!(routes, [direct.clone(), direct, detour]);
     }
 
     #[test]
@@ -533,35 +543,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn equal_utilization_routes_pick_the_first_candidate() {
-        // Direct and detour crossings both top out at 10/70 utilization, so
-        // the primary objective ties; the refinement must pick the first
-        // (direct) candidate deterministically.
-        let device = toy_device(100);
-        let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device).expect("routing failed");
-        assert_eq!(
-            routes[0],
-            vec![(0, 0), (1, 0)],
-            "the lexicographic refinement breaks utilization ties",
-        );
-    }
-
-    #[test]
-    fn bounded_capacity_is_a_hard_constraint_for_cbc() {
-        // Width 10 against a derated capacity of 7 on the only direct hop;
-        // the two-hop detour crosses capacity-70 boundaries instead.
-        let device = toy_device(10);
-        let nets = [across(10)];
-        let routes = route_with_cbc(&nets, &device).expect("routing failed");
-        assert_eq!(
-            routes[0],
-            vec![(0, 0), (0, 1), (1, 1), (1, 0)],
-            "the direct hop is forbidden by its hard capacity row",
-        );
-    }
-
     fn scripted(
         net: RouteNet,
         device: &Device,
@@ -570,37 +551,25 @@ mod tests {
         route_nets(&[net], device, None, answer, &SolveOpts::default())
     }
 
-    fn invalid_solution(capacity: u64, width: u32, answer: &Answer, expected: &str) {
-        let err = scripted(across(width), &toy_device(capacity), answer).expect_err(expected);
-        assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
-        assert!(err.to_string().contains(expected), "got {err}");
-    }
-
     #[test]
-    fn missing_path_selection_is_not_defaulted_to_path_zero() {
-        invalid_solution(100, 1, &Answer::Uniform(0.0), "no path selected");
-    }
-
-    #[test]
-    fn omitted_path_variable_is_rejected() {
-        invalid_solution(100, 1, &Answer::Empty(LpStatus::Optimal), "omitted");
-    }
-
-    #[test]
-    fn fractional_path_selection_is_rejected() {
-        invalid_solution(100, 1, &Answer::Uniform(0.5), "not binary");
-    }
-
-    #[test]
-    fn over_capacity_solution_is_rejected() {
-        // x0 is utilization and x1 the shortest path. The direct
-        // boundary's derated capacity is round(10 * 0.7) = 7.
-        invalid_solution(
-            10,
-            11,
-            &Answer::Select(LpVar(1), 1.1),
-            "exceeding its capacity 7",
-        );
+    fn invalid_path_choices_are_rejected() {
+        // On a bounded device x0 is utilization and x1 is the direct path.
+        for (capacity, width, answer, expected) in [
+            (100, 1, Answer::Empty(LpStatus::Optimal), "omitted"),
+            (100, 1, Answer::Uniform(0.0), "no path selected"),
+            (100, 1, Answer::Uniform(1.0), "more than one path"),
+            (100, 1, Answer::Uniform(0.5), "not binary"),
+            (
+                10,
+                11,
+                Answer::Select(LpVar(1), 1.1),
+                "exceeding its capacity 7",
+            ),
+        ] {
+            let err = scripted(across(width), &toy_device(capacity), &answer).expect_err(expected);
+            assert!(matches!(err, RouteError::InvalidSolution(_)), "got {err}");
+            assert!(err.to_string().contains(expected), "got {err}");
+        }
     }
 
     #[test]
@@ -758,38 +727,6 @@ mod tests {
                 (-2.0, path_vars[1].var(2)),
             ],
             "rank zero is free on both sides, so the row orders the choices",
-        );
-    }
-
-    /// Ordering identical nets removes permutations, not solutions: the router
-    /// still spreads them however it likes, but always reports the one member
-    /// ordering out of the `k!` that are otherwise indistinguishable.
-    #[test]
-    fn symmetry_ordering_canonicalizes_identical_nets_without_losing_answers() {
-        let device = toy_device(100);
-        let net = across(10);
-        let nets = [net, net, net];
-        let routes = route_with_cbc(&nets, &device).expect("routing failed");
-        assert_eq!(routes.len(), 3);
-
-        let candidates = Candidates::new(&nets, &device, None).expect("candidates");
-        let chosen: Vec<usize> = routes
-            .iter()
-            .zip(&candidates.nets)
-            .map(|(route, &(pair, _))| {
-                candidates.paths[pair]
-                    .iter()
-                    .position(|path| &path.cells == route)
-                    .expect("a routed path is one of the net's candidates")
-            })
-            .collect();
-        assert!(
-            chosen.windows(2).all(|pair| pair[0] <= pair[1]),
-            "identical nets must report non-decreasing candidate indices: {chosen:?}",
-        );
-        assert!(
-            chosen.iter().any(|index| *index > 0),
-            "balancing still spreads them across boundaries: {routes:?}",
         );
     }
 }
