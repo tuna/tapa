@@ -1,6 +1,17 @@
+{% block pre_synth -%}
+# TAPA: one generated hook for implementation constraints.
+set tapa_hook_dir [file dirname [file normalize [info script]]]
+# Match slashkit's implementation strategy before installing hooks. Its
+# later assignment of the same strategy then preserves these properties.
+set_property strategy Congestion_SSI_SpreadLogic_high [get_runs impl_1]
+# Register the pre-place script so Vivado executes it in the impl_1 run.
+set tapa_place_hook [file join $tapa_hook_dir {{ self::PLACE_HOOK_NAME }}]
+add_files -fileset utils_1 -norecurse $tapa_place_hook
+set_property STEPS.PLACE_DESIGN.TCL.PRE [list [get_files [file tail $tapa_place_hook]]] [get_runs impl_1]
+{% if !hbm_indices.is_empty() -%}
 # Insert Full AXI register slices on the connected HBM interfaces. Payload,
 # VALID and READY are registered on every channel, preserving AXI semantics.
-set selected [list @TAPA_HBM_INDICES@]
+set selected [list {{ hbm_indices|join(" ") }}]
 set hbm_clock [get_bd_ports static_region_clk]
 if {[llength $hbm_clock] != 1} {error "HBM clock port missing"}
 set hbm_frequency [get_property CONFIG.FREQ_HZ $hbm_clock]
@@ -57,7 +68,7 @@ foreach index $selected {
   set_property -dict [list CONFIG.REG_AW 1 CONFIG.REG_W 1 CONFIG.REG_B 1 CONFIG.REG_AR 1 CONFIG.REG_R 1] $cell
 }
 save_bd_design
-set out [open [file join $tapa_hook_dir hbm-slices.tsv] w]
+set out [open [file join $tapa_hook_dir {{ self::HBM_SLICES }}] w]
 puts $out "port\tslice\tdata_width\tfrequency_hz\tREG_AW\tREG_W\tREG_B\tREG_AR\tREG_R"
 foreach index $selected {
   set cell [get_bd_cells [format tapa_hbm_slice_%02d $index]]
@@ -72,3 +83,38 @@ foreach index $selected {
 }
 close $out
 puts "TAPA V80 inserted [llength $selected] Full HBM register slices"
+{% endif %}{% endblock %}
+
+{% block pre_place -%}
+# Keep the shell-facing HBM bridges next to their fixed NoC terminals.
+set tapa_place_hook_dir [file dirname [file normalize [info script]]]
+set tapa_hbm_bridges [get_cells -quiet -hierarchical -regexp -filter {IS_PRIMITIVE == 0 && NAME =~ "^(.*/)?slash/hbm_sc_[0-9]+$"}]
+if { {{- (!hbm_indices.is_empty()) as u8 }} && ![llength $tapa_hbm_bridges]} {
+  error "TAPA V80 link could not resolve the shell HBM bridges"
+}
+if {[llength $tapa_hbm_bridges]} {
+  set_property USER_SLR_ASSIGNMENT SLR2 $tapa_hbm_bridges
+}
+
+# Check the optimized netlist against the actual RM inventory before placement.
+set tapa_rm_urams [get_cells -quiet -hierarchical -filter {REF_NAME =~ "URAM288*" && IS_PRIMITIVE == 1 && (NAME =~ "*/slash/*" || NAME =~ "slash/*")}]
+set tapa_rm_uram_sites [get_sites -of_objects [get_pblocks pblock_slash] -filter {SITE_TYPE =~ URAM288*}]
+set tapa_rm_uram_used [llength $tapa_rm_urams]
+set tapa_rm_uram_capacity [llength $tapa_rm_uram_sites]
+if {$tapa_rm_uram_used > $tapa_rm_uram_capacity} {
+  error "TAPA V80 RM needs $tapa_rm_uram_used URAM primitives, but the shell exposes $tapa_rm_uram_capacity sites"
+}
+puts "TAPA V80 RM URAM preflight: $tapa_rm_uram_used/$tapa_rm_uram_capacity; [llength $tapa_hbm_bridges] HBM bridges assigned to SLR2"
+
+# Place generated HBM slices and their reset synchronizer with the bridges.
+set tapa_hbm_slices [get_cells -quiet -hierarchical -regexp -filter {IS_PRIMITIVE == 0 && NAME =~ "^(.*/)?slash/tapa_hbm_slice_[0-9]+$"}]
+if {[llength $tapa_hbm_slices]} {
+  set_property USER_SLR_ASSIGNMENT SLR2 $tapa_hbm_slices
+}
+set tapa_hbm_reset [get_cells -quiet -hierarchical -regexp -filter {IS_PRIMITIVE == 0 && NAME =~ "^(.*/)?slash/tapa_hbm_reset$"}]
+if {[llength $tapa_hbm_reset] == 1} {
+  set_property USER_SLR_ASSIGNMENT SLR2 $tapa_hbm_reset
+}
+{% if has_floorplan %}
+source [file join $tapa_place_hook_dir {{ self::FLOORPLAN_XDC_NAME }}]
+{% endif %}{{ self::CONTROL_REPLICATION }}{% endblock %}

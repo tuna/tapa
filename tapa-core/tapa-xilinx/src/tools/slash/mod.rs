@@ -428,13 +428,32 @@ mod tests {
 
     fn assert_registered_placement_hooks(work: &Utf8Path) {
         let hook = fs_err::read_to_string(work.join("tapa_pre_synth.tcl")).expect("hook");
-        assert!(hook.contains("STEPS.PLACE_DESIGN.TCL.PRE"));
+        assert!(hook.contains("strategy Congestion_SSI_SpreadLogic_high"));
         assert!(hook.contains("add_files -fileset utils_1"));
+        assert!(hook.contains("STEPS.PLACE_DESIGN.TCL.PRE"));
+        assert!(hook.contains("[get_files [file tail $tapa_place_hook]]"));
+        assert!(!hook.contains("STEPS.OPT_DESIGN.TCL.PRE"));
+        assert!(!hook.contains("add_files -fileset constrs_1"));
+        assert!(!hook.contains("create_clock"));
+        assert!(!hook.contains("assign_bd_address"));
+        assert!(!hook.contains("020200010000"));
+
         assert!(hook.contains("set selected [list 0 1 2]"));
-        let place_hook =
+        assert!(hook.contains("hbm-slices.tsv"));
+        assert!(hook.contains("axi_register_slice:2.1"));
+
+        let placement =
             fs_err::read_to_string(work.join("tapa_pre_place.tcl")).expect("placement hook");
-        assert!(place_hook.contains("USER_SLR_ASSIGNMENT SLR2"));
-        assert!(place_hook.contains("source [file join $tapa_place_hook_dir floorplan.xdc]"));
+        assert!(placement.contains("source [file join $tapa_place_hook_dir floorplan.xdc]"));
+        assert!(placement.contains("USER_SLR_ASSIGNMENT SLR2"));
+        assert!(placement.contains("tapa_rm_uram_used > $tapa_rm_uram_capacity"));
+        assert!(placement.contains("REF_NAME =~ \"URAM288*\" && IS_PRIMITIVE == 1"));
+        assert!(placement.contains(
+            "filter [get_nets -quiet -hierarchical -top_net_of_hierarchical_group] {TYPE == SIGNAL && FLAT_PIN_COUNT > 128}"
+        ));
+        assert!(placement.contains(hooks::CONTROL_COVERAGE));
+        assert!(placement.contains("FORCE_MAX_FANOUT 64"));
+        assert!(placement.ends_with(include_str!("control_replication.tcl")));
     }
 
     fn service() -> &'static crate::SlashPlatform {
