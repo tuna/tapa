@@ -2,6 +2,7 @@
 
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "clang/AST/Attr.h"
@@ -300,15 +301,15 @@ void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
 
 void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
   // The generated pragmas are ordered by name, the signature by position.
-  std::multimap<std::string, const PortContext::Ring*> rings;
+  std::multimap<std::string_view, const PortContext::Ring*> rings;
   for (const auto& port : ports)
     for (const auto& ring : port.rings) rings.emplace(ring.base, &ring);
   for (const auto& [base, ring] : rings) {
     EmitControl(ring->host, InterfaceLevel::kTop, sink);
     EmitDummyRead(ring->host, sink);
-    for (const auto& output : {ring->kernel, ring->shape}) {
-      EmitControl(output, InterfaceLevel::kTop, sink);
-      sink.Line(output, " = 0;");
+    for (const auto* output : {&ring->kernel, &ring->shape}) {
+      EmitControl(*output, InterfaceLevel::kTop, sink);
+      sink.Line(*output, " = 0;");
     }
     sink.Line("");
   }
@@ -344,22 +345,23 @@ bool Backend::RewriteTaskFunc(const TaskDecl& task, EditSink& edits) const {
   const bool keep =
       target_ == SynthTarget::HLS && level_ == InterfaceLevel::kLower;
   CodeSink sink;
+  sink.Append(keep ? "\n" : "{\n");
   EmitShellPragmas(task, sink);
   for (const auto& port : ports_) {
     EmitPortPreamble(port, sink);
     sink.Line("");
   }
   if (keep) {
-    edits.InsertTextAfterToken(body->getBeginLoc(), "\n" + sink.Str());
+    edits.InsertTextAfterToken(body->getBeginLoc(), sink.Str());
   } else {
     // Upper tasks and black boxes keep only the interface.
-    if (level_ == InterfaceLevel::kTop) EmitRingControls(ports_, sink);
-    std::string shell = "{\n" + sink.Str();
-    if (level_ == InterfaceLevel::kTop)
-      shell +=
-          "#pragma HLS interface s_axilite port = return bundle = control\n";
-    shell += "}\n";
-    edits.ReplaceText(body->getSourceRange(), shell);
+    if (level_ == InterfaceLevel::kTop) {
+      EmitRingControls(ports_, sink);
+      sink.Append(
+          "#pragma HLS interface s_axilite port = return bundle = control\n");
+    }
+    sink.Append("}\n");
+    edits.ReplaceText(body->getSourceRange(), sink.Str());
     if (level_ == InterfaceLevel::kTop) WrapExternC(func, edits);
   }
   if (target_ == SynthTarget::HLS) RemoveInline(func, edits);
@@ -535,7 +537,7 @@ void Backend::EmitShellPragmas(const TaskDecl& task, CodeSink& out) const {
   }
   for (const auto* attr : task.def->specific_attrs<clang::TapaPipelineAttr>())
     out.Pragma({FormatPipeline(*attr)});
-  if (!out.Str().empty()) out.Line("");
+  if (out.HasLines()) out.Line("");
 }
 
 void Backend::LowerRegionAttr(const clang::Attr& attr, const clang::Stmt& body,

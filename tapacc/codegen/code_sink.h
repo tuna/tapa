@@ -14,22 +14,26 @@ class CodeSink {
  public:
   explicit CodeSink(bool indent = false) : indent_(indent) {}
 
+  // Raw delimiters surround the generated lines without affecting indentation.
+  template <typename... Parts>
+  void Append(const Parts&... parts) {
+    ((code_ += parts), ...);
+  }
+
   template <typename... Parts>
   void Line(const Parts&... parts) {
     if (started_) code_ += '\n';
     started_ = true;
     if (indent_) code_ += "  ";
-    ((code_ += parts), ...);
+    Append(parts...);
   }
 
   void Pragma(std::initializer_list<llvm::StringRef> parts) {
     Line("#pragma");
-    for (auto part : parts) {
-      code_ += ' ';
-      code_ += part;
-    }
+    for (auto part : parts) Append(' ', part);
   }
 
+  bool HasLines() const { return started_; }
   const std::string& Str() const { return code_; }
 
  private:

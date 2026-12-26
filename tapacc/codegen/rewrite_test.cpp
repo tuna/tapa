@@ -617,10 +617,9 @@ void Leaf(tapa::async_mmap<int>& mem) {}
 void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
 )tapa",
                                         "Forward");
-  EXPECT_THAT(forwarded, HasSubstr("void Forward(uint64_t addr_offset)"));
-  EXPECT_THAT(
-      forwarded,
-      HasSubstr("#pragma HLS interface ap_none port = addr_offset register"));
+  EXPECT_THAT(forwarded, HasSubstr("void Forward(uint64_t addr_offset) {\n"
+                                   "#pragma HLS interface ap_none port = "
+                                   "addr_offset register\n"));
   EXPECT_THAT(forwarded,
               HasSubstr("reinterpret_cast<volatile uint8_t&>(addr_offset)"));
   // Only the leaf's data FIFOs, including its peek copy, must preserve

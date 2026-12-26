@@ -1,7 +1,6 @@
 #include "emit.h"
 
 #include <algorithm>
-#include <set>
 #include <string>
 
 #include "clang/AST/DeclTemplate.h"
@@ -10,6 +9,7 @@
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
@@ -127,7 +127,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const auto name_of = [decl](const PortContext& p) {
     return decl ? p.param->getNameAsString() : p.formal.name;
   };
-  std::set<std::string> taken;
+  llvm::StringSet<> taken;
   const bool upper = task.signature.level == TaskLevel::kUpper;
   for (const auto* param : params) {
     const auto& formal = task.signature.Parameter(param);
