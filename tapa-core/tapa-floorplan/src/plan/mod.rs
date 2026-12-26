@@ -312,7 +312,7 @@ pub fn render_xdc_with_top(
 mod tests {
     use super::*;
     use crate::device::select_device;
-    use crate::graph::fixtures;
+    use crate::graph::fixtures::{self, logic_area};
     use crate::partition::ilp::IlpError;
     use crate::pipeline::plan::PipelineError;
     use crate::solver::SolverError;
@@ -371,13 +371,7 @@ mod tests {
         // Two tasks whose LUTs together exceed one u280 slot's derated
         // capacity (2 * 120000 > 220800 * 0.7) must split into adjacent slots,
         // so their connecting stream crosses one boundary.
-        let result = vadd_plan(
-            Target::XilinxVitis,
-            Some(Area {
-                lut: 120_000,
-                ..Area::default()
-            }),
-        );
+        let result = vadd_plan(Target::XilinxVitis, Some(logic_area(120_000, 0)));
         assert!(
             result
                 .regions
@@ -585,14 +579,11 @@ mod tests {
     #[test]
     fn control_anchor_prefers_exact_shell_location_and_rejects_ambiguity() {
         let device = select_device("u280").expect("u280");
+        let s_axi = ControlInterface {
+            has_s_axi_control: true,
+        };
         assert_eq!(
-            select_control_anchor(
-                &device,
-                ControlInterface {
-                    has_s_axi_control: true,
-                }
-            )
-            .expect("S-AXI anchor"),
+            select_control_anchor(&device, s_axi).expect("S-AXI anchor"),
             Some("S_AXI_CONTROL")
         );
         assert_eq!(
@@ -611,13 +602,8 @@ mod tests {
 
         let mut ambiguous = device;
         ambiguous.slots[0].tags.push("S_AXI_CONTROL".to_string());
-        let error = select_control_anchor(
-            &ambiguous,
-            ControlInterface {
-                has_s_axi_control: true,
-            },
-        )
-        .expect_err("ambiguous anchor must fail");
+        let error =
+            select_control_anchor(&ambiguous, s_axi).expect_err("ambiguous anchor must fail");
         assert!(matches!(
             error,
             PlanError::ControlTag {
@@ -668,10 +654,6 @@ mod tests {
     #[test]
     fn devices_without_exact_bank_tags_reject_memory_inputs_before_solving() {
         let state = state_for(fixtures::design("T", &[]), Target::XilinxVitis);
-        let mut interface = fixtures::mmap_interface();
-        interface.endpoint.port = "mem".into();
-        interface.bank = MemoryBank::Ddr { index: Some(0) };
-
         for (part, modeled) in [
             ("xcu250-figd2104-2L-e", "DDR[0]"),
             ("xcu280-fsvh2892-2L-e", "DDR[0]"),
@@ -681,24 +663,21 @@ mod tests {
             state.flow.part_num = Some(part.to_string());
             // Exact bank locations are only valid for the platform the table
             // was measured on, so the platform check runs first.
-            state.flow.platform = crate::device::select_device(part)
-                .expect("known part")
-                .platform_name
-                .clone();
+            state.flow.platform = select_device(part).expect("known part").platform_name;
+            let plan_bank = |bank| {
+                let mut interface = fixtures::mmap_interface();
+                interface.endpoint.port = "mem".into();
+                interface.bank = bank;
+                let inputs = PlanInputs {
+                    memory: vec![interface],
+                    ..PlanInputs::default()
+                };
+                plan_with_inputs(&state, &PlanOptions::default(), &inputs)
+            };
             // An index no device models — a typo in the connectivity file —
             // must be caught before CBC is handed an unsolvable problem.
-            let mut unmodeled = interface.clone();
-            unmodeled.bank = MemoryBank::Ddr { index: Some(99) };
-            let error = plan_with_inputs(
-                &state,
-                &PlanOptions::default(),
-                &PlanInputs {
-                    memory: vec![unmodeled],
-                    control: None,
-                    projection: None,
-                },
-            )
-            .expect_err("an unmodeled bank must fail before CBC");
+            let error = plan_bank(MemoryBank::Ddr { index: Some(99) })
+                .expect_err("an unmodeled bank must fail before CBC");
             assert!(
                 matches!(error, PlanError::BankTag { matches: 0, .. }),
                 "{part}: expected a bank-tag error, got {error:?}"
@@ -706,18 +685,8 @@ mod tests {
 
             // A bank the table models must get past the bank check (the call
             // still fails later on this stub graph).
-            let mut modeled_interface = interface.clone();
-            modeled_interface.bank = modeled.parse().expect("memory tag");
-            let error = plan_with_inputs(
-                &state,
-                &PlanOptions::default(),
-                &PlanInputs {
-                    memory: vec![modeled_interface],
-                    control: None,
-                    projection: None,
-                },
-            )
-            .expect_err("the stub graph cannot be planned");
+            let error = plan_bank(modeled.parse().expect("memory tag"))
+                .expect_err("the stub graph cannot be planned");
             assert!(
                 !matches!(error, PlanError::BankTag { .. }),
                 "{part}: {modeled} must resolve, got {error:?}"
@@ -729,12 +698,7 @@ mod tests {
         size: u64,
         calls: impl IntoIterator<Item = fixtures::ReaderCall<N>>,
     ) -> FloorplanResult {
-        let area = Area {
-            lut: size,
-            ff: size,
-            ..Area::default()
-        };
-        let (graph, memory) = fixtures::readers(area, calls);
+        let (graph, memory) = fixtures::readers(logic_area(size, size), calls);
         let mut state = state_for(graph, Target::XilinxVitis);
         state.flow.part_num = Some("xcvc1902-vsva2197-2MP-e-S".into());
         state.flow.platform = Some("xilinx_vck190_base_202410_1".into());

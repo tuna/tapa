@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select::select_device;
-use crate::graph::fixtures::{design, stream_graph, vadd_graph};
+use crate::graph::fixtures::{design, logic_area, stream_graph, vadd_graph};
 use crate::partition::cut::find_cuts_for_regions;
 use crate::solver::fixtures::{solution, uniform};
 use crate::solver::model::ConstraintDef;
@@ -173,28 +173,14 @@ fn parallel_floor_graph(stream_count: usize) -> FloorGraph {
     )
 }
 
-fn single_task_floor_graph(lut: u64) -> FloorGraph {
-    single_task_floor_graph_with_area(Area {
-        lut,
-        ..Area::default()
-    })
-}
-
-fn single_task_floor_graph_with_area(area: Area) -> FloorGraph {
+fn single_task_floor_graph(area: Area) -> FloorGraph {
     let graph = design("Top", &[("A", area)]);
     graph.validate().expect("single task graph");
     let flat = tapa_ir::flatten(&graph).expect("flatten");
     FloorGraph::build(&flat).expect("floor graph")
 }
 
-fn one_slot_device(lut: u64) -> Device {
-    one_slot_device_with_area(Area {
-        lut,
-        ..Area::default()
-    })
-}
-
-fn one_slot_device_with_area(area: Area) -> Device {
+fn one_slot_device(area: Area) -> Device {
     let mut device = test_grid("one-slot", 1, 1);
     device.part_num = "xcone".into();
     device.slots[0].area = area;
@@ -517,7 +503,7 @@ fn multilevel_refinement_preserves_the_selected_parent_row() {
 
 #[test]
 fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
-    let graph = single_task_floor_graph_with_area(Area {
+    let graph = single_task_floor_graph(Area {
         bram_18k: 75,
         ..Area::default()
     });
@@ -701,11 +687,11 @@ fn exact_flat_candidates_keep_one_resource_cap() {
 
 #[test]
 fn exact_multilevel_candidate_filter_honors_block_overrides() {
-    let graph = single_task_floor_graph_with_area(Area {
+    let graph = single_task_floor_graph(Area {
         bram_18k: 75,
         ..Area::default()
     });
-    let mut device = one_slot_device(1_000);
+    let mut device = one_slot_device(logic_area(1_000, 0));
     device.slots[0].area.bram_18k = 100;
 
     place(&graph, &device, MultiLevel, WITH_MARGIN, &first())
@@ -812,7 +798,7 @@ fn require_usage(
 /// and refining only the rung it settles on.
 #[test]
 fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
-    let device = one_slot_device(1000);
+    let device = one_slot_device(logic_area(1_000, 0));
     let ladder = usage_ladder(DEFAULT_USAGE_LIMIT, MAX_USAGE_LIMIT);
     assert_eq!(ladder.len(), 14, "0.70 to 0.95 in 0.02 steps, ceiling last");
     assert_eq!(ladder[0].to_bits(), DEFAULT_USAGE_LIMIT.to_bits());
@@ -821,7 +807,7 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
     for rung in [0, 1, 10, 13] {
         let solver = require_usage(&device, ladder[rung]);
         let result = place(
-            &single_task_floor_graph(1),
+            &single_task_floor_graph(logic_area(1, 0)),
             &device,
             Flat,
             ORDINARY,
@@ -911,9 +897,10 @@ fn area_limited_empty_domain_retries_through_the_usage_ceiling() {
     // The first case becomes legal on the regular 0.72 step. The second
     // remains illegal at 0.94 and verifies that the exact 0.95 ceiling is
     // attempted instead of being skipped by a 0.02 increment.
+    let device = one_slot_device(logic_area(1_000, 0));
     for lut in [719, 949] {
-        let graph = single_task_floor_graph(lut);
-        let result = place(&graph, &one_slot_device(1000), Flat, ORDINARY, &first())
+        let graph = single_task_floor_graph(logic_area(lut, 0));
+        let result = place(&graph, &device, Flat, ORDINARY, &first())
             .expect("area-only domain failure should retry");
         assert_eq!(result.regions.first(), Some(&(0, 0)));
     }
@@ -960,11 +947,7 @@ fn infeasible_placement_names_the_oversubscribed_resource() {
     let graph = vadd_floor_graph();
     // vadd asks for 216 LUT and 273 FF. Ample FF, so only LUT can bind:
     // derating 200 by the 0.95 ceiling leaves 190.
-    let device = one_slot_device_with_area(Area {
-        lut: 200,
-        ff: 100_000,
-        ..Area::default()
-    });
+    let device = one_slot_device(logic_area(200, 100_000));
     let error = place(
         &graph,
         &device,
@@ -989,11 +972,7 @@ fn infeasible_placement_names_the_oversubscribed_resource() {
 fn infeasible_placement_without_an_oversubscribed_resource_says_so() {
     let error = place(
         &vadd_floor_graph(),
-        &one_slot_device_with_area(Area {
-            lut: 100_000,
-            ff: 100_000,
-            ..Area::default()
-        }),
+        &one_slot_device(logic_area(100_000, 100_000)),
         Flat,
         ORDINARY,
         &respond(|_, _| LpStatus::Infeasible),
@@ -1012,8 +991,8 @@ fn zero_area_vertex_fits_a_zero_derated_slot() {
     // A radically small usage limit floors every scaled slot resource to
     // zero; a resource-free vertex still fits (0 <= 0) and must not be
     // rejected as candidate-less.
-    let graph = single_task_floor_graph(0);
-    let device = one_slot_device(1000);
+    let graph = single_task_floor_graph(Area::default());
+    let device = one_slot_device(logic_area(1_000, 0));
     let assignment = place(&graph, &device, Flat, fixed(1e-12), &first())
         .expect("the fitting check alone decides a zero-area vertex");
     assert_eq!(assignment.regions.len(), 1);
@@ -1025,7 +1004,7 @@ fn zero_area_vertex_fits_a_zero_derated_slot() {
 /// `USER_SLR_ASSIGNMENT SLR0` outside `pblock_slash`.
 #[test]
 fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
-    let graph = single_task_floor_graph(0);
+    let graph = single_task_floor_graph(Area::default());
     let device = select_device("v80").expect("v80 service");
     assert_eq!(device.slot(0, 0).expect("SLR0").area, Area::default());
     for strategy in [Flat, MultiLevel] {
@@ -1037,8 +1016,8 @@ fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
 
 #[test]
 fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
-    let graph = single_task_floor_graph(1);
-    let device = one_slot_device(1000);
+    let graph = single_task_floor_graph(logic_area(1, 0));
+    let device = one_slot_device(logic_area(1_000, 0));
     let solver = first();
     place(&graph, &device, Flat, fixed(1.0), &solver).expect("floorplan");
 
@@ -1069,7 +1048,7 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
 #[test]
 fn permanent_anchor_conflict_does_not_retry_or_solve() {
     let graph = mmap_floor_graph();
-    let device = one_slot_device(1000);
+    let device = one_slot_device(logic_area(1_000, 0));
     let solver = respond(|_, _| LpStatus::Infeasible);
 
     assert!(matches!(

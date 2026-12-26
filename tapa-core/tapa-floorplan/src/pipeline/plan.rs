@@ -413,7 +413,7 @@ mod tests {
     use super::*;
     use crate::device::model::Resource;
     use crate::device::select::select_device;
-    use crate::graph::fixtures::{mmap_graph, mmap_interface, stream_graph};
+    use crate::graph::fixtures::{logic_area, mmap_graph, mmap_interface, stream_graph};
     use tapa_ir::{floorplanned_fifo_storage_depth, global_controller_instance_name};
 
     fn scaled_area(area: Area, limit: f64) -> Area {
@@ -629,35 +629,20 @@ mod tests {
         let realized = realize_slot_usage(
             &graph,
             &regions,
-            &BTreeMap::from([(
-                (1, 0),
-                Area {
-                    lut: 10,
-                    ff: 20,
-                    ..Area::default()
-                },
-            )]),
+            &BTreeMap::from([((1, 0), logic_area(10, 20))]),
             &[route],
         )
         .expect("account AXI pipeline");
         assert_eq!(
             realized[&(0, 0)],
-            Area {
-                lut: 1,
-                ff: 38,
-                ..Area::default()
-            },
+            logic_area(1, 38),
             "the bank-side read-data Head is charged at the route source"
         );
         assert_eq!(
             realized[&(1, 0)],
-            Area {
-                lut: 10,
-                ff: 20,
-                ..Area::default()
-            }
-            .checked_add(fifo_area(36, 8))
-            .expect("area fits"),
+            logic_area(10, 20)
+                .checked_add(fifo_area(36, 8))
+                .expect("area fits"),
             "the child-side read-data Tail carries the two-entry AXI buffer plus grace"
         );
     }
@@ -673,14 +658,14 @@ mod tests {
             launch.routed(),
             RoutedChannel::Control {
                 instance: "worker#0".to_string(),
-                channel: tapa_ir::ControlChannel::Launch,
+                channel: ControlChannel::Launch,
             }
         );
         assert_eq!(
             reset.map(|edge| Channel::Control(edge).routed()),
             Some(RoutedChannel::Control {
                 instance: "worker#0".to_string(),
-                channel: tapa_ir::ControlChannel::Reset,
+                channel: ControlChannel::Reset,
             })
         );
         assert_eq!((nets[0].src, nets[0].dst), ((0, 0), (0, 2)));
@@ -717,13 +702,7 @@ mod tests {
     fn register_budgets_leave_a_slot_what_placement_did_not_take() {
         let device = select_device("u280").expect("u280");
         let capacity = scaled_area(device.slot(0, 1).expect("slot").area, 0.7).ff;
-        let baseline = BTreeMap::from([(
-            (0, 1),
-            Area {
-                ff: capacity - 100,
-                ..Area::default()
-            },
-        )]);
+        let baseline = BTreeMap::from([((0, 1), logic_area(0, capacity - 100))]);
 
         let budgets = register_budgets(&baseline, &device, 0.7);
 
@@ -739,13 +718,7 @@ mod tests {
             "every slot gets a budget"
         );
 
-        let overfull = BTreeMap::from([(
-            (0, 1),
-            Area {
-                ff: capacity + 1,
-                ..Area::default()
-            },
-        )]);
+        let overfull = BTreeMap::from([((0, 1), logic_area(0, capacity + 1))]);
         assert_eq!(
             register_budgets(&overfull, &device, 0.7)[&(0, 1)],
             0,
@@ -788,23 +761,19 @@ mod tests {
         let source = (0, 0);
         let body = (0, 1);
         let destination = (0, 2);
-        let control_route = |channel, reverse: bool| PipelineRoute {
+        let control_route = |channel, route| PipelineRoute {
             channel: RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel,
             },
-            route: if reverse {
-                vec![(0, 2), (0, 1), (0, 0)]
-            } else {
-                vec![(0, 0), (0, 1), (0, 2)]
-            },
+            route,
             scheme: PipelineScheme::Single,
-            reg_regions: vec![(0, 1)],
+            reg_regions: vec![body],
         };
         let routes = [
-            control_route(tapa_ir::ControlChannel::Launch, false),
-            control_route(tapa_ir::ControlChannel::Reset, false),
-            control_route(tapa_ir::ControlChannel::Completion, true),
+            control_route(ControlChannel::Launch, vec![source, body, destination]),
+            control_route(ControlChannel::Reset, vec![source, body, destination]),
+            control_route(ControlChannel::Completion, vec![destination, body, source]),
         ];
         let realized = realize_slot_usage(
             &graph,
@@ -816,10 +785,7 @@ mod tests {
         for region in [&source, &body, &destination] {
             assert_eq!(
                 realized[region],
-                Area {
-                    ff: 36,
-                    ..Area::default()
-                },
+                logic_area(0, 36),
                 "34 launch + reset + completion registers in {region:?}"
             );
         }
@@ -833,25 +799,13 @@ mod tests {
 
     #[test]
     fn realized_usage_replaces_fifo_and_places_pipeline_registers() {
-        let graph = one_stream_graph(
-            120,
-            Area {
-                lut: 10,
-                ff: 20,
-                ..Area::default()
-            },
-            Area {
-                lut: 50,
-                ff: 60,
-                ..Area::default()
-            },
-        );
+        let graph = one_stream_graph(120, logic_area(10, 20), logic_area(50, 60));
         let source = (0, 0);
         let body = (0, 1);
         let destination = (0, 2);
         let regions = stream_regions(&graph, destination);
         let baseline = baseline_usage(&graph, &regions);
-        let route = stream_route(&[(0, 0), (0, 1), (0, 2)], &[(0, 1)]);
+        let route = stream_route(&[source, body, destination], &[body]);
 
         let realized =
             realize_slot_usage(&graph, &regions, &baseline, &[route]).expect("realized usage");
@@ -867,20 +821,10 @@ mod tests {
         );
         assert_eq!(
             realized[&source],
-            Area {
-                lut: 11,
-                ff: 55,
-                ..Area::default()
-            },
+            logic_area(11, 55),
             "source task plus one Head gate and 35 Head registers"
         );
-        assert_eq!(
-            realized[&body],
-            Area {
-                ff: 35,
-                ..Area::default()
-            }
-        );
+        assert_eq!(realized[&body], logic_area(0, 35));
         assert_eq!(
             realized[&destination],
             Area {
@@ -1012,14 +956,7 @@ mod tests {
             &[stream_route(&[(0, 0), (1, 0)], &[])],
         )
         .expect("crossing usage");
-        assert_eq!(
-            realized[&source],
-            Area {
-                lut: 1,
-                ff: 35,
-                ..Area::default()
-            },
-        );
+        assert_eq!(realized[&source], logic_area(1, 35));
         assert_eq!(
             realized[&destination],
             fifo_area(33, 22),

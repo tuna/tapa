@@ -76,17 +76,23 @@ pub fn connect(
     );
 }
 
+pub fn logic_area(lut: u64, ff: u64) -> Area {
+    Area {
+        lut,
+        ff,
+        ..Area::default()
+    }
+}
+
 pub fn vadd_graph() -> TaskGraph {
     vadd_with_fifo("fifo")
 }
 
 pub fn vadd_with_fifo(fifo: &str) -> TaskGraph {
-    let area = |lut, ff| Area {
-        lut,
-        ff,
-        ..Area::default()
-    };
-    let mut graph = design("VecAdd", &[("A", area(100, 200)), ("B", area(50, 60))]);
+    let mut graph = design(
+        "VecAdd",
+        &[("A", logic_area(100, 200)), ("B", logic_area(50, 60))],
+    );
     connect(&mut graph, fifo, ("A", "out"), ("B", "in"), 32, 2);
     graph.validate().expect("vadd graph");
     graph
@@ -135,12 +141,11 @@ pub fn readers<const N: usize>(
 }
 
 pub fn mmap_graph() -> TaskGraph {
-    let area = Area {
-        lut: 10,
-        ff: 20,
-        ..Area::default()
-    };
-    readers(area, [("Reader", [("data", "mem".into(), "HBM[0]")])]).0
+    readers(
+        logic_area(10, 20),
+        [("Reader", [("data", "mem".into(), "HBM[0]")])],
+    )
+    .0
 }
 
 pub fn mmap_interface() -> MemoryInterface {
