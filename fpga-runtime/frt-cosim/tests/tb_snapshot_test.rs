@@ -168,7 +168,8 @@ fn verilator_hls_tb_snapshot() {
     tb.require("tapa_stream_try_read");
     tb.require("tapa_stream_try_write");
     tb.require("tapa_stream_can_write");
-    tb.require("m_axi_a_ARADDR");
+    tb.require("dut->BUS##_ARADDR");
+    tb.require("TAPA_COSIM_PINS(m_axi_a)");
     tb.require("for (uint64_t cycle = 0;; ++cycle)");
     assert!(!tb.contains("kTimeoutCycles"));
     assert!(!tb.contains("simulation timeout"));
@@ -349,8 +350,9 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
         .unwrap()
     };
     let sv = render_sv(&spec);
-    assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
-    assert_eq!(cpp.matches("dut->m_axi_gmem_ARADDR").count(), 1);
+    assert_eq!(sv.matches("`TAPA_COSIM_CONNECT(m_axi_gmem, a)").count(), 1);
+    sv.require(".BUS``_ARADDR(m_axi_``ARG``_ARADDR)");
+    assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
     cpp.require("static MemRegion mem_a(0x0000000000002000ULL);");
     cpp.require("static MemRegion mem_result(0x0000000000001000ULL);");
     cpp.require("static MemRegion* const regions[] = {\n    &mem_result,\n    &mem_a,");
@@ -363,7 +365,7 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     // Direct addresses also belong to the arguments, even on one bus.
     spec.mode = Mode::Hls;
     let sv = render_sv(&spec);
-    assert_eq!(sv.matches(".m_axi_gmem_ARADDR(").count(), 1);
+    assert_eq!(sv.matches("`TAPA_COSIM_CONNECT(m_axi_gmem, a)").count(), 1);
     sv.require(".a_offset(64'h0000000000002000)");
     sv.require(".result_offset(64'h0000000000001000)");
 }

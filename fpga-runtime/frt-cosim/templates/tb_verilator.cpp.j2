@@ -187,6 +187,9 @@ static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
   return {port, bus_bytes, memory, pins...};
 }
 
+#define TAPA_COSIM_PINS(BUS) \
+{% for pin in self::axi_signals() %}  dut->BUS##{{ pin.suffix }}{% if !loop.last %}, \{% endif %}
+{% endfor %}
 {% for bus in buses %}{% let arg = bus.port %}
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
 {% endfor %}
@@ -196,11 +199,13 @@ static auto& axi_bus_{{ arg.ident }}() {
 {% endfor %}  };
   static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
       [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
-{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
-{% endfor %}  );
+{% if backend.plain_axi(arg.axi) %}      TAPA_COSIM_PINS({{ arg.axi }})
+{% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
+{% endfor %}{% endif %}  );
   return bus;
 }
 {% endfor %}
+#undef TAPA_COSIM_PINS
 {% endif %}
 
 static bool kernel_done = false;

@@ -2,7 +2,7 @@ use super::Backend;
 use std::borrow::Cow;
 use tapa_ir::port::is_ascii_identifier;
 
-impl<'a> Backend<'a> {
+impl Backend<'_> {
     /// Render the host's UTF-8 lookup key independently of the physical pin.
     /// `XSim` sign-extends high bytes in string literals, even with escapes.
     /// In C++ a three-digit octal escape ends before any following digit.
@@ -65,18 +65,14 @@ impl<'a> Backend<'a> {
         }
     }
 
-    // AXI suffixes are bare. Only escaped names and header overrides
-    // require spelling the entire pin before writing it to the template.
-    pub(super) fn signal(self, name: &'a str, suffix: &'a str) -> impl std::fmt::Display + 'a {
-        std::fmt::from_fn(move |f| {
-            if is_ascii_identifier(name)
-                && !matches!(self, Self::Verilator(pins, _) if !pins.is_empty())
-            {
-                write!(f, "{name}{suffix}")
-            } else {
-                f.write_str(&self.port([name, suffix].concat()))
-            }
-        })
+    // Only a bare prefix can be pasted to every AXI suffix. A Verilator
+    // header can override individual members even on a bare bus.
+    pub(super) fn plain_axi(self, name: &str) -> bool {
+        is_ascii_identifier(name) && !matches!(self, Self::Verilator(pins, _) if !pins.is_empty())
+    }
+
+    pub(super) fn signal(self, name: &str, suffix: &str) -> String {
+        self.port([name, suffix].concat())
     }
 }
 

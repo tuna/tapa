@@ -85,10 +85,12 @@ mod tests {
         };
         let scalar = ArgKind::Scalar { width: 32 };
         let args = vec![
-            ArgSpec::new(0, "chan[0]".into(), memory),
+            ArgSpec::new(0, "chan[0]".into(), memory.clone()),
             ArgSpec::new(1, "class".into(), scalar.clone()),
             ArgSpec::new(2, "a.b".into(), scalar.clone()),
             ArgSpec::new(3, "a_b".into(), scalar),
+            // Bare bus names can include a Verilator escape too.
+            ArgSpec::new(4, "a__0".into(), memory),
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &HashMap::new())
@@ -97,7 +99,8 @@ mod tests {
                 VL_IN64(&chan__05b0__05d_offset,63,0);
                 VL_IN(&__SYM__class,31,0);
                 VL_IN(&a__02eb,31,0);
-                VL_IN(&a_b,31,0);",
+                VL_IN(&a_b,31,0);
+                VL_IN64(&m_axi_a___05F0_ARADDR,63,0);",
             )
             .unwrap()
             .expect("renamed members");
@@ -107,6 +110,7 @@ mod tests {
             "__SYM__class",
             "a__02eb",
             "a_b",
+            "m_axi_a___05F0_ARADDR",
         ] {
             assert!(tb.contains(&format!("dut->{pin}")), "missing {pin}");
         }

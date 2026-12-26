@@ -141,7 +141,7 @@ fn hls_memory_signals_follow_the_top_task_level() {
         let tb = VerilatorTbGenerator::new(&spec, &bases, &HashMap::new())
             .render_tb()
             .unwrap();
-        assert!(tb.contains(&format!("dut->{bus}_ARADDR")));
+        assert_eq!(tb.matches(&format!("TAPA_COSIM_PINS({bus})")).count(), 1);
         assert!(tb.contains(&format!("dut->{address} = 0x0000000000001234ULL;")));
         assert!(tb.contains(r#"mem_MEM.attach("MEM")"#));
     }
