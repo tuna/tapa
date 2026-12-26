@@ -102,6 +102,7 @@ struct WirePrefixes {
     child: String,
     control: String,
     axi: String,
+    reserved_axi: HashSet<String>,
     plios: BTreeMap<String, PrivatePlio>,
 }
 
@@ -116,13 +117,17 @@ fn wire_prefixes(
     mut bases: Vec<String>,
     axis: Option<&BTreeMap<&str, FifoBindings<'_>>>,
 ) -> WirePrefixes {
+    fn pins(module: Option<&VerilogModule>) -> impl Iterator<Item = &str> {
+        module.into_iter().flat_map(VerilogModule::declared_names)
+    }
+    let reserved_axi =
+        m_axi::reserved_names(task, pins(module).chain(bases.iter().map(String::as_str)));
     // Only names containing "__" can start with a private stem or a "child__" base.
     let ports = task.ports.iter().map(|port| &port.name);
-    let fixed_pins = module.into_iter().flat_map(VerilogModule::declared_names);
     let fixed: Vec<_> = ports
         .chain(task.fifos.keys())
         .map(|n| rtl_array_name(n))
-        .chain(fixed_pins.map(Cow::Borrowed))
+        .chain(pins(module).map(Cow::Borrowed))
         .filter(|name| name.contains("__"))
         .collect();
     let names = fixed
@@ -198,6 +203,7 @@ fn wire_prefixes(
         child,
         control,
         axi,
+        reserved_axi,
         plios,
     }
 }
@@ -303,7 +309,7 @@ pub fn instrument_task(
         &ring_channels,
     )?;
     if let Some(mut pins) = pins {
-        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source)?;
+        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires.reserved_axi)?;
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
         }

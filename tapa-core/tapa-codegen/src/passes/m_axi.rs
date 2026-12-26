@@ -1,6 +1,6 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use super::ModulePorts;
@@ -94,9 +94,45 @@ pub(crate) fn wire_prefix(name: &str) -> String {
     format!("{M_AXI_PREFIX}{}", rtl_array_name(name))
 }
 
-/// Internal wire prefix for a crossbar slave-side child connection.
-pub(super) fn crossbar_slave_prefix(arg_name: &str, slave_idx: usize) -> String {
-    format!("{}_s{slave_idx}", wire_prefix(arg_name))
+/// Public masters, existing AXI pins and user instances take precedence
+/// over private crossbar slaves and their bridges. Numbered masters end
+/// in `_<index>`, never `_s<index>`.
+pub(super) fn reserved_names<'a>(
+    task: &tapa_ir::Task,
+    fixed: impl Iterator<Item = &'a str>,
+) -> HashSet<String> {
+    let masters = task
+        .ports
+        .iter()
+        .filter(|p| {
+            p.name.contains("_s")
+                && (p.ring.is_some() || p.cat.is_mmap_like() && p.chan_count.is_none())
+        })
+        .map(|p| wire_prefix(&p.name));
+    // One occupied pin moves the full bus. A bridge-only conflict moves
+    // just that private instance when a FIFO bridge is actually emitted.
+    let occupied = fixed.filter(|name| name.contains("_s")).filter_map(|name| {
+        if name.trim_end_matches("_tapa").ends_with("__m_axi") {
+            return Some(name);
+        }
+        name.strip_prefix(M_AXI_PREFIX)?;
+        tapa_protocol::m_axi_compact_suffixes().find_map(|suffix| name.strip_suffix(suffix))
+    });
+    masters.chain(occupied.map(str::to_owned)).collect()
+}
+
+pub(super) fn private_name(mut name: String, reserved: &HashSet<String>) -> String {
+    while reserved.contains(&name) {
+        name.push_str("_tapa");
+    }
+    name
+}
+
+pub(super) fn crossbar_slave_prefix(arg: &str, idx: usize, reserved: &HashSet<String>) -> String {
+    private_name(
+        format!("{M_AXI_PREFIX}{}_s{idx}", rtl_array_name(arg)),
+        reserved,
+    )
 }
 
 /// Resolve each bus once for master, crossbar and child wiring. The catalog
@@ -205,6 +241,7 @@ fn add_crossbar(
     conn: &MMapConnection,
     masters: &[String],
     controls: Option<&ModulePorts<'_>>,
+    reserved: &HashSet<String>,
 ) -> Result<(), BuilderError> {
     let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
     let mut core = ModuleInstance::new("axi_crossbar", name).with_params(crossbar_parameters(conn));
@@ -219,7 +256,7 @@ fn add_crossbar(
     let slaves = conn
         .slaves()
         .enumerate()
-        .map(|(i, _)| crossbar_slave_prefix(&conn.arg_name, i))
+        .map(|(i, _)| crossbar_slave_prefix(&conn.arg_name, i, reserved))
         .collect::<Vec<_>>();
     crossbar_side(&mut core, &slaves, false, |prefix, port| {
         let wire = format!("{prefix}{}", port.suffix);
@@ -351,6 +388,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     module: &mut Declarations<'_>,
     mmap_conns: &BTreeMap<String, MMapConnection>,
     controls: Option<&ModulePorts<'_>>,
+    reserved: &HashSet<String>,
 ) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
         let masters = master_ports(conn).collect::<Vec<_>>();
@@ -361,7 +399,7 @@ pub(crate) fn add_m_axi_and_crossbars(
             tie_optional_address_ports(module, port);
         }
         if conn.needs_crossbar() {
-            add_crossbar(module, conn, &masters, controls)?;
+            add_crossbar(module, conn, &masters, controls, reserved)?;
         }
     }
     Ok(())
@@ -400,7 +438,8 @@ mod tests {
     fn check_crossbar(conn: &MMapConnection, expected: &[&str]) -> String {
         let mut module = empty_module();
         let masters = master_ports(conn).collect::<Vec<_>>();
-        add_crossbar(&mut module.declarations(), conn, &masters, None).unwrap();
+        let reserved = HashSet::new();
+        add_crossbar(&mut module.declarations(), conn, &masters, None, &reserved).unwrap();
         let text = module.emit().unwrap();
         for field in expected {
             assert!(text.contains(field), "{field} missing from {text}");

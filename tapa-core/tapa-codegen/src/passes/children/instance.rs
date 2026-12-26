@@ -1,7 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
 use tapa_ir::Arg;
@@ -23,6 +23,7 @@ use crate::state::ModulePorts;
 /// validated M-AXI connection. Only shared buses need ID adaptation.
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
+    reserved: &'a HashSet<String>,
     interface: String,
     prefix: String,
     data_width: u32,
@@ -32,6 +33,7 @@ pub(super) struct ChildMmap<'a> {
 pub(super) fn child_memory_lanes<'a, 'rtl>(
     (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
+    reserved: &'a HashSet<String>,
     child: Option<&'a ModulePorts<'rtl>>,
 ) -> impl Iterator<Item = ChildMmap<'a>> + use<'a, 'rtl> {
     let parent = conn.arg_name.as_str();
@@ -42,9 +44,10 @@ pub(super) fn child_memory_lanes<'a, 'rtl>(
         .zip(crate::rtl_state::child_memory_channels(slave.channels))
         .map(move |(index, channel)| ChildMmap {
             parent,
+            reserved,
             interface: child_memory_interface(child, &slave.port, channel),
             prefix: if shared_ids.is_some() {
-                m_axi::crossbar_slave_prefix(parent, index)
+                m_axi::crossbar_slave_prefix(parent, index, reserved)
             } else {
                 direct.map_or_else(|| m_axi::wire_prefix(parent), str::to_owned)
             },
@@ -224,11 +227,15 @@ impl ChildMmap<'_> {
                         .map_or((self.parent, tapa_protocol::AXI_ID_WIDTH), |(wire, _)| {
                             (base, wire)
                         });
+                    let mut name = tapa_ir::async_mmap_bridge_instance_name(bus);
+                    if self.shared_ids.is_some() {
+                        name = m_axi::private_name(name, self.reserved);
+                    }
                     bridge.instantiate(
                         parent,
                         base,
                         bus,
-                        Some((&self.prefix, width)),
+                        Some((&self.prefix, width, name)),
                         reset.clone(),
                     )?;
                 }

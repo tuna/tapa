@@ -384,7 +384,7 @@ impl Bridge {
         })
     }
 
-    /// A child supplies the active wire prefix and its ID width. Idle
+    /// A child supplies the active wire prefix, ID width and instance name. Idle
     /// directions bypass any pipeline. Rings drive their own address
     /// attributes and use the top port directly in both directions.
     pub(super) fn instantiate(
@@ -392,19 +392,16 @@ impl Bridge {
         module: &mut Declarations<'_>,
         bridge_base: &str,
         bus: &str,
-        child: Option<(&str, u32)>,
+        child: Option<(&str, u32, String)>,
         reset: Expr,
     ) -> Result<(), tapa_rtl::BuilderError> {
         for (wire, bits) in self.signals(bridge_base) {
             module.require_wire(wire, bits)?;
         }
         let direct = super::m_axi::wire_prefix(bus);
-        let (active, wire_id_width) = child.unwrap_or((&direct, AXI_ID_WIDTH));
-        let instance_name = if child.is_some() {
-            tapa_ir::async_mmap_bridge_instance_name(bus)
-        } else {
-            format!("{bridge_base}_mmap")
-        };
+        let ring = child.is_none();
+        let (active, wire_id_width, instance_name) =
+            child.unwrap_or_else(|| (&direct, AXI_ID_WIDTH, format!("{bridge_base}_mmap")));
         let data_width = self.data_width;
         let request_width = self.request_width;
         let max_burst_len = 8192_u32
@@ -439,7 +436,7 @@ impl Bridge {
                 &direct
             };
             for port in channel_info(channel).ports {
-                let connection = if port.is_compact || child.is_none() {
+                let connection = if port.is_compact || ring {
                     super::m_axi::slave_signal(
                         channel_prefix,
                         port,
@@ -688,7 +685,7 @@ mod tests {
                 &mut mm.declarations(),
                 "chan",
                 "chan",
-                Some((prefix, AXI_ID_WIDTH)),
+                Some((prefix, AXI_ID_WIDTH, "chan__m_axi".into())),
                 Expr::ident("bridge_reset"),
             )
             .unwrap();

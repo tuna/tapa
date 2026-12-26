@@ -1649,6 +1649,51 @@ fn test_generate_rtl_multithread_mmap() {
 }
 
 #[test]
+fn crossbar_slaves_keep_public_memories_and_pins_separate() {
+    let top = task("top", "upper", |t| {
+        t["ports"] = json!([
+            mmap_port("mem"), mmap_port("mem_s0"), mmap_port("mem_s0_tapa"),
+            {"cat": "scalar", "name": "m_axi_mem_s1_ARADDR", "type": "uint64_t", "width": 64}
+        ]);
+        let calls = ["mem", "mem", "mem_s0", "mem_s0_tapa"];
+        t["tasks"]["reader"] = json!(calls.map(|arg| json!({"args": {"data": mmap_arg(arg)}})));
+    });
+    let prog = design("top", "xilinx-hls", [top, mmap_leaf("reader", "data")]);
+    let header = module_src(
+        "top",
+        &[
+            HANDSHAKE,
+            "input wire [63:0] mem_offset, mem_s0_offset, mem_s0_tapa_offset, m_axi_mem_s1_ARADDR",
+        ],
+    );
+    let manifest = run_manifest(prog, &[&header, &reader_module(32)]);
+    let top = rtl_file(&manifest, "top.v");
+    check(
+        top,
+        &[
+            ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_tapa_tapa_ARADDR})",
+            "output wire [63:0] m_axi_mem_s0_ARADDR",
+            "output wire [63:0] m_axi_mem_s0_tapa_ARADDR",
+            "input wire [63:0] m_axi_mem_s1_ARADDR",
+        ],
+        &[],
+    );
+    // Request and response must reach the same reader in both directions.
+    let buses = ["mem_s0_tapa_tapa", "mem_s1_tapa", "mem_s0", "mem_s0_tapa"];
+    for (i, bus) in buses.into_iter().enumerate() {
+        let (_, body) = top.split_once(&format!("reader reader_{i} (")).unwrap();
+        let (pins, _) = body.split_once(");").unwrap();
+        for pin in ["ARADDR", "ARREADY", "RDATA", "RREADY"] {
+            check(
+                pins,
+                &[&format!(".m_axi_data_{pin}(m_axi_{bus}_{pin})")],
+                &[],
+            );
+        }
+    }
+}
+
+#[test]
 fn test_generate_rtl_nested_shared_mmap_threads() {
     // `mid` internally shares its mmap between two leaves; `top`
     // shares `mem` between `mid` and a plain leaf. The top-level
@@ -2572,6 +2617,26 @@ fn test_generate_rtl_gives_each_task_sharing_a_memory_its_own_async_mmap_bridge(
     for bridge in ["mem_s0__m_axi", "mem_s1__m_axi"] {
         assert_eq!(top_v.matches(&format!(" {bridge} (")).count(), 1, "{top_v}");
     }
+}
+
+#[test]
+fn crossbar_slaves_keep_explicit_names_for_async_children() {
+    let [mut top, copy] = async_copy_tasks("mem", "mem", 2);
+    top.1["tasks"]["copy"][0]["name"] = "mem_s0__m_axi".into();
+    top.1["tasks"]["copy"][1]["name"] = "m_axi_mem_s1_ARADDR".into();
+    let prog = design("top", "xilinx-hls", [top, copy]);
+    let manifest = run_manifest(prog, &[&stub("top"), ASYNC_COPY_MODULE_SRC]);
+    check(
+        rtl_file(&manifest, "top.v"),
+        &[
+            "copy mem_s0__m_axi (",
+            "copy m_axi_mem_s1_ARADDR (",
+            ") mem_s0__m_axi_tapa (",
+            ") mem_s1_tapa__m_axi (",
+            ".s_axi_araddr({m_axi_mem_s1_tapa_ARADDR, m_axi_mem_s0_ARADDR})",
+        ],
+        &[],
+    );
 }
 
 #[test]

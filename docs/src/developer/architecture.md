@@ -300,6 +300,10 @@ streams but lacks that distinction for co-located storage.
 Each parent memory lists its child ports in graph argument order.
 Wiring follows that order and checks each instance and port against
 the plan. An `hmap` port consumes consecutive crossbar lanes.
+A public master, declared pin or task instance can already occupy a
+private slave name such as `mem_s0`. The slave appends `_tapa` until
+its whole bus is free. Its async bridge follows the bus name and adds
+its own suffix if its instance name is also taken.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low
