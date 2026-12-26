@@ -1,4 +1,4 @@
-use crate::context::{DpiContext, DpiStream, DpiStreamInner};
+use crate::context::{DpiContext, DpiStreamInner};
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,10 +14,20 @@ impl DpiStreamInner {
         Some((beat, last))
     }
 
-    fn read_miss(&self, port: &str) -> bool {
-        READ_MISS.fetch_add(1, Ordering::Relaxed);
+    fn write_ready(&self, port: &str, known_full: bool) -> bool {
+        if known_full || self.queue.is_full() {
+            return self.retry_later(port, &WRITE_FULL);
+        }
+        true
+    }
+
+    fn retry_later(&self, port: &str, misses: &AtomicU64) -> bool {
+        misses.fetch_add(1, Ordering::Relaxed);
         maybe_report_progress(port, &self.queue);
-        maybe_yield();
+        if cosim_yield_enabled() {
+            // Let the peer run. Several simulators can otherwise starve it.
+            std::thread::sleep(std::time::Duration::from_micros(1));
+        }
         false
     }
 
@@ -26,7 +36,7 @@ impl DpiStreamInner {
         let buf = unsafe { std::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), width) };
         if pop {
             if self.plio_offset == Some(0) && !self.queue.pop_into(&mut self.bytes) {
-                return self.read_miss(port);
+                return self.retry_later(port, &READ_MISS);
             }
             if let Some((beat, last)) = self.plio_beat(width) {
                 buf[..beat.len()].write_copy_of_slice(beat);
@@ -35,7 +45,7 @@ impl DpiStreamInner {
             }
         }
         let Some(prefix) = self.queue.read_prefix(buf, pop) else {
-            return self.read_miss(port);
+            return self.retry_later(port, &READ_MISS);
         };
         // The host token may omit EoT or have extra padding.
         let n = prefix.len();
@@ -86,15 +96,6 @@ fn cosim_yield_enabled() -> bool {
     })
 }
 
-fn maybe_yield() {
-    if cosim_yield_enabled() {
-        // Sleep briefly to yield CPU to other cosim processes so they can
-        // drain/fill shared queues.  Without this, 7+ xsim processes all
-        // spinning on empty/full queues starve the productive processes.
-        std::thread::sleep(std::time::Duration::from_micros(1));
-    }
-}
-
 static READ_OK: AtomicU64 = AtomicU64::new(0);
 static READ_MISS: AtomicU64 = AtomicU64::new(0);
 static WRITE_OK: AtomicU64 = AtomicU64::new(0);
@@ -138,47 +139,32 @@ fn lock_stream<'c>(
     ctx: &'c DpiContext,
     port: &str,
     op: &str,
-) -> Option<(&'c DpiStream, std::sync::MutexGuard<'c, DpiStreamInner>)> {
+) -> Option<(std::sync::MutexGuard<'c, DpiStreamInner>, usize)> {
     let Some(stream) = ctx.streams.get(port) else {
         eprintln!("frt-dpi: {op}: unknown port '{port}'");
         return None;
     };
-    let Ok(s) = stream.inner.lock() else {
-        return None;
-    };
-    Some((stream, s))
-}
-
-/// The can-write verdict after accounting for a full queue.
-fn write_ready(s: &DpiStreamInner, port: &str, known_full: bool) -> bool {
-    let can = !known_full && !s.queue.is_full();
-    if !can {
-        WRITE_FULL.fetch_add(1, Ordering::Relaxed);
-        maybe_report_progress(port, &s.queue);
-        maybe_yield();
-    }
-    can
+    Some((stream.inner.lock().ok()?, stream.dpi_width_bytes))
 }
 
 /// # Safety
 /// For the call, `out` must point to an exclusive writable buffer of
 /// `dpi_width_bytes` bytes, separate from the stream's storage.
 pub unsafe fn stream_try_read_impl(ctx: &DpiContext, port: &str, out: *mut u8) -> bool {
-    let Some((stream, mut s)) = lock_stream(ctx, port, "stream_try_read") else {
-        return false;
-    };
-    // SAFETY: the caller supplies one writable DPI beat.
-    if !unsafe { s.read_to_dpi(port, out, stream.dpi_width_bytes, true) } {
-        return false;
-    }
-    READ_OK.fetch_add(1, Ordering::Relaxed);
-    if stream_debug_enabled() {
-        eprintln!(
-            "frt-dpi: stream_try_read '{port}': got {} bytes",
-            s.queue.width()
-        );
-    }
-    true
+    lock_stream(ctx, port, "stream_try_read").is_some_and(|(mut s, width)| {
+        // SAFETY: the caller supplies one writable DPI beat.
+        if !unsafe { s.read_to_dpi(port, out, width, true) } {
+            return false;
+        }
+        READ_OK.fetch_add(1, Ordering::Relaxed);
+        if stream_debug_enabled() {
+            eprintln!(
+                "frt-dpi: stream_try_read '{port}': got {} bytes",
+                s.queue.width()
+            );
+        }
+        true
+    })
 }
 
 /// # Safety
@@ -189,38 +175,35 @@ pub unsafe fn stream_istream_step_impl(
     consume: bool,
     out: *mut u8,
 ) -> bool {
-    let Some((stream, mut s)) = lock_stream(ctx, port, "stream_istream_step") else {
-        return false;
-    };
-
-    // Retire the previous front before sampling the next one on this edge.
-    if s.last_istream_valid && consume && s.queue.read_prefix(&mut [], true).is_some() {
-        READ_OK.fetch_add(1, Ordering::Relaxed);
-    }
-    // SAFETY: the caller supplies one writable DPI beat.
-    s.last_istream_valid = unsafe { s.read_to_dpi(port, out, stream.dpi_width_bytes, false) };
-    s.last_istream_valid
+    lock_stream(ctx, port, "stream_istream_step").is_some_and(|(mut s, width)| {
+        // Retire the previous front before sampling the next one on this edge.
+        if s.last_istream_valid && consume && s.queue.read_prefix(&mut [], true).is_some() {
+            READ_OK.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: the caller supplies one writable DPI beat.
+        s.last_istream_valid = unsafe { s.read_to_dpi(port, out, width, false) };
+        s.last_istream_valid
+    })
 }
 
 /// # Safety
 /// For the call, `data` must point to a separate, initialized buffer
 /// readable for at least `min(dpi_width_bytes, inner.bytes.len())` bytes.
 pub unsafe fn stream_try_write_impl(ctx: &DpiContext, port: &str, data: *const u8) -> bool {
-    let Some((stream, mut s)) = lock_stream(ctx, port, "stream_try_write") else {
-        return false;
-    };
-    // SAFETY: the caller provides the readable prefix of this beat.
-    let ok = unsafe { s.push_from_dpi(data, stream.dpi_width_bytes) }.is_ok();
-    if ok {
-        WRITE_OK.fetch_add(1, Ordering::Relaxed);
-        if stream_debug_enabled() {
-            eprintln!(
-                "frt-dpi: stream_try_write '{port}': wrote {} bytes",
-                s.queue.width()
-            );
+    lock_stream(ctx, port, "stream_try_write").is_some_and(|(mut s, width)| {
+        // SAFETY: the caller provides the readable prefix of this beat.
+        let ok = unsafe { s.push_from_dpi(data, width) }.is_ok();
+        if ok {
+            WRITE_OK.fetch_add(1, Ordering::Relaxed);
+            if stream_debug_enabled() {
+                eprintln!(
+                    "frt-dpi: stream_try_write '{port}': wrote {} bytes",
+                    s.queue.width()
+                );
+            }
         }
-    }
-    ok
+        ok
+    })
 }
 
 /// # Safety
@@ -231,43 +214,38 @@ pub unsafe fn stream_hls_ostream_step_impl(
     write: bool,
     data: *const u8,
 ) -> bool {
-    let Some((stream, mut s)) = lock_stream(ctx, port, "stream_hls_ostream_step") else {
-        return false;
-    };
-
-    // The testbench reports a write accepted on this edge. The queue
-    // state after that write determines full_n for the next edge.
-    let mut known_full = false;
-    if write {
-        // SAFETY: a write supplies the readable prefix of this beat.
-        if let Ok(full_after) = unsafe { s.push_from_dpi(data, stream.dpi_width_bytes) } {
-            WRITE_OK.fetch_add(1, Ordering::Relaxed);
-            known_full = full_after;
-            if stream_debug_enabled() {
+    lock_stream(ctx, port, "stream_hls_ostream_step").is_some_and(|(mut s, width)| {
+        // The testbench reports a write accepted on this edge. The queue
+        // state after that write determines full_n for the next edge.
+        let mut known_full = false;
+        if write {
+            // SAFETY: a write supplies the readable prefix of this beat.
+            if let Ok(full_after) = unsafe { s.push_from_dpi(data, width) } {
+                WRITE_OK.fetch_add(1, Ordering::Relaxed);
+                known_full = full_after;
+                if stream_debug_enabled() {
+                    let (h, t) = s.queue.head_tail();
+                    eprintln!(
+                        "frt-dpi: stream_hls_ostream_step '{port}': wrote {} bytes (h={h} t={t})",
+                        s.queue.width()
+                    );
+                }
+            } else {
+                known_full = true;
                 let (h, t) = s.queue.head_tail();
                 eprintln!(
-                    "frt-dpi: stream_hls_ostream_step '{port}': wrote {} bytes (h={h} t={t})",
-                    s.queue.width()
+                    "frt-dpi: WARN '{port}': write=1 but queue full! h={h} t={t} depth={}",
+                    s.queue.depth()
                 );
             }
-        } else {
-            known_full = true;
-            let (h, t) = s.queue.head_tail();
-            eprintln!(
-                "frt-dpi: WARN '{port}': write=1 but queue full! h={h} t={t} depth={}",
-                s.queue.depth()
-            );
         }
-    }
 
-    write_ready(&s, port, known_full)
+        s.write_ready(port, known_full)
+    })
 }
 
 pub fn stream_can_write_impl(ctx: &DpiContext, port: &str) -> bool {
-    let Some((_, s)) = lock_stream(ctx, port, "stream_can_write") else {
-        return false;
-    };
-    write_ready(&s, port, false)
+    lock_stream(ctx, port, "stream_can_write").is_some_and(|(s, _)| s.write_ready(port, false))
 }
 
 #[cfg(test)]
