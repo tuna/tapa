@@ -1,6 +1,7 @@
 //! Small shared helpers.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use tapa_ir::ClockPeriod;
 pub use tapa_xilinx::utf8;
@@ -26,10 +27,30 @@ pub fn parse_clock_period(value: &str) -> Result<ClockPeriod, tapa_ir::clock::Cl
     ClockPeriod::from_nanoseconds_str(value)?.require_target()
 }
 
+/// Reuse path storage across a manifest, including nested paths.
+pub fn source_path<'a>(tree: &Path, key: &str, path: &'a mut PathBuf) -> &'a Path {
+    tree.clone_into(path);
+    path.push(key);
+    path
+}
+
+/// Write a generated source tree in manifest order.
+pub fn write_sources(dir: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()> {
+    let mut buf = PathBuf::new();
+    for (name, text) in files {
+        let path = source_path(dir, name, &mut buf);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
 /// Regular files in walk order. Prune excluded directories before
 /// descending, and report traversal errors to the caller.
 pub fn regular_files(
-    root: impl AsRef<std::path::Path>,
+    root: impl AsRef<Path>,
     include: impl Fn(&walkdir::DirEntry) -> bool,
 ) -> impl Iterator<Item = std::io::Result<PathBuf>> {
     walkdir::WalkDir::new(root)

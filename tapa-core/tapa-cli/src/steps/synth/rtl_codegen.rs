@@ -5,7 +5,7 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -152,13 +152,8 @@ pub fn stage_rtl_tree<'a>(
         ))
     })?;
 
-    for (relative, content) in manifest.files() {
-        let path = staged.path().join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, content)?;
-    }
+    crate::util::write_sources(staged.path(), manifest.files())?;
+    drop(manifest);
     if let Some(top) = state
         .module_map
         .get(&design.top)
@@ -180,6 +175,7 @@ pub fn stage_rtl_tree<'a>(
     }
     // HLS can emit the same helper for several tasks. Only the exact
     // upper module used for instrumentation may differ from its replacement.
+    let mut buf = PathBuf::new();
     for (task_name, files) in hdl_inputs {
         let upper = state
             .data_design()
@@ -191,7 +187,7 @@ pub fn stage_rtl_tree<'a>(
             let Some(name) = src.file_name() else {
                 continue;
             };
-            let dest = rtl_dir.join(name);
+            let dest = crate::util::source_path(&rtl_dir, name, &mut buf);
             if !dest.try_exists()? {
                 tapa_xilinx::copy_file(src, dest)?;
                 continue;

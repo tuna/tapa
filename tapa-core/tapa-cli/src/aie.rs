@@ -132,7 +132,7 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> 
 
 fn write_graph_files(
     dir: &Utf8Path,
-    files: BTreeMap<String, String>,
+    files: &BTreeMap<String, String>,
     simulator: bool,
 ) -> Result<()> {
     if dir.exists() {
@@ -147,13 +147,7 @@ fn write_graph_files(
             let _ = fs::remove_dir(dir);
         })?;
     }
-    for (name, text) in files {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, text)?;
-    }
+    crate::util::write_sources(dir.as_std_path(), files)?;
     fs::create_dir_all(dir.join("data"))?;
     Ok(())
 }
@@ -197,7 +191,8 @@ pub fn prepare(
         sim,
     };
     let sources = render_graph(partition, &options)?;
-    write_graph_files(&job.graph_dir, sources.files, options.sim.is_some())?;
+    write_graph_files(&job.graph_dir, &sources.files, options.sim.is_some())?;
+    drop(sources.files);
 
     // Kernels compile the rewritten tree with the AI Engine target of
     // `tapa.h`; the user's include paths and definitions carry over.
@@ -412,7 +407,7 @@ mod tests {
                 ("graph.cpp".into(), String::new()),
                 ("graph.cpp/conflict".into(), String::new()),
             ]);
-            write_graph_files(&dir, files, simulator).expect_err("file blocks directory");
+            write_graph_files(&dir, &files, simulator).expect_err("file blocks directory");
             assert!(dir.join("graph.cpp").is_file());
             assert_eq!(dir.join(BUILD_MARKER).is_file(), simulator);
         }

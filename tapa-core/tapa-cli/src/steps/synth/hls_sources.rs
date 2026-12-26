@@ -14,6 +14,7 @@ use camino::Utf8PathBuf;
 use tapa_ir::{Design, Task, TaskLevel};
 
 use crate::error::{CliError, Result};
+use crate::util::source_path;
 
 /// Argument names that Vitis HLS treats as reserved keywords. Using one
 /// of these as a port name produces inconsistent AXI/interface naming
@@ -46,24 +47,11 @@ impl TaskSources {
     }
 
     pub fn dependencies_match(&self, check: impl Fn(SystemTime) -> bool) -> bool {
-        self.dependencies()
-            .all(in_tree(self.tree.as_std_path(), |path| {
-                optional_mtime(path).is_some_and(&check)
-            }))
-    }
-}
-
-/// Reuse path storage across the manifest. Both staging and freshness
-/// checks inspect the current file, even for a repeated source key.
-fn in_tree<'a>(
-    tree: &'a Path,
-    check: impl Fn(&Path) -> bool + 'a,
-) -> impl FnMut(&str) -> bool + 'a {
-    let mut path = PathBuf::new();
-    move |key| {
-        tree.clone_into(&mut path);
-        path.push(key);
-        check(&path)
+        let mut buf = PathBuf::new();
+        self.dependencies().all(|key| {
+            let path = source_path(self.tree.as_std_path(), key, &mut buf);
+            optional_mtime(path).is_some_and(&check)
+        })
     }
 }
 
@@ -103,7 +91,8 @@ pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources
         ))
     };
     let owned = manifest_keys(&contents).map_err(invalid)?;
-    let mut present = in_tree(&tree, Path::is_file);
+    let mut buf = PathBuf::new();
+    let mut present = |key: &str| source_path(&tree, key, &mut buf).is_file();
     for (task_name, task) in &design.tasks {
         if task.srcs.is_empty() {
             return Err(CliError::Codegen(format!(
