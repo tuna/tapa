@@ -130,6 +130,13 @@ module async_mmap #(
   wire burst_write_last_write;
   wire burst_write_last_empty_n;
 
+  // The write payload queue has its own depth. Every relay uses one
+  // level with both clock enables asserted.
+`define TAPA_ASYNC_MMAP_BUFFER \
+  .ADDR_WIDTH(BufferSizeLog), .DEPTH(BufferSize), .LEVEL(1)
+`define TAPA_ASYNC_MMAP_CLOCKS \
+  .clk(clk), .reset(rst), .if_write_ce(1'b1), .if_read_ce(1'b1)
+
   // Read and write addresses pass through identical request, split,
   // merge and AXI queues. Only writes also need the length for WLAST
   // and for counting completed beats on the response channel.
@@ -143,22 +150,15 @@ module async_mmap #(
       wire [ReqLenWidth+AddrWidth-1:0] request;
 
       relay_station #(
-        .DATA_WIDTH(ReqLenWidth + AddrWidth),
-        .ADDR_WIDTH(BufferSizeLog),
-        .DEPTH     (BufferSize),
-        .LEVEL     (1),
-        .CONNECT   (Enabled)
+        .DATA_WIDTH(ReqLenWidth + AddrWidth), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(Enabled)
       ) requests (
-        .clk(clk),
-        .reset(rst),
-        .if_full_n  (request_full_n),
-        .if_write_ce(1'b1),
-        .if_write   (IsWrite ? write_addr_write : read_addr_write),
-        .if_din     (IsWrite ? write_addr_din : read_addr_din),
-        .if_empty_n (request_empty_n),
-        .if_read_ce (1'b1),
-        .if_read    (request_read),
-        .if_dout    (request)
+        `TAPA_ASYNC_MMAP_CLOCKS,
+        .if_full_n (request_full_n),
+        .if_write  (IsWrite ? write_addr_write : read_addr_write),
+        .if_din    (IsWrite ? write_addr_din : read_addr_din),
+        .if_empty_n(request_empty_n),
+        .if_read   (request_read),
+        .if_dout   (request)
       );
 
       wire [BurstLenWidth+AddrWidth-1:0] piece;
@@ -222,22 +222,15 @@ module async_mmap #(
       wire valid;
 
       relay_station #(
-        .DATA_WIDTH(BurstLenWidth + AddrWidth),
-        .ADDR_WIDTH(BufferSizeLog),
-        .DEPTH     (BufferSize),
-        .LEVEL     (1),
-        .CONNECT   (Enabled)
+        .DATA_WIDTH(BurstLenWidth + AddrWidth), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(Enabled)
       ) bursts (
-        .clk(clk),
-        .reset(rst),
-        .if_full_n  (merged_full_n),
-        .if_write_ce(1'b1),
-        .if_write   (merged_write),
-        .if_din     (merged),
-        .if_empty_n (valid),
-        .if_read_ce (1'b1),
-        .if_read    (IsWrite ? m_axi_AWREADY : m_axi_ARREADY),
-        .if_dout    ({len, addr})
+        `TAPA_ASYNC_MMAP_CLOCKS,
+        .if_full_n (merged_full_n),
+        .if_write  (merged_write),
+        .if_din    (merged),
+        .if_empty_n(valid),
+        .if_read   (IsWrite ? m_axi_AWREADY : m_axi_ARREADY),
+        .if_dout   ({len, addr})
       );
 
       wire [AxiSideAddrWidth-1:0] extended = {{(AxiSideAddrWidth - AddrWidth){1'b0}}, addr};
@@ -249,22 +242,15 @@ module async_mmap #(
 
         for (consumer = 0; consumer < 2; consumer = consumer + 1) begin : lengths
           relay_station #(
-            .DATA_WIDTH(BurstLenWidth),
-            .ADDR_WIDTH(BufferSizeLog),
-            .DEPTH     (BufferSize),
-            .LEVEL     (1),
-            .CONNECT   (Enabled)
+            .DATA_WIDTH(BurstLenWidth), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(Enabled)
           ) queue (
-            .clk(clk),
-            .reset(rst),
-            .if_full_n  (length_full_n[consumer]),
-            .if_write_ce(1'b1),
-            .if_write   (length_write[consumer]),
-            .if_din     (length_in[consumer]),
-            .if_empty_n (length_empty_n[consumer]),
-            .if_read_ce (1'b1),
-            .if_read    (length_read[consumer]),
-            .if_dout    (length[consumer])
+            `TAPA_ASYNC_MMAP_CLOCKS,
+            .if_full_n (length_full_n[consumer]),
+            .if_write  (length_write[consumer]),
+            .if_din    (length_in[consumer]),
+            .if_empty_n(length_empty_n[consumer]),
+            .if_read   (length_read[consumer]),
+            .if_dout   (length[consumer])
           );
         end
       end else begin : read
@@ -303,41 +289,23 @@ module async_mmap #(
     .LEVEL     (1),
     .CONNECT   (EnableWriteChannel)
   ) write_data (
-    .clk  (clk),
-    .reset(rst),
-
-    // from user
-    .if_full_n  (write_data_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (write_data_write),
-    .if_din     (write_data_din),
-
-    // to axi
+    `TAPA_ASYNC_MMAP_CLOCKS,
+    .if_full_n (write_data_full_n),
+    .if_write  (write_data_write),
+    .if_din    (write_data_din),
     .if_empty_n(write_data_empty_n),
-    .if_read_ce(1'b1),
     .if_read   (m_axi_WREADY && burst_write_last_empty_n),
     .if_dout   (m_axi_WDATA)
   );
 
   relay_station #(
-    .DATA_WIDTH(1),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
+    .DATA_WIDTH(1), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(EnableWriteChannel)
   ) burst_write_last (
-    .clk  (clk),
-    .reset(rst),
-
-    // from the last generator
-    .if_full_n  (burst_write_last_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (burst_write_last_write),
-    .if_din     (burst_write_last_din),
-
-    // to axi
+    `TAPA_ASYNC_MMAP_CLOCKS,
+    .if_full_n (burst_write_last_full_n),
+    .if_write  (burst_write_last_write),
+    .if_din    (burst_write_last_din),
     .if_empty_n(burst_write_last_empty_n),
-    .if_read_ce(1'b1),
     .if_read   (m_axi_WREADY && write_data_empty_n),
     .if_dout   (m_axi_WLAST)
   );
@@ -345,24 +313,13 @@ module async_mmap #(
   // Return the completed burst length on each B handshake.
   wire write_resp_full_n;
   relay_station #(
-    .DATA_WIDTH(BurstLenWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableWriteChannel)
+    .DATA_WIDTH(BurstLenWidth), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(EnableWriteChannel)
   ) write_resp (
-    .clk  (clk),
-    .reset(rst),
-
-    // from write req buffer and axi
-    .if_full_n  (write_resp_full_n),
-    .if_write_ce(1'b1),
-    .if_write   (m_axi_BVALID && length_empty_n[ForResponse]),
-    .if_din     (length[ForResponse]),
-
-    // to user
+    `TAPA_ASYNC_MMAP_CLOCKS,
+    .if_full_n (write_resp_full_n),
+    .if_write  (m_axi_BVALID && length_empty_n[ForResponse]),
+    .if_din    (length[ForResponse]),
     .if_empty_n(write_resp_empty_n),
-    .if_read_ce(1'b1),
     .if_read   (write_resp_read),
     .if_dout   (write_resp_dout)
   );
@@ -385,24 +342,13 @@ module async_mmap #(
 
   // read response buffer
   relay_station #(
-    .DATA_WIDTH(DataWidth),
-    .ADDR_WIDTH(BufferSizeLog),
-    .DEPTH     (BufferSize),
-    .LEVEL     (1),
-    .CONNECT   (EnableReadChannel)
+    .DATA_WIDTH(DataWidth), `TAPA_ASYNC_MMAP_BUFFER, .CONNECT(EnableReadChannel)
   ) read_data (
-    .clk  (clk),
-    .reset(rst),
-
-    // from axi
-    .if_full_n  (m_axi_RREADY),
-    .if_write_ce(1'b1),
-    .if_write   (m_axi_RVALID),
-    .if_din     (m_axi_RDATA),
-
-    // to user
+    `TAPA_ASYNC_MMAP_CLOCKS,
+    .if_full_n (m_axi_RREADY),
+    .if_write  (m_axi_RVALID),
+    .if_din    (m_axi_RDATA),
     .if_empty_n(read_data_empty_n),
-    .if_read_ce(1'b1),
     .if_read   (read_data_read),
     .if_dout   (read_data_dout)
   );
@@ -415,6 +361,9 @@ module async_mmap #(
     m_axi_RID,
     m_axi_RRESP,
     1'b0};
+
+`undef TAPA_ASYNC_MMAP_BUFFER
+`undef TAPA_ASYNC_MMAP_CLOCKS
 
 endmodule  // async_mmap
 
