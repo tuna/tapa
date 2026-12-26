@@ -195,7 +195,9 @@ impl LinkFiles {
     }
 }
 
-fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
+/// Invalidate a previous output before running a tool. A missing file is
+/// already invalidated. Propagate every other error with its original path.
+pub fn remove_stale_output(path: impl AsRef<Path>) -> std::io::Result<()> {
     match fs_err::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

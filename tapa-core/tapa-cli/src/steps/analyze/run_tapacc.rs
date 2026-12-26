@@ -50,11 +50,7 @@ pub(super) fn run_tapacc(args: &AnalyzeArgs, work_dir: &Path) -> Result<(Analyze
 
     // tapacc rewrites sources in place. A failed or interrupted analysis
     // would otherwise leave the previous graph paired with those sources.
-    match fs_err::remove_file(crate::state::work::path_in(work_dir)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    tapa_xilinx::tools::remove_stale_output(crate::state::work::path_in(work_dir))?;
     let output = cmd.output().map_err(|e| CliError::TapaccNotExecutable {
         path: tapacc,
         reason: e.to_string(),

@@ -176,11 +176,7 @@ fn publish_floorplan_after_update(
         implementation::IMPLEMENTATION_TIMING_REPORT,
         implementation::IMPLEMENTATION_METRICS,
     ] {
-        match fs_err::remove_file(work_dir.join(file_name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        tapa_xilinx::tools::remove_stale_output(work_dir.join(file_name))?;
     }
 
     update()?;
