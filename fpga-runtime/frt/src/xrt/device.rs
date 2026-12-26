@@ -15,7 +15,7 @@ use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, CStr, CString};
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -86,25 +86,16 @@ pub(super) fn update_rtps(graph: &NativeGraph, rtps: &[AieRtp], values: &Scalars
 /// acceptance is the platform check; a refused candidate is closed before
 /// the next index.
 pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, [u8; 16])> {
-    let requested_bdf = env_non_empty(frt_shm::env::FRT_XOCL_BDF);
-    let bdf = requested_bdf
-        .as_deref()
+    let bdf = env_non_empty(frt_shm::env::FRT_XOCL_BDF)
         .map(|value| {
-            CString::new(value)
+            CString::new(value.as_str())
                 .map_err(|e| FrtError::Xrt(format!("invalid device BDF `{value}`: {e}")))
         })
         .transpose()?;
     let path = CString::new(xclbin_path.to_string_lossy().into_owned())
         .map_err(|e| FrtError::Xrt(format!("xclbin path: {e}")))?;
-    let refused_by_all = |rc: c_int| {
-        FrtError::Xrt(format!(
-            "cannot load the xclbin on any available device (last XRT returned {rc})"
-        ))
-    };
-    let mut index = 0;
-    // What the last device that refused the xclbin returned.
-    let mut refused = None;
-    let device = loop {
+    let mut last_rc = 0;
+    for index in 0..64 {
         let device = if let Some(bdf) = &bdf {
             // SAFETY: a valid C string.
             unsafe { (api.device_open_by_bdf)(bdf.as_ptr()) }
@@ -112,33 +103,31 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, 
             // SAFETY: plain index argument.
             unsafe { (api.device_open)(index) }
         };
-        // Past the last device: every device there refused the xclbin.
-        if let (true, Some(rc)) = (device.is_null(), refused) {
-            return Err(refused_by_all(rc));
+        // A missing first device is an open failure. After a refusal,
+        // the end of the list and the scan limit report the last code.
+        if index != 0 && device.is_null() {
+            break;
         }
         // SAFETY: newly opened device. A rejected candidate closes before retry.
         let device = unsafe { Owned::new(device, api.device_close, "open a device") }?;
         // SAFETY: live device handle and a valid C string.
-        let rc = unsafe { (api.device_load_xclbin_file)(device.raw(), path.as_ptr()) };
-        if rc == 0 {
-            break device;
+        last_rc = unsafe { (api.device_load_xclbin_file)(device.raw(), path.as_ptr()) };
+        if last_rc == 0 {
+            let mut uuid = [0u8; 16];
+            // SAFETY: XRT writes the 16-byte xclbin UUID.
+            let rc = unsafe { (api.device_get_xclbin_uuid)(device.raw(), uuid.as_mut_ptr()) };
+            check(rc, "read the xclbin UUID")?;
+            return Ok((Arc::new(device), uuid));
         }
         if bdf.is_some() {
             return Err(FrtError::Xrt(format!(
-                "cannot load the xclbin on the requested device (XRT returned {rc})"
+                "cannot load the xclbin on the requested device (XRT returned {last_rc})"
             )));
         }
-        refused = Some(rc);
-        index += 1;
-        if index >= 64 {
-            return Err(refused_by_all(rc));
-        }
-    };
-    let mut uuid = [0u8; 16];
-    // SAFETY: XRT writes the 16-byte xclbin UUID.
-    let rc = unsafe { (api.device_get_xclbin_uuid)(device.raw(), uuid.as_mut_ptr()) };
-    check(rc, "read the xclbin UUID")?;
-    Ok((Arc::new(device), uuid))
+    }
+    Err(FrtError::Xrt(format!(
+        "cannot load the xclbin on any available device (last XRT returned {last_rc})"
+    )))
 }
 
 impl XrtDevice {
