@@ -952,6 +952,10 @@ resolves each frame ring to its argument ID. The ring pump and the PLIO
 bindings for data and frame counts use that ID throughout the run.
 `frt/src/ring.rs` owns each pump and joins it before releasing the mapping.
 XRT retains pumps across launches and restores each host counter on close.
+An input pump can keep a partial frame between launches. Explicitly
+rebinding its stream starts a new transmission, even at the same queue
+path. The pump discards any partial input frame and retains completed
+frames and counters.
 If a pump fails, polls and waits report an error while the kernel is
 still running or the pump has undelivered output.
 Cosimulation owns its pumps for one run and closes the register queues

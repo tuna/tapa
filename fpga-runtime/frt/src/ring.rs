@@ -376,6 +376,23 @@ mod tests {
     }
 
     #[test]
+    fn rebinding_an_input_discards_only_the_partial_frame() {
+        let first = SharedMemoryQueue::create("frt_ring_first", 4, 2).expect("queue");
+        let second = SharedMemoryQueue::create("frt_ring_second", 4, 2).expect("queue");
+        let mut running = start(&first, layout(true), 0, vec![0; 4]);
+        for (count, next) in [(1, &first), (2, &second)] {
+            first.try_push(&[41, 0]).expect("partial frame");
+            wait(|| first.is_empty());
+            running.bind(&next.path().to_string_lossy());
+            next.try_push(&[count, 0]).expect("first element");
+            next.try_push(&[52, 0]).expect("second element");
+            wait(|| running.pump.host_frames() == u32::from(count));
+        }
+        assert_eq!(running.pump.access.read(0), [1, 52, 2, 52]);
+        running.stop().expect("pump");
+    }
+
+    #[test]
     fn an_output_ring_delivers_every_frame_the_kernel_wrote() {
         let queue = SharedMemoryQueue::create("frt_ring_output", 8, 2).expect("queue");
         // The host took frame 0 in an earlier run; the kernel writes frame 1.

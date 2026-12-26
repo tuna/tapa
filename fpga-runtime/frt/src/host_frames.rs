@@ -90,11 +90,11 @@ impl FrameQueue {
     /// Release the lock before waiting so the next run can rebind the port.
     fn transfer(
         &self,
-        mut step: impl FnMut(&SharedMemoryQueue, &mut [u8]) -> bool,
+        mut step: impl FnMut(&SharedMemoryQueue, &mut [u8], bool) -> bool,
     ) -> Result<bool> {
         self.until(|| {
             let mut bound = self.bound.lock().expect("bound queue");
-            if let Binding::Pending(path) = &*bound {
+            let fresh = if let Binding::Pending(path) = &*bound {
                 let queue = SharedMemoryQueue::open(path)?;
                 if queue.width() <= self.element_bytes {
                     return Err(FrtError::Xrt(format!(
@@ -104,21 +104,29 @@ impl FrameQueue {
                 }
                 let slot = vec![0; queue.width()].into_boxed_slice();
                 *bound = Binding::Open(queue, slot);
-            }
+                true
+            } else {
+                false
+            };
             let Binding::Open(queue, slot) = &mut *bound else {
                 return Err(FrtError::Xrt(format!(
                     "the stream argument `{}` was never bound",
                     self.name
                 )));
             };
-            Ok(step(queue, slot))
+            Ok(step(queue, slot, fresh))
         })
     }
 
     /// Zero-pad the last frame if the host closes the stream part way.
     pub fn fill(&self, frame: &mut [u8]) -> Result<bool> {
         let mut filled = 0;
-        self.transfer(|queue, slot| {
+        self.transfer(|queue, slot, fresh| {
+            // A persistent pump may be waiting partway through a frame.
+            // Never complete it with elements from a new transmission.
+            if fresh {
+                filled = 0;
+            }
             while filled < frame.len() && slot[self.element_bytes] == 0 {
                 if !queue.pop_into(slot) {
                     return false;
@@ -140,7 +148,7 @@ impl FrameQueue {
     /// Output slots have a clear flag and padding.
     pub fn drain(&self, frame: &[u8]) -> Result<bool> {
         let mut left = frame;
-        self.transfer(|queue, slot| {
+        self.transfer(|queue, slot, _| {
             while !left.is_empty() {
                 let (value, rest) = left.split_at(self.element_bytes);
                 slot[..self.element_bytes].copy_from_slice(value);
