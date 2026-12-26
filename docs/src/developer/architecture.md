@@ -346,13 +346,9 @@ generated bus use the private child prefix.
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low
 bits. The same order applies to thread counts, region widths, base
-addresses and issue limits. Standalone builds use the packaged core
-and its dependencies below. Scripts that listed a shape-specific
-`axi_crossbar_2x1.v` or similar file can omit it. For constraints on
-the core, use the parent instance path without a trailing `/xbar`.
-Names such as `axi_crossbar_2x1` are available for tasks. Rebuild hosts
-with a matching FRT before using such names. Older runtimes still
-reserve them when reading a package.
+addresses and issue limits. Constraints use the path to this instance.
+Standalone builds use the packaged core and the dependencies listed
+below. A task can use a shape-specific name such as `axi_crossbar_2x1`.
 
 The read and write crossbar modules each instantiate
 `tapa_axi_crossbar_path` for address arbitration, admission and response
