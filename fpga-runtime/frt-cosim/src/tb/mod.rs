@@ -500,14 +500,19 @@ impl Arguments<'_> {
     /// Enable global and kernel-done interrupts, program every argument,
     /// then assert `ap_start`. AXI-Lite takes one little-endian word at a time.
     fn control_words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        let addresses = self.mmaps.iter().flat_map(|arg| {
+        let offsets = |span: &RangeInclusive<u32>| span.clone().step_by(4);
+        let addresses = self.mmaps.iter().flat_map(move |arg| {
             let words = [arg.base_addr as u32, (arg.base_addr >> 32) as u32];
-            arg.registers.clone().step_by(4).zip(words)
+            offsets(&arg.registers).zip(words)
         });
+        let scalars = self
+            .scalars
+            .iter()
+            .flat_map(move |arg| offsets(&arg.registers).zip(scalar_words(&arg.bytes)));
         [(4, 1), (8, 1)]
             .into_iter()
             .chain(addresses)
-            .chain(self.scalars.iter().flat_map(ScalarArg::words))
+            .chain(scalars)
             .chain([(0, 1)])
     }
 }
@@ -867,16 +872,6 @@ struct ScalarArg {
     bytes: Vec<u8>,
 }
 
-impl ScalarArg {
-    /// Only Vitis writes the little-endian value as AXI-Lite words.
-    fn words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.registers
-            .clone()
-            .step_by(4)
-            .zip(scalar_words(&self.bytes))
-    }
-}
-
 /// One stream argument as both testbench templates see it.
 struct StreamArg<'a> {
     /// Raw argument name, as the host runtime knows it.
@@ -907,11 +902,9 @@ mod tests {
     use crate::metadata::{ArgKind, ArgSpec};
     use std::collections::HashMap;
 
-    fn scalar_spec(mode: Mode, register_map: HashMap<String, u32>) -> KernelSpec {
+    fn scalar_spec(mode: Mode) -> KernelSpec {
         let scalar = ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 });
-        let mut spec = KernelSpec::new("Top".into(), mode, vec![scalar]);
-        spec.scalar_register_map = register_map;
-        spec
+        KernelSpec::new("Top".into(), mode, vec![scalar])
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
@@ -924,12 +917,10 @@ mod tests {
         )
     }
 
-    fn classify_offsets(spec: &KernelSpec) -> crate::error::Result<Vec<u32>> {
-        Ok(classify(spec, &Dut::default())?
-            .scalars
-            .iter()
-            .map(|scalar| scalar.words().next().unwrap().0)
-            .collect())
+    fn scalar_offset(spec: &KernelSpec) -> crate::error::Result<u32> {
+        let args = classify(spec, &Dut::default())?;
+        assert_eq!(args.scalars.len(), 1);
+        Ok(*args.scalars[0].registers.start())
     }
 
     /// A Vitis-mode arg missing from the control register map must be
@@ -937,8 +928,8 @@ mod tests {
     /// the control registers and silently corrupts the cosimulation.
     #[test]
     fn missing_register_offset_is_an_error_in_vitis_mode() {
-        let spec = scalar_spec(Mode::Vitis, HashMap::new());
-        let error = classify_offsets(&spec).expect_err("offset 0 fallback must not happen");
+        let spec = scalar_spec(Mode::Vitis);
+        let error = scalar_offset(&spec).expect_err("offset 0 fallback must not happen");
         assert!(
             error.to_string().contains("control register offset"),
             "unexpected error: {error}"
@@ -949,23 +940,23 @@ mod tests {
     /// register file, so an empty map stays fine there.
     #[test]
     fn missing_register_offset_is_fine_in_hls_mode() {
-        let spec = scalar_spec(Mode::Hls, HashMap::new());
-        assert_eq!(classify_offsets(&spec).expect("classify"), vec![0]);
+        let spec = scalar_spec(Mode::Hls);
+        assert_eq!(scalar_offset(&spec).expect("classify"), 0);
     }
 
     #[test]
     fn register_aliases_must_agree_unless_the_exact_pin_matches() {
-        let mut spec = scalar_spec(Mode::Vitis, HashMap::new());
+        let mut spec = scalar_spec(Mode::Vitis);
         let mut bind = |pin: &str, offset| {
             spec.scalar_register_map.insert(pin.to_owned(), offset);
-            classify_offsets(&spec).ok()
+            scalar_offset(&spec).ok()
         };
-        assert_eq!(bind("N_Offset", 0x1c), Some(vec![0x1c]));
-        assert_eq!(bind("N_OFFSET", 0x1c), Some(vec![0x1c]));
+        assert_eq!(bind("N_Offset", 0x1c), Some(0x1c));
+        assert_eq!(bind("N_OFFSET", 0x1c), Some(0x1c));
         assert_eq!(bind("N_OFFSET", 0x10), None);
-        assert_eq!(bind("n_offset", 0x1c), Some(vec![0x1c]));
-        assert_eq!(bind("N", 0x20), Some(vec![0x20]));
-        assert_eq!(bind("n", 0x30), Some(vec![0x30]));
+        assert_eq!(bind("n_offset", 0x1c), Some(0x1c));
+        assert_eq!(bind("N", 0x20), Some(0x20));
+        assert_eq!(bind("n", 0x30), Some(0x30));
     }
 
     #[test]
@@ -1017,7 +1008,7 @@ mod tests {
     #[test]
     fn numbered_fifo_keeps_its_host_name_and_excludes_other_scalar_pins() {
         use crate::metadata::{StreamDir, StreamProtocol};
-        let mut spec = scalar_spec(Mode::Hls, HashMap::new());
+        let mut spec = scalar_spec(Mode::Hls);
         spec.args[0].name = "din_s".to_owned();
         spec.args.push(ArgSpec::new(
             1,
@@ -1127,7 +1118,7 @@ mod tests {
     /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.
     #[test]
     fn hls_scalar_aliases_do_not_drive_a_direct_offset() {
-        let mut spec = scalar_spec(Mode::Hls, HashMap::new());
+        let mut spec = scalar_spec(Mode::Hls);
         spec.args[0] = ArgSpec::new(
             0,
             "data".into(),
