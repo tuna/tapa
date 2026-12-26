@@ -698,16 +698,21 @@ endmodule
 
     #[test]
     fn preserve_each_port_declarator_when_editing_logic() {
+        let input = "input wire signed [3:0] i [0:1]";
+        let regs = "output reg signed [3:0] q = -1, r = 0";
+        let implicit = "output var signed [3:0] s = -2";
+        let nested = "output var signed [$bits(int)-1:0] t = -3";
         for header in [
-            "(input wire signed [3:0] i [0:1], output reg signed [3:0] q = -1, r = 0);",
-            "(i,q,r); input wire signed [3:0] i [0:1]; output reg signed [3:0] q = -1, r = 0;",
+            format!("({input}, {regs}, {implicit}, {nested});"),
+            format!("(i,q,r,s,t); {input}; {regs}; {implicit}; {nested};"),
         ] {
             let source = format!("module Stage{header} always @(i[0]) q <= i[0] >>> 1; endmodule");
             let module = VerilogModule::parse(&source).unwrap();
             let rtl = MutableModule::from_parsed(module.clone()).emit().unwrap();
-            assert!(rtl.contains("input wire signed [3:0] i [0:1]"), "{rtl}");
+            assert!(rtl.contains(input), "{rtl}");
             assert!(rtl.contains("output reg signed [3:0] q = -1"), "{rtl}");
             assert!(rtl.contains("output reg signed [3:0] r = 0"), "{rtl}");
+            assert!(rtl.contains(implicit) && rtl.contains(nested), "{rtl}");
             let replacement = MutableModule::from_interface(module).emit().unwrap();
             assert!(!replacement.contains('='), "{replacement}");
         }

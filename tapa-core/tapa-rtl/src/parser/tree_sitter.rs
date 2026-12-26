@@ -223,16 +223,22 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
             direction,
             dimension.and_then(|dim| dimension_width(dim, src)),
         ));
-        let storage = ty.and_then(|node| match first_token(node) {
-            "var" => first_node(node, "data_type"),
-            _ => Some(node),
+        let storage = ty.map(|node| match first_token(node) {
+            // An implicit variable type needs the var keyword itself.
+            // A type inside a dimension, e.g. $bits(int), is not the port type.
+            "var" => children_of(node)
+                .flat_map(children_of)
+                .find(|child| child.kind() == "data_type")
+                .unwrap_or(node),
+            _ => node,
         });
         let kind = match storage.map(first_token) {
             Some("supply1") => {
                 supply_high(module, name);
                 continue;
             }
-            Some("reg") if direction == Direction::Output => Some(SignalKind::Reg),
+            Some("reg" | "var") if direction == Direction::Output => Some(SignalKind::Reg),
+            Some("var") if direction == Direction::Input => None,
             Some("wire") => Some(SignalKind::Wire),
             None | Some("[" | "signed" | "unsigned") => None,
             _ => continue,
