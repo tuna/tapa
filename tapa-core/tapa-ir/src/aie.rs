@@ -504,6 +504,7 @@ impl AiePartition {
             }
         }
         builder.visit()?;
+        drop((builder.path, builder.source));
         let mut partition = Self {
             kernels: unique("kernel", builder.kernels, |k| (&k.name, &k.name))?,
             streams: unique("stream", builder.streams, |s| (&s.name, &s.fifo))?,
@@ -1820,9 +1821,9 @@ impl<'g> Builder<'g> {
     fn memory_port(
         &mut self,
         task_name: &str,
-        path: &str,
+        prefix: IdentifierPrefix,
         port: &Port,
-        memory: String,
+        memory: &str,
     ) -> Result<AieMemoryPort, AieError> {
         let movers = port.aie_movers.as_ref().ok_or_else(|| {
             AieError(format!(
@@ -1833,18 +1834,17 @@ impl<'g> Builder<'g> {
         })?;
         port.aie_transfer_words(task_name)?;
         let graph = self.graph;
-        let mut channel = |mover: &str, pin: MoverPort, channel: &str, bits| {
-            let pl = pin.resolve(graph, mover, bits)?;
-            let input = pl.cat.is_output_stream();
-            let name =
-                sanitize_identifier_name(&scoped_name(path, &format!("{}_{channel}", port.name)));
-            let words = pl.width / u32::BITS;
-            let kind = AieStreamKind::plio(input, words);
-            Ok::<_, AieError>(self.push_stream(name.clone(), &name, words, None, kind))
-        };
         for mover in movers.names() {
             MEM.resolve(graph, mover, port.width)?;
         }
+        prefix.append(&mut self.path, &port.name);
+        let mut channel = |mover: &str, pin: MoverPort, channel: &str, bits| {
+            let pl = pin.resolve(graph, mover, bits)?;
+            let name = [self.path.as_str(), "_", channel].concat();
+            let words = pl.width / u32::BITS;
+            let kind = AieStreamKind::plio(pl.cat.is_output_stream(), words);
+            Ok::<_, AieError>(self.push_stream(name.clone(), name, words, None, kind))
+        };
         // A `tapa::burst` request is two `int64_t` values. On the shared
         // write channel both the request and the data occupy whole beats.
         let request_bits = 2 * i64::BITS;
@@ -1872,7 +1872,7 @@ impl<'g> Builder<'g> {
             None => None,
         };
         Ok(AieMemoryPort {
-            memory,
+            memory: memory.to_owned(),
             reads,
             writes,
         })
@@ -1881,15 +1881,16 @@ impl<'g> Builder<'g> {
     fn push_stream(
         &mut self,
         name: String,
-        fifo: &str,
+        fifo: impl Into<String>,
         words: u32,
         frame: Option<u32>,
         kind: AieStreamKind,
     ) -> usize {
-        let source = (!self.source.is_empty()).then(|| format!("{}/{fifo}", self.source));
+        let fifo = fifo.into();
+        let source = (!self.source.is_empty()).then(|| [self.source.as_str(), "/", &fifo].concat());
         let stream = AieStream {
             name,
-            fifo: fifo.to_string(),
+            fifo,
             words,
             frame,
             kind,
@@ -1997,8 +1998,9 @@ impl<'g> Builder<'g> {
             let aie_port = end.stream_port(fifo_name)?;
             let words = aie_port.aie_transfer_words(&end.reference.0)?;
             let frame = aie_port.frame;
+            scope.prefix.append(&mut self.path, fifo_name);
             let stream = self.push_stream(
-                sanitize_identifier_name(&scoped_name(&self.path, fifo_name)),
+                self.path.clone(),
                 fifo_name,
                 words,
                 frame,
@@ -2012,7 +2014,7 @@ impl<'g> Builder<'g> {
     fn kernel(&mut self, def: &Task, scope: Scope<'_>) -> Result<AieKernel, AieError> {
         let task_name = scope.task;
         let bindings = scope.bindings;
-        let path = self.path.clone();
+        let name = self.path.clone();
         let mut ports = Vec::with_capacity(def.ports.len().min(bindings.len()));
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
@@ -2058,7 +2060,7 @@ impl<'g> Builder<'g> {
             } else if let (ArgCategory::AsyncMmap, Some(Binding::Memory(memory))) =
                 (port.cat, bindings.get(port.name.as_str()))
             {
-                AiePortKind::Memory(self.memory_port(task_name, &path, port, memory.to_string())?)
+                AiePortKind::Memory(self.memory_port(task_name, scope.prefix, port, memory)?)
             } else {
                 return Err(AieError(format!(
                     "the AI Engine task `{task_name}` takes the memory port `{}`; an AI Engine \
@@ -2073,7 +2075,7 @@ impl<'g> Builder<'g> {
             });
         }
         Ok(AieKernel {
-            name: path,
+            name,
             task: task_name.to_string(),
             call: def.aie_entry.as_ref().unwrap_or(&def.readable_name).clone(),
             ports,
