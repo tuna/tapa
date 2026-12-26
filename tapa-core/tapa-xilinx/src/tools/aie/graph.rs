@@ -18,6 +18,7 @@ use tapa_ir::port::rtl_identifier;
 use tapa_ir::{
     AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio, ScalarBinding,
 };
+use tapa_protocol::PortDir::{self, Input, Output};
 
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
@@ -218,19 +219,19 @@ struct KernelParams<'a> {
     outputs: usize,
     signature: String,
     arguments: usize,
-    ports: KernelPorts,
+    ports: KernelPorts<'a>,
 }
 
 /// Only these bindings survive the wrapper, for ADF declarations and routing.
 #[derive(Default)]
-struct KernelPorts {
+struct KernelPorts<'a> {
     /// Graph inputs in declaration order, with ADF port index and PL placement.
     /// Only the unpinned int32 drain flag has no runtime scalar type.
     parameters: Vec<(Box<str>, usize, Option<&'static str>)>,
     /// Each output frame count gets the next ADF inout port.
     counts: Vec<String>,
     /// Only external frame buffers can be pinned to their kernel.
-    pins: Vec<String>,
+    pins: Vec<Pin<'a>>,
 }
 
 impl<'a> KernelParams<'a> {
@@ -256,14 +257,14 @@ impl<'a> KernelParams<'a> {
     /// Declare and connect one channel together so that wrapper and ADF
     /// port order cannot drift. A shared buffer stays where the compiler
     /// puts it. Pinning it to both kernels would ask for two locations.
-    fn stream<'s>(
+    fn stream(
         &mut self,
-        graph: &mut AdfGraph<'s>,
+        graph: &mut AdfGraph<'a>,
         what: impl Display,
         stream: usize,
         input: bool,
         words: Option<u32>,
-    ) -> Result<(&str, &'s AieStream)> {
+    ) -> Result<(&str, &'a AieStream)> {
         let connection = graph.connections.get_mut(stream).ok_or_else(|| {
             XilinxError::AieGraph(format!(
                 "AI Engine kernel `{}` refers to unknown stream {stream}",
@@ -271,11 +272,11 @@ impl<'a> KernelParams<'a> {
             ))
         })?;
         let (ty, dir, index) = if input {
-            ("input", "in", &mut self.inputs)
+            ("input", Input, &mut self.inputs)
         } else {
-            ("output", "out", &mut self.outputs)
+            ("output", Output, &mut self.outputs)
         };
-        let port = format!("k_{}.{dir}[{index}]", self.kernel.name);
+        let port = Pin::Kernel(self.kernel, dir, *index);
         *index += 1;
         // PL control restarts a run-forever graph's buffers at each start.
         if graph.options.pl_control
@@ -283,9 +284,9 @@ impl<'a> KernelParams<'a> {
             && words.is_some()
             && !matches!(connection.stream.kind, AieStreamKind::Net { .. })
         {
-            self.ports.pins.push(port.clone());
+            self.ports.pins.push(port);
         }
-        connection.bind(!input, port, words.is_some())?;
+        connection.bind(port, words.is_some())?;
         let param = match words {
             Some(n) => self.push(format_args!("tapa::aie::{ty}_frame<int32, {n}>&"), what),
             None => self.push(format_args!("{ty}_stream<int32>*"), what),
@@ -468,35 +469,63 @@ fn kernel_source(kernel: &AieKernel, source: &KernelSource, signature: &str, bod
     out
 }
 
+/// Connections, buffer placements and diagnostics name the same ADF port.
+#[derive(Clone, Copy)]
+enum Pin<'s> {
+    Kernel(&'s AieKernel, PortDir, usize),
+    Plio(&'s AieStream, PortDir),
+    Gmio(&'s AieStream, PortDir),
+}
+
+impl<'s> Pin<'s> {
+    /// ADF direction, member prefix and owner, then the array subscript.
+    fn address(self) -> (PortDir, char, &'s str, usize) {
+        match self {
+            Self::Kernel(kernel, dir, index) => (dir, 'k', &kernel.name, index),
+            Self::Plio(stream, dir) => (dir, 'p', &stream.name, 0),
+            Self::Gmio(stream, dir) => (dir, 'g', &stream.name, 0),
+        }
+    }
+}
+
+impl Display for Pin<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (dir, prefix, name, index) = self.address();
+        let end = if dir == Input { "in" } else { "out" };
+        write!(f, "{prefix}_{name}.{end}[{index}]")
+    }
+}
+
 /// Each stream connects one producer and one consumer. Kernels and
 /// external interfaces claim their ends before any nets are emitted.
 struct Connection<'a> {
     stream: &'a AieStream,
-    producer: Option<String>,
-    consumer: Option<String>,
+    producer: Option<Pin<'a>>,
+    consumer: Option<Pin<'a>>,
     /// A frame at either end selects a buffer connection.
     frame: bool,
     /// One checked transfer size for both the NoC burst and simulator.
     gmio_words: Option<u32>,
 }
 
-impl Connection<'_> {
-    /// ADF class, port prefix and direction for both the member and its wiring.
-    fn interface(&self) -> Option<(&'static str, char, bool)> {
-        let (input, prefix, input_class, output_class) = match self.stream.kind {
+impl<'a> Connection<'a> {
+    /// A graph input is a producer and exposes its output to the kernel.
+    fn interface(&self) -> Option<(&'static str, Pin<'a>)> {
+        let stream = self.stream;
+        Some(match stream.kind {
             AieStreamKind::Net { .. } => return None,
-            AieStreamKind::Plio { input, .. } => (input, 'p', "input_plio", "output_plio"),
-            AieStreamKind::Gmio { input } => (input, 'g', "input_gmio", "output_gmio"),
-        };
-        let class = if input { input_class } else { output_class };
-        Some((class, prefix, input))
+            AieStreamKind::Plio { input: true, .. } => ("input_plio", Pin::Plio(stream, Output)),
+            AieStreamKind::Plio { input: false, .. } => ("output_plio", Pin::Plio(stream, Input)),
+            AieStreamKind::Gmio { input: true } => ("input_gmio", Pin::Gmio(stream, Output)),
+            AieStreamKind::Gmio { input: false } => ("output_gmio", Pin::Gmio(stream, Input)),
+        })
     }
 
-    fn bind(&mut self, produces: bool, port: String, frame: bool) -> Result<()> {
-        let (slot, role) = if produces {
-            (&mut self.producer, "producers")
-        } else {
-            (&mut self.consumer, "consumers")
+    fn bind(&mut self, port: Pin<'a>, frame: bool) -> Result<()> {
+        let (dir, ..) = port.address();
+        let (slot, role) = match dir {
+            Input => (&mut self.consumer, "consumers"),
+            Output => (&mut self.producer, "producers"),
         };
         if let Some(first) = slot {
             return Err(XilinxError::AieGraph(format!(
@@ -521,7 +550,7 @@ struct AdfGraph<'s> {
     connections: Vec<Connection<'s>>,
     counts: BTreeMap<&'s str, usize>,
     drain: bool,
-    kernels: Vec<(&'s AieKernel, KernelPorts)>,
+    kernels: Vec<(&'s AieKernel, KernelPorts<'s>)>,
     /// Ordinals 1 through this value are taken for each base (1 is the bare name).
     rtp_names: BTreeMap<Box<str>, usize>,
     /// The simulation entry point writes each runtime parameter in graph order.
@@ -583,7 +612,7 @@ impl AdfGraph<'_> {
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
     fn bind_external(&mut self) -> Result<()> {
         for connection in &mut self.connections {
-            let Some((_, prefix, input)) = connection.interface() else {
+            let Some((_, port)) = connection.interface() else {
                 continue;
             };
             let stream = connection.stream;
@@ -601,9 +630,7 @@ impl AdfGraph<'_> {
                     .unwrap_or(stream.words);
                 connection.gmio_words = Some(words);
             }
-            let end = if input { "out" } else { "in" };
-            let frame = connection.gmio_words.is_some();
-            connection.bind(input, format!("{prefix}_{name}.{end}[0]"), frame)?;
+            connection.bind(port, connection.gmio_words.is_some())?;
         }
 
         // All external ports must be bound before checking for missing endpoints.
