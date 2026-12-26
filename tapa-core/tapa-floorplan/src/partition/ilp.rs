@@ -293,13 +293,15 @@ fn row_regions(device: &Device) -> Vec<Coor> {
 }
 
 impl IlpError {
-    /// Raising the limit can repair an empty domain or an infeasible LP.
-    /// Never hide a solver failure behind a utilization retry.
+    /// Only a failed placement permits dropping the row constraints or
+    /// ending a descending sweep. Keep anchor diagnostics in both cases.
+    pub(crate) fn rejects_placement(&self) -> bool {
+        matches!(self, Self::Infeasible { .. } | Self::NoCandidates { .. })
+    }
+
+    /// Raising the limit may also make an anchored region fit.
     fn retryable(&self) -> bool {
-        matches!(
-            self,
-            Self::Infeasible { .. } | Self::NoCandidates { .. } | Self::AnchorUnplaceable(_)
-        )
+        self.rejects_placement() || matches!(self, Self::AnchorUnplaceable(_))
     }
 }
 
@@ -352,9 +354,7 @@ impl PreparedPlan<'_> {
         let slots = atomic_regions(self.device);
         let (assignment, _) = match run(&slots, rows.as_deref(), limits) {
             // A row assignment need not decompose. Retry globally.
-            Err(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) if rows.is_some() => {
-                run(&slots, None, limits)?
-            }
+            Err(error) if rows.is_some() && error.rejects_placement() => run(&slots, None, limits)?,
             result => result?,
         };
         Ok((complete_assignment(&self.graph, &assignment)?, caps))

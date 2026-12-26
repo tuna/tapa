@@ -3,7 +3,6 @@
 use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::{Coor, Device};
-use crate::partition::ilp::IlpError;
 use crate::pipeline::plan::PipelineError;
 use crate::plan::{prepare_plan, EXACT_DSE_CAP_SCALE, MULTILEVEL_BLOCK_RESOURCE_MARGIN_UNITS};
 use crate::route::ilp::RouteError;
@@ -190,14 +189,6 @@ fn cap_value(units: u32) -> f64 {
     f64::from(units) / f64::from(EXACT_DSE_CAP_SCALE)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RejectionKind {
-    /// Placement itself is infeasible, so every tighter cap is redundant.
-    Terminal,
-    /// A tighter placement may route or account for pipelines differently.
-    Retryable,
-}
-
 fn sweep_with(
     options: ValidatedOptions,
     device: &Device,
@@ -232,17 +223,21 @@ fn sweep_with(
                     });
                 }
             }
-            Err(source) => {
-                let Some(kind) = rejection_kind(&source) else {
-                    return Err(DseError::Plan {
-                        logic_utilization_cap: caps.logic_utilization_cap,
-                        source,
-                    });
-                };
+            // A tighter cap cannot repair an infeasible placement, but
+            // another placement may route or account for pipelines differently.
+            Err(PlanError::Ilp(error)) if error.rejects_placement() => {
                 candidates.push(DseCandidate::Infeasible { caps });
-                if kind == RejectionKind::Terminal {
-                    break;
-                }
+                break;
+            }
+            Err(PlanError::Pipeline(
+                PipelineError::Route(RouteError::Infeasible(_))
+                | PipelineError::RealizedCapacity { .. },
+            )) => candidates.push(DseCandidate::Infeasible { caps }),
+            Err(source) => {
+                return Err(DseError::Plan {
+                    logic_utilization_cap: caps.logic_utilization_cap,
+                    source,
+                });
             }
         }
         cap = next;
@@ -261,29 +256,6 @@ fn utilization_units(utilization: f64) -> u32 {
         "realized utilization must be a finite fraction"
     );
     (utilization.clamp(0.0, 1.0) * f64::from(EXACT_DSE_CAP_SCALE)).floor() as u32
-}
-
-fn rejection_kind(error: &PlanError) -> Option<RejectionKind> {
-    match error {
-        PlanError::Ilp(IlpError::Infeasible { .. } | IlpError::NoCandidates { .. }) => {
-            Some(RejectionKind::Terminal)
-        }
-        PlanError::Pipeline(
-            PipelineError::Route(RouteError::Infeasible(_))
-            | PipelineError::RealizedCapacity { .. },
-        ) => Some(RejectionKind::Retryable),
-        PlanError::Options(_)
-        | PlanError::NoPartNum
-        | PlanError::Device(_)
-        | PlanError::Transform(_)
-        | PlanError::Graph(_)
-        | PlanError::Ilp(_)
-        | PlanError::Pipeline(_)
-        | PlanError::BankTag { .. }
-        | PlanError::PlatformRequired { .. }
-        | PlanError::PlatformMismatch { .. }
-        | PlanError::ControlTag { .. } => None,
-    }
 }
 
 /// Return the largest realized resource fraction over every slot and resource.
@@ -377,6 +349,7 @@ mod tests {
 
     use super::*;
     use crate::device::select::select_device;
+    use crate::partition::ilp::IlpError;
     use crate::solver::LpStatus;
     use tapa_ir::Area;
 
@@ -639,44 +612,54 @@ mod tests {
 
     #[test]
     fn rejection_classification_distinguishes_monotone_placement_failures() {
-        assert_eq!(
-            rejection_kind(&PlanError::Ilp(IlpError::Infeasible {
+        let reject_once = |failure| {
+            let mut first = Some(failure);
+            sweep(options(0.6, 0.7, 0.1), PartitionStrategy::Flat, |_| {
+                first.take().map_or_else(|| Ok(placement(0, 55, 0)), Err)
+            })
+        };
+        for failure in [
+            IlpError::Infeasible {
                 limit: 0.7,
                 demand: "the design needs 1 LUT against 0 available at that limit".to_string(),
-            })),
-            Some(RejectionKind::Terminal)
-        );
-        assert_eq!(
-            rejection_kind(&PlanError::Ilp(IlpError::NoCandidates {
-                vertex: "task".to_string()
-            })),
-            Some(RejectionKind::Terminal)
-        );
-        assert_eq!(
-            rejection_kind(&PlanError::Pipeline(PipelineError::Route(
-                RouteError::Infeasible(String::new())
-            ))),
-            Some(RejectionKind::Retryable)
-        );
-        assert_eq!(
-            rejection_kind(&PlanError::Pipeline(PipelineError::RealizedCapacity {
+            },
+            IlpError::NoCandidates {
+                vertex: "task".to_string(),
+            },
+        ] {
+            let candidates = reject_once(PlanError::Ilp(failure)).expect("placement rejection");
+            assert!(matches!(&candidates[..], [DseCandidate::Infeasible { .. }]));
+        }
+        for failure in [
+            route_rejection(),
+            PlanError::Pipeline(PipelineError::RealizedCapacity {
                 region: "slot".to_string(),
                 resource: "LUT",
                 used: 11,
                 limit: 10,
-            })),
-            Some(RejectionKind::Retryable)
-        );
-        assert_eq!(
-            rejection_kind(&PlanError::Ilp(IlpError::NoIncumbent(LpStatus::NotSolved))),
-            None
-        );
-        assert_eq!(
-            rejection_kind(&PlanError::Pipeline(PipelineError::Route(
-                RouteError::NoIncumbent(LpStatus::NotSolved)
+            }),
+        ] {
+            let candidates = reject_once(failure).expect("pipeline rejection");
+            assert!(matches!(
+                &candidates[..],
+                [
+                    DseCandidate::Infeasible { .. },
+                    DseCandidate::Feasible { .. }
+                ]
+            ));
+        }
+        for failure in [
+            PlanError::Ilp(IlpError::NoIncumbent(LpStatus::NotSolved)),
+            PlanError::Pipeline(PipelineError::Route(RouteError::NoIncumbent(
+                LpStatus::NotSolved,
             ))),
-            None
-        );
+        ] {
+            let expected = failure.to_string();
+            assert!(matches!(reject_once(failure),
+                Err(DseError::Plan { logic_utilization_cap: 0.7, source })
+                    if source.to_string() == expected
+            ));
+        }
     }
 
     #[test]
