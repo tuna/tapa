@@ -106,8 +106,9 @@ TapaAieGraph {{ graph }};
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-{%- let have_gmios = self.gmios().next().is_some() %}
-{%- if have_gmios %}
+{%- let feed = self.has_gmio_input() %}
+{%- let transfer = !run_forever && (feed || drain) %}
+{%- if transfer %}
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +117,7 @@ TapaAieGraph {{ graph }};
 #include <vector>
 
 namespace {
+{%- if feed %}
 
 // The next 32-bit word of a stream file, past its `TLAST` markers.
 bool tapa_word(std::istream& in, int32_t& word) {
@@ -129,52 +131,110 @@ bool tapa_word(std::istream& in, int32_t& word) {
   return false;
 }
 
-// Appends one frame to a stream file.
-void tapa_put(std::ostream& out, const int32_t* frame, size_t words) {
-  for (size_t i = 0; i < words; ++i) out << frame[i] << '\n';
-  out.flush();
-}
-
 #if defined(__X86SIM__)
-// Posts each frame of `path` as it arrives, one transfer at a time.
+// Post one frame at a time on the live stream.
 void tapa_feed(adf::input_gmio& gmio, const char* path, size_t words) {
-  std::ifstream in(path);
-  auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
-  for (;;) {
-    for (size_t i = 0; i < words; ++i) {
-      if (!tapa_word(in, frame[i])) return;
+  std::thread([&gmio, path, words] {
+    std::ifstream in(path);
+    auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
+    for (;;) {
+      for (size_t i = 0; i < words; ++i) {
+        if (!tapa_word(in, frame[i])) return;
+      }
+      gmio.gm2aie_nb(frame, words * 4);
+      gmio.wait();
     }
-    gmio.gm2aie_nb(frame, words * 4);
-    gmio.wait();
-  }
-}
-
-// Appends each frame `gmio` delivers to `path`, one transfer at a time.
-void tapa_drain(adf::output_gmio& gmio, const char* path, size_t words,
-                std::atomic<int>& done) {
-  std::ofstream out(path);
-  auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
-  for (;;) {
-    gmio.aie2gm_nb(frame, words * 4);
-    gmio.wait();
-    tapa_put(out, frame, words);
-    done.fetch_add(1);
-  }
+  }).detach();
 }
 #else
-// Posts every frame of `path` in one transfer.
-void tapa_feed(adf::input_gmio& gmio, const char* path) {
+// Post all recorded words in one transfer on replay.
+void tapa_feed(adf::input_gmio& gmio, const char* path, size_t) {
   std::ifstream in(path);
-  std::vector<int32_t> words;
-  for (int32_t word = 0; tapa_word(in, word);) words.push_back(word);
-  if (words.empty()) return;
-  void* buf = adf::GMIO::malloc(words.size() * 4);
-  std::memcpy(buf, words.data(), words.size() * 4);
-  gmio.gm2aie_nb(buf, words.size() * 4);
+  std::vector<int32_t> data;
+  for (int32_t word = 0; tapa_word(in, word);) data.push_back(word);
+  if (data.empty()) return;
+  const size_t bytes = data.size() * 4;
+  void* buf = adf::GMIO::malloc(bytes);
+  std::memcpy(buf, data.data(), bytes);
+  gmio.gm2aie_nb(buf, bytes);
 }
 #endif
+{%- endif %}
+{%- if drain %}
+
+// A live output drains one frame at a time. Replay posts all the space
+// before the run and checks the frame count before writing the file.
+struct TapaOutput {
+  adf::output_gmio& gmio;
+  adf::port<adf::inout>& count;
+  const char* name;
+  const char* path;
+  size_t words;
+
+  void put(std::ostream& out, const int32_t* frame) const {
+    for (size_t i = 0; i < words; ++i) out << frame[i] << '\n';
+    out.flush();
+  }
+
+#if defined(__X86SIM__)
+  std::atomic<int> done{0};
+
+  void drain() {
+    std::ofstream out(path);
+    auto* frame = static_cast<int32_t*>(adf::GMIO::malloc(words * 4));
+    for (;;) {
+      gmio.aie2gm_nb(frame, words * 4);
+      gmio.wait();
+      put(out, frame);
+      done.fetch_add(1);
+    }
+  }
+#else
+  long expected = 0;
+  int32_t* data = nullptr;
+
+  void post(std::istream& counts) {
+    counts >> expected;
+    if (expected == 0) return;
+    const size_t bytes = expected * words * 4;
+    data = static_cast<int32_t*>(adf::GMIO::malloc(bytes));
+    gmio.aie2gm_nb(data, bytes);
+  }
+#endif
+
+  void finish() {
+    int32 frames = 0;
+    {{ graph }}.read(count, frames);
+#if defined(__X86SIM__)
+    while (done.load() < frames) std::this_thread::yield();
+#else
+    if (frames != expected) {
+      std::printf("TAPA: the graph wrote %d frame(s) to `%s`; "
+                  "software simulation wrote %ld\n", (int)frames, name, expected);
+      std::fflush(stdout);
+      std::_Exit(1);
+    }
+    if (expected != 0) gmio.wait();
+    std::ofstream out(path);
+    for (long f = 0; f < expected; ++f)
+      put(out, data + f * words);
+#endif
+  }
+};
+{%- endif %}
 
 }  // namespace
+{%- endif %}
+{%- if !runtime_parameters.is_empty() %}
+
+template <typename T>
+static T tapa_scalar(std::istream& rtp) {
+  uint64_t bits = 0;
+  rtp >> bits;
+  T value;
+  std::memcpy(&value, &bits, sizeof value);
+  return value;
+}
 {%- endif %}
 
 int main() {
@@ -186,75 +246,39 @@ int main() {
 {%- endfor %}
 {%- endif %}
 {%- for (rtp, ty) in self.scalar_inputs() %}
-  {
-    uint64_t bits = 0;
-    rtp >> bits;
-    {{ ty }} value;
-    std::memcpy(&value, &bits, sizeof value);
-    {{ graph }}.update({{ graph }}.{{ rtp }}, value);
-  }
+  {{ graph }}.update({{ graph }}.{{ rtp }}, tapa_scalar<{{ ty }}>(rtp));
 {%- endfor %}
 {%- if run_forever %}
   {{ graph }}.run();
   {{ graph }}.wait({{ main.cycles }});
-{%- else if !have_gmios %}
+{%- else if !transfer %}
   {{ graph }}.run(1);
 {%- else %}
-{#- x86sim transfers frames live and leaves workers blocked after the last frame. #}
-#if defined(__X86SIM__)
+#if !defined(__X86SIM__)
+  std::ifstream expected("{{ self::GMIO_FRAMES_FILE }}");
+{%- if drain %}
+  auto start = [&expected](TapaOutput& out) { out.post(expected); };
+#else
+  auto start = [](TapaOutput& out) { std::thread(&TapaOutput::drain, &out).detach(); };
+{%- endif %}
+#endif
 {%- for (name, input, words) in self.gmios() %}
 {%- if input %}
-  std::thread(tapa_feed, std::ref({{ graph }}.g_{{ name }}), "data/{{ name }}.txt", size_t{ {{- words -}} }).detach();
+  tapa_feed({{ graph }}.g_{{ name }}, "data/{{ name }}.txt", {{ words }});
 {%- else %}
-  std::atomic<int> done_{{ name }}{0};
-  std::thread(tapa_drain, std::ref({{ graph }}.g_{{ name }}), "data/{{ name }}.txt", size_t{ {{- words -}} }, std::ref(done_{{ name }})).detach();
+  TapaOutput out_{{ name }}{ {{- graph }}.g_{{ name }}, {{ graph }}.frames_{{ name }}, "{{ name }}", "data/{{ name }}.txt", {{ words }}};
+  start(out_{{ name }});
 {%- endif %}
 {%- endfor %}
   {{ graph }}.run(1);
   {{ graph }}.wait();
 {%- for (name, input, _) in self.gmios() if !input %}
-  {
-    int32 frames = 0;
-    {{ graph }}.read({{ graph }}.frames_{{ name }}, frames);
-    while (done_{{ name }}.load() < frames) std::this_thread::yield();
-  }
+  out_{{ name }}.finish();
 {%- endfor %}
+#if defined(__X86SIM__)
+  // Live workers can still be waiting for the next frame.
   std::fflush(nullptr);
   std::_Exit(0);
-#else
-{#- aiesim posts all inputs and space for the recorded outputs before running. #}
-  std::ifstream expected("{{ self::GMIO_FRAMES_FILE }}");
-{%- for (name, input, words) in self.gmios() %}
-{%- if input %}
-  tapa_feed({{ graph }}.g_{{ name }}, "data/{{ name }}.txt");
-{%- else %}
-  long expected_{{ name }} = 0;
-  expected >> expected_{{ name }};
-  int32_t* out_{{ name }} = nullptr;
-  if (expected_{{ name }} != 0) {
-    out_{{ name }} = static_cast<int32_t*>(
-        adf::GMIO::malloc(expected_{{ name }} * {{ words * 4 }}));
-    {{ graph }}.g_{{ name }}.aie2gm_nb(out_{{ name }}, expected_{{ name }} * {{ words * 4 }});
-  }
-{%- endif %}
-{%- endfor %}
-  {{ graph }}.run(1);
-  {{ graph }}.wait();
-{%- for (name, input, words) in self.gmios() if !input %}
-  {
-    int32 frames = 0;
-    {{ graph }}.read({{ graph }}.frames_{{ name }}, frames);
-    if (frames != expected_{{ name }}) {
-      std::printf("TAPA: the graph wrote %d frame(s) to `{{ name }}`; software simulation wrote %ld\n", (int)frames, expected_{{ name }});
-      std::fflush(stdout);
-      std::_Exit(1);
-    }
-    if (expected_{{ name }} != 0) {{ graph }}.g_{{ name }}.wait();
-    std::ofstream out("data/{{ name }}.txt");
-    for (long f = 0; f < expected_{{ name }}; ++f)
-      tapa_put(out, out_{{ name }} + f * {{ words }}, {{ words }});
-  }
-{%- endfor %}
 #endif
 {%- endif %}
 {%- else %}

@@ -568,12 +568,16 @@ impl AdfGraph<'_> {
     }
 
     /// GMIO name, direction and transfer size in declaration order.
-    fn gmios(&self) -> impl Iterator<Item = (&str, bool, u64)> {
+    fn gmios(&self) -> impl Iterator<Item = (&str, bool, u32)> {
         self.connections.iter().filter_map(|channel| {
             let words = channel.gmio_words?;
             let input = matches!(channel.stream.kind, AieStreamKind::Gmio { input: true });
-            Some((channel.stream.name.as_str(), input, u64::from(words)))
+            Some((channel.stream.name.as_str(), input, words))
         })
+    }
+
+    fn has_gmio_input(&self) -> bool {
+        self.gmios().any(|(_, input, _)| input)
     }
 
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
@@ -985,9 +989,13 @@ mod tests {
         let sources = render(Some(SimMain { cycles: 0 }));
         let graph = &sources.files["graph.cpp"];
         assert!(graph.contains(
-            "  std::ifstream rtp(\"rtp.txt\");\n  {\n    uint64_t bits = 0;\n    \
-             rtp >> bits;\n    uint64 value;\n    std::memcpy(&value, &bits, sizeof value);\n    \
-             tapa_aie.update(tapa_aie.rtp_3_Join_0_n, value);\n  }\n  \
+            "static T tapa_scalar(std::istream& rtp) {\n  \
+             uint64_t bits = 0;\n  rtp >> bits;\n  T value;\n  \
+             std::memcpy(&value, &bits, sizeof value);\n  return value;\n}"
+        ));
+        assert!(graph.contains(
+            "  std::ifstream rtp(\"rtp.txt\");\n  \
+             tapa_aie.update(tapa_aie.rtp_3_Join_0_n, tapa_scalar<uint64>(rtp));\n  \
              tapa_aie.run(1);\n  tapa_aie.end();"
         ));
         assert!(
@@ -1046,8 +1054,12 @@ mod tests {
             "adf::connect<adf::parameter>(adf::async(k_Pass_0.inout[0]), frames_dst);",
             "adf::connect<adf::parameter>(drain_Pass_0, adf::async(k_Pass_0.in[1]));",
             "tapa_aie.update(tapa_aie.drain_Pass_0, 0);",
-            "std::thread(tapa_drain, std::ref(tapa_aie.g_dst), \"data/dst.txt\", size_t{64}",
-            "tapa_aie.read(tapa_aie.frames_dst, frames);",
+            "std::thread(&TapaOutput::drain, &out).detach();",
+            "out.post(expected);",
+            "tapa_aie.read(count, frames);",
+            "tapa_feed(tapa_aie.g_src, \"data/src.txt\", 64);\n  \
+             TapaOutput out_dst{tapa_aie.g_dst, tapa_aie.frames_dst, \"dst\", \"data/dst.txt\", 64};\n  \
+             start(out_dst);\n  tapa_aie.run(1);\n  tapa_aie.wait();\n  out_dst.finish();",
         ] {
             assert!(graph.contains(line), "{line}\n{graph}");
         }
@@ -1085,7 +1097,9 @@ mod tests {
             .expect("large frame")
             .files;
         let graph = &files["graph.cpp"];
-        assert!(graph.contains("expected_dst * 4294967296"));
+        assert!(graph.contains("\"data/dst.txt\", 1073741824};"));
+        assert!(graph.contains("size_t words;"));
+        assert!(graph.contains("const size_t bytes = expected * words * 4;"));
         assert!(graph.contains("adf::stack_size(k_Pass_0) = 4294968320;"));
 
         partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(1 << 30));
@@ -1150,7 +1164,9 @@ mod tests {
                 "{graph}"
             );
             assert!(
-                graph.contains(&format!("tapa_aie.update(tapa_aie.{name}, value)")),
+                graph.contains(&format!(
+                    "tapa_aie.update(tapa_aie.{name}, tapa_scalar<uint64>(rtp))"
+                )),
                 "{graph}"
             );
         }
