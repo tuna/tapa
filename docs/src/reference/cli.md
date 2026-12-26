@@ -347,6 +347,11 @@ packaged IP directory, `kernel.xml`, and `hls_data.json` for slashkit, and
 fast cosim loads it unchanged. The packaged artifact feeds `tapa link`,
 which produces the `.xclbin` (or `.vbin`) bitstream.
 
+Before copying custom RTL for an XO or SLASH package, `pack` requires a
+target part and a positive clock period in `tapa.json`. SLASH reports
+missing settings and zero clock periods before checking overlay files or
+the synthesis report. Rerun `tapa synth` to restore the device settings.
+
 With an active floorplan, `pack` checks the saved stream routes in
 `tapa.json` against known task placements when it can reconstruct the
 flattened PL graph. If a route conflicts with its endpoints or a crossing

@@ -63,7 +63,8 @@ pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -
         partition: partition.as_ref(),
         target_mhz,
     };
-    ctx.with_tool_runner(|runner| package.write(runner, &hdl_dir, &args.output_path("xo"), None))?;
+    let xo_path = args.output_path("xo");
+    ctx.with_tool_runner(|runner| package.write(runner, device, &hdl_dir, &xo_path, None))?;
     Ok(())
 }
 
@@ -98,12 +99,14 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) ->
     let design = projected.as_ref().unwrap_or(&state.graph);
     let plan = state.floorplan.as_ref();
     super::check_streams(design, plan)?;
+    let device = resolve_device_settings(&ctx.work_dir, &state.flow)?;
     let hdl_dir = ctx.work_dir.join("rtl");
     super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
     ctx.with_tool_runner(|runner| {
         package_prepared_slash_zip(
             runner,
             &state,
+            device,
             &hdl_dir,
             &args.output_path("zip"),
             &ctx.work_dir,
@@ -121,6 +124,7 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) ->
 pub fn package_prepared_slash_zip(
     runner: &dyn ToolRunner,
     state: &WorkState,
+    device: DeviceInfo,
     rtl_dir: &Path,
     zip_path: &Path,
     report_work_dir: &Path,
@@ -139,7 +143,7 @@ pub fn package_prepared_slash_zip(
 
     let staging = tempfile::tempdir()?;
     let ip_dir = staging.path().join("impl/ip");
-    let (inputs, _staged_rtl) = prepare_package_inputs(state, design, rtl_dir, &ip_dir, None)?;
+    let (inputs, _staged_rtl) = prepare_package_inputs(design, device, rtl_dir, &ip_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
     Ok(crate::util::utf8(zip_path))
@@ -173,17 +177,13 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
 }
 
 fn prepare_package_inputs(
-    state: &WorkState,
     design: &Graph,
+    device: DeviceInfo,
     rtl_dir: &Path,
     output_path: &Path,
-    report_work_dir: Option<&Path>,
+    reports: Option<(&Path, &WorkState)>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let top_task = resolve_top_task(design)?;
-    let state_root = report_work_dir
-        .or_else(|| rtl_dir.parent())
-        .unwrap_or(rtl_dir);
-    let device = resolve_device_settings(state_root, &state.flow)?;
     let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, top_task)?;
     let rings = design.rings();
     if !rings.is_empty() {
@@ -202,8 +202,8 @@ fn prepare_package_inputs(
             design.top
         )));
     }
-    let report_paths = report_work_dir
-        .map(|root| collect_hls_report_paths(root, state))
+    let report_paths = reports
+        .map(|(root, state)| collect_hls_report_paths(root, state))
         .transpose()?
         .unwrap_or_default();
     let staged = stage_master_aliases(rtl_dir, &design.top, &module, &mut kernel_ports)?;
@@ -351,7 +351,8 @@ fn resolve_top_task(design: &Design) -> Result<&tapa_ir::Task> {
     })
 }
 
-fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
+/// A PL package needs the part and clock recorded by synthesis.
+pub fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
     let missing = |field: &str| CliError::MissingState {
         name: format!("`{field}` (run `synth` first to populate it)"),
         path: crate::state::work::path_in(work_dir),
@@ -565,18 +566,17 @@ impl VitisPackage<'_> {
     pub fn write(
         self,
         runner: &dyn ToolRunner,
+        device: DeviceInfo,
         rtl_dir: &Path,
         xo_path: &Path,
         candidate_root: Option<&Path>,
     ) -> Result<Utf8PathBuf> {
         use tapa_xilinx::tools::aie::pl_control;
-        let (inputs, _staged_rtl) = prepare_package_inputs(
-            self.state,
-            self.design,
-            rtl_dir,
-            xo_path,
-            candidate_root.is_none().then_some(self.work_dir),
-        )?;
+        let reports = candidate_root
+            .is_none()
+            .then_some((self.work_dir, self.state));
+        let (inputs, _staged_rtl) =
+            prepare_package_inputs(self.design, device, rtl_dir, xo_path, reports)?;
         let xo = xilinx_pack_xo(runner, &inputs)?;
         let Some((output, run_forever)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
@@ -917,8 +917,9 @@ mod tests {
         let runner = mock_pack_runner();
 
         let state = packaging_state();
+        let device = resolve_device_settings(dir.path(), &state.flow).unwrap();
         let output = package(dir.path(), &state, None)
-            .write(&runner, &rtl_dir, &xo_path, Some(dir.path()))
+            .write(&runner, device, &rtl_dir, &xo_path, Some(dir.path()))
             .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
@@ -959,8 +960,9 @@ mod tests {
         let runner = mock_pack_runner();
         let old_graph = xo_path.with_extension("libadf.a");
         fs_err::write(&old_graph, "old graph").unwrap();
+        let device = resolve_device_settings(dir.path(), &state.flow).unwrap();
         package(dir.path(), &state, None)
-            .write(&runner, &rtl_dir, &xo_path, None)
+            .write(&runner, device, &rtl_dir, &xo_path, None)
             .expect("package normal output");
         assert!(!old_graph.exists());
 
@@ -989,8 +991,9 @@ mod tests {
         let state = packaging_state();
         crate::state::work::store(work, &state).unwrap();
         let runner = mock_pack_runner();
+        let device = resolve_device_settings(work, &state.flow).unwrap();
         let xo = package(work, &state, None)
-            .write(&runner, &write_prepared_rtl(work), &requested, None)
+            .write(&runner, device, &write_prepared_rtl(work), &requested, None)
             .unwrap();
         assert_eq!(xo, published);
         assert!(xo.is_file() && !old_graph.exists());
@@ -1022,6 +1025,32 @@ mod tests {
             original
         );
 
+        // The public SLASH path must reject bad device settings before
+        // replacing Top.v or diagnosing the absent synthesis report.
+        let reject = |state: &WorkState| {
+            crate::state::work::store(dir.path(), state).unwrap();
+            let error = super::super::run(&args, &ctx).expect_err("invalid device");
+            assert_eq!(fs_err::read(&top_rtl).unwrap(), original);
+            error
+        };
+        let mut state = packaging_state();
+        state.graph.target = Target::XilinxSlash;
+        state.flow.clock_period = Some(ClockPeriod::ZERO);
+        let error = reject(&state);
+        assert!(
+            matches!(error, CliError::InvalidArg(ref message)
+                if message.contains("clock period") && message.contains("tapa synth")),
+            "got {error}",
+        );
+        state.flow.clock_period = None;
+        assert!(
+            matches!(reject(&state), CliError::MissingState { name, .. } if name.contains("clock_period"))
+        );
+        state.flow.part_num = None;
+        assert!(
+            matches!(reject(&state), CliError::MissingState { name, .. } if name.contains("part_num"))
+        );
+
         // Exercise each packer directly. The public dispatcher also blocks
         // all overlays on an active plan before it selects a target.
         let mut state = crate::testutil::unrouted_vadd_state();
@@ -1045,26 +1074,6 @@ mod tests {
             assert!(matches!(error, CliError::Floorplan(_)), "{error}");
             assert_eq!(fs_err::read(&top_rtl).unwrap(), original, "{target:?}");
         }
-    }
-
-    /// Negative, infinite, and non-numeric periods cannot reach here — the
-    /// state file will not deserialize into a [`ClockPeriod`]. Zero is the
-    /// one invalid value the type still admits.
-    #[test]
-    fn packaging_rejects_a_zero_persisted_clock_period() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let flow = FlowSettings {
-            part_num: Some("xcvu37p-fsvh2892-2L-e".to_string()),
-            clock_period: Some(ClockPeriod::ZERO),
-            ..FlowSettings::default()
-        };
-        let error =
-            resolve_device_settings(dir.path(), &flow).expect_err("a zero period must fail");
-        assert!(
-            matches!(error, CliError::InvalidArg(ref message)
-                if message.contains("clock period") && message.contains("tapa synth")),
-            "got {error}",
-        );
     }
 
     #[test]

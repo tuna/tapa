@@ -18,7 +18,9 @@ use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
 use crate::steps::pack::stamp_cosim_port_metadata;
-use crate::steps::pack::vitis_packaging::{package_prepared_slash_zip, VitisPackage};
+use crate::steps::pack::vitis_packaging::{
+    package_prepared_slash_zip, resolve_device_settings, VitisPackage,
+};
 use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
@@ -257,9 +259,11 @@ impl Implementation<'_> {
         let top = &self.rtl.design.top;
         let rtl = root.join("rtl");
         let package_path = |ext: &str| root.join("package").join(format!("{top}.{ext}"));
+        let device = resolve_device_settings(root, &self.state.flow)?;
         let (package, extension) = match self.target.backend {
             PlBackend::Vitis { .. } => {
                 log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
+                let path = package_path("xo");
                 let xo = VitisPackage {
                     work_dir: self.work_dir,
                     state: self.state,
@@ -267,7 +271,7 @@ impl Implementation<'_> {
                     partition: self.partition,
                     target_mhz: self.target.target_mhz,
                 }
-                .write(self.runner, &rtl, &package_path("xo"), Some(root))?;
+                .write(self.runner, device, &rtl, &path, Some(root))?;
                 (xo, "xclbin")
             }
             PlBackend::Slash { .. } => {
@@ -275,6 +279,7 @@ impl Implementation<'_> {
                 let zip = package_prepared_slash_zip(
                     self.runner,
                     self.state,
+                    device,
                     &rtl,
                     &package_path("zip"),
                     self.work_dir,
