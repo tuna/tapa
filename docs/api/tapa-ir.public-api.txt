@@ -2390,7 +2390,6 @@ pub tapa_ir::graph::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::graph::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::graph::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::explicit_stream_bindings(&self) -> core::result::Result<alloc::borrow::Cow<'_, Self>, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
@@ -3564,9 +3563,6 @@ pub fn tapa_ir::task::kernel_arg_index<'p>(&[(u32, &'p tapa_ir::port::Port)]) ->
 pub type tapa_ir::task::Invocation<'g> = (&'g str, usize, &'g tapa_ir::instance::TaskInstance)
 pub mod tapa_ir::transforms
 pub enum tapa_ir::transforms::TransformError
-pub tapa_ir::transforms::TransformError::ArrayOffset
-pub tapa_ir::transforms::TransformError::ArrayOffset::binding: alloc::string::String
-pub tapa_ir::transforms::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::transforms::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::transforms::TransformError::Hierarchy(alloc::string::String)
 pub tapa_ir::transforms::TransformError::Inline
@@ -4890,9 +4886,6 @@ pub unsafe fn tapa_ir::aie::TopFrames::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::TopFrames
 pub fn tapa_ir::aie::TopFrames::from(T) -> T
 pub enum tapa_ir::TransformError
-pub tapa_ir::TransformError::ArrayOffset
-pub tapa_ir::TransformError::ArrayOffset::binding: alloc::string::String
-pub tapa_ir::TransformError::ArrayOffset::offset: u32
 pub tapa_ir::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::TransformError::Hierarchy(alloc::string::String)
 pub tapa_ir::TransformError::Inline
@@ -5750,7 +5743,6 @@ pub tapa_ir::Design::target: tapa_ir::target::Target
 pub tapa_ir::Design::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Design::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::explicit_stream_bindings(&self) -> core::result::Result<alloc::borrow::Cow<'_, Self>, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
@@ -6150,7 +6142,6 @@ pub tapa_ir::Graph::target: tapa_ir::target::Target
 pub tapa_ir::Graph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::Graph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::explicit_stream_bindings(&self) -> core::result::Result<alloc::borrow::Cow<'_, Self>, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
@@ -6852,7 +6843,6 @@ pub tapa_ir::TaskGraph::target: tapa_ir::target::Target
 pub tapa_ir::TaskGraph::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>
 pub tapa_ir::TaskGraph::top: alloc::string::String
 impl tapa_ir::graph::TaskGraph
-pub fn tapa_ir::graph::TaskGraph::explicit_stream_bindings(&self) -> core::result::Result<alloc::borrow::Cow<'_, Self>, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>

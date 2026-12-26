@@ -205,7 +205,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         mixed.tasks.get_mut(name).unwrap().synth = SynthTarget::Hls;
     }
     mixed.validate().unwrap();
-    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap(), mixed.tasks.len())
+    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap())
         .unwrap()
         .expect("mixed hierarchy is inlined");
     assert!(projected.tasks["H4"].tasks.is_empty());
@@ -1250,30 +1250,30 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         assert_eq!(width(&format!("dst_{i}_count")), Some(32));
     }
 
-    // Reverse the input lanes a second time, overriding only the end
-    // of a slice that would otherwise run past the array.
-    let mut compact = g.clone();
+    // Reverse the input lanes again across a second level of forwarding.
+    let mut nested = g.clone();
     wrap_top(
-        &mut compact,
+        &mut nested,
         "Stage",
         SynthTarget::Aie,
         json!({
             "Stage": [{"args": {
-                "src": arg("src[1]", "istreams"), "src[1]": arg("src[0]", "istream"),
-                "dst": arg("dst[0]", "ostreams"), "n": arg("n", "scalar")
+                "src[0]": arg("src[1]", "istream"), "src[1]": arg("src[0]", "istream"),
+                "dst[0]": arg("dst[0]", "ostream"), "dst[1]": arg("dst[1]", "ostream"),
+                "n": arg("n", "scalar")
             }}]
         }),
     );
-    for port in &mut compact.tasks.get_mut("Stage").unwrap().ports {
+    for port in &mut nested.tasks.get_mut("Stage").unwrap().ports {
         port.ring = None;
     }
-    compact.validate().expect("override before offset");
-    let (partition, pl) = AiePartition::split(&compact, TopFrames::Rings).unwrap();
-    let rings = compact.rings();
+    nested.validate().expect("each ring follows its input lane");
+    let (partition, pl) = AiePartition::split(&nested, TopFrames::Rings).unwrap();
+    let rings = nested.rings();
     assert_eq!(rings[0].frame, 8);
     assert_eq!(rings[1].frame, 16);
     assert_eq!(rings, pl.unwrap().rings());
-    let host = partition.unwrap().host_tasks(&compact).unwrap();
+    let host = partition.unwrap().host_tasks(&nested).unwrap();
     let [_, HostTask::Aie { streams, .. }] = host.as_slice() else {
         panic!("unexpected plan: {host:?}");
     };

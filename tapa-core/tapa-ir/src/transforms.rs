@@ -9,14 +9,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Borrow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, InterconnectDefinition};
-use crate::task::{visit_instances, PortDeclarations, Task, TaskLevel};
-use crate::{ArgCategory, ParseError, Port};
+use crate::task::{visit_instances, Task, TaskLevel};
 
 /// Index of one original task occurrence in [`FlatProjection::occurrences`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,10 +99,6 @@ pub enum TransformError {
     #[error("multiple FIFO declarations flatten to `{0}`")]
     FifoNameCollision(String),
 
-    /// A forwarded stream bundle cannot name a channel outside the index range.
-    #[error("offset {offset} from stream binding `{binding}` exceeds a 32-bit channel index")]
-    ArrayOffset { binding: String, offset: u32 },
-
     /// Invalid hierarchy or insufficient space for the expanded task instances.
     #[error("{0}")]
     Hierarchy(String),
@@ -126,12 +121,11 @@ type ExpansionCounts<'g> = BTreeMap<&'g str, (&'g Task, u64)>;
 pub(crate) fn expansion_counts<'g>(
     graph: &'g TaskGraph,
     owner: &'g str,
-    changes: Option<&'g StreamEdits>,
     expand: impl Fn(&str, &Task) -> bool,
 ) -> Result<ExpansionCounts<'g>, TransformError> {
     let mut order = Vec::new();
     let mut counts = graph
-        .summarize_over([owner], Task::children, changes, |name, task, _| {
+        .summarize_over([owner], Task::children, |name, task, _| {
             order.push(name);
             Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })
@@ -158,13 +152,8 @@ pub(crate) fn expansion_counts<'g>(
     Ok(counts)
 }
 
-fn flat_definitions<'g>(
-    graph: &'g TaskGraph,
-    changes: Option<&'g StreamEdits>,
-) -> Result<(usize, ExpansionCounts<'g>), TransformError> {
-    let counts = expansion_counts(graph, &graph.top, changes, |_, task| {
-        task.level == TaskLevel::Upper
-    })?;
+fn flat_definitions(graph: &TaskGraph) -> Result<(usize, ExpansionCounts<'_>), TransformError> {
+    let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
     let total = counts.values().fold(0_usize, |total, &(_, copies)| {
         total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX))
     });
@@ -202,7 +191,7 @@ pub fn flatten(graph: &TaskGraph) -> Result<TaskGraph, TransformError> {
 /// # Errors
 /// Reject missing definitions, a leaf top, a leaf invoking children, a cyclic
 /// hierarchy, a missing reference for a bound internal FIFO end, unrepresentable
-/// occurrence or channel indices, allocation failure for the instance lists, and
+/// occurrence indices, allocation failure for the instance lists, and
 /// distinct FIFOs with the same flat name.
 pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, TransformError> {
     let top_name = &graph.top;
@@ -214,13 +203,9 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         return Err(TransformError::TopIsLeaf(top_name.clone()));
     }
 
-    // Resolve explicit overrides before composing slices across scopes.
-    let (changes, _) = graph
-        .stream_projection([top_name.as_str()], BindingPhase::Flatten)
-        .map_err(|error| TransformError::Hierarchy(error.to_string()))?;
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
-    let (total, counts) = flat_definitions(graph, Some(&changes))?;
+    let (total, counts) = flat_definitions(graph)?;
     let mut occurrences = instance_list(total)?;
     let mut new_tasks = BTreeMap::new();
     let mut top = top_def.clone_interface();
@@ -230,7 +215,13 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         }
         let count = usize::try_from(copies).expect("fits the checked occurrence total");
         top.tasks.insert(name.to_owned(), instance_list(count)?);
-        graph.copy_task(&mut new_tasks, name, task, true);
+        for (leaf, def) in std::iter::once((name, task)).chain(graph.movers(task)) {
+            if def.level == TaskLevel::Lower {
+                new_tasks
+                    .entry(leaf.to_owned())
+                    .or_insert_with(|| def.clone());
+            }
+        }
     }
     occurrences.push(TaskOccurrence {
         parent: None,
@@ -238,10 +229,8 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         global_name: top_name.clone(),
         flat_endpoint: None,
     });
-    let top_def = counts[top_name.as_str()].0;
     let qualify = |path: &str, name: &str| [name, "_", path].concat();
     let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
-    let mut top_ports = None;
     visit_instances(
         top_def.invocations(),
         (OccurrenceId(0), resolve, BTreeMap::<&str, Arg>::new()),
@@ -253,11 +242,6 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 )
             };
             let at_top = *owner == OccurrenceId(0);
-            let can_index = |base: &str, lane: &str| {
-                !at_top
-                    || top_def.fifos.contains_key(base)
-                        && top_ports.get_or_insert_with(|| top_def.indexed_ports())(lane).is_none()
-            };
             let path = &occurrences[owner.0].global_name;
             let global = |name: &str| resolve(path, name);
             let (global_name, flat_endpoint, next) = if let Some(leaves) = top.tasks.get_mut(child)
@@ -269,7 +253,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                     } else {
                         instance.name.as_deref().map(|name| qualify(path, name))
                     },
-                    args: scoped_args(instance, global, bindings, can_index)?,
+                    args: scoped_args(instance, global, bindings),
                     ..*instance
                 };
                 let index = leaves.len();
@@ -278,7 +262,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 (name, Some(endpoint(index)), None)
             } else {
                 let def = counts[child].0;
-                let args = scoped_args(instance, global, bindings, can_index)?;
+                let args = scoped_args(instance, global, bindings);
                 let path = qualify(path, &instance.canonical_name(child, index));
                 let resolve = lift_fifos(def, &mut top.fifos, &path, false, qualify)?;
                 let id = OccurrenceId(occurrences.len());
@@ -414,7 +398,7 @@ pub(crate) fn expand(
                 let name = inner.canonical_name(grandchild, i);
                 lifted.push(TaskInstance {
                     name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner, global, &instance.args, |_, _| true)?,
+                    args: scoped_args(inner, global, &instance.args),
                     step: if detached { -1 } else { inner.step },
                     position: instance.position,
                 });
@@ -458,261 +442,17 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
     instance: &'g TaskInstance,
     global: impl Fn(&str) -> Option<String>,
     bindings: &BTreeMap<impl Borrow<str> + Ord, Arg>,
-    mut can_index: impl FnMut(&str, &str) -> bool,
-) -> Result<BTreeMap<K, Arg>, TransformError> {
-    // A whole bundle binding supplies the base channel of a slice.
-    // A declared kernel lane keeps its own identity even when its
-    // external FIFO is implicit and a local FIFO has the same base.
-    let mut slice = |name: &str| {
-        let (base, offset, "") = split_array_index(name)? else {
-            return None;
-        };
-        let source = match bindings.get(base).and_then(Arg::name) {
-            Some(bound) => Cow::Borrowed(bound),
-            None if can_index(base, name) => Cow::Owned(global(base)?),
-            None => return None,
-        };
-        let target = slice_lane(&source, true);
-        Some(target(offset))
-    };
+) -> BTreeMap<K, Arg> {
     let mut args = BTreeMap::new();
     for (port, binding) in &instance.args {
         let arg = match binding.name() {
             Some(name) if let Some(local) = global(name) => ArgSource::Name(local),
             Some(name) if let Some(bound) = bindings.get(name) => bound.arg.clone(),
-            Some(name) if let Some(channel) = slice(name) => ArgSource::Name(channel?),
             _ => binding.arg.clone(),
         };
         args.insert(port.as_str().into(), Arg { arg, ..*binding });
     }
-    Ok(args)
-}
-
-// Validation reports malformed source declarations in task order. Flattening
-// has a distinct error for a lifted index that exceeds the channel range.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BindingPhase {
-    Inspect,
-    Flatten,
-    Wire,
-}
-
-impl TaskGraph {
-    pub(crate) fn has_bundle_call(&self, parent: &Task) -> bool {
-        parent.tasks.iter().any(|(child, calls)| {
-            self.tasks.get(child).is_some_and(|def| {
-                def.level == TaskLevel::Upper
-                    && def.ports.iter().any(|port| {
-                        port.stream_channels().is_some()
-                            && calls.iter().any(|call| call.args.contains_key(&port.name))
-                    })
-            })
-        })
-    }
-
-    pub(crate) fn stream_projection<'g>(
-        &'g self,
-        roots: impl IntoIterator<Item = &'g str>,
-        phase: BindingPhase,
-    ) -> Result<(StreamEdits, StreamScopes<'g>), ParseError> {
-        let mut projected = StreamProjection::new(self, phase);
-        let mut changed = StreamEdits::new();
-        // Avoid even a declaration index for tapacc's expanded arguments.
-        let arrays = self.tasks.values().any(|task| {
-            task.level == TaskLevel::Upper
-                && task.ports.iter().any(|p| p.stream_channels().is_some())
-        });
-        if arrays && self.tasks.values().any(|task| self.has_bundle_call(task)) {
-            projected.resolve(roots, |name, task| {
-                changed.insert(name.to_owned(), task);
-            })?;
-        }
-        Ok((changed, projected.scopes))
-    }
-
-    // Movers have no calls until PL projection. Flattening keeps only leaves.
-    fn copy_task(&self, tasks: &mut BTreeMap<String, Task>, name: &str, task: &Task, flat: bool) {
-        for (name, def) in std::iter::once((name, task)).chain(self.movers(task)) {
-            if !flat || def.level == TaskLevel::Lower {
-                tasks.entry(name.to_owned()).or_insert_with(|| def.clone());
-            }
-        }
-    }
-
-    pub(crate) fn wire_stream_bindings<'g>(
-        &'g self,
-        roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<Cow<'g, Self>, ParseError> {
-        let (mut tasks, mut scopes) = self.stream_projection(roots, BindingPhase::Wire)?;
-        if tasks.is_empty() {
-            return Ok(Cow::Borrowed(self));
-        }
-        if scopes.len() == self.tasks.len() {
-            drop(scopes);
-            for (name, task) in &self.tasks {
-                tasks.entry(name.clone()).or_insert_with(|| task.clone());
-            }
-        } else {
-            // Only the visited names are needed. Release wide lane sets
-            // before copying any definitions.
-            for lanes in scopes.values_mut() {
-                lanes.clear();
-            }
-            for name in scopes.into_keys() {
-                self.copy_task(&mut tasks, name, &self.tasks[name], false);
-            }
-        }
-        Ok(Cow::Owned(with_tasks(self, tasks)))
-    }
-}
-
-// Edits replace arguments only. The hierarchy, ports and call counts are unchanged.
-pub(crate) type StreamEdits = BTreeMap<String, Task>;
-
-// Keep child summaries as more roots are requested. The caller decides
-// which edited bodies it needs beyond the current visit.
-pub(crate) struct StreamProjection<'g> {
-    source: &'g TaskGraph,
-    phase: BindingPhase,
-    ports: PortDeclarations<'g>,
-    scopes: StreamScopes<'g>,
-}
-
-impl<'g> StreamProjection<'g> {
-    pub fn new(source: &'g TaskGraph, phase: BindingPhase) -> Self {
-        Self {
-            source,
-            phase,
-            ports: PortDeclarations::default(),
-            scopes: BTreeMap::new(),
-        }
-    }
-
-    pub fn resolve(
-        &mut self,
-        roots: impl IntoIterator<Item = &'g str>,
-        mut on_edit: impl FnMut(&'g str, Task),
-    ) -> Result<(), ParseError> {
-        let ports = &mut self.ports;
-        let inspect = self.phase == BindingPhase::Inspect;
-        let project = |owner, task: &'g Task, scopes: &StreamScopes| {
-            // Only callers can forward lanes. Direct RTL callers without
-            // graph declarations keep their original bindings.
-            if task.tasks.is_empty() || (task.ports.is_empty() && task.fifos.is_empty()) {
-                return Ok(BundleUses::new());
-            }
-            ports.add(owner, task);
-            let mut body = Cow::Borrowed(task);
-            'binding: for arg @ (invocation, port, argument) in task.arguments() {
-                let (child, index, call) = invocation;
-                let Some(uses) = scopes.get(child).and_then(|scope| scope.get(port)) else {
-                    continue;
-                };
-                let binding = ports.binding(owner, arg);
-                if let Err(error) = binding.validate(owner, task) {
-                    if inspect {
-                        continue;
-                    }
-                    return Err(error);
-                }
-                let (bound, role) = argument.stream_endpoint().expect("validated stream");
-                let channel = role.select(ArgCategory::Ostream, ArgCategory::Istream);
-                let array = binding.parent_port.and_then(Port::stream_channels);
-                let target = slice_lane(bound, array.is_some());
-                let direct = uses.contains_key(port);
-                let mut lanes = Vec::new();
-                for (lane, &offset) in uses {
-                    let lane = lane.as_ref();
-                    if call.args.contains_key(lane) {
-                        continue;
-                    }
-                    let name = match target(offset) {
-                        Ok(name) => name,
-                        // Preserve the transform-time diagnostic for offset overflow.
-                        Err(_) if self.phase != BindingPhase::Wire => continue 'binding,
-                        Err(error) => {
-                            return Err(ParseError::Schema {
-                                path: format!("tasks.{owner}.tasks.{child}[{index}].args.{port}"),
-                                message: error.to_string(),
-                            })
-                        }
-                    };
-                    let arg = Arg::named(name, channel);
-                    if !inspect {
-                        // Direct lowering may start with an unchecked graph.
-                        ports
-                            .binding(owner, (invocation, lane, &arg))
-                            .validate(owner, task)?;
-                    }
-                    lanes.push((lane, arg));
-                }
-                if direct && lanes.is_empty() {
-                    continue;
-                }
-                let parent = body.to_mut();
-                let args = &mut parent.tasks.get_mut(child).expect("bound child")[index].args;
-                if !direct {
-                    args.remove(port);
-                }
-                args.extend(lanes.into_iter().map(|(lane, arg)| (lane.to_owned(), arg)));
-            }
-            let uses = bundle_uses(owner, &body, ports);
-            if let Cow::Owned(edited) = body {
-                on_edit(owner, edited);
-            }
-            Ok(uses)
-        };
-        self.source
-            .walk_hierarchy(roots, Task::children, inspect, &mut self.scopes, project)
-    }
-}
-
-type StreamScopes<'g> = BTreeMap<&'g str, BundleUses<'g>>;
-type BundleUses<'g> = BTreeMap<&'g str, BTreeMap<Box<str>, u32>>;
-
-// Record only forwarded names. An exact binding overrides the slice at
-// the call site. A bare use keeps the original argument alongside its lanes.
-fn bundle_uses<'g>(owner: &str, task: &Task, ports: &PortDeclarations<'g>) -> BundleUses<'g> {
-    let mut used = BundleUses::new();
-    for (_, (lane, _)) in task.stream_arguments() {
-        if task.fifos.get(lane).and_then(|f| f.depth).is_some() {
-            continue;
-        }
-        let (base, index) = match split_array_index(lane) {
-            Some((base, offset, "")) => (base, offset),
-            _ => (lane, 0),
-        };
-        let port = ports.exact(owner, base);
-        if let Some(port) = port.filter(|p| p.stream_channels().is_some()) {
-            used.entry(&port.name)
-                .or_default()
-                .insert(lane.into(), index);
-        }
-    }
-    used
-}
-
-fn split_array_index(name: &str) -> Option<(&str, u32, &str)> {
-    let (base, index, suffix) = crate::port::array_parts(name)?;
-    Some((base, index.parse().ok()?, suffix))
-}
-
-// The first lane of a single stream or FIFO is the wire itself.
-// A bare array starts at lane zero. A named lane keeps its suffix.
-fn slice_lane(bound: &str, indexed: bool) -> impl Fn(u32) -> Result<String, TransformError> + '_ {
-    let (base, index, suffix) = split_array_index(bound).unwrap_or((bound, 0, ""));
-    move |offset| {
-        if !indexed && offset == 0 {
-            return Ok(bound.to_owned());
-        }
-        let Some(channel) = index.checked_add(offset) else {
-            return Err(TransformError::ArrayOffset {
-                binding: bound.to_owned(),
-                offset,
-            });
-        };
-        Ok(format!("{base}[{channel}]{suffix}"))
-    }
+    args
 }
 
 /// Rebind only declared internal ends, once, in argument order.

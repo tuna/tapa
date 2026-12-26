@@ -489,13 +489,6 @@ fn frame_views_forward_only_their_own_array_channels() {
     ); endmodule";
     let sources = [&*stub("top"), rtl];
     let manifest = run_manifest(prog.clone(), &sources);
-    let top = prog.tasks.get_mut("top").unwrap();
-    top.tasks.get_mut("relay").unwrap()[0].args = serde_json::from_value(json!({
-        "i": {"arg": "q[0]", "cat": "istreams"},
-        "i_1_release": {"arg": "q[0]", "cat": "ostreams"},
-        "i_1_release[0]": {"arg": "q[1]", "cat": "ostream"}
-    }))
-    .unwrap();
     // A saved graph can record a forwarded port as a depthless FIFO.
     // Frames still live at the caller, and the plain lane keeps its peek.
     let mut saved = prog.clone();
@@ -505,16 +498,14 @@ fn frame_views_forward_only_their_own_array_channels() {
         "i_1_release[0]": {"produced_by": ["leaf", 0]}
     }))
     .unwrap();
-    for variant in [prog.clone(), saved] {
-        variant.validate().unwrap();
-        assert_eq!(manifest.files(), run_manifest(variant, &sources).files());
-    }
+    saved.validate().unwrap();
+    assert_eq!(manifest.files(), run_manifest(saved, &sources).files());
 
     // Direct codegen must not invent a one-bit wire past the last channel.
     let top = prog.tasks.get_mut("top").unwrap();
     top.tasks.get_mut("relay").unwrap()[0].args.insert(
-        "i".into(),
-        tapa_ir::Arg::named("q[1]", tapa_ir::ArgCategory::Istreams),
+        "i[1]".into(),
+        tapa_ir::Arg::named("q[2]", tapa_ir::ArgCategory::Istream),
     );
     reject_preserving_modules(
         prepare(prog, &sources),

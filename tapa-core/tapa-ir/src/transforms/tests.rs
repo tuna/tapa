@@ -59,7 +59,7 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
     // A compact tree can span every u32 index. Check the definition
     // summary without allocating the corresponding 2^32 instances.
     assert_eq!(
-        super::flat_definitions(&graph, None).is_ok(),
+        super::flat_definitions(&graph).is_ok(),
         usize::BITS > u32::BITS
     );
     let call = graph.tasks["T1"].tasks["T0"][0].clone();
@@ -69,7 +69,7 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
         .expect("root")
         .tasks
         .insert("T0".into(), vec![call.clone()]);
-    super::flat_definitions(&graph, None).expect_err("one direct call exceeds the last index");
+    super::flat_definitions(&graph).expect_err("one direct call exceeds the last index");
 
     graph
         .tasks
@@ -77,7 +77,7 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
         .expect("root")
         .tasks
         .insert("T32".into(), vec![call]);
-    let error = super::flat_definitions(&graph, None).expect_err("cycle in typed input");
+    let error = super::flat_definitions(&graph).expect_err("cycle in typed input");
     assert!(error.to_string().contains("cycle"), "{error}");
 }
 
@@ -444,28 +444,18 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
     let fifo = top.fifos.get("qs[7]_Outer").expect("fifo renamed");
     assert_eq!(fifo.consumed_by, Some(EndpointRef("Leaf".to_string(), 0)));
 
-    // A whole bundle can instead name its first channel. An offset
-    // through that binding must never wrap around to an unrelated FIFO.
-    let forward = |graph: &mut Value, base: &str| {
-        graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"] =
-            json!({"in_q": arg(base, "istreams")});
-        flatten(&parse(graph))
-    };
-    assert_eq!(forward(&mut graph, "qs[4]").expect("bundle"), out);
-    graph["tasks"]["Outer"]["fifos"]["qs[4294967293]"] =
-        json!({"depth": 2, "consumed_by": ["Stage", 0]});
-    let err = forward(&mut graph, "qs[4294967293]").expect_err("offset must not wrap");
+    // Neither a whole-array argument nor an unindexed parent can
+    // identify the channel being forwarded.
+    graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q"] = arg("qs[4]", "istreams");
     assert!(matches!(
-        err,
-        super::TransformError::ArrayOffset { offset: 3, .. }
+        TaskGraph::from_json(&graph.to_string()),
+        Err(crate::ParseError::Schema { path, message }) if path.ends_with("args.in_q")
+            && message.contains("explicit lane")
     ));
-    parse(&graph)
-        .explicit_stream_bindings()
-        .expect_err("wiring must not wrap either");
 }
 
 #[test]
-fn compact_streams_check_forwarded_frames_and_respect_explicit_lanes() {
+fn sparse_stream_lanes_forward_frames_without_expanding_unused_channels() {
     let mut graph = stream_bundle();
     let tasks = &mut graph["tasks"];
     tasks["Stage"]["ports"][0]["chan_count"] = json!(u32::MAX);
@@ -474,17 +464,21 @@ fn compact_streams_check_forwarded_frames_and_respect_explicit_lanes() {
         {"args": {"pkt_in": arg("in_q[3]", "iframes")}},
         {"args": {"pkt_in": arg("in_q[0]", "iframes")}}
     ]);
-    // One more compact slice must not erase overrides in the outer call.
+    // Only two lanes of the large array pass through the intermediate task.
     tasks["Relay"] = tasks["Stage"].clone();
     tasks["Stage"]["tasks"] = json!({"Relay": [{"args": {
-        "in_q": arg("in_q[0]", "istreams")
+        "in_q[0]": arg("in_q[0]", "istream"),
+        "in_q[3]": arg("in_q[3]", "istream")
     }}]});
     tasks["Leaf"]["ports"][0]["cat"] = json!("iframes");
     tasks["Leaf"]["ports"][0]["frame"] = json!(4);
     let outer = &mut tasks["Outer"];
     outer["fifos"]["qs[4]"]["depth"] = json!(4);
     outer["fifos"]["qs[5]"]["depth"] = json!(4);
-    outer["tasks"]["Stage"][0]["args"] = json!({"in_q": arg("qs[4]", "istreams")});
+    outer["tasks"]["Stage"][0]["args"] = json!({
+        "in_q[0]": arg("qs[4]", "istream"),
+        "in_q[3]": arg("qs[7]", "istream")
+    });
     assert!(matches!(
         TaskGraph::from_json(&graph.to_string()),
         Err(crate::ParseError::FrameDepth { stream, frame: 4, depth: 2, .. }) if stream == "qs[7]"
@@ -495,40 +489,23 @@ fn compact_streams_check_forwarded_frames_and_respect_explicit_lanes() {
         TaskGraph::from_json(&graph.to_string()),
         Err(crate::ParseError::Schema { path, .. }) if path.ends_with("qs[7].consumed_by")
     ));
-    // The explicit lane bypasses the unbound FIFO. Lane zero still uses the base.
     graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q[3]"] = arg("qs[5]", "istream");
     let raw = parse(&graph);
-    let wired = raw.explicit_stream_bindings().unwrap();
-    let args = &wired.tasks["Outer"].tasks["Stage"][0].args;
-    assert_eq!(args.len(), 2);
-    assert_eq!(args["in_q[0]"].name(), Some("qs[4]"));
-    assert_eq!(args["in_q[3]"].name(), Some("qs[5]"));
     assert_eq!(raw.view_frame("Stage", "in_q[3]"), Some(4));
     let flat = flatten(&raw).unwrap();
     assert_eq!(
         flat.tasks["Outer"].tasks["Leaf"][0].args["pkt_in"].name(),
         Some("qs[5]_Outer")
     );
+    graph["tasks"]["Stage"]["tasks"]["Relay"][0]["args"]["in_q[0]"] = arg("in_q", "istream");
     assert!(matches!(
-        wired.explicit_stream_bindings().unwrap(),
-        std::borrow::Cow::Borrowed(_)
+        TaskGraph::from_json(&graph.to_string()),
+        Err(crate::ParseError::Schema { path, message }) if path.ends_with("args.in_q[0]")
+            && message.contains("explicit lane")
     ));
-    assert!(raw.tasks["Outer"].tasks["Stage"][0]
-        .args
-        .contains_key("in_q"));
-
-    // A single FIFO can supply lane zero while an override supplies lane three.
-    let outer = &mut graph["tasks"]["Outer"];
-    outer["fifos"]["first"] = json!({"depth": 4, "consumed_by": ["Stage", 0]});
-    outer["tasks"]["Stage"][0]["args"]["in_q"] = arg("first", "istreams");
-    let flat = flatten(&parse(&graph)).unwrap();
-    assert_eq!(
-        flat.tasks["Outer"].tasks["Leaf"][1].args["pkt_in"].name(),
-        Some("first_Outer")
-    );
 
     // Before validation, a named edge still reaches its frame even with a
-    // wrong argument category. Resolving the sibling slice must not hide it.
+    // wrong argument category.
     graph["tasks"]["Stage"]["tasks"]["Leaf"] =
         json!([{"args": {"pkt_in": arg("in_q[1]", "scalar")}}]);
     let unchecked: TaskGraph = serde_json::from_value(graph).unwrap();

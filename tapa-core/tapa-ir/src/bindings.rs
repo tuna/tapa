@@ -78,8 +78,6 @@ impl Task {
 impl<'g> PortDeclarations<'g> {
     /// Child bindings in definition, instance, and argument order.
     /// The owner supplies the shared declarations even in a flattened graph.
-    /// Pass the parent from [`TaskGraph::explicit_stream_bindings`] to visit
-    /// individual lanes in a whole-array binding.
     pub fn bindings<'a>(
         &'a self,
         owner: &'a str,
@@ -105,8 +103,7 @@ impl<'g> PortDeclarations<'g> {
         }
     }
 
-    /// Resolve all FIFOs in declaration order. To borrow individual lanes
-    /// of a compact array, use [`TaskGraph::explicit_stream_bindings`] first.
+    /// Resolve all FIFOs in declaration order.
     ///
     /// To inspect a single stream, look it up by name in this map. Its
     /// `producer`, `consumer` and `frame` fields describe both ends and any

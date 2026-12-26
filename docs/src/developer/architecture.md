@@ -157,9 +157,8 @@ row search.
 
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
-For compact stream bindings, frame lookup releases each rewritten
-caller after indexing its forwarding paths. Incremental endpoint checks
-retain only the current caller alongside the child summaries.
+Frame lookup borrows the original connections and indexes the lanes
+that appear in calls. A large channel count alone allocates no edges.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.
@@ -500,23 +499,17 @@ Kernels without an `aie_entry` call `readable_name` directly.
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`
 selects physical RTL lowering without replacing that semantic graph.
-An upper task can receive a whole stream array or a slice starting at
-a named channel. A specific lane binding overrides the slice at each
-invocation, before composing offsets through nested tasks. Lane zero keeps
-the name of a single parent stream or FIFO. A parent array starts at its
-indexed channel zero unless the binding specifies another offset. For
-parents with port or FIFO declarations, each inferred channel must name
-a declared stream. Flattening preserves an indexed kernel port such as
-`q[0]` when a local FIFO is named `q`, even if the saved graph omits
-the port's depthless FIFO entry.
-`TaskGraph::explicit_stream_bindings` resolves just the lanes the children
-use. It parses each slice origin once and borrows the lane names until all
-its offsets pass the range check. Endpoint checks, FIFO lookup and flattening
-visit stream arguments in the same invocation and port order.
-Validation, frame and ring inference, flattening, AI Engine partitioning,
-host scheduling and RTL generation share this interpretation. The checkpoint
-retains its original bindings. Graphs emitted by `tapacc` already name each
-lane, so the compiler borrows them directly.
+
+C++ calls can pass a whole stream array or a slice. The frontend records
+each binding explicitly. For example, passing two channels starting at
+`q[4]` to `in` binds `in[0]` to `q[4]` and `in[1]` to `q[5]`. An array name
+by itself cannot stand for a binding on either side. The declared channel
+count bounds the indices. Validation, frame and ring inference, AI Engine
+partitioning, host scheduling and RTL generation use these same names.
+
+Flattening follows each binding directly. A kernel argument such as `q[0]`
+keeps its identity when there is a local FIFO called `q`, even if the
+graph omits the argument's depthless FIFO entry.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
@@ -971,17 +964,15 @@ The runtime writes `rtp.txt` in the order the simulator entry point reads
 host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
-partition and the physical PL kernel. For this split and the host schedule,
-expanding compact stream bindings copies only reachable tasks and their
-PL movers. The compiler checks tile pins and looks for PLIO annotations
-across the complete source graph. PLIO width requests follow the original
-stream bindings. When no crossing enters a subtree, the compiler visits it
-only if inlining lifts an internal FIFO from it. A retained AI Engine
-scope emits no net for a FIFO with neither endpoint. Inlining a mixed PL
-scope lifts even unused local FIFOs and checks their names. For an empty
-AI Engine body, the compiler lists the distinct argument names used by
-child calls. It checks that the caller binds each name before skipping
-the body.
+partition and the physical PL kernel. The compiler checks tile pins and
+looks for PLIO annotations across the complete source graph. PLIO width
+requests follow the original stream bindings. If no crossing enters a
+subtree, the compiler visits it only to lift internal FIFOs. A retained
+AI Engine scope emits no net for a FIFO with neither endpoint. Inlining
+a mixed PL scope lifts even unused local FIFOs and checks their names.
+For an empty AI Engine body, the compiler lists the distinct argument
+names used by child calls. It checks that the caller binds each name
+before skipping the body.
 
 The source graph and host schedule keep the original invocation labels.
 The PL graph must expose the AXIS identifier used by ADF and the link

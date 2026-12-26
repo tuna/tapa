@@ -64,8 +64,7 @@ fn build_rtl(
     candidate: Option<&FloorplanResult>,
 ) -> Result<(ArtifactManifest, state::ModuleTable), CodegenError> {
     let mut artifacts = ArtifactManifest::new();
-    let physical = state.data_design().explicit_stream_bindings()?;
-    let graph = physical.as_ref();
+    let graph = state.data_design();
     let mut shells = state::ModuleTable::new();
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {

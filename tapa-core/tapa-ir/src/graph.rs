@@ -18,7 +18,6 @@ use crate::instance::{ArgSource, WireValue};
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{PortDeclarations, Task, TaskLevel};
-use crate::transforms::{BindingPhase, StreamEdits, StreamProjection};
 use crate::{InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
@@ -229,20 +228,6 @@ impl TaskGraph {
         Ok(graph)
     }
 
-    /// Resolve whole stream-array bindings into the lanes their upper tasks use.
-    /// The graph emitted by tapacc already names each lane and stays borrowed.
-    /// Explicit lanes take precedence over a bundle's starting channel.
-    /// Use this view for borrowed argument or FIFO queries on compact input.
-    /// The source graph retains the original serialized bindings. A parent
-    /// without port or FIFO declarations keeps its original arguments.
-    ///
-    /// # Errors
-    /// A compact hierarchy must be acyclic, name valid stream declarations
-    /// and have channel indices that fit in 32 bits.
-    pub fn explicit_stream_bindings(&self) -> Result<Cow<'_, Self>, ParseError> {
-        self.wire_stream_bindings(self.tasks.keys().map(String::as_str))
-    }
-
     /// Validate graph invariants at both frontend and persisted-state boundaries.
     ///
     /// # Errors
@@ -258,7 +243,7 @@ impl TaskGraph {
     /// an AI Engine stream or asynchronous memory port
     /// that cannot carry whole 32-bit words, an invalid PLIO setting, a kernel
     /// argument ID that exceeds 32 bits, a zero-width port, a stream array
-    /// without a channel count, a stream of depth 0,
+    /// without a channel count or bound without an index, a stream of depth 0,
     /// a misplaced ring or one whose slot count is not a nonzero power of two,
     /// an `async_mmap` element that cannot fit exactly one AXI beat, a frame
     /// size missing from a view or specified on an incompatible port,
@@ -282,13 +267,10 @@ impl TaskGraph {
                 message: format!("top task `{}` is not declared in `tasks`", self.top),
             });
         };
-        let names = self.tasks.keys().map(String::as_str);
-        let (changes, _) = self.stream_projection(names.clone(), BindingPhase::Inspect)?;
         let mut ports = PortDeclarations::default();
-        self.summarize_over(
-            names,
+        self.walk_hierarchy(
+            self.tasks.keys().map(String::as_str),
             |task| task.tasks.keys(),
-            Some(&changes),
             |name, task, frames| self.validate_task(name, task, &mut ports, frames),
         )?;
         crate::port::checked_kernel_arg_count(&top.ports, self.target).map_err(|message| {
@@ -440,7 +422,7 @@ impl TaskGraph {
     }
 
     /// Build a lookup for repeated [`Self::view_frame`] queries. Reuse each
-    /// forwarding chain and index compact arrays by their used channels.
+    /// forwarding chain across lookups.
     pub fn indexed_view_frames(&self) -> impl FnMut(&str, &str) -> Option<u32> + '_ {
         let mut frame = self.frame_lookup();
         move |task, port| frame(task, port, None)
@@ -457,22 +439,18 @@ impl TaskGraph {
         &self,
         ring: bool,
     ) -> impl FnMut(&str, &str, Option<&Port>, &mut Option<Vec<u32>>) -> Option<u32> + '_ {
-        let mut streams = StreamProjection::new(self, BindingPhase::Inspect);
-        let mut roots = self.tasks.keys().map(String::as_str).peekable();
         let mut indexes = BTreeMap::new();
-        let mut edits = BTreeMap::new();
         // Each visited task has one contiguous range of results, indexed
         // like its forwarding edges. A cached miss is distinct from unvisited.
         let mut resolved = Vec::new();
         let mut path = Vec::new();
         let mut pending = Vec::new();
         move |task, port, mut declaration, bound| {
-            let mut next = Some((Cow::Borrowed(task), Cow::Borrowed(port)));
+            let mut next = Some((task, port));
             let mut frame = None;
             let mut linear = true;
             pending.clear();
-            while let Some(query) = next.take().or_else(|| pending.pop()) {
-                let (task, port) = (query.0.as_ref(), query.1.as_ref());
+            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
                 let Some((key, def)) = self.tasks.get_key_value(task) else {
                     continue;
                 };
@@ -492,46 +470,23 @@ impl TaskGraph {
                 if own.cat.is_frames() || (ring && leaf) {
                     frame = own.frame;
                 } else if !leaf && own.cat.is_stream() {
-                    let (base, edges, projected) = links.get_or_insert_with(|| {
+                    let (base, edges) = links.get_or_insert_with(|| {
                         let base = resolved.len();
-                        // Visit definitions in order even before cycle checks.
-                        // Only edits still awaiting a query need to stay live.
-                        let roots = std::iter::from_fn(|| roots.next_if(|&name| name <= task));
-                        let save = |owner, body| {
-                            edits.insert(owner, body);
-                        };
-                        let changed =
-                            if self.has_bundle_call(def) && streams.resolve(roots, save).is_ok() {
-                                edits.remove(task)
-                            } else {
-                                None
-                            };
-                        let edges = match &changed {
-                            Some(projection) => {
-                                projection.forwarded_ports(|s| Cow::Owned(s.to_owned()))
-                            }
-                            None => def.forwarded_ports(Cow::Borrowed),
-                        };
+                        let edges = def.forwarded_ports();
                         resolved.resize(base + edges.len(), None);
-                        (base, edges, changed.is_some())
+                        (base, edges)
                     });
                     if ring && hint.is_some() && bound.is_none() {
                         *bound = bound_lanes(own, edges);
                     }
-                    let start = edges.partition_point(|(source, ..)| source.as_ref() < port);
+                    let start = edges.partition_point(|(source, ..)| *source < port);
                     let mut hits = edges[start..]
                         .iter()
-                        .take_while(|(s, ..)| s.as_ref() == port)
+                        .take_while(|(s, ..)| *s == port)
                         .map(|(_, _, link)| link);
                     let Some(link) = hits.next() else {
                         continue;
                     };
-                    // Bound projected lanes resolve their own declarations. A ring
-                    // supplies the array as a hint even before schema validation.
-                    if *projected && hint.is_some() && own.name != port {
-                        next = Some(query);
-                        continue;
-                    }
                     let index = *base + start;
                     if let Some(known) = resolved[index] {
                         frame = known;
@@ -539,10 +494,10 @@ impl TaskGraph {
                         // Avoid following a cycle back through an active port.
                         resolved[index] = Some(None);
                         path.push(index);
-                        next = Some(link.clone());
+                        next = Some(*link);
                         // Pop siblings in declaration order, before older branches.
                         let first = pending.len();
-                        pending.extend(hits.cloned());
+                        pending.extend(hits.copied());
                         linear &= pending.len() == first;
                         pending[first..].reverse();
                     }
@@ -609,20 +564,20 @@ impl TaskGraph {
 
     /// Summarize each definition reachable from `roots` once, after its
     /// children. The callback receives the definition name, task and all
-    /// completed summaries. Callbacks borrow original arguments. Endpoint
-    /// checks share one projection and resolve each compact subtree after
-    /// its callback succeeds. Missing definitions are left to invocation
+    /// completed summaries. After each callback, check its stream bindings
+    /// against the same graph. Missing definitions are left to invocation
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
     /// # Errors
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
-    /// invoking a child or a binding without its internal FIFO reference.
+    /// invoking a child, an invalid stream array binding or a binding
+    /// without its internal FIFO reference.
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        self.summarize_over(roots, |task| task.tasks.keys(), None, summarize)
+        self.summarize_over(roots, |task| task.tasks.keys(), summarize)
     }
 
     /// Validation follows every declared group. Physical passes only
@@ -631,51 +586,47 @@ impl TaskGraph {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
-        changes: Option<&'g StreamEdits>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        let mut complete = BTreeMap::new();
-        let mut streams = StreamProjection::new(self, BindingPhase::Flatten);
-        let check = |name, task, children: &BTreeMap<_, _>| {
-            // Use the same lanes for the summary and its endpoint checks.
-            // A raw callback borrows source arguments and can fail first.
-            let task = changes.and_then(|tasks| tasks.get(name)).unwrap_or(task);
+        // Lowering can receive a typed graph that bypassed JSON validation.
+        // Resolve array arguments with the same declarations used by validation.
+        let mut lanes = None;
+        self.walk_hierarchy(roots, edges, |name, task, children| {
             let result = summarize(name, task, children)?;
-            if task.fifos.values().any(|fifo| {
-                fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
-            }) {
-                // A sibling's projection error must not outrank this callback.
-                let mut edited = None;
-                if changes.is_none() && self.has_bundle_call(task) {
-                    streams.resolve([name], |owner, body| {
-                        edited = (owner == name).then_some(body);
-                    })?;
-                }
-                let task = edited.as_ref().unwrap_or(task);
-                task.validate_internal_endpoints(name)?;
+            if lanes.is_none() && task.ports.iter().any(|p| p.stream_channels().is_some()) {
+                lanes = Some(PortDeclarations::of_tasks(&self.tasks));
             }
-            Ok::<_, E>(result)
-        };
-        self.walk_hierarchy(roots, edges, false, &mut complete, check)?;
-        Ok(complete)
+            if let Some(ports) = &lanes {
+                for (arg, _) in task.stream_arguments() {
+                    let binding = ports.binding(name, arg);
+                    if [binding.port, binding.parent_port]
+                        .into_iter()
+                        .flatten()
+                        .any(|p| p.stream_channels().is_some())
+                    {
+                        binding.validate(name, task)?;
+                    }
+                }
+            }
+            Ok(result)
+        })
     }
 
-    // Extend the summaries for any roots that have not been visited yet.
-    pub(crate) fn walk_hierarchy<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
+    fn walk_hierarchy<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
-        inspect: bool,
-        complete: &mut BTreeMap<&'g str, T>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<(), E> {
+    ) -> Result<BTreeMap<&'g str, T>, E> {
+        let mut complete = BTreeMap::new();
         let mut roots = roots.into_iter();
         let mut active = BTreeMap::new();
         let mut path: Vec<(&str, &Task, I)> = Vec::new();
         loop {
             let name = if let Some((parent, task, children)) = path.last_mut() {
                 let Some(child) = children.next() else {
-                    let result = summarize(parent, task, complete)?;
+                    let result = summarize(parent, task, &complete)?;
+                    task.validate_internal_endpoints(parent)?;
                     complete.insert(*parent, result);
                     active.remove(*parent);
                     path.pop();
@@ -685,7 +636,7 @@ impl TaskGraph {
             } else if let Some(root) = roots.next() {
                 root
             } else {
-                return Ok(());
+                return Ok(complete);
             };
             if complete.contains_key(name) {
                 continue;
@@ -694,11 +645,6 @@ impl TaskGraph {
             let Some(task) = self.tasks.get(name) else {
                 continue;
             };
-            // An inspection before validation needs only upper definitions.
-            // Leave invalid leaf calls and cycles to the checking traversal.
-            if inspect && (task.level == TaskLevel::Lower || active.contains_key(name)) {
-                continue;
-            }
             if let Some(start) = active.insert(name, path.len()) {
                 let parent = path.last().expect("an active task has a path").0;
                 let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
@@ -725,18 +671,18 @@ impl TaskGraph {
     }
 }
 
-type ForwardedPort<K> = (K, usize, (K, K));
+type ForwardedPort<'g> = (&'g str, usize, (&'g str, &'g str));
 
 // A ring with no declared frame needs a binding for every lane. When
 // there are fewer edges than lanes, an unchecked array can have enormous
 // gaps. The first query handles lane zero. Stack the rest in numeric order.
-fn bound_lanes(port: &Port, edges: &[ForwardedPort<Cow<'_, str>>]) -> Option<Vec<u32>> {
+fn bound_lanes(port: &Port, edges: &[ForwardedPort<'_>]) -> Option<Vec<u32>> {
     let n = port.stream_channels()?;
     if port.frame.is_some() || n as usize <= edges.len() {
         return None;
     }
     let prefix = format!("{}[", port.name);
-    let start = edges.partition_point(|(name, ..)| name.as_ref() < prefix.as_str());
+    let start = edges.partition_point(|(name, ..)| *name < prefix.as_str());
     let mut used: Vec<_> = edges[start..]
         .iter()
         .map_while(|(name, ..)| name.strip_prefix(&prefix))
@@ -798,6 +744,16 @@ impl<'g> PortBinding<'g> {
         let hmap = port.cat == ArgCategory::Mmap && port.chan_count.is_some();
         let shape = |p: &Port| (p.width, p.chan_count, p.chan_size);
         let problem = match (self.parent_port, fifo) {
+            _ if port.stream_channels().is_some() && port.name == name => {
+                format!("stream array `{child}.{name}` requires an explicit lane index")
+            }
+            (Some(parent), _)
+                if parent.stream_channels().is_some()
+                    && parent.name == *bound
+                    && fifo.is_none_or(|f| f.depth.is_none()) =>
+            {
+                format!("stream array `{owner}.{bound}` requires an explicit lane index")
+            }
             _ if !arg.cat.matches_child_port(port.cat) => format!(
                 "a `{kind}` argument cannot bind the `{}` port `{child}.{}`",
                 port.cat.as_str(),
@@ -873,14 +829,14 @@ impl<'g> PortBinding<'g> {
 
 impl Task {
     /// Before validation keep the first binding per child in definition order.
-    fn forwarded_ports<'a, K: Ord>(&'a self, keep: impl Fn(&'a str) -> K) -> Vec<ForwardedPort<K>> {
+    fn forwarded_ports(&self) -> Vec<ForwardedPort<'_>> {
         let named = || {
             self.arguments()
                 .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
         };
         let mut links = Vec::with_capacity(named().count());
         for (index, (source, child, port)) in named().enumerate() {
-            links.push((keep(source), index, (keep(child), keep(port))));
+            links.push((source, index, (child, port)));
         }
         links.sort_unstable();
         links.dedup_by(|(s, _, (c, _)), (t, _, (d, _))| s == t && c == d);
@@ -890,6 +846,11 @@ impl Task {
     /// Check that each child binding to an internal FIFO has a reference.
     /// Depthless ports and unbound directions need none.
     fn validate_internal_endpoints(&self, owner: &str) -> Result<(), ParseError> {
+        if !self.fifos.values().any(|fifo| {
+            fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
+        }) {
+            return Ok(());
+        }
         for (((child, index, _), port, _), (stream, role)) in self.stream_arguments() {
             if self
                 .fifos
