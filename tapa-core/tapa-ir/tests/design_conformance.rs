@@ -3,7 +3,7 @@
 //! `Graph` and `Design` are aliases of the same `TaskGraph`, so one suite
 //! covers both of its roles: the `tapacc`-output fixtures under
 //! `testdata/task-graph/` and the post-synthesis design fixture under
-//! `testdata/topology/`.
+//! `testdata/golden/vadd/`.
 
 use serde_json::{json, Value};
 use tapa_ir::port::ArgCategory;
@@ -11,7 +11,7 @@ use tapa_ir::task::TaskLevel;
 use tapa_ir::{ParseError, TaskGraph};
 
 const VADD_GRAPH: &str = "task-graph/vadd.json";
-const VADD_DESIGN: &str = "topology/vadd_design.json";
+const VADD_DESIGN: &str = "golden/vadd/design.json";
 const MMAP_PORTS: &str = "task-graph/mmap_ports.json";
 
 fn fixture(name: &str) -> String {

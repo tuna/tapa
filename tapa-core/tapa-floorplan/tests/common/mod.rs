@@ -31,7 +31,7 @@ pub struct Case {
 
 /// `tests/apps/vadd`: three top mmap ports on three banks.
 pub const VADD: Case = Case {
-    dir: "vadd-floorplanned",
+    dir: "vadd",
     memory: &[
         (("Mmap2Stream_0", "mmap_port", "a"), "HBM[0]"),
         (("Mmap2Stream_1", "mmap_port", "b"), "HBM[16]"),
@@ -42,7 +42,7 @@ pub const VADD: Case = Case {
 /// `tests/functional/frame-views`: its source and destination on the
 /// banks of `VADD`'s `a` and `b`.
 pub const FRAME_VIEWS: Case = Case {
-    dir: "frame-views-floorplanned",
+    dir: "frame-views",
     memory: &[
         (("Load_0", "src", "src"), "HBM[0]"),
         (("Store_0", "dst", "dst"), "HBM[16]"),

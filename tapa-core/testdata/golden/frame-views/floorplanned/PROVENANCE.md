@@ -1,12 +1,9 @@
 # Provenance: `frame-views-floorplanned` golden case
 
-## Design + HLS inputs
-
-`design.json` and `inputs/*.v` are byte copies of the `frame-views` case
-(see that case's `PROVENANCE.md`). As in `vadd-floorplanned`, the harness
-flattens the graph before codegen when a `floorplan.json` is present, so
-the generated top names streams in their flattened form
-(`rows_CornerTurn`, `cols_Drain_0_CornerTurn`, ...).
+This render shares the [design and HLS inputs](../PROVENANCE.md) with
+`frame-views`. The harness flattens the graph with `tapa_ir::flatten` before
+applying the plan. The generated stream names include `rows_CornerTurn` and
+`cols_Drain_0_CornerTurn`.
 
 ## Floorplan: produced by the real planner
 

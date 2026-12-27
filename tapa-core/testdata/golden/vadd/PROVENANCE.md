@@ -2,12 +2,10 @@
 
 ## Design
 
-`design.json` is a byte copy of `testdata/topology/vadd_design.json` — the
-same post-synthesis `tapa-ir` design fixture `tapa-ir`'s
-`design_conformance.rs` consumes — frozen here so the golden inputs are
-self-contained (`VecAdd` upper task; `Add`, `Mmap2Stream` x2, `Stream2Mmap`
-lower tasks; three internal FIFOs; three mmap ports). The shared fixture is
-left untouched; both conformance tests keep consuming it.
+`design.json` is also the post-synthesis graph for `tapa-ir` conformance and
+the floorplanner. The `VecAdd` upper task calls `Add` once, `Mmap2Stream`
+twice and `Stream2Mmap` once. It has three internal FIFOs and three memory
+ports.
 
 ## HLS inputs
 

@@ -1,12 +1,8 @@
 # Provenance: `vadd-floorplanned` golden case
 
-## Design + HLS inputs
-
-`design.json` and `inputs/*.v` are byte copies of the `vadd` case (see that
-case's `PROVENANCE.md`). Unlike the synthesis flow, the CLI *floorplan*
-flow flattens the graph (`tapa_ir::flatten`) before codegen, so the golden
-harness does the same when a `floorplan.json` is present — the generated
-top therefore names FIFOs in their flattened form (`a_q_VecAdd`, ...).
+This render shares the [design and HLS inputs](../PROVENANCE.md) with
+`vadd`. The harness flattens the graph with `tapa_ir::flatten` before
+applying the plan. The generated stream names include `a_q_VecAdd`.
 
 ## Floorplan: produced by the real planner
 

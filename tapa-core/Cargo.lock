@@ -1135,6 +1135,7 @@ dependencies = [
  "tapa-rtl",
  "tempfile",
  "thiserror",
+ "walkdir",
 ]
 
 [[package]]

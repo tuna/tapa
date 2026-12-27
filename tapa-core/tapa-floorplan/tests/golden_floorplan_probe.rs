@@ -1,5 +1,5 @@
 //! Probe: run the real `tapa-floorplan` planner on the golden floorplanned
-//! designs (`vadd-floorplanned`, `frame-views-floorplanned`) and record
+//! designs (`vadd`, `frame-views`) and record
 //! each chosen `FloorplanResult`.
 //!
 //! This test is `#[ignore]`d on purpose: it shells out to the external
@@ -10,8 +10,8 @@
 //!   --test golden_floorplan_probe -- --ignored --nocapture
 //! ```
 //!
-//! Output: `testdata/golden/<case>/floorplan.json` — the blessed floorplan
-//! of each case, i.e. this probe IS the regeneration path (see each case's
+//! Output: `testdata/golden/<case>/floorplanned/floorplan.json` — the blessed floorplan
+//! of each case, i.e. this probe IS the regeneration path (see each floorplanned case's
 //! `PROVENANCE.md`). The solve is deterministic (CBC with tuned options +
 //! a lexicographic tie-break), so re-running it after a planner change
 //! reproduces the files or honestly records the new plans.
@@ -49,7 +49,7 @@ fn probe_plans_the_golden_floorplanned_designs() {
             );
         }
 
-        let out_path = case.path().join("floorplan.json");
+        let out_path = case.path().join("floorplanned/floorplan.json");
         let json = serde_json::to_string_pretty(&result).expect("serialize FloorplanResult");
         std::fs::write(&out_path, format!("{json}\n"))
             .unwrap_or_else(|e| panic!("cannot write {}: {e}", out_path.display()));
