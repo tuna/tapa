@@ -534,11 +534,9 @@ mod tests {
     #[test]
     fn slash_profiles_agree_with_floorplan_interfaces_and_reach_link_jobs() {
         for platform in tapa_xilinx::SLASH_PLATFORMS {
-            let device = tapa_floorplan::device::select_device_with_shell(
-                platform.part_num,
-                Some(platform.shell),
-            )
-            .expect("table");
+            let device =
+                tapa_floorplan::device::select_device(platform.part_num, Some(platform.shell))
+                    .expect("table");
             for (kind, count) in [("HBM", platform.hbm_ports), ("DDR", platform.ddr_ports)] {
                 for index in 0..count {
                     assert_eq!(

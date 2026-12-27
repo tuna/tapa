@@ -133,7 +133,7 @@ pub(super) fn find_cuts(borders: &[Boundary], regions: &[Coor]) -> Vec<Cut> {
 mod tests {
     use super::*;
     use crate::device::model::{test_grid, usable_wire_capacity, WIRE_CAPACITY_INF};
-    use crate::device::select::select_device;
+    use crate::device::select_device;
     use tapa_ir::Area;
 
     fn find_all_slot_cuts(device: &Device) -> Vec<Cut> {
@@ -162,8 +162,8 @@ mod tests {
 
     #[test]
     fn u280_has_two_row_cuts_and_one_column_cut() {
-        let device = select_device("u280").expect("u280");
-        let cuts = find_all_slot_cuts(&device);
+        let device = select_device("u280", None).expect("u280");
+        let cuts = find_all_slot_cuts(device);
         let names: Vec<&str> = cuts.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["y=0", "y=1", "x=0"], "u280 grid is 2x3");
 
@@ -183,13 +183,13 @@ mod tests {
 
     #[test]
     fn row_level_regions_have_only_horizontal_cuts() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let rows = vec![
             Coor::span(0, 0, 1, 0),
             Coor::span(0, 1, 1, 1),
             Coor::span(0, 2, 1, 2),
         ];
-        let cuts = find_cuts_for_regions(&device, &rows);
+        let cuts = find_cuts_for_regions(device, &rows);
         assert_eq!(
             cuts.iter().map(|cut| cut.name.as_str()).collect::<Vec<_>>(),
             ["y=0", "y=1"]
@@ -254,8 +254,8 @@ mod tests {
 
     #[test]
     fn u250_drops_the_uncapped_column_cut() {
-        let device = select_device("u250").expect("u250");
-        let names: Vec<String> = find_all_slot_cuts(&device)
+        let device = select_device("u250", None).expect("u250");
+        let names: Vec<String> = find_all_slot_cuts(device)
             .into_iter()
             .map(|c| c.name)
             .collect();
@@ -267,10 +267,10 @@ mod tests {
     /// y=2 cut keeps both columns.
     #[test]
     fn u250_row_cuts_skip_the_shell_slot_borders() {
-        let device = select_device("u250").expect("u250");
+        let device = select_device("u250", None).expect("u250");
         assert_eq!(device.slot(1, 1).expect("X1Y1").area, Area::default());
         let one_column = usable_wire_capacity(11_520);
-        let capacities: Vec<(String, u64)> = find_all_slot_cuts(&device)
+        let capacities: Vec<(String, u64)> = find_all_slot_cuts(device)
             .into_iter()
             .map(|cut| (cut.name, cut.capacity))
             .collect();
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn vck190_has_no_binding_cuts() {
-        let device = select_device("vck190").expect("vck190");
-        assert!(find_all_slot_cuts(&device).is_empty());
+        let device = select_device("vck190", None).expect("vck190");
+        assert!(find_all_slot_cuts(device).is_empty());
     }
 }

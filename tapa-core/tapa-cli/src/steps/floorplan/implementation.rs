@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_floorplan::device::select::select_device;
+use tapa_floorplan::device::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
 use tapa_ir::{AiePartition, FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
@@ -140,16 +140,15 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
         PlBackend::Slash { platform, .. } => Some(platform.shell),
         PlBackend::Vitis { .. } => None,
     };
-    tapa_floorplan::device::select_device_with_shell(part_num, shell)
-        .map_err(|error| CliError::Floorplan(error.to_string()))?;
+    select_device(part_num, shell).map_err(|error| CliError::Floorplan(error.to_string()))?;
     Ok(target)
 }
 
 /// Measure the largest realized resource fraction in a completed floorplan.
 pub(super) fn realized_max_utilization(floorplan: &FloorplanResult) -> Result<f64> {
-    let device =
-        select_device(&floorplan.device).map_err(|error| CliError::Floorplan(error.to_string()))?;
-    tapa_floorplan::dse::maximum_realized_utilization(floorplan, &device)
+    let device = select_device(&floorplan.device, None)
+        .map_err(|error| CliError::Floorplan(error.to_string()))?;
+    tapa_floorplan::dse::maximum_realized_utilization(floorplan, device)
         .map_err(|error| CliError::Floorplan(error.to_string()))
 }
 

@@ -349,7 +349,7 @@ fn validate_realized_usage(
 mod tests {
     use super::*;
     use crate::device::model::Resource;
-    use crate::device::select::select_device;
+    use crate::device::select_device;
     use crate::graph::fixtures::{logic_area, mmap_graph, mmap_interface, stream_graph};
     use tapa_ir::{floorplanned_fifo_storage_depth, global_controller_instance_name};
 
@@ -425,7 +425,7 @@ mod tests {
                 regions: regions.to_vec(),
                 slot_usage,
             },
-            &select_device("u280").expect("u280"),
+            select_device("u280", None).expect("u280"),
             PipelineScheme::Single,
             crate::ExactDseResourceCaps::uniform(MAX_USAGE_LIMIT),
             &CbcSolver::new(),
@@ -471,7 +471,7 @@ mod tests {
         }
         validate_realized_usage(
             &usage,
-            &select_device("u280").expect("u280"),
+            select_device("u280", None).expect("u280"),
             MAX_USAGE_LIMIT,
             MAX_USAGE_LIMIT,
         )?;
@@ -635,11 +635,11 @@ mod tests {
 
     #[test]
     fn register_budgets_leave_a_slot_what_placement_did_not_take() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let capacity = scaled_area(device.slot(0, 1).expect("slot").area, 0.7).ff;
         let baseline = BTreeMap::from([((0, 1), logic_area(0, capacity - 100))]);
 
-        let budgets = register_budgets(&baseline, &device, 0.7);
+        let budgets = register_budgets(&baseline, device, 0.7);
 
         assert_eq!(budgets[&(0, 1)], 100, "only what placement left over");
         assert_eq!(
@@ -655,7 +655,7 @@ mod tests {
 
         let overfull = BTreeMap::from([((0, 1), logic_area(0, capacity + 1))]);
         assert_eq!(
-            register_budgets(&overfull, &device, 0.7)[&(0, 1)],
+            register_budgets(&overfull, device, 0.7)[&(0, 1)],
             0,
             "a slot already past its derating offers nothing, it does not wrap",
         );
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn routing_detours_around_a_slot_with_no_register_budget() {
         let graph = one_stream_graph(2, Area::default(), Area::default());
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let regions = stream_regions(&graph, (0, 2));
         // Fill the only intermediate slot on the direct path.
         let baseline = BTreeMap::from([(
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn realized_usage_fails_above_the_retry_envelope() {
         let graph = one_stream_graph(2, Area::default(), Area::default());
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let source = (0, 0);
         let destination = (1, 0);
         let regions = stream_regions(&graph, destination);
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn realized_usage_honors_distinct_logic_and_block_caps() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let region = (0, 0);
         let capacity = device.slot(0, 0).expect("slot").area;
         let logic_limit = 0.5;
@@ -820,7 +820,7 @@ mod tests {
         let validate = |usage| {
             validate_realized_usage(
                 &BTreeMap::from([(region, usage)]),
-                &device,
+                device,
                 logic_limit,
                 block_limit,
             )

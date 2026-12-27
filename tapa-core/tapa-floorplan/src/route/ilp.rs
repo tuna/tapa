@@ -414,7 +414,7 @@ pub fn route_nets(
 mod tests {
     use super::*;
     use crate::device::model::{test_grid, DirCaps};
-    use crate::device::select::select_device;
+    use crate::device::select_device;
     use crate::solver::fixtures::Answer;
     use crate::solver::CbcSolver;
 
@@ -462,9 +462,9 @@ mod tests {
 
     #[test]
     fn single_path_net_routes_straight() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let nets = [net((0, 0), (0, 2), 33)];
-        let routes = route_with_cbc(&nets, &device).expect("routing failed");
+        let routes = route_with_cbc(&nets, device).expect("routing failed");
         assert_eq!(
             routes[0],
             vec![(0, 0), (0, 1), (0, 2)],

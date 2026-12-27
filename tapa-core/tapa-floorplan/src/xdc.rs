@@ -613,7 +613,7 @@ if {{${variable} ne ""}} {{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::select::select_device;
+    use crate::device::select_device;
     use tapa_ir::floorplan::Slot;
     use tapa_ir::{
         async_mmap_bridge_instance_name, control_pipeline_instance_name,
@@ -664,7 +664,7 @@ mod tests {
         // Every shipped table now names a platform pblock to nest under, so
         // clear it here to keep the plain, unparented emission covered.
         // `golden_xdc_for_a_platform_child_pblock` covers the nested form.
-        let mut device = select_device("u250").expect("u250");
+        let mut device = select_device("u250", None).expect("u250").clone();
         device.user_pblock_name = None;
 
         let slot = Coor::slot(0, 0);
@@ -825,21 +825,21 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn v80_rejects_a_task_region_that_spans_slrs() {
-        let device = select_device("v80").expect("v80");
-        let result = placement(&device, &[("Worker_0", Coor::span(0, 1, 0, 2))], Vec::new());
-        let error = emit_xdc(&result, &device).expect_err("one task cannot span multiple SLRs");
+        let device = select_device("v80", None).expect("v80");
+        let result = placement(device, &[("Worker_0", Coor::span(0, 1, 0, 2))], Vec::new());
+        let error = emit_xdc(&result, device).expect_err("one task cannot span multiple SLRs");
 
         assert!(error.to_string().contains("one atomic SLR per instance"));
     }
 
     #[test]
     fn large_pblocks_batch_hierarchy_queries_and_keep_missing_cell_checks() {
-        let device = select_device("u250").expect("u250");
-        let mut result = placement(&device, &[], Vec::new());
+        let device = select_device("u250", None).expect("u250");
+        let mut result = placement(device, &[], Vec::new());
         result.regions = (0..40)
             .map(|index| (format!("Worker_{index}"), Coor::slot(0, 0)))
             .collect();
-        let xdc = emit_xdc(&result, &device).expect("render");
+        let xdc = emit_xdc(&result, device).expect("render");
         let section = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
 
         assert_eq!(section.matches("set cells [get_cells ").count(), 1);
@@ -1351,8 +1351,8 @@ if {[llength $tapa_reset_nets]} {
     }
 
     fn render(part: &str, regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> String {
-        let device = select_device(part).expect("test device");
-        emit_xdc(&placement(&device, regions, routes), &device).expect("render")
+        let device = select_device(part, None).expect("test device");
+        emit_xdc(&placement(device, regions, routes), device).expect("render")
     }
 
     fn placement(
@@ -1374,21 +1374,21 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn malformed_results_are_rejected_instead_of_emitted() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let slot = Coor::slot(0, 0);
 
-        let wrong_device = placement(&select_device("u250").expect("u250"), &[], Vec::new());
+        let wrong_device = placement(select_device("u250", None).expect("u250"), &[], Vec::new());
         assert!(matches!(
-            emit_xdc(&wrong_device, &device),
+            emit_xdc(&wrong_device, device),
             Err(XdcError::DeviceMismatch { .. })
         ));
 
         let wrong_grid = FloorplanResult {
             grid: (1, 3),
-            ..placement(&device, &[], Vec::new())
+            ..placement(device, &[], Vec::new())
         };
         assert!(matches!(
-            emit_xdc(&wrong_grid, &device),
+            emit_xdc(&wrong_grid, device),
             Err(XdcError::GridMismatch { .. })
         ));
 
@@ -1398,10 +1398,10 @@ if {[llength $tapa_reset_nets]} {
             Coor::span(0, 0, u32::MAX, 0),
             Coor::span(0, 0, 0, u32::MAX),
         ] {
-            let result = placement(&device, &[("T", bad)], Vec::new());
+            let result = placement(device, &[("T", bad)], Vec::new());
             assert!(
                 matches!(
-                    emit_xdc(&result, &device),
+                    emit_xdc(&result, device),
                     Err(XdcError::InvalidRegion { .. })
                 ),
                 "{bad} must fail"
@@ -1409,7 +1409,7 @@ if {[llength $tapa_reset_nets]} {
         }
 
         let mut routed = placement(
-            &device,
+            device,
             &[("fifo_0", slot)],
             vec![PipelineRoute {
                 channel: stream("fifo_0"),
@@ -1419,25 +1419,25 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
         assert!(matches!(
-            emit_xdc(&routed, &device),
+            emit_xdc(&routed, device),
             Err(XdcError::EmptyRoute { .. })
         ));
 
         routed.routes[0].route = vec![(0, 0), (9, 9)];
         assert!(matches!(
-            emit_xdc(&routed, &device),
+            emit_xdc(&routed, device),
             Err(XdcError::InvalidRegion { .. })
         ));
         routed.routes[0].route[1] = (0, 1);
         routed.routes[0].reg_regions.push((9, 9));
         assert!(matches!(
-            emit_xdc(&routed, &device),
+            emit_xdc(&routed, device),
             Err(XdcError::InvalidRegion { .. })
         ));
 
-        let ambiguous = placement(&device, &[("foo", slot), ("foo_fifo", slot)], Vec::new());
+        let ambiguous = placement(device, &[("foo", slot), ("foo_fifo", slot)], Vec::new());
         assert!(matches!(
-            emit_xdc(&ambiguous, &device),
+            emit_xdc(&ambiguous, device),
             Err(XdcError::AmbiguousFifoSuffix { .. })
         ));
     }

@@ -345,7 +345,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::device::select::select_device;
+    use crate::device::select_device;
     use crate::partition::ilp::IlpError;
     use crate::solver::LpStatus;
     use tapa_ir::Area;
@@ -392,7 +392,7 @@ mod tests {
         strategy: PartitionStrategy,
         mut attempt: impl FnMut(f64) -> Result<FloorplanResult, PlanError>,
     ) -> Result<Vec<DseCandidate>, DseError> {
-        let mut device = select_device("u280").unwrap();
+        let mut device = select_device("u280", None).unwrap().clone();
         for slot in &mut device.slots {
             slot.area.lut = 100;
             slot.area.dsp = 100;
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn realized_utilization_uses_every_slot_and_resource() {
-        let mut device = select_device("u280").expect("u280");
+        let mut device = select_device("u280", None).expect("u280").clone();
         let slot = &device.slots[0];
         let key = (slot.x, slot.y);
         let mut floorplan = FloorplanResult {
@@ -685,8 +685,8 @@ mod tests {
             utilization.maximum().to_bits(),
         );
 
-        let wrong_device = select_device("u250").expect("u250");
-        maximum_realized_utilization(&floorplan, &wrong_device)
+        let wrong_device = select_device("u250", None).expect("u250");
+        maximum_realized_utilization(&floorplan, wrong_device)
             .expect_err("mismatched device must fail");
 
         // The two largest counts round to the same f64.

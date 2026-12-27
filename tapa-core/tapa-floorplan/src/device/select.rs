@@ -115,22 +115,11 @@ fn part_family(part: &str) -> &str {
 ///
 /// Matching is case-insensitive and accepts the table key (`u280`), the full
 /// part number (`xcu280-fsvh2892-2L-e`), or any part string in the same family
-/// (`xcu280-…`). `v80` selects the default `v80_service` shell.
-pub fn select_device(part_num: &str) -> Result<Device, SelectError> {
-    select_device_with_shell(part_num, None)
-}
-
-/// Select a device by part, optionally choosing the V80 service or compute shell.
-/// Without a shell, selection is identical to [`select_device`].
-pub fn select_device_with_shell(
-    part_num: &str,
-    shell: Option<&str>,
-) -> Result<Device, SelectError> {
-    table(part_num, shell).cloned()
-}
-
-/// Planner and XDC queries can use the validated catalog entry directly.
-pub(crate) fn table(part_num: &str, shell: Option<&str>) -> Result<&'static Device, SelectError> {
+/// (`xcu280-…`). `v80` defaults to `v80_service`. An explicit `service` or
+/// `compute` shell overrides the selection for V80 parts only.
+///
+/// The result borrows a validated catalog entry. Clone it to customize a table.
+pub fn select_device(part_num: &str, shell: Option<&str>) -> Result<&'static Device, SelectError> {
     let devices = all_devices()?;
     let find = |name: &str| {
         let query = name.trim();
@@ -171,8 +160,8 @@ mod tests {
         assert_eq!(slots, [expected], "{} {tag}", device.key);
     }
 
-    fn dynamic_region(key: &str, platform: &str) -> Device {
-        let device = select_device(key).expect("platform device");
+    fn dynamic_region(key: &str, platform: &str) -> &'static Device {
+        let device = select_device(key, None).expect("platform device");
         assert_eq!(device.platform_name.as_deref(), Some(platform), "{key}");
         assert_eq!(
             device.user_pblock_name.as_deref(),
@@ -211,36 +200,32 @@ mod tests {
     #[test]
     fn same_v80_part_selects_distinct_shells_and_preserves_result_keys() {
         let part = "xcv80-lsva4737-2MHP-e-S";
-        let service = select_device_with_shell(part, Some("service")).expect("service");
-        let compute = select_device_with_shell(part, Some("compute")).expect("compute");
+        let service = select_device(part, Some("service")).expect("service");
+        let compute = select_device(part, Some("compute")).expect("compute");
         assert_eq!(service.key, "v80_service");
         assert_eq!(compute.key, "v80_compute");
         for (query, expected) in [
-            ("v80", &service),
-            (&service.key, &service),
-            (part, &service),
-            (&compute.key, &compute),
+            ("v80", service),
+            (&service.key, service),
+            (part, service),
+            (&compute.key, compute),
         ] {
-            assert_eq!(
-                &select_device(query).expect("part or result key"),
-                expected,
-                "{query}"
-            );
-            assert_eq!(
-                &select_device_with_shell(query, None).expect("default shell"),
-                expected,
-                "{query}"
+            let selected = select_device(query, None).expect("part or result key");
+            assert_eq!(selected, expected, "{query}");
+            assert!(
+                std::ptr::eq(selected, expected),
+                "catalog entry for {query}"
             );
         }
         assert_eq!(
-            select_device_with_shell("v80_compute", Some("service")).expect("explicit shell"),
+            select_device("v80_compute", Some("service")).expect("explicit shell"),
             service
         );
         assert_eq!(service.slot(0, 0).expect("SLR0").area.lut, 0);
         assert!(compute.slot(0, 0).expect("SLR0").area.lut > 0);
         for index in 0..12 {
             let tag = format!("DDR[{index}]");
-            assert_tag(&compute, &tag, (0, if index < 3 { 2 } else { 1 }));
+            assert_tag(compute, &tag, (0, if index < 3 { 2 } else { 1 }));
         }
         for (part, shell) in [
             (part, "unknown"),
@@ -248,13 +233,13 @@ mod tests {
             ("xcu280", "compute"),
         ] {
             assert!(matches!(
-                select_device_with_shell(part, Some(shell)),
+                select_device(part, Some(shell)),
                 Err(SelectError::ShellMismatch { .. })
             ));
         }
         assert_eq!(
-            select_device_with_shell("xcu280", None).expect("ordinary device"),
-            select_device("xcu280").expect("unchanged part lookup")
+            select_device("xcu280", None).expect("ordinary device"),
+            select_device("u280", None).expect("ordinary alias")
         );
     }
 
@@ -302,11 +287,11 @@ mod tests {
 
     #[test]
     fn u280_reference_slot_matches_upstream() {
-        let device = select_device("u280").expect("u280 resolves");
+        let device = select_device("u280", None).expect("u280 resolves");
         // Absent policy fields keep the shared defaults: pblock placement,
         // every resource budgeted, the caller-derived ceiling.
         assert_eq!(device.placement, PlacementStyle::Pblock);
-        assert_all_resources(&device);
+        assert_all_resources(device);
         assert_eq!(device.usage_ceiling, None);
         assert_eq!((device.cols, device.rows), (2, 3));
         let slot = device.slot(0, 0).expect("slot (0,0)");
@@ -318,14 +303,14 @@ mod tests {
     #[test]
     fn u280_external_interfaces_have_exact_unique_slots() {
         let device = dynamic_region("u280", "xilinx_u280_gen3x16_xdma_1_202211_1");
-        assert_hbm_banks(&device);
+        assert_hbm_banks(device);
         for (tag, expected) in [
             ("DDR[0]", (1, 0)),
             ("DDR[1]", (1, 1)),
             ("CLK_RST", (1, 0)),
             ("S_AXI_CONTROL", (1, 1)),
         ] {
-            assert_tag(&device, tag, expected);
+            assert_tag(device, tag, expected);
         }
     }
 
@@ -343,7 +328,7 @@ mod tests {
     /// Y8-Y11 map to -225, -75, +75, and +225.
     #[test]
     fn v80_models_slash_service_shell_slr_resources() {
-        let device = select_device("v80").expect("v80 resolves");
+        let device = select_device("v80", None).expect("v80 resolves");
         assert_eq!(device.placement, PlacementStyle::SlrAssignment);
         assert_eq!(device.usage_ceiling, Some(1.0));
         assert_eq!((device.cols, device.rows), (1, 3));
@@ -360,7 +345,7 @@ mod tests {
         // The SLASH RM pblock exposes 96 URAM288 sites in SLR1.
         assert_resources(slr1, [129_760, 259_520, 408, 752, 96]);
         // BRAM/URAM are physical placement capacities on V80 as well.
-        assert_all_resources(&device);
+        assert_all_resources(device);
         assert_eq!(slr1.wire_cap.south, 18_870);
         assert_eq!(slr1.wire_cap.north, 18_870);
         assert_eq!(slr1.pblock_ranges, ["CLOCKREGION_X0Y5:CLOCKREGION_X9Y7"]);
@@ -380,10 +365,10 @@ mod tests {
 
     #[test]
     fn v80_places_rm_ports_on_their_routed_slrs() {
-        let device = select_device("v80").expect("v80 resolves");
+        let device = select_device("v80", None).expect("v80 resolves");
         for index in 0..64 {
             let tag = format!("HBM[{index}]");
-            assert_tag(&device, &tag, (0, 2));
+            assert_tag(device, &tag, (0, 2));
         }
         // The routed RM places DDR NoC NMUs on both usable SLRs: DDR[1] is
         // SLR1, while DDR[0], DDR[2], and DDR[3] are SLR2. The control NSU is
@@ -396,7 +381,7 @@ mod tests {
             ("DDR[3]", 2),
             ("S_AXI_CONTROL", 2),
         ] {
-            assert_tag(&device, tag, (0, expected_y));
+            assert_tag(device, tag, (0, expected_y));
         }
         assert_eq!(
             device.slots_with_tag("CLK_RST").count(),
@@ -407,7 +392,7 @@ mod tests {
 
     #[test]
     fn v80_models_hbm_physical_anchors() {
-        let device = select_device("v80").expect("v80 resolves");
+        let device = select_device("v80", None).expect("v80 resolves");
         assert_eq!(device.anchors.len(), 69, "64 HBM, four DDR, and control");
         let hbm_anchors = device
             .anchors
@@ -456,7 +441,7 @@ mod tests {
 
     #[test]
     fn v80_models_ddr_and_control_physical_anchors() {
-        let device = select_device("v80").expect("v80 resolves");
+        let device = select_device("v80", None).expect("v80 resolves");
         for (tag, expected_site, expected_position) in [
             ("DDR[0]", "NOC_NMU512_X3Y15", Some((100, 1125))),
             ("DDR[1]", "NOC_NMU512_X2Y12", Some((20, 800))),
@@ -493,9 +478,9 @@ mod tests {
     fn u55c_external_interfaces_have_exact_unique_slots() {
         let device = dynamic_region("u55c", "xilinx_u55c_gen3x16_xdma_3_202210_1");
         assert_eq!(device.part_num, "xcu55c-fsvh2892-2L-e");
-        assert_hbm_banks(&device);
+        assert_hbm_banks(device);
         for tag in ["CLK_RST", "S_AXI_CONTROL"] {
-            assert_tag(&device, tag, (1, 1));
+            assert_tag(device, tag, (1, 1));
         }
         // The U55C carries no DDR, so a `sp=...:DDR[0]` binding must fail to
         // resolve rather than land somewhere plausible.
@@ -511,7 +496,7 @@ mod tests {
     /// overlapping.
     #[test]
     fn u55c_slots_carry_the_platform_dynamic_region() {
-        let device = select_device("u55c").expect("u55c resolves");
+        let device = select_device("u55c", None).expect("u55c resolves");
         for (x, y, lut, dsp, bram_18k, uram) in [
             // Left column: untouched by the shell, equal to the raw device.
             (0, 0, 220_800, 1440, 768, 128),
@@ -571,7 +556,7 @@ mod tests {
             ("CLK_RST", (0, 1)),
             ("S_AXI_CONTROL", (0, 1)),
         ] {
-            assert_tag(&device, tag, expected);
+            assert_tag(device, tag, expected);
         }
     }
 
@@ -590,7 +575,7 @@ mod tests {
     /// between pblocks that share no physical column.
     #[test]
     fn u250_slots_carry_the_platform_dynamic_region() {
-        let device = select_device("u250").expect("u250 resolves");
+        let device = select_device("u250", None).expect("u250 resolves");
         // The two 4-column bands align vertically throughout all four
         // SLRs. SLL placement relies on their physical overlap.
         assert_eq!((device.cols, device.rows), (2, 4));
@@ -632,7 +617,7 @@ mod tests {
     /// per lower slot, six per upper.
     #[test]
     fn vck190_reaches_its_memories_through_the_noc() {
-        let device = select_device("vck190").expect("vck190 resolves");
+        let device = select_device("vck190", None).expect("vck190 resolves");
         assert_eq!(
             device.platform_name.as_deref(),
             Some("xilinx_vck190_base_202410_1")
@@ -664,11 +649,11 @@ mod tests {
     /// clock region X0Y1, inside slot (0,0)'s X0-X4, Y1-Y2.
     #[test]
     fn vck190_control_and_clock_enter_beside_the_cips() {
-        let device = select_device("vck190").expect("vck190 resolves");
+        let device = select_device("vck190", None).expect("vck190 resolves");
         let slot = device.slot(0, 0).expect("slot (0,0)");
         assert_eq!(slot.pblock_ranges, ["CLOCKREGION_X0Y1:CLOCKREGION_X4Y2"]);
         for tag in ["CLK_RST", "S_AXI_CONTROL"] {
-            assert_tag(&device, tag, (0, 0));
+            assert_tag(device, tag, (0, 0));
         }
     }
 
@@ -697,7 +682,7 @@ mod tests {
 
     #[test]
     fn u280_platform_slot_capacities_are_precollected() {
-        let device = select_device("u280").expect("u280 resolves");
+        let device = select_device("u280", None).expect("u280 resolves");
         for ((x, y), counts) in [
             ((0, 0), [220_800, 441_600, 768, 1_440, 128]),
             ((0, 1), [220_800, 441_600, 768, 1_536, 128]),
@@ -719,7 +704,7 @@ mod tests {
 
     #[test]
     fn u280_platform_pblock_operations_are_exact() {
-        let device = select_device("u280").expect("u280 resolves");
+        let device = select_device("u280", None).expect("u280 resolves");
         let row_ranges: [&[&str]; 3] = [
             &[
                 "-add {SLICE_X206Y0:SLICE_X232Y59 SLICE_X176Y60:SLICE_X196Y239 SLICE_X117Y180:SLICE_X145Y239}",
@@ -785,14 +770,17 @@ mod tests {
             "XCU280-FOO",
         ] {
             assert_eq!(
-                select_device(query).expect("resolves").key,
+                select_device(query, None).expect("resolves").key,
                 "u280",
                 "`{query}` must resolve to u280",
             );
         }
-        assert_eq!(select_device("vck190").expect("resolves").key, "vck190");
         assert_eq!(
-            select_device("xcvc1902-vsva2197-2MP-e-S")
+            select_device("vck190", None).expect("resolves").key,
+            "vck190"
+        );
+        assert_eq!(
+            select_device("xcvc1902-vsva2197-2MP-e-S", None)
                 .expect("resolves")
                 .key,
             "vck190",
@@ -801,7 +789,7 @@ mod tests {
 
     #[test]
     fn unknown_part_is_a_typed_error() {
-        let err = select_device("xcvu9p-nonsense").expect_err("no such device");
+        let err = select_device("xcvu9p-nonsense", None).expect_err("no such device");
         assert!(matches!(err, SelectError::UnknownPart { .. }), "got {err}");
         assert!(
             err.to_string().contains("u280"),

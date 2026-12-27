@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
-use crate::device::select::select_device;
+use crate::device::select_device;
 use crate::graph::fixtures::{design, logic_area, stream_graph, stream_nets, vadd_graph};
 use crate::partition::cut::find_cuts_for_regions;
 use crate::solver::fixtures::{solution, uniform};
@@ -397,7 +397,7 @@ fn parallel_streams_share_one_placement_edge_plane() {
 
 #[test]
 fn placement_budgets_whole_channels_across_parallel_borders() {
-    let device = select_device("u280").unwrap();
+    let device = select_device("u280", None).unwrap();
     let graph = stream_graph(
         (0..25).map(|i| (format!("q{i}"), if i < 19 { 544 } else { 208 })),
         2,
@@ -405,7 +405,7 @@ fn placement_budgets_whole_channels_across_parallel_borders() {
         Area::default(),
     );
     let solver = first();
-    place(&graph, &device, Flat, ORDINARY, &solver).unwrap();
+    place(&graph, device, Flat, ORDINARY, &solver).unwrap();
     let lp = &solver.models.borrow()[0];
     // 19 × 547 + 6 × 211 fits the aggregate 11,758-wire cut. But its
     // 8,064 and 3,694 borders can carry at most 7,955 and 3,579 wires.
@@ -418,11 +418,11 @@ fn placement_budgets_whole_channels_across_parallel_borders() {
 #[test]
 fn sparse_domains_encode_exact_terminals() {
     let graph = mmap_floor_graph();
-    let device = select_device("u280").expect("u280");
-    let regions = atomic_regions(&device);
-    let mut budgets = region_capacities(&device, &regions).expect("capacities");
+    let device = select_device("u280", None).expect("u280");
+    let regions = atomic_regions(device);
+    let mut budgets = region_capacities(device, &regions).expect("capacities");
     derate(&mut budgets, |_, _| DEFAULT_USAGE_LIMIT);
-    let domains = candidate_domains(&graph, &device, &budgets, None).expect("domains");
+    let domains = candidate_domains(&graph, device, &budgets, None).expect("domains");
 
     let reader = graph.index_of("R_0").expect("reader");
     assert_eq!(
@@ -440,10 +440,10 @@ fn sparse_domains_encode_exact_terminals() {
 
     let model = FloorplanModel::build(
         &graph,
-        &device,
+        device,
         &mut budgets,
         domains,
-        &find_cuts_for_regions(&device, &regions),
+        &find_cuts_for_regions(device, &regions),
     )
     .expect("model");
     assert_eq!(
@@ -458,7 +458,7 @@ fn sparse_domains_encode_exact_terminals() {
     let mut sparse_domains = vec![Vec::new(); stream_graph.vertices.len()];
     sparse_domains[a] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
     sparse_domains[b] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
-    let sparse_model = model_for_domains(&stream_graph, &device, sparse_domains, &[]);
+    let sparse_model = model_for_domains(&stream_graph, device, sparse_domains, &[]);
     assert_eq!(
         count_vars(&sparse_model.lp, "y_"),
         4,
@@ -469,14 +469,14 @@ fn sparse_domains_encode_exact_terminals() {
 #[test]
 fn multilevel_refinement_preserves_the_selected_parent_row() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let mut solver = first();
     solver.preferred = vec![
         Coor::span(0, 2, 1, 2).to_string(),
         Coor::slot(1, 2).to_string(),
     ];
     let result =
-        place(&graph, &device, MultiLevel, ORDINARY, &solver).expect("multilevel floorplan");
+        place(&graph, device, MultiLevel, ORDINARY, &solver).expect("multilevel floorplan");
     assert!(
         result.regions.iter().all(|region| region == &(1, 2)),
         "second-pass candidates must remain within the first-pass row"
@@ -510,7 +510,7 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
 #[test]
 fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let logic_limit = 0.7;
     let block_limit = 0.8;
     // Reject the parent-filtered atomic primary after the two row solves.
@@ -522,7 +522,7 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
         }
     });
 
-    place(&graph, &device, MultiLevel, WITH_MARGIN, &solver)
+    place(&graph, device, MultiLevel, WITH_MARGIN, &solver)
         .expect("a proven parent-refinement failure must retry atomic placement globally");
 
     let models = solver.models.borrow();
@@ -531,18 +531,18 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
         5,
         "row primary and refinement, rejected parent-atomic primary, atomic-fallback primary and refinement"
     );
-    let regions = atomic_regions(&device);
-    let mut budgets = region_capacities(&device, &regions).expect("capacities");
+    let regions = atomic_regions(device);
+    let mut budgets = region_capacities(device, &regions).expect("capacities");
     derate(&mut budgets, |_, resource| {
         resource_limit(resource, logic_limit, block_limit)
     });
-    let domains = candidate_domains(&graph, &device, &budgets, None).expect("flat domains");
+    let domains = candidate_domains(&graph, device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
         &graph,
-        &device,
+        device,
         &mut budgets,
         domains,
-        &find_cuts_for_regions(&device, &regions),
+        &find_cuts_for_regions(device, &regions),
     )
     .expect("flat model");
     assert_eq!(
@@ -555,10 +555,10 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
 #[test]
 fn readback_rejects_missing_and_fractional_assignments() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
     let domains = vec![regions.to_vec(); graph.vertices.len()];
-    let model = model_for_domains(&graph, &device, domains, &[]);
+    let model = model_for_domains(&graph, device, domains, &[]);
 
     let fractional = model.x.iter().flat_map(|row| row.vars().map(|x| (x, 0.5)));
     for invalid in [
@@ -578,10 +578,10 @@ fn readback_rejects_missing_and_fractional_assignments() {
 #[test]
 fn resource_overrides_use_total_region_capacity() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let region = Coor::slot(0, 0);
     let domains = vec![vec![region]; graph.vertices.len()];
-    let mut budgets = region_capacities(&device, &[region]).expect("capacities");
+    let mut budgets = region_capacities(device, &[region]).expect("capacities");
     derate(&mut budgets, |slot, resource| {
         if slot == region && resource == Resource::Lut {
             0.5
@@ -589,7 +589,7 @@ fn resource_overrides_use_total_region_capacity() {
             DEFAULT_USAGE_LIMIT
         }
     });
-    let model = FloorplanModel::build(&graph, &device, &mut budgets, domains, &[]).expect("model");
+    let model = FloorplanModel::build(&graph, device, &mut budgets, domains, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = row(&model.lp, &format!("node_{region}_LUT_usage"));
     assert!(
@@ -618,10 +618,10 @@ fn assert_caps(model: &LpModel, device: &Device, region: Coor, logic: f64, block
 #[test]
 fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let solve = |usage| {
         let solver = first();
-        place(&graph, &device, MultiLevel, usage, &solver).expect("multilevel floorplan");
+        place(&graph, device, MultiLevel, usage, &solver).expect("multilevel floorplan");
         solver.models.into_inner()
     };
     let models = solve(WITH_MARGIN);
@@ -647,16 +647,16 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
             assert_eq!(row.op, original.op);
             assert_eq!(row.expr, original.expr);
         }
-        assert_caps(model, &device, region, 0.7, 0.8);
+        assert_caps(model, device, region, 0.7, 0.8);
     }
 }
 
 #[test]
 fn exact_flat_candidates_keep_one_resource_cap() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let solver = first();
-    place(&graph, &device, Flat, WITH_MARGIN, &solver).expect("exact flat floorplan");
+    place(&graph, device, Flat, WITH_MARGIN, &solver).expect("exact flat floorplan");
 
     let models = solver.models.borrow();
     assert_eq!(
@@ -664,7 +664,7 @@ fn exact_flat_candidates_keep_one_resource_cap() {
         2,
         "primary solve plus lexicographic refinement"
     );
-    assert_caps(&models[0], &device, Coor::slot(0, 0), 0.7, 0.7);
+    assert_caps(&models[0], device, Coor::slot(0, 0), 0.7, 0.7);
 }
 
 #[test]
@@ -709,19 +709,19 @@ fn rectangular_centroid_coefficients_preserve_half_units() {
 
 #[test]
 fn strategy_matches_expected_thresholds() {
-    let u280 = select_device("u280").expect("u280");
-    assert_eq!(select_strategy(&u280, 299), Flat);
-    assert_eq!(select_strategy(&u280, 300), MultiLevel);
-    assert_eq!(select_strategy(&u280, 801), MultiLevel);
+    let u280 = select_device("u280", None).expect("u280");
+    assert_eq!(select_strategy(u280, 299), Flat);
+    assert_eq!(select_strategy(u280, 300), MultiLevel);
+    assert_eq!(select_strategy(u280, 801), MultiLevel);
 
-    let vck = select_device("vck190").expect("vck190");
-    assert_eq!(select_strategy(&vck, 300), Flat);
+    let vck = select_device("vck190", None).expect("vck190");
+    assert_eq!(select_strategy(vck, 300), Flat);
 }
 
 #[test]
 fn auto_strategy_counts_unique_endpoint_pairs() {
     let graph = parallel_floor_graph(300);
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
 
     assert_eq!(stream_nets(&graph).count(), 300);
     assert_eq!(graph.placement_edges.len(), 1);
@@ -730,7 +730,7 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
         ..crate::PlanOptions::default()
     };
     assert_eq!(
-        PreparedPlan::new(&device, graph, options).strategy(),
+        PreparedPlan::new(device, graph, options).strategy(),
         Flat,
         "parallel FIFOs form one placement edge for schedule selection"
     );
@@ -739,8 +739,8 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
 #[test]
 fn flat_floorplan_assigns_every_vertex_without_cbc() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
-    let result = place(&graph, &device, Flat, ORDINARY, &first()).expect("placement");
+    let device = select_device("u280", None).expect("u280");
+    let result = place(&graph, device, Flat, ORDINARY, &first()).expect("placement");
     assert_eq!(result.regions.len(), graph.vertices.len());
 }
 
@@ -823,11 +823,11 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
 #[test]
 fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let required_limit = 0.9;
-    let solver = require_usage(&device, required_limit);
+    let solver = require_usage(device, required_limit);
 
-    place(&graph, &device, MultiLevel, ORDINARY, &solver).expect("multilevel placement");
+    place(&graph, device, MultiLevel, ORDINARY, &solver).expect("multilevel placement");
 
     let atomic: Vec<f64> = solver
         .models
@@ -855,11 +855,11 @@ fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
 #[test]
 fn invalid_usage_limit_is_rejected_before_model_building() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     assert!(matches!(
         place(
             &graph,
-            &device,
+            device,
             Flat,
             Retry {
                 base: 0.0,
@@ -891,11 +891,11 @@ fn area_limited_empty_domain_retries_through_the_usage_ceiling() {
 #[test]
 fn exact_usage_limit_disables_infeasibility_retries() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
 
     let ordinary_solver = respond(|_, _| LpStatus::Infeasible);
     assert!(matches!(
-        place(&graph, &device, Flat, ORDINARY, &ordinary_solver),
+        place(&graph, device, Flat, ORDINARY, &ordinary_solver),
         Err(IlpError::Infeasible { limit, .. }) if limit == MAX_USAGE_LIMIT
     ));
     assert!(
@@ -909,7 +909,7 @@ fn exact_usage_limit_disables_infeasibility_retries() {
     ] {
         let exact_solver = respond(|_, _| LpStatus::Infeasible);
         assert!(matches!(
-            place(&graph, &device, Flat, usage, &exact_solver),
+            place(&graph, device, Flat, usage, &exact_solver),
             Err(IlpError::Infeasible { limit, .. }) if limit.to_bits() == expected.to_bits()
         ));
         assert_eq!(
@@ -987,10 +987,10 @@ fn zero_area_vertex_fits_a_zero_derated_slot() {
 #[test]
 fn zero_area_vertex_never_lands_in_a_slot_without_fabric() {
     let graph = single_task_floor_graph(Area::default());
-    let device = select_device("v80").expect("v80 service");
+    let device = select_device("v80", None).expect("v80 service");
     assert_eq!(device.slot(0, 0).expect("SLR0").area, Area::default());
     for strategy in [Flat, MultiLevel] {
-        let assignment = place(&graph, &device, strategy, ORDINARY, &first())
+        let assignment = place(&graph, device, strategy, ORDINARY, &first())
             .expect("the weightless task places");
         assert_eq!(assignment.regions, [(0, 1)], "{strategy:?}");
     }
@@ -1047,10 +1047,10 @@ fn permanent_anchor_conflict_does_not_retry_or_solve() {
 #[test]
 fn unsolved_status_is_not_disguised_as_a_utilization_retry() {
     let graph = vadd_floor_graph();
-    let device = select_device("u280").expect("u280");
+    let device = select_device("u280", None).expect("u280");
     let solver = respond(|_, _| LpStatus::NotSolved);
     assert!(matches!(
-        place(&graph, &device, Flat, ORDINARY, &solver),
+        place(&graph, device, Flat, ORDINARY, &solver),
         Err(IlpError::NoIncumbent(LpStatus::NotSolved))
     ));
     assert_eq!(

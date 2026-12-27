@@ -16,7 +16,7 @@ use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
 use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::{Boundary, Device};
-use crate::device::select;
+use crate::device::select_device;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{BankPlacement, ControlInterface, FloorGraph, MemoryInterface};
 use crate::partition::ilp::{select_strategy, Utilization, MAX_USAGE_LIMIT};
@@ -195,7 +195,7 @@ pub fn prepare_plan(
         .as_deref()
         .filter(|platform| platform.starts_with("slash_"))
         .map(|platform| platform.strip_prefix("slash_v80_").unwrap_or(platform));
-    let device = select::table(part, shell)?;
+    let device = select_device(part, shell)?;
     validate_platform(state, device, !inputs.memory.is_empty())?;
     let mut banks = BTreeMap::new();
     for bank in inputs.memory.iter().map(|interface| interface.bank) {
@@ -294,7 +294,7 @@ fn validate_platform(
 /// Use [`render_xdc_with_top`] if a task and FIFO or two memory arguments
 /// share a flattened name. Their source declarations disambiguate the cells.
 pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
-    let device = select::table(&result.device, None)?;
+    let device = select_device(&result.device, None)?;
     Ok(xdc::emit_xdc(result, device)?)
 }
 
@@ -305,14 +305,13 @@ pub fn render_xdc_with_top(
     result: &FloorplanResult,
     flat_top: &tapa_ir::Task,
 ) -> Result<String, RenderXdcError> {
-    let device = select::table(&result.device, None)?;
+    let device = select_device(&result.device, None)?;
     Ok(xdc::emit_xdc_with_top(result, device, Some(flat_top))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::select_device;
     use crate::graph::fixtures::{self, logic_area};
     use crate::partition::ilp::IlpError;
     use crate::pipeline::plan::PipelineError;
@@ -579,16 +578,16 @@ mod tests {
 
     #[test]
     fn control_anchor_prefers_exact_shell_location_and_rejects_ambiguity() {
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
         let s_axi = ControlInterface {
             has_s_axi_control: true,
         };
         assert_eq!(
-            select_control_anchor(&device, s_axi).expect("S-AXI anchor"),
+            select_control_anchor(device, s_axi).expect("S-AXI anchor"),
             Some("S_AXI_CONTROL")
         );
         assert_eq!(
-            select_control_anchor(&device, ControlInterface::default()).expect("clock anchor"),
+            select_control_anchor(device, ControlInterface::default()).expect("clock anchor"),
             Some("CLK_RST")
         );
 
@@ -601,7 +600,7 @@ mod tests {
             None
         );
 
-        let mut ambiguous = device;
+        let mut ambiguous = device.clone();
         ambiguous.slots[0].tags.push("S_AXI_CONTROL".to_string());
         let error =
             select_control_anchor(&ambiguous, s_axi).expect_err("ambiguous anchor must fail");
@@ -626,20 +625,20 @@ mod tests {
     #[test]
     fn a_plan_requires_the_table_platform_it_records() {
         let mut state = state_for(fixtures::design("T", &[]), Target::XilinxVitis);
-        let device = select_device("u280").expect("u280");
+        let device = select_device("u280", None).expect("u280");
 
         assert!(matches!(
-            validate_platform(&state, &device, true),
+            validate_platform(&state, device, true),
             Err(PlanError::PlatformRequired { .. })
         ));
-        validate_platform(&state, &device, false).expect("without a platform, part-only");
+        validate_platform(&state, device, false).expect("without a platform, part-only");
 
         // The table's slots belong to its shell, so another shell is
         // rejected even for a design that binds no memory.
         state.flow.platform = Some("/opt/xilinx/platforms/xilinx_u280_xdma_201920_3".to_string());
         for has_memory in [true, false] {
             assert!(matches!(
-                validate_platform(&state, &device, has_memory),
+                validate_platform(&state, device, has_memory),
                 Err(PlanError::PlatformMismatch { .. })
             ));
         }
@@ -648,8 +647,8 @@ mod tests {
             .platform_name
             .as_ref()
             .map(|name| format!("/opt/xilinx/platforms/{name}"));
-        validate_platform(&state, &device, true).expect("matching platform");
-        validate_platform(&state, &device, false).expect("matching platform");
+        validate_platform(&state, device, true).expect("matching platform");
+        validate_platform(&state, device, false).expect("matching platform");
     }
 
     #[test]
@@ -664,7 +663,10 @@ mod tests {
             state.flow.part_num = Some(part.to_string());
             // Exact bank locations are only valid for the platform the table
             // was measured on, so the platform check runs first.
-            state.flow.platform = select_device(part).expect("known part").platform_name;
+            state.flow.platform = select_device(part, None)
+                .expect("known part")
+                .platform_name
+                .clone();
             let plan_bank = |bank| {
                 let mut interface = fixtures::mmap_interface();
                 interface.endpoint.port = "mem".into();
@@ -755,7 +757,7 @@ mod tests {
                 )
             }),
         );
-        let device = select_device("vck190").expect("vck190");
+        let device = select_device("vck190", None).expect("vck190");
         for slot in &device.slots {
             let name = tapa_ir::Coor::slot(slot.x, slot.y);
             let ports = 2 * result
