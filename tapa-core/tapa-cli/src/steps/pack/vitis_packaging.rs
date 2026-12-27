@@ -149,9 +149,9 @@ pub fn package_prepared_slash_zip(
 }
 
 pub fn validate_slash_top(state: &WorkState) -> Result<()> {
-    let ports = &resolve_top_task(&state.graph)?.ports;
+    let mut ports = tapa_ir::port::kernel_ports(&resolve_top_task(&state.graph)?.ports);
     let host_streams: Vec<&str> = ports
-        .iter()
+        .clone()
         .filter(|port| port.cat.is_stream())
         .map(|port| port.name.as_str())
         .collect();
@@ -162,7 +162,7 @@ pub fn validate_slash_top(state: &WorkState) -> Result<()> {
         )));
     }
     // Once streams are excluded, every remaining argument uses control.
-    if ports.is_empty() {
+    if ports.next().is_none() {
         return Err(CliError::InvalidArg(
             "the xilinx-slash target requires the ap_ctrl_hs control protocol; the top task must have a scalar or mmap argument"
                 .into(),
@@ -1235,8 +1235,17 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
         assert!(error.to_string().contains("host streams"), "{error}");
         assert!(error.to_string().contains("input"), "{error}");
 
-        state.graph.tasks.get_mut("Top").unwrap().ports.clear();
-        let error = pack_slash(&args, &ctx, state).expect_err("ap_ctrl_none must fail");
-        assert!(error.to_string().contains("ap_ctrl_hs"), "{error}");
+        let ports = &mut state.graph.tasks.get_mut("Top").unwrap().ports;
+        let array = ports.last_mut().unwrap();
+        array.cat = tapa_ir::ArgCategory::Istreams;
+        array.chan_count = Some(0);
+        let empty = array.clone();
+        validate_slash_top(&state).expect("no physical stream");
+
+        for ports in [vec![empty], vec![]] {
+            state.graph.tasks.get_mut("Top").unwrap().ports = ports;
+            let error = pack_slash(&args, &ctx, state.clone()).expect_err("ap_ctrl_none must fail");
+            assert!(error.to_string().contains("ap_ctrl_hs"), "{error}");
+        }
     }
 }

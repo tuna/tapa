@@ -169,6 +169,12 @@ fn hls_memory_signals_follow_the_top_task_level() {
 /// archive against an interface its metadata does not describe.
 #[test]
 fn missing_cosim_port_metadata_is_an_archive_error() {
+    let mut empty = port("unused", ArgCategory::Istreams, 32, Some(0));
+    empty.stream_depth = None;
+    let graph = task_graph(vec![empty, port("n", ArgCategory::Scalar, 32, None)]);
+    let spec = spec_from_task_graph(&graph).expect("no stream requires a depth");
+    assert_eq!(spec.args[0].name, "n");
+    assert_eq!(spec.args[0].id, 0);
     for (mut port, field) in [
         (port("a", ArgCategory::Mmap, 512, None), "mmap_addr_width"),
         (port("s", ArgCategory::Istream, 32, None), "stream_depth"),

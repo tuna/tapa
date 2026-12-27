@@ -444,6 +444,12 @@ impl Port {
     }
 }
 
+/// Declarations that occupy a kernel argument, in host binding order.
+/// An empty array has no pins, metadata requirements or reserved names.
+pub fn kernel_ports(ports: &[Port]) -> impl Iterator<Item = &Port> + Clone {
+    ports.iter().filter(|p| p.kernel_arg_count() != 0)
+}
+
 /// Upper PL memory interfaces and controls. Mirrors `tapacc`'s `ProjectPorts`.
 #[derive(Default)]
 pub struct ControlNames<'a> {
@@ -465,13 +471,12 @@ impl<'a> ControlNames<'a> {
     #[must_use]
     pub fn of_ports(ports: &'a [Port]) -> Self {
         let mut names = Self::default();
-        let live = || ports.iter().filter(|p| p.kernel_arg_count() != 0);
         // Only a direct name ending in _<index> can conflict. Index the
         // declarations on demand, without expanding even a single hmap.
         let declarations = std::cell::LazyCell::new(|| {
             let mut stems = BTreeMap::new();
             let mut lanes = BTreeSet::new();
-            for p in live() {
+            for p in kernel_ports(ports) {
                 if let Some((base, i, "")) = array_channel(&p.name) {
                     stems.entry(base).or_insert(0);
                     if p.has_base_address() {
@@ -484,7 +489,7 @@ impl<'a> ControlNames<'a> {
             }
             (stems, lanes)
         });
-        for p in live() {
+        for p in kernel_ports(ports) {
             let name = p.name.as_str();
             if !p.has_base_address() {
                 names.unchanged.insert(name);

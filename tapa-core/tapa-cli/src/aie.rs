@@ -156,7 +156,7 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> 
     tapa_ir::port::checked_kernel_arg_count(ports, target).map_err(CliError::Codegen)?;
     let mut args = Vec::with_capacity(ports.len());
     let mut next = 0_u64;
-    for port in ports.iter().filter(|p| p.kernel_arg_count() != 0) {
+    for port in tapa_ir::port::kernel_ports(ports) {
         args.push((u32::try_from(next).expect("checked argument span"), port));
         next += u64::from(port.kernel_arg_count());
     }

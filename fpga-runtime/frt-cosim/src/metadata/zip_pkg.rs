@@ -37,7 +37,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         .map_err(CosimError::Metadata)?;
     let controls = top_task.control_names();
     let mut args = Vec::new();
-    for port in &top_task.ports {
+    for port in tapa_ir::port::kernel_ports(&top_task.ports) {
         let width = port.width;
         let kind = match port.cat {
             ArgCategory::Scalar => ArgKind::Scalar { width },
