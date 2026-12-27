@@ -262,26 +262,30 @@ struct kernel_run : private synchronous_kernel {
   void execute(int bound_args, const std::function<void()>& top_body);
 };
 
-// Each top parameter owns any array cursor. Binding to the device and
-// recording the top body each start at the first lane of the same view.
+// A top-level array owns a private directional view. Binding the device
+// and recording the top body each start at its first lane.
 template <typename Param, typename Arg>
 struct top_argument {
   using View = std::decay_t<Param>;
   using Object = std::decay_t<Arg>;
-  using Input = std::conditional_t<stream_port<View>::array, Object, Arg&&>;
 
-  template <typename Actual>
-  static decltype(auto) from_start(Actual&& arg) {
+  // A const task parameter still binds the same device queues.
+  using Device = std::conditional_t<stream_port<View>::value &&
+                                        std::is_same_v<Param, const View&>,
+                                    View&, Param>;
+  using Input = std::conditional_t<stream_port<View>::array, View, Arg&&>;
+
+  static decltype(auto) from_start(Input& arg) {
     if constexpr (stream_port<View>::array)
-      return accessor<Param, Actual>::from_start(std::forward<Actual>(arg));
+      return accessor<Device, Input&>::from_start(arg);
     else
-      return std::forward<Actual>(arg);  // retain buffer access tags
+      return std::forward<Arg>(arg);  // retain buffer access tags
   }
 
   template <bool Start = true, typename Actual>
   static decltype(auto) host(Actual&& arg) {
     if constexpr (stream_port<View>::value) {
-      Param port = from_start(std::forward<Actual>(arg));
+      Param port = from_start(arg);
       // A recorded body shares the current transaction.
       if constexpr (Start) stream_access::begin_software(port);
       return port;
@@ -292,9 +296,7 @@ struct top_argument {
     }
   }
 
-  // Record from an lvalue with the caller's qualifiers, even when Input
-  // is a private copy of a stream array.
-  static Param recorded(size_t index, kernel_run& kernel, Arg& arg) {
+  static Param recorded(size_t index, kernel_run& kernel, Input& arg) {
     if constexpr (is_tapa_stream<Object>::value) {
       if (kernel.data_ports.count(index)) {
         auto substitute = std::make_shared<Object>();
@@ -350,16 +352,17 @@ struct invoker {
     if (bitstream.empty()) {
       LOG(INFO) << "running software simulation with TAPA library";
       const auto tic = std::chrono::steady_clock::now();
-      f(top<Is, Args>::host(std::forward<Args>(args))...);
+      f(top<Is, Args>::host(
+          std::forward<typename top<Is, Args>::Input>(args))...);
       const auto toc = std::chrono::steady_clock::now();
       return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
           .count();
     }
 
     kernel_run kernel(bitstream);
-    const auto offsets =
-        set_fpga_args(kernel.instance, indices,
-                      top<Is, Args>::from_start(std::forward<Args>(args))...);
+    using Device = std::tuple<typename top<Is, Args>::Device...>;
+    const auto offsets = set_fpga_args<Device>(
+        kernel.instance, indices, top<Is, Args>::from_start(args)...);
     kernel.execute(offsets.back(), [&] {
       f(top<Is, Args>::recorded(offsets[Is], kernel, args)...);
     });
@@ -368,12 +371,12 @@ struct invoker {
 
   // Bind in declaration order. Return each parameter's first argument
   // index and the total at the end. A stream array consumes one per lane.
-  template <size_t... Is, typename... CapturedArgs>
+  template <typename Ports = Params, size_t... Is, typename... CapturedArgs>
   static std::array<int, sizeof...(Is) + 1> set_fpga_args(
       frt::Instance& instance, std::index_sequence<Is...>,
       CapturedArgs&&... args) {
     int idx = 0;
-    return {0, (accessor<param<Is>, CapturedArgs>::access(
+    return {0, (accessor<std::tuple_element_t<Is, Ports>, CapturedArgs>::access(
                     instance, idx, std::forward<CapturedArgs>(args)),
                 idx)...};
   }

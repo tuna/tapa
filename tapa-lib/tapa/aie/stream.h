@@ -205,6 +205,7 @@ class stream_ports {
     static_assert(sizeof...(Ports) == S, "one ADF port per channel");
   }
   TAPA_AIE_INLINE Port& operator[](int pos) { return ports_[pos]; }
+  TAPA_AIE_INLINE Port operator[](int pos) const { return ports_[pos]; }
 
  private:
   Port ports_[S];

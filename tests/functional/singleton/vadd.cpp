@@ -8,8 +8,8 @@
 
 #include "vadd.h"
 
-void Add(tapa::istreams<float, M>& a, tapa::istreams<float, M>& b,
-         tapa::ostreams<float, M>& c, uint64_t n) {
+void Add(const tapa::istreams<float, M>& a, tapa::istreams<float, M>& b,
+         const tapa::ostreams<float, M>& c, uint64_t n) {
   for (uint64_t i = 0; i < n; ++i) {
     for (uint64_t j = 0; j < M; ++j) {
       c[j] << (a[j].read() + b[j].read());

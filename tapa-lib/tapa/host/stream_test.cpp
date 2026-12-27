@@ -478,7 +478,9 @@ TEST(StreamAccessorTest, BooleanFrameElementsStayAddressable) {
   EXPECT_FALSE(out.read());
 }
 
-void ReverseLanes(tapa::istreams<int, 3>& in, tapa::ostreams<int, 3>& out) {
+void ReverseLanes(const tapa::istreams<int, 3>& inputs,
+                  tapa::ostreams<int, 3>& out) {
+  auto in = inputs;
   // Explicit lanes leave the cursors for the two replicas untouched.
   tapa::task()
       .invoke(ReverseFrame<int>, in[2], out[2])
@@ -492,7 +494,7 @@ TEST(StreamAccessorTest, FrameViewsFollowIndexedAndSequentialLanes) {
       in[i].write(base + 2 * i);
       in[i].write(base + 2 * i + 1);
     }
-    tapa::invoke(ReverseLanes, /*bitstream=*/"", in, out);
+    tapa::invoke(ReverseLanes, /*bitstream=*/"", std::as_const(in), out);
     for (int i = 0; i < 3; ++i) {
       EXPECT_EQ(out[i].read(), base + 2 * i + 1);
       EXPECT_EQ(out[i].read(), base + 2 * i);

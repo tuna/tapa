@@ -317,8 +317,10 @@ simulation depth is eight.
 Array of `N` read-only or write-only stream views. Always passed by reference in task signatures.
 
 Pass an array for an array parameter, even if it has just one lane.
-Selecting lanes in order advances the array's position and requires a
-mutable array. An explicit index such as `q[0]` also works on a const array.
+The host starts each `tapa::invoke` with a private view at the first lane.
+A top task can take that view by const reference and select a fixed lane
+such as `q[0]`. Automatic lane selection for a child task advances the
+cursor and requires a mutable view.
 
 For ordinary Vitis top-level AXI4-Stream ports, the host binds the
 channels in increasing index order. Each lane has its own interface,

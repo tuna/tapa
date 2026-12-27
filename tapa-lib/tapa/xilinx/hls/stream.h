@@ -151,7 +151,32 @@ class tapa_stream {
     _.write({{}, true});
   }
 
-  // The vendor's empty() is non-const even though it observes the queue.
+  // Indexing a const stream array gives a mutable lane handle on the host.
+  // HLS uses C arrays, so const reaches the lane too. These operations
+  // change only the mutable FIFOs and keep returning the same handle
+  // for chained reads and writes.
+#define TAPA_HLS_LANE(name, signature, args)                                \
+  decltype(auto) name signature const {                                     \
+    _Pragma("HLS inline") return const_cast<tapa_stream&>(*this).name args; \
+  }
+  TAPA_HLS_LANE(try_read, (T & value), (value))
+  TAPA_HLS_LANE(read, (), ())
+  TAPA_HLS_LANE(read, (bool& success), (success))
+  TAPA_HLS_LANE(read, (std::nullptr_t), (nullptr))
+  TAPA_HLS_LANE(operator>>, (T & value), (value))
+  TAPA_HLS_LANE(try_open, (), ())
+  TAPA_HLS_LANE(open, (), ())
+  TAPA_HLS_LANE(try_write, (const T& value), (value))
+  TAPA_HLS_LANE(write, (const T& value), (value))
+  TAPA_HLS_LANE(operator<<, (const T& value), (value))
+  TAPA_HLS_LANE(try_close, (), ())
+  TAPA_HLS_LANE(close, (), ())
+  template <typename U>
+  TAPA_HLS_LANE(read, (U * dst, int n), (dst, n))
+  template <typename U>
+  TAPA_HLS_LANE(write, (const U* src, int n), (src, n))
+#undef TAPA_HLS_LANE
+
   mutable hls::stream<Token> _;
   mutable hls::stream<Token> _peek;
 
