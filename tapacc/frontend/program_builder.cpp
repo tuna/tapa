@@ -492,16 +492,13 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   }
 
   // Check the complete argument span before expanding any channel names.
-  // kernel.xml gives even a zero-channel port one ID. An empty mmaps
-  // contributes no ports at all. Each ring appends three more registers.
-  const bool xml = flow_ != FlowTarget::kXilinxHls;
   // An AI Engine top needs a PL kernel only for frame rings.
-  top.host_kernel = xml && top.body && top.target == SynthTarget::HLS;
+  top.host_kernel = flow_ != FlowTarget::kXilinxHls && top.body &&
+                    top.target == SynthTarget::HLS;
   uint64_t count = 0;
   for (auto& param : top.ports) {
     if (vitis && ring_port(param) && !param.ring) param.ring = 4;
     count += param.channels;
-    if (xml && !param.channels) count += param.GraphPortCount();
     if (param.ring) {
       top.host_kernel = true;
       count += 3ULL * param.channels;

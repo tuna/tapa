@@ -411,27 +411,16 @@ impl Port {
         self.cat.is_mmap_like() || self.ring.is_some()
     }
 
-    /// A numbered argument per channel, or a single unnumbered argument.
-    fn kernel_channels(&self, target: crate::Target) -> Option<u32> {
-        use crate::Target::{XilinxHls, XilinxSlash, XilinxVitis};
-        match target {
-            XilinxHls if self.cat.is_mmap_like() => self.chan_count,
-            XilinxHls => self.stream_channels(),
-            XilinxVitis | XilinxSlash => self.chan_count.filter(|count| *count > 0),
-        }
-    }
-
-    /// Number of arguments in [`Self::kernel_arg_names`] without allocating names.
+    /// Number of user arguments on every target, before ring registers.
     #[must_use]
-    pub fn kernel_arg_count(&self, target: crate::Target) -> u32 {
-        self.kernel_channels(target).unwrap_or(1)
+    pub fn kernel_arg_count(&self) -> u32 {
+        self.chan_count.unwrap_or(1)
     }
 
     /// Yield kernel argument names on demand in declaration order, before RTL overrides.
     ///
-    /// HLS single streams bind to `ap_fifo` names ending in `_s`; plural streams
-    /// and hmaps expand into channels, including a one-channel hmap. Vitis
-    /// keeps the boundary name unless a nonzero channel count requests fan-out.
+    /// Arrays and hmaps contribute one numbered argument per channel.
+    /// Single HLS streams bind to `ap_fifo` names ending in `_s`.
     pub fn kernel_arg_names(
         &self,
         target: crate::Target,
@@ -461,12 +450,13 @@ impl<'a> ControlNames<'a> {
     #[must_use]
     pub fn of_ports(ports: &'a [Port]) -> Self {
         let mut names = Self::default();
+        let live = || ports.iter().filter(|p| p.kernel_arg_count() != 0);
         // Only a direct name ending in _<index> can conflict. Index the
         // declarations on demand, without expanding even a single hmap.
         let declarations = std::cell::LazyCell::new(|| {
             let mut stems = BTreeMap::new();
             let mut lanes = BTreeSet::new();
-            for p in ports {
+            for p in live() {
                 if let Some((base, i, "")) = array_channel(&p.name) {
                     stems.entry(base).or_insert(0);
                     if p.has_base_address() {
@@ -479,7 +469,7 @@ impl<'a> ControlNames<'a> {
             }
             (stems, lanes)
         });
-        for p in ports {
+        for p in live() {
             let name = p.name.as_str();
             if !p.has_base_address() {
                 names.unchanged.insert(name);
@@ -522,11 +512,11 @@ impl<'a> ControlNames<'a> {
         target: crate::Target,
     ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
         let mut base = self.memory(&port.name).into_owned();
-        let channels = port.kernel_channels(target);
         if target == crate::Target::XilinxHls && port.cat.is_single_stream() {
             base.push_str("_s");
         }
-        (0..channels.unwrap_or(1)).map(move |i| match channels {
+        let channels = port.chan_count;
+        (0..port.kernel_arg_count()).map(move |i| match channels {
             Some(_) => format!("{base}_{i}"),
             None => std::mem::take(&mut base),
         })
@@ -584,12 +574,12 @@ pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result
     };
     for port in ports {
         port.check_stream_count()?;
-        append(&port.name, port.kernel_arg_count(target))?;
+        append(&port.name, port.kernel_arg_count())?;
     }
     if target == crate::Target::XilinxVitis {
         for port in ports.iter().filter(|p| p.ring.is_some()) {
             for register in crate::ring_registers(&port.name) {
-                append(&register.name, port.kernel_arg_count(target))?;
+                append(&register.name, port.kernel_arg_count())?;
             }
         }
     }

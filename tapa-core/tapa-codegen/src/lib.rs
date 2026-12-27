@@ -103,7 +103,7 @@ fn build_rtl(
                 .ports
                 .iter()
                 .filter(|p| p.cat.is_mmap_like())
-                .map(|p| u64::from(p.kernel_arg_count(Target::XilinxHls)))
+                .map(|p| u64::from(p.kernel_arg_count()))
                 .sum();
             if addresses > 0 && addresses <= module.ports.len() as u64 {
                 let controls = task.control_names();

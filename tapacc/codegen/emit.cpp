@@ -121,9 +121,11 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   const auto params = (decl ? decl : task.def)->parameters();
   std::vector<PortContext> ports;
   ports.reserve(params.size());
-  for (const auto* param : params)
+  for (const auto* param : params) {
+    if (task.Omits(param)) continue;
     ports.push_back(
         {{param, task.signature.Parameter(param), task.invoker}, {}, {}});
+  }
   if (!task.IsUpper() ||
       std::none_of(ports.begin(), ports.end(),
                    [](const auto& p) { return p.formal.HasBaseAddress(); }))
@@ -135,9 +137,7 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
   llvm::StringMap<const Port*> declared;
   for (const auto& port : ports) {
     const auto name = name_of(port);
-    // Empty mmaps have no entry in the task graph.
-    if (!name.empty() && port.formal.GraphPortCount())
-      declared.try_emplace(name, &port.formal);
+    if (!name.empty()) declared.try_emplace(name, &port.formal);
   }
 
   // Keep the numbered channels of each group together. A direct memory

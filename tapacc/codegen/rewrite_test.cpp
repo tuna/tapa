@@ -806,22 +806,27 @@ void Mid(tapa::mmap<int> m, tapa::mmaps<int, 2> ms, int n) {
               HasSubstr("void Mid(uint64_t m_offset, uint64_t ms_0_offset, "));
 }
 
-// Empty arrays pass through whole and never occupy an address slot.
+// Empty arrays pass through whole and never occupy an argument slot.
 // The stubs and declarations must consume exactly the same separators.
-TEST(Rewrite, EmptyMmapsHaveNoPlaceholderArguments) {
-  const auto code = Rewrite("empty_mmaps", R"tapa(
+TEST(Rewrite, EmptyArraysHaveNoPlaceholderArguments) {
+  const auto run = Analyze("empty_arrays", R"tapa(
 using Empty = tapa::mmaps<int, 0>;
-#define NONE(x) [[tapa::aggregate]] Empty x
+using Inputs = tapa::istreams<int, 0>;
+#define NONE(T,x) [[tapa::aggregate]] T x
 void Leaf(int n) {}
-void Mid(Empty,int,Empty,Empty);
-void Mid(NONE(a),int n,NONE(b),NONE(c)) {
+void Mid(Empty,int,Inputs&,Empty);
+void Mid(NONE(Empty,a),int n,NONE(Inputs&,b),NONE(Empty,c)) {
   tapa::task().invoke(Leaf, n);
 }
-void Top(Empty a, int n, Empty b, Empty c) {
+void Top(Empty a, int n, Inputs& b, Empty c) {
   tapa::task().invoke(Mid, a, n, b, c);
 }
 )tapa",
-                            "Top");
+                           "Top", {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const auto& code = run.files.at("empty_arrays.cpp");
+  EXPECT_THAT(code, Not(HasSubstr("#error")));
+  EXPECT_THAT(code, Not(HasSubstr("Inputs&")));
   EXPECT_THAT(code, HasSubstr("void Mid(int);"));
   EXPECT_THAT(code, HasSubstr("void Mid(int n) {"));
   EXPECT_THAT(code, HasSubstr("void Mid(int n) ;"));

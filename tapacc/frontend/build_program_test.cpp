@@ -204,7 +204,7 @@ TEST(BuildProgram, KernelArgumentIdsFitBeforeArrayExpansion) {
   check(FlowTarget::kXilinxHls, ", int n", false);
   check(FlowTarget::kXilinxVitis, "", false);  // The ring appends three IDs.
   check(FlowTarget::kXilinxSlash, ", tapa::mmaps<int, 0> empty", true);
-  check(FlowTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", false);
+  check(FlowTarget::kXilinxSlash, ", tapa::istreams<int, 0>& empty", true);
 }
 
 TEST(BuildProgram, InvokePositionsFitBeforeReplication) {

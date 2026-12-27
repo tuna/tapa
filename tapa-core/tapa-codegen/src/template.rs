@@ -31,7 +31,7 @@ fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
     let name = rtl_array_name(&port.name);
     let width = stream_data_wire_width(port.width).expect("checked stream port");
     let writes = port.cat.is_output_stream();
-    let count = port.kernel_arg_count(Target::XilinxHls) as usize;
+    let count = port.kernel_arg_count() as usize;
     for index in 0..count.max(1) {
         let (name, peek) = template_stream_names(&name, count, index);
         add_stream_ports(ports, &name, &peek, writes, width);

@@ -303,10 +303,17 @@ mod tests {
 
     #[test]
     fn build_kernel_xml_ports_unrolls_chan_count() {
-        let ports = vec![Port {
-            chan_count: Some(3),
-            ..port("gmem", ArgCategory::Mmap, "int*", 64)
-        }];
+        let ports = [
+            Port {
+                chan_count: Some(0),
+                ..port("unused", ArgCategory::Istreams, "int", 32)
+            },
+            Port {
+                chan_count: Some(3),
+                chan_size: Some(1024),
+                ..port("gmem", ArgCategory::Mmap, "int*", 64)
+            },
+        ];
         let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name, "gmem_0");

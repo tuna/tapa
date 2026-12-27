@@ -191,6 +191,12 @@ struct TaskDecl {
   SynthTarget target = signature.target;
 
   bool IsUpper() const { return signature.level == TaskLevel::kUpper; }
+  // An empty array still belongs to the C++ task. Only its PL shell
+  // has no parameter for it.
+  bool Omits(const clang::ParmVarDecl* param) const {
+    return IsUpper() && target == SynthTarget::HLS &&
+           !signature.Parameter(param).channels;
+  }
   bool operator<(const TaskDecl& other) const {
     return signature.name < other.signature.name;
   }

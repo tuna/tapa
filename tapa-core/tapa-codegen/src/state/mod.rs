@@ -210,8 +210,7 @@ impl<'a> ModulePorts<'a> {
     pub fn singleton(&self, name: &str) -> Option<&'a str> {
         let base = name.strip_suffix("[0]")?;
         let port = self.declaration(name)?;
-        (port.name == base && port.kernel_arg_count(tapa_ir::Target::XilinxHls) == 1)
-            .then_some(port.name.as_str())
+        (port.name == base && port.kernel_arg_count() == 1).then_some(port.name.as_str())
     }
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {

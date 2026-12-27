@@ -231,20 +231,17 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
 
 void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
                                    EditSink& edits) const {
-  // Matching declarations share the control layout. Each edit still
-  // uses that declaration's own source locations.
-  const auto params = decl->parameters();
+  // The definition already has its layout. A forward declaration can
+  // rename or omit parameter names and has its own source locations.
   std::vector<PortContext> local;
-  if (!llvm::equal(params, ports_, [](const auto* param, const auto& p) {
-        return param->getName() == p.formal.name;
-      }))
-    local = ProjectPorts(task_, decl);
+  if (!decl->isThisDeclarationADefinition()) local = ProjectPorts(task_, decl);
   bool rewrote_axis_stream = false;
   std::string counters;
   const auto named = [](const std::string& name) {
     return name.empty() ? std::string() : " " + name;
   };
-  for (auto [param, port] : llvm::zip(params, local.empty() ? ports_ : local)) {
+  for (const auto& port : local.empty() ? ports_ : local) {
+    const auto* param = port.param;
     const auto& formal = port.formal;
     const auto kind = formal.kind;
     if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
@@ -265,8 +262,7 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
         counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
                     named(ring.kernel) + ", uint64_t&" + named(ring.shape);
       }
-      // Empty expansions and their attributes share a single edit.
-      if (!text.empty()) edits.ReplaceText(param->getSourceRange(), text);
+      edits.ReplaceText(param->getSourceRange(), text);
     } else if (task_.signature.host_kernel && IsSingleStreamPort(kind)) {
       // Vitis top-level streams become axis interfaces. Rewrite the type to
       // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/

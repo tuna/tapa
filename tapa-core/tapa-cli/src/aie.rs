@@ -124,9 +124,9 @@ fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> 
     tapa_ir::port::checked_kernel_arg_count(ports, target).map_err(CliError::Codegen)?;
     let mut args = Vec::with_capacity(ports.len());
     let mut next = 0_u64;
-    for port in ports {
+    for port in ports.iter().filter(|p| p.kernel_arg_count() != 0) {
         args.push((u32::try_from(next).expect("checked argument span"), port));
-        next += u64::from(port.kernel_arg_count(target));
+        next += u64::from(port.kernel_arg_count());
     }
     Ok(args)
 }
@@ -418,6 +418,7 @@ mod tests {
         use tapa_ir::ArgCategory;
         let mut memory = port("memory", ArgCategory::Mmap, "int*", 32);
         memory.chan_count = Some(u32::MAX);
+        memory.chan_size = Some(1024);
         let scalar = port("n", ArgCategory::Scalar, "int", 32);
         let mut ports = [memory, scalar, port("m", ArgCategory::Scalar, "int", 32)];
         assert_eq!(
@@ -435,7 +436,10 @@ mod tests {
 
         // A GMIO binds the addressed stream lane, including after a wide port.
         ports[0].chan_count = Some(u32::MAX - 1);
-        let args = indexed_ports(&ports[..2]).expect("last two channels");
+        ports[2] = port("empty", ArgCategory::Ostreams, "int", 32);
+        ports[2].chan_count = Some(0);
+        let args = indexed_ports(&ports).expect("last two channels");
+        assert_eq!(args.len(), 2);
         let index = tapa_ir::task::kernel_arg_index(&args);
         assert_eq!(index("tail[1]"), Some(u32::MAX));
         assert_eq!(index("tail[2]"), None);

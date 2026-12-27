@@ -83,7 +83,7 @@ pub fn port_bindings(
         let Some(mut refs) = args.remove(&port.name) else {
             continue;
         };
-        let count = port.kernel_arg_count(tapa_ir::Target::XilinxHls) as usize;
+        let count = port.kernel_arg_count() as usize;
         if refs.len() != 2 * count {
             continue;
         }

@@ -67,17 +67,14 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
     if (llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr))
       lowered.push_back(attr->getRange());
   }
-  // A parameter with no addresses owns its full spelling. Handle its
+  // A parameter with no channels owns its full spelling. Handle its
   // attributes here too so a macro invocation is edited exactly once.
   bool has_previous = false;
   for (const auto* param : func->parameters()) {
-    if (task && task->IsUpper() && task->target != SynthTarget::Aie) {
-      const auto& formal = task->signature.Parameter(param);
-      if (!formal.channels && formal.HasBaseAddress()) {
-        RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
-                             edits);
-        continue;
-      }
+    if (task && task->Omits(param)) {
+      RemoveEmptyParameter(func, param->getFunctionScopeIndex(), has_previous,
+                           edits);
+      continue;
     }
     has_previous = true;
     for (const auto* attr : param->attrs()) {
