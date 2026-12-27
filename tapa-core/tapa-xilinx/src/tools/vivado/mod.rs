@@ -97,14 +97,7 @@ mod tests {
     #[test]
     fn run_vivado_surfaces_tool_failure() {
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "vivado",
-            ToolOutput {
-                exit_code: 1,
-                stdout: "TCL command context".into(),
-                stderr: "bad TCL".into(),
-            },
-        );
+        runner.push_exit("vivado", 1, "TCL command context", "bad TCL");
         let err = run_vivado(&runner, &VivadoJob::new("exit 1")).unwrap_err();
         let crate::error::XilinxError::ToolFailure {
             code,

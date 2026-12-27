@@ -719,14 +719,7 @@ mod tests {
 
         fn run_post_route(&self) -> (LinkOutput, Vec<ToolInvocation>) {
             let runner = MockToolRunner::new();
-            runner.push_ok(
-                "v++",
-                ToolOutput {
-                    exit_code: 0,
-                    stdout: "linked".into(),
-                    stderr: "warning".into(),
-                },
-            );
+            runner.push_exit("v++", 0, "linked", "warning");
             runner.attach_download(self.timing_report(), timing_report());
             let output = run_vitis_link(&runner, &self.job).expect("link succeeds");
             (output, runner.calls())
@@ -748,19 +741,10 @@ mod tests {
             self.job.mode = VitisLinkMode::Full;
             let xsa = self.job.output_xclbin.with_extension("xsa");
             let runner = MockToolRunner::new();
-            let success = |stdout: &str| {
-                runner.push_ok(
-                    "v++",
-                    ToolOutput {
-                        stdout: stdout.into(),
-                        ..ToolOutput::default()
-                    },
-                );
-            };
-            success(link);
+            runner.push_exit("v++", 0, link, "");
             runner.attach_download(&xsa, b"xsa");
             runner.attach_download(self.timing_report(), timing_report());
-            success(package);
+            runner.push_exit("v++", 0, package, "");
             runner.attach_download(&self.job.output_xclbin, xclbin);
             let output = run_vitis_link(&runner, &self.job).expect("full XSA link succeeds");
             let calls = runner.calls();
@@ -1320,14 +1304,7 @@ ap_clk             -0.100       -1.000
     fn nonzero_exit_fails_even_with_a_parseable_timing_report() {
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "v++",
-            ToolOutput {
-                exit_code: 7,
-                stdout: "link phase context".into(),
-                stderr: "implementation failed".into(),
-            },
-        );
+        runner.push_exit("v++", 7, "link phase context", "implementation failed");
         runner.attach_download(fixture.timing_report(), timing_report());
         let error = run_vitis_link(&runner, &fixture.job).expect_err("nonzero exit must fail");
         let XilinxError::ToolFailure {

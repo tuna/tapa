@@ -480,13 +480,7 @@ mod tests {
 
     fn invocation(job: &SlashLinkJob) -> ToolInvocation {
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "which",
-            ToolOutput {
-                stdout: "/tool-host/bin/vivado".into(),
-                ..ToolOutput::default()
-            },
-        );
+        runner.push_exit("which", 0, "/tool-host/bin/vivado", "");
         runner.push_failure(&job.slashkit, 1, "stop after invocation");
         link(&runner, job).unwrap_err();
         let [which, call] = runner.calls().try_into().expect("which then slashkit");
@@ -660,14 +654,7 @@ mod tests {
         };
         let report_path = routed_timing_report(&job.output).expect("report path");
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            &job.slashkit,
-            ToolOutput {
-                exit_code: 0,
-                stdout: "linked".into(),
-                stderr: "warning".into(),
-            },
-        );
+        runner.push_exit(&job.slashkit, 0, "linked", "warning");
         runner.attach_download(
             &job.output,
             fs_err::read(fixture("vadd-gzip.vbin")).unwrap(),
@@ -732,13 +719,7 @@ mod tests {
         // must agree on the requested clock even without a report.
         let (job, _) = job_at_400_mhz(&root, SlashLinkMode::Simulation);
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            &job.slashkit,
-            ToolOutput {
-                stdout: "simulated".into(),
-                ..ToolOutput::default()
-            },
-        );
+        runner.push_exit(&job.slashkit, 0, "simulated", "");
         runner.attach_output(fs_err::read(fixture("vadd-sim.vbin")).unwrap());
         let result = link(&runner, &job).expect("simulation link needs no routed timing report");
 

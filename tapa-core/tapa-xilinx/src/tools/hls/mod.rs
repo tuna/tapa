@@ -509,14 +509,7 @@ mod tests {
         let job = fixture_job(&utf8(tmp.path()));
         let runner = MockToolRunner::new();
         for _ in 0..attempts {
-            runner.push_ok(
-                "vitis_hls",
-                ToolOutput {
-                    exit_code: 1,
-                    stdout: "Pre-synthesis failed.".into(),
-                    stderr: stderr.into(),
-                },
-            );
+            runner.push_exit("vitis_hls", 1, "Pre-synthesis failed.", stderr);
         }
         let mut delays = Vec::new();
         let err = run_hls_with_retry_impl(&runner, &job, attempts, stage, |delay| {
@@ -560,14 +553,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let job = fixture_job(&utf8(tmp.path()));
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "vitis_hls",
-            ToolOutput {
-                exit_code: 2,
-                stdout: String::new(),
-                stderr: "Syntax error at line 42".into(),
-            },
-        );
+        runner.push_exit("vitis_hls", 2, "", "Syntax error at line 42");
         let err = run_hls_with_retry(&runner, &job, 3, None).unwrap_err();
         assert!(matches!(err, XilinxError::ToolFailure { code: 2, .. }));
     }

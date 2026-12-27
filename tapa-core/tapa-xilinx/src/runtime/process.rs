@@ -357,17 +357,25 @@ impl ToolRunner for MockToolRunner {
 mod tests {
     use super::*;
 
+    impl MockToolRunner {
+        /// A completed tool returns its output even on nonzero exit.
+        /// `push_failure` queues a runner error.
+        pub(crate) fn push_exit(&self, program: &str, exit_code: i32, stdout: &str, stderr: &str) {
+            self.push_ok(
+                program,
+                ToolOutput {
+                    exit_code,
+                    stdout: stdout.into(),
+                    stderr: stderr.into(),
+                },
+            );
+        }
+    }
+
     #[test]
     fn mock_returns_queued_ok() {
         let runner = MockToolRunner::new();
-        runner.push_ok(
-            "vivado",
-            ToolOutput {
-                exit_code: 0,
-                stdout: "ok".into(),
-                stderr: String::new(),
-            },
-        );
+        runner.push_exit("vivado", 0, "ok", "");
         let inv = ToolInvocation::new("vivado").arg("-mode").arg("batch");
         let out = runner.run(&inv).unwrap();
         assert_eq!(out.exit_code, 0);

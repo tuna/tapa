@@ -145,7 +145,7 @@ fn run_compiler(runner: &dyn ToolRunner, job: &AieCompileJob, archive: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::process::{MockToolRunner, ToolOutput};
+    use crate::runtime::process::MockToolRunner;
 
     /// Vitis 2022.2's aiecompiler has no `--part`; its refusal names the
     /// flag that works instead.
@@ -158,15 +158,12 @@ mod tests {
             .device(AieDevice::Part("xcvc1902-vsva2197-2MP-e-S".into()))
             .build();
         let runner = MockToolRunner::new();
-        runner.push_ok(
+        runner.push_exit(
             "aiecompiler",
-            ToolOutput {
-                exit_code: 1,
-                stdout: "ERROR: [aiecompiler 77-4469] driver aiecompiler: Unknown command line \
-                         argument '--part=xcvc1902-vsva2197-2MP-e-S'."
-                    .into(),
-                stderr: String::new(),
-            },
+            1,
+            "ERROR: [aiecompiler 77-4469] driver aiecompiler: Unknown command line \
+             argument '--part=xcvc1902-vsva2197-2MP-e-S'.",
+            "",
         );
         let error = compile(&runner, &job).expect_err("2022.2 rejects --part");
         assert!(error.to_string().contains("`--platform`"), "{error}");
