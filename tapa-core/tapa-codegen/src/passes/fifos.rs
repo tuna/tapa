@@ -396,45 +396,34 @@ pub(super) fn stream_wires<'a>(
     stream_signals(name, pins).map(move |(wire, pin)| (wire, pin.width(width)))
 }
 
-/// Prefer the reported group. Resolve collapsed arrays or occupied stems
-/// by the data pin. Otherwise preserve the graph-width wires between
-/// the child and an HLS group with an infix such as `_s`.
-fn fifo_base(
-    source: &ModulePorts<'_>,
-    name: &str,
-    fifo: &tapa_ir::InterconnectDefinition,
-) -> String {
-    if let Some(group) = source.module.fifos.get(name) {
-        return group.primary.clone();
-    }
-    let base = tapa_ir::port::sanitize_array_name(name);
-    let pins = stream_ports(fifo.consumed_by.is_none());
-    let occupied = || stream_signals(&base, pins).any(|(wire, _)| source.pin(&wire).is_some());
-    if source.singleton(name).is_none() && !occupied() {
-        return base;
-    }
-    let data = pins[0].suffix;
-    source
-        .stream(name, data, false)
-        .and_then(|pin| identifier(&pin.name).strip_suffix(data))
-        .map_or(base, str::to_owned)
+/// Depthless streams take their direction from the external declaration.
+/// Each HLS pin can have its own infix. Only a complete group can serve
+/// as the child wires because a scalar may own one natural spelling.
+pub(super) struct ExternalPins<'a> {
+    base: String,
+    pins: [Option<&'a Port>; ISTREAM_PORTS.len()],
+    pub direct: bool,
 }
 
-/// Only a complete group can serve as the child wires. A mixed or
-/// partial group can leave a scalar on one of the natural spellings.
-pub(super) fn direct_port(
-    source: &ModulePorts<'_>,
-    name: &str,
-    fifo: &tapa_ir::InterconnectDefinition,
-) -> bool {
-    let base = fifo_base(source, name, fifo);
-    let pins = stream_ports(fifo.consumed_by.is_none());
-    pins.iter().all(|pin| {
-        source
-            .stream(name, pin.suffix, false)
-            .and_then(|port| identifier(&port.name).strip_suffix(pin.suffix))
-            == Some(base.as_str())
-    })
+impl<'a> ExternalPins<'a> {
+    pub fn resolve(source: &ModulePorts<'a>, name: &str, port: &tapa_ir::Port) -> Self {
+        let signals = stream_ports(port.cat.is_output_stream());
+        let pins = signals.map(|pin| source.stream(name, pin.suffix, false));
+        let stem = |i: usize| identifier(&pins[i]?.name).strip_suffix(signals[i].suffix);
+        let mut base = tapa_ir::port::sanitize_array_name(name);
+        if let Some(group) = source.module.fifos.get(name) {
+            base.clone_from(&group.primary);
+        } else if let Some(data) = stem(0).filter(|&stem| stem != base) {
+            // A collapsed lane or an occupied stem follows the data pin.
+            if source.singleton(name).is_some()
+                || stream_signals(&base, signals).any(|(wire, _)| source.pin(&wire).is_some())
+            {
+                base = data.to_owned();
+            }
+        }
+        let direct = (0..pins.len()).all(|i| stem(i) == Some(base.as_str()));
+        Self { base, pins, direct }
+    }
 }
 
 /// Bind the element side of an external stream to its HLS spelling and,
@@ -454,28 +443,27 @@ fn connect_external<'a>(
     let Some((mm, source)) = module else {
         return Ok(None);
     };
-    // Each HLS pin can have its own infix. An AXIS adapter always
-    // claims the complete group, identified by its data pin.
+    // An AXIS adapter claims the complete group by its data pin.
     let mut claim = |pin| match claimed.replace(pin) {
         Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
         None => Ok(()),
     };
-    let mut physical = fifo_base(source, name, fifo.definition);
+    let group = ExternalPins::resolve(source, name, port);
+    let mut physical = group.base;
     if axis && port.chan_count.is_some() {
         // The shell and kernel XML must agree even if a group is absent.
         physical = source.controls.axis_alias(&physical).unwrap_or(physical);
     }
     let base = private
-        .filter(|p| !p.direct_port)
+        .filter(|_| axis || !group.direct)
         .map_or(physical.as_str(), |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
-    let input = fifo.consumer.is_some();
+    let input = port.cat.is_input_stream();
     // A forwarded port still checks the original HLS pins, but its child
     // binds them directly and needs no extra wires or assignments.
-    for (wire, pin) in stream_signals(base, stream_ports(!input)) {
+    for ((wire, pin), external) in stream_signals(base, stream_ports(!input)).zip(group.pins) {
         let bits = pin.width(width);
-        if let Some(port) = source.stream(name, pin.suffix, false) {
-            let external = &port.name;
+        if let Some(external) = external.map(|p| &p.name) {
             claim(Cow::Borrowed(identifier(external)))?;
             ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
             if local && identifier(external) != wire {

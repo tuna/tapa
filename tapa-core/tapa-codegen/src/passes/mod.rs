@@ -135,7 +135,6 @@ struct WireNames<'a> {
 struct PrivateStream {
     stream: String,
     rename_storage: bool,
-    direct_port: bool,
 }
 
 /// Children and queues have independent, deterministic ordinals within
@@ -191,7 +190,7 @@ fn assign_wire_names<'a>(
         }
         owners
     });
-    let mut add = |name: &'a str, movable: bool, direct_port: bool| {
+    let mut add = |name: &'a str, movable: bool| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
         // Reserve each unplaced frame bank in FIFO order too.
         let rename_storage =
@@ -201,21 +200,21 @@ fn assign_wire_names<'a>(
             PrivateStream {
                 stream,
                 rename_storage,
-                direct_port,
             },
         );
     };
     for (&name, fifo) in bindings {
         if fifo.definition.depth.is_some() {
-            add(name, false, false);
+            add(name, false);
         } else if wires.top {
-            let ring = is_ring(fifo);
-            let direct = !wires.axis
-                && !ring
-                && source.is_some_and(|s| fifos::direct_port(s, name, fifo.definition));
-            let buffered = fifo.frame.is_some() || ring;
-            if !direct || buffered {
-                add(name, buffered && !fixed_storage(name, fifo), direct);
+            let buffered = fifo.frame.is_some() || is_ring(fifo);
+            let direct = !buffered
+                && !wires.axis
+                && source.zip(fifo.port).is_some_and(|(header, port)| {
+                    fifos::ExternalPins::resolve(header, name, port).direct
+                });
+            if !direct {
+                add(name, buffered && !fixed_storage(name, fifo));
             }
         }
     }
@@ -223,7 +222,7 @@ fn assign_wire_names<'a>(
         // AI Engine rings have PLIO adapters without corresponding FIFOs.
         for port in &task.ports {
             if port.aie_plio.is_some() && !bindings.contains_key(port.name.as_str()) {
-                add(&port.name, false, false);
+                add(&port.name, false);
             }
         }
     }

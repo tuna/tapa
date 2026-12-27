@@ -2468,7 +2468,8 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
         let mut fifos = json!({});
         for name in ["q[0]", "q_0", "q_0_s"] {
             args[name] = json!({"arg":name,"cat":"istream"});
-            fifos[name] = json!({"consumed_by":["reader",0]});
+            // A depthless input can omit the consumer reference.
+            fifos[name] = json!({});
         }
         let groups = [
             (array, peek, array),
