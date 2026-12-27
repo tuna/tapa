@@ -481,9 +481,11 @@ iverilog -g2005 -tnull -s axi_crossbar \
 
 Address decoding supplies the region. The arbiter tags the selected ID
 with its source, and the return path drops that tag after routing.
-A single source adds no tag bits. When an upper task shares its one
-`mmap` across children, the bank crossbar for the enclosing `hmap`
-keeps the child IDs and the combined thread count on that source.
+A single source adds no tag bits. A single-port selector still has
+two physical bits, both zero for a valid selection. When an upper task
+shares its one `mmap` across children, the bank crossbar for the
+enclosing `hmap` keeps the child IDs and the combined thread count on
+that source.
 The standalone `axi_register_rd` and `axi_register_wr` modules expose the
 same register slices on separate field pins.
 Register type 0 bypasses storage, 1 inserts a

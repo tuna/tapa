@@ -104,8 +104,9 @@ initial begin
     end
 end
 
-// The one-port arbiter's public [-1:0] index has two bits.
+// A one-port selector still carries two bits at the primitive boundary.
 localparam SourceWidth = CL_S_COUNT > 0 ? CL_S_COUNT : 2;
+localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
 localparam ErrorIndex = M_COUNT_P1 - 1;
 
 // Decoding adds REGION. Return routing strips the source tag from ID.
@@ -168,7 +169,7 @@ generate
                 s_avalid[m], s_aready[m]),
             `TAPA_XBAR_TO({id, addr, len, prot, qos, attributes}, address_valid, address_ready))
 
-        wire [CL_M_COUNT-1:0] a_select, m_wc_select;
+        wire [PortWidth-1:0] a_select, m_wc_select;
         wire m_axi_avalid, m_axi_aready;
         wire m_wc_decerr, m_wc_valid, m_wc_ready;
         wire m_rc_valid, m_rc_ready;
@@ -211,7 +212,7 @@ generate
 
             // Pair each write command with its data through WLAST. A decode
             // error also reserves the local B slot until the response leaves.
-            reg [CL_M_COUNT-1:0] w_select_reg = 0;
+            reg [PortWidth-1:0] w_select_reg = 0;
             reg w_active = 1'b0;
             reg w_drop = 1'b0;
             assign error = {error_id, 2'b11, {USER_WIDTH{1'b0}}};
@@ -328,7 +329,7 @@ generate
 
         // A write holds its selected data source through WLAST.
         wire write_busy;
-        `TAPA_XBAR_ARBITER(a, S_COUNT, CL_S_COUNT)
+        `TAPA_XBAR_ARBITER(a, S_COUNT, SourceWidth)
 
         // Tag the selected address with its source for response routing.
         wire [S_ID_WIDTH-1:0] id;
@@ -364,7 +365,7 @@ generate
                 m_avalid[n], m_aready[n]))
 
         if (WRITE != 0) begin : write
-            reg [CL_S_COUNT-1:0] w_select_reg = 0;
+            reg [SourceWidth-1:0] w_select_reg = 0;
             reg w_select_valid_reg = 1'b0;
             reg w_select_new_reg = 1'b0, w_select_new_next;
 

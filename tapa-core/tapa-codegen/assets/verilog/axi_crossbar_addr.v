@@ -69,14 +69,14 @@ module axi_crossbar_addr #(
      * Address output
      */
     output reg  [3:0]                 m_axi_aregion = 0,
-    output wire [$clog2(M_COUNT)-1:0] m_select,
+    output wire [(M_COUNT > 1 ? $clog2(M_COUNT) : 2)-1:0] m_select,
     output reg                        m_axi_avalid = 0,
     input  wire                       m_axi_aready,
 
     /*
      * Write command output
      */
-    output wire [$clog2(M_COUNT)-1:0] m_wc_select,
+    output wire [(M_COUNT > 1 ? $clog2(M_COUNT) : 2)-1:0] m_wc_select,
     output wire                       m_wc_decerr,
     output reg                        m_wc_valid = 0,
     input  wire                       m_wc_ready,
@@ -223,7 +223,8 @@ endfunction
 // have been accepted and the input has seen its ready pulse.
 wire busy = m_axi_avalid || m_wc_valid || m_rc_valid;
 wire request = !busy && !s_axi_aready && s_axi_avalid;
-reg [CL_M_COUNT-1:0] select_reg = 0, target;
+localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
+reg [PortWidth-1:0] select_reg = 0, target;
 reg [3:0] region;
 // Decode errors complete through the same response path as memory
 // transactions. Reserve one destination for them to keep each ID ordered.
@@ -244,8 +245,6 @@ assign m_rc_decerr = decerr;
 localparam Secure = {1'bx, $unsigned(M_SECURE)};
 localparam Connect = {1'bx, $unsigned(M_CONNECT)};
 
-// A zero CL_M_COUNT still gives the public [-1:0] port two bits.
-localparam PortWidth = CL_M_COUNT > 0 ? CL_M_COUNT : 2;
 integer port, bank, slot;
 always @* begin
     target = 0;

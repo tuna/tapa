@@ -52,12 +52,12 @@ module arbiter #
 
     output reg  [PORTS-1:0]         grant = 0,
     output reg                      grant_valid = 0,
-    output reg  [$clog2(PORTS)-1:0] grant_encoded = 0
+    output reg  [(PORTS > 1 ? $clog2(PORTS) : 2)-1:0] grant_encoded = 0
 );
 
 reg [PORTS-1:0] mask = 0;
 wire [1:0] valid;
-wire [$clog2(PORTS)-1:0] index [0:1];
+wire [(PORTS > 1 ? $clog2(PORTS) : 2)-1:0] index [0:1];
 wire [PORTS-1:0] onehot [0:1];
 
 // Resolve the full and round-robin candidate sets in parallel.
