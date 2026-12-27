@@ -689,7 +689,9 @@ their spelling because the search may start past the mirror root.
 AI Engine kernel wrappers include each task's translation unit by its
 relative path from `kernels/` to the rewritten tree. This keeps a source
 named `graph.cpp` or `kernels/<instance>.cc` distinct from the generated
-files. Remote builds mirror both directories with the same relative layout.
+files. The graph declares its wrappers directly in `graph.cpp` so a user
+header named `kernels.h` stays visible to the kernel compiler.
+Remote builds mirror both directories with the same relative layout.
 A build fails before replacing a directory that contains a selected source.
 
 HLS and AI Engine search the mirror root before the sorted external
