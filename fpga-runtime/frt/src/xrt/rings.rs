@@ -170,6 +170,15 @@ fn is_run_error(state: c_int) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Check {
+    Poll,
+    Wait,
+    /// After cancellation or failure even terminal errors must not release
+    /// a frame that is still being written to its original queue.
+    Retire,
+}
+
 /// The terminal status after all outputs reach the host. A failed pump
 /// can leave the kernel blocked on a stream, so only wait inside XRT
 /// when the run does not depend on pumps.
@@ -177,9 +186,9 @@ pub(super) fn run_status(
     api: &Api,
     run: Handle,
     rings: &mut [XrtRing],
-    wait: bool,
+    mode: Check,
 ) -> Result<Option<c_int>> {
-    if wait && rings.is_empty() {
+    if mode == Check::Wait && rings.is_empty() {
         // SAFETY: live run handle.
         return Ok(Some(unsafe { (api.run_wait)(run) }));
     }
@@ -189,13 +198,15 @@ pub(super) fn run_status(
         }
         // SAFETY: live run handle.
         let state = unsafe { (api.run_state)(run) };
-        if is_run_error(state) {
+        let failed = is_run_error(state);
+        if failed && mode != Check::Retire {
             return Ok(Some(state));
         }
-        let mut done = state == RUN_COMPLETED;
+        let terminal = failed || state == RUN_COMPLETED;
+        let mut done = terminal;
         let mut stalled = None;
         for ring in &*rings {
-            if state == RUN_COMPLETED && ring.pump.delivered()? {
+            if terminal && ring.pump.delivered()? {
                 continue;
             }
             done = false;
@@ -208,7 +219,7 @@ pub(super) fn run_status(
         if let Some(name) = stalled {
             return Err(FrtError::Xrt(format!("the ring of `{name}` stopped")));
         }
-        if done || !wait {
+        if done || mode != Check::Wait {
             return Ok(done.then_some(state));
         }
         std::thread::sleep(POLL);
@@ -286,14 +297,8 @@ mod tests {
     #[test]
     fn delivery_fails_with_the_error_that_stopped_the_pump() {
         // A blocked kernel cannot finish after its consumer has failed.
-        unsafe extern "C" fn pending(_: Handle) -> c_int {
-            7 // SUBMITTED
-        }
-        static BLOCKED: Api = Api {
-            run_state: pending,
-            ..API
-        };
         let fake = Fake::leak();
+        fake.set_run_state(7); // SUBMITTED
         let mut ring = fake.output_ring(&API).expect("open");
         // The kernel wrote a frame, which the host stream is too narrow for.
         fake.set_register(ring.pump.layout.kernel_frames, 1);
@@ -303,9 +308,10 @@ mod tests {
         let (delivered, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut rings = [ring];
-            let first = run_status(&BLOCKED, fake.handle(), &mut rings, true);
-            let retry = run_status(&BLOCKED, fake.handle(), &mut rings, false);
-            let completed = run_status(&API, fake.handle(), &mut rings, false);
+            let first = run_status(&API, fake.handle(), &mut rings, Check::Wait);
+            let retry = run_status(&API, fake.handle(), &mut rings, Check::Poll);
+            fake.set_run_state(RUN_COMPLETED);
+            let completed = run_status(&API, fake.handle(), &mut rings, Check::Poll);
             let _ = delivered.send((first, retry, completed));
         });
         let (first, retry, completed) = result

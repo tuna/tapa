@@ -14,6 +14,7 @@ use super::api::{Api, GmioApi, Handle};
 pub(super) struct Fake {
     calls: Mutex<Vec<String>>,
     registers: Mutex<HashMap<u32, u32>>,
+    state: Mutex<c_int>,
 }
 
 impl Fake {
@@ -23,6 +24,7 @@ impl Fake {
         Box::leak(Box::new(Self {
             calls: Mutex::new(Vec::new()),
             registers: Mutex::new(HashMap::new()),
+            state: Mutex::new(super::api::RUN_COMPLETED),
         }))
     }
 
@@ -48,6 +50,10 @@ impl Fake {
             .iter()
             .filter(|call| call.split(' ').next() == Some(name))
             .count()
+    }
+
+    pub fn set_run_state(&self, state: c_int) {
+        *self.state.lock().expect("run state") = state;
     }
 
     pub fn set_register(&self, offset: u32, value: u32) {
@@ -177,7 +183,7 @@ fake_api! {
             fake(run).log("run_start".into());
             0
         }
-        run_state(_: Handle) -> c_int { super::api::RUN_COMPLETED }
+        run_state(run: Handle) -> c_int { *fake(run).state.lock().expect("run state") }
         graph_close(graph: Handle) { fake(graph).log("graph_close".into()); }
         graph_reset(graph: Handle) -> c_int {
             fake(graph).log("graph_reset".into());

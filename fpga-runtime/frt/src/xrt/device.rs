@@ -6,7 +6,7 @@ use super::metadata::{
     extract_embedded_xml, extract_platform_vbnv, parse_aie_graph, AieGraph, AieRtp, Scalars,
 };
 use super::pl_control::PlControl;
-use super::rings::{self, XrtRing};
+use super::rings::{self, Check, XrtRing};
 use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::FrameQueue;
@@ -15,7 +15,7 @@ use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_int, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -60,6 +60,9 @@ pub struct XrtDevice {
     rings: Vec<XrtRing>,
     kernel: Arc<Kernel>,
     execution_state: ExecutionState,
+    /// A failed or killed run can finish on the host while a hardware
+    /// command or an output pump still owns its bindings.
+    unconfirmed: bool,
 }
 
 /// Sets each runtime parameter of the graph to the low bytes of the scalar
@@ -150,6 +153,7 @@ impl XrtDevice {
             buffers: HashMap::new(),
             rings: Vec::with_capacity(ring_args.len()),
             execution_state: ExecutionState::Idle,
+            unconfirmed: false,
         };
         let mut user_args = meta.args.len();
         for arg in &meta.args {
@@ -232,20 +236,44 @@ impl XrtDevice {
         }
     }
 
+    fn status(&mut self, check: Check) -> Result<Option<c_int>> {
+        rings::run_status(self.kernel.api(), self.run.raw(), &mut self.rings, check)
+    }
+
+    fn check_reuse(&mut self, action: &'static str) -> Result<()> {
+        self.execution_state.ensure_not_running(action, "XRT")?;
+        if self.unconfirmed {
+            if self.status(Check::Retire)?.is_none() {
+                return Err(FrtError::Busy {
+                    action,
+                    kernel: "XRT",
+                });
+            }
+            self.unconfirmed = false;
+        }
+        Ok(())
+    }
+
+    fn end_run(&mut self, elapsed: u64, completed: bool) -> Result<()> {
+        if !completed && matches!(self.execution_state, ExecutionState::Running(_)) {
+            self.unconfirmed = true;
+            self.schedule_readback(false);
+        }
+        self.execution_state = ExecutionState::Finished(elapsed);
+        self.stop_graph(completed)
+    }
+
     /// Observe the PL and host transfers together. Retire the graph and
     /// latch the duration once, whether the host polls or waits.
-    fn advance(&mut self, wait: bool) -> Result<bool> {
+    fn advance(&mut self, mode: Check) -> Result<bool> {
         let ExecutionState::Running(start) = self.execution_state else {
             return Ok(matches!(self.execution_state, ExecutionState::Finished(_)));
         };
-        let Some(state) =
-            rings::run_status(self.kernel.api(), self.run.raw(), &mut self.rings, wait)?
-        else {
+        let Some(state) = self.status(mode)? else {
             return Ok(false);
         };
-        self.execution_state = ExecutionState::Finished(elapsed_ns(start));
         let completed = state == RUN_COMPLETED;
-        self.stop_graph(completed)?;
+        self.end_run(elapsed_ns(start), completed)?;
         if !completed {
             return Err(FrtError::Xrt(format!(
                 "the kernel run failed in state {state}"
@@ -402,8 +430,7 @@ impl Device for XrtDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
-        self.execution_state
-            .ensure_not_running("change a buffer", "XRT")?;
+        self.check_reuse("change a buffer")?;
         mmap_name(&self.args, index, |arg| self.ring(arg.id).is_some())?;
         let (ptr, bytes) = host.raw_parts();
         let kernel = &self.kernel;
@@ -435,21 +462,19 @@ impl Device for XrtDevice {
     }
 
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()> {
+        // The pump can be partway through draining a frame to this queue.
+        self.check_reuse("change a stream binding")?;
         let ring = self.ring(index).ok_or_else(|| {
             FrtError::MetadataParse(format!(
                 "XRT requires a top-level frame ring for stream argument {index}"
             ))
         })?;
-        // The pump can be partway through draining a frame to this queue.
-        self.execution_state
-            .ensure_not_running("change a stream binding", "XRT")?;
         ring.bind(shm_path);
         Ok(())
     }
 
     fn write_to_device(&mut self) -> Result<()> {
-        self.execution_state
-            .ensure_not_running("upload buffers", "XRT")?;
+        self.check_reuse("upload buffers")?;
         let api = self.kernel.api();
         for (index, binding) in &self.buffers {
             let Some((ptr, bytes)) = binding.host.upload() else {
@@ -474,12 +499,12 @@ impl Device for XrtDevice {
             self.schedule_readback(true);
             return Ok(());
         }
+        self.check_reuse("download buffers")?;
         self.copy_back(false)
     }
 
     fn exec(&mut self) -> Result<()> {
-        self.execution_state
-            .ensure_not_running("start the kernel again", "XRT")?;
+        self.check_reuse("start the kernel again")?;
         for arg in &self.args {
             match arg.kind {
                 ArgKind::Scalar { width } => {
@@ -529,7 +554,7 @@ impl Device for XrtDevice {
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.advance(true)?;
+        self.advance(Check::Wait)?;
         let result = self.copy_back(true);
         // A failed transfer also consumes the request for this run.
         self.schedule_readback(false);
@@ -537,12 +562,13 @@ impl Device for XrtDevice {
     }
 
     fn kill(&mut self) -> Result<()> {
-        self.execution_state = ExecutionState::Finished(self.compute_ns());
-        self.stop_graph(false)
+        // XRT's C run interface has no PL cancellation. Stop host work
+        // without waiting on a kernel that may depend on the graph.
+        self.end_run(self.compute_ns(), false)
     }
 
     fn is_finished(&mut self) -> Result<bool> {
-        self.advance(false)
+        self.advance(Check::Poll)
     }
 
     fn compute_ns(&self) -> u64 {
@@ -606,11 +632,11 @@ mod tests {
             buffers: std::collections::HashMap::new(),
             rings: Vec::new(),
             execution_state: ExecutionState::Idle,
+            unconfirmed: false,
         }
     }
 
-    #[test]
-    fn a_live_ring_keeps_its_queue_until_the_last_frame_is_delivered() {
+    fn check_ring_release(failed: bool) {
         let fake = Fake::leak();
         let mut device = fake_device(fake, vec![mmap(0, "out", 8)]);
         let ring = fake.output_ring(&API).expect("open");
@@ -622,15 +648,61 @@ mod tests {
             .set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         device.exec().expect("launch");
-        assert!(!device.is_finished().expect("pending output"));
+        if failed {
+            fake.set_run_state(crate::xrt::api::RUN_ERROR);
+            device
+                .is_finished()
+                .expect_err("report the failure immediately");
+        } else {
+            assert!(!device.is_finished().expect("pending output"));
+        }
         device.set_stream_arg(0, "next").expect_err("live stream");
         let start = std::time::Instant::now();
-        while !device.is_finished().expect("original queue still bound") {
+        while !device.rings[0]
+            .pump
+            .delivered()
+            .expect("original queue still bound")
+        {
             queue.pop_into(&mut [0; 2]);
             assert!(start.elapsed().as_secs() < 10);
             std::thread::sleep(crate::host_frames::POLL);
         }
+        assert!(device.is_finished().expect("finished"));
         device.set_stream_arg(0, "next").expect("rebind after poll");
+    }
+
+    #[test]
+    fn a_live_ring_keeps_its_queue_until_the_last_frame_is_delivered() {
+        check_ring_release(false);
+        check_ring_release(true);
+    }
+
+    #[test]
+    fn host_cancellation_does_not_release_an_active_xrt_command() {
+        let mut byte = 1;
+        let fake = Fake::leak();
+        let mut device = fake_device(fake, vec![mmap(0, "a", 8)]);
+        let ptr = &raw mut byte;
+        // SAFETY: the byte outlives the device and is idle during transfers.
+        let output =
+            || unsafe { HostBuffer::from_raw_parts(ptr, 1, BufferAccess::ReadWrite) }.unwrap();
+        device.set_buffer_arg(0, output()).expect("bind");
+        device.exec().expect("launch");
+        device.read_from_device().expect("schedule read");
+        fake.set_run_state(7); // SUBMITTED
+        device.kill().expect("cancel");
+        assert!(device.is_finished().expect("host stopped"));
+        device.finish().expect("no cancelled readback");
+        device.read_from_device().expect_err("live download");
+        device.write_to_device().expect_err("live upload");
+        device.set_buffer_arg(0, output()).expect_err("live buffer");
+        device.exec().expect_err("live command");
+        assert_eq!(fake.count("bo_free"), 0);
+        assert_eq!(fake.count("bo_sync"), 0);
+        fake.set_run_state(super::RUN_COMPLETED);
+        device.exec().expect("reuse after retirement");
+        device.finish().expect("no old readback");
+        assert_eq!(fake.count("bo_sync"), 0);
     }
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument

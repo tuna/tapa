@@ -1194,6 +1194,13 @@ pending request, and `finish` still copies the other outputs.
 Each new run needs its own readback request, even when the previous run
 failed. A launch rejected before startup leaves existing requests in place.
 
+A killed or failed XRT PL run cancels pending readback. Killing it stops
+the AI Engine graph without waiting for the PL kernel. The XRT C
+interface cannot cancel the PL command. Before reusing the instance,
+the runtime checks that the driver has retired the command and the
+output pumps have delivered the final frames. Until then it rejects a
+new launch, transfers and changes to buffer or ring bindings.
+
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
 argument keeps its control register. Arguments sharing a host buffer
