@@ -17,9 +17,7 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
-use crate::steps::pack::vitis_packaging::{
-    package_prepared_slash_zip, resolve_device_settings, validate_slash_top, VitisPackage,
-};
+use crate::steps::pack::vitis_packaging::{PlPackage, RtlSource};
 use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
 use super::{FLOORPLAN_CONNECTIVITY, FLOORPLAN_XDC};
@@ -231,38 +229,19 @@ impl Implementation<'_> {
 
     fn prepare_link(&self, root: &Path, floorplan: &FloorplanResult) -> Result<LinkPlan> {
         let top = &self.rtl.design.top;
-        let rtl = root.join("rtl");
-        let package_path = |ext: &str| root.join("package").join(format!("{top}.{ext}"));
-        let device = resolve_device_settings(root, &self.state.flow)?;
-        let (package, extension) = match self.target.backend {
-            PlBackend::Vitis { .. } => {
-                log::info!("floorplan candidate [2/3]: packaging XO with Vivado");
-                let path = package_path("xo");
-                let xo = VitisPackage {
-                    work_dir: self.work_dir,
-                    state: self.state,
-                    design: self.rtl.design,
-                    partition: self.partition,
-                    target_mhz: self.target.target_mhz,
-                }
-                .write(self.runner, device, &rtl, &path, Some(root))?;
-                (xo, "xclbin")
-            }
-            PlBackend::Slash { .. } => {
-                log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
-                validate_slash_top(self.state)?;
-                let zip = package_prepared_slash_zip(
-                    self.runner,
-                    self.state,
-                    device,
-                    &rtl,
-                    &package_path("zip"),
-                    self.work_dir,
-                    (self.rtl.design, Some(floorplan)),
-                )?;
-                (zip, "vbin")
-            }
+        let (kind, package_ext, extension) = match self.target.backend {
+            PlBackend::Vitis { .. } => ("XO", "xo", "xclbin"),
+            PlBackend::Slash { .. } => ("SLASH ZIP", "zip", "vbin"),
         };
+        log::info!("floorplan candidate [2/3]: packaging {kind} with Vivado");
+        let path = root.join("package").join(format!("{top}.{package_ext}"));
+        let package = PlPackage {
+            work_dir: self.work_dir,
+            state: self.state,
+            design: self.rtl.design,
+            partition: self.partition,
+        }
+        .write(self.runner, &path, RtlSource::Candidate(root, floorplan))?;
         let constraints = root.join("constraints");
         let link = root.join("link");
         let mut plan = self.target.plan(

@@ -31,7 +31,6 @@ pub(crate) mod vitis_packaging;
 
 pub(crate) use cosim_metadata::{stamp_cosim_port_metadata, with_package_state};
 use custom_rtl::apply_pack_overlays;
-use vitis_packaging::{pack_slash, pack_vitis};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -59,6 +58,22 @@ impl PackArgs {
         }
         path
     }
+}
+
+fn require_rtl(dir: &Path, target: Target) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let name = if target == Target::XilinxVitis {
+        "RTL directory (run `tapa synth` first, or chain \
+         `tapa analyze synth pack` in one invocation)"
+    } else {
+        "RTL directory (run `tapa synth` first)"
+    };
+    Err(CliError::MissingState {
+        name: name.into(),
+        path: dir.to_owned(),
+    })
 }
 
 fn require_file(path: impl AsRef<Path>, name: &str) -> Result<()> {
@@ -119,8 +134,7 @@ pub(crate) fn run_from(
         plan.axi_routes().map_err(CliError::Floorplan)?;
     }
     match state.graph.target {
-        Target::XilinxVitis => pack_vitis(args, ctx, &state),
-        Target::XilinxSlash => pack_slash(args, ctx, state),
+        Target::XilinxVitis | Target::XilinxSlash => vitis_packaging::pack(args, ctx, state),
         Target::XilinxHls => pack_hls_zip(args, ctx, state),
     }
 }
@@ -260,13 +274,8 @@ fn check_streams(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult
 fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     let work_dir = ctx.work_dir.as_path();
     let rtl_dir = work_dir.join("rtl");
-    if !rtl_dir.is_dir() {
-        return Err(CliError::MissingState {
-            name: "RTL directory (run `tapa synth` first)".to_string(),
-            path: rtl_dir,
-        });
-    }
     check_streams(&state.graph, state.floorplan.as_ref())?;
+    require_rtl(&rtl_dir, state.graph.target)?;
     apply_pack_overlays(work_dir, &rtl_dir, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;

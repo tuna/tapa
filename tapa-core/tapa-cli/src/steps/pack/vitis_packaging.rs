@@ -1,19 +1,10 @@
-//! Packer implementations for `tapa pack`, shared by every target.
-//!
-//! [`pack_vitis`] projects the top task's external ports into a
-//! [`PackageXoInputs`] block and drives `tapa_xilinx::pack_xo` against
-//! `<work_dir>/rtl` to produce the `.xo`; a top on the AI Engine packs no
-//! PL kernel and gets a `.zip` of the compiled graph ([`pack_aie_zip`]),
-//! and the SLASH target packs its own `.zip` ([`pack_slash`]). The runner
-//! picks between local and remote dispatch based on `ctx.remote_config`.
-//!
-//! The `--custom-rtl` overlay applied before Vivado scans `rtl_dir` is
-//! [`super::apply_pack_overlays`], shared with the other pack flows.
+//! Vivado packaging for standalone and floorplanned PL kernels.
+//! A top on the AI Engine has no PL kernel and archives its graph directly.
 
 use camino::Utf8PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, WorkState};
+use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, Target, WorkState};
 use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
@@ -30,47 +21,30 @@ use crate::state::work::FlowSettings;
 use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_register_ports};
 use super::PackArgs;
 
-pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
-    let (partition, projected) = crate::aie::split(state)?;
-    if let (Some(graph), None) = (&partition, &projected) {
-        return pack_aie_zip(args, ctx, state, graph);
+pub(super) fn pack(args: &PackArgs, ctx: &CliContext, mut state: WorkState) -> Result<()> {
+    let slash = state.graph.target == Target::XilinxSlash;
+    if slash {
+        state = super::stamp_cosim_port_metadata(state);
     }
-    // Keep state validation ahead of custom-RTL overlays: malformed persisted
-    // state must not mutate the canonical RTL tree before packaging fails.
-    resolve_top_task(&state.graph)?;
-    let device = resolve_device_settings(&ctx.work_dir, &state.flow)?;
-    let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period)?;
-
-    let work = &ctx.work_dir;
-    let hdl_dir = work.join("rtl");
-    if !hdl_dir.is_dir() {
-        return Err(CliError::MissingState {
-            name: "RTL directory (run `tapa synth` first, or chain \
-                 `tapa analyze synth pack` in one invocation)"
-                .to_string(),
-            path: hdl_dir,
-        });
+    let (partition, projected) = crate::aie::split(&state)?;
+    if let (Target::XilinxVitis, Some(graph), None) = (state.graph.target, &partition, &projected) {
+        return pack_aie_zip(args, ctx, &state, graph);
     }
-
     let design = projected.as_ref().unwrap_or(&state.graph);
     super::check_streams(design, state.floorplan.as_ref())?;
-    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
-
-    let package = VitisPackage {
-        work_dir: work,
-        state,
+    let package = PlPackage {
+        work_dir: &ctx.work_dir,
+        state: &state,
         design,
         partition: partition.as_ref(),
-        target_mhz,
     };
-    let xo_path = args.output_path("xo");
-    ctx.with_tool_runner(|runner| package.write(runner, device, &hdl_dir, &xo_path, None))?;
+    let output = args.output_path(if slash { "zip" } else { "xo" });
+    ctx.with_tool_runner(|runner| {
+        package.write(runner, &output, RtlSource::Published(&args.custom_rtl))
+    })?;
     Ok(())
 }
 
-/// A top on the AI Engine packs no PL kernel: a `.zip` of the work state,
-/// the graph `tapa synth` compiled, and the argument list `tapa link` adds
-/// to the xclbin (see [`crate::aie::PACKAGE_LIBADF`]).
 fn pack_aie_zip(
     args: &PackArgs,
     ctx: &CliContext,
@@ -90,64 +64,8 @@ fn pack_aie_zip(
     Ok(())
 }
 
-/// Package SLASH directly from the prepared RTL, stopping Vivado after the
-/// IP-XACT core is saved rather than manufacturing an intermediate XO.
-pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
-    validate_slash_top(&state)?;
-    let state = super::stamp_cosim_port_metadata(state);
-    let projected = crate::aie::split(&state)?.1;
-    let design = projected.as_ref().unwrap_or(&state.graph);
-    let plan = state.floorplan.as_ref();
-    super::check_streams(design, plan)?;
-    let device = resolve_device_settings(&ctx.work_dir, &state.flow)?;
-    let hdl_dir = ctx.work_dir.join("rtl");
-    super::apply_pack_overlays(&ctx.work_dir, &hdl_dir, &args.custom_rtl)?;
-    ctx.with_tool_runner(|runner| {
-        package_prepared_slash_zip(
-            runner,
-            &state,
-            device,
-            &hdl_dir,
-            &args.output_path("zip"),
-            &ctx.work_dir,
-            (design, plan),
-        )
-    })?;
-    Ok(())
-}
-
-/// Package an already prepared RTL tree with the K5 SLASH ZIP layout.
-///
-/// The caller supplies the validated, cosim-stamped state and physical PL graph
-/// and placement used for this RTL. The synthesis report comes from the
-/// original, read-only `report_work_dir`.
-pub fn package_prepared_slash_zip(
-    runner: &dyn ToolRunner,
-    state: &WorkState,
-    device: DeviceInfo,
-    rtl_dir: &Path,
-    zip_path: &Path,
-    report_work_dir: &Path,
-    (design, plan): (&Design, Option<&FloorplanResult>),
-) -> Result<Utf8PathBuf> {
-    if !rtl_dir.is_dir() {
-        return Err(CliError::MissingState {
-            name: "RTL directory (run `tapa synth` first)".into(),
-            path: rtl_dir.to_path_buf(),
-        });
-    }
-    let report_yaml = report_work_dir.join("report.yaml");
-    super::require_file(&report_yaml, "TAPA report (run `tapa synth` first)")?;
-    super::require_extension(zip_path, "zip", "SLASH package output")?;
-
-    let (inputs, _staged_rtl) = prepare_package_inputs(design, device, rtl_dir, None)?;
-    let packaged = pack_ip(runner, &inputs)?;
-    write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
-    Ok(crate::util::utf8(zip_path))
-}
-
-pub fn validate_slash_top(state: &WorkState) -> Result<()> {
-    let mut ports = tapa_ir::port::kernel_ports(&resolve_top_task(&state.graph)?.ports);
+fn validate_slash_top(top: &tapa_ir::Task) -> Result<()> {
+    let mut ports = tapa_ir::port::kernel_ports(&top.ports);
     let host_streams: Vec<&str> = ports
         .clone()
         .filter(|port| port.cat.is_stream())
@@ -363,7 +281,7 @@ fn resolve_top_task(design: &Design) -> Result<&tapa_ir::Task> {
 }
 
 /// A PL package needs the part and clock recorded by synthesis.
-pub fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
+fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<DeviceInfo> {
     let missing = |field: &str| CliError::MissingState {
         name: format!("`{field}` (run `synth` first to populate it)"),
         path: crate::state::work::path_in(work_dir),
@@ -563,32 +481,66 @@ fn canonicalize_report_tables(text: &str) -> String {
     out
 }
 
-/// A Vitis package uses the PL projection for its XO and the original
-/// graph for the AI Engine sidecars. Each candidate has its own output
-/// paths and omits the regular pack's synthesis reports.
-pub struct VitisPackage<'a> {
+#[derive(Clone, Copy)]
+pub enum RtlSource<'a> {
+    /// Apply requested overlays to published RTL and bundle synthesis reports.
+    Published(&'a [PathBuf]),
+    /// Use the candidate's RTL and plan. Keep controller output under its root.
+    Candidate(&'a Path, &'a FloorplanResult),
+}
+
+/// The PL projection supplies the ports. AI Engine sidecars and cosimulation
+/// state refer to the original design.
+pub struct PlPackage<'a> {
     pub work_dir: &'a Path,
     pub state: &'a WorkState,
     pub design: &'a Graph,
     pub partition: Option<&'a AiePartition>,
-    pub target_mhz: u32,
 }
 
-impl VitisPackage<'_> {
+impl PlPackage<'_> {
     pub fn write(
         self,
         runner: &dyn ToolRunner,
-        device: DeviceInfo,
-        rtl_dir: &Path,
-        xo_path: &Path,
-        candidate_root: Option<&Path>,
+        output: &Path,
+        source: RtlSource<'_>,
     ) -> Result<Utf8PathBuf> {
         use tapa_xilinx::tools::aie::pl_control;
-        let reports = candidate_root
-            .is_none()
-            .then_some((self.work_dir, self.state));
-        let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, rtl_dir, reports)?;
-        let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(xo_path))?;
+        let (root, plan, overlays) = match source {
+            RtlSource::Published(paths) => {
+                (self.work_dir, self.state.floorplan.as_ref(), Some(paths))
+            }
+            RtlSource::Candidate(root, plan) => (root, Some(plan), None),
+        };
+        let target = self.state.graph.target;
+        let top = resolve_top_task(&self.state.graph)?;
+        if target == Target::XilinxSlash {
+            validate_slash_top(top)?;
+        }
+        let device = resolve_device_settings(root, &self.state.flow)?;
+        let rtl = root.join("rtl");
+        let overlay = || {
+            overlays.map_or(Ok(()), |paths| {
+                super::apply_pack_overlays(self.work_dir, &rtl, paths)
+            })
+        };
+        if target == Target::XilinxSlash {
+            overlay()?;
+            super::require_rtl(&rtl, target)?;
+            let report = self.work_dir.join("report.yaml");
+            super::require_file(&report, "TAPA report (run `tapa synth` first)")?;
+            super::require_extension(output, "zip", "SLASH package output")?;
+            let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, &rtl, None)?;
+            let packaged = pack_ip(runner, &inputs)?;
+            write_slash_zip(output, &packaged, &report, &self.state.snapshot(plan))?;
+            return Ok(crate::util::utf8(output));
+        }
+        let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period)?;
+        super::require_rtl(&rtl, target)?;
+        overlay()?;
+        let reports = overlays.map(|_| (self.work_dir, self.state));
+        let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, &rtl, reports)?;
+        let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(output))?;
         let Some((output, partition)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
         };
@@ -605,10 +557,9 @@ impl VitisPackage<'_> {
         let staging = tempfile::tempdir_in(output.parent().unwrap_or_else(|| Path::new(".")))?;
         // Candidates share the compiled graph, but v++ writes sources,
         // compiler scratch and HOME under the job directory.
-        let root = candidate_root.unwrap_or(self.work_dir);
         let job = pl_control::AiePlControlJob::builder()
             .platform(platform.to_string())
-            .target_mhz(self.target_mhz)
+            .target_mhz(target_mhz)
             .work_dir(crate::aie::dir(root, "pl-control"))
             .output(crate::util::utf8(staging.path().join("controller.xo")))
             .tiles(tiles)
@@ -730,13 +681,12 @@ mod tests {
         work_dir: &'a Path,
         state: &'a WorkState,
         partition: Option<&'a AiePartition>,
-    ) -> VitisPackage<'a> {
-        VitisPackage {
+    ) -> PlPackage<'a> {
+        PlPackage {
             work_dir,
             state,
             design: &state.graph,
             partition,
-            target_mhz: 300,
         }
     }
 
@@ -941,9 +891,9 @@ mod tests {
         let runner = mock_pack_runner();
 
         let state = packaging_state();
-        let device = resolve_device_settings(dir.path(), &state.flow).unwrap();
+        let plan = crate::testutil::mock_floorplan_result("u280", (2, 3));
         let output = package(dir.path(), &state, None)
-            .write(&runner, device, &rtl_dir, &xo_path, Some(dir.path()))
+            .write(&runner, &xo_path, RtlSource::Candidate(dir.path(), &plan))
             .expect("package candidate");
 
         assert_eq!(output.as_std_path(), xo_path);
@@ -970,7 +920,7 @@ mod tests {
     #[test]
     fn normal_packaging_bundles_reports_when_requested() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let rtl_dir = write_prepared_rtl(dir.path());
+        write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "normal: report\n").expect("write report");
         // The work directory can carry zero placeholders. Link packages
         // always contain the resumed, measured state.
@@ -984,9 +934,8 @@ mod tests {
         let runner = mock_pack_runner();
         let old_graph = xo_path.with_extension("libadf.a");
         fs_err::write(&old_graph, "old graph").unwrap();
-        let device = resolve_device_settings(dir.path(), &state.flow).unwrap();
         package(dir.path(), &state, None)
-            .write(&runner, device, &rtl_dir, &xo_path, None)
+            .write(&runner, &xo_path, RtlSource::Published(&[]))
             .expect("package normal output");
         assert!(!old_graph.exists());
 
@@ -1015,9 +964,9 @@ mod tests {
         let state = packaging_state();
         crate::state::work::store(work, &state).unwrap();
         let runner = mock_pack_runner();
-        let device = resolve_device_settings(work, &state.flow).unwrap();
+        write_prepared_rtl(work);
         let xo = package(work, &state, None)
-            .write(&runner, device, &write_prepared_rtl(work), &requested, None)
+            .write(&runner, &requested, RtlSource::Published(&[]))
             .unwrap();
         assert_eq!(xo, published);
         assert!(xo.is_file() && !old_graph.exists());
@@ -1040,7 +989,7 @@ mod tests {
         };
         let ctx = crate::testutil::ctx_at(dir.path());
 
-        let error = pack_vitis(&args, &ctx, &state)
+        let error = pack(&args, &ctx, state.clone())
             .expect_err("invalid state must fail before applying an RTL overlay");
 
         assert!(matches!(error, CliError::Codegen(_)));
@@ -1090,8 +1039,7 @@ mod tests {
         for target in [Target::XilinxVitis, Target::XilinxSlash, Target::XilinxHls] {
             state.graph.target = target;
             let error = match target {
-                Target::XilinxVitis => pack_vitis(&args, &ctx, &state),
-                Target::XilinxSlash => pack_slash(&args, &ctx, state.clone()),
+                Target::XilinxVitis | Target::XilinxSlash => pack(&args, &ctx, state.clone()),
                 Target::XilinxHls => super::super::pack_hls_zip(&args, &ctx, state.clone()),
             }
             .expect_err("unrouted crossing");
@@ -1237,7 +1185,7 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
         stream.name = "input".into();
         stream.cat = tapa_ir::ArgCategory::Istream;
         state.graph.tasks.get_mut("Top").unwrap().ports.push(stream);
-        let error = pack_slash(&args, &ctx, state.clone()).expect_err("host stream must fail");
+        let error = pack(&args, &ctx, state.clone()).expect_err("host stream must fail");
         assert!(error.to_string().contains("host streams"), "{error}");
         assert!(error.to_string().contains("input"), "{error}");
 
@@ -1246,11 +1194,11 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
         array.cat = tapa_ir::ArgCategory::Istreams;
         array.chan_count = Some(0);
         let empty = array.clone();
-        validate_slash_top(&state).expect("no physical stream");
+        validate_slash_top(&state.graph.tasks["Top"]).expect("no physical stream");
 
         for ports in [vec![empty], vec![]] {
             state.graph.tasks.get_mut("Top").unwrap().ports = ports;
-            let error = pack_slash(&args, &ctx, state.clone()).expect_err("ap_ctrl_none must fail");
+            let error = pack(&args, &ctx, state.clone()).expect_err("ap_ctrl_none must fail");
             assert!(error.to_string().contains("ap_ctrl_hs"), "{error}");
         }
     }
