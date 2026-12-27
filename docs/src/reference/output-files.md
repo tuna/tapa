@@ -177,7 +177,7 @@ an input or the requested output. The hook reports follow the hooks.
 | Path | What you use it for |
 |---|---|
 | `hls/TASK/report/` | HLS scheduling, initiation interval, latency, and estimated area for one task. |
-| `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging. Retries share it. The next fresh run with this flag clears it before invoking HLS. |
+| `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging. Retries share this directory. Each retry moves the previous project under `failed-*/` so that old RTL and reports cannot enter the new result. The next fresh run with this flag clears the directory before invoking HLS. |
 | `report.json` / `report.yaml` | Timing and resource summaries after a successful `tapa synth`. These contain the same data in JSON and YAML formats. |
 | `report/` | Detailed per-task utilization reports produced by `--enable-synth-util`. |
 | `template/` and `templates_info.json` | Port shells and interface information for tasks marked `[[tapa::target("ignore")]]`. `pack --custom-rtl` identifies these tasks from the saved graph and checks replacements against the shells in `template/`. `templates_info.json` is a reference for authors, always written as `{}` when no task is ignored. |

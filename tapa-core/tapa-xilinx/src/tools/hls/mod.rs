@@ -254,6 +254,15 @@ fn run_hls_with_retry_impl(
             delay = (delay * 2).min(Duration::from_secs(30));
         }
         let (stage_path, _guard) = if let Some(path) = stage {
+            // Preserve the failed project without inheriting its RTL or reports.
+            let project = path.join("project");
+            if retry != 0 && project.try_exists()? {
+                let failed = tempfile::Builder::new()
+                    .prefix("failed-")
+                    .tempdir_in(path)?;
+                fs_err::rename(project, failed.path().join("project"))?;
+                let _ = failed.keep();
+            }
             (path.to_path_buf(), None)
         } else {
             let dir = tempfile::tempdir()?;
@@ -272,7 +281,8 @@ fn run_hls_with_retry_impl(
 
 /// Run Vitis HLS with bounded retries. Each attempt gets a fresh temporary
 /// directory unless the caller supplies a persistent stage to keep the project
-/// and logs. The caller owns cleanup of a persistent stage, reused across retries.
+/// and logs. Retries archive the failed `project/` under `failed-*/` in that
+/// stage. The caller owns cleanup of a persistent stage.
 pub fn run_hls_with_retry(
     runner: &dyn ToolRunner,
     job: &HlsJob,
@@ -546,7 +556,7 @@ mod tests {
     }
 
     // Run a full retry budget and record the requested delays without sleeping.
-    fn exhaust_retries(attempts: u32, stage: Option<&camino::Utf8Path>, stderr: &str) -> Vec<u128> {
+    fn exhaust_retries(attempts: u32, stderr: &str) -> Vec<u128> {
         let tmp = tempfile::tempdir().unwrap();
         let job = fixture_job(&utf8(tmp.path()));
         let runner = MockToolRunner::new();
@@ -554,7 +564,7 @@ mod tests {
             runner.push_exit("vitis_hls", 1, "Pre-synthesis failed.", stderr);
         }
         let mut delays = Vec::new();
-        let err = run_hls_with_retry_impl(&runner, &job, attempts, stage, |delay| {
+        let err = run_hls_with_retry_impl(&runner, &job, attempts, None, |delay| {
             delays.push(delay.as_millis());
         })
         .unwrap_err();
@@ -562,17 +572,13 @@ mod tests {
             matches!(err, XilinxError::HlsRetryExhausted { attempts: n } if n == attempts),
             "expected {attempts} attempts, got {err:?}"
         );
-        let calls = runner.calls();
-        assert_eq!(calls.len(), attempts as usize);
-        if let Some(dir) = stage {
-            assert!(calls.iter().all(|call| call.cwd.as_deref() == Some(dir)));
-        }
+        assert_eq!(runner.calls().len(), attempts as usize);
         delays
     }
 
     #[test]
     fn stderr_only_error_still_retries_when_stdout_transient() {
-        exhaust_retries(3, None, "\nERROR: spurious stderr line");
+        exhaust_retries(3, "\nERROR: spurious stderr line");
     }
 
     #[test]
@@ -587,7 +593,7 @@ mod tests {
 
     #[test]
     fn retry_exhaustion_yields_typed_error() {
-        exhaust_retries(3, None, "");
+        exhaust_retries(3, "");
     }
 
     #[test]
@@ -600,25 +606,45 @@ mod tests {
         assert!(matches!(err, XilinxError::ToolFailure { code: 2, .. }));
     }
 
-    /// A borrowed stage dir is reused across retries without creating or
-    /// deleting a tempdir — lets the `--keep-hls-work-dir` flow preserve
-    /// the Vitis project after a failure.
     #[test]
-    fn in_stage_retry_reuses_caller_dir() {
+    fn in_stage_retry_reuses_the_directory_but_needs_its_own_outputs() {
         let tmp = tempfile::tempdir().unwrap();
-        let persistent = utf8(tmp.path()).join("persistent-stage");
-        fs_err::create_dir_all(&persistent).unwrap();
-        let marker = persistent.join("MARKER");
+        let work = utf8(tmp.path());
+        let job = fixture_job(&work);
+        let stage = work.join("stage");
+        fs_err::create_dir(&stage).unwrap();
+        let marker = stage.join("MARKER");
         fs_err::write(&marker, b"before").unwrap();
-
-        exhaust_retries(2, Some(&persistent), "");
-        assert_eq!(fs_err::read(&marker).unwrap(), b"before");
+        let runner = MockToolRunner::new();
+        runner.push_exit("vitis_hls", 1, "Pre-synthesis failed.", "");
+        let syn = write_synthesis(&work.join("fixture"), "");
+        for file in ["report/k_csynth.xml", "verilog/k.v"] {
+            runner.attach_download(
+                stage.join("project/k/syn").join(file),
+                fs_err::read(syn.join(file)).unwrap(),
+            );
+        }
+        runner.push_exit("vitis_hls", 0, "", "");
+        let error = run_hls_with_retry_impl(&runner, &job, 2, Some(&stage), |_| {}).unwrap_err();
+        assert!(
+            matches!(error, XilinxError::HlsReportParse(msg) if msg.contains("missing csynth.xml"))
+        );
+        assert!(!job.hdl_out_dir.exists());
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call.cwd.as_ref() == Some(&stage)));
+        assert_eq!(fs_err::read(marker).unwrap(), b"before");
+        assert!(fs_err::read_dir(stage).unwrap().any(|entry| entry
+            .unwrap()
+            .path()
+            .join("project/k/syn/verilog/k.v")
+            .is_file()));
     }
 
     #[test]
     fn retry_delays_double_until_the_cap() {
         assert_eq!(
-            exhaust_retries(9, None, ""),
+            exhaust_retries(9, ""),
             [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]
         );
     }
