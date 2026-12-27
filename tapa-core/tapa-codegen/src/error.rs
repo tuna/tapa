@@ -34,6 +34,9 @@ pub enum CodegenError {
     #[error("the wire width for stream `{name}` with {width}-bit elements exceeds u32")]
     StreamWidthOverflow { name: String, width: u32 },
 
+    #[error("the AXIS stream adapter requires the missing port `{0}`")]
+    MissingAxisPin(String),
+
     #[error("cannot build the frame channel `{fifo}`: {problem}")]
     FrameChannel { fifo: String, problem: String },
 

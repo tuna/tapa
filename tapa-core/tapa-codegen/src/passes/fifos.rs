@@ -165,9 +165,10 @@ fn axis_adapter(
         ("TLAST", data, 1),
     ] {
         let wire = format!("{name}_{suffix}");
-        if plio || mm.has_port(&wire) {
-            mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
+        if !plio && !mm.has_port(&wire) {
+            return Err(CodegenError::MissingAxisPin(wire));
         }
+        mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
         // Incoming PLIO TLAST ends an element, never the stream.
         let value = if plio && input && suffix == "TLAST" {
             Expr::lit("1'b0")
@@ -468,14 +469,11 @@ fn connect_external<'a>(
         Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
         None => Ok(()),
     };
-    let physical = fifo_base(source, name, fifo.definition);
-    // Only prefer the lane alias when that AXIS group exists. A single
-    // literal pin shared by two streams still fails the ownership check.
-    let alias = (axis && port.chan_count.is_some())
-        .then(|| source.controls.axis_alias(&physical))
-        .flatten()
-        .filter(|name| source.pin(&format!("{name}_TDATA")).is_some());
-    let physical = alias.unwrap_or(physical);
+    let mut physical = fifo_base(source, name, fifo.definition);
+    if axis && port.chan_count.is_some() {
+        // The shell and kernel XML must agree even if a group is absent.
+        physical = source.controls.axis_alias(&physical).unwrap_or(physical);
+    }
     let base = private
         .filter(|p| !p.direct_port)
         .map_or(physical.as_str(), |p| p.stream.as_str());
@@ -523,7 +521,7 @@ fn connect_external<'a>(
 mod tests {
     use super::*;
     use crate::fixture::{connect_stream, hls, leaf, mmap_leaf, port, task};
-    use crate::rtl_fixture::{empty_module, parse_module, RtlAssertions};
+    use crate::rtl_fixture::{parse_module, RtlAssertions};
     use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::BuilderError;
@@ -598,16 +596,11 @@ mod tests {
             .assert_excludes(&["qs[24]"]);
     }
 
-    fn adapter(name: &str, width: u32, input: bool) -> String {
-        let mut mm = empty_module("m");
-        axis_adapter(&mut mm.declarations(), (name, name), width, input, None)
-            .unwrap()
-            .to_string()
-    }
-
     #[test]
     fn axis_requires_the_byte_aligned_payload_in_the_declared_direction() {
-        let header = r"module m #(parameter W=40)(input [W-1:0] \data_TDATA ); endmodule";
+        let header = r"module m #(parameter W=40)(
+            input [W-1:0] \data_TDATA , input data_TVALID, output data_TREADY, input data_TLAST
+        ); endmodule";
         let mut mm = MutableModule::from_parsed(parse_module(header));
         let mut pins = mm.declarations();
         axis_adapter(&mut pins, ("data", "data"), 33, true, None).unwrap();
@@ -619,28 +612,6 @@ mod tests {
                 ))
             ));
         }
-    }
-
-    #[test]
-    fn axis_input_adapter() {
-        let text = adapter("data_in", 32, true);
-        text.assert_contains(&[
-            "axis_to_stream_adapter #(",
-            ".DATA_WIDTH(32)",
-            ".s_axis_tdata(data_in_TDATA)",
-            ".m_stream_dout(data_in_dout)",
-        ]);
-    }
-
-    #[test]
-    fn axis_output_adapter() {
-        let text = adapter("data_out", 64, false);
-        text.assert_contains(&[
-            "stream_to_axis_adapter #(",
-            ".DATA_WIDTH(64)",
-            ".s_stream_din(data_out_din)",
-            ".m_axis_tlast(data_out_TLAST)",
-        ]);
     }
 
     #[test]

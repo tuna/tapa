@@ -298,9 +298,11 @@ stream. For example, `q[0]` binds to `q_0` even when it is the only lane.
 If a parameter already uses that name, append `_tapa` until the name is
 free. This check includes memory arguments, whose names remain in
 `kernel.xml` after their C++ parameters become address registers.
+The shell must expose `TDATA`, `TVALID`, `TREADY` and `TLAST` for each
+AXIS adapter. The compiler supplies these pins for PLIO connections.
 Two external streams cannot share an HLS FIFO pin or an AXIS group.
-Code generation reports the duplicate HLS pin or the group's `TDATA`
-pin, including when a stream connects to frame storage.
+Code generation reports a missing or shared pin by name, including
+when a stream connects to frame storage.
 
 Peek lookup prefers the stream's own name before aliases such as
 `q_s_peek`, which can belong to a stream named `q_s`.

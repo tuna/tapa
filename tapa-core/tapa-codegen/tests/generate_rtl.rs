@@ -635,13 +635,17 @@ fn external_streams_need_distinct_physical_outputs() {
         for name in ["q[0]", "q_0"] {
             top.1["fifos"][name] = json!({"produced_by": ["writer", 0]});
         }
-        for (target, pins, duplicate) in [
-            ("xilinx-hls", fifo.as_str(), "q_0_din"),
-            ("xilinx-slash", axis, "q_0_TDATA"),
+        for (target, pins, reason) in [
+            (
+                "xilinx-hls",
+                fifo.as_str(),
+                ["duplicate port name", "q_0_din"],
+            ),
+            ("xilinx-slash", axis, ["AXIS", "q_0_tapa_TDATA"]),
         ] {
             let prog = design("top", target, [top.clone(), writer.clone()]);
             let state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
-            reject_preserving_modules(state, &["duplicate port name", duplicate]);
+            reject_preserving_modules(state, &reason);
         }
 
         // An AXIS lane colliding with a literal stream uses its own
@@ -716,10 +720,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
         }),
     );
     let prog = design("top", "xilinx-vitis", tasks);
-    let manifest = run_manifest(
-        prog,
-        &[
-            "module top(\n\
+    let top = "module top(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
                  input wire c_write,\n\
@@ -736,17 +737,22 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
                  reg ap_done;\n\
                  reg ap_idle;\n\
                  reg ap_ready;\n\
-                 endmodule",
-            &module_src(
-                "worker",
-                &[
-                    "input wire c_write",
-                    &stream_input("a_s", 48),
-                    &stream_output("c_s", 64, WritePin::Wire),
-                ],
-            ),
+                 endmodule";
+    let worker = module_src(
+        "worker",
+        &[
+            "input wire c_write",
+            &stream_input("a_s", 48),
+            &stream_output("c_s", 64, WritePin::Wire),
         ],
     );
+    // A misspelled pin otherwise becomes a one-bit implicit wire.
+    for pin in ["a_TLAST", "c_TREADY"] {
+        let missing = top.replace(pin, "other");
+        let state = prepare(prog.clone(), &[&missing, &worker]);
+        reject_preserving_modules(state, &["AXIS", pin]);
+    }
+    let manifest = run_manifest(prog, &[top, &worker]);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             "wire [48:0] __tapa_q0_dout;",
