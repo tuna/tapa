@@ -447,6 +447,21 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
             _ => {}
         }
     }
+    // Host queues use argument names. The two testbenches drive the
+    // resolved port names, which can alias even for distinct XML labels.
+    let mut claimed = HashSet::new();
+    for arg in &spec.args {
+        if matches!(arg.kind, ArgKind::Stream { .. }) {
+            let base = arg.port.as_deref().unwrap_or(&arg.name);
+            for (kind, key) in [("host stream", arg.name.as_str()), ("AXIS port", base)] {
+                if !claimed.insert((kind, key)) {
+                    return Err(CosimError::Metadata(format!(
+                        "{kind} '{key}' is bound more than once"
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -958,6 +973,18 @@ mod tests {
             // Both conventional escapes of a.b are themselves queue names.
             assert_ne!(args.inputs[0].ident, args.inputs[1].ident);
             assert_ne!(args.inputs[0].ident, args.inputs[2].ident);
+        }
+        for (name, port, duplicate) in [
+            ("a_b", "right", "host stream 'a_b'"),
+            ("other", "LEFT", "AXIS port 'left'"),
+            ("left", "foreign", "AXIS port 'left'"),
+        ] {
+            spec.args[4].name = name.into();
+            spec.args[4].port = Some(port.into());
+            let error = super::resolve_interfaces(&mut spec)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(duplicate), "{error}");
         }
     }
 

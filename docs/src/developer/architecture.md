@@ -1053,6 +1053,8 @@ a case-insensitive match only when unique. If neither name exists, it
 checks the conventional pins derived from the argument name. Arguments
 on one M-AXI bus share its handshake and retain distinct base addresses,
 whether programmed through control registers or wired to direct HLS pins.
+AXIS arguments each need a distinct host queue name and a distinct
+resolved port. Two queues cannot share one stream handshake.
 
 For a scalar, an explicit bit width takes precedence. Otherwise the
 reader uses `hostSize` in bytes, capped by `size` when present. Without
