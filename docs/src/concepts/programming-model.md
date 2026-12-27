@@ -164,6 +164,19 @@ The `--bitstream` flag is what controls which backend runs:
   including the sign bit. For other conversions, pass matching scalar types
   and convert inside a leaf task.
   A `const` runtime parameter is not a compile-time constant.
+- Interface handles can have different C++ representations in simulation,
+  analysis and device code. For example, `tapa::istreams<int, 2>` and
+  `tapa::istreams<int, 3>` have the same size in simulation and analysis.
+  HLS uses arrays of two and three ports, so their sizes differ. A task
+  argument, replica count, packet field or leaf branch can silently change
+  if it depends on a handle's `sizeof`, `alignof`, base subobject addresses
+  or implementation-specific type traits.
+  Use explicit dimensions and `tapa::widthof<T>()` for the bit width of
+  element type `T`.
+  Upper tasks can use [stream depth and length](../reference/api.md#streams).
+  For an upper task's [`tapa::mmaps`](../reference/api.md#memory-mmap)
+  parameter `mem`, `sizeof(mem)` in a child argument measures the same
+  handle in simulation and analysis, including the region list and its cursor.
 - Software simulation runs automatically when `tapa::invoke` receives an empty
   bitstream path.
 
