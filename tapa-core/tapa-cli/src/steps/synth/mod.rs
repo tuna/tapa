@@ -40,7 +40,6 @@ pub(crate) mod rtl_codegen;
 mod runner;
 
 pub(super) use device_resolve::platform_info;
-pub(crate) use device_resolve::resolve_platform_dir;
 use runner::run_native;
 
 /// Resolve the parallel worker count for a synth sub-pass.

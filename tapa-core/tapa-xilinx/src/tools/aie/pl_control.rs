@@ -427,6 +427,7 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
         ));
     }
     let table = tiles_header(&job.tiles, &job.reset)?;
+    let platform = crate::platform::device::vpp_platform(&job.platform)?;
     // v++ runs in the work directory, where a relative path would land.
     let work_dir = crate::util::absolutize(&job.work_dir);
     let output = crate::util::absolutize(&job.output);
@@ -440,7 +441,7 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
     fs_err::write(&header, table)?;
     let hz = requested_hz(job.target_mhz);
     let mut inv = vitis::vpp("v++", "--compile", false)
-        .option("--platform", job.platform.clone())
+        .option("--platform", platform)
         .option("--clock.defaultFreqHz", hz.to_string())
         .option("--kernel", KERNEL_NAME)
         .input_arg(ToolValue::path(source))

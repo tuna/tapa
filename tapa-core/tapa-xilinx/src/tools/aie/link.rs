@@ -95,6 +95,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let libadf = files.input(&job.libadf, "AI Engine graph")?;
     let arguments = files.input(&job.arguments, "argument list")?;
+    let platform = crate::platform::device::vpp_platform(&job.platform)?;
     fs_err::create_dir_all(&work)?;
     let xsa = products(&mut files, &output)?;
     let (package_dir, _staging) = files.scratch(&work, &[PACKAGED_XCLBIN])?;
@@ -104,7 +105,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     }
     let vpp = |step| {
         vitis::vpp(&job.vpp, step, job.emulation)
-            .option("--platform", job.platform.clone())
+            .option("--platform", platform.clone())
             .arg("--save-temps")
     };
     let link = vitis::vivado_args(vpp("--link"), job.emulation, job.vivado_threads)
@@ -169,12 +170,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut job = job(&dir);
         job.output_xclbin = "aie-link-test.xclbin".into();
+        let platform = crate::util::utf8(dir.path().join("my.board"));
+        fs_err::create_dir(&platform).unwrap();
+        let descriptor = platform.join("design.xpfm");
+        fs_err::write(&descriptor, "").unwrap();
+        job.platform = platform.into_string();
         for emulation in [false, true] {
             job.emulation = emulation;
             let runner = MockToolRunner::new();
             runner.push_failure("v++", 1, "stop after the first step");
             link(&runner, &job).expect_err("the link step fails");
             let args = runner.calls()[0].local_args();
+            assert!(args
+                .windows(2)
+                .any(|w| w == ["--platform", descriptor.as_str()]));
             let output = args.iter().skip_while(|arg| *arg != "--output").nth(1);
             let output = output.expect("--output");
             assert!(Utf8Path::new(output).is_absolute(), "{output}");

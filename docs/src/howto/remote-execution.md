@@ -57,7 +57,10 @@ uploads the **entire local platform directory** selected by `--platform`.
 The `.xpfm` descriptor refers to other files in that directory. Uploads
 follow symbolic links, so keep unrelated files and links out of the platform
 directory. A graph compiled by part number alone needs no platform upload.
-For `tapa link`, `v++` still needs the platform on the build host.
+For `tapa link` and VCK5000 controller builds, `v++` still needs the
+platform on the build host. If you select a local directory for an
+AI Engine ZIP link or controller build, its `.xpfm` and platform files
+must also be available at the same absolute path on that host.
 
 ```admonish warning
 Remote execution applies to the **`tapa` compiler only**. TAPA does not

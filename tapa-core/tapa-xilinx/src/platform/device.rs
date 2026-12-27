@@ -159,6 +159,62 @@ fn read_platform<T>(platform: &Utf8Path, select: impl FnOnce(Hpfm) -> Result<T>)
         })
 }
 
+// Try the literal directory before normalizing the last component of a
+// platform identifier. Never rewrite a parent directory.
+fn platform_candidate(raw: &Utf8Path) -> Option<Utf8PathBuf> {
+    let name = raw.file_name()?;
+    Some(if raw.is_dir() {
+        raw.to_owned()
+    } else {
+        raw.with_file_name(name.replace([':', '.'], "_"))
+    })
+}
+
+/// The local directory for synthesis. Only bare names can select an installation.
+pub fn resolve_platform_dir(platform: &str) -> Option<Utf8PathBuf> {
+    let raw = Utf8Path::new(platform);
+    let direct = platform_candidate(raw)?;
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    if raw.file_name() != Some(platform) {
+        return None;
+    }
+    // Alveo shells install under `platforms/`. Vitis ships its own base
+    // platforms (VCK190, VEK280, ...) under `base_platforms/`.
+    let roots = [
+        Some("/opt/xilinx".to_owned()),
+        std::env::var("XILINX_VITIS").ok(),
+        std::env::var("XILINX_SDX").ok(),
+    ];
+    for root in roots.into_iter().flatten() {
+        for dir in ["platforms", "base_platforms"] {
+            let candidate = Utf8Path::new(&root).join(dir).join(&direct);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// v++ accepts a descriptor or a platform name, and runs from its own
+/// job directory. Leave installed names and remote-only paths to that host.
+pub(crate) fn vpp_platform(platform: &str) -> Result<String> {
+    let raw = Utf8Path::new(platform);
+    let descriptor = if raw.extension() == Some("xpfm") && raw.is_file() {
+        Some(raw.to_owned())
+    } else if let Some(dir) = platform_candidate(raw).filter(|p| p.is_dir()) {
+        platform_xpfm(&dir)?
+    } else {
+        None
+    };
+    match descriptor {
+        Some(path) => Ok(crate::util::utf8(std::path::absolute(path)?).into_string()),
+        None => Ok(platform.to_owned()),
+    }
+}
+
 /// Directory enumeration order must not select the synthesized part.
 fn platform_file(dir: &Utf8Path, exts: &[&str], kind: &str) -> Result<Option<Utf8PathBuf>> {
     let entries =

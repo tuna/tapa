@@ -392,8 +392,11 @@ alone for a top on the AI Engine), `xilinx-slash` runs SLASH's `slashkit`
 against the service shell. Both run through the tool
 runner, so they execute on the `--remote-host` machine when one is configured.
 `xilinx-hls` has no link backend. A Vitis link takes the platform recorded
-in the package, so synthesize with `--platform`; an `.xo` link needs an
-installed platform name there, not a directory. See [Build & Run on
+in the package, so synthesize with `--platform`. An `.xo` link needs an
+installed platform name. AI Engine ZIP links and the VCK5000 controller
+build also accept a platform directory. TAPA passes its `.xpfm` to `v++`
+as an absolute path. For a relative directory, run those steps from the
+same directory as synthesis. See [Build & Run on
 Board](../howto/build-and-run.md) and [Alveo V80 with SLASH](../howto/v80.md)
 for the guided workflows.
 

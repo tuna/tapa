@@ -1,13 +1,10 @@
 //! Device / platform resolution helpers for `tapa synth`. The resolved
 //! values are persisted by the caller into `<work_dir>/tapa.json`.
-//!
-//! Splits the platform-directory lookup and the
-//! `--platform` / `--part-num` / `--clock-period` precedence rules out
-//! of `mod.rs` so the dispatcher stays focused on flow.
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 
 use tapa_ir::Target;
+use tapa_xilinx::platform::device::resolve_platform_dir;
 use tapa_xilinx::{find_slash_platform, parse_platform_info, DeviceInfo, SLASH_PLATFORMS};
 
 use crate::error::{CliError, Result};
@@ -107,39 +104,6 @@ pub(super) fn resolve_device_info(
             .ok_or_else(|| missing("clock period", "--clock-period"))?,
     };
     Ok((device, None))
-}
-
-pub fn resolve_platform_dir(platform: &str) -> Option<Utf8PathBuf> {
-    let raw = Utf8Path::new(platform);
-    let name = raw.file_name()?;
-    if raw.is_dir() {
-        return Some(raw.to_owned());
-    }
-    let normalized = name.replace([':', '.'], "_");
-    let direct = raw.with_file_name(&normalized);
-    if direct.is_dir() {
-        return Some(direct);
-    }
-    // Only a bare platform name can select a machine installation.
-    if platform != name {
-        return None;
-    }
-    // Alveo shells install under `platforms/`. Vitis ships its own base
-    // platforms (VCK190, VEK280, ...) under `base_platforms/`.
-    let roots = [
-        Some("/opt/xilinx".to_owned()),
-        std::env::var("XILINX_VITIS").ok(),
-        std::env::var("XILINX_SDX").ok(),
-    ];
-    for root in roots.into_iter().flatten() {
-        for dir in ["platforms", "base_platforms"] {
-            let candidate = Utf8Path::new(&root).join(dir).join(&normalized);
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

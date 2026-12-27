@@ -48,7 +48,7 @@ pub fn partition(state: &tapa_ir::WorkState) -> Result<Option<AiePartition>> {
 /// platform that is not installed here, compiles with `--part`.
 pub fn device(platform: Option<&str>, part: Option<&str>) -> Result<AieDevice> {
     if let Some(platform) = platform {
-        if let Some(dir) = crate::steps::synth::resolve_platform_dir(platform) {
+        if let Some(dir) = tapa_xilinx::platform::device::resolve_platform_dir(platform) {
             let xpfm = tapa_xilinx::platform::device::platform_xpfm(&dir)?.ok_or_else(|| {
                 CliError::InvalidArg(format!("platform `{platform}` has no `.xpfm` in {dir}"))
             })?;
