@@ -28,8 +28,7 @@ impl<'a> AxiPipeline<'a> {
         wire_prefix: &str,
         source: Option<&'a super::ModulePorts<'_>>,
     ) -> Result<Vec<Self>, CodegenError> {
-        let mut routes = floorplan.axi_routes().map_err(invalid_floorplan)?.buses;
-        let mut crossings = Vec::new();
+        let routes = floorplan.axi_routes().map_err(invalid_floorplan)?.buses;
         for interface in interfaces {
             let endpoint = &interface.endpoint;
             let Some(region) = floorplan.regions.get(&endpoint.instance) else {
@@ -42,19 +41,23 @@ impl<'a> AxiPipeline<'a> {
                     "{endpoint} has non-atomic instance placement `{region}`"
                 )));
             }
-            if let Some((_, paths)) = routes.remove(endpoint) {
-                crossings.push((interface, paths));
-            }
         }
-        if let Some((endpoint, _)) = routes.first_key_value() {
+        if routes.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Merge the sorted catalog with the routed endpoints before checking
+        // channel coverage. A misspelled endpoint can leave another partial.
+        let mut crossings: Vec<_> = interfaces.iter().collect();
+        crossings.sort_unstable_by_key(|i| &i.endpoint);
+        let mut keys = routes.keys().copied().peekable();
+        crossings.retain(|i| keys.next_if(|&key| key == &i.endpoint).is_some());
+        if let Some(endpoint) = keys.next() {
             return Err(invalid_floorplan(format!(
                 "AXI route names unknown {endpoint}"
             )));
         }
-        // Hardware follows endpoint order, independent of persisted route order.
-        crossings.sort_unstable_by_key(|(interface, _)| &interface.endpoint);
-        let mut pipelines = Vec::with_capacity(crossings.len());
-        for (interface, paths) in crossings {
+        let mut pipelines = Vec::with_capacity(routes.len());
+        for (interface, (_, paths)) in crossings.into_iter().zip(routes.into_values()) {
             let endpoint = &interface.endpoint;
             let mut missing = Vec::new();
             let mut body_levels = [0; 5];

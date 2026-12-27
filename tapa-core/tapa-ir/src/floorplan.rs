@@ -738,18 +738,28 @@ impl FloorplanResult {
                     "{endpoint} routes channels to both {expected} and {bank}"
                 ));
             }
-            let [source, .., destination] = route.route.as_slice() else {
-                return Err(format!(
-                    "{endpoint} {channel:?} route must cross at least two slots"
-                ));
-            };
-            let (child, terminal, position) = if channel.flows_to_memory() {
-                (*source, *destination, "start")
-            } else {
-                (*destination, *source, "end")
-            };
-            if let Some(region) = self.regions.get(&endpoint.instance) {
-                if !Coor::slot(child.0, child.1).is_inside(region) {
+        }
+        // Resolve child and bank placements once per bus. Channels follow
+        // protocol order even when a saved plan interleaves several buses.
+        for (endpoint, (bank, paths)) in &buses {
+            let region = self.regions.get(&endpoint.instance);
+            let mut common = None;
+            for route in paths.iter().flatten() {
+                let RoutedChannel::Axi { channel, .. } = route.channel else {
+                    unreachable!("indexed only AXI routes")
+                };
+                let [source, .., destination] = route.route.as_slice() else {
+                    return Err(format!(
+                        "{endpoint} {channel:?} route must cross at least two slots"
+                    ));
+                };
+                let (child, terminal, position) = if channel.flows_to_memory() {
+                    (*source, *destination, "start")
+                } else {
+                    (*destination, *source, "end")
+                };
+                if let Some(region) = region.filter(|r| !Coor::slot(child.0, child.1).is_inside(r))
+                {
                     let slot = region
                         .atomic_slot()
                         .map_or_else(|| region.to_string(), slot_tag);
@@ -758,20 +768,21 @@ impl FloorplanResult {
                         SlotTag(child)
                     ));
                 }
-            }
-            if child == terminal {
-                return Err(format!(
-                    "{endpoint} {channel:?} has a route even though both endpoints are in {}",
-                    SlotTag(child)
-                ));
-            }
-            let expected = *terminals.entry(*bank).or_insert(terminal);
-            if expected != terminal {
-                return Err(format!(
-                    "{endpoint} and other routes to {bank} use different bank-side slots ({}, {})",
-                    SlotTag(expected),
-                    SlotTag(terminal)
-                ));
+                if child == terminal {
+                    return Err(format!(
+                        "{endpoint} {channel:?} has a route even though both endpoints are in {}",
+                        SlotTag(child)
+                    ));
+                }
+                let expected =
+                    *common.get_or_insert_with(|| *terminals.entry(*bank).or_insert(terminal));
+                if expected != terminal {
+                    return Err(format!(
+                        "{endpoint} and other routes to {bank} use different bank-side slots ({}, {})",
+                        SlotTag(expected),
+                        SlotTag(terminal)
+                    ));
+                }
             }
         }
         Ok(AxiRoutes { buses, terminals })
