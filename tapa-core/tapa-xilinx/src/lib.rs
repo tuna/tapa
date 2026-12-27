@@ -52,8 +52,7 @@ pub use runtime::value::ToolValue;
 
 pub use error::{Result, XilinxError};
 pub use platform::device::{
-    parse_device_info, parse_hpfm_xml, parse_platform_info, parse_xpfm, platform_is_versal,
-    DeviceInfo,
+    parse_hpfm_xml, parse_platform_info, parse_xpfm, platform_is_versal, DeviceInfo,
 };
 pub use platform::kernel_xml::{
     emit_kernel_xml, emit_slash_hls_data, render_slash_registers, KernelXmlArgs, KernelXmlPort,
@@ -76,9 +75,7 @@ pub use tools::package_xo::{
     pack_ip, pack_xo, pack_xo_without_redaction, redact_xo, PackageXoInputs, PackagedIp,
 };
 pub use tools::vitis::timing::KernelTiming;
-pub use tools::vitis::{
-    run_vitis_link, run_vitis_link_with_task, target_frequency_mhz, VitisLinkJob, VitisLinkMode,
-};
+pub use tools::vitis::{run_vitis_link, target_frequency_mhz, VitisLinkJob, VitisLinkMode};
 pub use tools::vivado::{run_vivado, VivadoJob, VivadoOutput};
 pub use tools::{LinkOutput, RoutedTiming};
 

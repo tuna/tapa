@@ -10,8 +10,8 @@ use tapa_floorplan::device::select::select_device;
 use tapa_floorplan::ExactDseResourceCaps;
 use tapa_ir::{AiePartition, FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
-    run_vitis_link_with_task, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming,
-    ToolRunner, VitisLinkJob, VitisLinkMode, XilinxError,
+    run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming, ToolRunner,
+    VitisLinkJob, VitisLinkMode, XilinxError,
 };
 
 use crate::error::{CliError, Result};
@@ -360,7 +360,7 @@ impl ImplementedCandidate {
                 "floorplan candidate_{:03}: running final full Vitis link",
                 self.candidate.index,
             );
-            let output = run_vitis_link_with_task(runner, &job, top)?;
+            let output = run_vitis_link(runner, &job, top)?;
             self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
             self.bitstream = output.bitstream;
         }
@@ -623,7 +623,7 @@ mod tests {
     use crate::steps::pack::with_package_state;
     use crate::testutil::{state_with_top, top_task};
     use tapa_ir::{Area, ClockPeriod, TaskLevel};
-    use tapa_xilinx::{run_vitis_link, MockToolRunner, ToolInvocation, ToolOutput};
+    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
     const TIMING_REPORT: &[u8] = b"
 | Clock Summary
@@ -769,7 +769,7 @@ ap_clk              0.400        0.000
         let job = vitis_job_for(dir.path(), 0, &state, &MockToolRunner::new(), true);
         let runner = MockToolRunner::new();
         queue_link(&runner, &job);
-        run_vitis_link(&runner, &job).expect("exploration link");
+        run_vitis_link(&runner, &job, None).expect("exploration link");
 
         let args = runner.calls()[0].local_args();
         let xsa = job.artifacts_dir.join("Top.xsa");
@@ -1012,7 +1012,7 @@ ap_clk              0.400        0.000
         runner.attach_download(job.artifacts_dir.join("VecAdd.xsa"), b"xsa".to_vec());
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
-        let output = run_vitis_link(&runner, &job).unwrap();
+        let output = run_vitis_link(&runner, &job, None).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
         let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
         let (_, winner) = run_sweep(work, vec![outcome], 3, Ok)

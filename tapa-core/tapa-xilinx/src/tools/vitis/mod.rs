@@ -557,13 +557,9 @@ fn linked_config(job: &VitisLinkJob, text: &str, top: Option<&tapa_ir::Task>) ->
 }
 
 /// Run one link and return the routed kernel timing if implemented.
-pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<LinkOutput> {
-    run_vitis_link_with_task(runner, source, None)
-}
-
 /// Resolve memory endpoints with the top task used to package this XO.
 /// A standalone link can recover the signature from the embedded work state.
-pub fn run_vitis_link_with_task(
+pub fn run_vitis_link(
     runner: &dyn ToolRunner,
     source: &VitisLinkJob,
     top: Option<&tapa_ir::Task>,
@@ -721,7 +717,7 @@ mod tests {
             let runner = MockToolRunner::new();
             runner.push_exit("v++", 0, "linked", "warning");
             runner.attach_download(self.timing_report(), timing_report());
-            let output = run_vitis_link(&runner, &self.job).expect("link succeeds");
+            let output = run_vitis_link(&runner, &self.job, None).expect("link succeeds");
             (output, runner.calls())
         }
 
@@ -746,7 +742,7 @@ mod tests {
             runner.attach_download(self.timing_report(), timing_report());
             runner.push_exit("v++", 0, package, "");
             runner.attach_download(&self.job.output_xclbin, xclbin);
-            let output = run_vitis_link(&runner, &self.job).expect("full XSA link succeeds");
+            let output = run_vitis_link(&runner, &self.job, None).expect("full XSA link succeeds");
             let calls = runner.calls();
             assert_eq!(calls.len(), 2);
             assert_versal_link(&calls[0].local_args(), &xsa);
@@ -755,7 +751,7 @@ mod tests {
 
         fn rejected(&self, reason: &str) -> XilinxError {
             let runner = MockToolRunner::new();
-            let error = run_vitis_link(&runner, &self.job).expect_err(reason);
+            let error = run_vitis_link(&runner, &self.job, None).expect_err(reason);
             assert!(runner.calls().is_empty());
             error
         }
@@ -908,7 +904,7 @@ ap_clk             -0.100       -1.000
         runner.attach_download(&fixture.job.output_xclbin, b"xclbin".to_vec());
         runner.attach_download(fixture.timing_report(), timing_report());
 
-        let output = run_vitis_link(&runner, &fixture.job).expect("full link succeeds");
+        let output = run_vitis_link(&runner, &fixture.job, None).expect("full link succeeds");
 
         assert_eq!(output.bitstream, fixture.job.output_xclbin);
         // WNS -0.100 ns on the 3.333 ns kernel period: v++ scales the clock
@@ -996,7 +992,7 @@ ap_clk             -0.100       -1.000
         job.output_xclbin = job.xo.with_extension("hw_emu.xclbin");
         let xsa = job.xo.with_extension("hw_emu.xsa");
         let runner = MockToolRunner::new();
-        run_vitis_link(&runner, job).expect_err("a hybrid-only build has no graph");
+        run_vitis_link(&runner, job, None).expect_err("a hybrid-only build has no graph");
         assert!(runner.calls().is_empty());
         fs_err::write(job.xo.with_extension("libadf.a"), "adf").expect("graph");
         fs_err::write(job.xo.with_extension("aie.cfg"), "config").expect("config");
@@ -1005,7 +1001,7 @@ ap_clk             -0.100       -1.000
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"xclbin".to_vec());
 
-        let output = run_vitis_link(&runner, job).expect("emulate");
+        let output = run_vitis_link(&runner, job, None).expect("emulate");
         assert!(output.timing.is_none());
         let calls = runner.calls();
         assert!(calls[0].downloads.contains(&xsa));
@@ -1055,11 +1051,11 @@ ap_clk             -0.100       -1.000
         let libadf = fixture.job.xo.with_extension("libadf.a");
         fs_err::write(libadf, b"adf").expect("write libadf");
         let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing AIE config");
+        let error = run_vitis_link(&runner, &fixture.job, None).expect_err("missing AIE config");
         assert!(error.to_string().contains("kernel.aie.cfg"));
         fixture.job.platform = "xilinx_vck5000_gen4x8_qdma_2_202220_1".into();
         fs_err::write(fixture.job.xo.with_extension("aie.cfg"), b"config").expect("write config");
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing PL controller");
+        let error = run_vitis_link(&runner, &fixture.job, None).expect_err("missing PL controller");
         assert!(error.to_string().contains("kernel.aie_control.xo"));
         assert!(runner.calls().is_empty());
     }
@@ -1112,7 +1108,7 @@ ap_clk             -0.100       -1.000
         fixture.job.connectivity_config = Some(config.clone());
         fixture.job.floorplan_xdc = Some(xdc.clone());
 
-        let output = run_vitis_link(&Timing, &fixture.job).unwrap();
+        let output = run_vitis_link(&Timing, &fixture.job, None).unwrap();
         assert_eq!(
             fs_err::read(output.timing.unwrap().report).unwrap(),
             timing_report()
@@ -1294,7 +1290,8 @@ ap_clk             -0.100       -1.000
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
 
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("stale output must not pass");
+        let error =
+            run_vitis_link(&runner, &fixture.job, None).expect_err("stale output must not pass");
         assert!(error.to_string().contains("did not produce timing report"));
         assert!(!fixture.job.output_xclbin.exists());
         assert!(!fixture.timing_report().exists());
@@ -1306,7 +1303,8 @@ ap_clk             -0.100       -1.000
         let runner = MockToolRunner::new();
         runner.push_exit("v++", 7, "link phase context", "implementation failed");
         runner.attach_download(fixture.timing_report(), timing_report());
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("nonzero exit must fail");
+        let error =
+            run_vitis_link(&runner, &fixture.job, None).expect_err("nonzero exit must fail");
         let XilinxError::ToolFailure {
             code,
             stderr: output,
@@ -1356,7 +1354,8 @@ io_clk_ddr4_01                                                                  
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), report.clone());
-        run_vitis_link(&runner, &fixture.job).expect_err("the DDR clock has no setup columns");
+        run_vitis_link(&runner, &fixture.job, None)
+            .expect_err("the DDR clock has no setup columns");
 
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
@@ -1365,7 +1364,7 @@ io_clk_ddr4_01                                                                  
             fixture.job.artifacts_dir.join(KERNEL_CLOCK_NAME),
             b"clk_kernel_00_unbuffered_net\n".to_vec(),
         );
-        let output = run_vitis_link(&runner, &fixture.job).expect("the hook names the clock");
+        let output = run_vitis_link(&runner, &fixture.job, None).expect("the hook names the clock");
         let timing = output.timing.expect("timing").kernel;
         assert!((timing.wns_ns - 0.4).abs() < 1e-9);
 
@@ -1381,14 +1380,15 @@ io_clk_ddr4_01                                                                  
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
-        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing report must fail");
+        let error =
+            run_vitis_link(&runner, &fixture.job, None).expect_err("missing report must fail");
         assert!(error.to_string().contains("did not produce timing report"));
 
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), b"not a timing report".to_vec());
-        run_vitis_link(&runner, &fixture.job).expect_err("unparseable report must fail");
+        run_vitis_link(&runner, &fixture.job, None).expect_err("unparseable report must fail");
     }
 
     #[test]

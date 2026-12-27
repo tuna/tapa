@@ -18,15 +18,7 @@ use crate::error::{Result, XilinxError};
 
 /// Vitis names the data and peek groups independently. The aggregate
 /// report lists all data lanes followed by all peek lanes for each FIFO.
-pub fn fifo_bindings(
-    bytes: &[u8],
-    name: &str,
-    task: &tapa_ir::Task,
-    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
-) -> Result<tapa_ir::port::HlsFifos> {
-    Ok(port_bindings(bytes, name, task, has_pin)?.0)
-}
-
+///
 /// Resolve logical arguments using the hardware references of the matching
 /// module. Ignore incomplete interfaces so old reports can use declarations.
 pub fn port_bindings(
@@ -501,7 +493,7 @@ mod tests {
         .unwrap();
         let task = &graph.tasks[&report.top];
         for name in [report.top.as_str(), " "] {
-            let bindings = fifo_bindings(xml.as_bytes(), name, task, |_, _| true).unwrap();
+            let (bindings, _) = port_bindings(xml.as_bytes(), name, task, |_, _| true).unwrap();
             assert_eq!(bindings["a"].peek, "a_peek_r");
         }
     }

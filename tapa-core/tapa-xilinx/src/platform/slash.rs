@@ -1,7 +1,7 @@
 //! Built-in SLASH platform table.
 //!
 //! A SLASH shell installs no `.xpfm` directory for
-//! [`super::device::parse_device_info`] to read — slashkit carries the
+//! [`super::device::parse_platform_info`] to read — slashkit carries the
 //! static shell itself — so `tapa synth --platform` resolves these names
 //! from a typed constant, consulted before any platform-directory
 //! search. The table is the single home of each shell's part number and

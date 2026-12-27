@@ -228,22 +228,6 @@ fn hpfm_is_versal(xml: &[u8]) -> Result<bool> {
     Ok(attr_value(&device, "architecture")?.as_deref() == Some("versal"))
 }
 
-/// Resolve the `.xsa`/`.dsa` file under `<platform_path>/hw/`, then
-/// parse it.
-pub fn parse_device_info(
-    platform_path: &Utf8PathBuf,
-    part_num_override: Option<&str>,
-    clock_period_override: Option<ClockPeriod>,
-) -> Result<DeviceInfo> {
-    let (device, _) = parse_platform_info(
-        platform_path,
-        part_num_override,
-        clock_period_override,
-        false,
-    )?;
-    Ok(device)
-}
-
 /// Resolve the device and, for a Vitis link, its Versal flag from the same
 /// archive. Part and clock overrides leave the architecture unchanged.
 pub fn parse_platform_info(
@@ -424,7 +408,7 @@ mod tests {
         std::fs::write(root.join("hw/a_base.xsa"), hpfm("xcbase")).unwrap();
         std::fs::write(root.join("hw/z_ext.xsa"), hpfm("xcext")).unwrap();
         assert!(matches!(
-            parse_device_info(&root, None, None),
+            parse_platform_info(&root, None, None, false),
             Err(XilinxError::DeviceConfig { .. })
         ));
         std::fs::write(
@@ -435,14 +419,19 @@ mod tests {
                </sdx:hardwarePlatforms></sdx:platform>"#,
         )
         .unwrap();
-        let info = parse_device_info(&root, None, None).expect("named archive");
+        let (info, _) = parse_platform_info(&root, None, None, false).expect("named archive");
         assert_eq!(info.part_num, "xcext");
     }
 
     #[test]
     fn parse_device_info_nonexistent_path_is_typed_error() {
-        let err = parse_device_info(&Utf8PathBuf::from("/definitely/not/a/platform"), None, None)
-            .unwrap_err();
+        let err = parse_platform_info(
+            &Utf8PathBuf::from("/definitely/not/a/platform"),
+            None,
+            None,
+            false,
+        )
+        .unwrap_err();
         assert!(matches!(err, XilinxError::PlatformNotFound(_)));
     }
 }

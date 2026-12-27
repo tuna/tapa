@@ -10,8 +10,7 @@ use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
 use tapa_xilinx::{
-    run_vitis_link_with_task, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob,
-    VitisLinkMode,
+    run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob, VitisLinkMode,
 };
 
 #[derive(Debug, Parser)]
@@ -145,7 +144,7 @@ pub(crate) fn run_plan(
     top: Option<&tapa_ir::Task>,
 ) -> Result<LinkOutput> {
     match plan {
-        LinkPlan::Vitis(job) => Ok(run_vitis_link_with_task(runner, job, top)?),
+        LinkPlan::Vitis(job) => Ok(run_vitis_link(runner, job, top)?),
         LinkPlan::Aie(job) => Ok(tapa_xilinx::tools::aie::link::link(runner, job)?),
         LinkPlan::Slash(job) => Ok(tapa_xilinx::tools::slash::link(runner, job)?),
     }
