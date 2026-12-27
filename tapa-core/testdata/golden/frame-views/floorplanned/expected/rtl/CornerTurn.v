@@ -570,12 +570,12 @@ frame_channel #(
   .w_acquire_read(__tapa_q0_w_acquire_read),
   .w_release_full_n(__tapa_q0_w_release_full_n),
   .w_release_write(__tapa_q0_w_release_write),
-  .if_din('d0),
-  .if_write('d0),
-  .r_buf_address0('d0),
-  .r_buf_ce0('d0),
-  .r_acquire_read('d0),
-  .r_release_write('d0),
+  .if_din(33'd0),
+  .if_write(1'd0),
+  .r_buf_address0(18'd0),
+  .r_buf_ce0(1'd0),
+  .r_acquire_read(1'd0),
+  .r_release_write(1'd0),
   .if_dout(__tapa_q0_send_dout),
   .if_empty_n(__tapa_q0_send_empty_n),
   .if_read(__tapa_q0_send_read)
@@ -618,8 +618,8 @@ frame_channel #(
   .w_acquire_read(__tapa_q1_w_acquire_read),
   .w_release_full_n(__tapa_q1_w_release_full_n),
   .w_release_write(__tapa_q1_w_release_write),
-  .if_din('d0),
-  .if_write('d0),
+  .if_din(33'd0),
+  .if_write(1'd0),
   .r_buf_address0(__tapa_q1_r_buf_address0),
   .r_buf_ce0(__tapa_q1_r_buf_ce0),
   .r_buf_q0(__tapa_q1_r_buf_q0),
@@ -628,7 +628,7 @@ frame_channel #(
   .r_acquire_read(__tapa_q1_r_acquire_read),
   .r_release_full_n(__tapa_q1_r_release_full_n),
   .r_release_write(__tapa_q1_r_release_write),
-  .if_read('d0)
+  .if_read(1'd0)
 );
 
 frame_channel #(
@@ -642,12 +642,12 @@ frame_channel #(
 ) rows_CornerTurn_recv (
   .clk(ap_clk),
   .reset(ap_rst),
-  .w_buf_address0('d0),
-  .w_buf_ce0('d0),
-  .w_buf_we0('d0),
-  .w_buf_d0('d0),
-  .w_acquire_read('d0),
-  .w_release_write('d0),
+  .w_buf_address0(18'd0),
+  .w_buf_ce0(1'd0),
+  .w_buf_we0(1'd0),
+  .w_buf_d0(32'd0),
+  .w_acquire_read(1'd0),
+  .w_release_write(1'd0),
   .if_din(__tapa_q2_recv_din),
   .if_full_n(__tapa_q2_recv_full_n),
   .if_write(__tapa_q2_recv_write),
@@ -659,7 +659,7 @@ frame_channel #(
   .r_acquire_read(__tapa_q2_r_acquire_read),
   .r_release_full_n(__tapa_q2_r_release_full_n),
   .r_release_write(__tapa_q2_r_release_write),
-  .if_read('d0)
+  .if_read(1'd0)
 );
 
 tapa_hs_pipeline #(

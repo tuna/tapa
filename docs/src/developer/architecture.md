@@ -146,7 +146,9 @@ HLS aliases match the Verilog identifier, so an escaped
 pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
 scalar and frame memory pins the index resolves parameter bounds once
-for all invocations that need the width.
+for all invocations that need the width. Frame wires and inactive input
+constants use the same physical pin widths. `frame_address_width` supplies
+the default when the HLS address width is unavailable.
 
 Placement and utilization sweeps query one `tapa_codegen::Interfaces`
 index for memory and stream pins. The planner checks the declared

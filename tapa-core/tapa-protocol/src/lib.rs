@@ -296,20 +296,23 @@ pub const fn frame_signals(writes: bool) -> &'static [(&'static str, PortDir, Fr
     }
 }
 
-/// The width of a frame port's `signal` for `data_width`-bit elements in
-/// frames of `frame`: HLS declares the bank port for every bank a channel
-/// may have, so the address spans `frame << FRAME_BANK_BITS` elements.
-#[must_use]
-pub const fn frame_signal_width(signal: FrameSignal, data_width: u32, frame: u32) -> u32 {
-    match signal {
-        FrameSignal::Address => {
-            let elements = (frame as u64) << FRAME_BANK_BITS;
-            64 - (elements - 1).leading_zeros()
+impl FrameSignal {
+    /// The physical pin width, including any HLS override of the address bus.
+    #[must_use]
+    pub const fn width(self, data_width: u32, addr_width: u32) -> u32 {
+        match self {
+            Self::Address => addr_width,
+            Self::Data => data_width,
+            Self::Bank => FRAME_BANK_BITS,
+            Self::Bit => 1,
         }
-        FrameSignal::Data => data_width,
-        FrameSignal::Bank => FRAME_BANK_BITS,
-        FrameSignal::Bit => 1,
     }
+}
+
+/// HLS declares the port for every possible bank of `frame` elements.
+#[must_use]
+pub const fn frame_address_width(frame: u32) -> u32 {
+    FRAME_BANK_BITS + frame.saturating_sub(1).bit_width()
 }
 
 // ── AXI naming prefixes ─────────────────────────────────────────────

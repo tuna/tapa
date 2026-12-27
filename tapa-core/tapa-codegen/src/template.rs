@@ -6,7 +6,7 @@ use tapa_ir::port::rtl_array_name;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
 use tapa_protocol::{
-    fifo_signals, frame_signal_width, frame_signals, stream_data_wire_width, stream_port_name,
+    fifo_signals, frame_address_width, frame_signals, stream_data_wire_width, stream_port_name,
     task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
     HANDSHAKE_RST_N, HANDSHAKE_START,
 };
@@ -44,7 +44,7 @@ pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterato
     frame_signals(port.cat.is_output_stream())
         .iter()
         .map(move |&(suffix, dir, signal)| {
-            let bits = frame_signal_width(signal, width, frame);
+            let bits = signal.width(width, frame_address_width(frame));
             Port::new(format!("{name}{suffix}"), dir.into(), Width::bits(bits))
         })
 }

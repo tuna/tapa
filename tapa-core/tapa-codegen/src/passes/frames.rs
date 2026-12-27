@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
 use tapa_protocol::{
-    frame_signal_width, frame_signals, stream_ports, FrameSignal, PortDir, StreamPort,
-    FRAME_BANK_BITS, ISTREAM_PORTS, OSTREAM_PORTS,
+    frame_address_width, frame_signals, stream_ports, PortDir, StreamPort, FRAME_BANK_BITS,
+    ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
@@ -66,8 +66,7 @@ pub(super) fn frame_widths<'a, 'm: 'a>(
             .max()
     };
     let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
-    let addr_width = rtl("_buf_address0")
-        .unwrap_or_else(|| frame_signal_width(FrameSignal::Address, width, shape.frame));
+    let addr_width = rtl("_buf_address0").unwrap_or_else(|| frame_address_width(shape.frame));
     (data_width, addr_width)
 }
 
@@ -128,10 +127,10 @@ fn frame_instance(
     let mut storage = super::clocked("frame_channel", instance, "reset");
     // The leaf drives a channel input. Tie it low on the inactive
     // interface and leave the channel outputs open.
-    let mut connect = |pin: &str, wire: Option<String>, suffix: &str, dir| {
+    let mut connect = |pin: &str, wire: Option<String>, suffix: &str, dir, width| {
         let value = match wire {
             Some(name) => Expr::ident(name),
-            None if dir == PortDir::Output => Expr::lit("'d0"),
+            None if dir == PortDir::Output => Expr::int_const(width, 0),
             None => return,
         };
         storage
@@ -139,15 +138,17 @@ fn frame_instance(
             .push(PortArg::new([pin, suffix].concat(), value));
     };
     for (view, writes) in views.into_iter().zip([true, false]) {
-        for &(suffix, dir, _) in frame_signals(writes) {
+        for &(suffix, dir, signal) in frame_signals(writes) {
             if suffix != "_release_din" {
                 let wire = view.then(|| frame_wire(base, writes, suffix).concat());
-                connect(side(writes), wire, suffix, dir);
+                let width = signal.width(channel.data_width, channel.addr_width);
+                connect(side(writes), wire, suffix, dir, width);
             }
         }
         for pin in stream_ports(writes) {
             let wire = (!view).then(|| [elements, pin.suffix].concat());
-            connect("if", wire, pin.suffix, pin.direction);
+            let width = pin.width(channel.copy_width);
+            connect("if", wire, pin.suffix, pin.direction, width);
         }
     }
     storage.with_params(vec![
@@ -184,11 +185,7 @@ pub(super) fn instantiate_frame_channel(
             continue;
         }
         for &(suffix, _, signal) in frame_signals(writes) {
-            let width = if signal == FrameSignal::Address {
-                channel.addr_width
-            } else {
-                frame_signal_width(signal, channel.data_width, channel.shape.frame)
-            };
+            let width = signal.width(channel.data_width, channel.addr_width);
             wires.push((frame_wire(&base, writes, suffix).concat(), width));
         }
     }
