@@ -57,7 +57,7 @@ struct accessor {
   static Param access(Arg&& arg) { return forward_scalar<Param>(arg); }
   static void access(frt::Instance& instance, int& idx, Arg&& arg) {
     static_assert(!stream_port<std::decay_t<Param>>::value,
-                  "a kernel's stream parameter must be a non-const port "
+                  "a kernel's stream parameter must be a non-volatile port "
                   "reference");
     static_assert(!is_memory_handle<std::decay_t<Param>> &&
                       !is_async_mmap<std::decay_t<Param>>,
@@ -269,15 +269,11 @@ struct top_argument {
   using View = std::decay_t<Param>;
   using Object = std::decay_t<Arg>;
 
-  // A const task parameter still binds the same device queues.
-  using Device = std::conditional_t<stream_port<View>::value &&
-                                        std::is_same_v<Param, const View&>,
-                                    View&, Param>;
   using Input = std::conditional_t<stream_port<View>::array, View, Arg&&>;
 
   static decltype(auto) from_start(Input& arg) {
     if constexpr (stream_port<View>::array)
-      return accessor<Device, Input&>::from_start(arg);
+      return accessor<Param, Input&>::from_start(arg);
     else
       return std::forward<Arg>(arg);  // retain buffer access tags
   }
@@ -360,9 +356,8 @@ struct invoker {
     }
 
     kernel_run kernel(bitstream);
-    using Device = std::tuple<typename top<Is, Args>::Device...>;
-    const auto offsets = set_fpga_args<Device>(
-        kernel.instance, indices, top<Is, Args>::from_start(args)...);
+    const auto offsets = set_fpga_args(kernel.instance, indices,
+                                       top<Is, Args>::from_start(args)...);
     kernel.execute(offsets.back(), [&] {
       f(top<Is, Args>::recorded(offsets[Is], kernel, args)...);
     });
@@ -371,12 +366,12 @@ struct invoker {
 
   // Bind in declaration order. Return each parameter's first argument
   // index and the total at the end. A stream array consumes one per lane.
-  template <typename Ports = Params, size_t... Is, typename... CapturedArgs>
+  template <size_t... Is, typename... CapturedArgs>
   static std::array<int, sizeof...(Is) + 1> set_fpga_args(
       frt::Instance& instance, std::index_sequence<Is...>,
       CapturedArgs&&... args) {
     int idx = 0;
-    return {0, (accessor<std::tuple_element_t<Is, Ports>, CapturedArgs>::access(
+    return {0, (accessor<param<Is>, CapturedArgs>::access(
                     instance, idx, std::forward<CapturedArgs>(args)),
                 idx)...};
   }

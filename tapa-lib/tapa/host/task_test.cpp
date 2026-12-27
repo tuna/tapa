@@ -228,6 +228,12 @@ TEST(TaskTest, TopStartsArraysAtZeroAndPreservesTheCallersPositions) {
 
   task().invoke(StoreLane, in, out);
   EXPECT_EQ(data[0][0], 3);
+  int first = 0;
+  const auto observe = [&](const istreams<int, 2>& lanes) {
+    first = lanes[0].peek(nullptr);
+  };
+  task().invoke(observe, executable(""), in);
+  EXPECT_EQ(first, 5);
   // A completed kernel left one element and an EoT on its first lane.
   channels[0].close();
   auto peer = internal::stream_access::use<int>(channels[0], true).queue;

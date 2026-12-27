@@ -345,6 +345,9 @@ struct stream_port : std::false_type {
   static constexpr bool array = false;
 };
 
+template <typename V>
+struct stream_port<const V> : stream_port<V> {};
+
 template <typename T, bool Reads, bool Array = false, uint64_t Lanes = 1>
 struct stream_direction : std::true_type {
   using element_type = T;
@@ -550,14 +553,16 @@ struct accessor<View&, Arg, std::true_type> {
   using Port = stream_port<View>;
   using T = typename Port::element_type;
 
-  static View& from_start(View& view) {
+  static auto& from_start(std::remove_const_t<View>& view) {
     view.next_ = 0;
     return view;
   }
 
   static View access(Arg&& arg) {
     using A = std::decay_t<Arg>;
-    if constexpr (std::is_base_of_v<basic_streams<T>, A>) {
+    // Const parameters take their exact view without selecting a slice.
+    if constexpr (!std::is_const_v<View> &&
+                  std::is_base_of_v<basic_streams<T>, A>) {
       using Direction = stream_array<T, A::length, Port::reads>;
       static_assert(std::is_base_of_v<Direction, A>,
                     "array and stream port directions must agree");
@@ -584,7 +589,8 @@ struct accessor<View&, Arg, frame_port<T, N, Writes>> {
   using Element = std::conditional_t<Writes, ostream<T>, istream<T>>;
 
   static View access(Arg&& arg) {
-    if constexpr (std::is_same_v<std::decay_t<Arg>, View>) {
+    if constexpr (std::is_const_v<View> ||
+                  std::is_same_v<std::decay_t<Arg>, View>) {
       return arg;
     } else {
       return View(accessor<Element&, Arg>::access(std::forward<Arg>(arg)));

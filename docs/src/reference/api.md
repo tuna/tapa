@@ -320,7 +320,9 @@ Pass an array for an array parameter, even if it has just one lane.
 The host starts each `tapa::invoke` with a private view at the first lane.
 A top task can take that view by const reference and select a fixed lane
 such as `q[0]`. Automatic lane selection for a child task advances the
-cursor and requires a mutable view.
+cursor and requires a mutable view. A child taking a const reference
+binds the complete view of the declared length and leaves its position
+unchanged, including with a `tapa::executable` override.
 
 For ordinary Vitis top-level AXI4-Stream ports, the host binds the
 channels in increasing index order. Each lane has its own interface,
