@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::verilog::{declaration_words, modules};
-use tapa_protocol::{AxiPort, HlsPins, PortDir};
+use tapa_protocol::{axis_ports, stream_signals, AxiPort, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -152,6 +152,36 @@ impl<'src> Dut<'src> {
                 Some((name, port.width_rule(), bits))
             });
         tapa_protocol::axi_data_width(data).map_err(CosimError::Metadata)
+    }
+
+    /// XML owns the host frame. An RTL pin can carry the exact payload
+    /// or pad it to a whole byte. Opaque declarations leave XML in charge.
+    fn check_axis(&self, base: &str, width: u32, writes: bool) -> Result<()> {
+        let capacity = data_bytes(base, width)? * 8;
+        for (name, pin) in stream_signals(base, &axis_ports(writes)) {
+            let Some((bounds, direction)) = self.ports.get(name.as_str()) else {
+                continue;
+            };
+            // For a conditional declaration even its direction can
+            // depend on which branch the simulator selects.
+            let Some(bits) = bounds.bits(|key| self.parameter(key)) else {
+                continue;
+            };
+            if direction.is_some_and(|dir| dir != pin.direction) {
+                return Err(CosimError::Metadata(format!(
+                    "AXIS pin '{name}' has the wrong direction (expected {:?})",
+                    pin.direction
+                )));
+            }
+            let min = pin.width(width) as usize;
+            let max = if pin.is_data { capacity } else { 1 };
+            if !(min..=max).contains(&bits) {
+                return Err(CosimError::Metadata(format!(
+                    "AXIS pin '{name}' has {bits} bits, incompatible with the expected {min}-bit signal"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A primary needs all three pins. A peek needs only data and
@@ -451,7 +481,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
     // resolved port names, which can alias even for distinct XML labels.
     let mut claimed = HashSet::new();
     for arg in &spec.args {
-        if matches!(arg.kind, ArgKind::Stream { .. }) {
+        if let ArgKind::Stream { width, dir, .. } = &arg.kind {
             let base = arg.port.as_deref().unwrap_or(&arg.name);
             for (kind, key) in [("host stream", arg.name.as_str()), ("AXIS port", base)] {
                 if !claimed.insert((kind, key)) {
@@ -460,6 +490,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
                     )));
                 }
             }
+            dut.check_axis(base, *width, *dir == StreamDir::Out)?;
         }
     }
     Ok(())
@@ -617,7 +648,7 @@ fn classify_args<'a>(
                 let base = arg.port.as_deref().unwrap_or(&arg.name);
                 let width_bytes = data_bytes(&arg.name, *width)?;
                 let mut payload_width_bits = width_bytes * 8;
-                let [data, valid, ready] = if hls {
+                let [data, valid, ready, last] = if hls {
                     let suffix = tapa_protocol::stream_ports(writes)[0].suffix;
                     let mut group = primary(arg, writes, None).ok_or_else(|| {
                         CosimError::Metadata(format!(
@@ -634,9 +665,10 @@ fn classify_args<'a>(
                     }
                     payload_width_bits =
                         dut.fifo_payload_bits(&spec.top_name, group[0], payload_width_bits)?;
-                    group.map(|pin| backend.port(pin))
+                    let [data, valid, ready] = group.map(|pin| backend.port(pin));
+                    [data, valid, ready, String::new()]
                 } else {
-                    ["_TDATA", "_TVALID", "_TREADY"].map(|suffix| backend.signal(base, suffix))
+                    axis_ports(writes).map(|pin| backend.signal(base, pin.suffix))
                 };
                 let s = StreamArg {
                     name: &arg.name,
@@ -644,11 +676,7 @@ fn classify_args<'a>(
                     data,
                     valid,
                     ready,
-                    last: if hls {
-                        String::new()
-                    } else {
-                        backend.signal(base, "_TLAST")
-                    },
+                    last,
                     peek: None,
                     width_bytes,
                     payload_width_bits,
@@ -954,8 +982,8 @@ mod tests {
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             rtl.path(),
-            "module Top(output m_axi_gmem_ARADDR, input rx_TDATA, RX_TDATA,
-                        left_TDATA, right_TDATA, output sink_TDATA); endmodule",
+            "module Top(output m_axi_gmem_ARADDR, input [31:0] rx_TDATA, RX_TDATA,
+                        left_TDATA, right_TDATA, output [31:0] sink_TDATA); endmodule",
         )
         .unwrap();
         spec.verilog_files.push(rtl.path().to_owned());

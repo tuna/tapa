@@ -103,6 +103,22 @@ pub const fn stream_ports(writes: bool) -> &'static [StreamPort; 3] {
     }
 }
 
+/// AXI4-Stream data, valid, ready and last as seen by the kernel.
+#[must_use]
+pub const fn axis_ports(writes: bool) -> [StreamPort; 4] {
+    let (data, ready) = if writes {
+        (PortDir::Output, PortDir::Input)
+    } else {
+        (PortDir::Input, PortDir::Output)
+    };
+    [
+        StreamPort::new("_TDATA", data, true),
+        StreamPort::new("_TVALID", data, false),
+        StreamPort::new("_TREADY", ready, false),
+        StreamPort::new("_TLAST", data, false),
+    ]
+}
+
 /// Pair each pin with its full signal name, in protocol order.
 pub fn stream_signals<'a>(
     base: impl AsRef<str> + 'a,

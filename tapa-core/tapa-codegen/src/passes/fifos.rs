@@ -14,15 +14,12 @@ use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
 use tapa_ir::port::rtl_array_name;
 use tapa_protocol::{
-    stream_ports, stream_signals, PortDir, StreamPort, ISTREAM_PORTS, OSTREAM_PORTS,
+    axis_ports, stream_ports, stream_signals, PortDir, StreamPort, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::Declarations;
-use tapa_rtl::port::{
-    Direction::{Input, Output},
-    Port, Width,
-};
+use tapa_rtl::port::{Direction::Output, Port, Width};
 
 /// A missing endpoint drives zero and leaves its peer's outputs open.
 pub(super) fn idle_stream_pin(pin: StreamPort, driver: PortDir, width: u32) -> Expr {
@@ -128,10 +125,10 @@ fn axis_adapter(
     plio_beat: Option<u32>,
 ) -> Result<ModuleInstance, CodegenError> {
     let plio = plio_beat.is_some();
-    let (module, axis_side, stream_prefix, data, ready) = if input {
-        ("axis_to_stream_adapter", "s", "m_stream", Input, Output)
+    let (module, axis_side, stream_prefix) = if input {
+        ("axis_to_stream_adapter", "s", "m_stream")
     } else {
-        ("stream_to_axis_adapter", "m", "s_stream", Output, Input)
+        ("stream_to_axis_adapter", "m", "s_stream")
     };
     let axis_width = plio_beat
         .or_else(|| tapa_protocol::axis_data_width(width))
@@ -140,24 +137,22 @@ fn axis_adapter(
             width,
         })?;
     let mut axis = Vec::new();
-    for (suffix, direction, bits) in [
-        ("TDATA", data, axis_width),
-        ("TVALID", data, 1),
-        ("TREADY", ready, 1),
-        ("TLAST", data, 1),
-    ] {
-        let wire = format!("{name}_{suffix}");
+    for (wire, pin) in stream_signals(name, &axis_ports(!input)) {
         if !plio && !mm.has_port(&wire) {
             return Err(CodegenError::MissingAxisPin(wire));
         }
-        mm.require_port(Port::new(&wire, direction, Width::bits(bits)))?;
+        mm.require_port(Port::new(
+            &wire,
+            pin.direction.into(),
+            Width::bits(pin.width(axis_width)),
+        ))?;
         // Incoming PLIO TLAST ends an element, never the stream.
-        let value = if plio && input && suffix == "TLAST" {
+        let value = if plio && input && pin.suffix == "_TLAST" {
             Expr::lit("1'b0")
         } else {
             Expr::ident(wire)
         };
-        let pin = format!("{axis_side}_axis_{}", suffix.to_ascii_lowercase());
+        let pin = format!("{axis_side}_axis{}", pin.suffix.to_ascii_lowercase());
         axis.push(PortArg::new(pin, value));
     }
     // Every byte of a PLIO beat belongs to the element, including at TLAST.

@@ -58,6 +58,41 @@ fn zero_width_ports_are_rejected_by_both_testbenches() {
 }
 
 #[test]
+fn axis_checks_follow_the_resolved_interface_and_xml_port_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let xo = dir.path().join("kernel.xo");
+    let xml = KERNEL_XML.replace(
+        "<args>",
+        r#"<port name="s_axis_s" mode="read_only" dataWidth="9"/><args>"#,
+    );
+    let load = |ports: &str| {
+        let rtl = format!("module vadd({ports}); endmodule");
+        write_archive(&xo, &[("kernel.xml", &xml), ("vadd.sv", &rtl)]);
+        metadata::load_spec(&xo)
+    };
+    load("input [8:0] S_AXIS_S_TDATA").unwrap();
+    load("input [15:0] S_AXIS_S_TDATA, output S_AXIS_S_TREADY").unwrap();
+    // Neither the direction nor the width of an inactive branch is proof.
+    load("\n`ifdef ALT\noutput S_AXIS_S_TDATA\n`else\ninput [8:0] S_AXIS_S_TDATA\n`endif\n")
+        .unwrap();
+    for (ports, pin) in [
+        ("input [7:0] S_AXIS_S_TDATA", "S_AXIS_S_TDATA"),
+        ("input [16:0] S_AXIS_S_TDATA", "S_AXIS_S_TDATA"),
+        (
+            "input [8:0] S_AXIS_S_TDATA, output [1:0] S_AXIS_S_TREADY",
+            "S_AXIS_S_TREADY",
+        ),
+        (
+            "input [8:0] S_AXIS_S_TDATA, input S_AXIS_S_TREADY",
+            "S_AXIS_S_TREADY",
+        ),
+    ] {
+        let error = load(ports).unwrap_err().to_string();
+        assert!(error.contains(pin), "{error}");
+    }
+}
+
+#[test]
 fn unusable_stream_depth_is_a_parse_error() {
     for depth in ["0", "bogus"] {
         let xml = KERNEL_XML.replace(r#"depth="16""#, &format!(r#"depth="{depth}""#));

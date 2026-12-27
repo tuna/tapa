@@ -352,6 +352,7 @@ pub const tapa_protocol::S_AXI_LITE_CTRL_PORTS: &[&str]
 pub const tapa_protocol::S_AXI_NAME: &str
 pub fn tapa_protocol::axi_data_width<'a>(impl core::iter::traits::collect::IntoIterator<Item = (&'a str, tapa_protocol::AxiWidth, core::option::Option<u32>)>) -> core::result::Result<core::option::Option<u32>, alloc::string::String>
 pub const fn tapa_protocol::axis_data_width(u32) -> core::option::Option<u32>
+pub const fn tapa_protocol::axis_ports(bool) -> [tapa_protocol::StreamPort; 4]
 pub fn tapa_protocol::control_register_bindings(&str, &[alloc::string::String]) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>, alloc::string::String>
 pub fn tapa_protocol::control_register_end(alloc::vec::Vec<(&str, u64, u64)>) -> core::result::Result<core::option::Option<u64>, alloc::string::String>
 pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<alloc::string::String, [alloc::string::String; 2]>

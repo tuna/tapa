@@ -239,6 +239,7 @@ struct StreamInput {
 
   template <typename Pin, typename Valid, typename Last>
   void drive(const char* port, Pin& pin, Valid& valid, Last& last) {
+    static_assert(sizeof(Pin) >= Bytes, "AXIS input pin too small for stream frame");
     if (!have) have = tapa_stream_try_read(port, frame.data());
     valid = have;
     last = have ? frame.back() : 0;
@@ -257,7 +258,8 @@ static void write_stream(const char* port, const Pin& pin, {% if hls %}size_t bi
   std::memcpy(frame.data(), data, byte);
   frame[byte] = data[byte] & ((1u << shift) - 1);
   frame.back() = (data[byte] >> shift) & 1u;
-{% else %}  std::memcpy(frame.data(), &pin, Bytes);
+{% else %}  static_assert(sizeof(Pin) >= Bytes, "AXIS output pin too small for stream frame");
+  std::memcpy(frame.data(), &pin, Bytes);
   frame.back() = last;
 {% endif %}  if (!tapa_stream_try_write(port, frame.data())) {
     std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", port);

@@ -1217,6 +1217,14 @@ Packages with `kernel.xml` use the bus width in that file. A port's
 `dataWidth` takes precedence over the argument width. Both simulators
 reject a resolved data width of zero for a memory or stream argument.
 
+For AXI streams, fast cosimulation checks the resolved RTL pins against
+the same directions and handshake widths that RTL generation uses.
+`TVALID`, `TREADY` and `TLAST` each carry one bit. `TDATA` must hold the
+declared payload and fit in its whole-byte frame. For example, nine bits
+in XML permit a 9-bit or 16-bit custom RTL pin. A missing, conditional or
+unresolved declaration leaves XML in charge. Verilator also checks that
+the C++ data member can hold the full payload before copying bytes.
+
 For bounds, defaults and addresses, the reader evaluates parentheses,
 unary plus, `$clog2`, products, integer divisions, sums and differences.
 For example, `$clog2(8'd129)` is 8. Operands and intermediate results
