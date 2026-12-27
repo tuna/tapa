@@ -17,9 +17,7 @@ use super::hls_run::{hls_cflags, prune_inactive_hls_outputs, run_hls_for_tasks};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report, AieSection};
-use super::rtl_codegen::{
-    generate_rtl_tree, publish_rtl_tree, write_templates_info, TaskHdlInputs,
-};
+use super::rtl_codegen::{publish_rtl_tree, stage_rtl_tree, write_templates_info, TaskHdlInputs};
 use super::SynthArgs;
 
 /// Validate the flag surface, resolve the device, persist settings,
@@ -174,7 +172,7 @@ fn build_pl(
 ) -> Result<Graph> {
     let sources = stage_hls_sources(&ctx.work_dir, &pl_graph)?;
 
-    let (pl_graph, hdl_inputs) = run_hls_for_tasks(
+    let (mut rtl, hdl_inputs) = run_hls_for_tasks(
         runner,
         &ctx.work_dir,
         pl_graph,
@@ -183,11 +181,11 @@ fn build_pl(
         device,
         &hls_cflags(ctx.remote_config.is_some()),
     )?;
-    let projection = flatten_hierarchy
-        .then(|| tapa_ir::transforms::flatten_with_origins(&pl_graph))
+    rtl.flat_projection = flatten_hierarchy
+        .then(|| tapa_ir::transforms::flatten_with_origins(&rtl.design))
         .transpose()
         .map_err(|error| CliError::Codegen(format!("cannot flatten the task graph: {error}")))?;
-    let rtl = generate_rtl_tree(&ctx.work_dir, pl_graph, &hdl_inputs, projection)?;
+    stage_rtl_tree(&ctx.work_dir, &rtl, &hdl_inputs, None)?.publish()?;
     if !args.enable_synth_util {
         return Ok(rtl.design);
     }

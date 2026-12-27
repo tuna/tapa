@@ -5,6 +5,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use std::fs;
 use std::path::Path;
 
+use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{ClockPeriod, Design, SynthTarget, Task};
 use tapa_xilinx::{run_hls_with_retry, CsynthReport, DeviceInfo, HlsJob, ToolRunner};
 
@@ -14,7 +15,7 @@ use crate::tapacc::cflags::{get_remote_hls_cflags, get_tapacc_cflags};
 use crate::tapacc::discover::{find_resource, Resource};
 use crate::util::run_ordered;
 
-use super::rtl_codegen::TaskHdlInputs;
+use super::rtl_codegen::{read_module, TaskHdlInputs};
 use super::{resolve_worker_count, SynthArgs};
 
 /// Up to 3 attempts total. Vitis HLS occasionally fails with a
@@ -73,12 +74,12 @@ pub(super) fn apply_hls_report(
 pub fn run_hls_for_tasks(
     runner: &dyn ToolRunner,
     work_dir: &Path,
-    mut design: Design,
+    design: Design,
     sources: &TaskSources,
     args: &SynthArgs,
     device: &DeviceInfo,
     cflags: &[String],
-) -> Result<(Design, TaskHdlInputs)> {
+) -> Result<(TopologyWithRtl, TaskHdlInputs)> {
     // Strict builds cannot fall back to HLS. Fixtures supply HDL and
     // reports directly, without a compiler-generated settings file.
     let strict = args.require_hls_cache || args.hls_fixtures;
@@ -88,6 +89,14 @@ pub fn run_hls_for_tasks(
     // Only a complete batch returns the measured design for code generation.
     let mut inputs = TaskHdlInputs::new();
     let mut pending = Vec::new();
+    let mut rtl = TopologyWithRtl::from(design);
+    let mut include = |(module, files): (tapa_rtl::VerilogModule, _)| {
+        inputs.insert(module.name.clone(), files);
+        rtl.module_map.insert(module.name.clone(), module.into());
+    };
+    let design = &mut rtl.design;
+    let top = &design.top;
+    let target = design.target;
     for (task_name, task) in &mut design.tasks {
         if task.synth == SynthTarget::Ignore {
             continue;
@@ -104,6 +113,15 @@ pub fn run_hls_for_tasks(
             .hdl_out_dir(dir.join(HDL_DIR))
             .other_configs(args.other_hls_configs.clone())
             .build();
+        let load = move |task: &mut Task, report: &CsynthReport, files| {
+            apply_hls_report(task, task_name, report)?;
+            read_module(files, task_name, task, top, target, || {
+                CliError::Codegen(format!(
+                    "HLS Verilog inputs for task `{task_name}` do not contain the expected \
+                     top module file `{task_name}.v`; run `synth` again",
+                ))
+            })
+        };
         let cache_key = job.cache_key()?;
         let settings = dir.join(SETTINGS);
         let cached = if args.hls_fixtures {
@@ -118,10 +136,10 @@ pub fn run_hls_for_tasks(
             if hdl_files.iter().any(|path| path.extension() == Some("v"))
                 && hdl_files_are_newer_than(&hdl_files, sources)
             {
-                match apply_cached_report(task, &job) {
-                    Ok(()) => {
+                match cached_report(&job).and_then(|report| load(task, &report, hdl_files)) {
+                    Ok(input) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        inputs.insert(job.top_name, hdl_files);
+                        include(input);
                         continue;
                     }
                     Err(error) if strict => return Err(error),
@@ -152,8 +170,7 @@ pub fn run_hls_for_tasks(
         pending.push(move || {
             super::refresh_cache(settings.as_std_path(), || {
                 let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
-                apply_hls_report(task, &job.top_name, &output.csynth)?;
-                Ok((cache_key, (job.top_name, output.verilog_files)))
+                Ok((cache_key, load(task, &output.csynth, output.verilog_files)?))
             })
         });
     }
@@ -163,11 +180,10 @@ pub fn run_hls_for_tasks(
         run()
     })?;
     for result in finished {
-        let (name, files) = result?;
-        inputs.insert(name, files);
+        include(result?);
     }
     prune_inactive_hls_outputs(work_dir, &inputs)?;
-    Ok((design, inputs))
+    Ok((rtl, inputs))
 }
 
 // Retained projects are diagnostics, but reports and RTL for removed or
@@ -249,7 +265,7 @@ pub fn list_hdl_files(dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     Ok(out)
 }
 
-fn apply_cached_report(task: &mut Task, job: &HlsJob) -> Result<()> {
+fn cached_report(job: &HlsJob) -> Result<CsynthReport> {
     let xml = tapa_xilinx::csynth_report_path(&job.reports_out_dir, &job.top_name);
     let bytes = fs::read(&xml).map_err(|error| {
         CliError::Codegen(format!("cannot read cached csynth report `{xml}`: {error}"))
@@ -261,7 +277,7 @@ fn apply_cached_report(task: &mut Task, job: &HlsJob) -> Result<()> {
     })?;
     // As for live results, reject an unreadable report tree.
     list_hdl_files(&job.reports_out_dir)?;
-    apply_hls_report(task, &job.top_name, &csynth)
+    Ok(csynth)
 }
 
 #[cfg(test)]
@@ -307,6 +323,7 @@ mod tests {
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         run_hls_for_tasks(runner, work, design, &sources, &args, &device, &[])
+            .map(|(rtl, inputs)| (rtl.design, inputs))
     }
 
     /// A cache lookup must not invoke the tools, even on a strict miss.
@@ -331,12 +348,12 @@ mod tests {
         assert_eq!(calls[0].program, "vitis_hls");
     }
 
-    fn queue_hls(work: &Path, runner: &MockToolRunner, report: String) {
+    fn queue_hls(work: &Path, runner: &MockToolRunner, report: String, module: &str) {
         runner.push_ok("vitis_hls", ToolOutput::default());
         let syn = crate::util::utf8(work.join("hls/Add/project/project/Add/syn"));
         runner.attach_download(
             syn.join("verilog/Add.v"),
-            b"module Add(); endmodule".to_vec(),
+            format!("module {module}(); endmodule").into_bytes(),
         );
         runner.attach_download(syn.join("report/Add_csynth.xml"), report.into_bytes());
     }
@@ -344,7 +361,7 @@ mod tests {
     /// Seed a real cache entry through the same HLS harvest as a fresh run.
     fn seed_cache(work: &Path, clock: &str) {
         let runner = MockToolRunner::new();
-        queue_hls(work, &runner, csynth_xml("Add", "2.431", (1, 0)));
+        queue_hls(work, &runner, csynth_xml("Add", "2.431", (1, 0)), "Add");
         run_leaf(
             work,
             &runner,
@@ -550,6 +567,32 @@ mod tests {
     }
 
     #[test]
+    fn hls_cache_requires_the_named_module_on_write_and_reuse() {
+        let temp = rewritten_leaf();
+        let work = temp.path();
+        fixtures::backdate_inputs(work);
+        let runner = MockToolRunner::new();
+        let run = |module| {
+            queue_hls(work, &runner, csynth_xml("Add", "2.431", (1, 0)), module);
+            run_leaf(work, &runner, &[SKIP, "--keep-hls-work-dir"])
+        };
+        let error = run("Wrong").expect_err("wrong module after synthesis");
+        assert!(error.to_string().contains("Wrong"), "{error}");
+        assert!(!work.join("hls/Add/settings").exists());
+
+        run("Add").unwrap();
+        fs::write(
+            work.join("hls/Add/verilog/Add.v"),
+            "module Wrong(); endmodule",
+        )
+        .unwrap();
+        cache_only(work, &[SKIP, REQUIRE]).expect_err("wrong module in cache");
+        run("Add").unwrap();
+        cache_only(work, &[SKIP, REQUIRE]).unwrap();
+        assert_eq!(runner.calls().len(), 3);
+    }
+
+    #[test]
     fn cache_records_successful_settings_and_rejects_configuration_changes() {
         let tmp = rewritten_leaf();
         let work = tmp.path();
@@ -557,7 +600,7 @@ mod tests {
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
         let report = |estimate: &str| csynth_xml("Add", estimate, (1, 0));
-        let queue = |estimate| queue_hls(work, &runner, report(estimate));
+        let queue = |estimate| queue_hls(work, &runner, report(estimate), "Add");
         let options = |flags: &[&str]| {
             let (mut args, device) = leaf_options(flags);
             args.keep_hls_work_dir = true;
@@ -566,6 +609,7 @@ mod tests {
         let run = |flags: &[&str]| {
             let (args, device) = options(flags);
             run_hls_for_tasks(&runner, work, design.clone(), &sources, &args, &device, &[])
+                .map(drop)
         };
         fixtures::backdate_inputs(work);
         queue("?");
@@ -589,6 +633,7 @@ mod tests {
                 _ => graph.cflags.push("-DUSER_FLAG".into()),
             }
             run_hls_for_tasks(&runner, work, graph, &sources, &args, &device, &cflags)
+                .map(drop)
                 .expect_err("changed synthesis settings must invalidate the cache");
         }
         fs::write(work.join("hls/Add/report/Add_csynth.xml"), report("?")).unwrap();

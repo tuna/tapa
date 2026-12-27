@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget};
 use tapa_rtl::VerilogModule;
 
@@ -20,58 +19,38 @@ use camino::Utf8PathBuf;
 
 pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
 
-/// Parse and attach every HLS task's exact top module without writing outputs.
-///
-/// Floorplanning needs the RTL interface shapes before it solves placement,
-/// while code generation needs the same parsed modules afterwards. Keeping
-/// preparation separate lets both phases share one authoritative parse.
-pub fn prepare_rtl_state<D: Borrow<Design>>(
-    design: D,
-    hdl_inputs: &TaskHdlInputs,
-    projection: Option<FlatProjection>,
-) -> Result<TopologyWithRtl<D>> {
-    let mut state = TopologyWithRtl::from(design);
-    state.flat_projection = projection;
-    let design = state.design.borrow();
-
-    for (task_name, task) in &design.tasks {
-        if task.synth != SynthTarget::Hls {
-            continue;
-        }
-        let files = hdl_inputs.get(task_name).ok_or_else(|| {
-            CliError::Codegen(format!(
-                "missing HLS Verilog inputs for task `{task_name}`; run `synth` first",
-            ))
-        })?;
-        let module_path = pick_top_verilog(files, task_name).ok_or_else(|| {
-            CliError::Codegen(format!(
-                "HLS Verilog inputs for task `{task_name}` do not contain the expected \
-                 top module file `{task_name}.v`; run `synth` again",
-            ))
-        })?;
-        let source = fs::read_to_string(module_path)?;
-        let mut parsed = VerilogModule::parse(&source).map_err(|e| {
-            CliError::Codegen(format!(
-                "cannot parse HLS Verilog `{}` for task `{task_name}`: {e}",
-                module_path.as_str(),
-            ))
-        })?;
-        if parsed.name != *task_name {
-            return Err(CliError::Codegen(format!(
-                "HLS top file `{}` declares module `{}` instead of the expected `{task_name}`",
-                module_path, parsed.name,
-            )));
-        }
-        if task_name != &design.top || design.target == tapa_ir::Target::XilinxHls {
-            if let Err(error) = attach_bindings(module_path, task, &mut parsed) {
-                log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}");
-            }
-        }
-        // Each key comes directly from the design's unique task definitions.
-        state.module_map.insert(task_name.clone(), parsed.into());
+/// The interface that validates a cache entry is also the code generator's input.
+pub(super) fn read_module(
+    files: Vec<Utf8PathBuf>,
+    task_name: &str,
+    task: &tapa_ir::Task,
+    top: &str,
+    target: tapa_ir::Target,
+    missing: impl FnOnce() -> CliError,
+) -> Result<(VerilogModule, Vec<Utf8PathBuf>)> {
+    let module_path = files
+        .iter()
+        .find(|f| f.file_name().and_then(|name| name.strip_suffix(".v")) == Some(task_name))
+        .ok_or_else(missing)?;
+    let source = fs::read_to_string(module_path)?;
+    let mut parsed = VerilogModule::parse(&source).map_err(|e| {
+        CliError::Codegen(format!(
+            "cannot parse HLS Verilog `{}` for task `{task_name}`: {e}",
+            module_path.as_str(),
+        ))
+    })?;
+    if parsed.name != task_name {
+        return Err(CliError::Codegen(format!(
+            "HLS top file `{}` declares module `{}` instead of the expected `{task_name}`",
+            module_path, parsed.name,
+        )));
     }
-
-    Ok(state)
+    if task_name != top || target == tapa_ir::Target::XilinxHls {
+        if let Err(error) = attach_bindings(module_path, task, &mut parsed) {
+            log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}");
+        }
+    }
+    Ok((parsed, files))
 }
 
 // Older HLS versions and saved fixtures can lack the aggregate report.
@@ -220,41 +199,34 @@ pub fn stage_rtl_tree<'a>(
     Ok(StagedRtl { work_dir, staged })
 }
 
-/// Return the same topology used to emit the published RTL.
-pub(super) fn generate_rtl_tree(
+/// Recover the parsed modules and all generator sidecars for floorplanning.
+pub fn collect_hdl_inputs<D: Borrow<Design>>(
     work_dir: &Path,
-    design: Design,
-    hdl_inputs: &TaskHdlInputs,
-    projection: Option<FlatProjection>,
-) -> Result<TopologyWithRtl> {
-    let state = prepare_rtl_state(design, hdl_inputs, projection)?;
-    stage_rtl_tree(work_dir, &state, hdl_inputs, None)?.publish()?;
-    Ok(state)
-}
-
-/// Reconstruct [`TaskHdlInputs`] from the on-disk HLS output, for a re-run of
-/// codegen (e.g. the floorplan step) that no longer has the live HLS results.
-///
-/// Every HLS task — the top and every leaf, since synth runs HLS for all
-/// non-`Ignore` tasks — has its Verilog and generator sidecars under
-/// `<work_dir>/hls/<task>/verilog`.
-pub fn collect_hdl_inputs(work_dir: &Path, design: &Design) -> Result<TaskHdlInputs> {
+    design: D,
+) -> Result<(TopologyWithRtl<D>, TaskHdlInputs)> {
+    let mut state = TopologyWithRtl::from(design);
+    let design = state.design.borrow();
     let mut inputs = TaskHdlInputs::new();
     for (task_name, task) in &design.tasks {
         if task.synth != SynthTarget::Hls {
             continue;
         }
         let dir = task_hls_dir(work_dir, task_name).join(HDL_DIR);
-        let files = list_hdl_files(&dir)?;
-        if pick_top_verilog(&files, task_name).is_none() {
-            return Err(CliError::MissingState {
+        let (module, files) = read_module(
+            list_hdl_files(&dir)?,
+            task_name,
+            task,
+            &design.top,
+            design.target,
+            || CliError::MissingState {
                 name: format!("HLS top module `{task_name}.v` (run `synth` again)"),
                 path: dir.join(format!("{task_name}.v")).into_std_path_buf(),
-            });
-        }
+            },
+        )?;
+        state.module_map.insert(task_name.clone(), module.into());
         inputs.insert(task_name.clone(), files);
     }
-    Ok(inputs)
+    Ok((state, inputs))
 }
 
 /// Write the typed port list of each `synth == ignore` task to
@@ -273,13 +245,6 @@ pub(super) fn write_templates_info(work_dir: &Path, pl: Option<&Design>) -> Resu
     Ok(())
 }
 
-fn pick_top_verilog<'a>(files: &'a [Utf8PathBuf], task_name: &str) -> Option<&'a Utf8PathBuf> {
-    let expected = format!("{task_name}.v");
-    files
-        .iter()
-        .find(|path| path.file_name() == Some(expected.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,16 +261,17 @@ mod tests {
         Utf8PathBuf::from_path_buf(path).expect("UTF-8 path")
     }
 
-    fn write_stub_inputs(dir: &Path, task_names: &[&str]) -> TaskHdlInputs {
-        task_names
-            .iter()
-            .map(|task_name| {
-                (
-                    (*task_name).to_string(),
-                    vec![write_stub_module(dir, task_name)],
-                )
-            })
-            .collect()
+    fn stub_inputs(dir: &Path, design: Design) -> (TopologyWithRtl, TaskHdlInputs) {
+        for task in ["Add", "VecAdd"] {
+            let hdl = dir.join("hls").join(task).join("verilog");
+            fs::create_dir_all(&hdl).unwrap();
+            write_stub_module(&hdl, task);
+        }
+        collect_hdl_inputs(dir, design).unwrap()
+    }
+
+    fn emit(dir: &Path, state: &TopologyWithRtl, files: &TaskHdlInputs) -> Result<()> {
+        stage_rtl_tree(dir, state, files, None)?.publish()
     }
 
     #[test]
@@ -319,9 +285,8 @@ mod tests {
     #[test]
     fn generate_rtl_tree_copies_verilog_support_assets() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
-        generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None)
-            .expect("generate");
+        let (state, mut hdl_inputs) = stub_inputs(dir.path(), fixtures::vadd_design());
+        emit(dir.path(), &state, &hdl_inputs).expect("generate");
 
         let rtl_dir = dir.path().join("rtl");
         let fifo = fs::read_to_string(rtl_dir.join("fifo.v")).expect("fifo.v");
@@ -338,8 +303,7 @@ mod tests {
             .get_mut("Add")
             .unwrap()
             .push(write_stub_module(dir.path(), "fifo"));
-        let Err(err) = generate_rtl_tree(dir.path(), fixtures::vadd_design(), &hdl_inputs, None)
-        else {
+        let Err(err) = emit(dir.path(), &state, &hdl_inputs) else {
             panic!("conflicting HDL files must fail generation");
         };
         assert!(err.to_string().contains("rtl/fifo.v"), "{err}");
@@ -361,8 +325,8 @@ mod tests {
         let shared = work_dir.join("hls/VecAdd/verilog/Add_sort_ip.tcl");
         fs::copy(&generator, &shared).unwrap();
 
-        let inputs =
-            collect_hdl_inputs(&work_dir, &fixtures::vadd_design()).expect("collect HLS outputs");
+        let (state, inputs) =
+            collect_hdl_inputs(&work_dir, fixtures::vadd_design()).expect("collect HLS outputs");
         assert!(
             inputs["Add"].iter().any(|path| path == &generator),
             "reconstructed inputs must retain non-Verilog generator assets"
@@ -372,8 +336,7 @@ mod tests {
         fs::create_dir(&candidate_dir).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&work_dir, candidate_dir.join("rtl")).unwrap();
-        generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None)
-            .expect("emit candidate RTL");
+        emit(&candidate_dir, &state, &inputs).expect("emit candidate RTL");
         assert!(generator.is_file());
         assert!(!work_dir.join("Add_sort_ip.tcl").exists());
         assert_eq!(
@@ -383,8 +346,7 @@ mod tests {
         );
         // A helper with a shared basename must agree across HLS runs.
         fs::write(&shared, "create_ip -module_name Other\n").unwrap();
-        let Err(err) = generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None)
-        else {
+        let Err(err) = emit(&candidate_dir, &state, &inputs) else {
             panic!("conflicting HDL files must fail generation");
         };
         assert!(err.to_string().contains("rtl/Add_sort_ip.tcl"), "{err}");
@@ -392,10 +354,10 @@ mod tests {
         // Rerunning after HLS drops an IP must also drop its packaged sidecar.
         fs::remove_file(&generator).unwrap();
         fs::remove_file(&shared).unwrap();
-        let inputs = collect_hdl_inputs(&work_dir, &fixtures::vadd_design()).unwrap();
+        let (state, inputs) = collect_hdl_inputs(&work_dir, fixtures::vadd_design()).unwrap();
         fs::create_dir_all(candidate_dir.join("template")).unwrap();
         fs::write(candidate_dir.join("template/Removed.v"), "old shell").unwrap();
-        generate_rtl_tree(&candidate_dir, fixtures::vadd_design(), &inputs, None).unwrap();
+        emit(&candidate_dir, &state, &inputs).unwrap();
         assert!(!candidate_dir.join("rtl/Add_sort_ip.tcl").exists());
         assert!(!candidate_dir.join("template/Removed.v").exists());
         assert!(candidate_dir.join("rtl/Add.v").is_file());
@@ -423,9 +385,9 @@ mod tests {
             .insert("n".into(), tapa_ir::Arg::named("1", ArgCategory::Scalar));
         top.tasks = BTreeMap::from([("Add_Upper".into(), calls)]);
         let dir = tempfile::tempdir().expect("tempdir");
-        let hdl_inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
+        let (state, hdl_inputs) = stub_inputs(dir.path(), design);
 
-        generate_rtl_tree(dir.path(), design, &hdl_inputs, None).expect("generate");
+        emit(dir.path(), &state, &hdl_inputs).expect("generate");
         let template_path = dir.path().join("template/Add_Upper.v");
         let placeholder_path = dir.path().join("rtl/Add_Upper.v");
         let template = fs::read_to_string(&template_path).expect("author template");
@@ -447,14 +409,10 @@ mod tests {
 
     fn invalid_input(file: &str, module: &str) -> CliError {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(file);
-        fs::write(&path, format!("module {module}; endmodule\n")).unwrap();
-        let mut inputs = write_stub_inputs(dir.path(), &["VecAdd"]);
-        inputs.insert(
-            "Add".into(),
-            vec![Utf8PathBuf::from_path_buf(path).unwrap()],
-        );
-        let Err(error) = prepare_rtl_state(fixtures::vadd_design(), &inputs, None) else {
+        let hdl = dir.path().join("hls/Add/verilog");
+        fs::create_dir_all(&hdl).unwrap();
+        fs::write(hdl.join(file), format!("module {module}; endmodule\n")).unwrap();
+        let Err(error) = collect_hdl_inputs(dir.path(), fixtures::vadd_design()) else {
             panic!("{file} declaring {module} cannot stand in for the Add task");
         };
         error
@@ -482,8 +440,7 @@ mod tests {
     #[test]
     fn prepared_state_is_reused_for_emission() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let inputs = write_stub_inputs(dir.path(), &["Add", "VecAdd"]);
-        let state = prepare_rtl_state(fixtures::vadd_design(), &inputs, None).expect("prepare");
+        let (state, inputs) = stub_inputs(dir.path(), fixtures::vadd_design());
         assert_eq!(state.module_map.len(), 2, "both HLS modules are attached");
 
         stage_rtl_tree(dir.path(), &state, &inputs, None)

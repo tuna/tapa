@@ -24,7 +24,7 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::{json, work as work_io};
 use crate::steps::pack::{vitis_packaging::slash_bindings, with_package_state};
-use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, prepare_rtl_state, stage_rtl_tree};
+use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, stage_rtl_tree};
 
 mod implementation;
 
@@ -414,8 +414,8 @@ pub(crate) fn run_from(
             let design = projected.as_ref().unwrap_or(&state.graph);
             let projection = flatten_with_origins(design)
                 .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
-            let hdl_inputs = collect_hdl_inputs(&ctx.work_dir, design)?;
-            let rtl_state = prepare_rtl_state(design, &hdl_inputs, Some(projection))?;
+            let (mut rtl_state, hdl_inputs) = collect_hdl_inputs(&ctx.work_dir, design)?;
+            rtl_state.flat_projection = Some(projection);
             let top = &rtl_state.data_design().top;
 
             let interfaces = rtl_state.interfaces();
