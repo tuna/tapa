@@ -110,8 +110,9 @@ AI Engine task. The AI Engine would read the end-of-transmission token as
 data. `tapa analyze` follows the lane through helper arguments, copied
 handles and direct references. After `tapa::ostream<float>& alias{out}`,
 both `alias.close()` and `std::move(out).close()` close the same lane as
-`out.close()`. The check uses each alias's initializer. It cannot reliably
-follow later assignments, pointers or references returned by helpers.
+`out.close()`. The check follows compile-time choices in an alias's
+initializer. It cannot reliably follow later assignments, pointers or
+handles returned by helpers.
 
 A stream cycle, such as a ring of tasks or a round trip through the PL,
 can deadlock if the AI Engine compiler moves a read ahead of an earlier

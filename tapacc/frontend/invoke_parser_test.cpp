@@ -1030,18 +1030,39 @@ TEST(InvokeParser, AReferenceCannotCreateASecondFifo) {
     void Send(tapa::ostream<int>& out) {}
     void Read(tapa::istream<int>& in) {}
     void Top() {
-      tapa::stream<int> q;
-      tapa::stream<int>& alias{q};
-      auto& same = static_cast<tapa::stream<int>&>(alias);
+      using Q = tapa::stream<int>;
+      Q q;
+      Q& alias{q};
+      auto& same = static_cast<Q&>(alias);
+      auto copy = true ? Q{same} : Q{};
       tapa::task()
           .invoke(Send, q)
           .invoke(Read, q)
-          .invoke(Send, same)
+          .invoke(Send, copy)
           .invoke(Read, alias);
     }
   )cpp");
   EXPECT_THAT(run.diags, MessageSubstrings("'q' produced more than once",
                                            "'q' consumed more than once"));
+}
+
+TEST(InvokeParser, AnUnknownHandleCannotCreateAFifo) {
+  // Both pairs used to wire up as independent FIFOs even when the
+  // helper and the run-time choice handed back the same queue.
+  const auto run = Analyze("stream_source", R"cpp(
+    using Q = tapa::stream<int>;
+    Q Copy(Q& q) { return q; }
+    void Send(tapa::ostream<int>& out) {}
+    void Read(tapa::istream<int>& in) {}
+    void Top(bool select) {
+      Q q, r;
+      auto a = Copy(q);
+      auto b = select ? q : r;
+      tapa::task().invoke(Send, a).invoke(Read, a).invoke(Send, b).invoke(Read, b);
+    }
+  )cpp");
+  ASSERT_THAT(run.diags, SizeIs(4));
+  EXPECT_THAT(run.diags, Each(HasSubstr("cannot determine which stream")));
 }
 
 TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
@@ -1051,7 +1072,7 @@ TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {
     extern tapa::istreams<int, 2>& q;
     void Read(tapa::istream<int>& in) {}
     void Top(tapa::istreams<int, 2>& q) {
-      auto copy = q;
+      auto copy = true ? q : ::q;
       tapa::task().invoke(Read, ::q[1]).invoke(Read, q).invoke(Read, copy);
     }
   )cpp");

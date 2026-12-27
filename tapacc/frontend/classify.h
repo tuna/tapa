@@ -89,8 +89,8 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
 // A stream port has no local storage.
 int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind);
 
-// A named argument or an explicit channel subscript. A subscript can be
-// dynamic or invalid, in which case it selects no fixed index.
+// An argument or a stream handle's source. An unresolved handle has no
+// declaration. A dynamic or invalid subscript has no fixed index.
 struct NamedSource {
   const clang::ValueDecl* decl;
   TapaKind kind;
@@ -101,8 +101,9 @@ struct NamedSource {
 // Sequences and stream references follow the same C++ forwarding forms.
 const clang::Expr* Referent(const clang::Expr* expr,
                             const clang::ASTContext& ctx);
-// Supply the context to trace a reference initializer or a close. An
-// invoke argument itself must still name a declaration or a channel.
+// Supply the context to trace handle initializers or closes. A constructor
+// that creates storage has no source. An invoke argument itself must
+// still name a declaration or a channel.
 std::optional<NamedSource> GetNamedSource(
     const clang::Expr* expr, const clang::ASTContext* ctx = nullptr);
 

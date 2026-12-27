@@ -58,14 +58,11 @@ bool FitsIn64Bits(const clang::Expr::EvalResult& result) {
                             : value.getActiveBits() <= 64;
 }
 
-// An initialized handle can alias an existing channel. A parameter always
-// refers to the caller's endpoint, even if it has a default argument.
+// A parameter or a fresh constructor supplies its own endpoint. Every
+// other initializer must resolve to an existing channel when used.
 std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
   if (llvm::isa<clang::ParmVarDecl>(var)) return std::nullopt;
-  const auto* ctx =
-      var->getType()->isReferenceType() ? &var->getASTContext() : nullptr;
-  auto source = GetNamedSource(var->getInit(), ctx);
-  return source && IsStream(source->kind) ? source : std::nullopt;
+  return GetNamedSource(var->getInit(), &var->getASTContext());
 }
 
 constexpr InvokeArguments::Error kIndexedMmap{
@@ -84,6 +81,9 @@ constexpr InvokeArguments::Error kInvalidUtf8{
 constexpr InvokeArguments::Error kNoStream{
     "a stream argument must name a port of the parent task "
     "or a channel declared in its body"};
+constexpr InvokeArguments::Error kOpaqueStream{
+    "cannot determine which stream this handle names; construct a channel "
+    "directly in the parent task or select a known stream at compile time"};
 constexpr InvokeArguments::Error kUnbound{
     "cannot bind a %0 here; each invoke argument after the task must "
     "be a stream or mmap channel, a scalar naming a parent task "
@@ -185,6 +185,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
       binding.lane = source->index;
     }
     if (!stream) break;
+    if (!source->decl) return &kOpaqueStream;
+    if (!IsStream(source->kind)) return &kNoStream;
     const auto* var = llvm::dyn_cast<clang::VarDecl>(source->decl);
     if (!var || var->getDeclContext() != caller || var->hasExternalStorage())
       return &kNoStream;

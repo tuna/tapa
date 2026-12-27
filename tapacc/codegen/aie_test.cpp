@@ -944,8 +944,11 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
          })cpp"},
       {"copied_alias_eot", R"cpp(
          void Finish(tapa::ostream<float> out) {
+           using View = tapa::ostream<float>;
+           tapa::stream<float> spare;
            auto copy = out;
-           copy.close();
+           auto selected = true ? View{copy} : View{spare};
+           selected.close();
          }
          void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
            Finish(out);

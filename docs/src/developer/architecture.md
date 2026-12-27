@@ -654,11 +654,14 @@ expanding replicas. Empty names and host-only executables can shift
 positions between translation units. Replay borrows the owner's expressions
 for type checks and diagnostics. A whole `mmaps` preserves its region
 indices, while a single memory port takes the next region. The parser
-tracks accesses by parameter position or local handle name. Stream arrays
-advance independently for readers and writers. A reference shares its
-source's cursor, and a copied handle advances its own. An `async_mmap`
-can pass to only one child port. Each local FIFO has a link to its
-declaration for diagnostics until the parser checks its endpoints.
+tracks accesses by parameter position or local handle name. Only direct
+stream construction creates local storage. The parser traces copies and
+references through statically selected operands and diagnoses unresolved
+handles at the invoke. Stream arrays advance independently for readers
+and writers. A reference shares its source's cursor, and a copied handle
+advances its own. An `async_mmap` can pass to only one child port. Each
+local FIFO has a link to its declaration for diagnostics until the parser
+checks its endpoints.
 
 For each `tapa::seq` argument the index records the first position and
 the number of uses of that object per replica. This keeps large repeats

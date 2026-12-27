@@ -230,10 +230,17 @@ depth can differ. `streams::length`, `istreams::length` and
 members in upper-level tasks. HLS and AI Engine kernels do not expose
 them.
 
-A direct C++ reference to a stream names the same FIFO. For example, after
-`tapa::stream<int>& alias{q}`, calls using `alias` and `q` together must
-still have a single writer and a single reader. A reference to an array of
-streams also shares its position when successive calls take one lane each.
+A reference or a copied handle names the same FIFO. After
+`tapa::stream<int>& alias{q}` or `auto copy = q`, all calls using these
+names together must still have a single writer and a single reader. A
+reference to an array of streams also shares its position when successive
+calls take one lane each.
+
+Construct channels directly in the upper task. For each handle passed to
+a child, `tapa analyze` must be able to trace the initializer to a channel
+or parent port. A compile-time choice such as `auto copy = true ? q : r`
+names `q`. A runtime choice or a helper returning a stream handle cannot
+supply a child argument.
 
 ```cpp
 template <typename T, uint64_t Depth = 2>

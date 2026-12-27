@@ -145,7 +145,7 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
   if (!expr) return std::nullopt;
   const auto operand = [ctx](const clang::Expr* arg) {
     arg = arg->IgnoreParenImpCasts();
-    return ctx && arg->isGLValue() ? Referent(arg, *ctx) : arg;
+    return ctx ? Referent(arg, *ctx) : arg;
   };
   expr = operand(expr);
   const bool temporary = expr->isPRValue();
@@ -154,22 +154,34 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
   if (!llvm::isa<clang::DeclRefExpr, clang::CXXOperatorCallExpr>(expr) &&
       !expr->getType().isNull() &&
       IsStream(ClassifyTapaType(expr->getType()))) {
-    expr = operand(expr->IgnoreUnlessSpelledInSource());
-    if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
-        copy && copy->getConstructor()->isCopyOrMoveConstructor())
-      expr = operand(copy->getArg(0));
+    if (!ctx) expr = operand(expr->IgnoreUnlessSpelledInSource());
+    while (true) {
+      if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr)) {
+        if (!copy->getConstructor()->isCopyOrMoveConstructor())
+          return std::nullopt;
+        expr = operand(copy->getArg(0));
+        continue;
+      }
+      const auto* selected = ctx ? SelectedOperand(expr, *ctx) : nullptr;
+      if (!selected) break;
+      expr = operand(selected);
+    }
   }
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
     const auto* decl = ref->getDecl();
     const auto kind = ClassifyTapaType(decl->getType());
     return NamedSource{decl, kind, false, temporary && IsChannelArray(kind)};
   }
+  // An unrecognized handle initializer must not create a second queue.
+  std::optional<NamedSource> unresolved;
+  if (ctx && !llvm::isa<clang::InitListExpr>(expr))
+    unresolved = NamedSource{nullptr, TapaKind::kNotTapa};
   const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
   if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)
-    return std::nullopt;
+    return unresolved;
   const auto* array = operand(op->getArg(0));
   const auto kind = ClassifyTapaType(array->getType());
-  if (!IsChannelArray(kind)) return std::nullopt;
+  if (!IsChannelArray(kind)) return unresolved;
   NamedSource element{nullptr, kind, true};
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(array)) {
     element.decl = ref->getDecl();
