@@ -2,4 +2,8 @@
 /quickstart /docs/start/first-run/ 302
 /docs/:section/:page.html /docs/:section/:page/ 301
 /en/latest/:section/:page.html /docs/:section/:page/ 301
+/en/main/:section/:page.html /docs/:section/:page/ 301
+/en/latest/index.html /docs/ 301
+/en/main/index.html /docs/ 301
 /en/latest/ /docs/ 301
+/en/main/ /docs/ 301

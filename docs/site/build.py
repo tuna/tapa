@@ -4,17 +4,19 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import tarfile
 import tempfile
+import tomllib
 from datetime import date
 from pathlib import Path
 from urllib.request import urlopen
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
-from manual import colorize, render_manual
+from manual import colorize, public_link, render_manual
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -50,6 +52,9 @@ class Site:
         if template != "404":
             self.pages.append(ORIGIN + canonical)
         base = "../" * path.count("/") or "./"
+        if self.rtd and template == "404":
+            # An unknown path can be any number of directories deep.
+            base = f"/en/{os.environ.get('READTHEDOCS_VERSION', 'latest')}/"
         html = self.env.get_template(template + ".html").render(
             canonical=canonical,
             page=template,
@@ -183,15 +188,21 @@ def build_site(site, book):
         description="Read the papers behind TAPA and explore published FPGA designs, "
         "benchmarks and their original source code.",
     )
-    site.page(
-        "404",
-        "404.html",
-        canonical="/404",
-        title="Page not found",
-        description="Find a TAPA manual page, example or release.",
-    )
-    for name in ("_headers", "_redirects", "robots.txt"):
+    for name in ("_headers", "robots.txt"):
         shutil.copy(HERE / name, site.output / name)
+
+
+def redirects(site):
+    """Apply mdBook's legacy chapter mappings before the catch-all rules."""
+    config = tomllib.loads((ROOT / "docs/book.toml").read_text())
+    rules = []
+    for old, target in config["output"]["html"]["redirect"].items():
+        dest = public_link(old, target)
+        if ORIGIN + dest.split("#")[0] not in site.pages:
+            raise ValueError(f"Missing redirect destination for {old}: {dest}")
+        for prefix in ("/docs", "/en/latest", "/en/main"):
+            rules.append(f"{prefix}{old} {dest} 301\n")
+    site.write("_redirects", "".join(rules) + (HERE / "_redirects").read_text())
 
 
 def sitemap(site):
@@ -217,7 +228,15 @@ def build(book, rtd):
         for folder in ("figures", "tutorials/code"):
             shutil.copytree(book / folder, output / "docs" / folder)
     count = render_manual(book, site)
+    site.page(
+        "404",
+        "404.html",
+        canonical="/404",
+        title="Page not found",
+        description="Find a TAPA manual page, example or release.",
+    )
     if not rtd:
+        redirects(site)
         sitemap(site)
     print(f"Built {count} chapters in {output}")
 

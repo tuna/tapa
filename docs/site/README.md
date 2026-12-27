@@ -72,6 +72,13 @@ code and builds the local search index. Preserve established chapter paths
 and heading IDs when editing pages. Use a separate anchor for a retired
 heading if the new heading generates a different ID.
 
+The `[output.html.redirect]` table in `docs/book.toml` maps old Sphinx
+addresses to the current chapters. Use a relative target so the link
+stays in the same Read the Docs version. The public build converts the
+same mappings to Cloudflare redirects. Check both the old
+[installation page](https://tapa.rtfd.io/en/latest/user/installation.html)
+and a [reference page](https://tapa.build/en/main/ref/api.html).
+
 The first table in `docs/src/tutorials/examples-catalog.md` supplies the
 small design names, descriptions and commands. The public build includes
 each kernel, host, header, license and the extra files listed in

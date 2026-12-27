@@ -5,9 +5,37 @@ language = "en"
 src = "src"
 
 [output.html]
-site-url = "/tapa/"
+site-url = "/"
 git-repository-url = "https://github.com/tuna/tapa"
 edit-url-template = "https://github.com/tuna/tapa/edit/main/docs/{path}"
+
+# Links from the Sphinx manual. Relative targets keep the Read the Docs version.
+[output.html.redirect]
+"/user/intro.html" = "../concepts/programming-model.html"
+"/user/installation.html" = "../start/installation.html"
+"/user/getting_started.html" = "../start/first-run.html"
+"/user/cosim.html" = "../howto/fast-cosim.html"
+"/user/vitis.html" = "../howto/build-and-run.html"
+"/user/tasks.html" = "../concepts/tasks.html"
+"/user/data.html" = "../concepts/streams.html"
+"/user/visualizer.html" = "../start/first-run.html#inspect-the-graph"
+"/user/remote.html" = "../howto/remote-execution.html"
+"/user/advanced_synth.html" = "../reference/cli.html#tapa-synth"
+"/user/cheatsheet.html" = "../reference/cheatsheet.html"
+"/user/faq.html" = "../troubleshoot/common-errors.html"
+"/tutorial/async_mmap.html" = "../tutorials/lab-02-async-mmap.html"
+"/tutorial/migrate_from_vitis_hls.html" = "../tutorials/lab-03-vitis-hls.html"
+"/tutorial/debug_tips.html" = "../start/first-debug.html"
+"/tutorial/mini_example.html" = "../tutorials/examples-catalog.html#small-examples"
+"/tutorial/realworld_example.html" = "../tutorials/examples-catalog.html#full-scale-benchmarks"
+"/tutorial/custom_rtl.html" = "../tutorials/lab-04-custom-rtl.html"
+"/tutorial/floorplan_dse_compile.html" = "../howto/floorplan.html#explore-plans-with---dse"
+"/ref/api.html" = "../reference/api.html"
+"/ref/output_file_organization.html" = "../reference/output-files.html"
+"/dev/build.html" = "../developer/build.html"
+"/dev/development.html" = "../developer/development.html"
+"/dev/contributing.html" = "../developer/contributing.html"
+"/dev/release.html" = "../developer/release.html"
 
 [preprocessor.admonish]
 command = "mdbook-admonish"

@@ -206,7 +206,7 @@ function showResults() {
     .replace(/^(--[\w-]+)=.*$/, "$1")) || raw.toLowerCase();
   results.replaceChildren();
   const root = search.dataset.root;
-  const rtd = !root.startsWith("/");
+  const rtd = root !== "/docs/";
   function url(path) {
     return root + (rtd ? path : path.replace("index.html", "").replace(".html", "/"));
   }
