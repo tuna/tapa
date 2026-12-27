@@ -522,7 +522,9 @@ precedes each beat that ends on an element boundary. For a 512-bit element
 on a 64-bit PLIO this marks every eighth beat. When the width converter
 puts an element boundary inside a beat, the file can mark only the
 boundaries that coincide with line ends. TAPA ignores `TLAST` when reading
-simulator output, just as the [PL adapter](#plio-beats) does.
+simulator output, just as the [PL adapter](#plio-beats) does. For both
+simulators, TAPA reads signed or unsigned decimal words. An output word
+outside both 32-bit ranges is an error.
 
 `--aie-sim aiesim` builds the graph for the cycle-approximate `aiesimulator`
 instead, with `aiecompiler --target=hw` as for hardware, which needs the AI

@@ -97,8 +97,17 @@ pub fn read_output(
             }
             count = count.saturating_add(1);
         } else if fields.peek() != Some(&"TLAST") {
-            for value in fields.filter_map(|field| field.parse::<i64>().ok()) {
-                if words.contains(&value) && !emit(value as u32) {
+            for field in fields {
+                let Some(value) = field.parse::<i64>().ok().filter(|v| words.contains(v)) else {
+                    // Ignore annotations, but never discard a decimal data word.
+                    let digits = field.strip_prefix(['-', '+']).unwrap_or(field);
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        continue;
+                    }
+                    let msg = format!("{}: {field} is not a 32-bit word", path.display());
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+                };
+                if !emit(value as u32) {
                     return Ok(String::new());
                 }
             }
@@ -136,18 +145,21 @@ pub fn compare_output(
     };
     let timing = read_output(path, || true, compare)?;
     let mut line = format!("{count} of {} words{timing}", want.len());
-    let index = mismatch
-        .map(|(i, _)| i)
-        .or_else(|| (count < want.len()).then_some(count));
-    if let Some((i, got)) = mismatch.filter(|&(i, _)| i < want.len()) {
-        let _ = write!(
-            line,
-            ", first mismatch at word {i}: got {got}, expected {}",
-            want[i]
-        );
-    } else if let Some(i) = index {
-        let _ = write!(line, ", unexpected data at word {i}");
-    }
+    let index = if let Some((i, got)) = mismatch {
+        let _ = match want.get(i) {
+            Some(expected) => write!(
+                line,
+                ", first mismatch at word {i}: got {got}, expected {expected}"
+            ),
+            None => write!(line, ", unexpected data at word {i}"),
+        };
+        Some(i)
+    } else if count < want.len() {
+        let _ = write!(line, ", missing data at word {count}");
+        Some(count)
+    } else {
+        None
+    };
     Ok((line, index))
 }
 
@@ -220,10 +232,11 @@ mod tests {
             std::fs::write(&file, words).unwrap();
             let (line, index) = compare_output(&file, want, transfer.try_into().unwrap()).unwrap();
             assert_eq!(index, mismatch, "{line}");
+            line
         };
         let pair = &[1, 2];
         check(pair, pair, 1, None);
-        check(&[1], pair, 1, Some(1));
+        assert!(check(&[1], pair, 1, Some(1)).contains("missing data at word 1"));
         check(&[1, 3], pair, 1, Some(1));
         check(&[1, 2, 1, 2], pair, 1, Some(2));
         check(&[9], &[], 1, Some(0));
@@ -235,5 +248,13 @@ mod tests {
         // Only part of the final transfer reached the last beat.
         check(&[1, 2, 0, 0, 0, 0, 0, 0], pair, 12, None);
         check(&[1, 2, 0, 9, 0, 0, 0, 0], pair, 12, Some(3));
+
+        // Dropping an out-of-range word would make this replay look exact.
+        for invalid in ["4294967296", "-2147483649", "18446744073709551616"] {
+            std::fs::write(&file, format!("1 {invalid} 2")).unwrap();
+            let error = compare_output(&file, pair, NonZeroU32::MIN).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(invalid));
+        }
     }
 }
