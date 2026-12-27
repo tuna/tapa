@@ -376,6 +376,56 @@ mod tests {
     }
 
     #[test]
+    fn aie_wrappers_keep_rewritten_sources_distinct_from_build_outputs() {
+        use crate::aie::{compile_job, prepare};
+        use tapa_xilinx::tools::aie::{graph::SimMain, AieDevice, AieTarget};
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let tree = work.join(crate::tapacc::REWRITTEN_DIR);
+        fs_err::create_dir_all(tree.join("kernels")).unwrap();
+        let output = dir.path().join("other/deep/sim");
+        let mut state = aie_work_state();
+        let partition = crate::aie::partition(&state).unwrap().unwrap();
+        let graph = &mut state.graph;
+        let mut build = |src: &str, target: &Path| {
+            graph.tasks.get_mut("Add").unwrap().srcs = vec![src.into()];
+            fs_err::write(tree.join(src), src).unwrap();
+            let device = AieDevice::Part(AIE_PART.into());
+            let target = crate::util::utf8(target);
+            let mut job = compile_job(target, AieTarget::X86sim, device, None);
+            let sim = Some(SimMain::default());
+            prepare(&work, graph, &partition, &[], &mut job, sim)
+        };
+        for src in ["graph.cpp", "Add_0.cc", "kernels/Add_0.cc"] {
+            build(src, &output).unwrap();
+            let wrappers = output.join("kernels");
+            let wrapper = fs_err::read_to_string(wrappers.join("Add_0.cc")).unwrap();
+            let include = wrapper
+                .lines()
+                .find_map(|line| line.strip_prefix("#include \"")?.strip_suffix('"'))
+                .unwrap();
+            assert!(
+                Path::new(include).is_relative(),
+                "must relocate with the remote build"
+            );
+            assert_eq!(fs_err::read_to_string(wrappers.join(include)).unwrap(), src);
+        }
+
+        fs_err::write(work.join(crate::aie::BUILD_MARKER), []).unwrap();
+        let error = build("graph.cpp", &work).expect_err("source inside old package");
+        assert!(error.to_string().contains("would delete rewritten source"));
+        assert!(tree.join("graph.cpp").is_file());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&output, tree.join("linked")).unwrap();
+            build("linked/task.cpp", &output).expect_err("source through an alias");
+            assert!(output.join("task.cpp").is_file());
+        }
+    }
+
+    #[test]
     fn aie_only_conflicts_with_skip_aie() {
         let error = SynthArgs::try_parse_from(["synth", "--aie-only", "--skip-aie"])
             .expect_err("conflicting one-sided builds");

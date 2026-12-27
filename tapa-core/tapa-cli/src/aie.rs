@@ -88,6 +88,11 @@ fn kernel_sources(
                 "AI Engine kernel `{name}` needs one source in `srcs`, rerun `tapa analyze`"
             )));
         };
+        if !crate::util::is_tree_relative(tu) {
+            return Err(CliError::Codegen(format!(
+                "source `{tu}` for AI Engine kernel `{name}` must be relative to the rewritten tree"
+            )));
+        }
         if !crate::util::source_path(tree.as_std_path(), tu, &mut path).is_file() {
             return Err(CliError::Codegen(format!(
                 "missing rewritten source `{tu}` for AI Engine kernel `{name}`"
@@ -102,6 +107,33 @@ fn kernel_sources(
         );
     }
     Ok(sources)
+}
+
+/// Vitis searches its graph directory before user include paths. Name the
+/// rewritten tree directly from each wrapper in `kernels/`. The remote runner
+/// mirrors both absolute paths, so their relative path is the same there.
+fn kernel_include_root(tree: &Utf8Path, dir: &mut Utf8PathBuf) -> Result<Utf8PathBuf> {
+    // The build replaces the output itself. Resolve only its parent, including
+    // symlinks, so local directory traversal agrees with the uploaded layout.
+    let absolute = crate::util::utf8(std::path::absolute(dir.as_std_path())?);
+    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(CliError::InvalidArg(format!(
+            "expected a named AI Engine build directory, got `{dir}`"
+        )));
+    };
+    fs::create_dir_all(parent)?;
+    *dir = parent.canonicalize_utf8()?.join(name);
+
+    let mut relative = Utf8PathBuf::from("..");
+    for ancestor in dir.ancestors() {
+        if let Ok(suffix) = tree.strip_prefix(ancestor) {
+            return Ok(relative.join(suffix));
+        }
+        relative.push("..");
+    }
+    Err(CliError::Codegen(format!(
+        "cannot reference `{tree}` from `{dir}`"
+    )))
 }
 
 /// Recreate the physical kernel and the partition that defines its ports.
@@ -180,8 +212,23 @@ pub fn prepare(
     sim: Option<SimMain>,
 ) -> Result<Vec<ScalarArg>> {
     let tree = crate::util::utf8(work_dir.join(crate::tapacc::REWRITTEN_DIR));
+    let mut sources = kernel_sources(&tree, graph, partition)?;
+    let tree = tree.canonicalize_utf8()?;
+    let root = kernel_include_root(&tree, &mut job.graph_dir)?;
+    for source in sources.values_mut() {
+        let path = tree.join(&source.tu);
+        // The rebuild can remove either the include path or a symlink's target.
+        if path.starts_with(&job.graph_dir) || path.canonicalize_utf8()?.starts_with(&job.graph_dir)
+        {
+            return Err(CliError::InvalidArg(format!(
+                "replacing `{}` would delete rewritten source `{path}`",
+                job.graph_dir
+            )));
+        }
+        source.tu = root.join(&source.tu).into_string();
+    }
     let options = GraphOptions {
-        sources: kernel_sources(&tree, graph, partition)?,
+        sources,
         rtp_args: args
             .iter()
             .filter(|(_, port)| port.cat.is_scalar())

@@ -673,6 +673,12 @@ system include keeps its macro operand because another expansion may
 select a different header. System lookups through `#include_next` keep
 their spelling because the search may start past the mirror root.
 
+AI Engine kernel wrappers include each task's translation unit by its
+relative path from `kernels/` to the rewritten tree. This keeps a source
+named `graph.cpp` or `kernels/<instance>.cc` distinct from the generated
+files. Remote builds mirror both directories with the same relative layout.
+A build fails before replacing a directory that contains a selected source.
+
 HLS and AI Engine search the mirror root before the sorted external
 include directories.
 If a bare angle include would find another header first, the rewriter

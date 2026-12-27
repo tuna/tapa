@@ -27,6 +27,13 @@ pub fn parse_clock_period(value: &str) -> Result<ClockPeriod, tapa_ir::clock::Cl
     ClockPeriod::from_nanoseconds_str(value)?.require_target()
 }
 
+/// A source key names a path within the rewritten tree.
+pub fn is_tree_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !Path::new(path).is_absolute()
+        && !path.split(['/', '\\']).any(|component| component == "..")
+}
+
 /// Reuse path storage across a manifest, including nested paths.
 pub fn source_path<'a>(tree: &Path, key: &str, path: &'a mut PathBuf) -> &'a Path {
     tree.clone_into(path);

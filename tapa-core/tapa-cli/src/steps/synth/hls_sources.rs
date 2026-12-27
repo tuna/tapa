@@ -14,7 +14,7 @@ use camino::Utf8PathBuf;
 use tapa_ir::{Design, Task, TaskLevel};
 
 use crate::error::{CliError, Result};
-use crate::util::source_path;
+use crate::util::{is_tree_relative, source_path};
 
 /// Argument names that Vitis HLS treats as reserved keywords. Using one
 /// of these as a port name produces inconsistent AXI/interface naming
@@ -166,12 +166,6 @@ fn manifest_keys(contents: &str) -> std::result::Result<BTreeSet<&str>, String> 
         }
     }
     Ok(owned)
-}
-
-fn is_tree_relative(path: &str) -> bool {
-    !path.is_empty()
-        && !Path::new(path).is_absolute()
-        && !path.split(['/', '\\']).any(|component| component == "..")
 }
 
 fn is_identifier_byte(b: u8) -> bool {
