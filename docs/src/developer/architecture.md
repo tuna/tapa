@@ -156,8 +156,11 @@ Each call to `tapa_codegen::render_rtl` resolves physical pins once per
 original module. Temporary custom RTL shells take part in that render and
 leave the prepared HLS headers untouched. When a task graph omits a
 port, its RTL header can supply the pins. Each argument must agree with
-every declared endpoint. Forwarded streams preserve direction and
-element width. Use the shared `Interfaces` index for memory connections
+the kind of every declared endpoint. Forwarded streams preserve direction
+and element width. Source graphs require equal widths for named scalars.
+The lower-level RTL API also accepts scalar registers of different widths
+and sizes the value at each destination. Use the shared `Interfaces`
+index for memory connections
 and direct AXI interfaces.
 `Interfaces::connections` borrows logical argument names and child port
 bindings from the graph. Each connection exposes `bus_width`, `id_width`,

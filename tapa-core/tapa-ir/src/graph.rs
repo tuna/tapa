@@ -768,6 +768,7 @@ fn bound_lanes(port: &Port, edges: &[ForwardedPort<'_>]) -> Option<Vec<u32>> {
 impl<'g> PortDeclarations<'g> {
     /// Check the logical declarations available before connecting RTL pins.
     /// A partial graph can leave a port to be inferred from its module.
+    /// Direct RTL callers can size a scalar at its destination register.
     ///
     /// # Errors
     /// Reports a binding that conflicts with a declared interface.
@@ -830,7 +831,7 @@ impl<'g> PortBinding<'g> {
         owner: &str,
         fifo: Option<&InterconnectDefinition>,
         ports: &PortDeclarations<'g>,
-        require_ports: bool,
+        source_graph: bool,
     ) -> Result<(), ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
@@ -840,14 +841,14 @@ impl<'g> PortBinding<'g> {
         let bound = match &arg.arg {
             ArgSource::Name(name) => name,
             ArgSource::Literal(value) => {
-                return self.constant_port(value, require_ports).map_err(schema)
+                return self.constant_port(value, source_graph).map_err(schema)
             }
         };
         let error = |problem| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
         let kind = arg.cat.as_str();
         let shape = |p: &Port| (p.width, p.chan_count, p.chan_size);
         let problem = match (self.port, self.parent_port, fifo) {
-            (None, ..) if require_ports => format!("`{child}` declares no port `{name}`"),
+            (None, ..) if source_graph => format!("`{child}` declares no port `{name}`"),
             (Some(port), ..) if port.stream_channels().is_some() && port.name == name => {
                 format!("stream array `{child}.{name}` requires an explicit lane index")
             }
@@ -867,9 +868,12 @@ impl<'g> PortBinding<'g> {
                 "a `{kind}` argument cannot bind the `{}` parent port `{owner}.{bound}`",
                 parent.cat.as_str()
             ),
-            // A named scalar forwards its bits. Only literals are converted
-            // to the child's width by the frontend.
-            (Some(port), Some(parent), _) if port.cat.is_scalar() && port.width != parent.width => {
+            // Source bindings preserve the scalar's bits. The lower-level
+            // RTL API also models controllers with different register widths.
+            (Some(port), Some(parent), _) if port.cat.is_scalar() => {
+                if !source_graph || port.width == parent.width {
+                    return Ok(());
+                }
                 format!(
                     "the scalar port `{child}.{name}` is {} bits wide, \
                      but the parent scalar port `{owner}.{bound}` is {} bits wide",
@@ -899,7 +903,7 @@ impl<'g> PortBinding<'g> {
                     port.width, parent.width
                 )
             }
-            (_, None, None) if require_ports => {
+            (_, None, None) if source_graph => {
                 format!("`{owner}` declares no port or FIFO `{bound}`")
             }
             (_, None, Some(_)) if !arg.cat.is_stream() => {
@@ -924,7 +928,7 @@ impl<'g> PortBinding<'g> {
     }
 
     // A constant always names a scalar declaration exactly.
-    fn constant_port(self, value: &WireValue, require_ports: bool) -> Result<(), String> {
+    fn constant_port(self, value: &WireValue, source_graph: bool) -> Result<(), String> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let kind = arg.cat.as_str();
         let problem = match self.port.filter(|p| p.name == name) {
@@ -934,7 +938,7 @@ impl<'g> PortBinding<'g> {
             _ if !arg.cat.is_scalar() => format!(
                 "constant {value} bound to a `{kind}` port; only scalar ports take constants"
             ),
-            None if !require_ports && self.port.is_none() => return Ok(()),
+            None if !source_graph && self.port.is_none() => return Ok(()),
             None => format!("constant {value} has no declared child port `{child}.{name}`"),
             Some(port) if !port.cat.is_scalar() => format!(
                 "constant {value} bound to a declared `{}` port; only scalar \
