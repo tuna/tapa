@@ -123,6 +123,24 @@ struct BufferRecorder {
   }
 };
 
+TEST(MmapAccessorTest, ReadOnlyViewsDoNotRequestReadback) {
+  std::array<std::array<int, 4>, 2> buffers{};
+  mmap<const int> first(buffers[0]);
+  auto last = read_only_mmaps<int, 2>(buffers).slice<1, 1>();
+  static_assert(std::is_same_v<decltype(last), read_only_mmaps<int, 1>>);
+  BufferRecorder instance;
+  int index = 0;
+  internal::accessor<mmap<const int>, decltype(first)&>::access(instance, index,
+                                                                first);
+  internal::accessor<mmaps<int, 1>, decltype(last)>::access(instance, index,
+                                                            last);
+  ASSERT_EQ(instance.buffers.size(), 2u);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(instance.buffers[i].access, BufferAccess::ReadOnly);
+    EXPECT_EQ(instance.buffers[i].ptr, buffers[i].data());
+  }
+}
+
 TEST(MmapAccessorTest, OversizedViewCannotWrapToASmallTransfer) {
   uint32_t word = 0;
   mmap<uint32_t> region(&word,

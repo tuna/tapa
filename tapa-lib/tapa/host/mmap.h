@@ -340,6 +340,10 @@ hmap<T, chan_count, chan_size>::hmap(const mmap<T>& mem) : mmap<T>(mem) {
     using mmaps<T, S>::mmaps;                                       \
     tag##_mmaps(mmaps<T, S> base) : mmaps<T, S>(std::move(base)) {} \
     static constexpr auto access_mode = BufferAccess::mode;         \
+    template <uint64_t Offset, uint64_t Count>                      \
+    tag##_mmaps<T, Count> slice() const {                           \
+      return mmaps<T, S>::template slice<Offset, Count>();          \
+    }                                                               \
     template <uint64_t N>                                           \
     auto vectorized() const {                                       \
       return reinterpret<internal::mmap_vector<T, N>>();            \
@@ -386,29 +390,27 @@ struct accessor<async_mmap<T>&, mmap<T>&> {
   }
 };
 
-// Let mmap's ordinary conversion rules add const after selecting a region.
-template <typename T, typename U, uint64_t S>
-struct accessor<mmap<T>, mmaps<U, S>&> {
-  static mmap<T> access(mmaps<U, S>& arg) { return arg.access(); }
-};
-
-template <typename T, uint64_t S>
-struct accessor<async_mmap<T>&, mmaps<T, S>&> {
+// A slice retains its transfer tag but selects regions like its base.
+template <typename T, template <typename, uint64_t> class Array, uint64_t S>
+struct accessor<async_mmap<T>&, Array<T, S>&> {
   static async_mmap<T> access(mmaps<T, S>& arg) {
     auto handle = arg.access();
     return accessor<async_mmap<T>&, mmap<T>&>::access(handle);
   }
 };
 
-// Direction is a property of the argument, independently of the formal
-// port shape. A named untagged handle permits reads and writes.
+// Direction follows the actual buffer. A named untagged handle permits
+// readback only when its elements are writable.
 template <typename Arg>
 inline constexpr BufferAccess buffer_access = std::decay_t<Arg>::access_mode;
 template <typename T>
-inline constexpr BufferAccess buffer_access<mmap<T>&> = BufferAccess::ReadWrite;
+inline constexpr BufferAccess buffer_access<mmap<T>&> =
+    std::is_const_v<T> ? BufferAccess::ReadOnly : BufferAccess::ReadWrite;
 template <typename T, uint64_t S>
 inline constexpr BufferAccess buffer_access<mmaps<T, S>&> =
-    BufferAccess::ReadWrite;
+    buffer_access<mmap<T>&>;
+template <typename T>
+inline constexpr BufferAccess buffer_access<const T&> = buffer_access<T&>;
 
 // Borrow even a temporary wrapper. A hybrid run records its software body
 // after setting FPGA arguments and still needs the original array of views.
@@ -419,16 +421,18 @@ struct accessor<mmap<T>, Arg> {
                 "placeholder_mmap/read_only_mmap/write_only_mmap/"
                 "read_write_mmap in tapa::invoke");
 
-  static mmap<T> access(const Arg& arg) {
-    // An upper task can forward its async memory to a synchronous child.
-    if constexpr (is_async_mmap<std::decay_t<Arg>>)
-      return arg.buffer_;
-    else
-      return arg;
+  static mmap<T> access(mmap<T> arg) { return arg; }
+  template <typename U, uint64_t S>
+  static mmap<T> access(mmaps<U, S>& arg) {
+    return arg.access();
   }
+  template <typename U>
+  static mmap<T> access(const async_mmap<U>& arg) {
+    return arg.buffer_;
+  }
+
   template <typename Instance>
-  static void access(Instance& instance, int& idx, const Arg& arg) {
-    const auto mem = access(arg);
+  static void access(Instance& instance, int& idx, mmap<T> mem) {
     instance.SetBufferArg(idx, mem.get(), byte_count<T>(mem.size()),
                           buffer_access<Arg>);
     ++idx;

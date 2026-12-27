@@ -61,7 +61,12 @@ with each buffer and therefore which transfers the runtime performs:
 
 The kernel task still receives a plain `mmap<T>` or `mmaps<T, N>` parameter.
 These wrappers control runtime transfers; they do not add C++ access
-restrictions beyond the element type's constness.
+restrictions beyond the element type's constness. Host views produced by
+`slice`, `vectorized` and `reinterpret` keep the wrapper's transfer mode.
+For named untagged `mmap` and `mmaps` arguments the runtime transfers data
+both ways for writable elements and only to the device for const elements.
+The element type of the actual buffer determines this default, even when
+the kernel parameter adds `const`.
 
 A buffer may be empty, as an empty `std::vector` is for a run over no
 elements. Every flow accepts it: on hardware and in SLASH simulation the
