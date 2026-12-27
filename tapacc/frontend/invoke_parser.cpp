@@ -125,8 +125,8 @@ std::pair<const clang::VarDecl*, int64_t> SequenceStart(
 bool CanBindChannel(const clang::ASTContext& ctx, TapaKind source,
                     clang::QualType actual, TapaKind target,
                     clang::QualType expected) {
-  if (IsMmapArray(target)) return ctx.hasSameUnqualifiedType(actual, expected);
   if (actual.isVolatileQualified()) return false;
+  if (IsMmapArray(target)) return ctx.hasSameUnqualifiedType(actual, expected);
   const auto from = TemplateArgType(ElementArgument(actual));
   const auto to = TemplateArgType(ElementArgument(expected));
   if (from.isNull() || to.isNull()) return false;
@@ -149,12 +149,17 @@ bool CanBindChannel(const clang::ASTContext& ctx, TapaKind source,
     return IsChannelArray(source) ? !actual.isConstQualified()
                                   : !IsStreamArrayPort(target);
   }
-  // A plain mmap view can add const. An mmaps cursor and async channels
-  // need a mutable handle, and hmap has no async accessor.
   if (!IsMmapInterface(source)) return false;
-  if (IsAsyncMmap(target))
-    return source != TapaKind::kHmap && !actual.isConstQualified() &&
-           !to.isConstQualified() && !to.isVolatileQualified() && same;
+  if (IsAsyncMmap(target)) {
+    if (!same || expected.isVolatileQualified() || to.isConstQualified() ||
+        to.isVolatileQualified())
+      return false;
+    // A const reference can only forward existing channels. Creating
+    // channels from a plain view or the next region needs a mutable port.
+    if (expected.isConstQualified()) return IsAsyncMmap(source);
+    return source != TapaKind::kHmap && !actual.isConstQualified();
+  }
+  // A plain view can add const. Selecting a region advances the cursor.
   return (source != TapaKind::kMmaps || !actual.isConstQualified()) &&
          (same || ctx.hasSameType(from.withConst(), to));
 }

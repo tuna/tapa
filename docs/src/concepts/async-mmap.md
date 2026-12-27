@@ -148,8 +148,10 @@ elements without relying on how hardware or simulation groups them.
 
 ## Rules
 
-- `async_mmap<T>` must be passed **by reference** (`async_mmap<T>&`). Passing
-  by value is a compile error.
+- Pass `async_mmap<T>` **by reference**. A task takes `async_mmap<T>&` to
+  issue requests. A `const async_mmap<T>&` can only bind to an existing
+  `async_mmap<T>`. Passing by value or by `volatile` reference is a compile
+  error.
 - Each element of `async_mmap<T>` fills one AXI memory beat. The width
   of `T` must be a power of two from 8 to 1024 bits on the PL, or from
   32 to 1024 bits on the [AI Engine](../howto/aie.md#memory).

@@ -1202,15 +1202,21 @@ TEST(InvokeParser, MemoryRegionsKeepTheirElementTypeAndAccess) {
     void Copy(tapa::mmap<const Word> in, tapa::mmap<int> out) {}
     void Other(tapa::mmap<float> bits, tapa::mmap<long long> wide,
                tapa::async_mmap<Word>& async) {}
+    void Observe(const tapa::async_mmap<int>& mem) {}
     void Channels(tapa::async_mmap<const int>& read_only,
-                  tapa::async_mmap<volatile int>& mapped) {}
+                  tapa::async_mmap<volatile int>& mapped,
+                  const tapa::async_mmap<int>& view,
+                  volatile tapa::async_mmap<int>& handle,
+                  tapa::mmap<const volatile int> status) {
+      tapa::task().invoke(Observe, view);
+    }
     void Top(tapa::mmap<const int> src, tapa::mmap<Word> dst,
              tapa::mmaps<int, 2> regions, tapa::mmap<volatile int> io) {
       tapa::task()
           .invoke(Copy, dst, dst)
           .invoke(Copy, regions, src)
           .invoke(Other, dst, regions, src)
-          .invoke(Channels, src, io);
+          .invoke(Channels, src, io, dst, regions, io);
     }
   )cpp");
   EXPECT_THAT(run.diags,
@@ -1219,7 +1225,9 @@ TEST(InvokeParser, MemoryRegionsKeepTheirElementTypeAndAccess) {
                                 "cannot bind to task port 'wide'",
                                 "cannot bind to task port 'async'",
                                 "cannot bind to task port 'read_only'",
-                                "cannot bind to task port 'mapped'"));
+                                "cannot bind to task port 'mapped'",
+                                "cannot bind to task port 'view'",
+                                "cannot bind to task port 'handle'"));
 }
 
 TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
@@ -1228,17 +1236,26 @@ TEST(InvokeParser, AnUpperTaskTakesAWholeMemoryOfItsOwnType) {
     void Mid(tapa::mmaps<int, 2> ms) { tapa::task().invoke<0, 2>(Fill, ms); }
     void Map(tapa::hmap<int, 2, 1024> hm) { tapa::task().invoke(Fill, hm); }
     void Top(tapa::mmaps<int, 3> a, tapa::hmap<int, 2, 2048> h,
-             tapa::mmaps<int, 2> b) {
+             tapa::mmaps<int, 2> b, volatile tapa::mmaps<int, 2> banks,
+             volatile tapa::hmap<int, 2, 1024> split) {
       tapa::mmaps<int, 2> copy = b;
-      tapa::task().invoke(Mid, a).invoke(Map, h).invoke(Mid, copy).invoke(Mid, b);
+      tapa::task()
+          .invoke(Mid, a)
+          .invoke(Map, h)
+          .invoke(Mid, copy)
+          .invoke(Mid, b)
+          .invoke(Mid, banks)
+          .invoke(Map, split);
     }
   )cpp");
-  ASSERT_THAT(run.diags, MessageSubstrings(
-                             "'a' for task port 'ms' must name a parent task "
-                             "parameter of type 'tapa::mmaps<int, 2>'",
-                             "'h' for task port 'hm' must name a parent task "
-                             "parameter of type 'tapa::hmap<int, 2, 1024>'",
-                             "'copy' for task port 'ms'"))
+  ASSERT_THAT(run.diags,
+              MessageSubstrings(
+                  "'a' for task port 'ms' must name a parent task "
+                  "parameter of type 'tapa::mmaps<int, 2>'",
+                  "'h' for task port 'hm' must name a parent task "
+                  "parameter of type 'tapa::hmap<int, 2, 1024>'",
+                  "'copy' for task port 'ms'", "'banks' for task port 'ms'",
+                  "'split' for task port 'hm'"))
       << run.json;
 }
 

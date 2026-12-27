@@ -392,7 +392,9 @@ number of `U` elements and its address must satisfy `alignof(U)`.
 This is the host's class. In HLS a task's `tapa::mmap<T>` parameter is a
 plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
 arithmetic on it. A `const tapa::mmap<T>` fixes the address, like `T* const`.
-The elements remain writable unless `T` is const.
+The elements remain writable unless `T` is const. A synchronous view can
+have `volatile` elements. The handle passed to `task::invoke` must itself
+be non-volatile, including for `mmaps` and `hmap`.
 
 A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
 an `mmaps<T, N>` region or a host's writable wrapper, as `T*` converts to
@@ -406,11 +408,12 @@ even one with the same width.
 Decoupled memory access type. The kernel issues read/write requests and
 collects responses through five FIFO channels. These channels are the only
 way to access memory through this handle. It exposes no pointer, size or
-synchronous view. Task signatures take it **by reference**
-as `tapa::async_mmap<T>&`. Each element fills one AXI memory
-beat. The width of `T` must be a power of two from 8 to 1024 bits on the
-PL or 32 to 1024 bits on the AI Engine. `tapa analyze` rejects other
-widths. See [element sizing](../concepts/async-mmap.md#rules) for examples.
+synchronous view. Task signatures take it **by reference**, usually
+as `tapa::async_mmap<T>&`. A `const` reference can bind only to existing
+channels. Each element fills one AXI memory beat. The width of `T`
+must be a power of two from 8 to 1024 bits on the PL or 32 to 1024 bits
+on the AI Engine. `tapa analyze` rejects other widths.
+See [element sizing](../concepts/async-mmap.md#rules) for examples.
 
 See [async_mmap channels](#async_mmap-channels) below for channel details.
 
