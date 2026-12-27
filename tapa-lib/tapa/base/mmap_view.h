@@ -37,7 +37,7 @@ class mmap {
       : ptr_{other.data()}, size_{other.size()} {}
 
   /// Implicitly casts to a raw pointer.
-  operator T*() { return ptr_; }
+  operator T*() const { return ptr_; }
 
   mmap& operator++() {
     ++ptr_;

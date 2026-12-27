@@ -200,7 +200,7 @@ TEST(TapaSimTest, UpperTaskHandsItsMmapsToAnother) {
   EXPECT_EQ(second, (std::vector<int>{2, 20}));
 }
 
-void Double(tapa::mmap<const int> in, tapa::mmap<int> out) {
+void Double(const tapa::mmap<const int> in, const tapa::mmap<int> out) {
   out[0] = in[0] * 2;
 }
 

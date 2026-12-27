@@ -391,7 +391,10 @@ number of `U` elements and its address must satisfy `alignof(U)`.
 
 This is the host's class. In HLS a task's `tapa::mmap<T>` parameter is a
 plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
-arithmetic on it. A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
+arithmetic on it. A `const tapa::mmap<T>` fixes the address, like `T* const`.
+The elements remain writable unless `T` is const.
+
+A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
 an `mmaps<T, N>` region or a host's writable wrapper, as `T*` converts to
 `const T*`. This conversion also works when a task calls a read-only C++
 helper with a writable memory handle. The element types must otherwise
@@ -429,8 +432,10 @@ class mmaps;
 ```
 
 `slice<Offset, Count>()` returns a `mmaps<T, Count>` view of consecutive
-regions. The range may end at `N`; each region retains its buffer address and
+regions. The range may end at `N`. Each region retains its buffer address and
 element count, so writes through the slice update the original buffer.
+A const array supports indexing and slicing on the host. Passing the next
+region to a child requires a mutable array.
 
 ### `tapa::hmap<T, chan_count, chan_size>`
 

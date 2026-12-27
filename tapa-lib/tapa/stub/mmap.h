@@ -56,13 +56,14 @@ class mmaps {
   template <typename Container>
   explicit mmaps(Container& container);
 
-  mmap<T>& operator[](int idx);
+  mmap<T>& operator[](uint64_t idx);
+  const mmap<T>& operator[](uint64_t idx) const;
 
   template <uint64_t offset, uint64_t length>
-  mmaps<T, length> slice();
+  mmaps<T, length> slice() const;
 
   template <uint64_t N>
-  mmaps<vec_t<T, N>, S> vectorized();
+  mmaps<vec_t<T, N>, S> vectorized() const;
 
   template <typename U>
   mmaps<U, S> reinterpret() const;
