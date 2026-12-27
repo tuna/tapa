@@ -220,6 +220,10 @@ struct StreamInput {
   bool have = false;
 {% if hls %}  bool consumed = false;
 
+  // Sample before the edge. The DUT may request its next read after
+  // the edge, before it has consumed that payload.
+  void capture(bool read) { consumed = have && read; }
+
   void refill(const char* port) {
     have = tapa_stream_istream_step(port, consumed, frame.data());
   }
@@ -235,7 +239,12 @@ struct StreamInput {
     std::memcpy(data, frame.data(), byte);
     data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
   }
-{% else %}  template <typename Pin, typename Valid, typename Last>
+{% else %}
+  void capture(bool accepted) {
+    if (accepted) have = false;
+  }
+
+  template <typename Pin, typename Valid, typename Last>
   void drive(const char* port, Pin& pin, Valid& valid, Last& last) {
     if (!have) have = tapa_stream_try_read(port, frame.data());
     valid = have;
@@ -280,23 +289,12 @@ static void tick() {
 {% endif %}
 {% endif %}
   if (dut->ap_rst_n) {
-{% if hls %}
-    // Capture the handshake at this edge. The state after the edge may
-    // request another read before its payload has actually been consumed.
-{% for arg in args.inputs %}
-    stream_in_{{ arg.ident }}.consumed = stream_in_{{ arg.ident }}.have && dut->{{ arg.ready }};
-{% endfor %}
-{% endif %}
 {% for bus in buses %}
     axi_bus_{{ bus.port.ident }}().capture();
 {% endfor %}
-{% if !hls %}
 {% for arg in args.inputs %}
-    if (stream_in_{{ arg.ident }}.have && dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
-      stream_in_{{ arg.ident }}.have = false;
-    }
+    stream_in_{{ arg.ident }}.capture({% if !hls %}dut->{{ arg.valid }} && {% endif %}dut->{{ arg.ready }});
 {% endfor %}
-{% endif %}
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},

@@ -250,19 +250,26 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     assert!(!tb.contains("always @(negedge ap_clk) begin"));
 }
 
+/// Check the first sample, so an earlier unsettled read fails too.
+fn require_verilator_sample(tb: &str, marker: &str) -> usize {
+    let tick = tb.require("static void tick()");
+    let settled = tick + tb[tick..].require("dut->eval();");
+    let sample = tb.require(marker);
+    let edge = tick + tb[tick..].require("dut->ap_clk = 1;");
+    assert!(settled < sample && sample < edge, "{tb}");
+    sample
+}
+
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
     let tb = verilator(&hls_spec());
     tb.require("have = tapa_stream_istream_step(port, consumed, frame.data());");
-    let tick = tb.require("static void tick()");
-    let settled = tick + tb[tick..].require("dut->eval();");
-    let sample = tb.require("stream_in_s.consumed = stream_in_s.have && dut->s_read;");
-    let edge = tick + tb[tick..].require("dut->ap_clk = 1;");
-    assert!(settled < sample && sample < edge, "{tb}");
+    tb.require("consumed = have && read;");
+    require_verilator_sample(&tb, "stream_in_s.capture(dut->s_read);");
     let service = &tb[tb.require("static void service_streams()")..];
     service.require("stream_in_s.refill(\"s\");");
     service.require("stream_in_s.drive<32>(dut->s_dout, dut->s_empty_n);");
-    assert!(!service.contains("&& dut->s_read"), "{tb}");
+    assert!(!service.contains("dut->s_read"), "{tb}");
 }
 
 #[test]
@@ -368,10 +375,8 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     tb.require("if (!have) have = tapa_stream_try_read(port, frame.data());");
     tb.require("stream_in_s.drive(\"s\", dut->s_TDATA,");
     tb.require("dut->s_TVALID, dut->s_TLAST);");
-    let consume = tb.require("if (stream_in_s.have && dut->s_TVALID && dut->s_TREADY) {");
-    let settle = tb.require("dut->eval();");
-    let edge = tb.require("dut->ap_clk = 1;");
-    assert!(settle < consume && consume < edge, "{tb}");
+    tb.require("if (accepted) have = false;");
+    require_verilator_sample(&tb, "stream_in_s.capture(dut->s_TVALID && dut->s_TREADY);");
     assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
 
@@ -384,14 +389,12 @@ fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     tb.require("std::memcpy(frame.data(), &pin, Bytes);");
     tb.require("frame.back() = last;");
     tb.require("if (!tapa_stream_try_write(port, frame.data()))");
-    let settle = tb.require("dut->eval();");
-    let transfer = tb.require("if (dut->s_out_TVALID && dut->s_out_TREADY) {");
-    let capture = tb.require("write_stream<4>(\"s_out\", dut->s_out_TDATA, dut->s_out_TLAST);");
-    let edge = tb.require("dut->ap_clk = 1;");
-    assert!(
-        settle < transfer && transfer < capture && capture < edge,
-        "{tb}"
+    let transfer = require_verilator_sample(&tb, "if (dut->s_out_TVALID && dut->s_out_TREADY) {");
+    let capture = require_verilator_sample(
+        &tb,
+        r#"write_stream<4>("s_out", dut->s_out_TDATA, dut->s_out_TLAST);"#,
     );
+    assert!(transfer < capture, "{tb}");
 }
 
 /// Each transfer owns its frame, even when two ports have the same width.

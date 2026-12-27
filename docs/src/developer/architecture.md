@@ -926,6 +926,8 @@ Each input updates its own valid bit, marker and data together
 after sampling the edge. Each output uses the ready bit the DUT saw on
 that edge before advertising space for the next one.
 Verilator groups the frame, validity and sampled FIFO read by input.
+Each input samples its handshake after the DUT settles and before the
+rising edge. Only accepted outputs call the frame writer.
 An HLS FIFO can consume and refill on the same edge, even when another
 input is named `next_q` alongside `q`. AXIS inputs refill when empty.
 The HLS FIFO pin packs EoT directly above the payload. The host queue
