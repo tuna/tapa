@@ -635,6 +635,8 @@ fn control_registers_follow_the_simulated_module() {
     let other = "vadd_control_s_axi.v";
     let literal = "localparam ADDR_N_0 = 8'h10;";
     assert_eq!(load(top, other, literal).unwrap(), 0x10);
+    let array = "macromodule vadd; Actual u[0:0] (); endmodule";
+    assert_eq!(load(array, other, literal).unwrap(), 0x10);
     assert_eq!(load("", other, literal).unwrap(), 0x20);
     let error = load("", "child_control_s_axi.v", literal).unwrap_err();
     assert!(error

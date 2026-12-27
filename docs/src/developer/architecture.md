@@ -1105,7 +1105,8 @@ supply a missing address. Both drivers and the ring pump use that binding.
 
 When several modules share a file, packaging reads the ring counters from
 `<top>_control_s_axi` and cosimulation uses the unique module instantiated
-by the top. A low-word address comes from a module-level `localparam`,
+by the top. This includes arrays of instances and Verilog's
+`macromodule` spelling. A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional
 generate or a procedural block has its own scope. The reader checks the
 whole initializer and its storage. It accepts decimal defaults and

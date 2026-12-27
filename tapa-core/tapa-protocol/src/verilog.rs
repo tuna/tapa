@@ -43,7 +43,7 @@ pub fn words(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
 pub fn modules(text: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut tokens = declaration_tokens(text, |_| {});
     std::iter::from_fn(move || {
-        tokens.find(|(word, _)| *word == "module")?;
+        tokens.find(|(word, _)| matches!(*word, "module" | "macromodule"))?;
         let (name, body) = tokens.find(|(word, _)| !matches!(*word, "automatic" | "static"))?;
         let end = tokens
             .find(|(word, _)| *word == "endmodule")

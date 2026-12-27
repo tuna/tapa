@@ -346,12 +346,12 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
         })
         .collect();
     let instances = LazyCell::new(|| {
-        // Both Type inst (...) and Type #(...) inst (...) identify Type.
+        // A port list, instance range or parameter override identifies Type.
         let mut names = HashSet::new();
         let mut pair = ["", ""];
         for word in declaration_words(top) {
             let [module, instance] = pair;
-            if word == "("
+            if matches!(word, "(" | "[")
                 && instance
                     .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '#' | '_' | '\\'))
             {
