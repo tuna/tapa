@@ -306,8 +306,8 @@ fn validate_platform(
 
 /// Render a persisted floorplan, selecting the device from the result.
 ///
-/// Pass the flattened top to check stream routes against their endpoints
-/// and resolve task, FIFO and memory names that share a physical spelling.
+/// Pass the flattened top to check stream and control crossings and
+/// resolve task, FIFO and memory names that share a physical spelling.
 /// Use `None` for a standalone result with unambiguous hierarchy names.
 pub fn render_xdc(
     result: &FloorplanResult,

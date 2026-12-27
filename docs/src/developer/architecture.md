@@ -712,12 +712,18 @@ their paths, schemes and register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion
 latency and the longest stream or AXI latency.
 
-With the flattened PL top, these checks also resolve stream endpoints. Each
-known producer region must contain the first slot and each known consumer
-region the last. Disjoint placements require a route. Two endpoints assigned
-to the same single slot cannot have one. A FIFO's own region identifies its
-storage. Missing or ambiguous task placements stay unknown. Loading a
-checkpoint leaves the plan intact so `tapa floorplan` can replace it.
+The flattened PL top identifies both stream endpoints and each child's
+join policy. A child placed apart from the global controller needs Launch
+and Reset routes. A joined child also needs a Completion route back to its
+owner. A detached child never sends completion. Detaching an enclosing
+scope leaves the child's own policy intact.
+
+For streams, the known producer region must contain the first slot and
+the known consumer region the last. Disjoint placements require a route.
+Two endpoints assigned to the same single slot cannot have one. A FIFO's
+own region identifies its storage. Missing or ambiguous task placements
+stay unknown. Loading a checkpoint leaves the plan intact so
+`tapa floorplan` can replace it.
 
 Ordinary FIFOs and pipeline tails share the storage selection in `fifo.v`.
 A one-entry ordinary FIFO uses a forwarding register. Deeper FIFOs use

@@ -367,9 +367,12 @@ With an active floorplan, `pack` checks the saved stream, AXI and control
 routes in `tapa.json`. Each channel can have one crossing path, with
 different start and end slots and every Body register on that path.
 The check uses known endpoint placements and shared memory terminals.
-It also checks for missing stream crossings when it can reconstruct the
-flattened PL graph. To replace a conflicting plan, rerun `tapa floorplan`
-with your placement options and then `tapa pack`.
+When `pack` can reconstruct the flattened PL graph, it checks for missing
+stream and control crossings. A child placed apart from the global
+controller needs Launch and Reset routes. Only a joined child needs a
+Completion route. Detached children cannot have one. To replace a
+conflicting plan, rerun `tapa floorplan` with your placement options and
+then `tapa pack`.
 
 For XO outputs, the Vitis packer replaces invalid UTF-8 sequences in the path
 with U+FFFD. It writes or clears the listed AI Engine sidecars beside the

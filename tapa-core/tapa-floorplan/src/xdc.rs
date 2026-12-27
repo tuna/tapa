@@ -216,8 +216,8 @@ fn region_matches<'a>(
 
 /// Render the floorplan as XDC constraints, terminated by a newline.
 ///
-/// Pass the flattened top as for [`crate::render_xdc`] to check stream
-/// endpoints and disambiguate hierarchy names. In either mode the result
+/// Pass the flattened top as for [`crate::render_xdc`] to check stream and
+/// control crossings and disambiguate hierarchy names. In either mode the result
 /// must match `device`, every region and stage must lie within the grid,
 /// crossing registers must lie on their paths, and no two region keys may
 /// collide under the optional `_fifo` cell-pattern suffix.

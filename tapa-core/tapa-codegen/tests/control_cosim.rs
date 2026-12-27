@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::control_floorplan;
+use common::floorplan::control_floorplan;
 use common::graph::{bound_tasks, design, hls, plain, port, task};
 use common::run_manifest::{flattened, prepare, reject, rtl_file};
 use common::verilator::run_cosim;

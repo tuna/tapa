@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::floorplan::{control_floorplan, empty_floorplan};
 use common::graph::{
     axi_range, bound_tasks, channelized, compact_axi_declarations, connect_stream, design, hls,
     hmap_port, ignored, lanes, leaf, memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port,
@@ -761,7 +762,7 @@ fn external_streams_need_distinct_physical_outputs() {
                 "assign q_0_s_din = __tapa_q1_din;",
             ]);
 
-            let mut plan = common::empty_floorplan((2, 3));
+            let mut plan = empty_floorplan("u280", (2, 3));
             plan.regions
                 .insert("q[0]".into(), tapa_ir::Coor::slot(0, 0));
             plan.regions
@@ -1025,7 +1026,7 @@ fn indexed_and_literal_fifos_keep_both_ends_of_each_queue() {
     // A supplied plan requires distinct physical keys up front.
     reject(
         &state,
-        Some(&common::empty_floorplan((2, 3))),
+        Some(&empty_floorplan("u280", (2, 3))),
         &["instance name `q_0_fifo`"],
     );
 
@@ -1293,7 +1294,7 @@ fn stream_plan(
             scheme,
             reg_regions,
         }],
-        ..common::empty_floorplan((2, 3))
+        ..empty_floorplan("u280", (2, 3))
     }
 }
 
@@ -1316,7 +1317,7 @@ fn distributed_control_state() -> (TopologyWithRtl, FloorplanResult) {
         ],
     );
 
-    let mut plan = common::control_floorplan(
+    let mut plan = control_floorplan(
         [(0, 0), (1, 0)],
         PipelineScheme::Double,
         &[("worker#0", true)],
@@ -1469,7 +1470,7 @@ fn routed_completion_keeps_the_physical_pipeline_name() {
             &module_src("child", &[HANDSHAKE]),
         ],
     );
-    let plan = common::control_floorplan(
+    let plan = control_floorplan(
         [(0, 0), (1, 0)],
         PipelineScheme::Single,
         &[("worker", true), ("worker__local", true)],
@@ -1507,7 +1508,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
             plain("empty", "upper"),
         ]);
         let state = flattened(prepare(source, &[&module_src("top", &[HANDSHAKE])]));
-        let plan = common::empty_floorplan((2, 1));
+        let plan = empty_floorplan("u280", (2, 1));
         if has_scope {
             reject(
                 &state,
@@ -1605,7 +1606,7 @@ fn memory_floorplan(
     instance: &str,
     routes: impl IntoIterator<Item = PipelineRoute>,
 ) -> FloorplanResult {
-    let mut plan = common::control_floorplan(
+    let mut plan = control_floorplan(
         [(1, 0), (0, 0)],
         PipelineScheme::Single,
         &[(instance, true)],
@@ -1718,7 +1719,7 @@ fn direct_axi_plan(routes: Vec<PipelineRoute>) -> FloorplanResult {
     FloorplanResult {
         regions: BTreeMap::from([(direct_axi_endpoint().instance, tapa_ir::Coor::slot(0, 0))]),
         routes,
-        ..common::empty_floorplan((2, 1))
+        ..empty_floorplan("u280", (2, 1))
     }
 }
 

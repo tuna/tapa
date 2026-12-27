@@ -18,7 +18,7 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
 use super::controllers::GlobalController;
-use super::{add_wire, invalid_floorplan, ControlSource, Slot, WireNames};
+use super::{add_wire, invalid_floorplan, ControlSource, WireNames};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::state::Interfaces;
@@ -94,14 +94,25 @@ impl<'a> DistributedControlPlan<'a> {
         }
 
         validate_control_axi_placement(interfaces.control_s_axi, floorplan, global_region)?;
-        let global_slot = global_region.atomic_slot().ok_or_else(|| {
+        global_region.atomic_slot().ok_or_else(|| {
             invalid_floorplan(format!(
                 "global controller has non-atomic placement `{global_region}`",
             ))
         })?;
 
         let mut plan = Self::from_topology(interfaces, wires)?;
-        route_children(&mut plan.children, floorplan, global_slot)?;
+        // The routed top already checked each child's required channels.
+        for (&instance, paths) in &floorplan.controls {
+            let child = plan.children.get_mut(instance).ok_or_else(|| {
+                invalid_floorplan(format!(
+                    "control route names unknown child instance `{instance}`"
+                ))
+            })?;
+            child.routes = paths;
+        }
+        for &instance in plan.children.keys() {
+            validate_child_placement(floorplan, instance)?;
+        }
         plan.flush_cycles = floorplan.flush_cycles;
         Ok(Some(plan))
     }
@@ -165,7 +176,10 @@ impl<'a> DistributedControlPlan<'a> {
             if let Some(index) = occurrence.flat_index {
                 let (name, _, flat) = top
                     .invocation_at(&endpoint.0, index)
-                    .filter(|&(task, index, call)| call.canonical_name(task, index) == *instance)
+                    .filter(|&(task, index, call)| {
+                        call.canonical_name(task, index) == *instance
+                            && call.is_autorun() == invocation.is_autorun()
+                    })
                     .ok_or_else(|| {
                         invalid_floorplan(format!(
                             "projected leaf `{instance}` has no control plan"
@@ -370,47 +384,15 @@ fn validate_control_axi_placement(
     }
 }
 
-/// Bind control paths and verify the channels required by each invocation.
-fn route_children<'a>(
-    children: &mut BTreeMap<&'a str, ChildControlPlan<'a>>,
-    routes: &'a RoutedFloorplan<'a>,
-    global_slot: Slot,
+/// The child and its local controller share one physical slot.
+fn validate_child_placement(
+    floorplan: &RoutedFloorplan,
+    instance: &str,
 ) -> Result<(), CodegenError> {
-    for (&instance, paths) in &routes.controls {
-        let child = children.get_mut(instance).ok_or_else(|| {
-            invalid_floorplan(format!(
-                "control route names unknown child instance `{instance}`"
-            ))
-        })?;
-        child.routes = paths;
-    }
-
-    for (instance, child) in children {
-        let cross = global_slot != child_placement_slot(routes, instance)?;
-        let invocation = child.signals.invocation;
-        for channel in invocation.control_channels() {
-            if cross && child.routes[channel as usize].is_none() {
-                return Err(invalid_floorplan(format!(
-                    "cross-slot child `{instance}` is missing its {channel:?} route"
-                )));
-            }
-        }
-        if invocation.is_autorun() && child.routes[ControlChannel::Completion as usize].is_some() {
-            return Err(invalid_floorplan(format!(
-                "autorun child `{instance}` must not have a Completion route"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The child's placement slot, checked to be atomic and co-located with its
-/// local controller.
-fn child_placement_slot(floorplan: &RoutedFloorplan, instance: &str) -> Result<Slot, CodegenError> {
     let child_region = floorplan.regions.get(instance).ok_or_else(|| {
         invalid_floorplan(format!("child `{instance}` has no instance placement"))
     })?;
-    let child_slot = child_region.atomic_slot().ok_or_else(|| {
+    child_region.atomic_slot().ok_or_else(|| {
         invalid_floorplan(format!(
             "child `{instance}` has non-atomic placement `{child_region}`",
         ))
@@ -426,7 +408,7 @@ fn child_placement_slot(floorplan: &RoutedFloorplan, instance: &str) -> Result<S
             "local controller `{local_name}` is placed in `{local_region}`, expected `{child_region}`",
         )));
     }
-    Ok(child_slot)
+    Ok(())
 }
 
 fn validate_scope_inventory(

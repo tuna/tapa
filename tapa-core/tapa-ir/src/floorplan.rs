@@ -271,6 +271,14 @@ impl Coor {
             || self.is_west_neighbor_of(other)
     }
 
+    /// No shared slot means a pipeline is required.
+    fn disjoint(self, other: Self) -> bool {
+        self.ur_x < other.dl_x
+            || other.ur_x < self.dl_x
+            || self.ur_y < other.dl_y
+            || other.ur_y < self.dl_y
+    }
+
     /// `self` is contained within `other` (inclusive).
     #[must_use]
     pub fn is_inside(&self, other: &Self) -> bool {
@@ -787,41 +795,44 @@ impl PipelineRoute {
 }
 
 impl FloorplanResult {
-    /// Index unambiguous instance placements only. A FIFO key identifies its Tail.
-    fn endpoint_slots<'a>(
-        &'a self,
-        top: Option<&'a crate::Task>,
-    ) -> impl Fn(&crate::InterconnectDefinition) -> [Option<&'a Coor>; 2] + 'a {
+    /// Check the saved paths and index them by logical channel.
+    ///
+    /// Supply the flattened PL top to check FIFO and control crossings.
+    /// Missing or ambiguous placements leave that endpoint unchecked.
+    pub fn routed(&self, top: Option<&crate::Task>) -> Result<RoutedFloorplan<'_>, String> {
+        let global = self.regions.get(global_controller_instance_name());
+        let top = top
+            .filter(|top| !self.regions.is_empty() && (global.is_some() || !top.fifos.is_empty()));
+        // An unambiguous placement identifies both the stream endpoint
+        // and the invocation that determines its required control paths.
         let mut placements = BTreeMap::new();
         if let Some(top) = top {
             for (task, index, call) in top.invocations() {
                 let name = call.canonical_name(task, index);
                 if let Some((name, slot)) = self.regions.get_key_value(name.as_ref()) {
-                    if !top.fifos.contains_key(name) {
+                    // A FIFO key places its Tail. A matching local controller
+                    // can independently confirm the child's slot.
+                    if !top.fifos.contains_key(name)
+                        || (global.is_some()
+                            && self.regions.get(&local_controller_instance_name(name))
+                                == Some(slot))
+                    {
                         placements
                             .entry(name.as_str())
-                            .and_modify(|r| *r = None)
-                            .or_insert(Some(slot));
+                            .and_modify(|p| *p = None)
+                            .or_insert(Some((slot, call)));
                     }
                 }
             }
         }
-        move |fifo| {
+        let endpoints = |fifo: &crate::InterconnectDefinition| {
             [&fifo.produced_by, &fifo.consumed_by].map(|endpoint| {
                 let (task, index, call) = top?.invocation(endpoint.as_ref()?)?;
-                *placements.get(call.canonical_name(task, index).as_ref())?
+                placements
+                    .get(call.canonical_name(task, index).as_ref())?
+                    .map(|(slot, _)| slot)
             })
-        }
-    }
-
-    /// Check the saved paths and index them by logical channel.
-    ///
-    /// Supply the flattened PL top when available to check FIFO endpoints.
-    /// Missing or ambiguous placements leave that endpoint unchecked. Codegen also
-    /// checks which channels the actual children and their RTL require.
-    pub fn routed(&self, top: Option<&crate::Task>) -> Result<RoutedFloorplan<'_>, String> {
-        let top = top.filter(|top| !self.regions.is_empty() && !top.fifos.is_empty());
-        let endpoints = self.endpoint_slots(top);
+        };
         let mut checked = RoutedFloorplan {
             regions: &self.regions,
             streams: BTreeMap::new(),
@@ -882,19 +893,22 @@ impl FloorplanResult {
                 continue;
             }
             if let [Some(a), Some(b)] = endpoints(fifo) {
-                if a.ur_x < b.dl_x || b.ur_x < a.dl_x || a.ur_y < b.dl_y || b.ur_y < a.dl_y {
+                if a.disjoint(*b) {
                     return Err(format!("cross-slot stream `{name}` is missing its route"));
                 }
             }
         }
         checked.resolve_banks()?;
-        checked.resolve_controls()?;
+        checked.resolve_controls(placements)?;
         Ok(checked)
     }
 }
 
 impl RoutedFloorplan<'_> {
-    fn resolve_controls(&mut self) -> Result<(), String> {
+    fn resolve_controls(
+        &mut self,
+        placements: BTreeMap<&str, Option<(&Coor, &crate::TaskInstance)>>,
+    ) -> Result<(), String> {
         let data_latency = self.flush_cycles;
         let global = self.regions.get(global_controller_instance_name());
         for (&instance, paths) in &self.controls {
@@ -922,6 +936,31 @@ impl RoutedFloorplan<'_> {
                 .checked_add(latency(completion).max(data_latency))
                 .ok_or_else(|| format!("child `{instance}` reset flush latency exceeds u32"))?;
             self.flush_cycles = self.flush_cycles.max(flush);
+        }
+        if let Some(global) = global {
+            for (instance, placement) in placements {
+                let Some((child, call)) = placement else {
+                    continue;
+                };
+                let paths = self
+                    .controls
+                    .get(instance)
+                    .unwrap_or(&[None; ControlChannel::ALL.len()]);
+                if global.disjoint(*child) {
+                    for channel in call.control_channels() {
+                        if paths[channel as usize].is_none() {
+                            return Err(format!(
+                                "cross-slot child `{instance}` is missing its {channel:?} route"
+                            ));
+                        }
+                    }
+                }
+                if call.is_autorun() && paths[ControlChannel::Completion as usize].is_some() {
+                    return Err(format!(
+                        "autorun child `{instance}` must not have a Completion route"
+                    ));
+                }
+            }
         }
         Ok(())
     }

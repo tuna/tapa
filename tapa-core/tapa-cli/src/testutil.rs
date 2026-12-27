@@ -2,16 +2,18 @@
 //! the mock floorplan publication marker, a JSON [`WorkState`] parser,
 //! task, port and ZIP builders, and a minimal [`CliContext`].
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use tapa_ir::{ArgCategory, FloorplanResult, Target, Task, TaskLevel, WorkState};
+use tapa_ir::{ArgCategory, Target, Task, TaskLevel, WorkState};
 
 use crate::context::CliContext;
 
 #[path = "../../tapa-ir/tests/common/document.rs"]
 mod document;
 pub use document::{arg, fifo, typed_port};
+#[path = "../../tapa-ir/tests/common/floorplan.rs"]
+mod floorplan;
+pub use floorplan::{control_floorplan, empty_floorplan as mock_floorplan_result};
 #[path = "../../tapa-ir/tests/common/tasks.rs"]
 mod tasks;
 pub use tasks::{graph, port, task};
@@ -52,18 +54,6 @@ pub fn zip_bytes<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> 
         zip.write_all(bytes).expect("write ZIP entry");
     }
     zip.finish().expect("finish ZIP").into_inner()
-}
-
-/// An empty floorplan publication marker: its presence alone flips the
-/// floorplan path, so regions and routes are irrelevant here.
-pub fn mock_floorplan_result(device: &str, grid: (u32, u32)) -> FloorplanResult {
-    FloorplanResult {
-        device: device.to_string(),
-        grid,
-        regions: BTreeMap::new(),
-        routes: Vec::new(),
-        slot_usage: BTreeMap::new(),
-    }
 }
 
 /// A Vitis checkpoint with the declared interface and child bindings.

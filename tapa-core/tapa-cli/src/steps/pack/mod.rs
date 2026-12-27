@@ -246,13 +246,16 @@ fn check_routes(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>
     // Check all path shapes even when task endpoints cannot be inferred.
     let known = !plan.regions.is_empty()
         && design.tasks[&design.top].level != tapa_ir::TaskLevel::Lower
-        && design
-            .tasks
-            .values()
-            .any(|t| t.fifos.values().any(|f| f.depth.is_some()));
+        && (plan
+            .regions
+            .contains_key(tapa_ir::global_controller_instance_name())
+            || design
+                .tasks
+                .values()
+                .any(|t| t.fifos.values().any(|f| f.depth.is_some())));
     let flat = if known {
         tapa_ir::transforms::flatten(design)
-            .inspect_err(|error| log::debug!("cannot check saved stream placements: {error}"))
+            .inspect_err(|error| log::debug!("cannot check saved placements: {error}"))
             .ok()
     } else {
         None
@@ -487,6 +490,36 @@ mod tests {
                     && path == &work_io::path_in(dir.path())),
             "got {error}",
         );
+    }
+
+    #[test]
+    fn saved_controls_follow_the_leaf_inside_a_detached_scope_without_streams() {
+        let check = |step: i64, plan: &tapa_ir::FloorplanResult| {
+            let state = crate::testutil::vitis_state(
+                "Top",
+                serde_json::json!({
+                    "Top": {"level": "upper", "tasks": {"Scope": [{"args": {}, "step": -1}]}},
+                    "Scope": {"level": "upper", "tasks": {"Leaf": [{"args": {}, "step": step}]}},
+                    "Leaf": {"level": "lower"}
+                }),
+            );
+            check_routes(&state.graph, Some(plan))
+        };
+        let mut plan = crate::testutil::control_floorplan(
+            [(0, 0), (1, 0)],
+            tapa_ir::PipelineScheme::Single,
+            &[("Leaf_0", true)],
+        );
+        check(0, &plan).unwrap();
+        assert!(matches!(check(-1, &plan), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_0") && message.contains("must not have a Completion")));
+        plan.routes.pop();
+        plan.routes.reverse();
+        check(-1, &plan).unwrap();
+        assert!(matches!(check(0, &plan), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_0") && message.contains("missing its Completion")));
+        plan.regions.remove("Leaf_0");
+        check(0, &plan).unwrap();
     }
 
     #[test]
