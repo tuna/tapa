@@ -589,13 +589,13 @@ impl VitisPackage<'_> {
             .then_some((self.work_dir, self.state));
         let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, rtl_dir, reports)?;
         let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(xo_path))?;
-        let Some((output, run_forever)) = self.stage_aie_graph(xo.as_std_path())? else {
+        let Some((output, partition)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
         };
         let platform = self.state.flow.platform.as_deref().unwrap_or_default();
         let graph_dir = crate::aie::dir(self.work_dir, "hw");
-        let tiles = pl_control::control_tiles(&graph_dir)?;
-        let reset = if run_forever {
+        let tiles = pl_control::control_tiles(&graph_dir, partition)?;
+        let reset = if partition.run_forever {
             pl_control::reset_steps(&graph_dir, &tiles)?
         } else {
             Vec::new()
@@ -628,7 +628,7 @@ impl VitisPackage<'_> {
 
     /// Publish the AI Engine graph and connectivity beside the XO. A graph
     /// with PL control also needs a controller built for its restart policy.
-    fn stage_aie_graph(&self, xo: &Path) -> Result<Option<(PathBuf, bool)>> {
+    fn stage_aie_graph(&self, xo: &Path) -> Result<Option<(PathBuf, &AiePartition)>> {
         let [libadf_out, cfg_out, controller] = tapa_xilinx::tools::vitis::reset_aie_sidecars(xo)?;
         let Some(partition) = self.partition else {
             return Ok(None);
@@ -659,7 +659,7 @@ impl VitisPackage<'_> {
             libadf_out.display(),
             cfg_out.display()
         );
-        Ok(control.then_some((controller, partition.run_forever)))
+        Ok(control.then_some((controller, partition)))
     }
 }
 
@@ -740,12 +740,10 @@ mod tests {
         }
     }
 
-    fn write_sidecars(
-        work: &Path,
-        state: &WorkState,
-        xo: &Path,
-    ) -> Result<Option<(PathBuf, bool)>> {
-        package(work, state, crate::aie::partition(state)?.as_ref()).stage_aie_graph(xo)
+    fn write_sidecars(work: &Path, state: &WorkState, xo: &Path) -> Result<Option<PathBuf>> {
+        Ok(package(work, state, crate::aie::partition(state)?.as_ref())
+            .stage_aie_graph(xo)?
+            .map(|(path, _)| path))
     }
 
     #[test]
@@ -808,7 +806,7 @@ mod tests {
         let cfg = xo.with_extension("aie.cfg");
         let control = xo.with_extension("aie_control.xo");
         fs_err::write(&control, "stale").unwrap();
-        let (output, _) = write_sidecars(dir.path(), &state, &xo)
+        let output = write_sidecars(dir.path(), &state, &xo)
             .unwrap()
             .expect("PL control");
         assert_eq!(output, control);

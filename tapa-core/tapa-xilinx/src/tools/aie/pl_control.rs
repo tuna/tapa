@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
+use tapa_ir::AiePartition;
 use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
@@ -37,10 +38,9 @@ pub struct ControlTile {
     pub reply: u32,
 }
 
-/// The tiles of the graph compiled in `graph_dir` that the PL controller
-/// writes: each kernel's, reached through its packet controller
-/// `control_<kernel>` (see `graph`), ordered by tile.
-pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
+/// Match the generated kernel wrappers and their packet controllers against
+/// the reports in `graph_dir`. Return the PL controller's routes in tile order.
+pub fn control_tiles(graph_dir: &Utf8Path, partition: &AiePartition) -> Result<Vec<ControlTile>> {
     let report = read_report_with_control(graph_dir, true)?;
     let (switching, parse_error) =
         read_report::<PacketSwitching>(graph_dir, "packet_switching_report.json", None)?;
@@ -65,16 +65,14 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
             }
         }
     }
-    let mut tiles = Vec::new();
-    for (control, ends) in ids {
-        let Some((graph, kernel)) = control.rsplit_once(".control_") else {
+    let graph = super::graph::graph_instance(partition.run_forever);
+    let mut tiles = Vec::with_capacity(partition.kernels.len());
+    for kernel in &partition.kernels {
+        let tile = report.kernel_tile(partition.run_forever, kernel)?;
+        let control = format!("{graph}.control_{}", kernel.name);
+        let Some(ends) = ids.remove(control.as_str()) else {
             continue;
         };
-        let run_forever = graph == super::graph::graph_instance(true);
-        let tile = super::graph::wrapper_names(run_forever, kernel)
-            .find_map(|name| report.per_kernel.get(&name))
-            .ok_or_else(|| parse_error(format!("`{control}` controls no placed kernel")))?
-            .tile;
         let [Some(packet), Some(reply)] = ends else {
             return Err(parse_error(format!(
                 "`{control}` lacks its input or its return packet id"
@@ -85,6 +83,11 @@ pub fn control_tiles(graph_dir: &Utf8Path) -> Result<Vec<ControlTile>> {
             packet,
             reply,
         });
+    }
+    if let Some(control) = ids.keys().find(|name| name.contains(".control_")) {
+        return Err(parse_error(format!(
+            "`{control}` controls no placed kernel"
+        )));
     }
     if tiles.len() != report.per_kernel.len() {
         return Err(parse_error(format!(
@@ -558,7 +561,14 @@ mod tests {
 
     #[test]
     fn control_tiles_pair_each_kernel_tile_with_its_packet_ids() {
+        use crate::tools::aie::graph::tests::kernel;
         use crate::tools::aie::report::tests::{graph_dir, linker_map, write_reports, COMPILER};
+        let mut partition = AiePartition {
+            kernels: vec![kernel("Z"), kernel("Add")],
+            streams: vec![],
+            run_forever: false,
+            pl_less: false,
+        };
         let temp = write_reports(
             COMPILER,
             &[("25_1", &linker_map(1)), ("23_0", &linker_map(1))],
@@ -582,12 +592,12 @@ mod tests {
         };
         write(&format!("{split}, {z}, {}", controller(add, 1, 0)));
         assert_eq!(
-            control_tiles(graph_dir(&temp)).expect("control tiles"),
+            control_tiles(graph_dir(&temp), &partition).expect("control tiles"),
             [control((23, 0), 1, 0), control((25, 1), 0, 1)]
         );
         let check_error = |entries: &str, reason: &str| {
             write(entries);
-            let error = control_tiles(graph_dir(&temp)).expect_err(reason);
+            let error = control_tiles(graph_dir(&temp), &partition).expect_err(reason);
             assert!(error.to_string().contains(reason), "{error}");
         };
         for (other, reason) in [
@@ -596,7 +606,7 @@ mod tests {
             (controller(add, 32, 0), "exceeds 5 bits"),
             (
                 controller("other.control_Z_0", 1, 0),
-                "more than one packet controller",
+                "controls no placed kernel",
             ),
             (
                 controller("tapa_aie.control_Z_0", 1, 0),
@@ -610,6 +620,11 @@ mod tests {
             "return packet id",
         );
         check_error(&z, "packet controllers reach 1 of 2 kernels");
+
+        write(&format!("{z}, {}", controller(add, 1, 0)));
+        partition.kernels[1].call = "tapa_aie_Add_0".into();
+        let error = control_tiles(graph_dir(&temp), &partition).expect_err("stale wrapper");
+        assert!(error.to_string().contains("tapa_kernel_Add_0"), "{error}");
     }
 
     /// Two kernels of a run-forever graph: `Add_0` in tile (23, 0) reads

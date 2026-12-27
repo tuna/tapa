@@ -11,6 +11,7 @@ use camino::Utf8Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 pub use tapa_ir::aie::package::AieTile;
+use tapa_ir::{AieKernel, AiePartition};
 
 use crate::error::{Result, XilinxError};
 
@@ -55,31 +56,34 @@ pub struct AieKernelReport {
 
 /// Check that every kernel was mapped and each requested location was
 /// honoured. ADF has no tile mapping for x86 simulation.
-pub fn read_mapping(
-    job: &super::AieCompileJob,
-    partition: &tapa_ir::AiePartition,
-) -> Result<AieReport> {
+pub fn read_mapping(job: &super::AieCompileJob, partition: &AiePartition) -> Result<AieReport> {
     // Keep the controller in the mapping until synth checks the physical
     // channels. Each of its ports occupies one channel on its own column.
     let report = read_report_with_control(&job.graph_dir, false)?;
     for kernel in &partition.kernels {
-        let function = super::graph::kernel_function(partition.run_forever, kernel);
-        let actual = report
+        report.kernel_tile(partition.run_forever, kernel)?;
+    }
+    Ok(report)
+}
+
+impl AieReport {
+    pub(super) fn kernel_tile(&self, run_forever: bool, kernel: &AieKernel) -> Result<AieTile> {
+        let function = super::graph::kernel_function(run_forever, kernel);
+        let actual = self
             .per_kernel
             .get(&function)
             .ok_or_else(|| {
                 XilinxError::AieGraph(format!("no placement reported for `{function}`"))
             })?
             .tile;
-        let Some(pin) = kernel.location else { continue };
-        if pin != actual {
+        if let Some(pin) = kernel.location.filter(|pin| *pin != actual) {
             return Err(XilinxError::AieGraph(format!(
                 "`{function}` was assigned tile ({}, {}) but the compiler reported ({}, {})",
                 pin.column, pin.row, actual.column, actual.row
             )));
         }
+        Ok(actual)
     }
-    Ok(report)
 }
 
 /// Read a graph report, excluding the reserved PL-control PLIOs (`tapa_ctrl`

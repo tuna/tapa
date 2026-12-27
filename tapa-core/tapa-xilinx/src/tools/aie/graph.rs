@@ -23,22 +23,15 @@ use tapa_protocol::PortDir::{self, Input, Output};
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
 
-/// The graph can reserve one prefix. Of the next two choices, at most
-/// one can clash with the C++ task. Packet reports omit the task name.
-pub(super) fn wrapper_names(run_forever: bool, name: &str) -> impl Iterator<Item = String> + '_ {
+/// At most two names can collide with the graph instance and C++ task.
+pub(super) fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
     let graph = graph_instance(run_forever);
+    let call = kernel.call.trim_start_matches("::");
     ["tapa_aie_", "tapa_kernel_", "tapa_entry_"]
         .into_iter()
-        .map(move |prefix| [prefix, name].concat())
-        .filter(move |symbol| symbol != graph)
-        .take(2)
-}
-
-pub(super) fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
-    let call = kernel.call.trim_start_matches("::");
-    wrapper_names(run_forever, &kernel.name)
-        .find(|symbol| symbol != call)
-        .expect("two distinct wrapper names")
+        .map(|prefix| [prefix, &kernel.name].concat())
+        .find(|symbol| symbol != graph && symbol != call)
+        .expect("a free wrapper name")
 }
 
 /// Where each kernel's task is defined in the rewritten tree.
@@ -591,7 +584,7 @@ impl AdfGraph<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use tapa_ir::aie::package::AieTile;
@@ -614,7 +607,7 @@ mod tests {
         }
     }
 
-    fn kernel(task: &str) -> AieKernel {
+    pub fn kernel(task: &str) -> AieKernel {
         AieKernel {
             name: format!("{task}_0"),
             task: task.into(),
