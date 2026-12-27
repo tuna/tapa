@@ -1170,8 +1170,9 @@ response edge. The simulation timeout covers stalled control transfers.
 
 RTL generation, Vitis packaging and HLS ZIP simulation use the master's
 `RDATA` and `WDATA` pins to size its byte lanes. Each declared data pin
-must have a known whole-byte width. Both must agree when present. The
-graph's element width is a fallback only when both pins are absent.
+must have a known whole-byte width. Both must agree when present. If
+the master also declares `WSTRB`, its width must be one bit per data byte.
+Only when both data pins are absent does the graph supply the width.
 Packages with `kernel.xml` use the bus width in that file. A port's
 `dataWidth` takes precedence over the argument width. Both simulators
 reject a resolved data width of zero for a memory or stream argument.

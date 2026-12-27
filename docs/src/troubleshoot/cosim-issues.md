@@ -105,8 +105,10 @@ such as `[2*64-1:0]` or `[DATA_BITS-1:0]` with `parameter DATA_BITS = 128`.
 Check that the default fits its declared type. The reader understands
 `$clog2`. Replace calls such as `$bits(int)` in bounds with their known
 values. If the reader reports conflicting widths, check that `RDATA` and
-`WDATA` agree on the same bus. The graph's element width can differ
-from the physical bus width, so it cannot resolve a conflict.
+`WDATA` agree on the same bus. For each eight data bits, `WSTRB` needs
+one bit. For example, a 128-bit bus needs a 16-bit strobe. The graph's
+element width can differ from the physical bus width, so it cannot
+resolve a conflict.
 
 ---
 

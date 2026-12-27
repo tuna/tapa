@@ -454,14 +454,18 @@ fn master_widths<'a>(
                 port.name,
             )));
         };
-        let width = out.entry(base).or_insert(None);
-        if !matches!(rule, AxiWidth::Data) {
-            continue;
+        let data = out.entry(base).or_insert_with(Vec::new);
+        if rule.measures_data() {
+            data.push((identifier(&port.name), rule, widths.bits(port)));
         }
-        tapa_protocol::merge_axi_data_width(width, identifier(&port.name), widths.bits(port))
-            .map_err(|e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display())))?;
     }
-    Ok(out)
+    out.into_iter()
+        .map(|(base, pins)| {
+            let bits = tapa_protocol::axi_data_width(pins)
+                .map_err(|e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display())))?;
+            Ok((base, bits))
+        })
+        .collect()
 }
 
 /// Collect HLS reports for the `.xo` under `report/`: the work-dir-level
@@ -890,6 +894,7 @@ mod tests {
     fn m_axi_projection_checks_each_declared_data_channel() {
         let path = Path::new("Top.v");
         let source = "module Top #(parameter BUS = 128) (\
+            output [BUS/8-1:0] m_axi_a_WSTRB, \
             input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
             input [2*64-1:0] m_axi_b_RDATA, output [127:0] m_axi_b_WDATA, \
             input [2*64-1:0] m_axi_c_RDATA); endmodule";
@@ -898,6 +903,10 @@ mod tests {
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], Some(128));
+
+        let narrow = VerilogModule::parse(&source.replace("BUS/8", "BUS/16")).unwrap();
+        let error = master_widths(&narrow, path, []).unwrap_err();
+        assert!(error.to_string().contains("m_axi_a_WSTRB"), "{error}");
 
         let unknown = VerilogModule::parse(&source.replace("2*64", "$bits(int)*4")).unwrap();
         let error = master_widths(&unknown, path, []).unwrap_err();

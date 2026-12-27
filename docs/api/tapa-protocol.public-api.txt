@@ -47,6 +47,8 @@ pub tapa_protocol::AxiWidth::Data
 pub tapa_protocol::AxiWidth::Fixed(u32)
 pub tapa_protocol::AxiWidth::Id
 pub tapa_protocol::AxiWidth::Strobe
+impl tapa_protocol::AxiWidth
+pub const fn tapa_protocol::AxiWidth::measures_data(self) -> bool
 impl core::clone::Clone for tapa_protocol::AxiWidth
 pub fn tapa_protocol::AxiWidth::clone(&self) -> tapa_protocol::AxiWidth
 impl core::fmt::Debug for tapa_protocol::AxiWidth
@@ -348,6 +350,7 @@ pub const tapa_protocol::M_AXI_PREFIX: &str
 pub const tapa_protocol::OSTREAM_PORTS: &[tapa_protocol::StreamPort; 3]
 pub const tapa_protocol::S_AXI_LITE_CTRL_PORTS: &[&str]
 pub const tapa_protocol::S_AXI_NAME: &str
+pub fn tapa_protocol::axi_data_width<'a>(impl core::iter::traits::collect::IntoIterator<Item = (&'a str, tapa_protocol::AxiWidth, core::option::Option<u32>)>) -> core::result::Result<core::option::Option<u32>, alloc::string::String>
 pub const fn tapa_protocol::axis_data_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::control_register_bindings(&str, &[alloc::string::String]) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>, alloc::string::String>
 pub fn tapa_protocol::control_register_end(alloc::vec::Vec<(&str, u64, u64)>) -> core::result::Result<core::option::Option<u64>, alloc::string::String>
@@ -365,7 +368,6 @@ pub fn tapa_protocol::m_axi_channel(&str) -> core::option::Option<&'static tapa_
 pub fn tapa_protocol::m_axi_compact_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, tapa_protocol::AxiWidth)>
-pub fn tapa_protocol::merge_axi_data_width(&mut core::option::Option<u32>, &str, core::option::Option<u32>) -> core::result::Result<(), alloc::string::String>
 pub fn tapa_protocol::split_fifo_index(&str) -> core::option::Option<(&str, &str)>
 pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String

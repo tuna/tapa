@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::verilog::{declaration_words, modules};
-use tapa_protocol::{AxiPort, AxiWidth, HlsPins, PortDir};
+use tapa_protocol::{AxiPort, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -132,32 +132,27 @@ impl<'src> Dut<'src> {
         self.parameters.get(name).copied()
     }
 
-    fn pin_width(&self, name: &str) -> Option<tapa_protocol::verilog::PinWidth<'src>> {
-        Some(self.ports.get(name.trim_start_matches('\\').trim_end())?.0)
-    }
-
     fn width(&self, name: &str) -> Option<usize> {
-        self.pin_width(name)?.bits(|key| self.parameter(key))
+        self.ports
+            .get(name.trim_start_matches('\\').trim_end())?
+            .0
+            .bits(|key| self.parameter(key))
     }
 
     /// A ZIP records the element width. HLS may put a 96-bit element
     /// on a 128-bit master. Trust only unambiguous whole-byte pins.
     fn axi_data_width(&self, bus: &str) -> Result<Option<u32>> {
-        let mut width = None;
-        for port in
-            tapa_protocol::m_axi_ports().filter(|pin| matches!(pin.width_rule(), AxiWidth::Data))
-        {
-            let name = [bus, port.suffix].concat();
-            let Some(pin) = self.pin_width(&name) else {
-                continue;
-            };
-            let bits = pin
-                .bits(|key| self.parameter(key))
-                .and_then(|n| u32::try_from(n).ok());
-            tapa_protocol::merge_axi_data_width(&mut width, &name, bits)
-                .map_err(CosimError::Metadata)?;
-        }
-        Ok(width)
+        let data = tapa_protocol::m_axi_ports()
+            .filter(|p| p.width_rule().measures_data())
+            .filter_map(|port| {
+                let name = [bus.trim_start_matches('\\'), port.suffix].concat();
+                let (&name, (pin, _)) = self.ports.get_key_value(name.as_str())?;
+                let bits = pin
+                    .bits(|key| self.parameter(key))
+                    .and_then(|n| u32::try_from(n).ok());
+                Some((name, port.width_rule(), bits))
+            });
+        tapa_protocol::axi_data_width(data).map_err(CosimError::Metadata)
     }
 
     /// A primary needs all three pins. A peek needs only data and
@@ -1063,6 +1058,7 @@ mod tests {
                 "parameter signed [7:0] BUS=128; output [BUS-1:0] m_axi_src_WDATA;",
                 "m_axi_src_WDATA",
             ),
+            ("output [7:0] m_axi_src_WSTRB; input [127:0] m_axi_src_RDATA;", "m_axi_src_WSTRB"),
             ("input [6:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input word_t [7:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input [127:0] m_axi_src_RDATA [0:N[1]];", "m_axi_src_RDATA"),

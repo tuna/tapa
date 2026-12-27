@@ -1722,29 +1722,33 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     }
 
     // One known data pin cannot excuse an opaque or conflicting peer.
-    for plan in [None, Some(direct_axi_plan(Vec::new()))] {
-        let opaque = reader_module(128).replace(
+    for (pin, replacement, expected) in [
+        (
             "[127:0] m_axi_data_WDATA",
             "[$bits(int)*4-1:0] m_axi_data_WDATA",
-        );
-        reject(
-            &direct_axi_state_with(96, &opaque),
-            plan.as_ref(),
-            &["cannot resolve", "m_axi_data_WDATA"],
-        );
-        let child =
-            reader_module(128).replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
-        let state = direct_axi_state_with(96, &child);
-        reject(
-            &state,
-            plan.as_ref(),
+            &["cannot resolve", "m_axi_data_WDATA"][..],
+        ),
+        (
+            "[127:0] m_axi_data_WDATA",
+            "[63:0] m_axi_data_WDATA",
             &[
                 "conflicting data widths",
                 "m_axi_data_WDATA",
                 "64 bits",
                 "128",
             ],
-        );
+        ),
+        (
+            "[15:0] m_axi_data_WSTRB",
+            "[7:0] m_axi_data_WSTRB",
+            &["m_axi_data_WSTRB", "16 bits"],
+        ),
+    ] {
+        let child = reader_module(128).replace(pin, replacement);
+        let state = direct_axi_state_with(96, &child);
+        for plan in [None, Some(direct_axi_plan(Vec::new()))] {
+            reject(&state, plan.as_ref(), expected);
+        }
     }
 }
 

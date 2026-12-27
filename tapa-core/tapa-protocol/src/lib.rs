@@ -1114,26 +1114,54 @@ pub enum AxiWidth {
     Strobe,
 }
 
-/// Require one whole-byte bus width across every declared RDATA and WDATA
-/// pin. Only the absence of both pins permits a caller to use its fallback.
-pub fn merge_axi_data_width(
-    width: &mut Option<u32>,
-    pin: &str,
-    bits: Option<u32>,
-) -> Result<(), String> {
-    let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
-        return Err(format!(
-            "cannot resolve whole-byte width of HLS AXI data pin '{pin}'"
-        ));
-    };
-    let expected = width.get_or_insert(bits);
-    if *expected != bits {
-        let bus = pin.rsplit_once('_').map_or(pin, |(bus, _)| bus);
-        return Err(format!(
-            "conflicting data widths on `{bus}`: {pin} is {bits} bits, expected {expected}"
-        ));
+impl AxiWidth {
+    /// The data pins and their byte mask.
+    #[must_use]
+    pub const fn measures_data(self) -> bool {
+        matches!(self, Self::Data | Self::Strobe)
     }
-    Ok(())
+}
+
+/// Each declared data pin must give the same whole-byte width. A write
+/// strobe must cover that many bytes but cannot determine the width alone.
+pub fn axi_data_width<'a>(
+    pins: impl IntoIterator<Item = (&'a str, AxiWidth, Option<u32>)>,
+) -> Result<Option<u32>, String> {
+    let mut width = None;
+    let mut mask = None;
+    for (pin, role, bits) in pins {
+        match role {
+            AxiWidth::Data => {}
+            AxiWidth::Strobe => {
+                if mask.replace((pin, bits)).is_some() {
+                    return Err(format!("duplicate AXI strobe `{pin}`"));
+                }
+                continue;
+            }
+            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Id => continue,
+        }
+        let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
+            return Err(format!(
+                "cannot resolve whole-byte width of HLS AXI data pin '{pin}'"
+            ));
+        };
+        let expected = width.get_or_insert(bits);
+        if *expected != bits {
+            let bus = pin.rsplit_once('_').map_or(pin, |(bus, _)| bus);
+            return Err(format!(
+                "conflicting data widths on `{bus}`: {pin} is {bits} bits, expected {expected}"
+            ));
+        }
+    }
+    if let (Some(bits), Some((pin, strobe))) = (width, mask) {
+        if strobe != Some(bits / 8) {
+            return Err(format!(
+                "AXI strobe `{pin}` must have {} bits for a {bits}-bit data bus",
+                bits / 8
+            ));
+        }
+    }
+    Ok(width)
 }
 
 /// An emitted M-AXI port, including its width and compact-fabric membership.

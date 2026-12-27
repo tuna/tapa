@@ -326,7 +326,7 @@ impl<'g> crate::state::Interfaces<'g> {
             .get(child_task_name)
             .filter(|task| task.level == TaskLevel::Upper)
             .and_then(|_| done.get(child_task_name));
-        let (nested_id_width, threads, mut bus_width) = upper
+        let (nested_id_width, threads, bus_width) = upper
             .and_then(|connections| connections.get(child_port_name))
             .map_or((1, 1, None), |conn| {
                 (conn.id_width, conn.parent_threads(), Some(conn.bus_width))
@@ -338,24 +338,20 @@ impl<'g> crate::state::Interfaces<'g> {
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.
         let mut id_width = nested_id_width;
-        for (entry, pin) in crate::m_axi::declared_axi(pins, &master) {
-            let Some(pin) = pin else { continue };
-            if matches!(entry.width_rule(), AxiWidth::Id) {
-                if let Some(bits) = pins.pin_width(&pin.name) {
-                    id_width = id_width.max(bits);
-                }
-            } else if upper.is_none() && matches!(entry.width_rule(), AxiWidth::Data) {
-                tapa_protocol::merge_axi_data_width(
-                    &mut bus_width,
-                    &pin.name,
-                    pins.pin_width(&pin.name),
-                )
-                .map_err(|e| {
-                    CodegenError::InvalidMmapConnection(format!("child `{child_task_name}`: {e}"))
-                })?;
+        let data = crate::m_axi::declared_axi(pins, &master).filter_map(|(entry, pin)| {
+            let pin = pin?;
+            let rule = entry.width_rule();
+            if matches!(rule, AxiWidth::Id) {
+                id_width = id_width.max(pins.pin_width(&pin.name)?);
+            } else if upper.is_none() && rule.measures_data() {
+                return Some((pin.name.as_str(), rule, pins.pin_width(&pin.name)));
             }
-        }
-        Ok((id_width, threads, bus_width))
+            None
+        });
+        let width = tapa_protocol::axi_data_width(data).map_err(|e| {
+            CodegenError::InvalidMmapConnection(format!("child `{child_task_name}`: {e}"))
+        })?;
+        Ok((id_width, threads, bus_width.or(width)))
     }
 }
 
