@@ -2003,9 +2003,7 @@ pub tapa_ir::floorplan::Coor::dl_y: u32
 pub tapa_ir::floorplan::Coor::ur_x: u32
 pub tapa_ir::floorplan::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
-pub fn tapa_ir::floorplan::Coor::all_slot_coors(&self) -> alloc::vec::Vec<(u32, u32)>
 pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
-pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>
@@ -2016,7 +2014,6 @@ pub fn tapa_ir::floorplan::Coor::is_neighbor(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_north_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_south_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_west_neighbor_of(&self, &Self) -> bool
-pub fn tapa_ir::floorplan::Coor::region_name(&self) -> alloc::string::String
 pub fn tapa_ir::floorplan::Coor::slot(u32, u32) -> Self
 pub fn tapa_ir::floorplan::Coor::slot_coors(self) -> impl core::iter::traits::iterator::Iterator<Item = (u32, u32)>
 pub fn tapa_ir::floorplan::Coor::span(u32, u32, u32, u32) -> Self
@@ -2189,7 +2186,6 @@ pub fn tapa_ir::floorplan::PipelineRoute::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::PipelineRoute where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::floorplan::AXI_PIPELINE_DEPTH: u32
 pub fn tapa_ir::floorplan::async_mmap_bridge_instance_name(&str) -> alloc::string::String
-pub fn tapa_ir::floorplan::axi_pipeline_instance_name(&tapa_ir::floorplan::AxiEndpoint, tapa_ir::floorplan::AxiChannel) -> alloc::string::String
 pub fn tapa_ir::floorplan::control_pipeline_instance_name(&str, tapa_ir::floorplan::ControlChannel) -> alloc::string::String
 pub const fn tapa_ir::floorplan::floorplanned_fifo_storage_depth(u32) -> u32
 pub fn tapa_ir::floorplan::frame_channel_half_instance_names(&str) -> [alloc::string::String; 2]
@@ -5583,9 +5579,7 @@ pub tapa_ir::Coor::dl_y: u32
 pub tapa_ir::Coor::ur_x: u32
 pub tapa_ir::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
-pub fn tapa_ir::floorplan::Coor::all_slot_coors(&self) -> alloc::vec::Vec<(u32, u32)>
 pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
-pub fn tapa_ir::floorplan::Coor::from_atomic_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>
@@ -5596,7 +5590,6 @@ pub fn tapa_ir::floorplan::Coor::is_neighbor(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_north_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_south_neighbor_of(&self, &Self) -> bool
 pub fn tapa_ir::floorplan::Coor::is_west_neighbor_of(&self, &Self) -> bool
-pub fn tapa_ir::floorplan::Coor::region_name(&self) -> alloc::string::String
 pub fn tapa_ir::floorplan::Coor::slot(u32, u32) -> Self
 pub fn tapa_ir::floorplan::Coor::slot_coors(self) -> impl core::iter::traits::iterator::Iterator<Item = (u32, u32)>
 pub fn tapa_ir::floorplan::Coor::span(u32, u32, u32, u32) -> Self
@@ -6994,7 +6987,6 @@ pub fn tapa_ir::work_state::WorkState::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::work_state::WorkState where T: for<'de> serde_core::de::Deserialize<'de>
 pub const tapa_ir::SUPPORT_MODULES: &[&str]
 pub fn tapa_ir::async_mmap_bridge_instance_name(&str) -> alloc::string::String
-pub fn tapa_ir::axi_pipeline_instance_name(&tapa_ir::floorplan::AxiEndpoint, tapa_ir::floorplan::AxiChannel) -> alloc::string::String
 pub fn tapa_ir::control_pipeline_instance_name(&str, tapa_ir::floorplan::ControlChannel) -> alloc::string::String
 pub fn tapa_ir::flatten(&tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::transforms::TransformError>
 pub const fn tapa_ir::floorplanned_fifo_storage_depth(u32) -> u32

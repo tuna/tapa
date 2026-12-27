@@ -327,14 +327,14 @@ fn validate_realized_usage(
         let coor = Coor::slot(x, y);
         let slot = device
             .slot(x, y)
-            .ok_or_else(|| PipelineError::BadRegion(coor.region_name()))?;
+            .ok_or_else(|| PipelineError::BadRegion(coor.to_string()))?;
         for resource in device.placement_resources() {
             let used = resource.amount(used_area);
             let limit = resource_limit(resource, logic_capacity_limit, block_capacity_limit);
             let allowed = scaled_amount(resource.amount(&slot.area), limit);
             if used > allowed {
                 return Err(PipelineError::RealizedCapacity {
-                    region: coor.region_name(),
+                    region: coor.to_string(),
                     resource: resource.name(),
                     used,
                     limit: allowed,
@@ -797,7 +797,7 @@ mod tests {
                 resource: "FF",
                 used,
                 limit,
-            } if region == &Coor::slot(source.0, source.1).region_name() && used == ff_limit + 1 && limit == ff_limit
+            } if region == &Coor::slot(source.0, source.1).to_string() && used == ff_limit + 1 && limit == ff_limit
         ));
         assert!(error.to_string().contains("--usage-limit"));
     }
@@ -851,7 +851,7 @@ mod tests {
                     region: ref failed_region,
                     resource: failed_resource,
                     ..
-                } if failed_region == &Coor::slot(region.0, region.1).region_name() && failed_resource == resource.name()
+                } if failed_region == &Coor::slot(region.0, region.1).to_string() && failed_resource == resource.name()
             ));
         }
     }

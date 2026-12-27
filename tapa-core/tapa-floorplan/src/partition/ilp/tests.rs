@@ -472,8 +472,8 @@ fn multilevel_refinement_preserves_the_selected_parent_row() {
     let device = select_device("u280").expect("u280");
     let mut solver = first();
     solver.preferred = vec![
-        Coor::span(0, 2, 1, 2).region_name(),
-        Coor::slot(1, 2).region_name(),
+        Coor::span(0, 2, 1, 2).to_string(),
+        Coor::slot(1, 2).to_string(),
     ];
     let result =
         place(&graph, &device, MultiLevel, ORDINARY, &solver).expect("multilevel floorplan");

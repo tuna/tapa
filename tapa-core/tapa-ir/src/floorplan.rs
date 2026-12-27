@@ -170,10 +170,9 @@ impl Resource {
 /// An inclusive integer rectangle of grid slots: the region spanning
 /// `[dl_x, ur_x] × [dl_y, ur_y]`. A single slot is `dl == ur`.
 ///
-/// The geometry behind the region tags that are the wire format of
-/// [`FloorplanResult::regions`] and the slot paths of [`PipelineRoute`]:
-/// placement uses [`region_name`](Coor::region_name), while routes use
-/// [`slot_tag`] for each atomic coordinate. Route tags are decoded on input.
+/// [`fmt::Display`] emits the `SLOT_X{dl_x}Y{dl_y}_TO_SLOT_X{ur_x}Y{ur_y}` tag used
+/// by [`FloorplanResult::regions`] and pblock names. [`PipelineRoute`] uses
+/// [`slot_tag`] for each atomic coordinate and decodes the tags on input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Coor {
     pub dl_x: u32,
@@ -287,28 +286,13 @@ impl Coor {
         (self.dl_y..=self.ur_y).flat_map(move |y| (self.dl_x..=self.ur_x).map(move |x| (x, y)))
     }
 
-    /// Collect every grid cell in a bounded region. For arbitrary ranges,
-    /// iterate with [`Coor::slot_coors`] instead.
-    #[must_use]
-    pub fn all_slot_coors(&self) -> Vec<(u32, u32)> {
-        self.slot_coors().collect()
-    }
-
-    /// The region tag `SLOT_X{dl}Y{dl}_TO_SLOT_X{ur}Y{ur}` this region carries
-    /// as a [`FloorplanResult`] key and pblock name.
-    #[must_use]
-    pub fn region_name(&self) -> String {
-        self.to_string()
-    }
-
     /// The one slot covered by a placement, if it is atomic.
     #[must_use]
     pub fn atomic_slot(self) -> Option<Slot> {
         (self.dl_x == self.ur_x && self.dl_y == self.ur_y).then_some((self.dl_x, self.dl_y))
     }
 
-    /// Parse a region tag produced by [`region_name`](Coor::region_name) back
-    /// into a [`Coor`].
+    /// Parse a rectangle tag produced by [`fmt::Display`].
     ///
     /// Reversed ranges (`dl > ur` on either axis) are rejected rather than
     /// silently reinterpreted as their down-left slot.
@@ -334,18 +318,7 @@ impl Coor {
     /// or a bare single-slot tag `SLOT_X{x}Y{y}` into a [`Coor`].
     #[must_use]
     pub fn from_region_or_slot_name(name: &str) -> Option<Self> {
-        if let Some(coor) = Self::from_region_name(name) {
-            return Some(coor);
-        }
-        Self::from_slot_name(name)
-    }
-
-    /// Parse a region or slot tag that denotes exactly one slot into that
-    /// slot. A region tag is atomic only when its endpoints are identical;
-    /// reversed ranges are rejected.
-    #[must_use]
-    pub fn from_atomic_region_name(name: &str) -> Option<Self> {
-        Self::from_region_or_slot_name(name).filter(|coor| coor.atomic_slot().is_some())
+        Self::from_region_name(name).or_else(|| Self::from_slot_name(name))
     }
 }
 
@@ -407,12 +380,6 @@ impl AxiChannel {
     pub fn pipeline_instance_name(self, bus: &str) -> String {
         pipeline_name("__tapa_axi_", bus, self.rtl_name())
     }
-}
-
-/// Pipeline of a direct AXI channel whose bus needs no task-level escape.
-#[must_use]
-pub fn axi_pipeline_instance_name(endpoint: &AxiEndpoint, channel: AxiChannel) -> String {
-    channel.pipeline_instance_name(&endpoint.top_port)
 }
 
 /// Deterministic generated instance name for an async-mmap-to-AXI bridge.
@@ -608,8 +575,8 @@ mod slot_path {
         Vec::<WireText>::deserialize(de)?
             .into_iter()
             .map(|WireText(name)| {
-                Coor::from_atomic_region_name(&name)
-                    .map(|c| (c.dl_x, c.dl_y))
+                Coor::from_region_or_slot_name(&name)
+                    .and_then(Coor::atomic_slot)
                     .ok_or_else(|| serde::de::Error::custom(format!("invalid slot `{name}`")))
             })
             .collect()
@@ -824,13 +791,14 @@ mod tests {
     fn parses_region_slot_and_atomic_names() {
         let slot = Coor::span(1, 2, 1, 2);
         for (tag, expected, atomic) in [
-            ("SLOT_X1Y2", slot, Some(slot)),
-            ("SLOT_X1Y2_TO_SLOT_X1Y2", slot, Some(slot)),
+            ("SLOT_X1Y2", slot, Some((1, 2))),
+            ("SLOT_X1Y2_TO_SLOT_X1Y2", slot, Some((1, 2))),
             ("SLOT_X1Y2_TO_SLOT_X2Y2", Coor::span(1, 2, 2, 2), None),
             ("SLOT_X1Y2_TO_SLOT_X2Y3", Coor::span(1, 2, 2, 3), None),
         ] {
             assert_eq!(Coor::from_region_or_slot_name(tag), Some(expected), "{tag}");
-            assert_eq!(Coor::from_atomic_region_name(tag), atomic, "{tag}");
+            let path = slot_path::deserialize(json!([tag]));
+            assert_eq!(path.ok(), atomic.map(|slot| vec![slot]), "{tag}");
         }
     }
 
@@ -845,7 +813,7 @@ mod tests {
         ] {
             assert_eq!(Coor::from_region_name(tag), None, "{tag}");
             assert_eq!(Coor::from_region_or_slot_name(tag), None, "{tag}");
-            assert_eq!(Coor::from_atomic_region_name(tag), None, "{tag}");
+            assert!(slot_path::deserialize(json!([tag])).is_err(), "{tag}");
         }
     }
 
@@ -885,7 +853,7 @@ mod tests {
         let region = Coor::span(0, 0, 1, 1);
         assert_eq!((region.width(), region.height()), (2, 2));
         assert_eq!(
-            region.all_slot_coors(),
+            region.slot_coors().collect::<Vec<_>>(),
             vec![(0, 0), (1, 0), (0, 1), (1, 1)],
             "cells are enumerated row-major",
         );
@@ -1088,14 +1056,8 @@ mod tests {
 
     #[test]
     fn axi_pipeline_name_uses_the_unique_emitted_top_port() {
-        let endpoint = AxiEndpoint {
-            instance: "Module1Func#1".to_string(),
-            port: "a_b".to_string(),
-            top_port: "mem[3]".to_string(),
-        };
-
         assert_eq!(
-            axi_pipeline_instance_name(&endpoint, AxiChannel::ReadData),
+            AxiChannel::ReadData.pipeline_instance_name("mem[3]"),
             "__tapa_axi_mem_3_r",
         );
     }

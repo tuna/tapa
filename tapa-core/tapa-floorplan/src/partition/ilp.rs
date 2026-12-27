@@ -246,7 +246,7 @@ fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), Il
 fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets, IlpError> {
     let mut budgets = RegionBudgets::new();
     for &region in regions {
-        let invalid = || IlpError::InvalidRegion(region.region_name());
+        let invalid = || IlpError::InvalidRegion(region.to_string());
         let mut cells = region.slot_coors().map(|(x, y)| device.slot(x, y));
         let dl = cells.next().flatten().ok_or_else(invalid)?;
         let mut ur = dl;
@@ -631,7 +631,7 @@ impl FloorplanModel {
             for (&region, var) in regions.iter().zip(choices.vars()) {
                 budgets
                     .get_mut(&region)
-                    .ok_or_else(|| IlpError::InvalidRegion(region.region_name()))?
+                    .ok_or_else(|| IlpError::InvalidRegion(region.to_string()))?
                     .place(vertex, var);
             }
             x.push(choices);

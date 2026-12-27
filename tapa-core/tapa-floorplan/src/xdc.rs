@@ -469,7 +469,7 @@ foreach pattern $expected_patterns {
 }
 
 fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &[CellMatch<'_>], device: &Device) {
-    let region = &coor.region_name();
+    let region = &coor.to_string();
     // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
     line!(
         xdc,
@@ -1003,7 +1003,7 @@ if {[llength $tapa_reset_nets]} {
             };
             let mut result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
             let xdc = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap();
-            let cells = |key: &str| pblock_section(&xdc, &result.regions[key].region_name());
+            let cells = |key: &str| pblock_section(&xdc, &result.regions[key].to_string());
             assert_ne!(result.regions[task], result.regions["B_0"]);
             assert!(!xdc.contains("q_0_1_Top(_fifo)?"));
             assert!(cells(task).contains("^(.*/)?q_0_1_Top(/.*)?$"));
@@ -1269,7 +1269,7 @@ if {[llength $tapa_reset_nets]} {
             port: "mem".to_string(),
             top_port: "data".to_string(),
         };
-        let pipeline = tapa_ir::axi_pipeline_instance_name(&endpoint, AxiChannel::ReadData);
+        let pipeline = "__tapa_axi_data_r";
         let bridge = async_mmap_bridge_instance_name(&endpoint.top_port);
         let description = format!(
             "{}.{} {}",
@@ -1295,7 +1295,7 @@ if {[llength $tapa_reset_nets]} {
 
         assert_pipeline(
             &xdc,
-            &pipeline,
+            pipeline,
             &description,
             &[(0, 0), (0, 0), (1, 0), (1, 0)],
         );
