@@ -232,12 +232,22 @@ pub(super) fn instantiate_fifos<'a>(
     let mut ports = Vec::new();
     let mut claimed = HashSet::new();
     let crossings = stream_crossings(&streams, aliases.floorplan)?;
-    if let Some(plan) = aliases.floorplan {
-        plan.check_stream_placements(&modules.graph.tasks[task_name], |name| {
-            crossings.contains_key(name)
-        })
-        .map_err(|(_, reason)| super::invalid_floorplan(reason))?;
-    }
+    let placed = if let Some(plan) = aliases.floorplan {
+        let task = &modules.graph.tasks[task_name];
+        plan.check_stream_placements(task, |name| crossings.contains_key(name))
+            .map_err(|(_, reason)| super::invalid_floorplan(reason))?;
+        let mut banks = task.frame_storage_aliases(&streams);
+        // A sparse floorplan only fixes the banks it names.
+        banks.retain(|_, base| plan.regions.contains_key(&format!("{base}_fifo")));
+        if let Some(name) = banks.keys().find(|name| plan.regions.contains_key(*name)) {
+            return Err(super::invalid_floorplan(format!(
+                "frame bank `{name}` has both logical and physical placement keys"
+            )));
+        }
+        banks
+    } else {
+        BTreeMap::new()
+    };
     for (name, fifo) in streams {
         let local = modules.owns_fifo(task_name, fifo.definition);
         if !local && views(task_name, name).is_some() {
@@ -275,7 +285,7 @@ pub(super) fn instantiate_fifos<'a>(
             let owner = private
                 .filter(|p| p.rename_storage)
                 .map_or(name, |p| p.stream.as_str());
-            let names = (owner, alias);
+            let names = (placed.get(name).map_or(owner, String::as_str), alias);
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, &mut wires, names, channel, level.is_some());
             }

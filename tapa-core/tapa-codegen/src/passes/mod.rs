@@ -178,7 +178,7 @@ fn assign_wire_names<'a>(
     };
     // Fixed declarations have first claim. Preserve the ring's usual
     // name ahead of unplaced frame storage, regardless of key order.
-    let storage = LazyCell::new(|| {
+    let mut storage = LazyCell::new(|| {
         let mut owners: HashMap<_, _> = fixed()
             .filter_map(|n| Some((Cow::Borrowed(n.strip_suffix("_fifo")?), None)))
             .collect();
@@ -193,10 +193,9 @@ fn assign_wire_names<'a>(
     });
     let mut add = |name: &'a str, movable: bool, direct_port: bool| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
-        let rename_storage = movable
-            && storage
-                .get(rtl_array_name(name).as_ref())
-                .is_some_and(|&owner| owner != Some(name));
+        // Reserve each unplaced frame bank in FIFO order too.
+        let rename_storage =
+            movable && *storage.entry(rtl_array_name(name)).or_insert(Some(name)) != Some(name);
         wires.streams.insert(
             name,
             PrivateStream {

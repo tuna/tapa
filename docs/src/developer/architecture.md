@@ -342,6 +342,14 @@ distinct physical keys to the two connections before placement, so saved
 routes and constraints agree with the generated storage. The source graph
 retains both logical names.
 
+Two external streams with frame views also need distinct banks. The
+planner keeps `q[0]` and places the other bank by its full private
+instance name, such as `__tapa_fifo_1_q_0_fifo`. Public pins and ring
+bindings still use the original streams. A sparse plan fixes only the
+banks it names. Selecting one bank by both keys is an error. Without
+a placement, a fixed declaration or ring takes priority, then banks
+in FIFO key order. A displaced bank uses its private bundle.
+
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations to constrain `q_0_Top` and

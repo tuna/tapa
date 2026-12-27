@@ -154,10 +154,11 @@ impl FloorGraphBuilder<'_> {
         &mut self,
         width: &crate::StreamDataWidth<'_>,
     ) -> Result<(), GraphError> {
-        for (fifo_name, fifo) in self
+        let streams = self
             .ports
-            .fifo_bindings(self.flat, &self.flat.top, self.top)
-        {
+            .fifo_bindings(self.flat, &self.flat.top, self.top);
+        let aliases = self.top.frame_storage_aliases(&streams);
+        for (fifo_name, fifo) in streams {
             let depth = fifo.stream_depth();
             if depth.is_none() && fifo.frame.is_none() {
                 continue; // external passthrough FIFO — not a placed instance
@@ -216,7 +217,9 @@ impl FloorGraphBuilder<'_> {
                 self.charge(host, stream_storage_area(data_width, depth), fifo_name)?;
             }
             self.co_located.push(CoLocatedInstance {
-                name: fifo_name.to_owned(),
+                name: aliases
+                    .get(fifo_name)
+                    .map_or_else(|| fifo_name.to_owned(), |base| format!("{base}_fifo")),
                 host,
                 apart_from: None,
             });
@@ -513,12 +516,22 @@ mod tests {
             "Top",
             tapa_ir::Target::XilinxHls,
             serde_json::json!({
-                "Top": {"level": "upper", "tasks": {
-                    "A": [{"args": {"out": arg("q", "oframes")}}],
+                "Top": {"level": "upper", "ports": [
+                    {"cat":"ostreams", "name":"view", "type":"uint32", "width":32, "chan_count":1},
+                    typed_port("ostream", "view_0", "uint32", 32)
+                ], "tasks": {
+                    "A": [
+                        {"args": {"out": arg("q", "oframes")}},
+                        {"args": {"out": arg("view[0]", "oframes")}},
+                        {"args": {"out": arg("view_0", "oframes")}}
+                    ],
                     "B": [{"args": {"in": arg("q", "iframes")}}],
                     "C": [{"args": {"out": arg("r", "ostream")}}],
                     "D": [{"args": {"in": arg("r", "iframes")}}]
-                }, "fifos": {"q": fifo(1536, ("A", 0), ("B", 0)), "r": fifo(512, ("C", 0), ("D", 0))}},
+                }, "fifos": {
+                    "q": fifo(1536, ("A", 0), ("B", 0)), "r": fifo(512, ("C", 0), ("D", 0)),
+                    "view[0]": {"produced_by": ["A", 1]}, "view_0": {"produced_by": ["A", 2]}
+                }},
                 "A": leaf("oframes", "out", Some(512)), "B": leaf("iframes", "in", Some(512)),
                 "C": leaf("ostream", "out", None), "D": leaf("iframes", "in", Some(512))
             }),
@@ -553,9 +566,14 @@ mod tests {
         // A half exists only where its channel is split: `q` stays in one
         // slot, `r` crosses.
         let regions = graph
-            .materialize_regions(&[(0, 0), (0, 0), (0, 0), (1, 0)])
+            .materialize_regions(&[(0, 0), (0, 0), (1, 0), (0, 0), (0, 0), (1, 0)])
             .expect("aliases");
         assert_eq!(regions["q_Top"], tapa_ir::Coor::slot(0, 0));
+        assert_eq!(regions["view[0]"], tapa_ir::Coor::slot(0, 0));
+        assert_eq!(
+            regions["__tapa_fifo_3_view_0_fifo"],
+            tapa_ir::Coor::slot(1, 0)
+        );
         assert!(!regions.contains_key("q_Top_send"));
         assert!(!regions.contains_key("q_Top_recv"));
         assert_eq!(regions["r_Top_recv"], tapa_ir::Coor::slot(1, 0));

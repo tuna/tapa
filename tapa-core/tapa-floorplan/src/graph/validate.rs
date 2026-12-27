@@ -141,9 +141,10 @@ impl<'a> OccupiedNames<'a> {
         // Clustering emits a storage alias in FIFO order for every
         // placed queue or frame view. A plain port has only a logical
         // key, even if a ring supplies an unplaced element buffer.
+        // Renamed banks claim their own physical name below.
         let mut storage = co_located
             .iter()
-            .filter(|a| a.apart_from.is_none())
+            .filter(|a| a.apart_from.is_none() && top.fifos.contains_key(&a.name))
             .peekable();
         for fifo in top.fifos.keys() {
             // Codegen rewrites only an array index. XDC needs the exact

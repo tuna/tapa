@@ -614,7 +614,7 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
 /// though their internal wires differ. Check both kinds of producer.
 #[test]
 fn external_streams_need_distinct_physical_outputs() {
-    let hls = stream_output("q_0", 32, WritePin::Wire);
+    let fifo = stream_output("q_0", 32, WritePin::Wire);
     let axis = "output wire [31:0] q_0_TDATA, output wire q_0_TVALID,
                 input wire q_0_TREADY, output wire q_0_TLAST";
     for cat in ["ostream", "oframes"] {
@@ -636,12 +636,53 @@ fn external_streams_need_distinct_physical_outputs() {
             top.1["fifos"][name] = json!({"produced_by": ["writer", 0]});
         }
         for (target, pins, duplicate) in [
-            ("xilinx-hls", hls.as_str(), "q_0_din"),
+            ("xilinx-hls", fifo.as_str(), "q_0_din"),
             ("xilinx-slash", axis, "q_0_TDATA"),
         ] {
             let prog = design("top", target, [top.clone(), writer.clone()]);
             let state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
             reject_preserving_modules(state, &["duplicate port name", duplicate]);
+        }
+
+        let header = module_src(
+            "top",
+            &[
+                HANDSHAKE,
+                &stream_output("q_s", 32, WritePin::Wire),
+                &stream_output("q_0_s", 32, WritePin::Wire),
+            ],
+        );
+        let mut state = prepare(hls([top, writer]), &[&header]);
+        let manifest = generate_manifest(&mut state);
+        let rtl = rtl_file(&manifest, "top.v");
+        if cat == "oframes" {
+            rtl.assert_contains(&[
+                ") q_0_fifo (",
+                ") __tapa_q1_fifo (",
+                ".lane_buf_we0(__tapa_q0_w_buf_we0)",
+                ".literal_buf_we0(__tapa_q1_w_buf_we0)",
+                "assign q_s_din = __tapa_q0_dout;",
+                "assign q_0_s_din = __tapa_q1_din;",
+            ]);
+
+            let mut plan = common::empty_floorplan((2, 3));
+            plan.regions
+                .insert("q[0]".into(), tapa_ir::Coor::slot(0, 0));
+            plan.regions
+                .insert("__tapa_fifo_1_q_0_fifo".into(), tapa_ir::Coor::slot(0, 0));
+            state.floorplan = Some(plan);
+            let placed = generate_manifest(&mut state);
+            rtl_file(&placed, "top.v")
+                .assert_contains(&[") q_0_fifo (", ") __tapa_fifo_1_q_0_fifo ("]);
+            reject_plan(&state, "frame bank `q_0`", |plan| {
+                plan.regions.insert("q_0".into(), tapa_ir::Coor::slot(1, 0));
+            });
+        } else {
+            rtl.assert_contains(&[
+                ".lane_s_din(q_s_din)",
+                ".literal_s_din(__tapa_q0_din)",
+                "assign q_0_s_din = __tapa_q0_din;",
+            ]);
         }
     }
 }

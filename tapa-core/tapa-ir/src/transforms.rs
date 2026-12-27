@@ -422,6 +422,28 @@ impl Task {
     /// lane, with their ordinals in the complete FIFO map. Keep the
     /// indexed lane, as for a numbered memory port.
     pub fn fifo_conflicts(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.storage_conflicts(self.local_fifos())
+    }
+
+    /// Physical storage bases for colliding external frame banks in a
+    /// placed top. Keep the FIFO keys for public pin and ring lookup.
+    #[must_use]
+    pub fn frame_storage_aliases(
+        &self,
+        streams: &BTreeMap<&str, crate::FifoBindings<'_>>,
+    ) -> BTreeMap<String, String> {
+        let views = streams.iter().enumerate().filter_map(|(i, (&name, fifo))| {
+            (fifo.definition.depth.is_none() && fifo.frame.is_some()).then_some((i, name))
+        });
+        let mut aliases = BTreeMap::new();
+        self.assign_fifo_names(&mut aliases, self.storage_conflicts(views));
+        aliases
+    }
+
+    fn storage_conflicts<'a>(
+        &self,
+        names: impl Iterator<Item = (usize, &'a str)>,
+    ) -> impl Iterator<Item = (usize, &'a str)> {
         // No need to index even a large array unless another base can
         // contain a collapsed subscript before its own optional '['.
         let possible = self.fifos.keys().any(|name| {
@@ -433,7 +455,7 @@ impl Task {
         let mut lanes = HashSet::new();
         // The first differing character is '[' or '_', in that order
         // in the FIFO map. Only indexed names can win a collision.
-        self.local_fifos().filter(move |(_, name)| {
+        names.filter(move |(_, name)| {
             possible
                 && match rtl_array_name(name) {
                     Cow::Owned(stem) => !lanes.insert(stem),
