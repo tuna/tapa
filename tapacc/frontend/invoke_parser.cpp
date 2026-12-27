@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
@@ -429,6 +430,59 @@ struct UpperTaskContext {
   }
 };
 
+// An unused declaration can change a later binding. Check assignments and
+// increments while allowing ordinary construction and reference forwarding.
+struct InitializerWrites : clang::ConstEvaluatedExprVisitor<InitializerWrites> {
+  using ConstEvaluatedExprVisitor::ConstEvaluatedExprVisitor;
+  bool found = false;
+
+  // A constant expression can write to a temporary. Follow a reference or
+  // a field such as a sequence's pos to the underlying object. An opaque
+  // call returning an lvalue does not establish that identity.
+  void Check(const clang::Expr* target) {
+    if (target->getType().isConstQualified()) return;
+    target = Referent(target, Context);
+    while (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
+      target = Referent(member->getBase(), Context);
+    found |= target->isLValue() && !llvm::isa<clang::CallExpr>(target);
+  }
+
+  void VisitUnaryOperator(const clang::UnaryOperator* op) {
+    if (op->isIncrementDecrementOp()) Check(op->getSubExpr());
+    if (!found) VisitStmt(op);
+  }
+
+  void VisitCallExpr(const clang::CallExpr* call) {
+    const auto* fn = call->getDirectCallee();
+    const auto op = fn ? fn->getOverloadedOperator() : clang::OO_None;
+    if (clang::CXXOperatorCallExpr::isAssignmentOp(op) ||
+        op == clang::OO_PlusPlus || op == clang::OO_MinusMinus) {
+      const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+      Check(member ? member->getImplicitObjectArgument() : call->getArg(0));
+    }
+    if (!found) ConstEvaluatedExprVisitor::VisitCallExpr(call);
+  }
+
+  void VisitBinaryOperator(const clang::BinaryOperator* op) {
+    if (op->isAssignmentOp()) Check(op->getLHS());
+    if (found) return;
+    if (op->isLogicalOp()) {
+      const auto test = op->getLHS()->getIntegerConstantExpr(Context);
+      if (test && test->isZero() == (op->getOpcode() == clang::BO_LAnd))
+        return Visit(op->getLHS());
+    }
+    VisitStmt(op);
+  }
+
+  void VisitConditionalOperator(const clang::ConditionalOperator* cond) {
+    if (auto test = cond->getCond()->getIntegerConstantExpr(Context)) {
+      Visit(cond->getCond());
+      return Visit(test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr());
+    }
+    VisitStmt(cond);
+  }
+};
+
 // Hardware keeps only an upper task's channel declarations and invokes, so a
 // statement that computes would run in software simulation and silently
 // vanish from the RTL; an upper task instantiated from a template is not
@@ -437,12 +491,18 @@ struct UpperTaskContext {
 // hardware drops as an NDEBUG build does, compute nothing and stay allowed.
 bool IsPassiveDecl(clang::ASTContext& ctx, const clang::Decl* decl) {
   const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
-  if (var == nullptr) return true;
-  if (ClassifyTapaType(var->getType()) != TapaKind::kNotTapa) return true;
-  if (var->isConstexpr()) return true;
+  if (!var || var->isConstexpr()) return true;
+  const bool handle = ClassifyTapaType(var->getType()) != TapaKind::kNotTapa;
   const clang::Expr* init = var->getInit();
-  return var->getType().isConstQualified() && init != nullptr &&
-         init->isEvaluatable(ctx);
+  if (!init) return handle;
+  if (!handle &&
+      (!var->getType().isConstQualified() || !init->isEvaluatable(ctx)))
+    return false;
+  // Even a constant initializer can contain assignment between empty
+  // analysis stubs. In simulation that assignment replaces a queue.
+  InitializerWrites writes(ctx);
+  writes.Visit(init);
+  return !writes.found;
 }
 
 bool IsPassiveStmt(clang::ASTContext& ctx, const clang::Stmt* stmt) {

@@ -136,6 +136,9 @@ The `--bitstream` flag is what controls which backend runs:
   constants, local [sequences](../reference/api.md#tapaseq), `assert`s and
   one `tapa::task().invoke(...)` chain. Scalar and mmap arguments may be
   forwarded to children, but the upper task performs no computation.
+  A declaration must leave earlier bindings unchanged. For example,
+  `tapa::seq other{++next.pos};` would advance `next` in simulation while
+  hardware would still use its declared start.
 - Streams are passed **by reference** (`tapa::istream<T>&`,
   `tapa::ostream<T>&`), and so is `tapa::async_mmap<T>&`. Passing a stream or
   `async_mmap` by value is a compile error.

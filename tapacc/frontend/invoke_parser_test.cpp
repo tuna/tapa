@@ -226,7 +226,7 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
     using Ref = std::reference_wrapper<tapa::seq>;
     void Worker(unsigned char left, unsigned char right) {}
     void Top() {
-      tapa::seq next{START}, spare{17};
+      tapa::seq next{START}, spare{true ? 17 : ++next.pos};
       tapa::seq& alias{next};
       constexpr bool positive = START > 0;
       auto& selected = positive ? std::forward<tapa::seq&>(*(&alias)) : spare;
@@ -826,6 +826,30 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
   ASSERT_THAT(run.diags, SizeIs(3));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
+}
+
+TEST(InvokeParser, AnUnusedDeclarationCannotChangeLaterBindings) {
+  // Simulation passes 4 and 17 and uses the same queue twice. Dropping the
+  // initializers would bind 3, the original input, and two separate FIFOs.
+  const auto run = Analyze("initializer_writes", R"cpp(
+#define ADVANCE(counter) ++(counter).pos
+    void Send(tapa::ostream<int>& out, int value) {}
+    void Read(tapa::istream<int>& in) {}
+    void Top(int n) {
+      tapa::seq next{3};
+      tapa::seq first{ADVANCE(next)};
+      tapa::seq second{n = 17};
+      tapa::stream<int> q, r;
+      const int ignored = (q = r, 0);
+      tapa::task()
+          .invoke(Send, q, static_cast<tapa::seq&&>(next))
+          .invoke(Read, q)
+          .invoke(Send, r, n)
+          .invoke(Read, r);
+    }
+  )cpp");
+  ASSERT_THAT(run.diags, SizeIs(3));
+  EXPECT_THAT(run.diags, Each(HasSubstr("computes outside its invokes")));
 }
 
 TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {

@@ -88,7 +88,11 @@ void Task(tapa::async_mmap<int>& mem) { ... }
 
 **Symptom:** `tapacc` reports `upper task '<name>' computes outside its invokes; hardware keeps only its channel declarations and invokes, so move this into a leaf task`, or, for computation inside an invoke argument, `cannot bind a <Clang expression kind> here; each invoke argument after the task must be a stream or mmap channel, a scalar naming a parent task parameter, or an integer constant`.
 
-**Cause:** Upper-level tasks (tasks that invoke other tasks) may only contain channel declarations, constants, `assert`s, and `.invoke()` chains. Any arithmetic, conditionals, or other function calls belong in leaf tasks. For example, computing `n * 2` directly in `TopLevel` is not allowed:
+**Cause:** An upper-level task can declare channels, constants and local
+sequences, use `assert` and build one `.invoke()` chain. A declaration
+can trigger this diagnostic if its initializer reassigns a stream,
+changes a parameter or increments an earlier sequence. For example,
+`TopLevel` cannot compute `n * 2` directly.
 
 ```cpp
 // Wrong
