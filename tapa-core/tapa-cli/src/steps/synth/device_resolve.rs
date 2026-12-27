@@ -111,13 +111,18 @@ pub(super) fn resolve_device_info(
 
 pub fn resolve_platform_dir(platform: &str) -> Option<Utf8PathBuf> {
     let raw = Utf8Path::new(platform);
-    let normalized = raw.file_name().unwrap_or(platform).replace([':', '.'], "_");
-    let direct = raw
-        .parent()
-        .unwrap_or_else(|| Utf8Path::new(""))
-        .join(&normalized);
+    let name = raw.file_name()?;
+    if raw.is_dir() {
+        return Some(raw.to_owned());
+    }
+    let normalized = name.replace([':', '.'], "_");
+    let direct = raw.with_file_name(&normalized);
     if direct.is_dir() {
         return Some(direct);
+    }
+    // Only a bare platform name can select a machine installation.
+    if platform != name {
+        return None;
     }
     // Alveo shells install under `platforms/`. Vitis ships its own base
     // platforms (VCK190, VEK280, ...) under `base_platforms/`.
@@ -184,16 +189,17 @@ mod tests {
     }
 
     #[test]
-    fn resolve_platform_dir_normalizes_separators() {
+    fn an_explicit_platform_directory_takes_precedence_over_its_normalized_name() {
         let dir = tempfile::tempdir().expect("tempdir");
         let raw = "weird_platform:1.0";
         let normalized = "weird_platform_1_0";
         let target = dir.path().join(normalized);
         std::fs::create_dir_all(&target).expect("mkdir");
         let qualified = dir.path().join(raw);
-        let resolved = resolve_platform_dir(qualified.to_str().expect("utf-8"))
-            .expect("must resolve normalized basename");
-        assert_eq!(resolved, target);
+        let resolve = || resolve_platform_dir(qualified.to_str().unwrap());
+        assert_eq!(resolve().unwrap(), target);
+        std::fs::create_dir(&qualified).unwrap();
+        assert_eq!(resolve().unwrap(), qualified);
     }
 
     #[test]

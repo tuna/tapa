@@ -22,7 +22,9 @@ pub const OUTPUT_PLIO: &str = "tapa_ctrl_ret";
 
 #[must_use]
 pub fn required(platform: &str) -> bool {
-    platform.contains("vck5000")
+    Utf8Path::new(platform)
+        .file_name()
+        .is_some_and(|name| name.contains("vck5000"))
 }
 
 /// A tile the PL controller writes, the packet id aiecompiler routes to
@@ -491,6 +493,8 @@ mod tests {
     #[test]
     fn only_vck5000_requires_pl_control() {
         assert!(required(VCK5000));
+        assert!(required(&format!("/platforms/{VCK5000}/")));
+        assert!(!required("/vck5000/platforms/xilinx_vck190_base_202520_1"));
         assert!(!required("xilinx_vck190_base_202520_1"));
         assert!(!required("xcvc1902-vsva2197-2MP-e-S"));
     }

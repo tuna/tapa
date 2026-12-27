@@ -658,7 +658,9 @@ tapa --work-dir work.out link --package vadd.xo -o vadd.xclbin
   removes the previous controller before installing a new graph. If the
   controller build fails, rerun `tapa pack` with the platform's
   [Vitis release](#mixing-vitis-releases). `tapa link` requires the
-  controller alongside the VCK5000 graph.
+  controller alongside the VCK5000 graph. For a directory, TAPA checks
+  the final directory name supplied to `--platform`. A symbolic link to a
+  VCK5000 platform should therefore include `vck5000` in the link name.
 - `tapa link` finds the sidecars next to the `.xo`, links the graph, PL XOs and
   connectivity into an `.xsa`, and packages that into the `.xclbin` with
   `--package.defer_aie_run`. This keeps the cores idle until XRT or the PL

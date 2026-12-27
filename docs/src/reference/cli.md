@@ -67,7 +67,7 @@ documented for those three stages.
 |------|-------------|
 | `--output FILE` / `-o FILE` | Output path (default: `work.xo`, or `work.zip` for the `xilinx-hls` and `xilinx-slash` targets and for a top on the AI Engine with no PL kernel); a missing `.xo` or `.zip` suffix is appended. |
 | `--part-num PART` | Target FPGA part number (e.g., `xcu250-figd2104-2L-e`). |
-| `--platform PLATFORM` / `-p PLATFORM` | Vitis platform name or directory. Alternative to `--part-num`. [Remote AI Engine graph compilation](../howto/remote-execution.md#how-remote-execution-works) uploads the selected directory in full. |
+| `--platform PLATFORM` / `-p PLATFORM` | Vitis [platform name or directory](#tapa-synth). Alternative to `--part-num`. [Remote AI Engine graph compilation](../howto/remote-execution.md#how-remote-execution-works) uploads the selected directory in full. |
 | `--clock-period NS` | Target clock period in nanoseconds. It must stay positive after rounding to the nearest picosecond. Half-picosecond ties round up. |
 | `--cflags FLAG` / `-c FLAG` | Compiler flag for the kernel (e.g., `-Iinclude`). Repeat the flag for multiple. |
 | `--target {xilinx-vitis,xilinx-slash,xilinx-hls}` | Output target (default: `xilinx-vitis`). Also takes `TASK:TARGET` mappings, see `analyze`. |
@@ -151,7 +151,7 @@ This stage can run on a remote host via `--remote-host`.
 | Flag | Description |
 |------|-------------|
 | `--part-num PART` | Target FPGA part number. Required if `--platform` is not set. |
-| `--platform PLATFORM` / `-p PLATFORM` | Vitis platform name or directory. Required if `--part-num` is not set. [Remote AI Engine graph compilation](../howto/remote-execution.md#how-remote-execution-works) uploads that directory in full. A name is looked up under `platforms/` and `base_platforms/` of `/opt/xilinx`, `$XILINX_VITIS`, and `$XILINX_SDX`; Vitis ships its base platforms (for example `xilinx_vck190_base_202520_1`) under `$XILINX_VITIS/base_platforms/`. The built-in SLASH shells resolve from a typed table instead of a platform directory: `slash_v80_service` and `slash_v80_compute` build part `xcv80-lsva4737-2MHP-e-S` at default clocks of 3.33 ns. Both require the `xilinx-slash` target, which accepts only built-in SLASH platforms. |
+| `--platform PLATFORM` / `-p PLATFORM` | Vitis platform name or directory. Required if `--part-num` is not set. [Remote AI Engine graph compilation](../howto/remote-execution.md#how-remote-execution-works) uploads that directory in full. The exact local directory takes precedence. TAPA also tries the final component with `:` and `.` replaced by `_`. Only a bare name falls back to lookup under `platforms/` and `base_platforms/` of `/opt/xilinx`, `$XILINX_VITIS`, and `$XILINX_SDX`; Vitis ships its base platforms (for example `xilinx_vck190_base_202520_1`) under `$XILINX_VITIS/base_platforms/`. The built-in SLASH shells resolve from a typed table instead of a platform directory: `slash_v80_service` and `slash_v80_compute` build part `xcv80-lsva4737-2MHP-e-S` at default clocks of 3.33 ns. Both require the `xilinx-slash` target, which accepts only built-in SLASH platforms. |
 
 ### Optional flags
 
