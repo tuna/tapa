@@ -644,6 +644,15 @@ fn external_streams_need_distinct_physical_outputs() {
             reject_preserving_modules(state, &["duplicate port name", duplicate]);
         }
 
+        // An AXIS lane colliding with a literal stream uses its own
+        // adapter and pins, whether the child takes a stream or a frame.
+        let alias = axis.replace("q_0_", "q_0_tapa_");
+        let header = module_src("top", &[HANDSHAKE, axis, &alias]);
+        let prog = design("top", "xilinx-slash", [top.clone(), writer.clone()]);
+        let manifest = run_manifest(prog, &[&header]);
+        rtl_file(&manifest, "top.v")
+            .assert_contains(&[".m_axis_tdata(q_0_tapa_TDATA)", ".m_axis_tdata(q_0_TDATA)"]);
+
         let header = module_src(
             "top",
             &[

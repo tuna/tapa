@@ -151,24 +151,24 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
           p.param->getType().getNonReferenceType().isConstQualified());
   } else if (host && port.ring) {
     // Emit each base address now and its counters after the last port.
-    for (const auto& control : p.offsets) {
+    for (const auto& control : p.expanded) {
       EmitControl(control, out, host);
       EmitDummyRead(control, out);
     }
   } else if (IsStreamInterface(port.kind)) {
     if (host) {
-      out.Pragma({"HLS interface axis port =", port.name});
+      for (const auto& name : p.Names())
+        out.Pragma({"HLS interface axis port =", name});
     } else {
       EmitStreamFifos(port, out);
     }
     if (task_.IsUpper()) EmitDummyStreamRW(p, out, host);
   } else if (task_.IsUpper()) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& control : p.Controls()) EmitControl(control, out, host);
+    for (const auto& control : p.Names()) EmitControl(control, out, host);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
-    for (const auto& control : p.Controls())
-      EmitDummyRead(control, out, is_const);
+    for (const auto& control : p.Names()) EmitDummyRead(control, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
@@ -191,7 +191,7 @@ std::string Backend::GenerateWrapper() const {
     EmitPortPreamble(port, sink);
     const auto& formal = port.formal;
     if (task_.IsUpper() && IsMmapInterface(formal.kind)) {
-      for (const auto& name : port.offsets)
+      for (const auto& name : port.expanded)
         params.push_back("uint64_t " + name);
     } else {
       const auto frame =
@@ -243,36 +243,32 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
   for (const auto& port : local.empty() ? ports_ : local) {
     const auto* param = port.param;
     const auto& formal = port.formal;
-    const auto kind = formal.kind;
-    if (kind == TapaKind::kMmap || IsAsyncMmap(kind)) {
-      edits.ReplaceText(
-          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-          "uint64_t");
-      if (!port.offsets.front().empty())
-        edits.ReplaceText(param->getLocation(), port.offsets.front());
-    } else if (formal.HasBaseAddress()) {
-      // Keep each base address in place. All extra ring registers follow
-      // the last parameter to preserve the host's argument indices.
-      std::string text;
-      for (const auto& control : port.offsets) {
-        if (!text.empty()) text += ", ";
-        text += "uint64_t" + named(control);
-      }
-      for (const auto& ring : port.rings) {
-        counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
-                    named(ring.kernel) + ", uint64_t&" + named(ring.shape);
-      }
-      edits.ReplaceText(param->getSourceRange(), text);
-    } else if (task_.signature.host_kernel && IsSingleStreamPort(kind)) {
-      // Vitis top-level streams become axis interfaces. Rewrite the type to
-      // hls::stream<qdma_axis<W>> so Vitis HLS emits `{name}_TDATA/_TVALID/
-      // _TREADY/_TLAST` (what the cosim testbench binds to), instead of the
-      // `tapa::istream` disaggregated `_s_*` member ports.
-      edits.ReplaceText(
-          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
-          "hls::stream<" + QdmaAxisType(formal) + " >&");
+    std::string type = "uint64_t";
+    if (!formal.HasBaseAddress()) {
+      if (!task_.signature.host_kernel || !IsStreamInterface(formal.kind))
+        continue;
+      type = "hls::stream<" + QdmaAxisType(formal) + " >&";
       rewrote_axis_stream = true;
     }
+    if (!formal.IsArray() && !formal.ring) {
+      edits.ReplaceText(
+          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(), type);
+      if (!port.expanded.empty() && !port.expanded.front().empty())
+        edits.ReplaceText(param->getLocation(), port.expanded.front());
+      continue;
+    }
+    // The host passes one argument per lane. An HLS array of AXIS streams
+    // can fail synthesis, so give each lane its own named parameter.
+    std::string text;
+    for (const auto& name : port.expanded) {
+      if (!text.empty()) text += ", ";
+      text += type + named(name);
+    }
+    for (const auto& ring : port.rings) {
+      counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
+                  named(ring.kernel) + ", uint64_t&" + named(ring.shape);
+    }
+    edits.ReplaceText(param->getSourceRange(), text);
   }
   // A declaration can live in a header included before the definition.
   // Make qdma_axis available at each rewritten declaration, not just in
@@ -517,7 +513,7 @@ void Backend::EmitShellPragmas(CodeSink& out) const {
   if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
   for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
-      for (const auto& control : port.Controls()) {
+      for (const auto& control : port.Names()) {
         const auto pragma = FormatDeclPragma(*attr, control);
         if (!pragma.empty()) out.Pragma({pragma});
       }

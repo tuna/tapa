@@ -89,15 +89,10 @@ void RewriteFrameParameters(const TaskDecl& task,
   }
 }
 
-void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
+void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma) {
   const auto& formal = port.formal;
   const auto kind = formal.kind;
   if (!IsSingleStreamPort(ChannelKind(kind))) return;
-  if (qdma && IsStreamArrayPort(kind)) {
-    out.Line("#error ", TapaTypeName(kind),
-             " not supported for qdma-based tasks");
-    return;
-  }
   std::string type;
   if (!IsInputStream(kind)) {
     // A functional cast needs a single type name. The alias accepts
@@ -106,7 +101,7 @@ void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma) {
                 : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
   for (uint32_t lane = 0; lane < formal.channels; ++lane) {
-    const auto n = formal.NameAt(lane);
+    const auto n = qdma ? port.Names()[lane] : formal.NameAt(lane);
     if (IsInputStream(kind)) {
       out.Line("void(", n, ".read());");
       if (!qdma) out.Line("void(", n, ".peek(nullptr));");
@@ -126,9 +121,13 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     ports.push_back(
         {{param, task.signature.Parameter(param), task.invoker}, {}, {}});
   }
+  const auto expands = [&](const Port& port) {
+    return port.HasBaseAddress() ||
+           (task.signature.host_kernel && IsStreamArrayPort(port.kind));
+  };
   if (!task.IsUpper() ||
       std::none_of(ports.begin(), ports.end(),
-                   [](const auto& p) { return p.formal.HasBaseAddress(); }))
+                   [&](const auto& p) { return expands(p.formal); }))
     return ports;
 
   const auto name_of = [decl](const PortContext& p) -> llvm::StringRef {
@@ -157,19 +156,19 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     }
     return base;
   };
-  // Distinct bases give distinct controls. Only the source parameters
-  // left in place can occupy a control. See tapa_ir::port::ControlNames.
-  const auto claim = [&](std::string name) {
+  // An offset replaces its address in C++, but that address is still a
+  // kernel argument in XML. AXIS names must avoid both kinds of names.
+  const auto claim = [&](std::string name, bool axis = false) {
     while (const auto* param = declared.lookup(name)) {
-      if (param->HasBaseAddress()) break;
+      if (!axis && param->HasBaseAddress()) break;
       name += "_tapa";
     }
     return name;
   };
   for (auto& port : ports) {
     const auto& formal = port.formal;
-    if (!formal.HasBaseAddress()) continue;
-    port.offsets.resize(formal.channels);
+    if (!expands(formal)) continue;
+    port.expanded.resize(formal.channels);
     if (formal.ring) port.rings.resize(formal.channels);
     const auto name = name_of(port);
     // Preserve the arity of unnamed parameters on forward declarations.
@@ -177,7 +176,8 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     for (uint32_t i = 0; i < formal.channels; ++i) {
       const auto base =
           formal.IsArray() ? ArrayElemName(name, i) : address(name);
-      port.offsets[i] = claim(OffsetName(base));
+      port.expanded[i] =
+          formal.HasBaseAddress() ? claim(OffsetName(base)) : claim(base, true);
       if (formal.ring)
         port.rings[i] = {base, claim(RingHostFramesName(base)),
                          claim(RingKernelFramesName(base)),

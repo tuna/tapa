@@ -34,7 +34,7 @@ pub(super) fn build_kernel_xml_ports(
         ports
             .iter()
             .filter(|p| !p.has_base_address())
-            .flat_map(|p| p.kernel_arg_names(target))
+            .flat_map(|p| controls.kernel_arg_names(p, target))
             .collect::<BTreeSet<_>>()
     });
     let (buses, overrides) = hmap_buses(ports, controls, m_axi_bases);
@@ -313,12 +313,26 @@ mod tests {
                 chan_size: Some(1024),
                 ..port("gmem", ArgCategory::Mmap, "int*", 64)
             },
+            Port {
+                chan_count: Some(2),
+                ..port("q", ArgCategory::Ostreams, "int", 32)
+            },
+            port("q_0", ArgCategory::Mmap, "int*", 64),
+            port("q_0_tapa", ArgCategory::Scalar, "int", 32),
         ];
         let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
-        assert_eq!(out.len(), 3);
-        assert_eq!(out[0].name, "gmem_0");
-        assert_eq!(out[1].name, "gmem_1");
-        assert_eq!(out[2].name, "gmem_2");
+        assert_eq!(
+            out.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            [
+                "gmem_0",
+                "gmem_1",
+                "gmem_2",
+                "q_0_tapa_tapa",
+                "q_1",
+                "q_0",
+                "q_0_tapa"
+            ]
+        );
     }
 
     #[test]

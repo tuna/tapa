@@ -45,7 +45,7 @@ inline std::string QdmaAxisType(const Port& port) {
 // Emit dummy reads/writes (and peeks) of a stream port so a vendor compiler
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).
-void EmitDummyStreamRW(const PortDecl& port, CodeSink& out, bool qdma);
+void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma);
 
 // A local declaration may rename or omit parameters. The graph's names
 // supply the shell body and the concrete template wrapper.

@@ -276,6 +276,29 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   EXPECT_THAT(code, HasSubstr("narrow.write(qdma_axis<24, 0, 0, 0>());"));
 }
 
+TEST(Rewrite, VitisStreamArraysHaveOneAxisPortPerLane) {
+  const auto run = Analyze("axes", R"tapa(
+    using Out = tapa::ostreams<int, 2>&;
+    void Copy(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {}
+    void Top(tapa::istreams<int, 1>&, tapa::istream<int>&, Out, int);
+    void Top(tapa::istreams<int, 1>& q, tapa::istream<int>& q_0, Out dst,
+             int q_0_tapa) {
+      tapa::task().invoke(Copy, q[0], dst[0], q_0_tapa)
+                  .invoke(Copy, q_0, dst[1], q_0_tapa);
+    }
+  )tapa",
+                           "Top", {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const auto& code = run.files.at("axes.cpp");
+  const std::string axis = "hls::stream<qdma_axis<32, 0, 0, 0> >&";
+  EXPECT_THAT(code, HasSubstr("Top(" + axis + ", " + axis + ", " + axis + ", " +
+                              axis + ", int)"));
+  EXPECT_THAT(code, HasSubstr(axis + " q_0_tapa_tapa, " + axis + " q_0"));
+  EXPECT_THAT(code, HasSubstr("void(q_0_tapa_tapa.read());"));
+  EXPECT_THAT(code, HasSubstr("#pragma HLS interface axis port = dst_1"));
+  EXPECT_THAT(code, HasSubstr("dst_1.write(qdma_axis<32, 0, 0, 0>());"));
+}
+
 // Included inside a namespace, the vendor headers' own `hls` namespace
 // nests in the user's, and Vitis HLS rejects every `hls::stream` after
 // it: the includes go at file scope, ahead of the outermost block.

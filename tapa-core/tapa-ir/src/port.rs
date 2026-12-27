@@ -440,7 +440,11 @@ impl Port {
         &self,
         target: crate::Target,
     ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
-        ControlNames::default().kernel_arg_names(self, target)
+        static DIRECT: ControlNames = ControlNames {
+            declared: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+        };
+        DIRECT.kernel_arg_names(self, target)
     }
 }
 
@@ -453,7 +457,9 @@ pub fn kernel_ports(ports: &[Port]) -> impl Iterator<Item = &Port> + Clone {
 /// Upper PL memory interfaces and controls. Mirrors `tapacc`'s `ProjectPorts`.
 #[derive(Default)]
 pub struct ControlNames<'a> {
-    unchanged: BTreeSet<&'a str>,
+    // Address parameters are replaced by offset registers. Their bases
+    // still name XML arguments and cannot double as AXIS lane names.
+    declared: BTreeMap<&'a str, bool>,
     aliases: BTreeMap<&'a str, String>,
 }
 
@@ -461,7 +467,7 @@ impl<'a> ControlNames<'a> {
     /// Names of scalar and stream parameters left in the shell.
     pub fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            unchanged: names.into_iter().collect(),
+            declared: names.into_iter().map(|n| (n, false)).collect(),
             ..Self::default()
         }
     }
@@ -489,10 +495,12 @@ impl<'a> ControlNames<'a> {
             }
             (stems, lanes)
         });
+        let mut axis = false;
         for p in kernel_ports(ports) {
             let name = p.name.as_str();
             if !p.has_base_address() {
-                names.unchanged.insert(name);
+                names.declared.insert(name, false);
+                axis |= p.chan_count.is_some();
                 continue;
             }
             if p.chan_count.is_some() {
@@ -514,6 +522,13 @@ impl<'a> ControlNames<'a> {
             }
             names.aliases.insert(name, alias);
         }
+        if axis {
+            for port in kernel_ports(ports).filter(|p| p.has_base_address()) {
+                let name = port.name.as_str();
+                let base = array_channel(name).map_or(name, |(base, _, _)| base);
+                names.declared.insert(base, true);
+            }
+        }
         names
     }
 
@@ -525,33 +540,48 @@ impl<'a> ControlNames<'a> {
             .map_or_else(|| rtl_array_name(source), |s| Cow::Borrowed(s))
     }
 
-    /// Kernel names with the task's memory aliases, in host argument order.
+    /// Alternate AXIS lane name when a parameter already uses this spelling.
+    #[must_use]
+    pub fn axis_alias(&self, lane: &str) -> Option<String> {
+        self.declared
+            .contains_key(lane)
+            .then(|| self.resolve(format!("{lane}_tapa"), true))
+    }
+
+    /// Kernel names after resolving physical aliases, in host binding order.
     pub fn kernel_arg_names(
         &self,
         port: &Port,
         target: crate::Target,
-    ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator {
+    ) -> impl ExactSizeIterator<Item = String> + DoubleEndedIterator + '_ {
         let mut base = self.memory(&port.name).into_owned();
-        if target == crate::Target::XilinxHls && port.cat.is_single_stream() {
+        let hls = target == crate::Target::XilinxHls;
+        if hls && port.cat.is_single_stream() {
             base.push_str("_s");
         }
+        let axis = !hls && !port.has_base_address() && port.stream_channels().is_some();
         let channels = port.chan_count;
         (0..port.kernel_arg_count()).map(move |i| match channels {
-            Some(_) => format!("{base}_{i}"),
             None => std::mem::take(&mut base),
+            Some(_) if axis => self.resolve(format!("{base}_{i}"), true),
+            Some(_) => format!("{base}_{i}"),
         })
     }
 
     /// Release a name provisionally reserved while reading kernel.xml.
     /// A generated register is absent from the original signature.
     pub fn remove(&mut self, name: &str) {
-        self.unchanged.remove(name);
+        self.declared.remove(name);
     }
 
     // No natural control name ends in _tapa. A lookup never needs to
     // enumerate unrelated memory channels, even for a sparse hmap.
-    fn resolve(&self, mut name: String) -> String {
-        while self.unchanged.contains(name.as_str()) {
+    fn resolve(&self, mut name: String, axis: bool) -> String {
+        while self
+            .declared
+            .get(name.as_str())
+            .is_some_and(|&address| axis || !address)
+        {
             name.push_str("_tapa");
         }
         name
@@ -560,14 +590,14 @@ impl<'a> ControlNames<'a> {
     /// Address of one memory or ring lane, given its RTL base name.
     #[must_use]
     pub fn offset(&self, base: &str) -> String {
-        self.resolve(format!("{base}_offset"))
+        self.resolve(format!("{base}_offset"), false)
     }
 
     /// Extra registers of an expanded ring lane, in host ABI order.
     #[must_use]
     pub fn ring_registers(&self, port: &str) -> [crate::RingRegister; 3] {
         crate::ring_registers(&self.memory(port)).map(|mut register| {
-            register.name = self.resolve(register.name);
+            register.name = self.resolve(register.name, false);
             register
         })
     }

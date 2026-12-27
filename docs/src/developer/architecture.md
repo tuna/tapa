@@ -293,6 +293,11 @@ A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies
 `in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
 through private wires. A scalar called `in_read` stays independent.
+An upper Vitis shell passes each AXIS lane as a separate byte-aligned
+stream. For example, `q[0]` binds to `q_0` even when it is the only lane.
+If a parameter already uses that name, append `_tapa` until the name is
+free. This check includes memory arguments, whose names remain in
+`kernel.xml` after their C++ parameters become address registers.
 Two external streams cannot share an HLS FIFO pin or an AXIS group.
 Code generation reports the duplicate HLS pin or the group's `TDATA`
 pin, including when a stream connects to frame storage.

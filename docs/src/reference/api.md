@@ -299,6 +299,13 @@ Pass an array for an array parameter, even if it has just one lane.
 Selecting lanes in order advances the array's position and requires a
 mutable array. An explicit index such as `q[0]` also works on a const array.
 
+For ordinary Vitis top-level AXI4-Stream ports, the host binds the
+channels in increasing index order. Each lane has its own interface,
+including `q_0` for a one-channel array `q`. If a parameter already uses
+that name, TAPA appends `_tapa` until the lane has a distinct name.
+Empty arrays have no channels. See [frame ports](../concepts/streams.md#frame-ports)
+for streams that use memory rings.
+
 Copying a view shares its channels and copies its current position. Each
 copy advances independently. A temporary such as `View{q}` takes its
 position before the call binds any ports and retains it across replicas.

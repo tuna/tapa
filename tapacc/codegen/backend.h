@@ -17,16 +17,16 @@ namespace tapa::cc {
 // The local declaration supplies type spelling and source locations.
 // Its graph port is identified by position even across translation units.
 struct PortContext : PortDecl {
-  // Only generated offsets and ring registers need storage here.
-  std::vector<std::string> offsets;
+  // An upper shell expands addresses and host stream arrays in place.
+  std::vector<std::string> expanded;
   struct Ring {
     std::string base, host, kernel, shape;
   };
   std::vector<Ring> rings;
 
-  // The shell borrows unchanged controls from its defining signature.
-  llvm::ArrayRef<std::string> Controls() const {
-    if (formal.HasBaseAddress()) return offsets;
+  // A single unchanged name belongs to the defining signature.
+  llvm::ArrayRef<std::string> Names() const {
+    if (!expanded.empty()) return expanded;
     return formal.name;
   }
 };

@@ -469,6 +469,13 @@ fn connect_external<'a>(
         None => Ok(()),
     };
     let physical = fifo_base(source, name, fifo.definition);
+    // Only prefer the lane alias when that AXIS group exists. A single
+    // literal pin shared by two streams still fails the ownership check.
+    let alias = (axis && port.chan_count.is_some())
+        .then(|| source.controls.axis_alias(&physical))
+        .flatten()
+        .filter(|name| source.pin(&format!("{name}_TDATA")).is_some());
+    let physical = alias.unwrap_or(physical);
     let base = private
         .filter(|p| !p.direct_port)
         .map_or(physical.as_str(), |p| p.stream.as_str());

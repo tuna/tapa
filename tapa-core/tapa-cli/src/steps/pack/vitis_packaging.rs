@@ -410,7 +410,7 @@ fn project_rtl_ports(
     let streams = ports
         .iter()
         .filter(|p| p.ring.is_none() && p.cat.is_stream())
-        .flat_map(|p| p.kernel_arg_names(design.target));
+        .flat_map(|p| controls.kernel_arg_names(p, design.target));
     let bases = master_widths(&module, &rtl_path, streams)?;
     let ports = build_kernel_xml_ports(design.target, ports, controls, &bases);
     Ok((module, ports))
