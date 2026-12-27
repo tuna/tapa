@@ -129,6 +129,7 @@ import "DPI-C" function bit tapa_ctrl_request(output byte unsigned out[]);
 import "DPI-C" function void tapa_ctrl_reply(input byte unsigned data[]);
 {% endif %}
 
+bit tapa_completed = 0;
 reg ap_clk = 0;
 always #5 ap_clk = ~ap_clk;
 reg ap_rst_n = 0;
@@ -305,8 +306,8 @@ bit control_finished = 1'b0;
 
 initial begin
 {% if !hls %}
-  if ($bits(dut.s_axi_control_AWADDR) < {{ required_control_width }})
-    $warning("register offsets require {{ required_control_width }} bits on s_axi_control_AWADDR. Control writes will truncate.");
+  if ($bits(dut.s_axi_control_AWADDR) < {{ args.required_control_width }})
+    $fatal(1, "register offsets require {{ args.required_control_width }} bits on s_axi_control_AWADDR");
 {% endif %}
   repeat (10) @(posedge ap_clk);
   ap_rst_n = 1'b1;
@@ -510,6 +511,7 @@ initial begin
 {% endif %}
 {% endif %}
   repeat (2) @(posedge ap_clk);
+  tapa_completed = 1;
   $finish;
 end
 

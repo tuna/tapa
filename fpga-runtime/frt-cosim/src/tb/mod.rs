@@ -677,7 +677,6 @@ struct Testbench<'a> {
     spec: &'a KernelSpec,
     /// The host reads and writes registers during the run (rings).
     control: bool,
-    required_control_width: u32,
     control_addr_width: u32,
     backend: Backend<'a>,
     args: &'a Arguments<'a>,
@@ -715,23 +714,15 @@ impl Backend<'_> {
             args = classify_args(spec, ctx, &dut, self)?;
             let required_control_width = args.required_control_width;
             let width = control_width.unwrap_or_else(|| required_control_width.max(8));
-            if width < required_control_width {
-                let message = format!(
+            if spec.mode == Mode::Vitis && width < required_control_width {
+                return Err(CosimError::Metadata(format!(
                     "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
-                );
-                match self {
-                    Self::Xsim => return Err(CosimError::Metadata(message)),
-                    Self::Verilator(..) if spec.mode == Mode::Vitis => {
-                        eprintln!("frt-cosim: warning: {message}. Control writes will truncate.");
-                    }
-                    Self::Verilator(..) => {}
-                }
+                )));
             }
             Testbench {
                 spec,
                 control: !spec.rings.is_empty(),
                 control_addr_width: width,
-                required_control_width,
                 backend: self,
                 args: &args,
                 buses: mmap_buses(&args.mmaps, matches!(self, Self::Xsim).then_some(&dut))?,

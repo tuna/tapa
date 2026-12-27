@@ -111,8 +111,13 @@ mod tests {
                 &format!("VL_IN16(&s_axi_control_AWADDR,{bounds});"),
             )
         };
-        pin("8,0").unwrap();
-        pin("0,8").unwrap();
-        assert_eq!(pin("7,0").unwrap().as_deref(), Some(tb.as_str()));
+        for bounds in ["8,0", "0,8", "4,-4"] {
+            assert_eq!(pin(bounds).unwrap().as_deref(), Some(tb.as_str()));
+        }
+        let error = pin("7,0").unwrap_err().to_string();
+        assert!(
+            error.contains("8 bits") && error.contains("require 9 bits"),
+            "{error}"
+        );
     }
 }

@@ -909,13 +909,17 @@ Both runners pass the kernel specification, buffer addresses and scalar
 values to the same testbench renderer. Verilator writes `tb.cpp`.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
 The Tcl script carries the target part, DPI library and XSim options.
+In batch mode it checks that the testbench reached its own finish point.
+XSim can report a successful process exit after a fatal assertion or a
+premature `$finish` in the DUT. The GUI stays open for inspection.
 
 XSim uses a literal decimal control address width when available. For
 an expression such as `8 + 1`, it sizes the testbench from the register offsets.
 XSim rejects a literal width too small to address the highest register.
-Both backends warn about writes that would truncate on the elaborated
-AXI-Lite port. XSim checks the port in SystemVerilog and Verilator
-supplies the bounds in its generated header.
+Both backends stop before a write can truncate on the elaborated AXI-Lite
+port. XSim checks the port in SystemVerilog and Verilator supplies the
+bounds in its generated header. An eight-bit address port would send a
+write at `0x100` to the start register at zero.
 
 Verilator stages a private copy of each input before changing assignments
 or replacing protected IP. Reusing a simulation directory replaces any

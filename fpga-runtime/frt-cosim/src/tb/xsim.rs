@@ -212,6 +212,7 @@ mod tests {
 
         assert!(tb.contains("reg [8:0] s_axi_control_AWADDR"));
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
+        assert!(tb.contains("$fatal(1, \"register offsets require 9 bits"));
         assert!(tb.contains("ctrl_write(9'h100"));
         assert!(tb.contains("ctrl_write(9'h104"));
     }

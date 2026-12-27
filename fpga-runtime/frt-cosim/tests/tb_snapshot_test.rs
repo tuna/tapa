@@ -163,6 +163,7 @@ fn xsim_hls_tb_snapshot() {
     tb.require("module tb_vadd");
     tb.require("tapa_axi_read");
     tb.require("repeat (2) @(posedge ap_clk);");
+    tb.require("tapa_completed = 1;\n  $finish;");
     assert!(!tb.contains("simulation timeout"));
     let tcl = tcl(&spec, XsimOptions::default());
     tcl.require("set_property top tb_vadd");
@@ -178,8 +179,11 @@ fn xsim_hls_tb_snapshot() {
     tcl.require("launch_simulation -scripts_only");
     tcl.require("exec ./$step.sh");
     let write_run_idx = tcl.require("puts $custom_tcl_fd \"run all\"");
-    let launch_idx = tcl.require("launch_simulation");
-    assert!(write_run_idx < launch_idx, "{tcl}");
+    let check = tcl.require(r#"if {[get_value /tb_vadd/tapa_completed] ne "1"} {exit 1}"#);
+    assert!(
+        write_run_idx < check && check < tcl.require("launch_simulation"),
+        "{tcl}"
+    );
 }
 
 #[test]

@@ -30,6 +30,8 @@ set custom_tcl "{{ tb_dir }}/xsim_init.tcl"
 set custom_tcl_fd [open $custom_tcl "w"]
 puts $custom_tcl_fd "run all"
 {% if !options.start_gui %}
+# XSim can exit successfully on $fatal or an early $finish in the DUT.
+puts $custom_tcl_fd {if {[get_value /tb_{{ spec.top_name }}/tapa_completed] ne "1"} {exit 1}}
 puts $custom_tcl_fd "quit"
 {% endif %}
 close $custom_tcl_fd
