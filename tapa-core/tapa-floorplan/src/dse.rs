@@ -191,16 +191,14 @@ fn sweep_with(
     strategy: PartitionStrategy,
     mut attempt: impl FnMut(ExactDseResourceCaps) -> Result<FloorplanResult, PlanError>,
 ) -> Result<Vec<DseCandidate>, DseError> {
-    let multilevel = strategy == PartitionStrategy::MultiLevel;
-    let block_margin = if multilevel { BLOCK_MARGIN } else { 0 };
+    let block_margin = (strategy == PartitionStrategy::MultiLevel).then_some(BLOCK_MARGIN);
     let mut cap = options.max;
     let mut candidates = Vec::new();
     while cap >= options.min {
-        let caps = ExactDseResourceCaps {
-            logic_utilization_cap: cap_value(cap),
-            effective_block_utilization_cap: cap_value((cap + block_margin).min(CAP_SCALE)),
-            multilevel_block_margin_applied: multilevel,
-        };
+        let caps = ExactDseResourceCaps::new(
+            cap_value(cap),
+            block_margin.map(|margin| cap_value((cap + margin).min(CAP_SCALE))),
+        );
         let mut next = cap.saturating_sub(options.step);
         match attempt(caps) {
             Ok(floorplan) => {
@@ -209,7 +207,7 @@ fn sweep_with(
                 // contribute its realized usage to the next cap.
                 next = next.min(
                     usage
-                        .binding_logic_cap_units(block_margin)
+                        .binding_logic_cap_units(block_margin.unwrap_or(0))
                         .saturating_sub(ADAPTIVE_MARGIN),
                 );
                 if !candidates.iter().any(|candidate| {

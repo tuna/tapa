@@ -10,16 +10,16 @@ use std::collections::BTreeMap;
 use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
 use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel};
 
-use crate::device::model::{Coor, Device};
+use crate::device::model::{Coor, Device, Resource};
 use crate::graph::floor_graph::{
     fifo_area, handshake_payload_width, stream_storage_area, DirectedNet, FloorGraph, NetKind,
 };
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
-use crate::partition::ilp::{resource_limit, scaled_amount};
 use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
 use crate::route::paths::Cell;
 use crate::solver::{SolveOpts, Solver};
+use crate::ExactDseResourceCaps;
 
 /// Why the pipeline plan could not be produced.
 #[derive(Debug, thiserror::Error)]
@@ -136,14 +136,14 @@ fn cross_slot_nets<'g>(
 fn register_budgets(
     baseline: &BTreeMap<Cell, Area>,
     device: &Device,
-    logic_capacity_limit: f64,
+    caps: ExactDseResourceCaps,
 ) -> BTreeMap<Cell, u64> {
     device
         .slots
         .iter()
         .map(|slot| {
             let cell = (slot.x, slot.y);
-            let capacity = scaled_amount(slot.area.ff, logic_capacity_limit);
+            let capacity = caps.capacity(Resource::Ff, &slot.area);
             let placed = baseline.get(&cell).map_or(0, |area| area.ff);
             (cell, capacity.saturating_sub(placed))
         })
@@ -157,11 +157,10 @@ pub(crate) fn route_assignment(
     assignment: &mut crate::partition::Assignment,
     device: &Device,
     scheme: PipelineScheme,
-    caps: crate::ExactDseResourceCaps,
+    caps: ExactDseResourceCaps,
     solver: &dyn Solver,
     opts: &SolveOpts,
 ) -> Result<Vec<PipelineRoute>, PipelineError> {
-    let logic = caps.logic_utilization_cap;
     let regions = &assignment.regions;
     let usage = &mut assignment.slot_usage;
     if regions.len() != graph.vertices.len() {
@@ -175,7 +174,7 @@ pub(crate) fn route_assignment(
         let (nets, crossings) = cross_slot_nets(graph, regions);
         let budget = RegisterBudget {
             bodies: &bodies,
-            available: register_budgets(usage, device, logic),
+            available: register_budgets(usage, device, caps),
         };
         let paths = route_nets(&nets, device, Some(&budget), solver, opts)?;
         (crossings, paths)
@@ -200,7 +199,7 @@ pub(crate) fn route_assignment(
         }
         publish(last, path, registers)?;
     }
-    validate_realized_usage(usage, device, logic, caps.effective_block_utilization_cap)?;
+    validate_realized_usage(usage, device, caps)?;
     Ok(routes)
 }
 
@@ -313,8 +312,7 @@ fn accounting_error(link: impl std::fmt::Display, detail: &str) -> PipelineError
 fn validate_realized_usage(
     usage: &BTreeMap<Cell, Area>,
     device: &Device,
-    logic_capacity_limit: f64,
-    block_capacity_limit: f64,
+    caps: ExactDseResourceCaps,
 ) -> Result<(), PipelineError> {
     for (&(x, y), used_area) in usage {
         let coor = Coor::slot(x, y);
@@ -323,8 +321,7 @@ fn validate_realized_usage(
             .ok_or_else(|| PipelineError::BadRegion(coor.to_string()))?;
         for resource in device.placement_resources() {
             let used = resource.amount(used_area);
-            let limit = resource_limit(resource, logic_capacity_limit, block_capacity_limit);
-            let allowed = scaled_amount(resource.amount(&slot.area), limit);
+            let allowed = caps.capacity(resource, &slot.area);
             if used > allowed {
                 return Err(PipelineError::RealizedCapacity {
                     region: coor.to_string(),
@@ -341,13 +338,13 @@ fn validate_realized_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::model::Resource;
     use crate::device::select_device;
     use crate::graph::fixtures::{logic_area, mmap_graph, mmap_interface, stream_graph};
     use tapa_ir::{floorplanned_fifo_storage_depth, global_controller_instance_name};
 
     fn scaled_area(area: Area, limit: f64) -> Area {
-        Area::from_amounts(|resource| scaled_amount(resource.amount(&area), limit))
+        let caps = ExactDseResourceCaps::new(limit, None);
+        Area::from_amounts(|resource| caps.capacity(resource, &area))
     }
 
     fn one_stream_graph(depth: u32, producer: Area, consumer: Area) -> FloorGraph {
@@ -420,7 +417,7 @@ mod tests {
             },
             select_device("u280", None).expect("u280"),
             PipelineScheme::Single,
-            crate::ExactDseResourceCaps::uniform(MAX_USAGE_LIMIT),
+            ExactDseResourceCaps::new(MAX_USAGE_LIMIT, None),
             &CbcSolver::new(),
             &SolveOpts {
                 threads: Some(1),
@@ -465,8 +462,7 @@ mod tests {
         validate_realized_usage(
             &usage,
             select_device("u280", None).expect("u280"),
-            MAX_USAGE_LIMIT,
-            MAX_USAGE_LIMIT,
+            ExactDseResourceCaps::new(MAX_USAGE_LIMIT, None),
         )?;
         Ok(usage)
     }
@@ -632,7 +628,8 @@ mod tests {
         let capacity = scaled_area(device.slot(0, 1).expect("slot").area, 0.7).ff;
         let baseline = BTreeMap::from([((0, 1), logic_area(0, capacity - 100))]);
 
-        let budgets = register_budgets(&baseline, device, 0.7);
+        let caps = ExactDseResourceCaps::new(0.7, None);
+        let budgets = register_budgets(&baseline, device, caps);
 
         assert_eq!(budgets[&(0, 1)], 100, "only what placement left over");
         assert_eq!(
@@ -648,7 +645,7 @@ mod tests {
 
         let overfull = BTreeMap::from([((0, 1), logic_area(0, capacity + 1))]);
         assert_eq!(
-            register_budgets(&overfull, device, 0.7)[&(0, 1)],
+            register_budgets(&overfull, device, caps)[&(0, 1)],
             0,
             "a slot already past its derating offers nothing, it does not wrap",
         );
@@ -814,8 +811,7 @@ mod tests {
             validate_realized_usage(
                 &BTreeMap::from([(region, usage)]),
                 device,
-                logic_limit,
-                block_limit,
+                ExactDseResourceCaps::new(logic_limit, Some(block_limit)),
             )
         };
         validate(block_heavy).expect("block resources between the logic and block caps are legal");

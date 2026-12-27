@@ -325,7 +325,7 @@ impl PreparedPlan<'_> {
         let multilevel = self.strategy() == PartitionStrategy::MultiLevel;
         let (base, caps, block_limit) = match usage {
             Utilization::Retry { base, ceiling } => {
-                (base, ExactDseResourceCaps::uniform(ceiling), None)
+                (base, ExactDseResourceCaps::new(ceiling, None), None)
             }
             Utilization::Exact(caps) => {
                 // Keep the multilevel margin on a flat fallback.
@@ -371,10 +371,7 @@ impl PreparedPlan<'_> {
         let cuts = cut::find_cuts(&self.borders, regions);
         let mut budgets = region_capacities(self.device, regions)?;
         let probe = |usage_limit| {
-            let block = block_limit.unwrap_or(usage_limit);
-            derate(&mut budgets, |_, resource| {
-                resource_limit(resource, usage_limit, block)
-            });
+            derate(&mut budgets, usage_limit, block_limit);
             let domains = candidate_domains(&self.graph, self.device, &budgets, parents)?;
             let model =
                 FloorplanModel::build(&self.graph, self.device, &mut budgets, domains, &cuts)?;
@@ -538,33 +535,15 @@ fn candidate_domains(
     Ok(domains)
 }
 
-/// Placement and post-routing checks use the same split and rounding.
-pub(crate) fn resource_limit(resource: Resource, logic: f64, block: f64) -> f64 {
-    if resource.is_logic() {
-        logic
-    } else {
-        block
-    }
-}
-
 /// Scale total capacity once per rung, before filtering domains or
-/// building the LP. Each override is relative to the unscaled region.
-fn derate(budgets: &mut RegionBudgets, limit: impl Fn(Coor, Resource) -> f64) {
-    for (&region, budget) in budgets {
+/// building the LP. Each rung starts from the unscaled region.
+fn derate(budgets: &mut RegionBudgets, logic: f64, block: Option<f64>) {
+    let caps = ExactDseResourceCaps::new(logic, block);
+    for budget in budgets.values_mut() {
         for (resource, available, _) in &mut budget.fabric {
-            *available = scaled_amount(resource.amount(&budget.total), limit(region, *resource));
+            *available = caps.capacity(*resource, &budget.total);
         }
     }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "the formulation converts the positive scaled resource amount with int(), i.e. floor"
-)]
-pub(crate) fn scaled_amount(amount: u64, limit: f64) -> u64 {
-    (amount as f64 * limit) as u64
 }
 
 fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assignment, IlpError> {

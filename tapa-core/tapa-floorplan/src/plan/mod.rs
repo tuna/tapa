@@ -13,9 +13,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
-use tapa_ir::{FloorplanResult, WorkState};
+use tapa_ir::{Area, FloorplanResult, WorkState};
 
-use crate::device::model::{Boundary, Device};
+use crate::device::model::{Boundary, Device, Resource};
 use crate::device::select_device;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{BankPlacement, ControlInterface, FloorGraph, MemoryInterface};
@@ -23,7 +23,7 @@ use crate::partition::ilp::{select_strategy, Utilization, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
 use crate::solver::{fingerprint::RecordingSolver, CbcSolver, SolveOpts, Solver};
-use crate::xdc;
+use crate::{xdc, ExactInt};
 
 /// Effective resource limits for one exact DSE candidate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,12 +34,27 @@ pub struct ExactDseResourceCaps {
 }
 
 impl ExactDseResourceCaps {
-    pub(crate) fn uniform(cap: f64) -> Self {
+    pub(crate) fn new(logic: f64, block: Option<f64>) -> Self {
         Self {
-            logic_utilization_cap: cap,
-            effective_block_utilization_cap: cap,
-            multilevel_block_margin_applied: false,
+            logic_utilization_cap: logic,
+            effective_block_utilization_cap: block.unwrap_or(logic),
+            multilevel_block_margin_applied: block.is_some(),
         }
+    }
+
+    /// Placement, routing, and post-routing checks share the split and rounding.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "solver capacity is the floor of a nonnegative scaled resource count"
+    )]
+    pub(crate) fn capacity(self, resource: Resource, area: &Area) -> u64 {
+        let limit = if resource.is_logic() {
+            self.logic_utilization_cap
+        } else {
+            self.effective_block_utilization_cap
+        };
+        (resource.amount(area).as_f64() * limit) as u64
     }
 }
 

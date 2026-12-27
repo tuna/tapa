@@ -165,7 +165,11 @@ source.
 The planner resolves the partition strategy and whole-channel boundary
 budgets once per sweep. In multilevel placement, column refinement and
 any flat retry reuse the utilization limits still feasible after the
-row search.
+row search. Placement, Body register budgets and final usage checks
+use `ExactDseResourceCaps` to round scaled resource counts down. Ordinary
+routing uses the retry ceiling. Multilevel DSE allows block resources
+ten percentage points above the logic cap, up to full capacity, even
+on a flat retry.
 
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.

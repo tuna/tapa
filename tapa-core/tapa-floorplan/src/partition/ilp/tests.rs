@@ -210,7 +210,7 @@ fn model_for_domains(
 ) -> FloorplanModel {
     let regions: Vec<_> = domains.iter().flatten().copied().collect();
     let mut budgets = region_capacities(device, &regions).expect("capacities");
-    derate(&mut budgets, |_, _| DEFAULT_USAGE_LIMIT);
+    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
     FloorplanModel::build(graph, device, &mut budgets, domains, cuts).expect("placement model")
 }
 
@@ -421,7 +421,7 @@ fn sparse_domains_encode_exact_terminals() {
     let device = select_device("u280", None).expect("u280");
     let regions = atomic_regions(device);
     let mut budgets = region_capacities(device, &regions).expect("capacities");
-    derate(&mut budgets, |_, _| DEFAULT_USAGE_LIMIT);
+    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
     let domains = candidate_domains(&graph, device, &budgets, None).expect("domains");
 
     let reader = graph.index_of("R_0").expect("reader");
@@ -533,9 +533,7 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     );
     let regions = atomic_regions(device);
     let mut budgets = region_capacities(device, &regions).expect("capacities");
-    derate(&mut budgets, |_, resource| {
-        resource_limit(resource, logic_limit, block_limit)
-    });
+    derate(&mut budgets, logic_limit, Some(block_limit));
     let domains = candidate_domains(&graph, device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
         &graph,
@@ -576,25 +574,20 @@ fn readback_rejects_missing_and_fractional_assignments() {
 }
 
 #[test]
-fn resource_overrides_use_total_region_capacity() {
+fn retry_caps_use_total_region_capacity() {
     let graph = vadd_floor_graph();
     let device = select_device("u280", None).expect("u280");
     let region = Coor::slot(0, 0);
     let domains = vec![vec![region]; graph.vertices.len()];
     let mut budgets = region_capacities(device, &[region]).expect("capacities");
-    derate(&mut budgets, |slot, resource| {
-        if slot == region && resource == Resource::Lut {
-            0.5
-        } else {
-            DEFAULT_USAGE_LIMIT
-        }
-    });
+    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
+    derate(&mut budgets, 0.5, None);
     let model = FloorplanModel::build(&graph, device, &mut budgets, domains, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = row(&model.lp, &format!("node_{region}_LUT_usage"));
     assert!(
         total_lut.mul_add(-0.5, max.rhs).abs() < f64::EPSILON,
-        "slot-specific maximum is based on total, not globally derated, capacity"
+        "probe limits start from total region capacity"
     );
 }
 
@@ -606,7 +599,7 @@ fn assert_caps(model: &LpModel, device: &Device, region: Coor, logic: f64, block
             Resource::Ff | Resource::Lut => logic,
             Resource::Bram18k | Resource::Dsp | Resource::Uram => block,
         };
-        let expected = scaled_amount(resource.amount(&area), limit).as_f64();
+        let expected = (resource.amount(&area).as_f64() * limit).floor();
         assert_eq!(
             row(model, &name).rhs.to_bits(),
             expected.to_bits(),
@@ -767,7 +760,7 @@ fn require_usage(
     respond(move |_, model| {
         let (region, budget) = lut_budget(model);
         let capacity = device.island_area(&region).expect("region area").lut;
-        if budget < scaled_amount(capacity, limit).as_f64() {
+        if budget < (capacity.as_f64() * limit).floor() {
             LpStatus::Infeasible
         } else {
             LpStatus::Optimal
@@ -811,7 +804,7 @@ fn the_usage_ladder_finds_its_lowest_feasible_rung_without_walking() {
         let settled = lut_budget(solver.models.borrow().last().expect("at least one probe")).1;
         assert_eq!(
             settled.to_bits(),
-            scaled_amount(1000, ladder[rung]).as_f64().to_bits(),
+            (1_000.0 * ladder[rung]).floor().to_bits(),
             "the search settled on a rung other than the lowest feasible one",
         );
     }
