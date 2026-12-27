@@ -568,43 +568,60 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
 }
 
 impl VerilogModule {
-    // XSim propagates signedness through a whole comma group. Change
-    // the shared type only when every name inherits the same sign.
-    fn inherited_sign(&self, node: Node, renamed: &HashSet<&str>) -> Option<usize> {
-        let src = self.source();
-        let mut aliased = false;
-        for (name, _) in signal_fields(node, src) {
-            let id = identifier(name);
-            let ty = self.port_syntax.get(id)?;
-            if ty.kind.is_some() || !src[ty.prefix.clone()].starts_with("signed") {
-                return None;
-            }
-            aliased |= renamed.contains(id);
-        }
-        if !aliased {
-            return None;
-        }
+    fn signed_port(&self, id: &str) -> bool {
+        self.port_syntax.get(id).is_some_and(|ty| {
+            ty.kind.is_none() && self.source()[ty.prefix.clone()].starts_with("signed")
+        })
+    }
 
-        // Only an implicit net or vector variable can inherit a sign from a port.
-        // Skip dimensions, initializers and all explicitly signed or unsigned types.
-        let ty = children_of(node).find(|n| n.kind() == "data_type_or_implicit");
-        if let Some(ty) = ty.filter(|&t| first_token(t) != "[") {
-            let data = ty.child(0)?;
-            let base = data.child(0)?;
-            return (node.kind() == "data_declaration"
-                && base.kind() == "integer_vector_type"
-                && !children_of(data).any(|n| matches!(n.kind(), "signed" | "unsigned")))
-            .then(|| base.end_byte());
+    // XSim propagates an inherited sign through a comma group. Icarus
+    // applies it only to the port. An explicit signed type works for both.
+    fn inherited_sign(
+        &self,
+        node: Node,
+        renamed_signed: &HashSet<&str>,
+    ) -> Result<Option<usize>, ParseError> {
+        let names = || signal_fields(node, self.source()).map(|(name, _)| identifier(name));
+        let Some(pin) = names().find(|name| renamed_signed.contains(name)) else {
+            return Ok(None);
+        };
+        let mut shared = names().all(|name| self.signed_port(name));
+        let mut insert = None;
+        // Inspect only the type. Skip dimensions and initializers.
+        for (_, item) in walk(node, |n| match n.kind() {
+            "data_declaration"
+            | "net_declaration"
+            | "data_type_or_implicit"
+            | "data_type"
+            | "implicit_data_type" => Some(ALL),
+            _ => None,
+        }) {
+            match item.kind() {
+                "signed" => return Ok(None),
+                "unsigned" => shared = false,
+                "integer_vector_type" => {
+                    shared &= node.kind() == "data_declaration";
+                    insert = Some(item.end_byte());
+                }
+                "var" | "net_type" | "drive_strength" | "vectored" | "scalared" => {
+                    insert = Some(item.end_byte());
+                }
+                "data_type" => {
+                    let base = item.child(0).map(|node| node.kind());
+                    if base != Some("integer_vector_type") {
+                        return Ok(None);
+                    }
+                }
+                _ => {}
+            }
         }
-        children_of(node)
-            .filter(|n| {
-                matches!(
-                    n.kind(),
-                    "var" | "net_type" | "drive_strength" | "vectored" | "scalared"
-                )
-            })
-            .last()
-            .map(|n| n.end_byte())
+        if !shared && insert.is_some() {
+            let message = format!(
+                "cannot safely alias signed port `{pin}`. Give it its own signed storage declaration"
+            );
+            return Err(parse_failure(Some(&self.name), message));
+        }
+        Ok(insert)
     }
 
     fn bridge(&self, out: &mut String, port: &Port, logical: &str) -> Result<(), ParseError> {
@@ -626,7 +643,8 @@ impl VerilogModule {
     /// Map each logical identifier consistently across header and body declarations.
     /// Return a fresh name for a renamed input or output and `None` to keep a pin.
     /// A separate backing declaration keeps the sign inherited from its
-    /// ports when they agree on the shared type.
+    /// ports when they agree on the shared type. An ambiguous sign
+    /// on a renamed pin is an error.
     /// Parameters, internal declarations and procedural logic pass through
     /// verbatim, including initializers and unpacked arrays.
     pub fn with_port_aliases(
@@ -639,7 +657,7 @@ impl VerilogModule {
             .find(|m| m.byte_range().contains(&self.original.body.end))
             .ok_or(ParseError::NoModuleFound)?;
         let existing = self.port_storage(true);
-        let mut renamed = HashSet::new();
+        let mut renamed_signed = HashSet::new();
         let mut out = String::with_capacity(src.len());
         let mut assigns = String::new();
         let mut end = 0;
@@ -655,15 +673,15 @@ impl VerilogModule {
                         let id = identifier(name);
                         if let Some(alias) = alias(id) {
                             replace(src.substr_range(name).unwrap().into(), &ident(&alias));
-                            if existing.contains_key(id) {
-                                renamed.insert(id);
+                            if existing.contains_key(id) && self.signed_port(id) {
+                                renamed_signed.insert(id);
                             }
                         }
                     }
                     continue;
                 }
-                "net_declaration" | "data_declaration" if !renamed.is_empty() => {
-                    if let Some(at) = self.inherited_sign(item, &renamed) {
+                "net_declaration" | "data_declaration" if !renamed_signed.is_empty() => {
+                    if let Some(at) = self.inherited_sign(item, &renamed_signed)? {
                         replace(at..at, &" signed");
                     }
                     continue;

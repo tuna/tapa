@@ -198,6 +198,21 @@ endmodule
         );
     }
 
+    #[test]
+    fn signed_alias_cannot_change_its_neighbors_sign() {
+        for declaration in ["reg [7:0] a, q;", "reg unsigned [7:0] q;"] {
+            let module = VerilogModule::parse(&format!(
+                "module M(q, r); output signed [7:0] q; input r; {declaration} endmodule"
+            ))
+            .unwrap();
+            let rename =
+                |pin| module.with_port_aliases(|name| (name == pin).then(|| "physical".into()));
+            rename("r").unwrap();
+            let error = rename("q").unwrap_err().to_string();
+            assert!(error.contains("signed port `q`"), "{error}");
+        }
+    }
+
     /// Verilog-2001 declares a body port as a variable with `output reg`;
     /// hand-written custom RTL commonly does, and the ANSI header path
     /// already accepts the same form.

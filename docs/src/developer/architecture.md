@@ -822,11 +822,13 @@ copy of the top RTL and the XML port binding use the new name. Argument
 names, IDs, offsets and the synthesis tree stay unchanged. The packer
 bridges each renamed pin at the module boundary and reuses its storage.
 When a separate net or variable declaration inherits `signed` from all
-its ports, the packer makes that sign explicit. It leaves explicit types
-and mixed groups alone. Vivado and XSim can apply one port’s sign to an
-entire comma group, while Verilator and Icarus apply it to that port
-alone. Use separate declarations for different signs. Parameters,
-initializers and procedural logic stay in source order.
+its ports, the packer makes that sign explicit. Vivado and XSim can
+apply one port’s sign to an entire comma group, while Verilator and
+Icarus apply it to that port alone. If a renamed signed pin depends
+on such a mixed declaration or conflicts with its storage type, packing
+reports the pin. Give that pin its own explicitly signed declaration.
+Unrelated groups, parameters, initializers and procedural logic stay in
+source order.
 
 In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
 register maps extend through the word HLS reserves after the final
