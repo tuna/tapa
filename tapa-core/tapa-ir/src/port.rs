@@ -454,6 +454,7 @@ impl Port {
         static DIRECT: ControlNames = ControlNames {
             declared: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            shell_bases: BTreeMap::new(),
         };
         DIRECT.kernel_arg_names(self, target)
     }
@@ -468,10 +469,12 @@ pub fn kernel_ports(ports: &[Port]) -> impl Iterator<Item = &Port> + Clone {
 /// Upper PL memory interfaces and controls. Mirrors `tapacc`'s `ProjectPorts`.
 #[derive(Default)]
 pub struct ControlNames<'a> {
-    // True for parameters replaced in the signature by address controls
-    // or individual AXIS lanes. Only lane names must avoid those bases.
+    // True when only AXIS names must avoid this base. The HLS shell
+    // sees no lifted PLIOs, array bases expanded to AXIS lanes or addresses.
     declared: BTreeMap<&'a str, bool>,
     aliases: BTreeMap<&'a str, String>,
+    // Physical buses whose HLS alias became occupied by a lifted PLIO.
+    shell_bases: BTreeMap<String, &'a str>,
 }
 
 impl<'a> ControlNames<'a> {
@@ -490,6 +493,7 @@ impl<'a> ControlNames<'a> {
     #[must_use]
     pub fn of_ports(ports: &'a [Port], target: crate::Target) -> Self {
         let mut names = Self::default();
+        let plio = |p: &Port| target == crate::Target::XilinxVitis && p.aie_plio.is_some();
         // Only a direct name ending in _<index> can conflict. Index the
         // declarations on demand, without expanding even a single hmap.
         let declarations = std::cell::LazyCell::new(|| {
@@ -497,13 +501,13 @@ impl<'a> ControlNames<'a> {
             let mut lanes = BTreeSet::new();
             for p in kernel_ports(ports) {
                 if let Some((base, i, "")) = array_channel(&p.name) {
-                    stems.entry(base).or_insert(0);
+                    stems.entry(base).or_insert_with(|| (0, plio(p)));
                     if p.has_base_address() {
                         lanes.insert((base, i));
                     }
                 } else {
                     let count = p.chan_count.filter(|_| p.has_base_address());
-                    stems.insert(p.name.as_str(), count.unwrap_or(0));
+                    stems.insert(p.name.as_str(), (count.unwrap_or(0), plio(p)));
                 }
             }
             (stems, lanes)
@@ -513,7 +517,7 @@ impl<'a> ControlNames<'a> {
             let name = p.name.as_str();
             if !p.has_base_address() {
                 let expanded = target != crate::Target::XilinxHls && p.chan_count.is_some();
-                names.declared.insert(name, expanded);
+                names.declared.insert(name, expanded || plio(p));
                 axis |= expanded;
                 continue;
             }
@@ -527,12 +531,21 @@ impl<'a> ControlNames<'a> {
                 continue;
             };
             let (stems, lanes) = &*declarations;
-            if !lanes.contains(&(base, i)) && index >= *stems.get(base).unwrap_or(&0) {
+            if !lanes.contains(&(base, i))
+                && index >= stems.get(base).map_or(0, |&(count, _)| count)
+            {
                 continue;
             }
             let mut alias = format!("{name}_tapa");
-            while stems.contains_key(alias.as_str()) {
+            let mut shell = None;
+            while let Some((&candidate, &(_, lifted))) = stems.get_key_value(alias.as_str()) {
+                if lifted {
+                    shell.get_or_insert(candidate);
+                }
                 alias.push_str("_tapa");
+            }
+            if let Some(base) = shell {
+                names.shell_bases.insert(alias.clone(), base);
             }
             names.aliases.insert(name, alias);
         }
@@ -610,16 +623,20 @@ impl<'a> ControlNames<'a> {
         name
     }
 
+    fn shell_base<'b>(&'b self, bus: &'b str) -> &'b str {
+        self.shell_bases.get(bus).copied().unwrap_or(bus)
+    }
+
     /// Address of one memory or ring lane, given its RTL base name.
     #[must_use]
     pub fn offset(&self, base: &str) -> String {
-        self.resolve(format!("{base}_offset"), false)
+        self.resolve(format!("{}_offset", self.shell_base(base)), false)
     }
 
     /// Extra registers of an expanded ring lane, in host ABI order.
     #[must_use]
     pub fn ring_registers(&self, port: &str) -> [crate::RingRegister; 3] {
-        crate::ring_registers(&self.memory(port)).map(|mut register| {
+        crate::ring_registers(self.shell_base(&self.memory(port))).map(|mut register| {
             register.name = self.resolve(register.name, false);
             register
         })

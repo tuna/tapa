@@ -757,6 +757,29 @@ fn the_pl_projection_turns_plios_into_top_axis_ports() {
     assert!(err.0.contains("tasks.Top.fifos.a_q.consumed_by"), "{err}");
 }
 
+#[test]
+fn lifted_plios_can_move_a_bus_but_keep_the_hls_control_pins() {
+    let mut g = vadd_graph(32);
+    let top = g.tasks.get_mut("Top").unwrap();
+    for name in ["data[0]", "data_0", "data_0_tapa"] {
+        let port = typed_port("mmap", name, "float*", 32);
+        top.ports.push(serde_json::from_value(port).unwrap());
+    }
+    top.rename_fifos(BTreeMap::from([
+        ("a_q".into(), "data_0_tapa_tapa".into()),
+        ("c_q".into(), "data_0_offset".into()),
+    ]));
+    let pl = partition_of(&g).pl_projection(&g).unwrap();
+    let controls = pl.tasks["Top"].control_names(pl.target);
+    let bus = controls.memory("data_0");
+    assert_eq!(bus, "data_0_tapa_tapa_tapa");
+    assert_eq!(controls.offset(&bus), "data_0_tapa_tapa_offset");
+    assert_eq!(
+        controls.offset(&controls.memory("data[0]")),
+        "data_0_offset"
+    );
+}
+
 /// A hybrid top left with only stream ports packages as `ap_ctrl_none`, a
 /// free-running kernel XRT can neither start nor wait on; the projection
 /// rejects it, while the same shape with no AI Engine task stays a legal

@@ -890,7 +890,9 @@ argument positions stay unchanged.
 
 For Vitis connectivity, the linker reconstructs the same PL kernel from
 `tapa.json` as the packager. A crossing PLIO can occupy the first alias of
-a memory address. Floorplan candidates already have this kernel in memory.
+a memory address. The bus then takes the next free alias. HLS control
+pins keep the names from the original shell, where the crossing FIFO
+was local. Floorplan candidates already have this kernel in memory.
 For a saved plan,
 `render_xdc(result, Some(flat_top))` resolves the pipeline and FIFO
 hierarchy even when source names collide. Use `None` only when the
