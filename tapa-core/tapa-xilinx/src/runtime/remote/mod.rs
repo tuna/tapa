@@ -238,112 +238,95 @@ mod tests {
     use crate::ToolValue;
     use std::cell::Cell;
 
-    #[test]
-    fn mux_retry_recovers_then_returns_success() {
-        let call_count = Cell::new(0u32);
-        let recover_count = Cell::new(0u32);
-        let out = run_with_mux_retry(
+    /// The first response belongs to the initial command. Each later
+    /// response must follow exactly one successful mux reset.
+    #[track_caller]
+    fn run_attempts<const N: usize>(responses: [Result<ToolOutput>; N]) -> Result<ToolOutput> {
+        let case = std::panic::Location::caller();
+        let mut attempts = responses.into_iter().enumerate();
+        let resets = Cell::new(0);
+        let result = run_with_mux_retry(
             || {
-                let n = call_count.get();
-                call_count.set(n + 1);
-                if n == 0 {
-                    Err(XilinxError::SshMuxLost {
-                        detail: "mux_client_read_packet: broken pipe".into(),
-                    })
-                } else {
-                    Ok(ToolOutput {
-                        exit_code: 0,
-                        stdout: "post-retry-ok".into(),
-                        stderr: String::new(),
-                    })
-                }
+                let (index, response) = attempts
+                    .next()
+                    .unwrap_or_else(|| panic!("unexpected extra attempt in {case}"));
+                assert_eq!(
+                    resets.get(),
+                    index,
+                    "mux resets before attempt {index} in {case}"
+                );
+                response
             },
             || {
-                recover_count.set(recover_count.get() + 1);
+                resets.set(resets.get() + 1);
                 Ok(())
             },
-        )
+        );
+        assert_eq!(attempts.len(), 0, "unused tool responses");
+        assert_eq!(
+            1 + resets.get(),
+            N,
+            "one initial attempt plus one per mux reset"
+        );
+        result
+    }
+
+    #[test]
+    fn mux_retry_recovers_then_returns_success() {
+        let out = run_attempts([
+            Err(XilinxError::SshMuxLost {
+                detail: "mux_client_read_packet: broken pipe".into(),
+            }),
+            Ok(ToolOutput {
+                stdout: "post-retry-ok".into(),
+                ..ToolOutput::default()
+            }),
+        ])
         .expect("retry must surface the second attempt's Ok");
         assert_eq!(out.stdout, "post-retry-ok");
-        assert_eq!(call_count.get(), 2);
-        assert_eq!(recover_count.get(), 1);
     }
 
     #[test]
     fn mux_retry_non_recoverable_err_propagates_without_retry() {
-        let call_count = Cell::new(0u32);
-        let recover_count = Cell::new(0u32);
-        let err = run_with_mux_retry(
-            || {
-                call_count.set(call_count.get() + 1);
-                Err(XilinxError::ToolFailure {
-                    program: "vivado".into(),
-                    code: 1,
-                    stderr: "license error".into(),
-                })
-            },
-            || {
-                recover_count.set(recover_count.get() + 1);
-                Ok(())
-            },
-        )
+        let err = run_attempts([Err(XilinxError::ToolFailure {
+            program: "vivado".into(),
+            code: 1,
+            stderr: "license error".into(),
+        })])
         .expect_err("non-recoverable error must propagate");
         assert!(matches!(err, XilinxError::ToolFailure { .. }));
-        assert_eq!(call_count.get(), 1);
-        assert_eq!(recover_count.get(), 0);
     }
 
     #[test]
     fn mux_retry_transfer_stage_transient_remote_transfer_recovers() {
-        let call_count = Cell::new(0u32);
-        let out = run_with_mux_retry(
-            || {
-                let n = call_count.get();
-                call_count.set(n + 1);
-                if n == 0 {
-                    Err(XilinxError::RemoteTransfer(
-                        "remote tar -cz failed: mux_client_read_packet: read from master failed: Broken pipe"
-                            .into(),
-                    ))
-                } else {
-                    Ok(ToolOutput {
-                        exit_code: 0,
-                        stdout: "download-ok".into(),
-                        stderr: String::new(),
-                    })
-                }
-            },
-            || Ok(()),
-        )
+        let out = run_attempts([
+            Err(XilinxError::RemoteTransfer(
+                "remote tar -cz failed: mux_client_read_packet: read from master failed: Broken pipe"
+                    .into(),
+            )),
+            Ok(ToolOutput {
+                stdout: "download-ok".into(),
+                ..ToolOutput::default()
+            }),
+        ])
         .expect("transfer-stage transient must retry");
         assert_eq!(out.stdout, "download-ok");
-        assert_eq!(call_count.get(), 2);
     }
 
     #[test]
     fn mux_retry_second_attempt_err_propagates() {
-        let call_count = Cell::new(0u32);
-        let err = run_with_mux_retry(
-            || {
-                let n = call_count.get();
-                call_count.set(n + 1);
-                if n == 0 {
-                    Err(XilinxError::SshMuxLost {
-                        detail: "broken pipe".into(),
-                    })
-                } else {
-                    Err(XilinxError::ToolFailure {
-                        program: "vivado".into(),
-                        code: 2,
-                        stderr: "real failure".into(),
-                    })
-                }
-            },
-            || Ok(()),
-        )
+        let err = run_attempts([
+            Err(XilinxError::SshMuxLost {
+                detail: "broken pipe".into(),
+            }),
+            Err(XilinxError::ToolFailure {
+                program: "vivado".into(),
+                code: 2,
+                stderr: "real failure".into(),
+            }),
+        ])
         .expect_err("second attempt err must propagate");
         assert!(matches!(err, XilinxError::ToolFailure { code: 2, .. }));
-        assert_eq!(call_count.get(), 2);
     }
 
     #[test]
