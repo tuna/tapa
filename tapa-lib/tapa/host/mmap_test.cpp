@@ -40,6 +40,12 @@ TEST(TaggedMmapTest, EveryTagExtendsItsKind) {
 TEST(TaggedMmapTest, VectorizedAndReinterpretKeepTheTag) {
   std::vector<int> buffer(16);
 
+  auto pairs = read_only_mmap<const int>(buffer).vectorized<2>();
+  static_assert(
+      std::is_same_v<decltype(pairs), read_only_mmap<const vec_t<int, 2>>>);
+  EXPECT_EQ(pairs.size(), 8u);
+  EXPECT_EQ(static_cast<const void*>(pairs.data()), buffer.data());
+
   read_only_mmap<int> ro(buffer);
   static_assert(std::is_same<decltype(ro.vectorized<2>()),
                              read_only_mmap<vec_t<int, 2>>>::value,

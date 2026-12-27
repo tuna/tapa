@@ -399,7 +399,12 @@ class mmap {
 };
 ```
 
-The size counts elements. Reinterpreting the view, binding a device buffer,
+The size counts elements. `vectorized<N>()` groups each `N` elements into
+one vector and keeps the element qualifiers on the vector. For example,
+`mmap<const int>` becomes `mmap<const vec_t<int, N>>`. An explicit
+`reinterpret<U>()` must also preserve `const` and `volatile`.
+
+Reinterpreting the view, binding a device buffer,
 and allocating with `tapa::aligned_allocator` throw `std::bad_array_new_length`
 if the byte count exceeds `size_t`. For `reinterpret<U>()`, the larger element
 size must be a multiple of the smaller one. The view must contain a whole

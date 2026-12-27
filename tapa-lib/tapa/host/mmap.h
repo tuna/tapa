@@ -45,9 +45,7 @@ size_t byte_count(uint64_t count) {
 
 template <typename T>
 template <typename U>
-mmap<U> mmap<T>::reinterpret() const {
-  static_assert(std::is_standard_layout_v<T> && std::is_standard_layout_v<U>,
-                "both mmap element types must have standard layout");
+uint64_t mmap<T>::reinterpret_size() const {
   const auto bytes = internal::byte_count<T>(size());
   CHECK_EQ(std::max(sizeof(T), sizeof(U)) % std::min(sizeof(T), sizeof(U)), 0)
       << "mmap element sizes must be multiples of one another, got "
@@ -59,7 +57,7 @@ mmap<U> mmap<T>::reinterpret() const {
       << "data of mmap<T> must be " << alignof(U)
       << "-byte aligned for mmap<U>. Allocate it with "
          "tapa::aligned_allocator";
-  return {reinterpret_cast<U*>(get()), bytes / sizeof(U)};
+  return bytes / sizeof(U);
 }
 
 inline std::ostream& operator<<(std::ostream& os, const burst& value) {
@@ -328,8 +326,8 @@ hmap<T, chan_count, chan_size>::hmap(const mmap<T>& mem) : mmap<T>(mem) {
     tag##_mmap(const mmap<T>& base) : mmap<T>(base) {}              \
     static constexpr auto access_mode = BufferAccess::mode;         \
     template <uint64_t N>                                           \
-    tag##_mmap<vec_t<T, N>> vectorized() const {                    \
-      return reinterpret<vec_t<T, N>>();                            \
+    auto vectorized() const {                                       \
+      return reinterpret<internal::mmap_vector<T, N>>();            \
     }                                                               \
     template <typename U>                                           \
     tag##_mmap<U> reinterpret() const {                             \
@@ -343,8 +341,8 @@ hmap<T, chan_count, chan_size>::hmap(const mmap<T>& mem) : mmap<T>(mem) {
     tag##_mmaps(mmaps<T, S> base) : mmaps<T, S>(std::move(base)) {} \
     static constexpr auto access_mode = BufferAccess::mode;         \
     template <uint64_t N>                                           \
-    tag##_mmaps<vec_t<T, N>, S> vectorized() const {                \
-      return reinterpret<vec_t<T, N>>();                            \
+    auto vectorized() const {                                       \
+      return reinterpret<internal::mmap_vector<T, N>>();            \
     }                                                               \
     template <typename U>                                           \
     tag##_mmaps<U, S> reinterpret() const {                         \

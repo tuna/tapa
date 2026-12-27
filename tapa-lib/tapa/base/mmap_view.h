@@ -16,6 +16,12 @@ struct vec_t;
 namespace internal {
 template <typename, typename, typename>
 struct accessor;
+
+// A const (or volatile) pointer addresses equally qualified vector objects.
+template <typename T, int N, typename V = vec_t<std::remove_cv_t<T>, N>,
+          typename C = std::conditional_t<std::is_const<T>::value, const V, V>>
+using mmap_vector =
+    std::conditional_t<std::is_volatile<T>::value, volatile C, C>;
 }  // namespace internal
 
 /// Defines a view of a piece of consecutive memory with synchronous random
@@ -61,16 +67,25 @@ class mmap {
   T* get() const { return ptr_; }
   uint64_t size() const { return size_; }
 
-  /// Reinterprets as @c mmap<vec_t<T,N>>. Size must be a multiple of @c N.
+  /// Groups N elements at a time. Preserves element qualifiers on the vector.
   template <uint64_t N>
-  mmap<vec_t<T, N>> vectorized() const {
-    return reinterpret<vec_t<T, N>>();
+  auto vectorized() const {
+    return reinterpret<internal::mmap_vector<T, N>>();
   }
 
   /// Reinterprets element type as @c U. Both @c T and @c U must have standard
   /// layout; pointer must be properly aligned.
   template <typename U>
-  mmap<U> reinterpret() const;
+  mmap<U> reinterpret() const {
+    static_assert(
+        std::is_standard_layout<T>::value && std::is_standard_layout<U>::value,
+        "both mmap element types must have standard layout");
+    return {reinterpret_cast<U*>(get()), reinterpret_size<U>()};
+  }
+
+ private:
+  template <typename U>
+  uint64_t reinterpret_size() const;
 
  protected:
   T* ptr_;
@@ -110,11 +125,10 @@ class mmaps {
     return result;
   }
 
-  /// Reinterprets each element as @c vec_t<T,N>. Each size must be a multiple
-  /// of @c N.
+  /// Groups N elements at a time in each region.
   template <uint64_t N>
-  mmaps<vec_t<T, N>, S> vectorized() const {
-    return reinterpret<vec_t<T, N>>();
+  auto vectorized() const {
+    return reinterpret<internal::mmap_vector<T, N>>();
   }
 
   /// Reinterprets each element type as @c U.
