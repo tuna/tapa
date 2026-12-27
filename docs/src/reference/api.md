@@ -327,9 +327,10 @@ that name, TAPA appends `_tapa` until the lane has a distinct name.
 Empty arrays have no channels. See [frame ports](../concepts/streams.md#frame-ports)
 for streams that use memory rings.
 
-Copying a view shares its channels and copies its current position. Each
-copy advances independently. A temporary such as `View{q}` takes its
-position before the call binds any ports and retains it across replicas.
+Copying or moving an array view keeps both handles connected to the same
+channels. Each starts at the current position and advances independently.
+A temporary such as `View{q}` takes its position before the call binds any
+ports and retains it across replicas.
 For example, if `Pair` takes two single input streams, `invoke(Pair, q, q)`
 uses consecutive lanes. `invoke(Pair, q, View{q})` tries to read the same
 lane twice and fails analysis.

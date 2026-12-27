@@ -79,8 +79,8 @@ class basic_stream {
   basic_stream(const std::string& name, queue_depth<T, Infinite> depth,
                const std::string& log_name);
 
+  // A stream handle names a queue even when forwarded as an rvalue.
   basic_stream(const basic_stream&) = default;
-  basic_stream(basic_stream&&) = default;
   basic_stream& operator=(const basic_stream&) = default;
   basic_stream& operator=(basic_stream&&) = delete;  // -Wvirtual-move-assign
 
@@ -107,8 +107,8 @@ class basic_streams {
   basic_streams(uint64_t size, queue_depth<T, Infinite> depth,
                 const char* name = nullptr, const char* function = nullptr)
       : channels_(std::make_shared<channels>(size, depth, name, function)) {}
+  // A copied view takes its own cursor without detaching the source.
   basic_streams(const basic_streams&) = default;
-  basic_streams(basic_streams&&) = default;
   basic_streams& operator=(const basic_streams&) = default;
   basic_streams& operator=(basic_streams&&) = delete;  // -Wvirtual-move-assign
 
@@ -329,7 +329,8 @@ class frame_port : public basic_stream<T> {
     explicit binding(const frame_port& port) : basic_stream<T>(port) {
       this->get_queue().acquire_frame(Writes);
     }
-    binding(binding&&) noexcept = default;
+    // Only a held frame transfers the obligation to release its queue.
+    binding(binding&& other) noexcept { this->queue.swap(other.queue); }
     ~binding() {
       if (this->queue) this->queue->release_frame(Writes);
     }

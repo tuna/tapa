@@ -392,7 +392,7 @@ TEST(StreamAccessorTest, BitstreamArraySlicesAdvance) {
   }
 
   StreamRecorder instance;
-  auto software = data_q;
+  auto software = std::move(data_q);
   internal::recorded_invoke call{};
   int index = 0;
   using In = tapa::istreams<int, 2>&;
@@ -432,7 +432,9 @@ TEST(StreamAccessorDeathTest, FrameViewsKeepTheAcquiredQueue) {
 
   auto out = Out::access(data);
   auto alias = out;
-  auto first = alias.acquire();
+  auto held = alias.acquire();
+  auto first = std::move(held);
+  held.release();
   alias = Out::access(other);
   EXPECT_DEATH(out.acquire(), "frame port 'data' acquired while");
   first[0] = 4;
@@ -468,8 +470,9 @@ TEST(StreamAccessorTest, OutputSlotsChainWritesWithoutReading) {
 
 TEST(StreamAccessorTest, BooleanFrameElementsStayAddressable) {
   tapa::stream<bool, 2> in, out;
-  in.write(false);
-  in.write(true);
+  tapa::ostream<bool> writer = std::move(in);
+  writer.write(false);
+  writer.write(true);
   tapa::task().invoke(ReverseFrame<bool>, in, out);
   EXPECT_TRUE(out.read());
   EXPECT_FALSE(out.read());

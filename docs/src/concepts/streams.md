@@ -192,8 +192,10 @@ declared in that task. A global object with the same spelling has no such
 endpoint. A local reference (`auto& ref = q`) shares the array's positions
 for reads and writes. A directional reference such as
 `tapa::istreams<int, 3>& in = q` shares the read position too.
-A copy (`auto copy = q`) refers to the same channels and advances
-its own positions. Selecting a lane (`auto lane = q[2]`) leaves
+A copy (`auto copy = q`) starts at the current positions and advances
+independently. Constructing a stream or array handle from `std::move(q)`
+also keeps both handles connected to the same queues.
+Selecting a lane (`auto lane = q[2]`) leaves
 both positions unchanged. Each channel still has one reader and one writer
 across all aliases.
 
