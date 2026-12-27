@@ -971,9 +971,10 @@ falling back to the first buffer below its base. Each checks the selected
 buffer's bounds. Verilator searches a sorted table. XSim tests bases in
 descending order and selects once for both halves of a masked write.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
-from `tapa-protocol`. Both generators share one list of DUT pin connections
-across masters with bare identifiers. They spell out pins for escaped bus
-names and when a Verilator header supplies renamed members.
+from `tapa-protocol`. Each master reuses a common pin list when its pins
+share a bare prefix in the target language. XSim spells out escaped
+Verilog pins. Verilator checks its generated C++ header and spells out
+only the buses whose members lack a shared prefix.
 Each physical bus owns its request and response
 queues. XSim shares the memory model across buses of the same data and
 ID widths. The testbench expands a local macro once per physical master

@@ -199,7 +199,7 @@ static auto& axi_bus_{{ arg.ident }}() {
 {% endfor %}  };
   static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
       [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
-{% if backend.plain_axi(arg.axi) %}      TAPA_COSIM_PINS({{ arg.axi }})
+{% if let Some(base) = backend.axi_prefix(arg.axi) %}      TAPA_COSIM_PINS({{ base }})
 {% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
 {% endfor %}{% endif %}  );
   return bus;

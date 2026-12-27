@@ -65,10 +65,27 @@ impl Backend<'_> {
         }
     }
 
-    // Only a bare prefix can be pasted to every AXI suffix. A Verilator
-    // header can override individual members even on a bare bus.
-    pub(super) fn plain_axi(self, name: &str) -> bool {
-        is_ascii_identifier(name) && !matches!(self, Self::Verilator(pins, _) if !pins.is_empty())
+    // A Verilator header can escape a whole bus uniformly, or rename
+    // individual members. Paste only a prefix shared by every used pin.
+    pub(super) fn axi_prefix<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        let pins = match self {
+            Self::Verilator(pins, _) if !pins.is_empty() => pins,
+            Self::Xsim | Self::Verilator(..) => return is_ascii_identifier(name).then_some(name),
+        };
+        let mut member = name.to_owned();
+        let mut prefix = None;
+        for pin in super::axi_signals() {
+            member.truncate(name.len());
+            member.push_str(pin.suffix);
+            let stem = match pins.get(&member) {
+                Some(actual) => actual.strip_suffix(pin.suffix)?,
+                None => name,
+            };
+            if prefix.replace(stem).is_some_and(|old| old != stem) {
+                return None;
+            }
+        }
+        prefix.filter(|stem| is_ascii_identifier(stem))
     }
 
     pub(super) fn signal(self, name: &str, suffix: &str) -> String {

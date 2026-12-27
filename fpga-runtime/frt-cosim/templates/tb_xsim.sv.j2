@@ -254,7 +254,7 @@ wire stream_out_{{ marker }}_{{ arg.ident }};
 
 {{ spec.top_name }} dut (
 {% for bus in buses %}{% let arg = bus.port %}
-{% if backend.plain_axi(arg.axi) %}  `TAPA_COSIM_CONNECT({{ arg.axi }}, {{ arg.ident }})
+{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_CONNECT({{ base }}, {{ arg.ident }})
 {% else %}{% for port in tapa_protocol::m_axi_ports() %}  .{{ backend.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
 {% endfor %}{% endif %}{% endfor %}
 {% if !buses.is_empty() %}`undef TAPA_COSIM_CONNECT
