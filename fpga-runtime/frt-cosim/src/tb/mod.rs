@@ -160,9 +160,9 @@ impl<'src> Dut<'src> {
     fn fifo_groups<'a>(
         &'a self,
         pins: &'a HlsPins<'a>,
-        primaries: HashSet<(&'a str, bool)>,
         fifos: &'a tapa_ir::port::HlsFifos,
-    ) -> impl Fn(&ArgSpec, bool, Option<&str>) -> Option<[String; 3]> + 'a {
+        reserved: &'a HashSet<(&str, bool)>,
+    ) -> impl Fn(&ArgSpec, bool, Option<&str>) -> Option<[&'src str; 3]> + Copy + 'a {
         move |arg, writes, primary| {
             let peek = primary.is_some();
             let [data, status, transfer] = tapa_protocol::stream_ports(writes);
@@ -174,12 +174,13 @@ impl<'src> Dut<'src> {
                     } else {
                         pins.fifo_candidate(base, pin.suffix, peek)?
                     };
-                    (self.ports.get(name.as_str())?.1 == Some(pin.direction)).then_some(name)
+                    let (&name, (_, direction)) = self.ports.get_key_value(name.as_str())?;
+                    (*direction == Some(pin.direction)).then_some(name)
                 };
                 Some([
                     find(data)?,
                     find(status)?,
-                    if peek { String::new() } else { find(transfer)? },
+                    if peek { "" } else { find(transfer)? },
                 ])
             };
             if let Some(names) = binding {
@@ -206,7 +207,7 @@ impl<'src> Dut<'src> {
                 .flat_map(|name| names::fifo_names(name, peek))
                 .filter_map(|stem| group(&stem))
                 .filter(|[pin, ..]| {
-                    !primaries.contains(&(pin.strip_suffix(data.suffix).unwrap(), writes))
+                    !reserved.contains(&(pin.strip_suffix(data.suffix).unwrap(), writes))
                 });
             let first = matches.next()?;
             (peek || matches.all(|other| other == first)).then_some(first)
@@ -215,13 +216,7 @@ impl<'src> Dut<'src> {
 
     /// HLS adds an `EoT` bit to the exact payload. The host frame can have
     /// padding, so it cannot substitute for a scalar or symbolic RTL range.
-    fn fifo_payload_bits(
-        &self,
-        top: &str,
-        data: &str,
-        peek: Option<&(String, String)>,
-        capacity: usize,
-    ) -> Result<usize> {
+    fn fifo_payload_bits(&self, top: &str, data: &str, capacity: usize) -> Result<usize> {
         let width = self
             .width(data)
             .filter(|width| *width >= 2)
@@ -235,13 +230,6 @@ impl<'src> Dut<'src> {
             return Err(CosimError::Metadata(format!(
                 "HLS stream port '{data}' has {bits} payload bits, but its host frame holds only {capacity}"
             )));
-        }
-        if let Some((pin, _)) = peek {
-            if self.width(pin) != Some(width) {
-                return Err(CosimError::Metadata(format!(
-                    "HLS peek port '{pin}' must match the {width}-bit stream port '{data}'"
-                )));
-            }
         }
         Ok(bits)
     }
@@ -514,8 +502,15 @@ fn classify_args<'a>(
         Vec::new()
     };
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
-    let (pins, primaries) = dut.pins(&fifos, &controls);
-    let fifo = dut.fifo_groups(&pins, primaries, &fifos);
+    let (pins, mut primaries) = dut.pins(&fifos, &controls);
+    let primary = dut.fifo_groups(&pins, &fifos, &primaries);
+    let mut inputs = Vec::new();
+    let mut claimed = HashSet::new();
+    let mut claim = |pin| {
+        claimed.insert(pin).then_some(()).ok_or_else(|| {
+            CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
+        })
+    };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
     // pins need no map. Size the address port as we validate each span.
@@ -607,29 +602,24 @@ fn classify_args<'a>(
                 let writes = *dir == StreamDir::Out;
                 let base = arg.port.as_deref().unwrap_or(&arg.name);
                 let width_bytes = data_bytes(&arg.name, *width)?;
-                let mut peek = None;
                 let mut payload_width_bits = width_bytes * 8;
                 let [data, valid, ready] = if hls {
                     let suffix = tapa_protocol::stream_ports(writes)[0].suffix;
-                    let mut group = fifo(arg, writes, None).ok_or_else(|| {
+                    let mut group = primary(arg, writes, None).ok_or_else(|| {
                         CosimError::Metadata(format!(
                             "cannot resolve complete HLS FIFO for '{base}{suffix}' in DUT '{}'",
                             spec.top_name
                         ))
                     })?;
+                    claim(group[0])?;
                     if writes {
                         // Writers offer on write, readers on empty_n.
                         group.swap(1, 2);
                     } else {
-                        peek = fifo(arg, false, group[0].strip_suffix(suffix))
-                            .map(|[pin, valid, _]| (pin, valid));
+                        inputs.push((arg, group[0].strip_suffix(suffix).unwrap()));
                     }
-                    payload_width_bits = dut.fifo_payload_bits(
-                        &spec.top_name,
-                        &group[0],
-                        peek.as_ref(),
-                        payload_width_bits,
-                    )?;
+                    payload_width_bits =
+                        dut.fifo_payload_bits(&spec.top_name, group[0], payload_width_bits)?;
                     group.map(|pin| backend.port(pin))
                 } else {
                     ["_TDATA", "_TVALID", "_TREADY"].map(|suffix| backend.signal(base, suffix))
@@ -645,7 +635,7 @@ fn classify_args<'a>(
                     } else {
                         backend.signal(base, "_TLAST")
                     },
-                    peek: peek.map(|(data, valid)| (backend.port(data), backend.port(valid))),
+                    peek: None,
                     width_bytes,
                     payload_width_bits,
                 };
@@ -654,6 +644,22 @@ fn classify_args<'a>(
                     StreamDir::Out => args.outputs.push(s),
                 }
             }
+        }
+    }
+    // Even an inferred primary owns its pins before any optional peek.
+    primaries.extend(inputs.iter().map(|&(_, base)| (base, false)));
+    let peek = dut.fifo_groups(&pins, &fifos, &primaries);
+    for ((arg, base), stream) in inputs.into_iter().zip(&mut args.inputs) {
+        if let Some([pin, valid, _]) = peek(arg, false, Some(base)) {
+            claim(pin)?;
+            let width = stream.payload_width_bits + 1;
+            if dut.width(pin) != Some(width) {
+                return Err(CosimError::Metadata(format!(
+                    "HLS peek port '{pin}' must match the {width}-bit stream port '{base}{}'",
+                    tapa_protocol::ISTREAM_PORTS[0].suffix
+                )));
+            }
+            stream.peek = Some((backend.port(pin), backend.port(valid)));
         }
     }
     args.required_control_width = tapa_protocol::control_register_end(registers)
@@ -953,6 +959,34 @@ mod tests {
             // Both conventional escapes of a.b are themselves queue names.
             assert_ne!(args.inputs[0].ident, args.inputs[1].ident);
             assert_ne!(args.inputs[0].ident, args.inputs[2].ident);
+        }
+    }
+
+    #[test]
+    fn inferred_primaries_own_their_pins_before_optional_peeks() {
+        let fifo = |p: &str| format!("input [32:0] {p}_dout; input {p}_empty_n; output {p}_read;");
+        let spec = |other| {
+            KernelSpec::new(
+                "Top".into(),
+                Mode::Hls,
+                vec![
+                    stream32(0, "q_s", StreamDir::In, 16),
+                    stream32(1, other, StreamDir::In, 16),
+                ],
+            )
+        };
+        let Err(error) = classify(&spec("q_V_s"), &Dut::parse(&fifo("q_V"))) else {
+            panic!("one read strobe would consume both host inputs");
+        };
+        assert!(error.to_string().contains("q_V_dout"), "{error}");
+
+        let ports = [fifo("q_s"), fifo("q_peek")].concat();
+        let mut spec = spec("q_peek_s");
+        for _ in 0..2 {
+            let args = classify(&spec, &Dut::parse(&ports)).unwrap();
+            assert!(args.inputs.iter().all(|arg| arg.peek.is_none()));
+            assert_ne!(args.inputs[0].data, args.inputs[1].data);
+            spec.args.reverse();
         }
     }
 

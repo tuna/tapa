@@ -167,7 +167,8 @@ mod tests {
                 "DUT {module_name} must supply its own stream width"
             );
             let fifos = tapa_ir::port::HlsFifos::new();
-            let groups = dut.fifo_groups(&pins, std::collections::HashSet::new(), &fifos);
+            let reserved = std::collections::HashSet::new();
+            let groups = dut.fifo_groups(&pins, &fifos, &reserved);
             let arg = crate::fixtures::stream32(0, "stream", crate::metadata::StreamDir::In, 16);
             assert!(
                 groups(&arg, false, Some("stream")).is_none(),

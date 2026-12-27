@@ -335,8 +335,11 @@ template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
 while a one-channel array binds it to `q_s_dout`. Both simulators require
 the data, status and transfer pins of one FIFO in the expected directions.
 This applies to reported names and conventional names alike. Only a
-unique group can replace a missing primary. An input peek is optional.
-It needs data and `empty_n`, and the simulator ignores its read strobe.
+unique group can replace a missing primary. Resolve all primaries before
+optional peeks. For example, if `q_peek` supplies another input's primary
+pins, `q` cannot use those pins for a peek. Conflicting claims on one pin
+fail before simulation, including claims in a synthesis report. A peek
+needs data and `empty_n`, and the simulator ignores its read strobe.
 In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.
 A separate stream named `q_0` uses `q_0_s`, in either declaration order.
 A one-channel array uses the unindexed group when present. External
