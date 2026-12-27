@@ -42,7 +42,7 @@ pub fn partition(state: &tapa_ir::WorkState) -> Result<Option<AiePartition>> {
 }
 
 /// The device an AI Engine graph compiles for. A platform installed here
-/// wins: its `.xpfm` carries the part, and every `aiecompiler` takes
+/// wins. Its `.xpfm` selects the hardware archive, and every `aiecompiler` takes
 /// `--platform`, while older ones have no `--part` (2022.2, the only Vitis
 /// that targets the VCK5000, rejects it). A part alone, or beside a
 /// platform that is not installed here, compiles with `--part`.

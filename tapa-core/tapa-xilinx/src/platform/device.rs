@@ -62,15 +62,24 @@ fn attr_value(e: &BytesStart<'_>, name: &str) -> Result<Option<String>> {
 /// and `v++` wires the kernel to the default. This is resilient to
 /// different nesting depths (e.g. root `platform` vs root `component`).
 pub fn parse_hpfm_xml(xml: &[u8]) -> Result<DeviceInfo> {
-    read_device(xml, None)
+    parse_hpfm(xml)?.device(None)
 }
 
-fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<DeviceInfo> {
+/// The part and architecture come from the same device declaration.
+/// Architecture alone is useful even for a description without clocks.
+#[derive(Default)]
+struct Hpfm {
+    part: Option<String>,
+    period: Option<String>,
+    versal: bool,
+}
+
+fn parse_hpfm(xml: &[u8]) -> Result<Hpfm> {
     let mut reader = Reader::from_reader(xml);
-    let mut part_num = None;
+    let mut platform = Hpfm::default();
     let mut default_clock = None;
     let mut periods = std::collections::BTreeMap::new();
-    let mut in_platform_info = false;
+    let mut depth = 0;
 
     loop {
         match reader
@@ -78,41 +87,50 @@ fn read_device(xml: &[u8], clock_override: Option<ClockPeriod>) -> Result<Device
             .map_err(|e| invalid(format!("cannot parse the .hpfm platform XML: {e}")))?
         {
             Event::Eof => break,
-            Event::Start(ref e) | Event::Empty(ref e) => match e.local_name().as_ref() {
-                "platformInfo" => in_platform_info = true,
-                _ if !in_platform_info => {}
-                "deviceInfo" => part_num = attr_value(e, "name")?,
-                "systemClocks" => default_clock = attr_value(e, "defaultClock")?,
+            Event::Start(e) if e.local_name().as_ref() == "platformInfo" => depth += 1,
+            Event::End(e) if e.local_name().as_ref() == "platformInfo" => depth -= 1,
+            Event::Start(e) | Event::Empty(e) if depth > 0 => match e.local_name().as_ref() {
+                "deviceInfo" => {
+                    platform.part = attr_value(&e, "name")?;
+                    platform.versal = attr_value(&e, "architecture")?.as_deref() == Some("versal");
+                }
+                "systemClocks" => default_clock = attr_value(&e, "defaultClock")?,
                 "clock" => {
                     if let (Some(id), Some(period)) =
-                        (attr_value(e, "id")?, attr_value(e, "period")?)
+                        (attr_value(&e, "id")?, attr_value(&e, "period")?)
                     {
                         periods.entry(id).or_insert(period);
                     }
                 }
                 _ => {}
             },
-            Event::End(e) if e.local_name().as_ref() == "platformInfo" => in_platform_info = false,
             _ => {}
         }
     }
-    let part_num =
-        part_num.ok_or_else(|| invalid("the platform XML does not declare a part number"))?;
     let default = default_clock.as_deref().unwrap_or("0");
-    let period = periods
-        .get(default)
-        .or_else(|| periods.get("0"))
-        .ok_or_else(|| invalid("the platform XML does not declare a clock period"))?;
-    // Only the selected clock is a kernel target. An explicit override
-    // takes precedence over the platform's default.
-    let clock_period = clock_override
-        .map_or_else(|| ClockPeriod::from_nanoseconds_str(period), Ok)
-        .and_then(ClockPeriod::require_target)
-        .map_err(|e| invalid(e.to_string()))?;
-    Ok(DeviceInfo {
-        part_num,
-        clock_period,
-    })
+    platform.period = periods.remove(default).or_else(|| periods.remove("0"));
+    Ok(platform)
+}
+
+impl Hpfm {
+    fn device(self, clock_override: Option<ClockPeriod>) -> Result<DeviceInfo> {
+        let part_num = self
+            .part
+            .ok_or_else(|| invalid("the platform XML does not declare a part number"))?;
+        let period = self
+            .period
+            .ok_or_else(|| invalid("the platform XML does not declare a clock period"))?;
+        // Only the selected clock is a kernel target. An explicit override
+        // takes precedence over the platform's default.
+        let clock_period = clock_override
+            .map_or_else(|| ClockPeriod::from_nanoseconds_str(&period), Ok)
+            .and_then(ClockPeriod::require_target)
+            .map_err(|e| invalid(e.to_string()))?;
+        Ok(DeviceInfo {
+            part_num,
+            clock_period,
+        })
+    }
 }
 
 /// Parse an `.xpfm`-adjacent ZIP (`.xsa` / `.dsa`) that holds one
@@ -138,11 +156,12 @@ fn archive_hpfm(reader: impl Read + Seek + Clone) -> Result<Vec<u8>> {
 }
 
 /// Read only the platform description, even for an archive with a bitstream.
-fn read_platform<T>(platform: &Utf8PathBuf, parse: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+fn read_platform<T>(platform: &Utf8PathBuf, select: impl FnOnce(Hpfm) -> Result<T>) -> Result<T> {
     let path = platform_archive(platform)?;
     let file = std::fs::File::open(&path)?;
     archive_hpfm(&file)
-        .and_then(|xml| parse(&xml))
+        .and_then(|xml| parse_hpfm(&xml))
+        .and_then(select)
         .map_err(|error| match error {
             XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig { path, detail },
             XilinxError::Xml(e) => XilinxError::DeviceConfig {
@@ -218,14 +237,7 @@ fn xpfm_hardware_platform(xml: &[u8]) -> std::result::Result<Utf8PathBuf, String
 /// its `deviceInfo` declaring the `versal` architecture: `v++ --link` makes
 /// an `.xsa` for it, which `v++ --package` turns into the xclbin.
 pub fn platform_is_versal(platform_path: &Utf8PathBuf) -> Result<bool> {
-    read_platform(platform_path, hpfm_is_versal)
-}
-
-fn hpfm_is_versal(xml: &[u8]) -> Result<bool> {
-    let Some(device) = first_element(xml, "deviceInfo")? else {
-        return Ok(false);
-    };
-    Ok(attr_value(&device, "architecture")?.as_deref() == Some("versal"))
+    read_platform(platform_path, |platform| Ok(platform.versal))
 }
 
 /// Resolve the device and, for a Vitis link, its Versal flag from the same
@@ -236,12 +248,12 @@ pub fn parse_platform_info(
     clock_period_override: Option<ClockPeriod>,
     vitis_link: bool,
 ) -> Result<(DeviceInfo, Option<bool>)> {
-    read_platform(platform_path, |xml| {
-        let mut info = read_device(xml, clock_period_override)?;
+    read_platform(platform_path, |platform| {
+        let versal = vitis_link.then_some(platform.versal);
+        let mut info = platform.device(clock_period_override)?;
         if let Some(p) = part_num_override {
             info.part_num = p.to_string();
         }
-        let versal = vitis_link.then(|| hpfm_is_versal(xml)).transpose()?;
         Ok((info, versal))
     })
 }
@@ -310,7 +322,9 @@ mod tests {
             Err(XilinxError::DeviceConfig { .. })
         ));
         assert_eq!(
-            read_device(xml.as_bytes(), Some(clock))
+            parse_hpfm(xml.as_bytes())
+                .unwrap()
+                .device(Some(clock))
                 .unwrap()
                 .clock_period,
             clock
@@ -371,12 +385,13 @@ mod tests {
     /// VCK5000's, abridged); an Alveo shell's names another.
     #[test]
     fn platform_is_versal_reads_the_device_architecture() {
-        let platform = |hpfm: &str| {
+        let archive = |hpfm: &str| {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir(dir.path().join("hw")).unwrap();
             std::fs::write(dir.path().join("hw/hw.xsa"), build_xpfm_zip(hpfm)).unwrap();
-            platform_is_versal(&crate::util::utf8(dir.path())).unwrap()
+            dir
         };
+        let platform = |xml| platform_is_versal(&crate::util::utf8(archive(xml).path())).unwrap();
         assert!(platform(
             r#"<xd:platformInfo xmlns:xd="http://www.xilinx.com/xd">
               <xd:deviceInfo xd:name="xcvc1902-vsvd1760-2MP-e-S" xd:architecture="versal"/>
@@ -385,6 +400,20 @@ mod tests {
         assert!(!platform(
             r#"<platformInfo><deviceInfo name="xcu55c-fsvh2892-2L-e" architecture="virtexuplusHBM"/></platformInfo>"#
         ));
+
+        // Neither a peer of platformInfo nor a sibling following an empty
+        // platformInfo can supply the part or change its link mode.
+        let xml = r#"<component>
+          <deviceInfo name="other" architecture="versal"/>
+          <platformInfo><deviceInfo name="shell"/><clock id="0" period="3"/></platformInfo>
+          <platformInfo/><deviceInfo name="last" architecture="versal"/>
+        </component>"#;
+        let dir = archive(xml);
+        let root = crate::util::utf8(dir.path());
+        let (device, versal) = parse_platform_info(&root, None, None, true).unwrap();
+        assert_eq!(device.part_num, "shell");
+        assert_eq!(versal, Some(false));
+        assert!(!platform_is_versal(&root).unwrap());
     }
 
     /// An extensible platform keeps its base `.xsa` beside the one its

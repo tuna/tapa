@@ -489,9 +489,11 @@ default.
 
 `--part-num` reaches `aiecompiler` as `--part`, which older releases lack:
 Vitis 2022.2, the only one that targets the VCK5000, rejects it. There, name
-the platform instead (`--platform xilinx_vck5000_gen4x8_qdma_2_202220_1`),
-whose `.xpfm` carries the part; a platform installed on the machine running
-`tapa` is used in preference to `--part-num` whenever both are given.
+the platform instead (`--platform xilinx_vck5000_gen4x8_qdma_2_202220_1`).
+If the platform is installed on the machine running `tapa`, it takes
+precedence over `--part-num`. Its `.xpfm` selects a hardware archive. TAPA
+reads the part and architecture from the same `deviceInfo` declaration
+inside `platformInfo` in the archive's `.hpfm`.
 [Remote graph compilation](remote-execution.md#how-remote-execution-works)
 uploads the entire selected platform directory to the build host.
 
