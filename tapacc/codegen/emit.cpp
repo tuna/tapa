@@ -101,7 +101,7 @@ void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma) {
                 : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
   for (uint32_t lane = 0; lane < formal.channels; ++lane) {
-    const auto n = qdma ? port.Names()[lane] : formal.NameAt(lane);
+    const auto n = qdma ? port.names[lane] : formal.NameAt(lane);
     if (IsInputStream(kind)) {
       out.Line("void(", n, ".read());");
       if (!qdma) out.Line("void(", n, ".peek(nullptr));");
@@ -111,90 +111,88 @@ void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma) {
   }
 }
 
-std::vector<PortContext> ProjectPorts(const TaskDecl& task,
-                                      const clang::FunctionDecl* decl) {
-  const auto params = (decl ? decl : task.def)->parameters();
-  std::vector<PortContext> ports;
-  ports.reserve(params.size());
-  for (const auto* param : params) {
-    if (task.Omits(param)) continue;
-    ports.push_back(
-        {{param, task.signature.Parameter(param), task.invoker}, {}, {}});
-  }
+Backend::Backend(const TaskDecl& task) : task_(task) {
+  // Portable AI Engine definitions only change the types of frame ports.
+  if (!task.invoker && task.target == SynthTarget::Aie) return;
+  // A forward declaration has local names and only a PL shell needs edits.
+  const bool local = !task.invoker && !task.def->isThisDeclarationADefinition();
+  if (local && (!task.IsUpper() || task.target != SynthTarget::HLS)) return;
   const auto expands = [&](const Port& port) {
     return port.HasBaseAddress() ||
            (task.signature.host_kernel && IsStreamArrayPort(port.kind));
   };
-  if (!task.IsUpper() ||
-      std::none_of(ports.begin(), ports.end(),
-                   [&](const auto& p) { return expands(p.formal); }))
-    return ports;
-
-  const auto name_of = [decl](const PortContext& p) -> llvm::StringRef {
-    return decl ? p.param->getName() : llvm::StringRef(p.formal.name);
+  size_t lanes = 0, rings = 0;
+  ports_.reserve(task.def->getNumParams());
+  for (const auto* param : task.def->parameters()) {
+    if (task.Omits(param)) continue;
+    const auto& formal = task.signature.Parameter(param);
+    ports_.push_back({{param, formal, task.invoker}, {}});
+    if (!task.IsUpper() || !expands(formal)) {
+      ports_.back().names = formal.name;
+      continue;
+    }
+    lanes += formal.channels;
+    if (formal.ring) rings += formal.channels;
+  }
+  if (!lanes) return;
+  lanes_.resize(lanes);
+  rings_.reserve(rings);
+  const auto name_of = [local](const PortContext& p) -> llvm::StringRef {
+    return local ? p.param->getName() : llvm::StringRef(p.formal.name);
   };
   llvm::StringMap<const Port*> declared;
-  for (const auto& port : ports) {
+  for (const auto& port : ports_) {
     const auto name = name_of(port);
     if (!name.empty()) declared.try_emplace(name, &port.formal);
   }
 
+  // Controls compete only with parameters that remain in the signature.
+  // AXIS lanes and address aliases must avoid all declared names.
+  const auto claim = [&](std::string name, bool all = false) {
+    while (const auto* param = declared.lookup(name)) {
+      if (!all && expands(*param)) break;
+      name += "_tapa";
+    }
+    return name;
+  };
   // Keep the numbered channels of each group together. A direct memory
   // may be named exactly like one of them. No generated lane ends in
   // _tapa, so only declared names can occupy a candidate alias.
   const auto address = [&](llvm::StringRef name) {
     const auto [group, index] = name.rsplit('_');
     const auto* array = declared.lookup(group);
-    auto base = name.str();
     uint32_t lane;
     if (array && array->HasBaseAddress() && array->IsArray() &&
         !index.getAsInteger(10, lane) && lane < array->channels &&
         index == std::to_string(lane)) {
-      do {
-        base += "_tapa";
-      } while (declared.contains(base));
+      return claim(name.str() + "_tapa", true);
     }
-    return base;
+    return name.str();
   };
-  // Controls compete only with parameters that remain in the signature.
-  // AXIS lanes must also avoid address and array names in the source.
-  const auto claim = [&](std::string name, bool axis = false) {
-    while (const auto* param = declared.lookup(name)) {
-      if (!axis && expands(*param)) break;
-      name += "_tapa";
-    }
-    return name;
-  };
-  for (auto& port : ports) {
+  llvm::MutableArrayRef<std::string> remaining(lanes_);
+  for (auto& port : ports_) {
     const auto& formal = port.formal;
     if (!expands(formal)) continue;
-    port.expanded.resize(formal.channels);
-    if (formal.ring) port.rings.resize(formal.channels);
+    auto names = remaining.take_front(formal.channels);
+    remaining = remaining.drop_front(formal.channels);
+    port.names = names;
+    const auto first = rings_.size();
+    if (formal.ring) rings_.resize(first + formal.channels);
     const auto name = name_of(port);
     // Preserve the arity of unnamed parameters on forward declarations.
     if (name.empty()) continue;
     for (uint32_t i = 0; i < formal.channels; ++i) {
       const auto base =
           formal.IsArray() ? ArrayElemName(name, i) : address(name);
-      port.expanded[i] =
+      names[i] =
           formal.HasBaseAddress() ? claim(OffsetName(base)) : claim(base, true);
       if (formal.ring)
-        port.rings[i] = {base, claim(RingHostFramesName(base)),
-                         claim(RingKernelFramesName(base)),
-                         claim(RingShapeName(base))};
+        rings_[first + i] = {base, claim(RingHostFramesName(base)),
+                             claim(RingKernelFramesName(base)),
+                             claim(RingShapeName(base))};
     }
   }
-  return ports;
 }
-
-// A wrapper and an ordinary PL body each need one layout. Portable
-// AI Engine definitions change only the types of frame parameters.
-Backend::Backend(const TaskDecl& task)
-    : task_(task),
-      ports_(task.invoker || (task.target != SynthTarget::Aie &&
-                              task.def->isThisDeclarationADefinition())
-                 ? ProjectPorts(task)
-                 : std::vector<PortContext>{}) {}
 
 namespace {
 

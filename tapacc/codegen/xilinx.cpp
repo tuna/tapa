@@ -137,7 +137,8 @@ std::string Wrapper(const TaskSignature& task,
 
 }  // namespace
 
-void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
+void Backend::EmitPortPreamble(unsigned index, CodeSink& out) const {
+  const auto& p = ports_[index];
   const auto& port = p.formal;
   const bool host = task_.signature.host_kernel;
   if (task_.target == SynthTarget::Aie) return;
@@ -151,13 +152,13 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
           p.param->getType().getNonReferenceType().isConstQualified());
   } else if (host && port.ring) {
     // Emit each base address now and its counters after the last port.
-    for (const auto& control : p.expanded) {
+    for (const auto& control : p.names) {
       EmitControl(control, out, host);
       EmitDummyRead(control, out);
     }
   } else if (IsStreamInterface(port.kind)) {
     if (host) {
-      for (const auto& name : p.Names())
+      for (const auto& name : p.names)
         out.Pragma({"HLS interface axis port =", name});
     } else {
       EmitStreamFifos(port, out);
@@ -165,10 +166,10 @@ void Backend::EmitPortPreamble(const PortContext& p, CodeSink& out) const {
     if (task_.IsUpper()) EmitDummyStreamRW(p, out, host);
   } else if (task_.IsUpper()) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& control : p.Names()) EmitControl(control, out, host);
+    for (const auto& control : p.names) EmitControl(control, out, host);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
-    for (const auto& control : p.Names()) EmitDummyRead(control, out, is_const);
+    for (const auto& control : p.names) EmitDummyRead(control, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
@@ -187,12 +188,11 @@ std::string Backend::GenerateWrapper() const {
   std::vector<std::string> params;
   CodeSink sink(/*indent=*/true);
   EmitShellPragmas(sink);
-  for (const auto& port : ports_) {
-    EmitPortPreamble(port, sink);
+  for (auto [index, port] : llvm::enumerate(ports_)) {
+    EmitPortPreamble(index, sink);
     const auto& formal = port.formal;
     if (task_.IsUpper() && IsMmapInterface(formal.kind)) {
-      for (const auto& name : port.expanded)
-        params.push_back("uint64_t " + name);
+      for (const auto& name : port.names) params.push_back("uint64_t " + name);
     } else {
       const auto frame =
           task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
@@ -229,18 +229,13 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
       writes ? "tapa::internal::serve_writes" : "tapa::internal::serve_reads");
 }
 
-void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
-                                   EditSink& edits) const {
-  // The definition already has its layout. A forward declaration can
-  // rename or omit parameter names and has its own source locations.
-  std::vector<PortContext> local;
-  if (!decl->isThisDeclarationADefinition()) local = ProjectPorts(task_, decl);
+void Backend::RewriteDeclSignature(EditSink& edits) const {
+  const auto* decl = task_.def;
   bool rewrote_axis_stream = false;
-  std::string counters;
   const auto named = [](const std::string& name) {
     return name.empty() ? std::string() : " " + name;
   };
-  for (const auto& port : local.empty() ? ports_ : local) {
+  for (const auto& port : ports_) {
     const auto* param = port.param;
     const auto& formal = port.formal;
     std::string type = "uint64_t";
@@ -253,20 +248,16 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
     if (!formal.IsArray() && !formal.ring) {
       edits.ReplaceText(
           param->getTypeSourceInfo()->getTypeLoc().getSourceRange(), type);
-      if (!port.expanded.empty() && !port.expanded.front().empty())
-        edits.ReplaceText(param->getLocation(), port.expanded.front());
+      if (formal.HasBaseAddress() && !port.names.front().empty())
+        edits.ReplaceText(param->getLocation(), port.names.front());
       continue;
     }
     // The host passes one argument per lane. An HLS array of AXIS streams
     // can fail synthesis, so give each lane its own named parameter.
     std::string text;
-    for (const auto& name : port.expanded) {
+    for (const auto& name : port.names) {
       if (!text.empty()) text += ", ";
       text += type + named(name);
-    }
-    for (const auto& ring : port.rings) {
-      counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
-                  named(ring.kernel) + ", uint64_t&" + named(ring.shape);
     }
     edits.ReplaceText(param->getSourceRange(), text);
   }
@@ -287,6 +278,11 @@ void Backend::RewriteDeclSignature(const clang::FunctionDecl* decl,
         edits.getSourceMgr().getExpansionLoc(outer->getBeginLoc()),
         "#include \"ap_axi_sdata.h\"\n"
         "#include \"hls_stream.h\"\n\n");
+  }
+  std::string counters;
+  for (const auto& ring : rings_) {
+    counters += ", uint32_t" + named(ring.host) + ", uint32_t&" +
+                named(ring.kernel) + ", uint64_t&" + named(ring.shape);
   }
   if (!counters.empty()) {
     edits.InsertTextBefore(decl->getFunctionTypeLoc().getRParenLoc(), counters);
@@ -310,11 +306,12 @@ void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
   edits.InsertTextBefore(end, close);
 }
 
-void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
+}  // namespace
+
+void Backend::EmitRingControls(CodeSink& sink) const {
   // The generated pragmas are ordered by name, the signature by position.
-  std::multimap<std::string_view, const PortContext::Ring*> rings;
-  for (const auto& port : ports)
-    for (const auto& ring : port.rings) rings.emplace(ring.base, &ring);
+  std::multimap<std::string_view, const Ring*> rings;
+  for (const auto& ring : rings_) rings.emplace(ring.base, &ring);
   for (const auto& [base, ring] : rings) {
     EmitControl(ring->host, sink, /*host=*/true);
     EmitDummyRead(ring->host, sink);
@@ -326,20 +323,21 @@ void EmitRingControls(const std::vector<PortContext>& ports, CodeSink& sink) {
   }
 }
 
-}  // namespace
-
 void Backend::RewriteSignature(EditSink& edits) const {
   if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
 
-  if (task_.signature.HasPlKernelVariant())
-    return RewriteDeclSignature(task_.def, edits);
+  if (task_.signature.HasPlKernelVariant()) return RewriteDeclSignature(edits);
   // Middle/top: replace mmap parameters with 64-bit base addresses, on every
   // declaration of the function (the forward declaration and the definition),
   // so the emitted signatures agree. Walk backwards from the last one:
   // adjacent declarations share line-marker anchors, so the relative edit
   // order in a header must be independent of which declaration this TU owns.
   for (const auto* decl : task_.def->getMostRecentDecl()->redecls()) {
-    RewriteDeclSignature(decl, edits);
+    if (decl == task_.def)
+      RewriteDeclSignature(edits);
+    else
+      Backend({task_.signature, decl, nullptr, task_.target})
+          .RewriteDeclSignature(edits);
     if (task_.signature.host_kernel && !decl->isThisDeclarationADefinition()) {
       WrapExternC(decl, edits);
     }
@@ -358,8 +356,8 @@ bool Backend::RewriteTaskFunc(EditSink& edits) const {
   CodeSink sink;
   sink.Append(keep ? "\n" : "{\n");
   EmitShellPragmas(sink);
-  for (const auto& port : ports_) {
-    EmitPortPreamble(port, sink);
+  for (unsigned index = 0; index < ports_.size(); ++index) {
+    EmitPortPreamble(index, sink);
     sink.Line("");
   }
   if (keep) {
@@ -367,7 +365,7 @@ bool Backend::RewriteTaskFunc(EditSink& edits) const {
   } else {
     // Upper tasks and black boxes keep only the interface.
     if (task_.signature.host_kernel) {
-      EmitRingControls(ports_, sink);
+      EmitRingControls(sink);
       sink.Append(
           "#pragma HLS interface s_axilite port = return bundle = control\n");
     }
@@ -513,7 +511,7 @@ void Backend::EmitShellPragmas(CodeSink& out) const {
   if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
   for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
-      for (const auto& control : port.Names()) {
+      for (const auto& control : port.names) {
         const auto pragma = FormatDeclPragma(*attr, control);
         if (!pragma.empty()) out.Pragma({pragma});
       }

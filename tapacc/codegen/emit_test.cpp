@@ -16,7 +16,8 @@ CodeSink StreamOps(const std::string& signature, bool qdma = false) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
   const auto ports = IndexPorts(probe.fn);
-  EmitDummyStreamRW({{probe.Param(), ports.front()}, {}, {}}, out, qdma);
+  EmitDummyStreamRW({{probe.Param(), ports.front()}, ports.front().name}, out,
+                    qdma);
   return out;
 }
 
@@ -27,7 +28,7 @@ CodeSink ControlOps(const std::string& signature) {
   model.ports = IndexPorts(probe.fn);
   model.level = TaskLevel::kUpper;
   const TaskDecl task{model, probe.fn};
-  Backend(task).EmitPortPreamble(ProjectPorts(task).front(), out);
+  Backend(task).EmitPortPreamble(0, out);
   return out;
 }
 

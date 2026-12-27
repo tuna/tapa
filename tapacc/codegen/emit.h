@@ -47,11 +47,6 @@ inline std::string QdmaAxisType(const Port& port) {
 // (no peek; a qdma_axis write type).
 void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma);
 
-// A local declaration may rename or omit parameters. The graph's names
-// supply the shell body and the concrete template wrapper.
-std::vector<PortContext> ProjectPorts(
-    const TaskDecl& task, const clang::FunctionDecl* decl = nullptr);
-
 // A zero-lane expansion contributes no argument or separator to the shell.
 void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
                           bool has_previous, EditSink& edits);

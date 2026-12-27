@@ -17,18 +17,8 @@ namespace tapa::cc {
 // The local declaration supplies type spelling and source locations.
 // Its graph port is identified by position even across translation units.
 struct PortContext : PortDecl {
-  // An upper shell expands addresses and host stream arrays in place.
-  std::vector<std::string> expanded;
-  struct Ring {
-    std::string base, host, kernel, shape;
-  };
-  std::vector<Ring> rings;
-
-  // A single unchanged name belongs to the defining signature.
-  llvm::ArrayRef<std::string> Names() const {
-    if (!expanded.empty()) return expanded;
-    return formal.name;
-  }
+  // One graph name, or a contiguous slice of the shell's expanded lanes.
+  llvm::ArrayRef<std::string> names;
 };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
@@ -38,8 +28,11 @@ enum class PragmaRegion { kFunction, kLoop, kStatement };
 class Backend {
  public:
   explicit Backend(const TaskDecl& task);
+  // Port views must move together with the vector that owns their strings.
+  Backend(Backend&&) = default;
+  Backend(const Backend&) = delete;
 
-  void EmitPortPreamble(const PortContext& port, CodeSink& out) const;
+  void EmitPortPreamble(unsigned index, CodeSink& out) const;
   std::string GenerateWrapper() const;
 
   // PL shells rewrite every declaration. The PL variant of an AI Engine
@@ -48,13 +41,18 @@ class Backend {
   bool RewriteTaskFunc(EditSink& edits) const;
 
  private:
-  void RewriteDeclSignature(const clang::FunctionDecl* decl,
-                            EditSink& edits) const;
+  void RewriteDeclSignature(EditSink& edits) const;
+  void EmitRingControls(CodeSink& out) const;
   void EmitShellPragmas(CodeSink& out) const;
   void RewriteAieTask(EditSink& edits) const;
 
   const TaskDecl task_;
-  const std::vector<PortContext> ports_;
+  std::vector<std::string> lanes_;
+  std::vector<PortContext> ports_;
+  struct Ring {
+    std::string base, host, kernel, shape;
+  };
+  std::vector<Ring> rings_;
 };
 
 // Only PL helpers need an inlining policy. Attribute lowering uses the
