@@ -197,7 +197,7 @@ static auto& axi_bus_{{ arg.ident }}() {
   static MemRegion* const regions[] = {
 {% for region in bus.regions %}    &mem_{{ region.ident }},
 {% endfor %}  };
-  static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ arg.data_width_bytes() }},
+  static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ bus.bytes }},
       [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
 {% if let Some(base) = backend.axi_prefix(arg.axi) %}      TAPA_COSIM_PINS({{ base }})
 {% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}

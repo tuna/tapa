@@ -1,3 +1,7 @@
+{%- macro master_net(pin, name) -%}
+{%- let (kind, init) = xsim::drive(pin, tapa_protocol::PortDir::Input) -%}
+{{ name }}{{ pin.suffix }}, {{ kind }}, {{ init }}
+{%- endmacro -%}
 {%- macro declare(port, width, name, driven) -%}
 {%- let (kind, init) = xsim::drive(port, *driven) -%}
 {{ kind }} {{ width }}{{ name }}{{ port.suffix }}{{ init }};
@@ -9,7 +13,7 @@
 // original testbench registers in the nonblocking assignment phase.
 interface {{ memory }} #(int N, R, W) (
 {% for pin in self::axi_signals() %}  {% if pin.direction == tapa_protocol::PortDir::Input %}ref logic {% else %}input wire {% endif -%}
-{{ xsim::pin_range(pin, false) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
+{{ xsim::pin_range(pin) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
 {% endfor %});
 
   import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
@@ -196,27 +200,40 @@ bit control_finished = 1'b0;
 {% endif %}
 
 {% if !buses.is_empty() -%}
-// SHAPE sets bytes and ID widths. The other numbers are the upper bit indices.
-`define TAPA_COSIM_AXI(ARG, SHAPE, D, B, R, W, RL, WL) \
+// Emit the physical pin list once. Use it both to declare local wires
+// and to connect the DUT, including any optional outputs for waveforms.
 {% let name %}{{ tapa_protocol::M_AXI_PREFIX }}``ARG``{% endlet -%}
-{% for port in tapa_protocol::m_axi_ports() -%}
-  {{ declare(port, xsim::pin_range(port, true), name, tapa_protocol::PortDir::Input) }} \
+{% for active in [true, false] -%}
+{% if active %}`define TAPA_COSIM_ACTIVE(BUS, ARG) \
+{% else %}`define TAPA_COSIM_PINS(BUS, ARG) \
+  `TAPA_COSIM_ACTIVE(BUS, ARG) \
+{% endif -%}
+{% for pin in tapa_protocol::m_axi_ports() %}{% if self::simulated(pin) == *active %}  `TAPA_COSIM_PIN(BUS``{{ pin.suffix }}, {{ master_net(pin, name) }}) \
+{% endif %}{% endfor %}
 {% endfor -%}
-  {{ memory }} #SHAPE axi_``ARG``_bus ( \
+`define TAPA_COSIM_MASTERS \
+{% for bus in buses %}{% let arg = bus.port -%}
+{% if let Some(pins) = bus.explicit -%}
+{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.ident }}) \
+{% endif -%}
+{% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.ident }}{% endlet -%}
+{% for pin in pins %}  `TAPA_COSIM_PIN({{ backend.signal(arg.axi, pin.suffix) }}, {{ master_net(pin, prefix) }}) \
+{% endfor -%}
+{% else %}  `TAPA_COSIM_PINS({{ arg.axi }}, {{ arg.ident }}) \
+{% endif -%}
+{% endfor %}
+`define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) KIND [$bits(dut.PORT )-1:0] NET INIT;
+`TAPA_COSIM_MASTERS
+`undef TAPA_COSIM_PIN
+
+`define TAPA_COSIM_AXI(ARG, N) \
+  {{ memory }} #(N, $bits({{ name }}_ARID), $bits({{ name }}_AWID)) axi_``ARG``_bus ( \
 {% for pin in self::axi_signals() %}    .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %} \
 {% endfor %}  );
 {% for bus in buses -%}
-{% let n = bus.port.data_width_bytes() -%}
-{% let (r, w) = (bus.read_id_width, bus.write_id_width) -%}
-`TAPA_COSIM_AXI({{ bus.port.ident }}, ({{ n }}, {{ r }}, {{ w }}), {{
-    n * 8 - 1 }}, {{ n - 1 }}, {{ r - 1 }}, {{ w - 1 }}, {{
-    bus.read_lock_width - 1 }}, {{ bus.write_lock_width - 1 }})
+`TAPA_COSIM_AXI({{ bus.port.ident }}, {{ bus.bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_AXI
-
-`define TAPA_COSIM_CONNECT(BUS, ARG) \
-{% for pin in tapa_protocol::m_axi_ports() %}  .BUS``{{ pin.suffix }}(m_axi_``ARG``{{ pin.suffix }}),{% if !loop.last %} \{% endif %}
-{% endfor -%}
 {% endif %}
 
 {% let marker %}{% if hls %}eos{% else %}tlast{% endif %}{% endlet -%}
@@ -249,11 +266,14 @@ bit control_finished = 1'b0;
 {% endif %}
 
 {{ spec.top_name }} dut (
-{% for bus in buses %}{% let arg = bus.port %}
-{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_CONNECT({{ base }}, {{ arg.ident }})
-{% else %}{% for port in tapa_protocol::m_axi_ports() %}  .{{ backend.signal(arg.axi, port.suffix) }}(m_axi_{{ arg.ident }}{{ port.suffix }}),
-{% endfor %}{% endif %}{% endfor %}
-{% if !buses.is_empty() %}`undef TAPA_COSIM_CONNECT
+
+{% if !buses.is_empty() -%}
+`define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) .PORT (NET),
+`TAPA_COSIM_MASTERS
+`undef TAPA_COSIM_PIN
+`undef TAPA_COSIM_MASTERS
+`undef TAPA_COSIM_PINS
+`undef TAPA_COSIM_ACTIVE
 {% endif %}
 {% if hls %}
 {% for arg in args.mmaps %}

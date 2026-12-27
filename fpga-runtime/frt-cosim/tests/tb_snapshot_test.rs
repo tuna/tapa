@@ -279,12 +279,52 @@ fn xsim_hls_escapes_banked_mmap_names() {
     // The generated blocks for addr_mem and mem_blk used to alias.
     assert_eq!(tb.matches("axi_``ARG``_bus (").count(), 1);
     for name in names {
-        let call = format!("`TAPA_COSIM_AXI({name}, (64, 1, 1), 511, 63, 0, 0, 0, 0)");
+        let call = format!("`TAPA_COSIM_AXI({name}, 64)");
         assert_eq!(tb.matches(&call).count(), 1, "{tb}");
     }
     tb.require("m_axi_chan__05b0__05d_ARADDR");
     tb.require("\\m_axi_chan[0]_ARADDR");
     tb.require("\\chan[0]_offset");
+}
+
+/// A compact master can drop waveform outputs while retaining, for
+/// example, its own lock width. Keep every simulated channel connected.
+#[test]
+fn xsim_connects_only_declared_optional_axi_outputs() {
+    use std::fmt::Write;
+    use tapa_protocol::{m_axi_compact_ports, PortDir};
+
+    let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "a", 64)]);
+    let rtl = tempfile::NamedTempFile::new().unwrap();
+    let mut code =
+        String::from("module Top(); input [63:0] a_offset; output [1:0] m_axi_a_ARLOCK;");
+    for pin in m_axi_compact_ports() {
+        let dir = if pin.direction == PortDir::Input {
+            "input"
+        } else {
+            "output"
+        };
+        writeln!(
+            code,
+            "{dir} [{}:0] m_axi_a{};",
+            pin.width(64, 64, 1) - 1,
+            pin.suffix
+        )
+        .unwrap();
+    }
+    code.push_str("endmodule");
+    std::fs::write(rtl.path(), code).unwrap();
+    spec.verilog_files.push(rtl.path().to_owned());
+    let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
+    tb.require("`TAPA_COSIM_ACTIVE(m_axi_a, a)");
+    for suffix in ["_AWLEN", "_ARBURST", "_AWBURST"] {
+        tb.require(&format!(
+            "`TAPA_COSIM_PIN(m_axi_a{suffix}, m_axi_a{suffix},"
+        ));
+    }
+    tb.require("`TAPA_COSIM_PIN(m_axi_a_ARLOCK, m_axi_a_ARLOCK,");
+    tb.require("$bits(dut.PORT )");
+    assert!(!tb.contains("`TAPA_COSIM_PIN(m_axi_a_AWLOCK,"));
 }
 
 #[test]
@@ -304,8 +344,8 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let cpp = verilator::render_tb(&spec, &ctx).unwrap();
     let render_sv = |spec: &KernelSpec| xsim::render_tb(spec, &ctx).unwrap();
     let sv = render_sv(&spec);
-    assert_eq!(sv.matches("`TAPA_COSIM_CONNECT(m_axi_gmem, a)").count(), 1);
-    sv.require(".BUS``_ARADDR(m_axi_``ARG``_ARADDR)");
+    assert_eq!(sv.matches("`TAPA_COSIM_PINS(m_axi_gmem, a)").count(), 1);
+    sv.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR,");
     assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
     cpp.require("static MemRegion mem_a(0x0000000000002000ULL);");
     cpp.require("static MemRegion mem_result(0x0000000000001000ULL);");
@@ -319,7 +359,7 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     // Direct addresses also belong to the arguments, even on one bus.
     spec.mode = Mode::Hls;
     let sv = render_sv(&spec);
-    assert_eq!(sv.matches("`TAPA_COSIM_CONNECT(m_axi_gmem, a)").count(), 1);
+    assert_eq!(sv.matches("`TAPA_COSIM_PINS(m_axi_gmem, a)").count(), 1);
     sv.require(".a_offset(64'h0000000000002000)");
     sv.require(".result_offset(64'h0000000000001000)");
 }

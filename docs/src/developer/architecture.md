@@ -934,11 +934,11 @@ Verilog token boundaries. `state$end` is one identifier. Escaped names
 extend to the next whitespace, even across `//` or `/*`. The
 scanner borrows the top module's declarations and resolves ranges after
 collecting module-level parameter defaults. A shadow in a task, function
-or generate block cannot set a port width. Stream, ID, LOCK and control
-pins can use a decimal default even when its declared storage width is
-symbolic. Each XSim bus keeps its ID and LOCK widths alongside its address
-and data widths. This lets the renderer release the RTL source before
-expanding the template.
+or generate block cannot set a port width. Stream and control pins can
+use a decimal default even when its declared storage width is symbolic.
+The renderer releases the RTL source before expanding the template.
+XSim resolves the master wire ranges with `$bits` on the DUT pins.
+The memory interface takes its ID widths from the local wires.
 
 Both runners pass the kernel specification, buffer addresses and scalar
 values to the same testbench renderer. Verilator writes `tb.cpp`.
@@ -1077,21 +1077,23 @@ falling back to the first buffer below its base. Each checks the selected
 buffer's bounds. Verilator searches a sorted table. XSim tests bases in
 descending order and selects once for both halves of a masked write.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
-from `tapa-protocol`. Each master reuses a common pin list when its pins
-share a bare prefix in the target language. XSim spells out escaped
-Verilog pins. Verilator checks its generated C++ header and spells out
-only the buses whose members lack a shared prefix.
-Each physical bus owns its request and response
-queues. XSim shares the memory model across buses of the same data and
-ID widths. The testbench expands a local macro once per physical master
-to declare and bind its pins. Each bus keeps its waveform names, with
-independent ranges for read and write IDs and locks.
+from `tapa-protocol`. Both simulate the same 26 pins. XSim also connects
+the remaining outputs when declared, preserving their waveform names
+and independent read and write lock widths. XSim spells out every pin
+of an escaped master. A compact master with a bare prefix reuses the
+26-pin macro and adds any declared waveform outputs. Verilator checks
+its generated C++ header for a common prefix and spells out the members
+of buses that lack one. Each physical bus owns its request and response
+queues. XSim shares the memory model across buses with the same data
+and ID widths.
 On each rising edge XSim samples the pins, handles the buses
 in order and updates their responses with nonblocking assignments.
 At reset, Verilator binds one `AxiBus` to each master's DUT pins.
 The read queue returns `ARID` on `RID` and the write queue
-returns `AWID` on `BID`. The two ID widths can differ. A request advances its
-beat address on a data handshake.
+returns `AWID` on `BID`. The two ID widths can differ. Both drivers model
+incrementing bursts. Each data handshake advances the address by the
+transfer size. `ARLEN` determines `RLAST`. `WLAST` triggers the write
+response, so the drivers need neither `AWLEN` nor the burst-type outputs.
 A stalled read holds its offered data even across concurrent writes.
 
 Both runtimes check scalar and memory bindings against the argument kind

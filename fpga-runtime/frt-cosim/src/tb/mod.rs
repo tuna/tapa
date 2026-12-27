@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
-use tapa_protocol::{verilog::modules, HlsPins, PortDir};
+use tapa_protocol::{verilog::modules, AxiPort, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -504,8 +504,9 @@ impl Arguments<'_> {
 
 /// Both drivers need at least one byte. `XSim` indexes the last bit and
 /// Verilator uses the bus byte count as a divisor for lane selection.
-fn checked_data_width(name: &str, bits: u32) -> Result<NonZeroU32> {
+fn data_bytes(name: &str, bits: u32) -> Result<usize> {
     NonZeroU32::new(bits)
+        .map(|width| width.get().div_ceil(8) as usize)
         .ok_or_else(|| CosimError::Metadata(format!("zero data width for argument {name:?}")))
 }
 
@@ -569,9 +570,9 @@ fn classify_args<'a>(
                 let registers = required(arg)?;
                 let memory = pins.memory(&arg.name);
                 let axi = arg.memory_port(memory);
-                let (offset_port, data_width) = if hls {
+                let offset_port = if hls {
                     let control = controls[i].1.as_ref();
-                    let offset = if arg.port.is_some() {
+                    if arg.port.is_some() {
                         let pin = pins
                             .scalar(control)
                             .filter(|pin| dut.ports.contains_key(*pin))
@@ -584,17 +585,16 @@ fn classify_args<'a>(
                         backend.port(control)
                     } else {
                         backend.port(dut.direct_offset(&arg.name, &pins)?)
-                    };
-                    (offset, dut.axi_data_width(&axi)?.unwrap_or(*data_width))
+                    }
                 } else {
-                    (String::new(), *data_width)
+                    String::new()
                 };
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: ident(arg),
                     offset_port,
                     axi,
-                    data_width: checked_data_width(&arg.name, data_width)?,
+                    data_width: *data_width,
                     addr_width: *addr_width,
                     base_addr: ctx.base_addresses.get(&arg.name).copied().unwrap_or(0),
                     registers,
@@ -615,7 +615,7 @@ fn classify_args<'a>(
             ArgKind::Stream { width, dir, .. } => {
                 let writes = *dir == StreamDir::Out;
                 let base = arg.port.as_deref().unwrap_or(&arg.name);
-                let width_bytes = checked_data_width(&arg.name, *width)?.get().div_ceil(8) as usize;
+                let width_bytes = data_bytes(&arg.name, *width)?;
                 let mut peek = None;
                 let mut payload_width_bits = width_bytes * 8;
                 let [data, valid, ready] = if hls {
@@ -735,7 +735,7 @@ impl Backend<'_> {
                 control_addr_width: width,
                 backend: self,
                 args: &args,
-                buses: mmap_buses(&args.mmaps, matches!(self, Self::Xsim).then_some(&dut))?,
+                buses: mmap_buses(&args.mmaps, &dut, &spec.mode, self)?,
             }
         };
         testbench
@@ -756,47 +756,53 @@ struct MmapArg<'a> {
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
     /// inside the escape, while C++ member names share a mangled prefix.
     axi: Cow<'a, str>,
-    data_width: NonZeroU32,
+    data_width: u32,
     addr_width: u32,
     base_addr: u64,
     registers: RangeInclusive<u32>,
 }
 
-impl MmapArg<'_> {
-    fn data_width_bytes(&self) -> usize {
-        self.data_width.get().div_ceil(8) as usize
-    }
+/// Reads count ARLEN, writes retire on WLAST and both increment by
+/// SIZE. Burst-type pins and AWLEN are only useful for the waveform.
+fn simulated(pin: &AxiPort) -> bool {
+    pin.is_compact && !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST")
 }
 
-/// The memory model advances by the transfer size and retires writes on
-/// WLAST. Do not require burst-type pins or AWLEN on a custom master.
-fn axi_signals() -> impl Iterator<Item = &'static tapa_protocol::AxiPort> {
-    tapa_protocol::m_axi_compact_ports()
-        .filter(|pin| !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST"))
+fn axi_signals() -> impl Iterator<Item = &'static AxiPort> {
+    tapa_protocol::m_axi_ports().filter(|pin| simulated(pin))
 }
 
 /// One handshake and queue set per physical port. Arguments retain their
 /// own registers and buffers in host order, independent of bus grouping.
 struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
+    bytes: usize,
+    // XSim spells out escaped pins and incomplete sets of waveform outputs.
+    explicit: Option<Vec<&'static AxiPort>>,
     // Ascending by base. Both simulators fall back to the first region
     // below its base, then check the selected buffer's bounds.
     regions: Vec<&'a MmapArg<'a>>,
-    // XSim declares a separate packed width for each ID and LOCK channel.
-    read_id_width: usize,
-    write_id_width: usize,
-    read_lock_width: usize,
-    write_lock_width: usize,
 }
 
-fn mmap_buses<'a>(args: &'a [MmapArg<'a>], xsim: Option<&Dut>) -> Result<Vec<MmapBus<'a>>> {
+fn mmap_buses<'a>(
+    args: &'a [MmapArg<'a>],
+    dut: &Dut,
+    mode: &Mode,
+    backend: Backend,
+) -> Result<Vec<MmapBus<'a>>> {
     let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_ref().into(), arg)));
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups {
         let port = regions[0];
+        let width = if *mode == Mode::Hls {
+            dut.axi_data_width(&port.axi)?
+        } else {
+            None
+        };
+        let bytes = data_bytes(port.name, width.unwrap_or(port.data_width))?;
         regions.sort_unstable_by_key(|arg| arg.base_addr);
         for [a, b] in regions.array_windows() {
-            if a.data_width != b.data_width
+            if (width.is_none() && a.data_width != b.data_width)
                 || a.addr_width != b.addr_width
                 || a.base_addr == b.base_addr
             {
@@ -806,18 +812,14 @@ fn mmap_buses<'a>(args: &'a [MmapArg<'a>], xsim: Option<&Dut>) -> Result<Vec<Mma
                 )));
             }
         }
-        // Prefer each ID's response over the opposite channel for a symbolic range.
-        let pin = |suffix: &str| xsim?.width(&[port.axi.as_ref(), suffix].concat());
-        let read = pin("_ARID").or_else(|| pin("_RID"));
-        let write = pin("_AWID").or_else(|| pin("_BID"));
-        let read_lock_width = pin("_ARLOCK").unwrap_or(1);
         buses.push(MmapBus {
             port,
+            bytes,
+            explicit: match backend {
+                Backend::Xsim => xsim::explicit_pins(dut, &port.axi),
+                Backend::Verilator(_) => None,
+            },
             regions,
-            read_id_width: read.or(write).unwrap_or(1),
-            write_id_width: write.or(read).unwrap_or(1),
-            read_lock_width,
-            write_lock_width: pin("_AWLOCK").unwrap_or(read_lock_width),
         });
     }
     Ok(buses)
@@ -992,6 +994,12 @@ mod tests {
     fn hls_mmap_lanes_follow_the_master_width() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "src", 96)]);
         spec.args[0].register = crate::metadata::Register::Decoded(0x10);
+        let measure = |spec: &KernelSpec, code: &str| {
+            let dut = Dut::parse(code);
+            let args = classify(spec, &dut)?;
+            super::mmap_buses(&args.mmaps, &dut, &spec.mode, super::Backend::Xsim)
+                .map(|buses| buses[0].bytes)
+        };
         for (mode, range, bytes) in [
             (Mode::Hls, "127:0", 16),
             (Mode::Hls, "128 - 1:0", 16),
@@ -1018,14 +1026,13 @@ mod tests {
                      localparam CUSTOM_WIDTH = 256;
                  end endgenerate"
             );
-            let args = classify(&spec, &Dut::parse(&code)).unwrap();
-            assert_eq!(args.mmaps[0].data_width_bytes(), bytes);
+            assert_eq!(measure(&spec, &code).unwrap(), bytes);
         }
 
         spec.mode = Mode::Hls;
         let lanes = |pins: &str| {
             let code = format!("input [63:0] src_r; {pins}");
-            classify(&spec, &Dut::parse(&code)).map(|args| args.mmaps[0].data_width_bytes())
+            measure(&spec, &code)
         };
         assert_eq!(lanes("").unwrap(), 12);
         assert_eq!(

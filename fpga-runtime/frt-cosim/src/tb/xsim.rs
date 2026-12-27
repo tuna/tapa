@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::Backend;
+use crate::tb::{simulated, Backend, Dut};
 
 impl super::Testbench<'_> {
     /// The testbench drives the AXI-Lite master. It shares the catalog's
@@ -20,11 +20,36 @@ impl super::Testbench<'_> {
     }
 }
 
+/// A bare bus uses the active macro, plus any declared waveform
+/// outputs. A complete bare bus needs only the full macro.
+pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort>> {
+    use tapa_protocol::m_axi_ports;
+
+    let escaped = Backend::Xsim.axi_prefix(bus).is_none();
+    let mut name = bus.to_owned();
+    let mut declared = |pin: &AxiPort| {
+        name.truncate(bus.len());
+        name.push_str(pin.suffix);
+        dut.ports.is_empty()
+            || dut.ports.get(name.as_str()).and_then(|p| p.1) == Some(pin.direction)
+    };
+    if !escaped && m_axi_ports().filter(|p| !simulated(p)).all(&mut declared) {
+        return None;
+    }
+    let explicit = |pin: &&AxiPort| {
+        if simulated(pin) {
+            escaped
+        } else {
+            declared(pin)
+        }
+    };
+    Some(m_axi_ports().filter(explicit).collect())
+}
+
 pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
     match (port.direction == driven, port.suffix) {
         (false, _) => ("wire", ""),
-        (true, "_AWREADY" | "_WREADY") => ("reg ", " = 1"),
-        (true, "_ARREADY") => ("reg ", " = 0"),
+        (true, "_AWREADY" | "_WREADY") => ("reg", " = 1"),
         (true, _) => ("reg", " = 0"),
     }
 }
@@ -36,22 +61,20 @@ fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {
     })
 }
 
-/// One range rule for both the generic memory interface and its wired pins.
-/// AXI3 can have two-bit LOCKs. AW and B share an ID width, as do AR and R.
-pub(super) fn pin_range(pin: &AxiPort, wires: bool) -> impl fmt::Display {
-    let bounds = |msb, generic| range(None, if wires { msb } else { generic });
-    match (pin.width_rule(), pin.suffix) {
-        (AxiWidth::Fixed(1), "_ARLOCK") => bounds("[RL:0] ", ""),
-        (AxiWidth::Fixed(1), "_AWLOCK") => bounds("[WL:0] ", ""),
-        (AxiWidth::Fixed(1), _) => range(None, ""),
-        (AxiWidth::Data, _) => bounds("[D:0] ", "[8*N-1:0] "),
-        (AxiWidth::Strobe, _) => bounds("[B:0] ", "[N-1:0] "),
-        (AxiWidth::Id, "_AWID" | "_BID") => bounds("[W:0] ", "[W-1:0] "),
-        (AxiWidth::Id, _) => bounds("[R:0] ", "[R-1:0] "),
+/// The memory model counts bytes in N and ID bits in R and W.
+/// Its local wires take their actual widths from the DUT.
+pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display {
+    let symbolic = match (pin.width_rule(), pin.suffix) {
+        (AxiWidth::Fixed(1), _) => "",
+        (AxiWidth::Data, _) => "[8*N-1:0] ",
+        (AxiWidth::Strobe, _) => "[N-1:0] ",
+        (AxiWidth::Id, "_AWID" | "_BID") => "[W-1:0] ",
+        (AxiWidth::Id, _) => "[R-1:0] ",
         (AxiWidth::Fixed(_) | AxiWidth::Address, _) => {
-            range(Some(pin.width(0, AXI_ADDR_WIDTH, 1)), "")
+            return range(Some(pin.width(0, AXI_ADDR_WIDTH, 1)), "");
         }
-    }
+    };
+    range(None, symbolic)
 }
 
 #[derive(Template)]
@@ -127,7 +150,6 @@ mod tests {
     use super::*;
     use crate::fixtures::{mmap, scalar};
     use crate::metadata::Mode;
-    use crate::tb::Dut;
 
     /// A work directory, and the files under it, may have spaces and other
     /// characters Tcl splits or substitutes on: each stays one word.
