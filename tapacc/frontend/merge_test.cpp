@@ -293,6 +293,15 @@ TEST(Merge, HeaderTaskSightedByBothTusMerges) {
   EXPECT_EQ(m.GraphTasks().size(), 2u);
   ASSERT_EQ(m.files.count("shared.h"), 1u);
   EXPECT_THAT(m.files.at("shared.h"), HasSubstr("out.write(in.read())"));
+
+  // Identical source text can expand to a different port. The HLS body
+  // must refer to the same parameter in every translation unit.
+  const auto renamed =
+      RunTwoTus(include + ForwardStreams("H"), "#define in other\n" + include,
+                "Top", kHeaderH);
+  EXPECT_FALSE(renamed.ok);
+  EXPECT_THAT(renamed.diags, ::testing::Contains(HasSubstr(
+                                 "port 'other' of task 'H' was named 'in'")));
 }
 
 TEST(Merge, ConflictingSightingsAreAnError) {

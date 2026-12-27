@@ -650,15 +650,17 @@ own reports and projects directly.
 
 The C++ frontend and Rust IR must agree on every schema field and invocation
 binding. `tapacc` tracks one port per C++ parameter position, so a
-declaration can rename or omit a parameter without changing its binding.
-The first translation unit that defines a task supplies its port names
-and owns its body analysis. Each later translation unit compares the
-definition and its calls with that owner. Matching sightings need no
+forward declaration can rename a parameter or omit its name. The first
+definition supplies the port names and owns the body analysis. Each later
+definition and its calls must agree with that owner. Matching sightings need no
 retained copy. Differences stay in input order until task targets
 determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
 The second pass checks those links before expanding invocation lanes.
+For each selected task it checks every definition, including the owner's,
+against the indexed names of graph ports and generated parameters after
+template pack expansion.
 A mangled template name can retain a dependent parameter type. Every
 visible specialization of a selected task must agree on the substituted
 signature, including channel directions. Type aliases may differ.

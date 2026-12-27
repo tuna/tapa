@@ -962,8 +962,8 @@ tokens.
 
 You can specify `target`, `frame`, and `ring` on any declaration of a task,
 including a declaration in another translation unit. TAPA matches parameters
-by position, even if a declaration uses different names or leaves parameters
-unnamed. A frame size on a function parameter pack applies to every port in
+by position, even if a forward declaration renames them or omits their
+names. A frame size on a function parameter pack applies to every port in
 its expansion. If you specify any of these attributes more than once for a
 task or parameter, the values must agree.
 

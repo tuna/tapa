@@ -123,12 +123,14 @@ as inline functions in the same header.
 - Tasks must be externally linked free functions. Do not declare a task
   `static`, put it in an anonymous namespace, or make it a member function.
 - A task definition shared by multiple translation units must be identical
-  everywhere and build the same task graph. In particular, do not use a
-  per-file macro to change a shared upper task's children, instance names,
-  port bindings, FIFO depths, or number of channels. For graph comparison,
-  the empty name `""` is equivalent to omitting the name. The analyzer
-  checks each shared upper body for computation and calls outside its
-  invocation chain before replacing the body with a hardware interface.
+  everywhere and build the same task graph. Keep port names consistent
+  across definitions, even for unused ports. A forward declaration can
+  use different names or omit them. Do not use a per-file macro to change
+  a shared upper task's children, instance names, port bindings, FIFO
+  depths, or number of channels. When comparing graphs, the analyzer
+  treats `""` as an omitted name. It checks each shared upper body for
+  computation and calls outside its invocation chain before replacing
+  the body with a hardware interface.
 - Repeated inclusions of a header share one rewritten file. Separate
   conditional branches can define different tasks. If two inclusions need
   different rewrites of the same text, put those definitions in separate

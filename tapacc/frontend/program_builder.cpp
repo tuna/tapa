@@ -807,7 +807,9 @@ void ProgramBuilder::Function::CheckInterface(
   // Only the definition needs a complete layout. Equal type names in
   // different files need not imply equal payload widths.
   bool mismatch = false;
+  bool names_differ = false;
   for (const auto& [formal, param] : llvm::zip(ports, decl->parameters())) {
+    names_differ |= formal.name != param->getName();
     if (!formal.width) continue;
     const auto bits = PortWidth(param, formal.kind);
     if (bits == formal.width || (!bits && &unit != tu)) continue;
@@ -820,13 +822,24 @@ void ProgramBuilder::Function::CheckInterface(
                                            : "scalar")
         << formal.name << name << bits << loc << formal.width;
   }
+  if (mismatch) return;
   // The mangled name can describe a dependent type instead of its
   // substitution. Even a declaration without a body must match.
-  if (!mismatch && is_template_spec && &unit != tu &&
-      CanonicalSignature(decl) != signature)
+  if (is_template_spec && CanonicalSignature(decl) != signature) {
     DeclError(decl,
               "task '%0' has a different signature from its definition at %1")
         << name << loc;
+  } else if (names_differ && decl->isThisDeclarationADefinition()) {
+    // A pack can expand one source spelling into several port names.
+    const TaskDecl task{*this, decl};
+    for (const auto& [indexed, actual, param] :
+         llvm::zip(ports, IndexPorts(decl), decl->parameters())) {
+      if (indexed.name != actual.name &&
+          (indexed.GraphPortCount() || !task.Omits(param)))
+        DeclError(param, "port '%0' of task '%1' was named '%2' at %3")
+            << actual.name << name << indexed.name << Where();
+    }
+  }
 }
 
 void ProgramBuilder::BindTasks(TuIndex& tu) {

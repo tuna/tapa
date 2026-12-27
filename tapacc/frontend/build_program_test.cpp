@@ -67,6 +67,18 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   const std::string stream = "void probe(tapa::istream<Word>& in) {}";
   check("struct Word { int value; };" + stream, "struct Word;" + stream,
         "stream parameter 'in' of task 'probe' has width 0 bits");
+  const std::string dependent = R"cpp(
+    template <class T>
+    void Worker(typename T::Port& q) {}
+    void Source(tapa::ostream<int>& q) {}
+    void probe() {
+      tapa::stream<int> q;
+      tapa::task().invoke(Source, q).invoke(Worker<Types>, q);
+    }
+  )cpp";
+  check("struct Types { using Port = tapa::istream<int>; };" + dependent,
+        "struct Types { using Port = tapa::ostream<int>; };" + dependent,
+        "different signature");
   const std::string prefix = "void A() {} void B() {} void probe() {";
   for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
     check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",
