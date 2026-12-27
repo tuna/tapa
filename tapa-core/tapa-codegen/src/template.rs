@@ -85,6 +85,31 @@ pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
     shell(name, &ports.map(handshake_port))
 }
 
+/// Custom shells expose every formal. Check calls before expanding any arrays.
+pub fn check_bindings(graph: &tapa_ir::Design) -> Result<(), tapa_ir::ParseError> {
+    for (owner, task) in &graph.tasks {
+        for (child, calls) in &task.tasks {
+            let Some(shell) = graph
+                .tasks
+                .get(child)
+                .filter(|t| t.synth == tapa_ir::SynthTarget::Ignore)
+            else {
+                continue;
+            };
+            for (i, call) in calls.iter().enumerate() {
+                let mut names = shell.ports.iter().flat_map(tapa_ir::Port::stream_names);
+                if let Some(name) = names.find(|p| !call.args.contains_key(p.as_ref())) {
+                    return Err(tapa_ir::ParseError::Schema {
+                        path: format!("tasks.{owner}.tasks.{child}[{i}].args.{name}"),
+                        message: format!("custom RTL port `{child}.{name}` has no binding"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The port-only Verilog module for a `target("ignore")` implementation.
 pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError> {
     let mut ports: Vec<_> = task_handshake().map(handshake_port).collect();

@@ -358,7 +358,8 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
         ignored("cons", [lanes(port("istreams", "i", "int", 32), 2)]),
     ]);
 
-    let manifest = run_manifest(prog, &[&module_src("top", &[HANDSHAKE])]);
+    let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE])]);
+    let manifest = generate_manifest(&state);
 
     manifest.files()["template/cons.v"].assert_contains(&[
         "input wire [32:0] i_peek_1_dout",
@@ -371,6 +372,13 @@ fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
         ".i_peek_1_empty_n(__tapa_q1_empty_n)",
         ".o_peek_1(33'd0)",
     ]);
+
+    state.design.tasks.get_mut("cons").unwrap().ports[0].chan_count = Some(3);
+    reject(
+        &state,
+        None,
+        &["tasks.top.tasks.cons[0].args.i[2]", "no binding"],
+    );
 }
 
 fn mixed_frame_array() -> tapa_ir::Design {

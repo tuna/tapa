@@ -42,6 +42,7 @@ pub fn render_rtl(
 ) -> Result<ArtifactManifest, CodegenError> {
     let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
+    template::check_bindings(graph)?;
     let mut shells = Vec::new();
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {

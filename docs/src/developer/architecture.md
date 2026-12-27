@@ -604,7 +604,9 @@ direct lowering of a typed graph check the declared channel count and lane
 indices. A depthless FIFO cannot extend an array. Exact port declarations
 and local FIFOs with storage keep their own names. Frame and ring
 inference, AI Engine partitioning, host scheduling and RTL generation use
-these same bindings.
+these same bindings. A custom RTL shell exposes every declared port.
+Before generating its pins, the compiler checks every invocation for a
+binding to each port and each lane of a stream array.
 
 Flattening follows each binding directly. A kernel argument such as `q[0]`
 keeps its identity when there is a local FIFO called `q`, even if the
