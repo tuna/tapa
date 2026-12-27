@@ -398,7 +398,11 @@ fn distributed_control_survives_reset_and_consecutive_launches() {
 fn flattened_detached_scope_preserves_its_joined_children() {
     let finite = SCOPE_FINISH.replace("module Finish", "module Never");
     for (step, sibling) in [(-1, SCOPE_NEVER), (0, finite.as_str())] {
-        let graph = scope_design(step, &json!({"captured":{"cat":"scalar", "arg":"value"}}));
+        let graph = scope_design(
+            step,
+            &json!({"captured":{"cat":"scalar", "arg":"value"}}),
+            &json!("captured"),
+        );
         let state = scope_state(graph, sibling);
         for plan in [None, Some(background_plan())] {
             let testbench = SCOPE_TESTBENCH
@@ -422,7 +426,10 @@ fn flattened_detached_scope_preserves_its_joined_children() {
 
 #[test]
 fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
-    let state = scope_state(scope_design(-1, &json!({})), SCOPE_NEVER);
+    // A forwarded value would fail during flattening. Even an unused
+    // scalar needs a binding at the retained scope controller.
+    let graph = scope_design(-1, &json!({}), &json!({"width":32, "value":0}));
+    let state = scope_state(graph, SCOPE_NEVER);
     for plan in [None, Some(background_plan())] {
         reject(&state, plan.as_ref(), &["captured", "scalar"]);
     }
@@ -460,13 +467,13 @@ fn scalar_task(name: &str, level: &str, pin: &str, calls: Value) -> (String, Val
     })
 }
 
-fn scope_design(step: i32, args: &Value) -> tapa_ir::Design {
+fn scope_design(step: i32, args: &Value, source: &Value) -> tapa_ir::Design {
     let top = json!({
         "Background":[{"name":"bg", "step":step, "args":args}],
         "Finish":[{"name":"finish", "args":{}}]
     });
     let background = json!({
-        "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":"captured"}}}],
+        "Once":[{"name":"once", "args":{"value_offset":{"cat":"scalar", "arg":source}}}],
         "Never":[{"name":"never", "args":{}}]
     });
     design(
