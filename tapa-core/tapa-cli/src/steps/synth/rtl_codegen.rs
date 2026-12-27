@@ -229,18 +229,20 @@ pub fn collect_hdl_inputs<D: Borrow<Design>>(
     Ok((state, inputs))
 }
 
-/// Write the typed port list of each `synth == ignore` task to
-/// `<work_dir>/templates_info.json`. `--custom-rtl` at pack time keys
-/// off the task names; the values are the same `tapa_ir::Port` schema
-/// the rest of the pipeline speaks.
-pub(super) fn write_templates_info(work_dir: &Path, pl: Option<&Design>) -> Result<()> {
-    let templates: BTreeMap<_, _> = pl
-        .into_iter()
-        .flat_map(|design| &design.tasks)
+/// The PL design owns the ignored tasks. The JSON file is an authoring aid.
+pub(in crate::steps) type Templates<'a> = BTreeMap<&'a str, &'a [tapa_ir::Port]>;
+
+pub(in crate::steps) fn template_ports(design: &Design) -> Templates<'_> {
+    design
+        .tasks
+        .iter()
         .filter(|(_, t)| t.synth == SynthTarget::Ignore)
-        .map(|(name, t)| (name, &t.ports))
-        .collect();
-    let bytes = serde_json::to_vec(&templates)?;
+        .map(|(name, t)| (name.as_str(), t.ports.as_slice()))
+        .collect()
+}
+
+pub(super) fn write_templates_info(work_dir: &Path, pl: Option<&Design>) -> Result<()> {
+    let bytes = serde_json::to_vec(&pl.map(template_ports).unwrap_or_default())?;
     crate::state::json::write_bytes_atomic(work_dir, "templates_info.json", &bytes)?;
     Ok(())
 }

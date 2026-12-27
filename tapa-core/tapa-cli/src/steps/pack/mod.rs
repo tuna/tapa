@@ -268,7 +268,7 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
     let rtl_dir = work_dir.join("rtl");
     check_routes(&state.graph, state.floorplan.as_ref())?;
     require_rtl(&rtl_dir, state.graph.target)?;
-    apply_pack_overlays(work_dir, &rtl_dir, &args.custom_rtl)?;
+    apply_pack_overlays(work_dir, &rtl_dir, &state.graph, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {

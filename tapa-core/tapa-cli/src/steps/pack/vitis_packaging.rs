@@ -524,7 +524,7 @@ impl PlPackage<'_> {
         let rtl = root.join("rtl");
         let overlay = || {
             overlays.map_or(Ok(()), |paths| {
-                super::apply_pack_overlays(self.work_dir, &rtl, paths)
+                super::apply_pack_overlays(self.work_dir, &rtl, self.design, paths)
             })
         };
         if target == Target::XilinxSlash {

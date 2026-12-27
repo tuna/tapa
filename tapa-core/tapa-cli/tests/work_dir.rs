@@ -176,11 +176,6 @@ fn repacking_custom_rtl_checks_the_original_shell_each_time() {
         tapa_ir::TaskGraph::from_json(include_str!("../../testdata/task-graph/vadd.json")).unwrap();
     let task = graph.tasks.get_mut("Add").unwrap();
     task.synth = tapa_ir::SynthTarget::Ignore;
-    std::fs::write(
-        work.join("templates_info.json"),
-        serde_json::json!({"Add": task.ports}).to_string(),
-    )
-    .unwrap();
     let mut state = tapa_ir::WorkState::new(graph);
     state.flow.synthed = true;
     tapa_cli::state::work::store(&work, &state).unwrap();
@@ -191,7 +186,14 @@ fn repacking_custom_rtl_checks_the_original_shell_each_time() {
     std::fs::write(work.join("rtl/Add.v"), shell).unwrap();
     std::fs::write(dir.path().join("Add.v"), replacement).unwrap();
 
-    for _ in 0..2 {
+    // An absent or stale authoring aid must not silence either diagnostic.
+    let initial = tapa_in(dir.path(), &["pack"]);
+    assert!(initial.status.success(), "{initial:?}");
+    assert!(String::from_utf8_lossy(&initial.stderr).contains("empty port shell"));
+    for info in [None, Some("{}")] {
+        if let Some(info) = info {
+            std::fs::write(work.join("templates_info.json"), info).unwrap();
+        }
         let result = tapa_in(dir.path(), &["pack", "--custom-rtl", "Add.v"]);
         assert!(result.status.success(), "{result:?}");
         assert!(

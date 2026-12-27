@@ -1,19 +1,6 @@
-//! `--custom-rtl` overlay: copy user-provided RTL files into
-//! `<work_dir>/rtl` after validating their port signatures against the
-//! generated placeholder module.
-//!
-//! 1. Expand each CLI path: files are accepted verbatim, directories
-//!    are globbed recursively.
-//! 2. For each `.v` file whose module name appears in
-//!    `templates_info.json`, compare the parsed port set with the generated
-//!    `<work_dir>/template/<module>.v` placeholder. Mismatches log a warning;
-//!    unknown modules are accepted as helpers.
-//! 3. Copy every collected file into `<work_dir>/rtl` (overwriting
-//!    generated templates when names collide). A source that is already
-//!    the destination file is left untouched.
-//!
-//! Port mismatches only warn, and non-Verilog files are accepted so
-//! users can drop `.tcl` helpers alongside `.v` overrides.
+//! Inspect custom RTL against the original port shells before copying
+//! replacements into `rtl/`. Port mismatches only warn. Helpers can include
+//! non-Verilog files such as Tcl scripts.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,24 +9,17 @@ use tapa_rtl::port::{Direction, Width};
 use tapa_rtl::VerilogModule;
 
 use crate::error::{CliError, Result};
-
-/// Validate the persisted port lists, but compare RTL against the actual
-/// generated headers, including handshake and protocol ports.
-type Templates = BTreeMap<String, Vec<tapa_ir::Port>>;
+use crate::steps::synth::rtl_codegen::{template_ports, Templates};
 
 /// Check the entire overlay before copying the first file. Keep a later
 /// file's comparison independent of any earlier replacement.
 pub(super) fn apply_pack_overlays(
     work_dir: &Path,
     rtl_dir: &Path,
+    design: &tapa_ir::Design,
     paths: &[PathBuf],
 ) -> Result<()> {
-    let info = work_dir.join("templates_info.json");
-    let templates = if info.exists() {
-        serde_json::from_str(&fs_err::read_to_string(info)?)?
-    } else {
-        Templates::new()
-    };
+    let templates = template_ports(design);
     let generated = work_dir.join("template");
     let files = expand_custom_rtl_paths(paths)?;
     if !files.is_empty() && !rtl_dir.is_dir() {
@@ -75,14 +55,14 @@ pub(super) fn apply_pack_overlays(
 
 /// Shells elaborate but do no computation. Warn about byte-identical
 /// copies left in the final tree, even when no overlay was supplied.
-fn warn_unimplemented_templates(templates: &Templates, generated: &Path, rtl_dir: &Path) {
+fn warn_unimplemented_templates(templates: &Templates<'_>, generated: &Path, rtl_dir: &Path) {
     let unimplemented: Vec<_> = templates
         .keys()
         .filter_map(|module| {
             let file = format!("{module}.v");
             let template = fs_err::read(generated.join(&file));
             let packaged = fs_err::read(rtl_dir.join(file));
-            (template.ok()? == packaged.ok()?).then_some(module.as_str())
+            (template.ok()? == packaged.ok()?).then_some(*module)
         })
         .collect();
     if unimplemented.is_empty() {
@@ -139,7 +119,7 @@ fn module_port_shape(module: &VerilogModule) -> BTreeMap<&str, (Direction, Optio
 
 /// Check named template replacements. Helpers are allowed and every
 /// diagnostic here is advisory.
-fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates) {
+fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates<'_>) {
     let file = path.display();
     if path.extension().is_none_or(|ext| ext != "v") {
         return log::warn!("custom-rtl: skip format check for non-verilog file {file}");
@@ -154,7 +134,7 @@ fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates)
     let Ok(module) = VerilogModule::parse_top(&src, top) else {
         return log::warn!("custom-rtl: skipping format check for unparsable verilog {file}");
     };
-    if !templates.contains_key(&module.name) {
+    if !templates.contains_key(module.name.as_str()) {
         return;
     }
     let template = generated.join(format!("{}.v", module.name));
@@ -194,21 +174,22 @@ mod tests {
 
     #[test]
     fn overlays_copy_files_and_nested_helpers_with_or_without_templates() {
-        for info in [r#"{"Foo":[]}"#, "{}"] {
+        for target in [tapa_ir::SynthTarget::Hls, tapa_ir::SynthTarget::Ignore] {
             let dir = tempfile::tempdir().unwrap();
             let work = dir.path();
             let rtl = work.join("rtl");
             fs_err::create_dir(&rtl).unwrap();
-            write(&work.join("templates_info.json"), info);
+            let mut design = crate::testutil::synthed_vadd_state().graph;
+            design.tasks.get_mut("A").unwrap().synth = target;
             let helper = work.join("Helper.v");
             let sub = work.join("sub");
             write(&helper, "module Helper(); endmodule\n");
             write(&sub.join("nested/Other.v"), "module Other(); endmodule\n");
 
-            apply_pack_overlays(work, &rtl, &[helper, sub]).unwrap();
+            apply_pack_overlays(work, &rtl, &design, &[helper, sub]).unwrap();
             for name in ["Helper", "Other"] {
                 let body = fs_err::read_to_string(rtl.join(format!("{name}.v"))).unwrap();
-                assert_eq!(body, format!("module {name}(); endmodule\n"), "{info}");
+                assert_eq!(body, format!("module {name}(); endmodule\n"), "{target:?}");
             }
         }
     }
@@ -258,8 +239,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs_err::read_to_string(&src).unwrap(), body);
+        let design = crate::testutil::synthed_vadd_state().graph;
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
-            apply_pack_overlays(dir.path(), &rtl_dir, std::slice::from_ref(path))
+            apply_pack_overlays(dir.path(), &rtl_dir, &design, std::slice::from_ref(path))
                 .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),

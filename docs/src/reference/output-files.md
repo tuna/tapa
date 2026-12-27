@@ -180,7 +180,7 @@ an input or the requested output. The hook reports follow the hooks.
 | `hls/TASK/project/` | Full Vitis HLS project retained by `--keep-hls-work-dir` for debugging. Retries share it. The next fresh run with this flag clears it before invoking HLS. |
 | `report.json` / `report.yaml` | Timing and resource summaries after a successful `tapa synth`. These contain the same data in JSON and YAML formats. |
 | `report/` | Detailed per-task utilization reports produced by `--enable-synth-util`. |
-| `template/` and `templates_info.json` | Port shells and interface information for a task marked `[[tapa::target("ignore")]]`; used with `--custom-rtl`. `templates_info.json` is always written, as `{}` when no task is ignored. |
+| `template/` and `templates_info.json` | Port shells and interface information for tasks marked `[[tapa::target("ignore")]]`. `pack --custom-rtl` identifies these tasks from the saved graph and checks replacements against the shells in `template/`. `templates_info.json` is a reference for authors, always written as `{}` when no task is ignored. |
 | `floorplan-metrics.json` | Frequency and utilization information for the selected floorplan after `--run-impl` or `--dse`. |
 | `floorplan-timing.rpt` | Post-implementation timing report used to produce those metrics. |
 | `floorplan.xclbin` / `floorplan.vbin` | The winning implementation's bitstream from `--run-impl` or `--dse` (`.xclbin` from the Vitis backend, `.vbin` from SLASH). |
