@@ -326,6 +326,11 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
   Input frames the graph did not read stay for the next invoke, so push
   only what it reads. After a successful run, the runtime waits for the
   transfer threads to release their buffers before closing the graph.
+  If setting a drain flag fails, the host can retry immediately. Once the
+  runtime asks XRT to launch the drain, a launch or wait error can leave
+  transfers in flight. A retry on that device fails until every output has
+  received its drain frame. If a frame never arrives, the device cannot
+  safely run the graph again.
 - GMIO needs XRT on the board's own processor, as on the embedded VCK190.
   A VCK5000 reaches its array only through PL, so there TAPA builds a PL
   kernel named after the top instead ([below](#on-a-vck5000)).

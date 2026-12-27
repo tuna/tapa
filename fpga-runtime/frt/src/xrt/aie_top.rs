@@ -16,7 +16,7 @@
 
 use std::ffi::{c_char, CString, NulError};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -54,11 +54,14 @@ struct Pump {
     frames: FrameQueue,
     /// Output frames delivered during this invocation.
     delivered: AtomicU64,
-    /// The next output frame is a drain run's, to discard.
-    drain: AtomicBool,
-    /// An output waits for the next run before it posts a transfer.
-    idle: AtomicBool,
+    /// An output either waits for a run, delivers frames, or discards a
+    /// single drain frame. Only that last transfer returns it to idle.
+    phase: AtomicU8,
 }
+
+const IDLE: u8 = 0;
+const DELIVER: u8 = 1;
+const DRAIN: u8 = 2;
 
 pub struct XrtAieTopDevice {
     gmio: &'static GmioApi,
@@ -118,8 +121,7 @@ impl XrtAieTopDevice {
                 port,
                 frames,
                 delivered: AtomicU64::new(0),
-                drain: AtomicBool::new(false),
-                idle: AtomicBool::new(true),
+                phase: AtomicU8::new(IDLE),
             });
             if !pump.input {
                 let alias = format!("{graph_name}.frames_{}", pump.frames.name);
@@ -224,6 +226,16 @@ impl Device for XrtAieTopDevice {
     fn exec(&mut self) -> Result<()> {
         self.state
             .ensure_not_running("start the graph again", "AI Engine")?;
+        // A drain can outlive a failed graph launch or wait. Only the
+        // output pump knows when its posted transfer has actually retired.
+        for (pump, _) in &self.graph.outputs {
+            if pump.phase.load(Ordering::Acquire) == DRAIN {
+                return Err(FrtError::Xrt(format!(
+                    "cannot restart the graph while GMIO `{}` awaits its drain frame",
+                    pump.frames.name
+                )));
+            }
+        }
         self.state = ExecutionState::Idle;
         self.start_pumps()?;
         let graph = Arc::clone(&self.graph);
@@ -235,7 +247,7 @@ impl Device for XrtAieTopDevice {
             pump.delivered.swap(0, Ordering::AcqRel);
         }
         for (pump, _) in &graph.outputs {
-            pump.idle.store(false, Ordering::Release);
+            pump.phase.store(DELIVER, Ordering::Release);
         }
         let started = Instant::now();
         check(graph.native.run(1), "run the AI Engine graph")?;
@@ -269,15 +281,15 @@ impl Device for XrtAieTopDevice {
             if outputs.is_empty() {
                 return Ok(elapsed);
             }
-            for (pump, _) in outputs {
-                pump.drain.store(true, Ordering::Release);
-            }
             graph.set_drains(true)?;
+            for (pump, _) in outputs {
+                pump.phase.store(DRAIN, Ordering::Release);
+            }
             check(native.run(1), "run the drain run")?;
             check(native.wait(0), "wait for the drain run")?;
             for (pump, _) in outputs {
                 pump.frames
-                    .wait_for(|| Ok(pump.idle.load(Ordering::Acquire)))?;
+                    .wait_for(|| Ok(pump.phase.load(Ordering::Acquire) == IDLE))?;
             }
             Ok(elapsed)
         };
@@ -394,11 +406,11 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
     } else {
         while pump
             .frames
-            .until(|| Ok(!pump.idle.load(Ordering::Acquire)))?
+            .until(|| Ok(pump.phase.load(Ordering::Acquire) != IDLE))?
         {
             transfer(SYNC_AIE_TO_GMIO)?;
-            if pump.drain.swap(false, Ordering::AcqRel) {
-                pump.idle.store(true, Ordering::Release);
+            if pump.phase.load(Ordering::Acquire) == DRAIN {
+                pump.phase.store(IDLE, Ordering::Release);
                 continue;
             }
             sync(SYNC_FROM_DEVICE)?;
@@ -522,7 +534,7 @@ mod tests {
         let fake = Fake::leak();
         let top = device(&API, fake, vec![port(false)]);
         let pump = &top.pumps[0];
-        pump.idle.store(false, Ordering::Release);
+        pump.phase.store(DELIVER, Ordering::Release);
         pump.frames.stop();
         run_pump(&API, &GMIO, top.graph.native.device(), pump).expect("stopped");
         assert_eq!(fake.count("sync_bo_nb"), 0);
@@ -563,6 +575,70 @@ mod tests {
         assert!(error.contains("too narrow"), "{error}");
         assert_eq!(fake.count("graph_reset"), 1);
         assert!(top.is_finished().expect("stopped"));
+    }
+
+    #[test]
+    fn retry_waits_only_for_a_drain_that_may_have_started() {
+        use std::sync::{atomic::AtomicBool, Barrier};
+
+        static DMA: Barrier = Barrier::new(2);
+        static DRAINING: AtomicBool = AtomicBool::new(false);
+        static FAIL_UPDATE: AtomicBool = AtomicBool::new(true);
+        static FAIL_WAIT: AtomicBool = AtomicBool::new(true);
+        unsafe extern "C" fn update(
+            _: Handle,
+            _: *const c_char,
+            value: *const c_char,
+            _: usize,
+        ) -> i32 {
+            // SAFETY: this graph's only RTP is its four-byte drain flag.
+            let drain = unsafe { *value } != 0;
+            DRAINING.store(drain, Ordering::Release);
+            i32::from(drain && FAIL_UPDATE.swap(false, Ordering::AcqRel))
+        }
+        unsafe extern "C" fn graph_wait(_: Handle, _: u64) -> i32 {
+            if DRAINING.load(Ordering::Acquire) {
+                if FAIL_WAIT.swap(false, Ordering::AcqRel) {
+                    return 1;
+                }
+                DMA.wait();
+            }
+            0
+        }
+        unsafe extern "C" fn wait(_: Handle, _: *const c_char) -> i32 {
+            DMA.wait();
+            0
+        }
+        static GRAPH: Api = Api {
+            graph_update_rtp: update,
+            graph_wait,
+            ..API
+        };
+        static PORT: GmioApi = GmioApi { wait, ..GMIO };
+        let fake = Fake::leak();
+        let mut top = device(&GRAPH, fake, vec![port(false)]);
+        top.gmio = &PORT;
+        let queue = SharedMemoryQueue::create("late_drain", 4, 5).unwrap();
+        top.set_stream_arg(0, &queue.path().to_string_lossy())
+            .unwrap();
+
+        top.exec().unwrap();
+        top.finish().expect_err("drain flag rejected");
+        top.exec().expect("no drain was launched");
+        top.finish().expect_err("drain wait failed");
+        let err = top.exec().expect_err("drain still in flight");
+        assert!(err.to_string().contains("frames"), "{err}");
+
+        DMA.wait();
+        let start = Instant::now();
+        while let Err(error) = top.exec() {
+            assert!(start.elapsed().as_secs() < 10, "{error}");
+            std::thread::sleep(POLL);
+        }
+        top.finish().expect("drained the retry");
+        assert!(queue.is_empty());
+        drop(top);
+        assert_eq!(fake.count("bo_free"), 1);
     }
 
     /// The drain run retires the transfer an output leaves posted; a graph
