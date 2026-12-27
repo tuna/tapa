@@ -44,14 +44,6 @@ size_t byte_count(uint64_t count) {
 }  // namespace internal
 
 template <typename T>
-class async_mmap;
-
-template <typename T>
-template <typename Container>
-mmap<T>::mmap(Container& container)
-    : ptr_{container.data()}, size_{container.size()} {}
-
-template <typename T>
 template <typename U>
 mmap<U> mmap<T>::reinterpret() const {
   static_assert(std::is_standard_layout_v<T> && std::is_standard_layout_v<U>,
@@ -106,13 +98,13 @@ class request_ostream : public ostream<burst> {
 
 /// Asynchronous random-access memory view backed by AXI-like channels.
 template <typename T>
-class async_mmap : public mmap<T> {
+class async_mmap {
  public:
   using addr_t = int64_t;
   using resp_t = uint8_t;
 
  private:
-  using super = mmap<T>;
+  mmap<T> buffer_;
 
   // Log each finite channel under its invoke binding.
   template <typename U>
@@ -122,24 +114,15 @@ class async_mmap : public mmap<T> {
   }
 
   // A size of 0 is unknown (`mmap(T* ptr)`): only a known one bounds it.
-  int64_t checked(int64_t index) const {
+  T& at(int64_t index) {
     CHECK_GE(index, 0);
-    if (this->size_ != 0) {
-      CHECK_LT(index, this->size_);
+    if (buffer_.size() != 0) {
+      CHECK_LT(index, buffer_.size());
     }
-    return index;
+    return buffer_[index];
   }
 
-  async_mmap(const super& mem) : super(mem) {}
-
-  // Direct pointer access is not permitted; use the channel APIs. Deleting
-  // the steps also hides the ones `mmap` defines, which would move only this
-  // handle's copy of the pointer, not the one its channels serve.
-  operator T*() = delete;
-  async_mmap& operator++() = delete;
-  async_mmap& operator--() = delete;
-  async_mmap operator++(int) = delete;
-  async_mmap operator--(int) = delete;
+  explicit async_mmap(const mmap<T>& mem) : buffer_(mem) {}
 
  public:
   /// Read address channel: write an element index, or a `burst` of
@@ -173,13 +156,13 @@ class async_mmap : public mmap<T> {
     while (stop == nullptr || !stop->load(std::memory_order_acquire)) {
       if (read.n <= 0) reads.try_read(read);
       if (read.n > 0 && !results.full()) {
-        results.write(this->ptr_[checked(read.offset)]);
+        results.write(at(read.offset));
         ++read.offset;
         --read.n;
       }
       if (written.n <= 0) writes.try_read(written);
       if (write_count != 256 && written.n > 0 && !data.empty()) {
-        this->ptr_[checked(written.offset)] = data.read();
+        at(written.offset) = data.read();
         ++written.offset;
         --written.n;
         ++write_count;
@@ -191,7 +174,7 @@ class async_mmap : public mmap<T> {
     }
   }
 
-  static async_mmap schedule(super mem) {
+  static async_mmap schedule(mmap<T> mem) {
     async_mmap async_mem(mem);
     async_mem.serve();
     return async_mem;
@@ -200,7 +183,7 @@ class async_mmap : public mmap<T> {
   // While a hybrid run records invokes, an async_mmap waits for it to choose
   // who serves its channels: this host memory (`serve`), or an AI Engine
   // task's PLIOs (`bridge_reads` / `bridge_writes`).
-  static async_mmap unscheduled(super mem) { return async_mmap(mem); }
+  static async_mmap unscheduled(mmap<T> mem) { return async_mmap(mem); }
 
   // Serves the channels from host memory.
   void serve() { internal::submit(/*detach=*/true, *this); }
@@ -237,6 +220,8 @@ class async_mmap : public mmap<T> {
 
  private:
   friend struct internal::memory_crossing;
+  template <typename, typename, typename>
+  friend struct internal::accessor;
 
   template <typename Beat, typename Returned>
   void relay_reads(ostream<burst>& requests, istream<Beat>& data,
@@ -503,7 +488,13 @@ struct accessor<mmap<T>, Arg> {
                 "placeholder_mmap/read_only_mmap/write_only_mmap/"
                 "read_write_mmap in tapa::invoke");
 
-  static mmap<T> access(const Arg& arg) { return arg; }
+  static mmap<T> access(const Arg& arg) {
+    // An upper task can forward its async memory to a synchronous child.
+    if constexpr (is_async_mmap<std::decay_t<Arg>>)
+      return arg.buffer_;
+    else
+      return arg;
+  }
   template <typename Instance>
   static void access(Instance& instance, int& idx, const Arg& arg) {
     const auto mem = access(arg);

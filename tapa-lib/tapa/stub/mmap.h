@@ -30,8 +30,7 @@ class request_ostream {
 }  // namespace internal
 
 template <typename T>
-struct async_mmap : public mmap<T> {
- public:
+struct async_mmap {
   using addr_t = int64_t;
   using resp_t = uint8_t;
 
@@ -43,6 +42,9 @@ struct async_mmap : public mmap<T> {
 
   void operator()();
   static async_mmap schedule(mmap<T> mem);
+
+ private:
+  explicit async_mmap(const mmap<T>& mem);
 };
 
 template <typename T, uint64_t S>

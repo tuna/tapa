@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 // The host and parser must accept the same memory handles, including a
 // writable view passed to a read-only helper. HLS uses a plain pointer.
@@ -23,8 +24,11 @@ class mmap {
 
   /// Constructs a @c tapa::mmap from a container implementing @c data()/@c
   /// size().
-  template <typename Container>
-  explicit mmap(Container& container);
+  template <typename Container,
+            typename = decltype(mmap{std::declval<Container&>().data(),
+                                     std::declval<Container&>().size()})>
+  explicit mmap(Container& container)
+      : mmap{container.data(), container.size()} {}
 
   /// The same memory, read-only, as a `U*` converts to a `const U*`.
   template <typename U, typename std::enable_if<std::is_same<T, const U>::value,

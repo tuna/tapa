@@ -167,7 +167,8 @@ elements without relying on how hardware or simulation groups them.
 - Channel operations (`try_read`/`try_write` on the five streams) are
   **leaf-task only**. An upper-level task may accept an `async_mmap<T>&`
   parameter and hand it to **one** port of one child task without operating
-  on it. To give several ports the memory, of one task or of several, take
+  on it. That port can be an `async_mmap<T>&`, `mmap<T>` or `mmap<const T>`.
+  To give several ports the memory, of one task or of several, take
   an `mmap<T>` and hand that on: each port takes it as its own
   `async_mmap`. (Ports sharing one `async_mmap` would share its channels in
   software simulation but each get their own on hardware, so `tapa analyze`

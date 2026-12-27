@@ -180,7 +180,7 @@ struct memory_crossing {
       });
     }
     if (mover) {
-      add(true, [buffer = mmap<T>(mem), requests, replies]() mutable {
+      add(true, [buffer = mem.buffer_, requests, replies]() mutable {
         auto server = async_mmap<T>::unscheduled(buffer);
         server.serve_while([&](async_mmap<T>& memory) {
           if constexpr (!Write) {

@@ -216,21 +216,30 @@ TEST(MmapAccessorTest, ReadOnlyParameterBindsTheWritableBuffer) {
   EXPECT_EQ((internal::accessor<mmap<const int>, mmap<int>&>::access(untagged)
                  .data()),
             buffer.data());
+
+  auto channels = async_mmap<int>::unscheduled(untagged);
+  using Child = internal::accessor<mmap<const int>, async_mmap<int>&>;
+  EXPECT_EQ(Child::access(channels).data(), buffer.data());
 }
 
-// An async_mmap moves data only through its channels: a pointer step would
-// move a copy of the pointer that the channels never see, so it must not
-// compile, while the plain mmap it extends keeps its steps.
-template <typename Step>
-constexpr bool StepsOnlyPlainMemory(Step) {
-  return std::is_invocable_v<Step, mmap<int>&> &&
-         !std::is_invocable_v<Step, async_mmap<int>&>;
+// The upper task can forward its memory, but a leaf can only use the channels.
+template <typename Op>
+constexpr bool OnlyPlainMemory(Op) {
+  return std::is_invocable_v<Op, mmap<int>&> &&
+         !std::is_invocable_v<Op, async_mmap<int>&>;
 }
 
-static_assert(StepsOnlyPlainMemory([](auto& p) -> decltype(void(++p)) {}));
-static_assert(StepsOnlyPlainMemory([](auto& p) -> decltype(void(--p)) {}));
-static_assert(StepsOnlyPlainMemory([](auto& p) -> decltype(void(p++)) {}));
-static_assert(StepsOnlyPlainMemory([](auto& p) -> decltype(void(p--)) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p[0])) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p.data())) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p.get())) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p.size())) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(++p)) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(--p)) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p++)) {}));
+static_assert(OnlyPlainMemory([](auto& p) -> decltype(void(p--)) {}));
+
+static_assert(!std::is_constructible_v<mmap<int>, async_mmap<int>&>);
+static_assert(!std::is_constructible_v<mmap<int>, mmap<const int>&>);
 
 }  // namespace
 }  // namespace tapa

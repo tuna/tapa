@@ -401,9 +401,10 @@ even one with the same width.
 ### `tapa::async_mmap<T>`
 
 Decoupled memory access type. The kernel issues read/write requests and
-collects responses through five FIFO channels, giving it explicit control
-over outstanding memory operations. Passed **by reference** in task
-signatures as `tapa::async_mmap<T>&`. Each element fills one AXI memory
+collects responses through five FIFO channels. These channels are the only
+way to access memory through this handle. It exposes no pointer, size or
+synchronous view. Task signatures take it **by reference**
+as `tapa::async_mmap<T>&`. Each element fills one AXI memory
 beat. The width of `T` must be a power of two from 8 to 1024 bits on the
 PL or 32 to 1024 bits on the AI Engine. `tapa analyze` rejects other
 widths. See [element sizing](../concepts/async-mmap.md#rules) for examples.
