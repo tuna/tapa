@@ -792,9 +792,15 @@ If a bare angle include would find another header first, the rewriter
 names the target's external directory explicitly. Quoted includes try
 the including file's directory first. If a rewritten tree key would select
 another file there, the rewriter uses the target's relative path from
-that directory. These shadow checks skip `#include_next` because its search
-resumes after the directory that supplied the including file. Moving
-that file can change which same-named header is selected.
+that directory. Otherwise, when Clang has quote-only directories
+(`-iquote`), a new tree key written from a subdirectory uses angle
+brackets so the mirror root takes precedence over those directories.
+An unchanged operand can still reach an original header through `-iquote`
+or system search. `#pragma once` sees the original and its mirror as
+separate files.
+These checks leave `#include_next` alone because its search resumes after
+the directory that supplied the including file. Moving that file can
+change which same-named header is selected.
 
 Each translation unit rewrites one buffer per mirrored source path.
 All visits to a computed include such as `#include HEADER` must keep

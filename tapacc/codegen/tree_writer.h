@@ -40,6 +40,8 @@ struct IncludeDirective {
   };
   std::shared_ptr<const File> writer, target;  // No target when unresolved.
   unsigned offset = 0;
+  // A quoted tree key could find a quote-only directory before the root.
+  bool quote_search = false;
   // The expanded include argument, without quotes or brackets.
   std::string spelling;
   // True for <...>, which a rewrite keeps.

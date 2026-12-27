@@ -148,6 +148,8 @@ void SourceRecorder::InclusionDirective(
   record.offset = sm.getFileOffset(hash_loc);
   record.spelling = file_name.str();
   record.angled = is_angled;
+  const auto& lookup = pp_.getHeaderSearchInfo();
+  record.quote_search = lookup.quoted_dir_begin() != lookup.quoted_dir_end();
   if (const auto* id = include_tok.getIdentifierInfo())
     record.include_next = id->getPPKeywordID() == clang::tok::pp_include_next;
   // A computed header name belongs to the preprocessor. Its spelling
@@ -327,6 +329,7 @@ std::string TreeLayout::IncludeReplacement(
     return path.str() == record.target->path;
   };
   const bool in_root = InRoot(record.target->path);
+  bool use_angle = record.angled;
   if (!record.angled) {
     // Two in-root files keep their positions relative to each other.
     if (in_root && InRoot(record.writer->path) &&
@@ -336,9 +339,12 @@ std::string TreeLayout::IncludeReplacement(
     // If that finds a different mirrored file, name the target directly.
     const auto writer = TreeKey(record.writer->path);
     const auto dir = llvm::sys::path::parent_path(writer);
-    if (!record.include_next && !dir.empty() &&
-        search_.count((dir + "/" + key).str()))
-      return "\"" + RelativeKey(key, dir) + "\"";
+    if (!record.include_next && !dir.empty()) {
+      if (search_.count((dir + "/" + key).str()))
+        return "\"" + RelativeKey(key, dir) + "\"";
+      // A moved key must reach the tree root before any -iquote paths.
+      use_angle = record.quote_search;
+    }
   }
   if (in_root) {
     if (resolves_from(src_root_)) return {};
@@ -350,7 +356,7 @@ std::string TreeLayout::IncludeReplacement(
         first->second == record.target->path)
       return {};
   }
-  return record.angled ? "<" + key + ">" : "\"" + key + "\"";
+  return use_angle ? "<" + key + ">" : "\"" + key + "\"";
 }
 
 [[nodiscard]] static bool Fail(std::string* error, std::string message) {

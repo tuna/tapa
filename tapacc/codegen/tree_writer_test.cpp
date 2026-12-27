@@ -268,8 +268,10 @@ TEST(TreeWriter, IncludesThroughUserSearchPathsMoveToTheirTreeKeys) {
   const std::string root = TempRoot("tree_writer", "respell");
   TreeWriter writer(root, {"/w/src/main.cpp"});
   const FileContentMappings files{
-      {"/w/src/sub/near.h", "inline int near() { return 1; }\n"},
-      {"/w/src/inc/leaf.h", "inline int leaf() { return 2; }\n"},
+      {"/w/src/sub/near.h",
+       "#include \"leaf.h\"\ninline int near() { return 1; }\n"},
+      {"/w/shadow/inc/leaf.h", "#error wrong leaf\n"},
+      {"/w/src/inc/leaf.h", "#pragma once\ninline int leaf() { return 2; }\n"},
       {"/w/src/inc/angle.h", "inline int angle() { return 3; }\n"},
       {"/w/vendor/lib/deep.h", "inline int deep() { return 4; }\n"},
       {"/w/vendor/flat/flat.h", "inline int flat() { return 5; }\n"},
@@ -281,12 +283,18 @@ TEST(TreeWriter, IncludesThroughUserSearchPathsMoveToTheirTreeKeys) {
 #include <flat.h>
 int main() { return near() + leaf() + angle() + deep() + flat(); }
 )tapa";
-  const auto result = ParseInto(
-      writer, 0, kCode,
-      {"-std=c++17", "-I/w/src/inc", "-I/w/vendor", "-I/w/vendor/flat"}, files);
+  const auto result =
+      ParseInto(writer, 0, kCode,
+                {"-std=c++17", "-iquote/w/shadow", "-I/w/src/inc",
+                 "-I/w/vendor", "-I/w/vendor/flat"},
+                files);
   ASSERT_TRUE(result.ok) << result.error;
   std::string error;
   ASSERT_TRUE(writer.Write(&error)) << error;
+  // From sub/, "inc/leaf.h" would hit -iquote before the mirror root.
+  EXPECT_EQ(ReadFile(root + "/sub/near.h"),
+            "#line 1 \"/w/src/sub/near.h\"\n#include <inc/leaf.h>\n"
+            "inline int near() { return 1; }\n");
   EXPECT_EQ(ReadFile(root + "/main.cpp"),
             "#line 1 \"/w/src/main.cpp\"\n#include \"sub/near.h\"\n"
             "#include \"inc/leaf.h\"\n#include <inc/angle.h>\n#include <" +
