@@ -88,11 +88,8 @@ impl<'g> PortDeclarations<'g> {
 
     /// Resolve all FIFOs in declaration order.
     ///
-    /// To inspect a single stream, look it up by name in this map. Its
-    /// `producer`, `consumer` and `frame` fields describe both ends and any
-    /// frame channel, including views that pass through an upper task.
-    /// External ends need no reference. A declared endpoint stays present
-    /// even if its task, instance or argument cannot be resolved.
+    /// Actual child arguments determine both ends, even if an external
+    /// stream omits its references. Frame views can pass through upper tasks.
     #[must_use]
     pub fn fifo_bindings(
         &self,
