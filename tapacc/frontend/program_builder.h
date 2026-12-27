@@ -130,8 +130,8 @@ class ProgramBuilder {
   struct Function : TaskModel {
     explicit Function(const clang::FunctionDecl* decl);
     TranslationUnit* tu = nullptr;
-    std::string loc;        // presumed file:line:col
-    std::string site;       // canonical file and offset in the mirror
+    std::string loc;                               // presumed file:line:col
+    std::pair<const std::string*, unsigned> site;  // Mirror file and offset.
     std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
     void CheckInterface(const clang::FunctionDecl* decl,
@@ -225,6 +225,9 @@ class ProgramBuilder {
     clang::ASTContext& ctx;
     TranslationUnit& unit;
     Table visible;
+    // One canonical spelling per expansion file for the lifetime of this AST.
+    std::map<clang::FileID, const std::string*> paths;
+
     // Only written functions have their own spelling to rewrite.
     std::vector<const clang::FunctionDecl*> file_funcs, instantiated;
     // Ordinary tasks and the wrappers visible here, in hardware-name order.
@@ -275,7 +278,8 @@ class ProgramBuilder {
   std::deque<TranslationUnit> units_;
   // Only ports renamed across declarations need a shared spelling.
   std::deque<Port::Prototype> prototypes_;
-  InvokeArguments::Names argument_names_;
+  // Intern both source operands and canonical mirror paths across TUs.
+  InvokeArguments::Names spellings_;
 
   // A declaration-only TU can carry an annotation for a task defined elsewhere.
   template <typename T>

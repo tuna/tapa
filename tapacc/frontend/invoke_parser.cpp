@@ -862,7 +862,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   for (const auto& call : source.DirectCalls()) {
     if (!complete || uc.HasFatalError()) break;
     InvokeArguments args(call.invoke, source.decl, call.callee, positions,
-                         argument_names_);
+                         spellings_);
     if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
         !next->Merge(tu.Lookup(call.callee).task, args)) {
       complete = false;

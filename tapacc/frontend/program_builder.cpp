@@ -45,19 +45,6 @@ std::string PresumedLocString(const clang::ASTContext& ctx,
       .str();
 }
 
-// The definition's canonical path + file offset: the site identity behind
-// the "one task, one definition site" rule. Distinct from the identity key
-// on purpose -- a declaration and the definition it announces share a key
-// but never a site, and the site is only compared between two definitions.
-std::string DefinitionSite(const clang::FunctionDecl* func) {
-  const clang::SourceManager& sm = func->getASTContext().getSourceManager();
-  const clang::SourceLocation loc = sm.getExpansionLoc(func->getLocation());
-  const clang::FileID file = sm.getFileID(loc);
-  const clang::OptionalFileEntryRef entry = sm.getFileEntryRefForID(file);
-  return CanonicalPath(entry ? entry->getName() : sm.getFilename(loc)) + ":" +
-         std::to_string(sm.getFileOffset(loc));
-}
-
 const char* LevelStr(TaskLevel level) {
   return level == TaskLevel::kUpper ? "upper" : "lower";
 }
@@ -104,7 +91,15 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   auto& owner = *source.task;
   const bool first = !owner.tu;
   auto loc = PresumedLocString(tu.ctx, def->getLocation());
-  auto site = DefinitionSite(def);
+  // Compare the physical expansion site, independent of #line or the
+  // presumed path printed in diagnostics. File IDs are local to one TU.
+  const auto& sm = tu.ctx.getSourceManager();
+  const auto at = sm.getExpansionLoc(def->getLocation());
+  const auto [file, offset] = sm.getDecomposedLoc(at);
+  const auto*& path = tu.paths[file];
+  if (!path)
+    path = &*spellings_.insert(CanonicalPath(sm.getFilename(at))).first;
+  const auto site = std::pair{path, offset};
   const auto level = source.chain ? TaskLevel::kUpper : TaskLevel::kLower;
   std::string name, signature;
   llvm::raw_string_ostream readable(name);
@@ -166,7 +161,7 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
 
   owner.tu = &tu.unit;
   owner.loc = std::move(loc);
-  owner.site = std::move(site);
+  owner.site = site;
   owner.level = level;
   owner.readable_name = std::move(name);
   owner.signature = std::move(signature);
@@ -255,7 +250,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     for (const auto& [invoke, callee] : source.DirectCalls()) {
       auto& child = *Lookup(callee).task;
       InvokeArguments args(invoke, func, callee, positions,
-                           builder_.argument_names_);
+                           builder_.spellings_);
       if (single && args.step < 0 && args.Count()) detached.insert(&child);
       if (!owner.tu) {
         edges.push_back(
