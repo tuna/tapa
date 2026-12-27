@@ -120,6 +120,19 @@ inline uint64_t mul_add_limb(uint64_t x, uint64_t y, uint64_t z,
 #endif
 }
 
+// Cut sign extension at the promoted width. Division compares raw limbs
+// whose padding has already been masked by extended_limb().
+template <typename A, typename B>
+inline int compare_limbs(const A& a, const B& b, int n,
+                         uint64_t top_mask = ~uint64_t(0)) {
+  for (int li = n - 1; li >= 0; --li) {
+    const auto mask = li == n - 1 ? top_mask : ~uint64_t(0);
+    const auto x = a.extended_limb(li) & mask, y = b.extended_limb(li) & mask;
+    if (x != y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 // Little-endian two's-complement limbs. Use the smallest native word for
 // widths below 64, and widen reads to uint64_t for arithmetic and shifts.
 // A bit cast can supply arbitrary padding. Numeric reads ignore the
@@ -152,14 +165,6 @@ struct limbs {
     if (k >= W) k = W - 1;
     return (uint64_t(v[k / 64]) << (63 - k % 64)) != 0 ||
            std::any_of(v, v + k / 64, [](native word) { return word != 0; });
-  }
-
-  int compare(const limbs& b, int n = count) const {
-    for (int li = n - 1; li >= 0; --li) {
-      const auto x = extended_limb(li), y = b.extended_limb(li);
-      if (x != y) return x < y ? -1 : 1;
-    }
-    return 0;
   }
 
   uint64_t extended_limb(int li, bool sign = false) const {
@@ -504,10 +509,8 @@ class int_base {
 
   template <int W2, bool S2>
   int compare_values(const int_base<W2, S2>& x) const {
-    using C = typename rtype<W, S, W2, S2>::common;
-    const int_base<C::width, C::sign_flag>& a = *this;
-    const int_base<C::width, C::sign_flag>& b = x;
-    return a.raw().compare(b.raw());
+    using C = internal::limbs<rtype<W, S, W2, S2>::kCommonWidth>;
+    return internal::compare_limbs(*this, x, C::count, C::top_mask);
   }
 
 #define TAPA_INT_COMPARE(op)                          \
@@ -696,7 +699,7 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
       for (int i = count - 1; i > 0; --i)
         r.raw()[i] = r.raw()[i] << 1 | r.raw()[i - 1] >> 63;
       r.raw()[0] = r.raw()[0] << 1 | a.get_bit(bit);
-      if (carry || r.raw().compare(b.raw(), count) >= 0) {
+      if (carry || compare_limbs(r.raw(), b.raw(), count) >= 0) {
         r.raw().template apply<limb_sum<true>>(r.raw(), b.raw(), count);
         q.set_bit(bit, true);
       }
