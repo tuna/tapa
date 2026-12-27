@@ -62,16 +62,53 @@ impl Width {
     pub(crate) fn first(&self) -> &str {
         &self.ranges[..self.first_end]
     }
+}
 
-    // Two u32 endpoints can describe 2^32 bits. Keep that known span
-    // distinct from an opaque bound when checking declaration conflicts.
-    pub(crate) fn resolve(width: Option<&Self>, parameters: &[Parameter]) -> Option<u64> {
-        let ranges = width.map_or("", Self::as_str);
-        let parameter = |name: &str| {
-            let param = parameters.iter().find(|p| identifier(&p.name) == name)?;
-            parameter_value(param.data_type.as_str(), param.default.as_str(), |_| None)
-        };
-        packed_width(declaration_words(ranges), parameter)
+/// Resolve packed widths against the defaults of one module. Literal
+/// ranges require no table. Named bounds share one pass over declarations.
+pub struct Widths<'a> {
+    parameters: &'a [Parameter],
+    values: std::cell::OnceCell<std::collections::HashMap<&'a str, u32>>,
+}
+
+impl<'a> Widths<'a> {
+    #[must_use]
+    pub fn new(parameters: &'a [Parameter]) -> Self {
+        Self {
+            parameters,
+            values: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn parameter(&self, name: &str) -> Option<u32> {
+        self.values
+            .get_or_init(|| {
+                let mut values = std::collections::HashMap::with_capacity(self.parameters.len());
+                for p in self.parameters {
+                    if let Some(value) =
+                        parameter_value(p.data_type.as_str(), p.default.as_str(), |key| {
+                            values.get(key).copied()
+                        })
+                    {
+                        values.insert(identifier(&p.name), value);
+                    }
+                }
+                values
+            })
+            .get(name)
+            .copied()
+    }
+
+    // A span of 2^32 is distinct from a symbolic range during mutation.
+    pub(crate) fn resolve(&self, width: Option<&Width>) -> Option<u64> {
+        let ranges = width.map_or("", Width::as_str);
+        packed_width(declaration_words(ranges), |name| self.parameter(name))
+    }
+
+    /// Reject unknown storage, truncation, sign changes and spans beyond u32.
+    #[must_use]
+    pub fn bits(&self, port: &Port) -> Option<u32> {
+        self.resolve(port.width.as_ref())?.try_into().ok()
     }
 }
 
@@ -97,13 +134,6 @@ impl Port {
     /// Opaque types, symbolic ranges and spans beyond `u32` return `None`.
     #[must_use]
     pub fn bit_width(&self) -> Option<u32> {
-        self.bit_width_with_parameters(&[])
-    }
-
-    /// Measure constant bounds using literal parameter defaults. Unknown
-    /// storage, truncation, sign changes and oversized spans return `None`.
-    #[must_use]
-    pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
-        u32::try_from(Width::resolve(self.width.as_ref(), parameters)?).ok()
+        Widths::new(&[]).bits(self)
     }
 }

@@ -222,8 +222,11 @@ impl MutableModule {
 
     // Opaque HLS bounds are retained. Only a proven difference is a conflict.
     fn widths_conflict(&self, left: Option<&Width>, right: Option<&Width>) -> bool {
-        let bits = |width| Width::resolve(width, &self.inner.parameters);
-        bits(left).zip(bits(right)).is_some_and(|(l, r)| l != r)
+        let widths = crate::port::Widths::new(&self.inner.parameters);
+        widths
+            .resolve(left)
+            .zip(widths.resolve(right))
+            .is_some_and(|(l, r)| l != r)
     }
 
     fn conflict(&self, existing: &impl ToString, required: &impl ToString) -> BuilderError {
@@ -949,7 +952,7 @@ endmodule
         for (name, bits) in [("range", 9), ("\\out.q", 4)] {
             let port = reparsed.find_port(name).unwrap();
             assert_eq!(
-                port.bit_width_with_parameters(&reparsed.parameters),
+                crate::port::Widths::new(&reparsed.parameters).bits(port),
                 Some(bits)
             );
         }

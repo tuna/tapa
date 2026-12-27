@@ -478,7 +478,6 @@ pub tapa_rtl::port::Port::name: alloc::string::String
 pub tapa_rtl::port::Port::width: core::option::Option<tapa_rtl::port::Width>
 impl tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::bit_width(&self) -> core::option::Option<u32>
-pub fn tapa_rtl::port::Port::bit_width_with_parameters(&self, &[tapa_rtl::param::Parameter]) -> core::option::Option<u32>
 pub fn tapa_rtl::port::Port::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::port::Direction, core::option::Option<tapa_rtl::port::Width>) -> Self
 impl core::clone::Clone for tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::clone(&self) -> tapa_rtl::port::Port
@@ -567,6 +566,33 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::port::Width where T: core::clon
 pub unsafe fn tapa_rtl::port::Width::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::port::Width
 pub fn tapa_rtl::port::Width::from(T) -> T
+pub struct tapa_rtl::port::Widths<'a>
+impl<'a> tapa_rtl::port::Widths<'a>
+pub fn tapa_rtl::port::Widths<'a>::bits(&self, &tapa_rtl::port::Port) -> core::option::Option<u32>
+pub fn tapa_rtl::port::Widths<'a>::new(&'a [tapa_rtl::param::Parameter]) -> Self
+impl<'a> !core::marker::Freeze for tapa_rtl::port::Widths<'a>
+impl<'a> core::marker::Send for tapa_rtl::port::Widths<'a>
+impl<'a> !core::marker::Sync for tapa_rtl::port::Widths<'a>
+impl<'a> core::marker::Unpin for tapa_rtl::port::Widths<'a>
+impl<'a> core::marker::UnsafeUnpin for tapa_rtl::port::Widths<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Widths<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_rtl::port::Widths<'a>
+impl<T, U> core::convert::Into<U> for tapa_rtl::port::Widths<'a> where U: core::convert::From<T>
+pub fn tapa_rtl::port::Widths<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_rtl::port::Widths<'a> where U: core::convert::Into<T>
+pub type tapa_rtl::port::Widths<'a>::Error = core::convert::Infallible
+pub fn tapa_rtl::port::Widths<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_rtl::port::Widths<'a> where U: core::convert::TryFrom<T>
+pub type tapa_rtl::port::Widths<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_rtl::port::Widths<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_rtl::port::Widths<'a> where T: 'static + ?core::marker::Sized
+pub fn tapa_rtl::port::Widths<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_rtl::port::Widths<'a> where T: ?core::marker::Sized
+pub fn tapa_rtl::port::Widths<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_rtl::port::Widths<'a> where T: ?core::marker::Sized
+pub fn tapa_rtl::port::Widths<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_rtl::port::Widths<'a>
+pub fn tapa_rtl::port::Widths<'a>::from(T) -> T
 pub mod tapa_rtl::signal
 pub enum tapa_rtl::signal::SignalKind
 pub tapa_rtl::signal::SignalKind::Reg

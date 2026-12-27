@@ -513,8 +513,10 @@ supply widths only when storage preserves their value. For example,
 can use 17. A bare `signed` parameter that inherits the width of a named
 operand can change its sign. The reader leaves that default unresolved.
 
-`Width::as_str` gives all packed ranges in declaration order. The compiler
-and simulators use `tapa_protocol::verilog::packed_width` to multiply the
+`Width::as_str` gives all packed ranges in declaration order. Reuse one
+`tapa_rtl::port::Widths` per module. Its first named bound resolves the
+parameter defaults. Literal ranges need no table. The compiler and
+simulators use `tapa_protocol::verilog::packed_width` to multiply the
 ranges of bit vectors. The compiler keeps an integer atom, typedef or
 aggregate as an opaque type. Neither a member range nor a range inside
 `$bits` in an initializer can establish the width of a pin. Alias pins
@@ -1044,8 +1046,9 @@ including continued lines and register comments inside them. It does
 not expand macro calls. It borrows the top module's declarations and
 resolves ranges after collecting module-level parameter defaults.
 A shadow in a task, function or generate block cannot set a port width.
-The simulator resolves a default and its storage range against earlier
-parameters in the module. This applies to stream, control and AXI pins.
+The compiler and simulator resolve a default and its storage range
+against earlier parameters in the module. This applies to stream,
+control and AXI pins.
 The renderer releases the RTL source before expanding the template.
 XSim resolves the master wire ranges with `$bits` on the DUT pins.
 The memory interface takes separate read and write ID parameters from
@@ -1162,10 +1165,10 @@ A frame ring can also issue a read during the run. The drivers sample
 address acceptance after stream signals settle and capture data on the
 response edge. The simulation timeout covers stalled control transfers.
 
-An HLS ZIP stores each mmap element's width in the graph. Both simulators
-size the byte lanes from the master's `RDATA` and `WDATA` pins. Each
-declared pin must have a known whole-byte width, and both must agree
-when present. The graph supplies the width only when both pins are absent.
+RTL generation, Vitis packaging and HLS ZIP simulation use the master's
+`RDATA` and `WDATA` pins to size its byte lanes. Each declared data pin
+must have a known whole-byte width. Both must agree when present. The
+graph's element width is a fallback only when both pins are absent.
 Packages with `kernel.xml` use the bus width in that file. A port's
 `dataWidth` takes precedence over the argument width. Both simulators
 reject a resolved data width of zero for a memory or stream argument.

@@ -1114,6 +1114,28 @@ pub enum AxiWidth {
     Strobe,
 }
 
+/// Require one whole-byte bus width across every declared RDATA and WDATA
+/// pin. Only the absence of both pins permits a caller to use its fallback.
+pub fn merge_axi_data_width(
+    width: &mut Option<u32>,
+    pin: &str,
+    bits: Option<u32>,
+) -> Result<(), String> {
+    let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
+        return Err(format!(
+            "cannot resolve whole-byte width of HLS AXI data pin '{pin}'"
+        ));
+    };
+    let expected = width.get_or_insert(bits);
+    if *expected != bits {
+        let bus = pin.rsplit_once('_').map_or(pin, |(bus, _)| bus);
+        return Err(format!(
+            "conflicting data widths on `{bus}`: {pin} is {bits} bits, expected {expected}"
+        ));
+    }
+    Ok(())
+}
+
 /// An emitted M-AXI port, including its width and compact-fabric membership.
 #[derive(Debug, Clone, Copy)]
 pub struct AxiPort {

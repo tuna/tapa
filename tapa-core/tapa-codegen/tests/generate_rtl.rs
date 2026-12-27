@@ -1720,8 +1720,17 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             .assert_excludes(&["[95:0]"]);
     }
 
-    // A single physical bus cannot carry two conflicting known widths.
+    // One known data pin cannot excuse an opaque or conflicting peer.
     for plan in [None, Some(direct_axi_plan(Vec::new()))] {
+        let opaque = reader_module(128).replace(
+            "[127:0] m_axi_data_WDATA",
+            "[$clog2(256)*16-1:0] m_axi_data_WDATA",
+        );
+        reject(
+            &direct_axi_state_with(96, &opaque),
+            plan.as_ref(),
+            &["cannot resolve", "m_axi_data_WDATA"],
+        );
         let child =
             reader_module(128).replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
         let state = direct_axi_state_with(96, &child);

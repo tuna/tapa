@@ -431,6 +431,7 @@ fn master_widths<'a>(
     // AXIS names can also start with m_axi_. Consult declarations only
     // when such a pin could be mistaken for an unknown master suffix.
     let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
+    let widths = tapa_rtl::port::Widths::new(&module.parameters);
     let mut out = BTreeMap::new();
     for port in &module.ports {
         let Some((base, _, rule)) = master_pin(&port.name) else {
@@ -457,12 +458,8 @@ fn master_widths<'a>(
         if !matches!(rule, AxiWidth::Data) {
             continue;
         }
-        tapa_codegen::m_axi::merge_data_width(width, module, port).map_err(|conflict| {
-            CliError::Codegen(format!(
-                "top RTL `{}` has conflicting data widths on `{M_AXI_PREFIX}{base}`: {conflict}",
-                rtl_path.display()
-            ))
-        })?;
+        tapa_protocol::merge_axi_data_width(width, identifier(&port.name), widths.bits(port))
+            .map_err(|e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display())))?;
     }
     Ok(out)
 }
@@ -901,6 +898,10 @@ mod tests {
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], Some(128));
+
+        let unknown = VerilogModule::parse(&source.replace("2*64", "$clog2(256)*16")).unwrap();
+        let error = master_widths(&unknown, path, []).unwrap_err();
+        assert!(error.to_string().contains("m_axi_a_WDATA"), "{error}");
 
         let bad =
             VerilogModule::parse(&source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();

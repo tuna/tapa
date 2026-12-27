@@ -12,7 +12,7 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
-use tapa_rtl::{BuilderError, VerilogModule};
+use tapa_rtl::BuilderError;
 
 use super::{child_memory_interface, ModulePorts, WireNames};
 use crate::error::CodegenError;
@@ -31,22 +31,6 @@ pub(crate) fn declared_axi<'m, 'a>(
         name.push_str(entry.suffix);
         (entry, module.bus_pin(&name))
     })
-}
-
-/// Merge one RDATA or WDATA declaration into its physical bus width.
-/// Opaque bounds cannot override a known width in the other direction.
-pub fn merge_data_width(
-    width: &mut Option<u32>,
-    module: &VerilogModule,
-    pin: &Port,
-) -> Result<(), String> {
-    if let Some(bits) = pin.bit_width_with_parameters(&module.parameters) {
-        let expected = width.get_or_insert(bits);
-        if *expected != bits {
-            return Err(format!("{} is {bits} bits, expected {expected}", pin.name));
-        }
-    }
-    Ok(())
 }
 
 /// Add the M-AXI ports in protocol order, retaining compatible HLS declarations.
@@ -342,6 +326,7 @@ mod tests {
     use crate::rtl_fixture::{empty_module, RtlAssertions};
     use crate::rtl_state::MMapSlave;
     use tapa_protocol::AXI_ID_WIDTH;
+    use tapa_rtl::VerilogModule;
 
     fn connection<'a>(
         name: &'a str,

@@ -153,18 +153,9 @@ impl<'src> Dut<'src> {
             };
             let bits = pin
                 .bits(|key| self.parameter(key))
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| n.is_multiple_of(8))
-                .ok_or_else(|| {
-                    CosimError::Metadata(format!(
-                        "cannot resolve whole-byte width of HLS AXI data pin '{name}'"
-                    ))
-                })?;
-            if let Some(previous) = width.replace(bits).filter(|&old| old != bits) {
-                return Err(CosimError::Metadata(format!(
-                    "conflicting HLS AXI data widths for '{bus}': RDATA is {previous} bits and WDATA is {bits} bits"
-                )));
-            }
+                .and_then(|n| u32::try_from(n).ok());
+            tapa_protocol::merge_axi_data_width(&mut width, &name, bits)
+                .map_err(CosimError::Metadata)?;
         }
         Ok(width)
     }
@@ -1083,7 +1074,7 @@ mod tests {
             ),
             (
                 "input [127:0] m_axi_src_RDATA; output reg [95:0] x={32'b0,64'b0}, m_axi_src_WDATA;",
-                "conflicting HLS AXI data widths",
+                "conflicting data widths on `m_axi_src`",
             ),
         ] {
             let error = lanes(pins).unwrap_err().to_string();

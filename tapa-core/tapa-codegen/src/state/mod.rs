@@ -109,6 +109,7 @@ pub struct ModulePorts<'a> {
     pub async_fifos: OnceCell<crate::passes::async_mmap::FifoMembers<'a>>,
     pub task: Option<&'a tapa_ir::Task>,
     declarations: Option<(&'a str, Arc<PortDeclarations<'a>>)>,
+    widths: tapa_rtl::port::Widths<'a>,
     by_name: HashMap<&'a str, (&'a Port, OnceCell<Option<u32>>)>,
 }
 
@@ -144,6 +145,7 @@ impl<'a> ModulePorts<'a> {
             async_fifos: OnceCell::new(),
             task,
             declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),
+            widths: tapa_rtl::port::Widths::new(&module.parameters),
             by_name,
         }
     }
@@ -196,7 +198,7 @@ impl<'a> ModulePorts<'a> {
     /// regardless of how many times the task is instantiated.
     fn pin_with_width(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
         let (pin, width) = self.by_name.get(identifier(name))?;
-        let bits = width.get_or_init(|| pin.bit_width_with_parameters(&self.module.parameters));
+        let bits = width.get_or_init(|| self.widths.bits(pin));
         Some((pin, *bits))
     }
 

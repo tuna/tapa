@@ -335,7 +335,6 @@ impl<'g> crate::state::Interfaces<'g> {
             return Ok((nested_id_width, threads, bus_width));
         };
         let master = tapa_ir::port::rtl_array_name(pins.pins.memory(child_port_name));
-        let module = pins.module;
         // Routing uses the widest declared or aggregated ID. The direct
         // floorplan catalog additionally requires agreement.
         let mut id_width = nested_id_width;
@@ -346,12 +345,14 @@ impl<'g> crate::state::Interfaces<'g> {
                     id_width = id_width.max(bits);
                 }
             } else if upper.is_none() && matches!(entry.width_rule(), AxiWidth::Data) {
-                if let Err(conflict) = crate::m_axi::merge_data_width(&mut bus_width, module, pin) {
-                    let prefix = crate::m_axi::master_pin(&master, "");
-                    return Err(CodegenError::InvalidMmapConnection(format!(
-                        "child `{child_task_name}` has conflicting data widths on `{prefix}`: {conflict}"
-                    )));
-                }
+                tapa_protocol::merge_axi_data_width(
+                    &mut bus_width,
+                    &pin.name,
+                    pins.pin_width(&pin.name),
+                )
+                .map_err(|e| {
+                    CodegenError::InvalidMmapConnection(format!("child `{child_task_name}`: {e}"))
+                })?;
             }
         }
         Ok((id_width, threads, bus_width))

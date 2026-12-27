@@ -116,19 +116,17 @@ fn remove_port_excludes_it_from_the_emitted_interface() {
 #[test]
 fn grouped_parameters_keep_their_type_and_only_prove_unchanged_values() {
     let module = round_trip(&mutable(
-        "module M #(parameter signed [3:0] A=7, B=8, parameter [3:0] C=17)
-         (input [A-1:0] a, input [B-1:0] b, input [C-1:0] c); endmodule",
+        "module M #(parameter signed [3:0] A=7, B=8, parameter [3:0] C=17,
+                   parameter [A-1:0] D=(4+4)*8, parameter E=2*D)
+         (input [A-1:0] a, input [B-1:0] b, input [C-1:0] c, input [E-1:0] e); endmodule",
     ));
     assert_eq!(module.parameters[1].data_type.as_str(), "signed[3:0]");
-    let bits = |name| {
-        module
-            .find_port(name)
-            .unwrap()
-            .bit_width_with_parameters(&module.parameters)
-    };
+    let widths = tapa_rtl::port::Widths::new(&module.parameters);
+    let bits = |name| widths.bits(module.find_port(name).unwrap());
     assert_eq!(bits("a"), Some(7));
     assert_eq!(bits("b"), None); // -8
     assert_eq!(bits("c"), None); // 1
+    assert_eq!(bits("e"), Some(128));
 }
 
 #[test]
@@ -152,9 +150,10 @@ fn packed_ranges_follow_the_declared_type_through_rewrites() {
     ] {
         let parsed = VerilogModule::parse(&source).unwrap();
         assert_eq!(parsed.ports.len(), 4);
+        let widths = tapa_rtl::port::Widths::new(&parsed.parameters);
         for (port, shape) in parsed.ports.iter().zip(["[1:0][N-1:0]", "[0:1][N-1:0]"]) {
             assert_eq!(port.width.as_ref().unwrap().as_str(), shape);
-            let bits = port.bit_width_with_parameters(&parsed.parameters);
+            let bits = widths.bits(port);
             assert_eq!(bits, Some(128), "{source}");
         }
         assert_eq!(parsed.ports[2].width.as_ref().unwrap().as_str(), "int");
@@ -198,10 +197,7 @@ fn upper_header_declares_parameters_before_their_uses() {
         "{rtl}"
     );
     assert_eq!(
-        edited
-            .find_port(addr)
-            .unwrap()
-            .bit_width_with_parameters(&edited.parameters),
+        tapa_rtl::port::Widths::new(&edited.parameters).bits(edited.find_port(addr).unwrap()),
         Some(6)
     );
 }
