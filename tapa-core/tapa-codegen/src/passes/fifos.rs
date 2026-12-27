@@ -494,6 +494,7 @@ fn connect_external(
 mod tests {
     use super::*;
     use crate::fixture::{connect_stream, hls, leaf, mmap_leaf, port, task};
+    use crate::rtl_fixture::{empty_module, parse_module, RtlAssertions};
     use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::BuilderError;
@@ -507,17 +508,14 @@ mod tests {
         // clk + reset + 4 read + 4 write = 10
         assert_eq!(inst.ports.len(), 10);
         let text = inst.to_string();
-        assert!(text.contains(".ADDR_WIDTH(4)"), "got:\n{text}");
-        assert!(text.contains(".if_read_ce(1'b1)"), "got:\n{text}");
-        assert!(text.contains(".if_write_ce(1'b1)"), "got:\n{text}");
+        text.assert_contains(&[".ADDR_WIDTH(4)", ".if_read_ce(1'b1)", ".if_write_ce(1'b1)"]);
     }
 
     #[test]
     fn fifo_instance_addr_width_matches_depth() {
         let inst = build_fifo_instance(("deep_q", None), 65, 4096, false, None);
         let text = inst.to_string();
-        assert!(text.contains(".ADDR_WIDTH(12)"), "got:\n{text}");
-        assert!(text.contains(".DEPTH(4096)"), "got:\n{text}");
+        text.assert_contains(&[".ADDR_WIDTH(12)", ".DEPTH(4096)"]);
     }
 
     #[test]
@@ -547,10 +545,8 @@ mod tests {
         let inst = build_fifo_instance(("data_q", None), 33, 16, true, None);
         let text = inst.to_string();
         assert_eq!(inst.module_name, "fifo_almost_full");
-        assert!(text.contains(".ADDR_WIDTH(5)"), "got:\n{text}");
-        assert!(text.contains(".DEPTH(21)"), "got:\n{text}");
-        assert!(text.contains(".GRACE_PERIOD(1)"), "got:\n{text}");
-        assert!(!text.contains("BODY_LEVEL"), "got:\n{text}");
+        text.assert_contains(&[".ADDR_WIDTH(5)", ".DEPTH(21)", ".GRACE_PERIOD(1)"])
+            .assert_excludes(&["BODY_LEVEL"]);
     }
 
     #[test]
@@ -569,18 +565,12 @@ mod tests {
     fn fifo_instance_sanitizes_indexed_names() {
         let inst = build_fifo_instance(("qs[24]_Network", None), 32, 16, false, None);
         let text = inst.to_string();
-        assert!(text.contains("qs_24_Network_fifo"), "got:\n{text}");
-        assert!(
-            text.contains(".if_dout(qs_24_Network_dout)"),
-            "got:\n{text}"
-        );
-        assert!(!text.contains("qs[24]"), "got:\n{text}");
+        text.assert_contains(&["qs_24_Network_fifo", ".if_dout(qs_24_Network_dout)"])
+            .assert_excludes(&["qs[24]"]);
     }
 
     fn adapter(name: &str, width: u32, input: bool) -> String {
-        let mut mm = MutableModule::from_parsed(
-            tapa_rtl::VerilogModule::parse("module m(); endmodule").unwrap(),
-        );
+        let mut mm = empty_module("m");
         axis_adapter(&mut mm.declarations(), (name, name), width, input, None)
             .unwrap()
             .to_string()
@@ -589,7 +579,7 @@ mod tests {
     #[test]
     fn axis_requires_the_byte_aligned_payload_in_the_declared_direction() {
         let header = r"module m #(parameter W=40)(input [W-1:0] \data_TDATA ); endmodule";
-        let mut mm = MutableModule::from_parsed(tapa_rtl::VerilogModule::parse(header).unwrap());
+        let mut mm = MutableModule::from_parsed(parse_module(header));
         let mut pins = mm.declarations();
         axis_adapter(&mut pins, ("data", "data"), 33, true, None).unwrap();
         for (width, input) in [(41, true), (33, false)] {
@@ -605,28 +595,23 @@ mod tests {
     #[test]
     fn axis_input_adapter() {
         let text = adapter("data_in", 32, true);
-        assert!(text.contains("axis_to_stream_adapter #("));
-        assert!(text.contains(".DATA_WIDTH(32)"), "got:\n{text}");
-        assert!(
-            text.contains(".s_axis_tdata(data_in_TDATA)"),
-            "got:\n{text}"
-        );
-        assert!(
-            text.contains(".m_stream_dout(data_in_dout)"),
-            "got:\n{text}"
-        );
+        text.assert_contains(&[
+            "axis_to_stream_adapter #(",
+            ".DATA_WIDTH(32)",
+            ".s_axis_tdata(data_in_TDATA)",
+            ".m_stream_dout(data_in_dout)",
+        ]);
     }
 
     #[test]
     fn axis_output_adapter() {
         let text = adapter("data_out", 64, false);
-        assert!(text.contains("stream_to_axis_adapter #("));
-        assert!(text.contains(".DATA_WIDTH(64)"), "got:\n{text}");
-        assert!(text.contains(".s_stream_din(data_out_din)"), "got:\n{text}");
-        assert!(
-            text.contains(".m_axis_tlast(data_out_TLAST)"),
-            "got:\n{text}"
-        );
+        text.assert_contains(&[
+            "stream_to_axis_adapter #(",
+            ".DATA_WIDTH(64)",
+            ".s_stream_din(data_out_din)",
+            ".m_axis_tlast(data_out_TLAST)",
+        ]);
     }
 
     #[test]
@@ -675,10 +660,10 @@ mod tests {
 
         state.module_map.insert(
             "producer".into(),
-            tapa_rtl::VerilogModule::parse(
+            parse_module(
                 "module producer #(parameter WIDTH = 17) \
                  (output wire [WIDTH - 1:0] narrow_s_din, output wire [2 * WIDTH - 1:0] wide_0_s_din); endmodule",
-            ).unwrap().into(),
+            ).into(),
         );
         assert_eq!(
             resolve_fifo_width(&state.interfaces(), &narrow, "narrow_fifo").unwrap(),

@@ -16,10 +16,11 @@
 )]
 
 pub mod graph;
+pub mod rtl;
 pub mod run_manifest;
 pub mod verilator;
 
-use tapa_rtl::VerilogModule;
+pub use rtl::parse_module;
 
 /// Run an Icarus testbench against the shipped support RTL when installed.
 pub fn run_iverilog(name: &str, bench: &str) {
@@ -43,11 +44,6 @@ pub fn run_iverilog(name: &str, bench: &str) {
         .status()
         .expect("run vvp");
     assert!(run.success(), "{name} simulation failed");
-}
-
-/// Helper: parse a minimal Verilog module source.
-pub fn parse_module(src: &str) -> VerilogModule {
-    VerilogModule::parse(src).expect("valid Verilog")
 }
 
 pub fn empty_floorplan(grid: (u32, u32)) -> tapa_ir::FloorplanResult {

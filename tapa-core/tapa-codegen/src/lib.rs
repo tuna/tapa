@@ -133,3 +133,6 @@ fn build_rtl(
 #[cfg(test)]
 #[path = "../tests/common/graph.rs"]
 mod fixture;
+#[cfg(test)]
+#[path = "../tests/common/rtl.rs"]
+mod rtl_fixture;

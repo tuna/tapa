@@ -354,6 +354,7 @@ pub(super) fn add_m_axi_and_crossbars(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtl_fixture::{empty_module, RtlAssertions};
     use crate::rtl_state::MMapSlave;
     use tapa_protocol::AXI_ID_WIDTH;
 
@@ -381,8 +382,9 @@ mod tests {
         MMapConnection::new(name, geometry, width, slaves)
     }
 
+    #[track_caller]
     fn check_crossbar(conn: &MMapConnection, expected: &[&str]) -> String {
-        let mut module = empty_module();
+        let mut module = empty_module("top");
         let masters = master_ports(conn);
         let wires = WireNames {
             prefix: "__tapa_".into(),
@@ -390,16 +392,8 @@ mod tests {
         };
         add_crossbar(&mut module.declarations(), conn, &masters, None, &wires).unwrap();
         let text = module.emit().unwrap();
-        for field in expected {
-            assert!(text.contains(field), "{field} missing from {text}");
-        }
+        text.assert_contains(expected);
         text
-    }
-
-    fn empty_module() -> MutableModule {
-        MutableModule::from_parsed(
-            tapa_rtl::VerilogModule::parse("module top(); endmodule").unwrap(),
-        )
     }
 
     #[test]
@@ -499,25 +493,24 @@ mod tests {
 
     #[test]
     fn add_m_axi_ports_sanitizes_indexed_names() {
-        let mut module = empty_module();
+        let mut module = empty_module("top");
         add_m_axi_ports_with_id_width(&mut module, "chan[0]", 512, 64, AXI_ID_WIDTH).unwrap();
         let text = module.emit().unwrap();
-        assert!(text.contains("m_axi_chan_0_ARADDR"), "got:\n{text}");
-        assert!(!text.contains("m_axi_chan[0]"), "got:\n{text}");
+        text.assert_contains(&["m_axi_chan_0_ARADDR"])
+            .assert_excludes(&["m_axi_chan[0]"]);
     }
 
     #[test]
     fn add_m_axi_ports_uses_explicit_id_width() {
-        let mut module = empty_module();
+        let mut module = empty_module("top");
         add_m_axi_ports_with_id_width(&mut module, "mem", 512, 64, 2).unwrap();
         let text = module.emit().unwrap();
-        assert!(text.contains("m_axi_mem_ARID"), "got:\n{text}");
-        assert!(text.contains("[1:0] m_axi_mem_ARID"), "got:\n{text}");
+        text.assert_contains(&["m_axi_mem_ARID", "[1:0] m_axi_mem_ARID"]);
     }
 
     #[test]
     fn add_m_axi_ports_uses_stable_channel_order() {
-        let mut module = empty_module();
+        let mut module = empty_module("top");
         add_m_axi_ports_with_id_width(&mut module, "mem", 32, 64, AXI_ID_WIDTH).unwrap();
         let text = module.emit().unwrap();
 

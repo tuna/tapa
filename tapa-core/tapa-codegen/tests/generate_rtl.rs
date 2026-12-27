@@ -7,6 +7,7 @@ use common::graph::{
     hmap_port, ignored, lanes, leaf, memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port,
     nested_shared_mmap, plain, port, task, typed_mmap_port,
 };
+use common::rtl::RtlAssertions;
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
 };
@@ -17,29 +18,6 @@ use tapa_codegen::{generate_rtl, render_rtl};
 use tapa_ir::{
     AxiChannel, AxiEndpoint, FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
 };
-
-/// Print the full module at the first missing or unexpected fragment.
-trait RtlAssertions {
-    #[track_caller]
-    fn assert_contains(&self, expected: &[&str]) -> &Self;
-    #[track_caller]
-    fn assert_excludes(&self, forbidden: &[&str]);
-}
-
-impl RtlAssertions for str {
-    fn assert_contains(&self, expected: &[&str]) -> &Self {
-        for needle in expected {
-            assert!(self.contains(needle), "missing '{needle}':\n{self}");
-        }
-        self
-    }
-
-    fn assert_excludes(&self, forbidden: &[&str]) {
-        for needle in forbidden {
-            assert!(!self.contains(needle), "unexpected '{needle}':\n{self}");
-        }
-    }
-}
 
 /// Invocations of one leaf with no arguments.
 fn child_design(calls: Value) -> tapa_ir::Design {

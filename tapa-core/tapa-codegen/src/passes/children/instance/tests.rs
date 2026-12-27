@@ -1,11 +1,13 @@
 // In-src unit tests for child `ModuleInstance` assembly.
 
 use super::*;
+use crate::rtl_fixture::RtlAssertions;
 use tapa_ir::port::ArgCategory::{AsyncMmap, Istream, Mmap, Ostream, Scalar};
 use tapa_rtl::VerilogModule;
 
 /// Assemble one child from the same graph bindings and HLS declarations
 /// that determine its wiring. With no parent RTL the streams use local FIFOs.
+#[track_caller]
 fn check_instance(
     child_name: &str,
     bindings: &[(&str, ArgCategory, &str)],
@@ -70,12 +72,7 @@ fn check_instance(
     )
     .unwrap()
     .to_string();
-    for pin in required {
-        assert!(text.contains(pin), "missing {pin}:\n{text}");
-    }
-    for pin in forbidden {
-        assert!(!text.contains(pin), "unexpected {pin}:\n{text}");
-    }
+    text.assert_contains(required).assert_excludes(forbidden);
 }
 
 #[test]

@@ -464,15 +464,18 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tapa_rtl::VerilogModule;
+    use crate::rtl_fixture::{empty_module, parse_module, RtlAssertions};
 
-    fn bridge(module: &VerilogModule) -> Option<Bridge> {
-        Bridge::from_fifo(&ModulePorts::new(module, None, None), "mem", 512, |_, _| {})
+    #[track_caller]
+    fn bridge(source: &str) -> Option<Bridge> {
+        let module = parse_module(source);
+        let pins = ModulePorts::new(&module, None, None);
+        Bridge::from_fifo(&pins, "mem", 512, |_, _| {})
     }
 
     #[test]
     fn active_channels_detects_present_ports() {
-        let module = VerilogModule::parse(
+        let bridge = bridge(
             "module child(\n\
              input wire ap_clk,\n\
              output wire [63:0] mem_read_addr_s_din,\n\
@@ -483,19 +486,17 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        let widths = bridge(&module).unwrap().channels;
-        assert!(widths.into_keys().eq(fifo_channels()));
+        assert!(bridge.channels.into_keys().eq(fifo_channels()));
     }
 
     #[test]
     fn active_channels_empty_when_no_ports() {
-        let module = VerilogModule::parse("module child(input wire ap_clk); endmodule").unwrap();
-        assert!(bridge(&module).is_none());
+        assert!(bridge("module child(input wire ap_clk); endmodule").is_none());
     }
 
     #[test]
     fn enabled_directions_only_prunes_proven_zero_activity() {
-        let module = VerilogModule::parse(
+        let bridge = bridge(
             "module child(\n\
              output wire mem_read_addr_s_write,\n\
              output wire mem_read_data_s_read,\n\
@@ -513,7 +514,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            bridge(&module).unwrap().enabled,
+            bridge.enabled,
             EnabledAxiDirections {
                 read: true,
                 write: false,
@@ -523,7 +524,7 @@ mod tests {
 
     #[test]
     fn commented_or_indirect_zero_assign_is_not_proof() {
-        let module = VerilogModule::parse(
+        let bridge = bridge(
             "module child(\n\
              output wire mem_read_addr_s_write,\n\
              output wire mem_read_data_s_read\n\
@@ -537,7 +538,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(bridge(&module).unwrap().enabled.read);
+        assert!(bridge.enabled.read);
     }
 
     #[test]
@@ -570,9 +571,8 @@ mod tests {
                  output wire mem_write_addr_s_write\n\
                  );\n{body}\nassign mem_write_addr_s_write = 1'b0;\nendmodule"
             );
-            let module = VerilogModule::parse(&source).unwrap();
             assert_eq!(
-                bridge(&module).unwrap().enabled,
+                bridge(&source).unwrap().enabled,
                 EnabledAxiDirections {
                     read: true,
                     write: false,
@@ -611,7 +611,7 @@ mod tests {
     fn child_portargs_maps_peek_for_istream() {
         // Four i<17> lanes occupy 128 bits in memory. HLS aligns the
         // token's EoT field to another 32 bits on both read pins.
-        let mut module = VerilogModule::parse(
+        let mut module = parse_module(
             "module child(\n\
              input wire ap_clk,\n\
              input wire [159:0] mem_read_data_s_dout,\n\
@@ -624,8 +624,7 @@ mod tests {
              assign mem_read_data_s_read = ap_clk;\n\
              assign mem_read_data_peek_read = 1'b0;\n\
              endmodule",
-        )
-        .unwrap();
+        );
         for _ in 0..2 {
             let mut ports = Vec::new();
             let pins = ModulePorts::new(&module, None, None);
@@ -654,15 +653,14 @@ mod tests {
 
     #[test]
     fn child_portargs_ties_off_ostream_peek_artifact() {
-        let module = VerilogModule::parse(
+        let module = parse_module(
             "module child(\n\
              output wire [159:0] mem_write_data_s_din,\n\
              input wire mem_write_data_s_full_n,\n\
              output wire mem_write_data_s_write,\n\
              input wire [159:0] mem_write_data_peek\n\
              ); endmodule",
-        )
-        .unwrap();
+        );
         let mut ports = Vec::new();
         let pins = ModulePorts::new(&module, None, None);
         let bridge = connect_child(&pins, "mem", "chan", "chan_offset", 128, &mut ports).unwrap();
@@ -678,8 +676,7 @@ mod tests {
     }
 
     fn instantiate(bridge: &Bridge, prefix: &str) -> String {
-        let module = VerilogModule::parse("module top(); endmodule").unwrap();
-        let mut mm = tapa_rtl::mutation::MutableModule::from_parsed(module);
+        let mut mm = empty_module("top");
         bridge
             .instantiate(
                 &mut mm.declarations(),
@@ -696,7 +693,7 @@ mod tests {
     #[test]
     fn the_bridge_preserves_element_and_burst_request_counts() {
         for (msb, write_msb, high) in [("95", 63, "32'd1"), ("REQUEST - 1", 71, "24'd0")] {
-            let module = VerilogModule::parse(&format!(
+            let bridge = bridge(&format!(
                 "module child #(parameter REQUEST = 96) (\n\
                  output wire [63:0] mem_read_addr_peek_din,\n\
                  output wire [{msb}:0] mem_read_addr_s_din,\n\
@@ -705,7 +702,6 @@ mod tests {
                  ); endmodule",
             ))
             .unwrap();
-            let bridge = bridge(&module).unwrap();
             let wires: BTreeMap<_, _> = bridge.signals("chan").collect();
             assert_eq!(wires["chan_read_addr__din"], 96);
             assert_eq!(wires["chan_write_addr__din"], write_msb + 1);
@@ -718,16 +714,14 @@ mod tests {
 
     #[test]
     fn add_bridge_signals_creates_wires() {
-        let module = VerilogModule::parse("module top(); endmodule").unwrap();
-        let mut mm = tapa_rtl::mutation::MutableModule::from_parsed(module);
+        let mut mm = empty_module("top");
         let mut bridge = Bridge::ring(true, 64, AXI_ADDR_WIDTH);
         bridge
             .channels
             .extend(Bridge::ring(false, 64, AXI_ADDR_WIDTH).channels);
         mm.require_wires(bridge.signals("chan").collect()).unwrap();
         let emitted = mm.emit().unwrap();
-        assert!(emitted.contains("chan_read_addr__din"), "got:\n{emitted}");
-        assert!(emitted.contains("chan_read_data__dout"), "got:\n{emitted}");
+        emitted.assert_contains(&["chan_read_addr__din", "chan_read_data__dout"]);
         assert!(
             emitted.contains("wire [64:0] chan_write_data__din"),
             "write-data EoT bit must reach the child:\n{emitted}"
@@ -736,29 +730,24 @@ mod tests {
 
     #[test]
     fn build_bridge_instance_has_async_mmap_params() {
-        let module = VerilogModule::parse(
+        let bridge = bridge(
             "module child(output mem_read_addr_s_write, output mem_read_data_s_read); endmodule",
         )
         .unwrap();
-        let bridge = bridge(&module).unwrap();
         let text = instantiate(&bridge, "__tapa_axi_chan_child");
-        assert!(text.contains("async_mmap"), "got:\n{text}");
-        assert!(!text.contains("ReqLenWidth"), "got:\n{text}");
-        assert!(text.contains("DataWidth(512)"), "got:\n{text}");
-        assert!(text.contains("BurstLenWidth(8)"), "got:\n{text}");
-        assert!(text.contains("EnableReadChannel(1)"), "got:\n{text}");
-        assert!(text.contains("EnableWriteChannel(0)"), "got:\n{text}");
-        assert!(text.contains("chan__m_axi"), "got:\n{text}");
-        assert!(text.contains(".rst(bridge_reset)"), "got:\n{text}");
-        assert!(
-            text.contains(".m_axi_ARADDR(__tapa_axi_chan_child_ARADDR)"),
-            "got:\n{text}"
-        );
-        assert!(
-            text.contains(".m_axi_AWADDR(m_axi_chan_AWADDR)"),
-            "got:\n{text}"
-        );
-        assert!(text.contains(".m_axi_ARLOCK()"), "got:\n{text}");
+        text.assert_contains(&["async_mmap"])
+            .assert_excludes(&["ReqLenWidth"]);
+        text.assert_contains(&[
+            "DataWidth(512)",
+            "BurstLenWidth(8)",
+            "EnableReadChannel(1)",
+            "EnableWriteChannel(0)",
+            "chan__m_axi",
+            ".rst(bridge_reset)",
+            ".m_axi_ARADDR(__tapa_axi_chan_child_ARADDR)",
+            ".m_axi_AWADDR(m_axi_chan_AWADDR)",
+            ".m_axi_ARLOCK()",
+        ]);
         assert!(
             !text.contains("__tapa_axi_chan_child_ARLOCK"),
             "routed optional outputs must not create implicit wires:\n{text}"
