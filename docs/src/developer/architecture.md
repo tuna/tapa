@@ -123,6 +123,9 @@ declarations take precedence over indexed stream channels.
 Synthesis owns its design in `TopologyWithRtl`. Floorplanning
 borrows the checkpoint graph or the PL part of a mixed design and shares
 one flat projection and one set of parsed HLS modules across candidates.
+Staging checks each task's Verilog against the source used to resolve its
+pins. A change to a leaf or upper module during a sweep fails staging
+before the compiler replaces the published RTL.
 A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.

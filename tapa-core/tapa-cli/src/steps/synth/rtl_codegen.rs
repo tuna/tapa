@@ -179,33 +179,40 @@ pub fn stage_rtl_tree<'a>(
         let file = format!("{}.{}", design.top, tapa_ir::port::FIFO_BINDINGS_EXTENSION);
         fs::write(rtl_dir.join(file), serde_json::to_vec(&bindings)?)?;
     }
-    // HLS can emit the same helper for several tasks. Only the exact
-    // upper module used for instrumentation may differ from its replacement.
+    // A helper shared by several tasks must have identical contents.
+    // Only an instrumented upper task can differ from its input module.
     let mut buf = PathBuf::new();
     for (task_name, files) in hdl_inputs {
+        let header = state.module_map.get(task_name);
         let upper = state
             .data_design()
             .tasks
             .get(task_name)
-            .filter(|task| task.synth == SynthTarget::Hls && task.level == TaskLevel::Upper)
-            .and_then(|_| state.module_map.get(task_name));
+            .is_some_and(|task| task.synth == SynthTarget::Hls && task.level == TaskLevel::Upper);
         for src in files {
             let Some(name) = src.file_name() else {
                 continue;
             };
+            let parsed = header.filter(|_| name.strip_suffix(".v") == Some(task_name));
             let dest = crate::util::source_path(&rtl_dir, name, &mut buf);
-            if !dest.try_exists()? {
+            let bytes = if dest.try_exists()? {
+                let bytes = fs::read(src)?;
+                if !(upper && parsed.is_some()) && bytes != fs::read(dest)? {
+                    return Err(CliError::Codegen(format!(
+                        "conflicting HDL files for `rtl/{name}`: `{src}` differs from the staged file"
+                    )));
+                }
+                bytes
+            } else {
                 tapa_xilinx::copy_file(src, dest)?;
-                continue;
-            }
-            let bytes = fs::read(src)?;
-            let rewritten = upper.is_some_and(|module| {
-                name.strip_suffix(".v") == Some(task_name.as_str())
-                    && bytes == module.source().as_bytes()
-            });
-            if !rewritten && bytes != fs::read(dest)? {
+                if parsed.is_none() {
+                    continue;
+                }
+                fs::read(dest)?
+            };
+            if parsed.is_some_and(|module| bytes != module.source().as_bytes()) {
                 return Err(CliError::Codegen(format!(
-                    "conflicting HDL files for `rtl/{name}`: `{src}` differs from the staged file"
+                    "HLS module `{src}` changed after its RTL interface was parsed"
                 )));
             }
         }
@@ -485,6 +492,19 @@ mod tests {
             .expect("emit");
         assert!(dir.path().join("rtl/VecAdd.v").is_file());
         assert!(dir.path().join("rtl/VecAdd_fsm.v").is_file());
+
+        // An implementation sweep can reuse the parsed headers after HLS
+        // files have changed. Never publish a different leaf or upper body.
+        for task in ["Add", "VecAdd"] {
+            let path = &inputs[task][0];
+            let original = fs::read(path).unwrap();
+            fs::write(path, format!("module {task}(input other); endmodule")).unwrap();
+            let Err(error) = stage_rtl_tree(dir.path(), &state, &inputs, None) else {
+                panic!("accepted a changed {task} after preparation");
+            };
+            assert!(error.to_string().contains(&format!("{task}.v")), "{error}");
+            fs::write(path, original).unwrap();
+        }
     }
 
     #[test]
