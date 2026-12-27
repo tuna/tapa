@@ -1376,6 +1376,16 @@ mod control_register_tests {
     }
 
     #[test]
+    fn an_interrupted_low_word_cannot_use_a_comment_or_the_next_declaration() {
+        for tail in ["", "generate localparam ADDR_B_0 = 1; endgenerate"] {
+            let v =
+                format!("// 0x20 : Data signal of A\nlocalparam [7:0] ADDR_A_0 = 8'h10\n{tail}");
+            let error = super::try_control_register_bindings(&v, &[]).unwrap_err();
+            assert!(error.contains("ADDR_A_0"));
+        }
+    }
+
+    #[test]
     fn falls_back_to_the_comments() {
         let v = "// 0x10 : Data signal of a\n// 0x14 : Data signal of a\n\
                  // 0x18 : Data signal of b\n";

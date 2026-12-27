@@ -158,14 +158,17 @@ const BIT_QUALIFIERS: &[&str] = &[
     "trireg", "var", "reg", "logic", "bit", "signed", "unsigned",
 ];
 
+const PORT_KINDS: &[&str] = &["input", "output", "inout"];
+const PARAMETER_KINDS: &[&str] = &["parameter", "localparam"];
+
 /// Remember names from conditional port declarations without assuming
 /// which branch is active. The width cannot come from another pin.
 fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
     match word {
-        "input" | "output" | "inout" => *kind = word,
+        _ if PORT_KINDS.contains(&word) => *kind = word,
         ";" | ")" => *kind = "",
         _ => {
-            return matches!(*kind, "input" | "output" | "inout")
+            return PORT_KINDS.contains(kind)
                 && !BIT_QUALIFIERS.contains(&word)
                 && matches!(
                     next,
@@ -192,7 +195,44 @@ fn parameters<'src, T>(
     let mut field = Vec::<&str>::new();
     let (mut declarator, mut assigned) = (None, false);
     std::iter::from_fn(move || loop {
-        let (word, _) = tokens.next()?;
+        // A new declaration or EOF can interrupt a field. Consume its name
+        // before clearing the tokens, without trusting a partial initializer.
+        let (word, _) = tokens.next().unwrap_or_default();
+        let complete = matches!(word, ";" | "," | ")");
+        let begins = start && (PORT_KINDS.contains(&word) || PARAMETER_KINDS.contains(&word));
+        let at_module_scope = conditional == 0 && depth == 0 && nested == 0;
+        if word.is_empty() || at_module_scope && (complete || begins) {
+            // A leading packed dimension applies to every name in
+            // the group. A trailing array dimension belongs to one
+            // name and has no scalar initializer to bind.
+            let result = declarator.take().and_then(|index: usize| {
+                let (ty, rest) = field.split_at(index);
+                let (&name, rhs) = rest.split_first()?;
+                let name = name.strip_prefix('\\').unwrap_or(name);
+                let result = if PARAMETER_KINDS.contains(&kind) {
+                    let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
+                    let value = value(kind, ty, if complete { expr } else { &[] });
+                    Some(Parameter::Declared(name, value))
+                } else {
+                    let scalar = complete && !rhs.starts_with(&["["]);
+                    port(name, kind, scalar.then_some(ty));
+                    None
+                };
+                field.truncate(index);
+                result
+            });
+            assigned = false;
+            start = word == ";" || header && word == ",";
+            header &= word != ";";
+            if word != "," {
+                kind = if complete { "" } else { word };
+                field.clear();
+            }
+            if word.is_empty() || result.is_some() {
+                return result;
+            }
+            continue;
+        }
         match word {
             "`ifdef" | "`ifndef" => {
                 if conditional == 0 {
@@ -205,7 +245,7 @@ fn parameters<'src, T>(
             }
             "`endif" => conditional = conditional.saturating_sub(1),
             _ if conditional > 0 && depth == 0 => {
-                let &(next, rest) = tokens.peek()?;
+                let (next, rest) = tokens.peek().copied().unwrap_or_default();
                 let name = word.strip_prefix('\\').unwrap_or(word);
                 if conditional_port(&mut guard, word, next) {
                     port(name, guard, None);
@@ -239,40 +279,6 @@ fn parameters<'src, T>(
                 }
             }
             "(" if header && kind.is_empty() => start = true,
-            "input" | "output" | "inout" | "localparam" | "parameter" if start => {
-                kind = word;
-                start = false;
-                field.clear();
-            }
-            ";" | "," | ")" if nested == 0 => {
-                // A leading packed dimension applies to every name in
-                // the group. A trailing array dimension belongs to one
-                // name and has no scalar initializer to bind.
-                let result = declarator.take().and_then(|index: usize| {
-                    let name = field[index].strip_prefix('\\').unwrap_or(field[index]);
-                    let ty = &field[..index];
-                    let rhs = &field[index + 1..];
-                    let result = if matches!(kind, "localparam" | "parameter") {
-                        let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
-                        Some(Parameter::Declared(name, value(kind, ty, expr)))
-                    } else {
-                        port(name, kind, (!rhs.starts_with(&["["])).then_some(ty));
-                        None
-                    };
-                    field.truncate(index);
-                    result
-                });
-                assigned = false;
-                start = word == ";" || header && word == ",";
-                header &= word != ";";
-                if word != "," {
-                    kind = "";
-                    field.clear();
-                }
-                if result.is_some() {
-                    return result;
-                }
-            }
             _ if kind.is_empty() => start = false,
             _ => {
                 match word {
