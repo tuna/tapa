@@ -280,8 +280,9 @@ TEST(TaskTest, DirectInvocationMixedWithTapaInvocationWorks) {
 // WARNING: This is not synthesizable (yet).
 TEST(TaskTest, InvokingTemplatedTaskWorks) {
   tapa::stream<int, kN> data_q;
+  const auto software = []() -> const executable { return executable(""); };
   tapa::task()
-      .invoke(DataSinkTemplated<int>, data_q, kN)
+      .invoke(DataSinkTemplated<int>, software(), data_q, kN)
       .invoke(DataSource, data_q, kN);
 }
 

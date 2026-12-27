@@ -792,9 +792,11 @@ and mmap interfaces for software simulation.
 
 The analyzer, host and HLS headers share the `task` and `executable`
 declarations in `tapa/base/invoke.h`. Template selection can affect a port
-type, so the same copy restrictions apply in all three builds. Only the
-host creates a scheduling scope and uses the enclosing function name for
-stream logs.
+type, so the same copy restrictions apply in all three builds. C++14
+analysis and HLS bind an executable override by rvalue reference. The
+C++17 host constructs the parameter in place, including when a factory
+returns a const value. Only the host creates a scheduling scope and uses
+the enclosing function name for stream logs.
 
 The host headers and library share private C++ types for recording task
 calls. Use both from the same TAPA build. After an upgrade, recompile all

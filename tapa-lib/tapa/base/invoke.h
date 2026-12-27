@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "tapa/base/task.h"
@@ -19,6 +20,10 @@ class executable {
 
  private:
   friend struct task;
+  // C++14 requires an accessible copy constructor even for a temporary.
+  // C++17 constructs the parameter in place, including const prvalues.
+  using parameter =
+      std::conditional_t<__cplusplus >= 201703L, executable, executable&&>;
   const std::string path_;
 };
 
@@ -83,7 +88,7 @@ struct task {
   /// Host-only invoke with @c executable to override execution target.
   /// Must be called before any direct @c tapa::stream reader/writer.
   template <typename Func, typename... Args>
-  task& invoke(Func&& func, executable exe, Args&&... args);
+  task& invoke(Func&& func, executable::parameter exe, Args&&... args);
 
  private:
   const char* function_;

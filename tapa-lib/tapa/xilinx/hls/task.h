@@ -13,7 +13,7 @@ inline task::task(const char* function) : function_(function) {}
 inline task::~task() = default;
 
 template <typename Func, typename... Args>
-inline task& task::invoke(Func&& func, executable, Args&&... args) {
+inline task& task::invoke(Func&& func, executable::parameter, Args&&... args) {
   return invoke<join>(std::forward<Func>(func), "",
                       std::forward<Args>(args)...);
 }

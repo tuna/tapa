@@ -447,7 +447,8 @@ struct invoker {
 }  // namespace internal
 
 template <typename Func, typename... Args>
-inline task& task::invoke(Func&& func, executable exe, Args&&... args) {
+inline task& task::invoke(Func&& func, executable::parameter exe,
+                          Args&&... args) {
   if (exe.path_.empty()) {
     return invoke(std::forward<Func>(func), std::forward<Args>(args)...);
   }
