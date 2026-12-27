@@ -14,6 +14,10 @@
 
 mod common;
 
+#[path = "common/kernel.rs"]
+mod fixtures;
+
+use fixtures::{kernel, port};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -52,28 +56,19 @@ fn zip_inventory(path: &camino::Utf8Path) -> (Vec<ZipEntryInventory>, Option<Vec
 
 fn kernel_xml_args() -> KernelXmlArgs {
     // The real vadd.v fixture bundles all three pointers onto m_axi_gmem.
-    let pointer = |name: &str| KernelXmlPort {
-        name: name.into(),
-        category: PortCategory::MAxi,
-        width: 32,
+    let pointer = |name| KernelXmlPort {
         port: "gmem".into(),
-        ctype: "int*".into(),
+        ..port(name, PortCategory::MAxi, 32, "int*")
     };
-    KernelXmlArgs {
-        top_name: "vadd".into(),
-        ports: vec![
+    kernel(
+        "vadd",
+        [
             pointer("a"),
             pointer("b"),
             pointer("c"),
-            KernelXmlPort {
-                name: "n".into(),
-                category: PortCategory::Scalar,
-                width: 32,
-                port: String::new(),
-                ctype: "int".into(),
-            },
+            port("n", PortCategory::Scalar, 32, "int"),
         ],
-    }
+    )
 }
 
 #[test]

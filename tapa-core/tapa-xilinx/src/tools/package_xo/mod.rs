@@ -200,6 +200,7 @@ pub fn pack_xo_without_redaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{kernel, port};
     use crate::platform::kernel_xml::{emit_kernel_xml, KernelXmlPort, PortCategory};
     use crate::runtime::process::{MockToolRunner, ToolInvocation, ToolOutput};
 
@@ -228,16 +229,10 @@ mod tests {
                 part_num: "xcu250-figd2104-2L-e".into(),
                 clock_period: tapa_ir::ClockPeriod::from_picoseconds(3330),
             })
-            .kernel_xml(KernelXmlArgs {
-                top_name: "k".into(),
-                ports: vec![KernelXmlPort {
-                    name: "gmem0".into(),
-                    category: PortCategory::MAxi,
-                    width: 512,
-                    port: String::new(),
-                    ctype: "ap_uint<512>".into(),
-                }],
-            })
+            .kernel_xml(kernel(
+                "k",
+                [port("gmem0", PortCategory::MAxi, 512, "ap_uint<512>")],
+            ))
             .kernel_out_path(kernel_out_path)
             .build()
     }
@@ -367,13 +362,9 @@ mod tests {
     fn shared_memory_ports_keep_argument_offsets_and_merge_parameters() {
         let mut kernel = minimal_inputs(".".into(), "k.xo".into()).kernel_xml;
         kernel.ports[0].port = "bank[2]".into();
-        kernel.ports.push(KernelXmlPort {
-            name: "a".into(),
-            category: PortCategory::IStream,
-            width: 32,
-            port: String::new(),
-            ctype: "int".into(),
-        });
+        kernel
+            .ports
+            .push(port("a", PortCategory::IStream, 32, "int"));
         kernel.ports.push(KernelXmlPort {
             name: "other".into(),
             ..kernel.ports[0].clone()

@@ -472,13 +472,7 @@ mod tests {
     }
 
     fn slash_port(name: &str) -> KernelXmlPort {
-        KernelXmlPort {
-            name: name.to_string(),
-            category: crate::PortCategory::MAxi,
-            width: 512,
-            port: String::new(),
-            ctype: "int*".to_string(),
-        }
+        crate::fixtures::port(name, crate::PortCategory::MAxi, 512, "int*")
     }
 
     fn service() -> &'static SlashPlatform {

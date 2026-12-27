@@ -2,11 +2,15 @@
 //! testdata files. Any fixture rename or deletion breaks at least one
 //! of these.
 
+#[path = "common/kernel.rs"]
+mod fixtures;
+
+use fixtures::{kernel, port};
 use std::path::PathBuf;
 
 use tapa_xilinx::{
     emit_kernel_xml, parse_csynth_xml, parse_hpfm_xml, parse_utilization_rpt, KernelXmlArgs,
-    KernelXmlPort, PortCategory,
+    PortCategory,
 };
 
 fn testdata(name: &str) -> PathBuf {
@@ -19,25 +23,13 @@ fn testdata(name: &str) -> PathBuf {
 /// The `vadd` kernel interface shared by the `kernel.xml` emitter
 /// tests: one 512-bit `m_axi` pointer `a` and one 32-bit scalar `n`.
 fn vadd_args() -> KernelXmlArgs {
-    KernelXmlArgs {
-        top_name: "vadd".into(),
-        ports: vec![
-            KernelXmlPort {
-                name: "a".into(),
-                category: PortCategory::MAxi,
-                width: 512,
-                port: String::new(),
-                ctype: "int*".into(),
-            },
-            KernelXmlPort {
-                name: "n".into(),
-                category: PortCategory::Scalar,
-                width: 32,
-                port: String::new(),
-                ctype: "int".into(),
-            },
+    kernel(
+        "vadd",
+        [
+            port("a", PortCategory::MAxi, 512, "int*"),
+            port("n", PortCategory::Scalar, 32, "int"),
         ],
-    }
+    )
 }
 
 #[test]

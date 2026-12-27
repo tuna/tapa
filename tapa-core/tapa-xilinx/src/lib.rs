@@ -81,3 +81,9 @@ pub use tools::vitis::{
 };
 pub use tools::vivado::{run_vivado, VivadoJob, VivadoOutput};
 pub use tools::{LinkOutput, RoutedTiming};
+
+#[cfg(test)]
+extern crate self as tapa_xilinx;
+#[cfg(test)]
+#[path = "../tests/common/kernel.rs"]
+mod fixtures;

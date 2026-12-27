@@ -432,33 +432,19 @@ pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn port(name: &str, category: PortCategory, width: u32, ctype: &str) -> KernelXmlPort {
-        KernelXmlPort {
-            name: name.into(),
-            category,
-            width,
-            port: String::new(),
-            ctype: ctype.into(),
-        }
-    }
+    use crate::fixtures::{kernel, port};
+    use PortCategory::{IStream, MAxi, OStream, Scalar};
 
     #[test]
     fn empty_ports_rejected() {
-        let args = KernelXmlArgs {
-            top_name: "k".into(),
-            ports: vec![],
-        };
+        let args = kernel("k", []);
         let err = emit_kernel_xml(&args).unwrap_err();
         assert!(matches!(err, XilinxError::KernelXml(_)));
     }
 
     #[test]
     fn mmap_port_produces_m_axi_prefix() {
-        let mut args = KernelXmlArgs {
-            top_name: "k".into(),
-            ports: vec![port("a", PortCategory::MAxi, 512, "int*")],
-        };
+        let mut args = kernel("k", [port("a", MAxi, 512, "int*")]);
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("<port name=\"m_axi_a\""));
         assert!(xml.contains("hwControlProtocol=\"ap_ctrl_hs\""));
@@ -467,7 +453,7 @@ mod tests {
 
         args.ports.push(KernelXmlPort {
             port: "m_axi_b".into(),
-            ..port("q", PortCategory::IStream, 32, "tapa::istream<int>")
+            ..port("q", IStream, 32, "tapa::istream<int>")
         });
         emit_kernel_xml(&args).expect("distinct physical interfaces");
         for collision in ["m_axi_a", S_AXI_NAME] {
@@ -479,16 +465,16 @@ mod tests {
 
     #[test]
     fn streams_emit_axis_port_and_no_s_axi() {
-        let mut args = KernelXmlArgs {
-            top_name: "k".into(),
-            ports: vec![
+        let mut args = kernel(
+            "k",
+            [
                 KernelXmlPort {
                     port: "input_bus".into(),
-                    ..port("i0", PortCategory::IStream, 17, "tapa::istream<int>")
+                    ..port("i0", IStream, 17, "tapa::istream<int>")
                 },
-                port("o0", PortCategory::OStream, 544, "tapa::ostream<int>"),
+                port("o0", OStream, 544, "tapa::ostream<int>"),
             ],
-        };
+        );
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("mode=\"read_only\""));
         assert!(xml.contains("mode=\"write_only\""));
@@ -530,10 +516,7 @@ mod tests {
 
     #[test]
     fn ctype_is_xml_escaped() {
-        let args = KernelXmlArgs {
-            top_name: "k".into(),
-            ports: vec![port("x", PortCategory::Scalar, 32, "std::vector<int> &")],
-        };
+        let args = kernel("k", [port("x", Scalar, 32, "std::vector<int> &")]);
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("std::vector&lt;int&gt; &amp;"));
     }
@@ -547,18 +530,18 @@ mod tests {
     #[test]
     fn scalar_registers_follow_the_hls_register_map() {
         let hls = include_str!("../../testdata/xilinx/real/scalars_control_s_axi.v");
-        let args = KernelXmlArgs {
-            top_name: "Scalars".into(),
-            ports: vec![
-                port("result", PortCategory::MAxi, 64, "uint64_t*"),
-                port("a", PortCategory::Scalar, 80, "tapa::u<80>"),
-                port("b", PortCategory::Scalar, 32, "int"),
-                port("c", PortCategory::Scalar, 12, "tapa::u<12>"),
-                port("d", PortCategory::Scalar, 64, "long long"),
-                port("e", PortCategory::Scalar, 12, "tapa::i<12>"),
-                port("f", PortCategory::Scalar, 80, "tapa::i<80>"),
+        let args = kernel(
+            "Scalars",
+            [
+                port("result", MAxi, 64, "uint64_t*"),
+                port("a", Scalar, 80, "tapa::u<80>"),
+                port("b", Scalar, 32, "int"),
+                port("c", Scalar, 12, "tapa::u<12>"),
+                port("d", Scalar, 64, "long long"),
+                port("e", Scalar, 12, "tapa::i<12>"),
+                port("f", Scalar, 80, "tapa::i<80>"),
             ],
-        };
+        );
         let xml_args = project_kernel_xml(&args).expect("project").args;
         let offsets = tapa_protocol::control_register_offsets(hls);
         for arg in &xml_args {
@@ -598,18 +581,13 @@ mod tests {
         // Vitis HLS 2025.2 places the final pointer at 0xff4 and 0x1090,
         // respectively, with one reserved word after its two data words.
         for (tail, range) in [(&[832][..], "0x1000"), (&[1024, 1024], "0x109c")] {
-            let mut kernel = KernelXmlArgs {
-                top_name: "Registers".into(),
-                ports: Vec::new(),
-            };
+            let mut kernel = kernel("Registers", []);
             for (i, &bits) in [1024; 30].iter().chain(tail).enumerate() {
                 let ty = format!("ap_uint<{bits}>");
-                let scalar = port(&format!("x{i}"), PortCategory::Scalar, bits, &ty);
+                let scalar = port(&format!("x{i}"), Scalar, bits, &ty);
                 kernel.ports.push(scalar);
             }
-            kernel
-                .ports
-                .push(port("out", PortCategory::MAxi, 32, "int*"));
+            kernel.ports.push(port("out", MAxi, 32, "int*"));
             let xml = emit_kernel_xml(&kernel).unwrap();
             assert!(xml.contains(&format!("mode=\"slave\" range=\"{range}\"")));
         }
@@ -617,10 +595,7 @@ mod tests {
 
     #[test]
     fn scalar_port_generates_s_axi_control_and_offset() {
-        let args = KernelXmlArgs {
-            top_name: "k".into(),
-            ports: vec![port("n", PortCategory::Scalar, 32, "int")],
-        };
+        let args = kernel("k", [port("n", Scalar, 32, "int")]);
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("<port name=\"s_axi_control\""));
         assert!(xml.contains("addressQualifier=\"0\""));
@@ -632,14 +607,14 @@ mod tests {
 
     #[test]
     fn mixed_ports_produce_correct_qualifiers() {
-        let args = KernelXmlArgs {
-            top_name: "mix".into(),
-            ports: vec![
-                port("a", PortCategory::Scalar, 64, "long"),
-                port("b", PortCategory::MAxi, 512, "void*"),
-                port("c", PortCategory::IStream, 32, "tapa::istream<int>"),
+        let args = kernel(
+            "mix",
+            [
+                port("a", Scalar, 64, "long"),
+                port("b", MAxi, 512, "void*"),
+                port("c", IStream, 32, "tapa::istream<int>"),
             ],
-        };
+        );
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("addressQualifier=\"0\""));
         assert!(xml.contains("addressQualifier=\"1\""));
@@ -658,13 +633,13 @@ mod tests {
     }
 
     fn slash_test_args() -> KernelXmlArgs {
-        KernelXmlArgs {
-            top_name: "vadd".into(),
-            ports: vec![
-                port("a", PortCategory::MAxi, 64, "const int*"),
-                port("n", PortCategory::Scalar, 64, "uint64_t"),
+        kernel(
+            "vadd",
+            [
+                port("a", MAxi, 64, "const int*"),
+                port("n", Scalar, 64, "uint64_t"),
             ],
-        }
+        )
     }
 
     #[test]
