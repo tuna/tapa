@@ -7,13 +7,11 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::{ClockPeriod, SynthTarget, TaskGraph};
 use tapa_xilinx::{
-    csynth_report_path, parse_csynth_xml, run_hls_with_retry, HlsJob, LocalToolRunner,
-    RemoteToolRunner, SshSession, ToolInvocation, ToolRunner,
+    csynth_report_path, parse_csynth_xml, run_hls_with_retry, HlsJob, LocalToolRunner, SshSession,
+    ToolInvocation, ToolRunner,
 };
 
 fn write_standalone_kernel(dir: &std::path::Path) -> camino::Utf8PathBuf {
@@ -151,9 +149,9 @@ fn vitis_hls_round_trips_shared_vadd_fixture() {
     assert_eq!(golden["top_invocations"], serde_json::json!(children));
 
     let runner: Box<dyn ToolRunner> = if let Some(cfg) = common::has_remote_config() {
-        let session = Arc::new(SshSession::new(cfg));
+        let session = SshSession::new(cfg);
         session.ensure_established().expect("ssh setup");
-        Box::new(RemoteToolRunner::new(session))
+        Box::new(session)
     } else {
         Box::new(LocalToolRunner::new())
     };
@@ -231,12 +229,12 @@ fn vitis_hls_round_trips_vadd_fixture() {
         return;
     }
     if let Some(cfg) = common::has_remote_config() {
-        let session = Arc::new(SshSession::new(cfg));
+        let session = SshSession::new(cfg);
         session.ensure_established().expect("ssh setup");
-        let runner = RemoteToolRunner::new(session);
+
         // Cheap preflight so that if the remote is wedged we produce a
         // readable failure at the -version step before starting HLS.
-        let ver = runner
+        let ver = session
             .run(&ToolInvocation::new("vitis_hls").arg("-version"))
             .expect("vitis_hls -version preflight");
         assert!(
@@ -245,7 +243,7 @@ fn vitis_hls_round_trips_vadd_fixture() {
             ver.stdout,
             ver.stderr
         );
-        run_vadd_hls(&runner);
+        run_vadd_hls(&session);
     } else {
         run_vadd_hls(&LocalToolRunner::new());
     }

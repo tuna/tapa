@@ -1,12 +1,12 @@
 //! End-to-end `.xo` packaging integration. Gated `#[ignore]`; the
 //! body runs only when a `VARS.local.bzl`-style remote Xilinx host
 //! is configured. The Vivado invocation flows through
-//! `RemoteToolRunner`; local Vivado on the development host is
+//! `SshSession`; local Vivado on the development host is
 //! intentionally out of scope for this module.
 //!
 //! Exercises the full Rust `pack_xo` path: `emit_kernel_xml` →
 //! Vivado `package_xo` TCL → real Vivado invocation via
-//! `RemoteToolRunner` → download → reproducibility redaction.
+//! `SshSession` → download → reproducibility redaction.
 //! After the Rust pipeline finishes, the test takes the
 //! pre-redaction `.xo` Rust just produced, redacts it with Rust's
 //! supported `redact_xo`, checks redaction idempotence, and verifies
@@ -19,11 +19,10 @@ mod fixtures;
 
 use fixtures::{kernel, port};
 use std::io::Read;
-use std::sync::Arc;
 
 use tapa_xilinx::{
     emit_kernel_xml, pack_xo_without_redaction, redact_xo, DeviceInfo, KernelXmlArgs,
-    KernelXmlPort, PackageXoInputs, PortCategory, RemoteToolRunner, SshSession,
+    KernelXmlPort, PackageXoInputs, PortCategory, SshSession,
 };
 
 /// Filename, size, DOS timestamp and SHA-256 digest for each archive entry.
@@ -75,7 +74,7 @@ fn kernel_xml_args() -> KernelXmlArgs {
 #[ignore = "requires real Vivado or configured remote host"]
 fn live_pack_xo_roundtrips_vadd_rtl() {
     // This module is intentionally remote-only: the Vivado
-    // invocation goes through `RemoteToolRunner`. A local-Vivado
+    // invocation goes through `SshSession`. A local-Vivado
     // path is out of scope here.
     let Some(cfg) = common::has_remote_config() else {
         eprintln!("integration_pack_xo: no REMOTE_HOST; skipping live package_xo");
@@ -109,14 +108,13 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
         .kernel_xml(kernel_xml_args())
         .build();
 
-    let session = Arc::new(SshSession::new(cfg));
+    let session = SshSession::new(cfg);
     session.ensure_established().expect("ssh setup");
-    let runner = RemoteToolRunner::new(session);
 
     // Drive Rust's live `pack_xo` pipeline but stop short of the
     // reproducibility redaction pass so the test can exercise
     // `redact_xo` directly.
-    let produced = pack_xo_without_redaction(&runner, &inputs, &xo_out)
+    let produced = pack_xo_without_redaction(&session, &inputs, &xo_out)
         .expect("live pack_xo_without_redaction must succeed");
     assert!(
         produced.is_file(),

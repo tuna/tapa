@@ -1,7 +1,7 @@
 //! Remote tool runner: tar-pipe uploads / downloads and remote
 //! invocation through a shared `SshSession`.
 //!
-//! Each `RemoteToolRunner::run` call opens a per-invocation
+//! Each `SshSession::run` call opens a per-invocation
 //! `<work_dir>/<session_id>` directory on the remote, mirrors the
 //! caller's `cwd` + uploads under `rootfs/`, relocates explicitly typed local paths
 //! in command args and environment values to their
@@ -17,21 +17,16 @@
 mod transport;
 
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use self::transport::{cleanup_session, local_to_remote_path, unique_session_id, upload_batch};
-pub(crate) use self::transport::{download_path, run_ssh, shell_quote};
+pub use self::transport::{download_path, run_ssh, shell_quote};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{
     unified_hls_args, xilinx_tool_name, ToolInvocation, ToolOutput, ToolRunner,
 };
-use crate::runtime::ssh::{classify_ssh_error, SshErrorKind, SshSession};
-
-pub struct RemoteToolRunner {
-    session: Arc<SshSession>,
-}
+use crate::runtime::ssh::{transient_mux, SshSession};
 
 struct SessionCleanup<'a> {
     session: &'a SshSession,
@@ -129,31 +124,24 @@ fn prepare_remote<'a>(
     }
 }
 
-impl RemoteToolRunner {
-    pub fn new(session: Arc<SshSession>) -> Self {
-        Self { session }
-    }
-
+impl SshSession {
     /// Each attempt owns its staging directory until collection finishes.
     fn run_once(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
-        self.session.ensure_established()?;
-        let config = self.session.config();
+        self.ensure_established()?;
+        let config = self.config();
         let directory = format!("{}/{}", config.work_dir, unique_session_id());
         let plan = prepare_remote(inv, &directory, config.xilinx_settings.as_deref());
         let _cleanup = SessionCleanup {
-            session: &self.session,
+            session: self,
             directory: &directory,
         };
-        upload_batch(&self.session, &directory, &plan.uploads)?;
-        let output = run_ssh(&mut self.session.exec_cmd(&plan.script))?;
+        upload_batch(self, &directory, &plan.uploads)?;
+        let output = run_ssh(&mut self.exec_cmd(&plan.script))?;
         // ssh forwards the remote command's own exit status and stderr, and
         // exits 255 only for its own failures. A tool that fails with "Broken
         // pipe" in its log is a tool failure, not a lost connection to retry.
-        if output.exit_code == SSH_FAILURE_EXIT
-            && !output.stderr.is_empty()
-            && classify_ssh_error(&output.stderr) == SshErrorKind::TransientMux
-        {
-            self.session.invalidate();
+        if output.exit_code == SSH_FAILURE_EXIT && transient_mux(&output.stderr) {
+            self.invalidate();
             return Err(XilinxError::SshMuxLost {
                 detail: output.stderr,
             });
@@ -165,7 +153,7 @@ impl RemoteToolRunner {
         // download failure must not replace the tool's own exit code and
         // diagnostics, so after a failure each download is best-effort.
         for (raw, remote_src) in &plan.downloads {
-            match download_path(&self.session, remote_src, raw.as_std_path()) {
+            match download_path(self, remote_src, raw.as_std_path()) {
                 Ok(()) => {}
                 Err(error) if output.exit_code != 0 => {
                     log::warn!("cannot download `{raw}` after the remote tool failed: {error}");
@@ -192,13 +180,13 @@ fn run_with_mux_retry(
     }
 }
 
-impl ToolRunner for RemoteToolRunner {
+impl ToolRunner for SshSession {
     fn run(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
         run_with_mux_retry(
             || self.run_once(inv),
             || {
-                self.session.reset_mux();
-                self.session.ensure_established()
+                self.reset_mux();
+                self.ensure_established()
             },
         )
     }
@@ -207,7 +195,7 @@ impl ToolRunner for RemoteToolRunner {
 fn is_recoverable_mux_error(err: &XilinxError) -> bool {
     match err {
         XilinxError::SshMuxLost { .. } => true,
-        XilinxError::RemoteTransfer(msg) => classify_ssh_error(msg) == SshErrorKind::TransientMux,
+        XilinxError::RemoteTransfer(msg) => transient_mux(msg),
         _ => false,
     }
 }
@@ -215,7 +203,7 @@ fn is_recoverable_mux_error(err: &XilinxError) -> bool {
 #[cfg(test)]
 mod tests {
     //! Unit tests for `run_with_mux_retry` and `prepare_remote` run locally.
-    //! Integration tests that drive a real `RemoteToolRunner` live
+    //! Integration tests that drive a real `SshSession` live
     //! under `tests/integration_remote.rs`.
 
     use super::*;

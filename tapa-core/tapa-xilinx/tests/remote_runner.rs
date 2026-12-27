@@ -1,12 +1,12 @@
-//! `RemoteToolRunner` end to end through a stand-in `ssh` that runs the
+//! `SshSession` end to end through a stand-in `ssh` that runs the
 //! remote command on this machine: the upload, path relocation, remote
 //! script, and download stages all execute for real, with no live host.
 
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::{Arc, Once};
+use std::sync::Once;
 
 use camino::Utf8PathBuf;
-use tapa_xilinx::{RemoteConfig, RemoteToolRunner, SshSession, ToolInvocation, ToolRunner};
+use tapa_xilinx::{RemoteConfig, SshSession, ToolInvocation, ToolRunner};
 
 /// `ssh [-o K=V | -p N | -i KEY | -O OP]... TARGET COMMAND...`, run locally
 /// the way sshd hands COMMAND to the login shell.
@@ -63,7 +63,7 @@ fn install_fake_ssh() {
 
 /// A runner whose remote work dir and local tree both sit under `root`,
 /// which contains a space so every quoting stage is exercised.
-fn runner(root: &Utf8PathBuf) -> RemoteToolRunner {
+fn runner(root: &Utf8PathBuf) -> SshSession {
     install_fake_ssh();
     let cfg = RemoteConfig {
         host: "fake-host".into(),
@@ -76,7 +76,7 @@ fn runner(root: &Utf8PathBuf) -> RemoteToolRunner {
         ssh_control_persist: "30m".into(),
         ssh_multiplex: false,
     };
-    RemoteToolRunner::new(Arc::new(SshSession::new(cfg)))
+    SshSession::new(cfg)
 }
 
 fn temp_root() -> (tempfile::TempDir, Utf8PathBuf) {

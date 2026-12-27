@@ -2,11 +2,7 @@
 
 mod common;
 
-use std::sync::Arc;
-
-use tapa_xilinx::{
-    run_vivado, LocalToolRunner, RemoteToolRunner, SshSession, ToolInvocation, ToolRunner,
-};
+use tapa_xilinx::{run_vivado, LocalToolRunner, SshSession, ToolInvocation};
 
 #[test]
 #[ignore = "requires real vivado or configured remote host"]
@@ -18,10 +14,9 @@ fn vivado_runs_minimal_tcl() {
     let tcl = "puts \"vivado-integration-ok\"\nexit\n";
     let inv = ToolInvocation::new("vivado");
     if let Some(cfg) = common::has_remote_config() {
-        let session = Arc::new(SshSession::new(cfg));
+        let session = SshSession::new(cfg);
         session.ensure_established().expect("ssh setup");
-        let runner: Box<dyn ToolRunner> = Box::new(RemoteToolRunner::new(session));
-        let out = run_vivado(runner.as_ref(), tcl, inv).expect("vivado run");
+        let out = run_vivado(&session, tcl, inv).expect("vivado run");
         assert!(
             out.stdout.contains("vivado-integration-ok"),
             "stdout={}",

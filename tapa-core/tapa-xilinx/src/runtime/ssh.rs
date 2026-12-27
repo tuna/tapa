@@ -1,7 +1,6 @@
 //! SSH multiplexing helpers.
 //!
-//! `classify_ssh_error` is the pure function the reconnect heuristic
-//! keys off. `SshSession` owns the
+//! `SshSession` runs remote vendor tools and owns the
 //! full control-master lifecycle: lazy open via `ssh … true`, liveness
 //! probe via `ssh -O check`, teardown via `ssh -O exit` plus on-disk
 //! socket unlink, and auto-restart on transient mux classifications.
@@ -13,25 +12,6 @@ use camino::Utf8PathBuf;
 
 use crate::error::{Result, XilinxError};
 use crate::runtime::config::RemoteConfig;
-
-fn push_ssh_opt(args: &mut Vec<String>, key: &str, val: impl std::fmt::Display) {
-    args.push("-o".into());
-    args.push(format!("{key}={val}"));
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SshErrorKind {
-    /// Transient mux failure — socket dead, broken pipe, etc. Safe to
-    /// retry after tearing down and re-establishing the control master.
-    TransientMux,
-    /// Auth failure — a retry will not help without operator action.
-    Auth,
-    /// Host resolution failure — likely a config error.
-    HostUnreachable,
-    /// Nothing matched; treat as non-transient and let the caller
-    /// decide.
-    Unknown,
-}
 
 const TRANSIENT_PATTERNS: &[&str] = &[
     "control socket connect",
@@ -51,43 +31,24 @@ const TRANSIENT_PATTERNS: &[&str] = &[
     "exit 255",
 ];
 
-const AUTH_PATTERNS: &[&str] = &[
+const PERMANENT_PATTERNS: &[&str] = &[
     "permission denied",
     "too many authentication failures",
     "no supported authentication methods",
-];
-
-const UNREACHABLE_PATTERNS: &[&str] = &[
     "could not resolve hostname",
     "connection refused",
     "no route to host",
     "network is unreachable",
 ];
 
-/// Classify raw OpenSSH stderr into an actionable kind.
-///
-/// Priority: auth / host-unreachable / mux-transient. The auth and
-/// host-unreachable buckets are checked first so a permanent failure
-/// that happens to carry the generic `exit 255` token (OpenSSH's
-/// catch-all SSH-level-failure code) is not misclassified as
-/// `TransientMux` and retried. Only after both permanent buckets
-/// miss do we consider the transient patterns.
+/// Authentication and host errors win even when a transfer reports the
+/// generic SSH failure status (exit 255). Only a mux failure gets a retry.
 #[must_use]
-pub(crate) fn classify_ssh_error(stderr: &str) -> SshErrorKind {
+pub(super) fn transient_mux(stderr: &str) -> bool {
     let lower = stderr.to_lowercase();
-    if AUTH_PATTERNS.iter().any(|p| lower.contains(p)) {
-        SshErrorKind::Auth
-    } else if UNREACHABLE_PATTERNS.iter().any(|p| lower.contains(p)) {
-        SshErrorKind::HostUnreachable
-    } else if TRANSIENT_PATTERNS.iter().any(|p| lower.contains(p)) {
-        SshErrorKind::TransientMux
-    } else {
-        SshErrorKind::Unknown
-    }
+    !PERMANENT_PATTERNS.iter().any(|p| lower.contains(p))
+        && TRANSIENT_PATTERNS.iter().any(|p| lower.contains(p))
 }
-
-const SERVER_ALIVE_INTERVAL: u32 = 30;
-const SERVER_ALIVE_COUNT_MAX: u32 = 3;
 
 /// Live ControlMaster session with lazy establishment, health checks,
 /// teardown, and reconnection after transient mux failures.
@@ -122,67 +83,51 @@ impl SshSession {
         Utf8PathBuf::from("/tmp/tapa-ssh-mux")
     }
 
-    /// Build the base OpenSSH CLI argument vector, including the
-    /// `ControlPath=<dir>/cm-%C` entry when multiplexing is enabled.
-    pub fn build_ssh_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        push_ssh_opt(&mut args, "BatchMode", "yes");
-        push_ssh_opt(&mut args, "StrictHostKeyChecking", "accept-new");
-        push_ssh_opt(&mut args, "ConnectTimeout", "10");
-        args.push("-p".into());
-        args.push(self.cfg.port.to_string());
-        if let Some(key) = self.cfg.key_file.as_ref() {
-            args.push("-i".into());
-            args.push(key.as_str().to_string());
+    /// Build an `ssh` command with connection and multiplexing options.
+    /// Inspect its ordered argument vector with [`Command::get_args`].
+    pub fn base_cmd(&self) -> Command {
+        let mut cmd = Command::new("ssh");
+        cmd.args(["-o", "BatchMode=yes"])
+            .args(["-o", "StrictHostKeyChecking=accept-new"])
+            .args(["-o", "ConnectTimeout=10"])
+            .arg("-p")
+            .arg(self.cfg.port.to_string());
+        if let Some(key) = &self.cfg.key_file {
+            cmd.arg("-i").arg(key);
         }
         if self.cfg.ssh_multiplex {
             let control_path = self.control_dir().join("cm-%C");
-            push_ssh_opt(&mut args, "ControlMaster", "auto");
-            push_ssh_opt(&mut args, "ControlPath", &control_path);
-            push_ssh_opt(&mut args, "ControlPersist", &self.cfg.ssh_control_persist);
-            push_ssh_opt(&mut args, "ServerAliveInterval", SERVER_ALIVE_INTERVAL);
-            push_ssh_opt(&mut args, "ServerAliveCountMax", SERVER_ALIVE_COUNT_MAX);
+            cmd.args(["-o", "ControlMaster=auto"])
+                .args(["-o", &format!("ControlPath={control_path}")])
+                .args([
+                    "-o",
+                    &format!("ControlPersist={}", self.cfg.ssh_control_persist),
+                ])
+                .args(["-o", "ServerAliveInterval=30"])
+                .args(["-o", "ServerAliveCountMax=3"]);
         }
-        args
-    }
-
-    /// Build a base `ssh` [`Command`] pre-populated with the session's
-    /// connection and multiplexing arguments.
-    pub fn base_cmd(&self) -> Command {
-        let mut cmd = Command::new("ssh");
-        cmd.args(self.build_ssh_args());
         cmd
     }
 
     /// Build an `ssh` command that executes `remote_cmd` on the target host.
     pub fn exec_cmd(&self, remote_cmd: &str) -> Command {
         let mut cmd = self.base_cmd();
-        cmd.arg(self.ssh_target());
-        cmd.arg(remote_cmd);
+        cmd.arg(self.ssh_target()).arg(remote_cmd);
         cmd
     }
 
     /// Build an `ssh` control command (`-O check` / `-O exit`).
     pub fn control_cmd(&self, op: &str) -> Command {
         let mut cmd = self.base_cmd();
-        cmd.arg("-O");
-        cmd.arg(op);
-        cmd.arg(self.ssh_target());
+        cmd.args(["-O", op]).arg(self.ssh_target());
         cmd
-    }
-
-    /// Build an `ssh` probe command (`ssh … true`) for establishing the mux.
-    pub fn probe_cmd(&self) -> Command {
-        self.exec_cmd("true")
     }
 
     pub fn ssh_target(&self) -> String {
         format!("{}@{}", self.cfg.user, self.cfg.host)
     }
 
-    /// Mark the master as torn down so the next remote invocation
-    /// re-establishes it. Called by the remote tool runner when
-    /// `classify_ssh_error` returns `TransientMux`.
+    /// Force the next remote invocation to establish a new master.
     pub fn invalidate(&self) {
         *self.ready.lock().unwrap() = false;
     }
@@ -198,7 +143,7 @@ impl SshSession {
     ///    control directory — handles the case where OpenSSH left
     ///    behind a stale socket whose master process is gone.
     ///
-    /// Called by `RemoteToolRunner` when an in-flight command fails
+    /// Called when an in-flight command fails
     /// with a transient mux error so the retry path observes a
     /// clean mux state.
     pub fn reset_mux(&self) {
@@ -262,14 +207,15 @@ impl SshSession {
                 .map_err(|e| failed(format!("create control dir {dir}: {e}")))?;
         }
         let out = self
-            .probe_cmd()
+            .exec_cmd("true")
             .output()
             .map_err(|e| failed(format!("spawn ssh: {e}")))?;
         if !out.status.success() {
             let detail = String::from_utf8_lossy_owned(out.stderr);
-            return Err(match classify_ssh_error(&detail) {
-                SshErrorKind::TransientMux => XilinxError::SshMuxLost { detail },
-                _ => failed(detail),
+            return Err(if transient_mux(&detail) {
+                XilinxError::SshMuxLost { detail }
+            } else {
+                failed(detail)
             });
         }
         *self.ready.lock().unwrap() = true;
@@ -282,62 +228,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transient_patterns_classify() {
+    fn transient_mux_patterns_trigger_recovery() {
         for p in TRANSIENT_PATTERNS {
-            assert_eq!(classify_ssh_error(p), SshErrorKind::TransientMux);
-            let wrapped = format!("ssh: {p} at line 42");
-            assert_eq!(classify_ssh_error(&wrapped), SshErrorKind::TransientMux);
+            assert!(transient_mux(p), "{p}");
+            assert!(transient_mux(&format!("ssh: {p} at line 42")), "{p}");
         }
     }
 
     #[test]
-    fn auth_and_unreachable_classify() {
-        assert_eq!(
-            classify_ssh_error("Permission denied (publickey)"),
-            SshErrorKind::Auth
-        );
-        assert_eq!(
-            classify_ssh_error("ssh: Could not resolve hostname unknown"),
-            SshErrorKind::HostUnreachable
-        );
+    fn authentication_and_host_failures_override_exit_255() {
+        let wrapper = "remote tar -cz failed (exit 255): ";
+        assert!(transient_mux(wrapper), "unqualified exit 255");
+        for message in [
+            "Permission denied (publickey)",
+            "ssh: Could not resolve hostname unknown",
+        ] {
+            assert!(!transient_mux(message), "{message}");
+            assert!(!transient_mux(&format!("{wrapper}{message}")), "{message}");
+        }
     }
 
     #[test]
-    fn unknown_stderr_does_not_misclassify() {
-        assert_eq!(
-            classify_ssh_error("something entirely different"),
-            SshErrorKind::Unknown
-        );
-    }
-
-    #[test]
-    fn exit_255_with_auth_stays_permanent() {
-        // OpenSSH surfaces auth failures through the generic
-        // `exit 255` token; auth must win over the transient
-        // pattern check so a permanent auth failure does not spur
-        // the in-runner retry.
-        assert_eq!(
-            classify_ssh_error("remote tar -cz failed (exit 255): Permission denied (publickey)"),
-            SshErrorKind::Auth
-        );
-    }
-
-    #[test]
-    fn exit_255_with_unreachable_stays_permanent() {
-        assert_eq!(
-            classify_ssh_error("remote tar -cz failed (exit 255): Could not resolve hostname nope"),
-            SshErrorKind::HostUnreachable
-        );
-    }
-
-    #[test]
-    fn bare_exit_255_is_transient() {
-        // Without an auth/unreachable marker, `exit 255` is the
-        // canonical SSH-level-failure signal and should retry.
-        assert_eq!(
-            classify_ssh_error("remote tar -cz failed (exit 255): "),
-            SshErrorKind::TransientMux
-        );
+    fn unknown_stderr_is_not_retried() {
+        assert!(!transient_mux("something entirely different"));
     }
 
     fn base_cfg() -> RemoteConfig {
@@ -357,13 +270,14 @@ mod tests {
     #[test]
     fn ssh_args_include_control_master_and_path_when_enabled() {
         let sess = SshSession::new(base_cfg());
-        let args = sess.build_ssh_args();
-        assert!(args.iter().any(|a| a == "ControlMaster=auto"));
-        assert!(args.iter().any(|a| a == "/tmp/key"));
+        let cmd = sess.base_cmd();
+        assert!(cmd.get_args().any(|a| a == "ControlMaster=auto"));
+        assert!(cmd.get_args().any(|a| a == "/tmp/key"));
         assert!(
-            args.iter()
+            cmd.get_args()
+                .filter_map(|a| a.to_str())
                 .any(|a| a.starts_with("ControlPath=") && a.ends_with("/cm-%C")),
-            "missing ControlPath; args = {args:?}"
+            "missing ControlPath in {cmd:?}"
         );
     }
 
@@ -372,9 +286,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.ssh_control_dir = Some(Utf8PathBuf::from("/var/run/taparc"));
         let sess = SshSession::new(cfg);
-        let args = sess.build_ssh_args();
-        assert!(args
-            .iter()
+        assert!(sess
+            .base_cmd()
+            .get_args()
             .any(|a| a == "ControlPath=/var/run/taparc/cm-%C"));
     }
 }

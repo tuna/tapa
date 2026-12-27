@@ -4,7 +4,7 @@
 //! The test drives the *real* auto-restart path: after
 //! `ensure_established()` opens a control-master socket, the test
 //! tears the master down via `ssh -O exit` **and** force-removes any
-//! `cm-*` files still on disk. The next `RemoteToolRunner::run()`
+//! `cm-*` files still on disk. The next `SshSession::run()`
 //! must survive the resulting transient mux failure by reconnecting
 //! and retrying the in-flight command; the invocation must report
 //! success, its stdout must contain the expected marker, and a new
@@ -19,7 +19,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
-use tapa_xilinx::{RemoteToolRunner, SshSession, ToolInvocation, ToolRunner, ToolValue};
+use tapa_xilinx::{SshSession, ToolInvocation, ToolRunner, ToolValue};
 
 fn existing_control_sockets(dir: &Utf8PathBuf) -> Vec<Utf8PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -40,7 +40,7 @@ fn control_master_lifecycle() {
         eprintln!("integration_remote: no REMOTE_HOST; skipping");
         return;
     };
-    let session = Arc::new(SshSession::new(cfg));
+    let session = SshSession::new(cfg);
 
     // 1. First ensure_established opens (or reuses) the socket.
     session
@@ -51,9 +51,8 @@ fn control_master_lifecycle() {
         "`ssh -O check` must report alive after ensure_established"
     );
 
-    // 2. Baseline remote exec via `RemoteToolRunner`.
-    let runner = RemoteToolRunner::new(Arc::clone(&session));
-    let out = runner
+    // 2. Baseline remote exec via `SshSession`.
+    let out = session
         .run(&ToolInvocation::new("echo").arg("tapa-remote-ok"))
         .expect("remote echo must succeed");
     assert_eq!(out.exit_code, 0, "stderr = {}", out.stderr);
@@ -84,11 +83,11 @@ fn control_master_lifecycle() {
         "`ssh -O check` must report dead after reset"
     );
 
-    // 4. The next invocation must succeed. `RemoteToolRunner::run`
+    // 4. The next invocation must succeed. `SshSession::run`
     //    internally detects the transient mux error, resets the
     //    master, and retries the command once — the caller sees a
     //    clean success, not `SshMuxLost`.
-    let out2 = runner
+    let out2 = session
         .run(&ToolInvocation::new("echo").arg("post-restart"))
         .expect("remote echo after mux teardown must succeed via auto-restart");
     assert_eq!(out2.exit_code, 0, "stderr after restart: {}", out2.stderr);
@@ -133,7 +132,7 @@ fn schedule_mux_teardown(session: Arc<SshSession>, delay_ms: u64) -> std::thread
 #[test]
 #[ignore = "requires configured remote host"]
 fn control_master_retry_branch_mid_transfer() {
-    // Best-effort coverage for the `RemoteToolRunner::run` retry
+    // Best-effort coverage for the `SshSession::run` retry
     // branch as an end-to-end live flow. A background thread tears
     // the mux down ~50ms after the runner call starts, which gives
     // the transfer pipeline time to begin uploading before the mux
@@ -149,7 +148,6 @@ fn control_master_retry_branch_mid_transfer() {
     session
         .ensure_established()
         .expect("first ensure_established must succeed");
-    let runner = RemoteToolRunner::new(Arc::clone(&session));
 
     // Stage a payload large enough that the tar-pipe upload doesn't
     // finish in under ~50ms.
@@ -173,7 +171,7 @@ fn control_master_retry_branch_mid_transfer() {
     inv.cwd = Some(common::utf8(stage.path()));
     inv.uploads.push(common::utf8(&payload));
     inv.downloads.push(common::utf8(payload));
-    let out = runner
+    let out = session
         .run(&inv)
         .expect("mid-transfer mux teardown must be recovered by the in-runner retry");
     let _ = handle.join();
@@ -198,11 +196,10 @@ fn control_master_restart_during_transfer() {
         eprintln!("integration_remote: no REMOTE_HOST; skipping transfer test");
         return;
     };
-    let session = Arc::new(SshSession::new(cfg));
+    let session = SshSession::new(cfg);
     session
         .ensure_established()
         .expect("first ensure_established must succeed");
-    let runner = RemoteToolRunner::new(Arc::clone(&session));
 
     let stage = tempfile::tempdir().expect("stage dir");
     let src_dir = common::utf8(stage.path().join("payload"));
@@ -216,7 +213,7 @@ fn control_master_restart_during_transfer() {
         inv.downloads.push(src_dir.clone());
         // The typed absolute source path is relocated to the remote mirror,
         // and the upload/download round-trip transfers the source tree there and back.
-        runner
+        session
             .run(&inv)
             .expect("remote transfer + cat must succeed")
     };
@@ -246,7 +243,7 @@ fn control_master_restart_during_transfer() {
         "`ssh -O check` must report dead after teardown"
     );
 
-    // Second transfer — the `RemoteToolRunner::run` wrapper must
+    // Second transfer — `SshSession::run` must
     // reset the master mid-pipeline and retry. The caller sees a
     // clean success, not SshMuxLost.
     let second = run();
@@ -271,8 +268,7 @@ fn download_failure_cleans_remote_session() {
     let stage = tempfile::tempdir().expect("stage");
     let suffix = stage.path().file_name().unwrap().to_str().unwrap();
     cfg.work_dir = format!("{}/cleanup-{suffix}", cfg.work_dir);
-    let session = Arc::new(SshSession::new(cfg));
-    let runner = RemoteToolRunner::new(Arc::clone(&session));
+    let session = SshSession::new(cfg);
     let input = Utf8PathBuf::from_path_buf(stage.path().join("input")).unwrap();
     std::fs::create_dir(&input).unwrap();
     let output = Utf8PathBuf::from_path_buf(stage.path().join("output")).unwrap();
@@ -282,7 +278,7 @@ fn download_failure_cleans_remote_session() {
     let mut inv = ToolInvocation::new("true");
     inv.cwd = Some(input);
     inv.downloads.push(output);
-    let result = runner.run(&inv);
+    let result = session.run(&inv);
 
     let root = shlex::try_quote(&session.config().work_dir).unwrap();
     let entries = session

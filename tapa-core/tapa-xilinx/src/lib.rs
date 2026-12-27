@@ -65,7 +65,6 @@ pub use runtime::config::RemoteConfig;
 pub use runtime::process::{
     LocalToolRunner, MockToolRunner, ToolInvocation, ToolOutput, ToolRunner,
 };
-pub use runtime::remote::RemoteToolRunner;
 pub use runtime::ssh::SshSession;
 pub use runtime::vendor::sync_remote_vendor_includes;
 pub use tools::hls::report::{

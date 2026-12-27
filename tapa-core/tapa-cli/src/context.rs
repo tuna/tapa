@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tapa_xilinx::{absolute_path, RemoteConfig};
+use tapa_xilinx::{absolute_path, LocalToolRunner, RemoteConfig, SshSession, ToolRunner};
 
 use crate::globals::GlobalArgs;
 
@@ -27,14 +27,10 @@ impl CliContext {
     /// Dispatch `f` with the remote tool runner when a remote config
     /// is active (`~/.taparc` / `--remote-host`), otherwise the local
     /// runner.
-    pub fn with_tool_runner<R>(&self, f: impl FnOnce(&dyn tapa_xilinx::ToolRunner) -> R) -> R {
-        if let Some(cfg) = self.remote_config.as_ref() {
-            let session = std::sync::Arc::new(tapa_xilinx::SshSession::new(cfg.clone()));
-            let runner = tapa_xilinx::RemoteToolRunner::new(session);
-            f(&runner)
-        } else {
-            let runner = tapa_xilinx::LocalToolRunner::new();
-            f(&runner)
+    pub fn with_tool_runner<R>(&self, f: impl FnOnce(&dyn ToolRunner) -> R) -> R {
+        match &self.remote_config {
+            Some(cfg) => f(&SshSession::new(cfg.clone())),
+            None => f(&LocalToolRunner),
         }
     }
 

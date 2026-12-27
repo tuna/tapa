@@ -103,7 +103,7 @@ pub trait ToolRunner: Send + Sync {
 /// resolve through the caller's `PATH`. `ToolInvocation::env` entries overlay
 /// the inherited environment.
 ///
-/// Remote env allowlisting lives in `RemoteToolRunner` where the env
+/// Remote env allowlisting lives in `SshSession` where the env
 /// crosses a machine boundary. On a single host, the child sees the
 /// parent shell's state. Standard input is closed: vendor tools are
 /// non-interactive batch processes.
