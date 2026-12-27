@@ -103,16 +103,9 @@ pub enum DseError {
 /// other planning errors abort the sweep. Repeated region assignments are
 /// omitted while exploration continues toward a cap that may force a new
 /// placement.
-pub fn explore(
-    state: &WorkState,
-    plan_options: &PlanOptions,
-    inputs: &PlanInputs,
-    options: &DseOptions,
-) -> Result<Vec<DseCandidate>, DseError> {
-    explore_with_stream_widths(state, plan_options, inputs, options, &|_| None)
-}
-
-/// Like [`explore`] with physical stream widths shared across the sweep.
+///
+/// The stream width resolver is shared across the sweep. Pass `&|_| None`
+/// to use each stream's declared payload width and `EoT`.
 pub fn explore_with_stream_widths(
     state: &WorkState,
     plan_options: &PlanOptions,
