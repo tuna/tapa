@@ -308,10 +308,12 @@ declarations for the whole set.
 
 For a custom RTL top, cosimulation uses the same pin names as the generated
 template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
-while a one-channel array binds it to `q_s_dout`. When bindings are
-unavailable, resolve the pins by declaration. Only a unique group with
-the expected directions can replace the original FIFO. In native HLS,
-the primary for `q[0]` prefers the bare indexed stem `q_0`.
+while a one-channel array binds it to `q_s_dout`. Both simulators require
+the data, status and transfer pins of one FIFO in the expected directions.
+This applies to reported names and conventional names alike. Only a
+unique group can replace a missing primary. An input peek is optional.
+It needs data and `empty_n`, and the simulator ignores its read strobe.
+In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.
 A separate stream named `q_0` uses `q_0_s`, in either declaration order.
 A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies

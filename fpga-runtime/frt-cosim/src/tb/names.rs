@@ -166,9 +166,11 @@ mod tests {
                 Some(8),
                 "DUT {module_name} must supply its own stream width"
             );
-            let mut alias = dut.fifo_aliases(&pins, std::collections::HashSet::new());
+            let fifos = tapa_ir::port::HlsFifos::new();
+            let groups = dut.fifo_groups(&pins, std::collections::HashSet::new(), &fifos);
+            let arg = crate::fixtures::stream32(0, "stream", crate::metadata::StreamDir::In, 16);
             assert!(
-                alias("stream", false, true).is_none(),
+                groups(&arg, false, Some("stream")).is_none(),
                 "DUT {module_name} must not inherit another module's peek ports"
             );
         }

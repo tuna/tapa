@@ -395,6 +395,49 @@ fn expanded_stream_channels_use_rtl_names() {
     project(&graph, &["s_0_s", "q_1_0", "q_1_1"]);
 }
 
+/// A stale report must not bypass the checks for conventional FIFO names.
+/// The host drives a peek's data and availability without consuming it.
+#[test]
+fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
+    let graph = task_graph(vec![port("q", ArgCategory::Istream, 32, None)]);
+    let mut spec = spec_from_task_graph(&graph).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let rtl = dir.path().join("vadd.v");
+    spec.verilog_files.push(rtl.clone());
+    for (data, peek) in [("q_s", "q_peek"), ("f", "p")] {
+        if data == "f" {
+            std::fs::write(
+                rtl.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION),
+                r#"{"q_s":{"primary":"f","peek":"p","writes":false}}"#,
+            )
+            .unwrap();
+        }
+        let module = format!(
+            "module vadd(input [32:0] {data}_dout, {peek}_dout,
+                input {data}_empty_n, {peek}_empty_n, output {data}_read,
+                input [32:0] q_V_dout, input q_V_empty_n, output q_V_read); endmodule"
+        );
+        for render in [verilator::render_tb, xsim::render_tb] {
+            std::fs::write(&rtl, &module).unwrap();
+            let tb = render(&spec, &CosimContext::default()).unwrap();
+            assert!(tb.contains(&format!("{peek}_empty_n")));
+            let partial = module.replace(&format!(", {peek}_empty_n"), "");
+            std::fs::write(&rtl, partial).unwrap();
+            let tb = render(&spec, &CosimContext::default()).unwrap();
+            assert!(!tb.contains(&format!("{peek}_dout")));
+            // A complete q_V cannot compensate for the selected primary.
+            for broken in [
+                module.replace(&format!("{data}_empty_n,"), ""),
+                module.replacen("output", "input", 1),
+            ] {
+                std::fs::write(&rtl, broken).unwrap();
+                let error = render(&spec, &CosimContext::default()).unwrap_err();
+                assert!(error.to_string().contains("q_s_dout"), "{error}");
+            }
+        }
+    }
+}
+
 #[test]
 fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
     use std::fmt::Write;

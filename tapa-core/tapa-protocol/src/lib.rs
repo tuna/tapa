@@ -1021,6 +1021,19 @@ impl<'a> HlsPins<'a> {
         self.fifos.get(base).map_or(Some(base), |&(_, peek)| peek)
     }
 
+    /// Resolve a conventional FIFO pin without taking a scalar or a
+    /// binding reserved by the HLS report. A custom shell may expose
+    /// only part of a group, so the caller decides which pins it needs.
+    pub fn fifo_candidate(&self, stem: &str, suffix: &str, peek: bool) -> Option<String> {
+        let base = if peek {
+            self.peek(stem)?
+        } else {
+            self.fifo(stem)
+        };
+        let pin = [base, suffix].concat();
+        (!self.is_scalar(&pin) && !self.reported_fifos.contains_key(&pin)).then_some(pin)
+    }
+
     /// Recover the declared group when classifying a physical pin.
     pub fn logical_fifo<'b>(&'b self, base: &'b str) -> &'b str {
         self.logical_fifos.get(base).copied().unwrap_or(base)

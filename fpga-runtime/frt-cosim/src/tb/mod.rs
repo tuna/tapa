@@ -171,42 +171,59 @@ impl<'src> Dut<'src> {
         Ok(width)
     }
 
-    /// A primary needs one unambiguous three-pin group. A peek takes the
-    /// first match for data and availability, even without a read strobe.
-    /// Reuse the probe string across all candidates and stream arguments.
-    fn fifo_aliases<'a>(
+    /// A primary needs all three pins. A peek needs only data and
+    /// availability. Never take a pin from a different group.
+    fn fifo_groups<'a>(
         &'a self,
         pins: &'a HlsPins<'a>,
         primaries: HashSet<(&'a str, bool)>,
-    ) -> impl FnMut(&str, bool, bool) -> Option<&'src str> + 'a {
-        let mut key = String::new();
-        move |name, writes, peek| {
+        fifos: &'a tapa_ir::port::HlsFifos,
+    ) -> impl Fn(&ArgSpec, bool, Option<&str>) -> Option<[String; 3]> + 'a {
+        move |arg, writes, primary| {
+            let peek = primary.is_some();
             let [data, status, transfer] = tapa_protocol::stream_ports(writes);
-            let mut matches = names::fifo_names(name, peek)
-                .filter_map(|stem| {
-                    let base = if peek {
-                        pins.peek(&stem)?
+            let binding = fifos.get(&arg.name);
+            let group = |base: &str| {
+                let find = |pin: &tapa_protocol::StreamPort| {
+                    let name = if binding.is_some() {
+                        [base, pin.suffix].concat()
                     } else {
-                        pins.fifo(&stem)
+                        pins.fifo_candidate(base, pin.suffix, peek)?
                     };
-                    let mut find = |pin: &tapa_protocol::StreamPort| {
-                        key.clear();
-                        key.push_str(base);
-                        key.push_str(pin.suffix);
-                        let (&name, &(_, direction)) = self.ports.get_key_value(key.as_str())?;
-                        (!pins.is_scalar(name)
-                            && pins.reported_peek(name).is_none()
-                            && (peek || direction == Some(pin.direction)))
-                        .then_some(name)
-                    };
-                    let name = find(data)?;
-                    find(status)?;
-                    if !peek {
-                        find(transfer)?;
-                    }
-                    name.strip_suffix(data.suffix)
-                })
-                .filter(|&base| !primaries.contains(&(base, writes)));
+                    (self.ports.get(name.as_str())?.1 == Some(pin.direction)).then_some(name)
+                };
+                Some([
+                    find(data)?,
+                    find(status)?,
+                    if peek { String::new() } else { find(transfer)? },
+                ])
+            };
+            if let Some(names) = binding {
+                if names.writes != writes {
+                    return None;
+                }
+                return group(if peek { &names.peek } else { &names.primary });
+            }
+            if !peek {
+                let base = arg.port.as_deref().unwrap_or(&arg.name);
+                // A partial primary cannot silently redirect a host queue.
+                let exact = [pins.fifo(base), data.suffix].concat();
+                if self.ports.contains_key(exact.as_str()) {
+                    return group(base);
+                }
+            }
+            // For a collapsed q[0], q_0_peek can belong to q_0.
+            let collapsed = primary.filter(|base| {
+                arg.name.strip_suffix("_0") == Some(base.strip_suffix("_s").unwrap_or(base))
+            });
+            let mut matches = collapsed
+                .into_iter()
+                .chain([arg.name.as_str()])
+                .flat_map(|name| names::fifo_names(name, peek))
+                .filter_map(|stem| group(&stem))
+                .filter(|[pin, ..]| {
+                    !primaries.contains(&(pin.strip_suffix(data.suffix).unwrap(), writes))
+                });
             let first = matches.next()?;
             (peek || matches.all(|other| other == first)).then_some(first)
         }
@@ -506,7 +523,7 @@ fn classify_args<'a>(
     };
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &controls);
-    let mut alias = dut.fifo_aliases(&pins, primaries);
+    let fifo = dut.fifo_groups(&pins, primaries, &fifos);
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
     // pins need no map. Size the address port as we validate each span.
@@ -597,53 +614,46 @@ fn classify_args<'a>(
             }
             ArgKind::Stream { width, dir, .. } => {
                 let writes = *dir == StreamDir::Out;
-                let [data, valid, ready] = stream_signals(&spec.mode, writes);
-                let binding = fifos.get(&arg.name);
-                let mut base = binding
-                    .map(|names| names.primary.as_str())
-                    .or(arg.port.as_deref())
-                    .unwrap_or_else(|| pins.fifo(&arg.name));
-                let mut primary = [base, data].concat();
-                if hls && binding.is_none() && !dut.ports.contains_key(primary.as_str()) {
-                    if let Some(other) = alias(&arg.name, writes, false) {
-                        base = other;
-                        primary = [base, data].concat();
+                let base = arg.port.as_deref().unwrap_or(&arg.name);
+                let width_bytes = checked_data_width(&arg.name, *width)?.get().div_ceil(8) as usize;
+                let mut peek = None;
+                let mut payload_width_bits = width_bytes * 8;
+                let [data, valid, ready] = if hls {
+                    let suffix = tapa_protocol::stream_ports(writes)[0].suffix;
+                    let mut group = fifo(arg, writes, None).ok_or_else(|| {
+                        CosimError::Metadata(format!(
+                            "cannot resolve complete HLS FIFO for '{base}{suffix}' in DUT '{}'",
+                            spec.top_name
+                        ))
+                    })?;
+                    if writes {
+                        // Writers offer on write, readers on empty_n.
+                        group.swap(1, 2);
+                    } else {
+                        peek = fifo(arg, false, group[0].strip_suffix(suffix))
+                            .map(|[pin, valid, _]| (pin, valid));
                     }
-                }
-                let peek = if writes || !hls {
-                    None
-                } else if let Some(names) = binding {
-                    let base = names.peek.as_str();
-                    let pin = [base, data].concat();
-                    dut.ports
-                        .contains_key(pin.as_str())
-                        .then(|| (pin, [base, valid].concat()))
+                    payload_width_bits = dut.fifo_payload_bits(
+                        &spec.top_name,
+                        &group[0],
+                        peek.as_ref(),
+                        payload_width_bits,
+                    )?;
+                    group.map(|pin| backend.port(pin))
                 } else {
-                    // For a collapsed q[0], q_0_peek may belong to q_0.
-                    // Try the physical q_s group's own peek first.
-                    let collapsed = arg.name.strip_suffix("_0")
-                        == Some(base.strip_suffix("_s").unwrap_or(base));
-                    collapsed
-                        .then_some(base)
-                        .and_then(|name| alias(name, writes, true))
-                        .or_else(|| alias(&arg.name, writes, true))
-                        .map(|peek| ([peek, data].concat(), [peek, valid].concat()))
+                    ["_TDATA", "_TVALID", "_TREADY"].map(|suffix| backend.signal(base, suffix))
                 };
-                let bits = checked_data_width(&arg.name, *width)?;
-                let width_bytes = bits.get().div_ceil(8) as usize;
-                let payload_width_bits = if hls {
-                    dut.fifo_payload_bits(&spec.top_name, &primary, peek.as_ref(), width_bytes * 8)?
-                } else {
-                    width_bytes * 8
-                };
-                let pin = |suffix| backend.port([base, suffix].concat());
                 let s = StreamArg {
                     name: &arg.name,
                     ident: ident(arg),
-                    data: backend.port(primary),
-                    valid: pin(valid),
-                    ready: pin(ready),
-                    last: pin("_TLAST"),
+                    data,
+                    valid,
+                    ready,
+                    last: if hls {
+                        String::new()
+                    } else {
+                        backend.signal(base, "_TLAST")
+                    },
                     peek: peek.map(|(data, valid)| (backend.port(data), backend.port(valid))),
                     width_bytes,
                     payload_width_bits,
@@ -731,21 +741,6 @@ impl Backend<'_> {
         testbench
             .render()
             .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
-    }
-}
-
-/// The data, valid and ready pins as seen by the testbench. A reader
-/// consumes when `read` and `empty_n` coincide. A writer transfers on `write`
-/// and `full_n`. The templates retain each protocol's handshake timing.
-fn stream_signals(mode: &Mode, writes: bool) -> [&'static str; 3] {
-    if *mode == Mode::Vitis {
-        return ["_TDATA", "_TVALID", "_TREADY"];
-    }
-    let [data, status, transfer] = tapa_protocol::stream_ports(writes).map(|pin| pin.suffix);
-    if writes {
-        [data, transfer, status]
-    } else {
-        [data, status, transfer]
     }
 }
 

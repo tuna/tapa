@@ -94,7 +94,9 @@ work.zip
 For an HLS top with reported FIFO bindings, `rtl/TOP.tapa-fifos.json`
 maps host stream names to the synthesized data and peek groups. Keep
 it alongside `TOP.v` for cosimulation. Packages without this file
-use the port declarations and the conventional HLS names.
+use the port declarations and the conventional HLS names. In either
+case, each primary FIFO needs its data pin and both handshake pins.
+An optional input peek uses only its data and availability pins.
 
 Every package format, the `.xo` included, is a ZIP archive that you can
 inspect with standard archive tools. To replace a task's RTL, prefer the

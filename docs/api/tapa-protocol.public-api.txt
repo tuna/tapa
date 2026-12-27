@@ -267,6 +267,7 @@ pub fn tapa_protocol::AxiPort::from(T) -> T
 pub struct tapa_protocol::HlsPins<'a>
 impl<'a> tapa_protocol::HlsPins<'a>
 pub fn tapa_protocol::HlsPins<'a>::fifo<'b>(&self, &'b str) -> &'b str where 'a: 'b
+pub fn tapa_protocol::HlsPins<'a>::fifo_candidate(&self, &str, &str, bool) -> core::option::Option<alloc::string::String>
 pub fn tapa_protocol::HlsPins<'a>::from_report(&'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, (alloc::string::String, alloc::string::String)>, impl core::iter::traits::iterator::Iterator<Item = (alloc::string::String, tapa_protocol::PortDir, bool)>) -> Self
 pub fn tapa_protocol::HlsPins<'a>::is_scalar(&self, &str) -> bool
 pub fn tapa_protocol::HlsPins<'a>::logical_fifo<'b>(&'b self, &'b str) -> &'b str

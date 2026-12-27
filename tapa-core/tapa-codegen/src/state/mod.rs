@@ -218,16 +218,7 @@ impl<'a> ModulePorts<'a> {
             let base = if peek { &names.peek } else { &names.primary };
             return self.pin(&[base.as_str(), suffix].concat());
         }
-        let find = |base: &str| {
-            let base = if peek {
-                self.pins.peek(base)?
-            } else {
-                self.pins.fifo(base)
-            };
-            let pin = [base, suffix].concat();
-            self.bus_pin(&pin)
-                .filter(|_| self.pins.reported_peek(&pin).is_none())
-        };
+        let find = |base: &str| self.pin(&self.pins.fifo_candidate(base, suffix, peek)?);
         self.singleton(name)
             .into_iter()
             .chain([name])
