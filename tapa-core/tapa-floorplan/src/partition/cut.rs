@@ -162,11 +162,7 @@ mod tests {
         let device = select_device("u280", None).expect("u280");
         let cuts = find_all_slot_cuts(device);
         let sides = cuts.iter().map(|cut| {
-            let below = device
-                .slots
-                .iter()
-                .filter(|s| s.coor().is_inside(&cut.lower))
-                .count();
+            let below = device.slots_in(cut.lower).count();
             let above = device.slots.len() - below;
             (cut.name.as_str(), cut.capacity, below, above)
         });

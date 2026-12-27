@@ -608,22 +608,12 @@ impl Device {
         ))
     }
 
-    /// Whether any slot `region` covers [has fabric](Slot::has_fabric).
-    #[must_use]
-    pub fn region_has_fabric(&self, region: &Coor) -> bool {
+    /// Declared slots inside a rectangle, in table order. Missing cells
+    /// contribute nothing. Use [`Self::island_area`] to require full coverage.
+    pub fn slots_in(&self, region: Coor) -> impl Iterator<Item = &Slot> {
         self.slots
             .iter()
-            .any(|slot| slot.coor().is_inside(region) && slot.has_fabric())
-    }
-
-    /// The [NMUs](Slot::nmus) of every slot `region` covers.
-    #[must_use]
-    pub fn region_nmus(&self, region: &Coor) -> u64 {
-        self.slots
-            .iter()
-            .filter(|slot| slot.coor().is_inside(region))
-            .map(|slot| u64::from(slot.nmus))
-            .sum()
+            .filter(move |s| s.coor().is_inside(&region))
     }
 
     /// The summed resources of every slot in a region. `None` if any covered
@@ -801,11 +791,12 @@ mod tests {
         );
         let beyond_grid = Coor::span(0, 0, u32::MAX, u32::MAX);
         assert_eq!(device.island_area(&beyond_grid), None);
-        assert!(device.region_has_fabric(&beyond_grid));
-        assert_eq!(device.region_nmus(&beyond_grid), 0);
+        assert!(device.slots_in(beyond_grid).any(Slot::has_fabric));
+        let nmus = |d: &Device, region| d.slots_in(region).map(|s| u64::from(s.nmus)).sum::<u64>();
+        assert_eq!(nmus(&device, beyond_grid), 0);
         device.slots[0].nmus = u32::MAX;
         device.slots[1].nmus = 1;
-        assert_eq!(device.region_nmus(&Coor::span(0, 0, 1, 0)), 1_u64 << 32);
+        assert_eq!(nmus(&device, Coor::span(0, 0, 1, 0)), 1_u64 << 32);
     }
 
     #[test]
