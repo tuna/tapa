@@ -1,10 +1,8 @@
-//! Verilog text emission (Display implementations) for all AST types.
+//! Verilog text emission for module declarations and generated logic.
 
 use std::fmt;
 
-use crate::builder::{
-    AlwaysBlock, BinOperator, ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg, Statement,
-};
+use crate::builder::{AlwaysBlock, ContinuousAssign, ModuleInstance, ParamArg, PortArg, Statement};
 use crate::module::{identifier, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
@@ -12,17 +10,13 @@ use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
 // Declaration keywords are read and written with the same spelling.
-// Operators appear only in generated expressions.
-macro_rules! tokens {
+macro_rules! keywords {
     ($kind:ident { $($variant:ident => $text:literal),+ }) => {
         impl fmt::Display for $kind {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(match self { $(Self::$variant => $text),+ })
             }
         }
-    };
-    (keywords $kind:ident { $($variant:ident => $text:literal),+ }) => {
-        tokens!($kind { $($variant => $text),+ });
         impl $kind {
             pub(crate) fn from_keyword(word: &str) -> Option<Self> {
                 match word { $($text => Some(Self::$variant),)+ _ => None }
@@ -31,17 +25,24 @@ macro_rules! tokens {
     };
 }
 
-tokens!(keywords Direction { Input => "input", Output => "output", Inout => "inout" });
-tokens!(keywords SignalKind { Wire => "wire", Reg => "reg" });
-tokens!(BinOperator { Eq => "==", Plus => "+", And => "&&" });
+keywords!(Direction { Input => "input", Output => "output", Inout => "inout" });
+keywords!(SignalKind { Wire => "wire", Reg => "reg" });
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /// An identifier as Verilog source. An escaped identifier (`\a[0]`) runs to
 /// the next whitespace, so it carries its terminating space; without it a
 /// following `,`, `;`, `(` or `[` would join the name.
+pub fn ident_end(name: &str) -> &'static str {
+    if name.starts_with('\\') {
+        " "
+    } else {
+        ""
+    }
+}
+
 pub fn ident(name: &str) -> impl fmt::Display + '_ {
-    let end = if name.starts_with('\\') { " " } else { "" };
+    let end = ident_end(name);
     fmt::from_fn(move |f| write!(f, "{name}{end}"))
 }
 
@@ -103,29 +104,6 @@ fn write_statements(f: &mut fmt::Formatter<'_>, stmts: &[Statement], indent: usi
         }
     }
     Ok(())
-}
-
-impl fmt::Display for Expr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ident(name) => write!(f, "{}", ident(name)),
-            Self::Lit(val) => f.write_str(val),
-            Self::BinOp { lhs, op, rhs } => write!(f, "({lhs} {op} {rhs})"),
-            Self::Index { base, index } => write!(f, "{base}[{index}]"),
-            Self::Range { base, msb, lsb } => write!(f, "{base}[{msb}:{lsb}]"),
-            Self::Concat(exprs) => {
-                f.write_str("{")?;
-                for (i, e) in exprs.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{e}")?;
-                }
-                f.write_str("}")
-            }
-            Self::Not(inner) => write!(f, "!{inner}"),
-        }
-    }
 }
 
 impl fmt::Display for Width {
@@ -349,7 +327,7 @@ impl fmt::Display for AlwaysBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::CaseItem;
+    use crate::builder::{CaseItem, Expr};
 
     #[test]
     fn expr_ident() {

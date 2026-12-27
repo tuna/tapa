@@ -2,9 +2,8 @@
 //!
 //! Parses module declarations to extract ports, parameters, and signals.
 //!
-//! The `builder` module provides AST types for programmatic Verilog
-//! construction. The `emit` module implements `Display` for all types,
-//! enabling Verilog text generation via `to_string()` / `format!`.
+//! The `builder` module constructs Verilog fragments. Format these
+//! with `Display` or add them to a `mutation::MutableModule`.
 
 pub mod builder;
 mod emit;

@@ -1,4 +1,4 @@
-//! AST node types for Verilog code generation.
+//! Verilog expressions and declarations for code generation.
 //!
 //! These types support programmatic construction of Verilog fragments.
 //! The code generator uses them to build FSM modules and add logic
@@ -6,116 +6,109 @@
 
 // ── Expressions ──────────────────────────────────────────────────────
 
-/// A typed expression for code generation (richer than token-level).
+/// Source of a generated expression. Equality compares the emitted Verilog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
-    /// Named identifier: `foo`, `ap_clk`.
-    Ident(String),
-    /// Integer literal: `0`, `32'd15`.
-    Lit(String),
-    /// Binary operation: `lhs op rhs`.
-    BinOp {
-        lhs: Box<Self>,
-        op: BinOperator,
-        rhs: Box<Self>,
-    },
-    /// Bit index: `base[index]`.
-    Index { base: Box<Self>, index: Box<Self> },
-    /// Bit range: `base[msb:lsb]`.
-    Range {
-        base: Box<Self>,
-        msb: Box<Self>,
-        lsb: Box<Self>,
-    },
-    /// Concatenation: `{exprs[0], exprs[1], ...}`.
-    Concat(Vec<Self>),
-    /// Unary not: `!expr`.
-    Not(Box<Self>),
-}
-
-/// Binary operators.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinOperator {
-    Eq,
-    Plus,
-    And,
-}
-
-// ── Expression constructors ──────────────────────────────────────────
+pub struct Expr(String);
 
 impl Expr {
     pub fn ident(name: impl Into<String>) -> Self {
-        Self::Ident(name.into())
+        let mut name = name.into();
+        name.push_str(crate::emit::ident_end(&name));
+        Self(name)
     }
 
+    /// Insert a literal or verbatim source fragment.
     pub fn lit(val: impl Into<String>) -> Self {
-        Self::Lit(val.into())
+        Self(val.into())
     }
 
     pub fn int(val: u64) -> Self {
-        Self::Lit(val.to_string())
+        Self(val.to_string())
     }
 
     pub fn int_const(width: u32, val: u64) -> Self {
-        Self::Lit(format!("{width}'d{val}"))
+        Self(format!("{width}'d{val}"))
     }
 
-    fn bin_op(lhs: Self, op: BinOperator, rhs: Self) -> Self {
-        Self::BinOp {
-            lhs: Box::new(lhs),
-            op,
-            rhs: Box::new(rhs),
-        }
+    fn binary(Self(lhs): Self, op: &str, Self(rhs): Self) -> Self {
+        Self(["(", &lhs, op, &rhs, ")"].concat())
     }
 
     pub fn eq(lhs: Self, rhs: Self) -> Self {
-        Self::bin_op(lhs, BinOperator::Eq, rhs)
+        Self::binary(lhs, " == ", rhs)
     }
 
     pub fn plus(lhs: Self, rhs: Self) -> Self {
-        Self::bin_op(lhs, BinOperator::Plus, rhs)
+        Self::binary(lhs, " + ", rhs)
     }
 
     pub fn logical_and(lhs: Self, rhs: Self) -> Self {
-        Self::bin_op(lhs, BinOperator::And, rhs)
+        Self::binary(lhs, " && ", rhs)
     }
 
     /// The logical AND of `terms`; no terms yield the AND identity `1'b1`.
     pub fn all(terms: impl IntoIterator<Item = Self>) -> Self {
-        // Reduce a LUT's worth of inputs at a time. Keep the tree shallow
-        // for formatting, cloning and dropping controllers with many children.
-        let mut terms = terms.into_iter().fuse();
-        let mut groups = std::iter::from_fn(|| terms.by_ref().take(6).reduce(Self::logical_and));
-        let first = groups.next().unwrap_or_else(|| Self::lit("1'b1"));
-        let Some(second) = groups.next() else {
-            return first;
-        };
-        let mut level = vec![first, second];
-        level.extend(groups);
-        Self::all(level)
-    }
-
-    pub fn logical_not(inner: Self) -> Self {
-        Self::Not(Box::new(inner))
-    }
-
-    pub fn index(base: Self, idx: Self) -> Self {
-        Self::Index {
-            base: Box::new(base),
-            index: Box::new(idx),
+        // Group six inputs at a time. Write the balanced expression into
+        // one buffer even for controllers with thousands of children.
+        fn join(out: &mut String, terms: &[Expr]) {
+            if let [term] = terms {
+                out.push_str(&term.0);
+                return;
+            }
+            let mut group = 1;
+            while group * 6 < terms.len() {
+                group *= 6;
+            }
+            let (first, rest) = terms.split_at(group);
+            let groups = rest.chunks(group);
+            out.extend(std::iter::repeat_n('(', groups.len()));
+            join(out, first);
+            for next in groups {
+                out.push_str(" && ");
+                join(out, next);
+                out.push(')');
+            }
         }
+
+        let mut terms: Vec<_> = terms.into_iter().collect();
+        if terms.len() < 2 {
+            return terms.pop().unwrap_or_else(|| Self::lit("1'b1"));
+        }
+        let bytes = terms.iter().map(|e| e.0.len()).sum::<usize>();
+        let mut out = String::with_capacity(bytes + (terms.len() - 1) * "( && )".len());
+        join(&mut out, &terms);
+        Self(out)
     }
 
-    pub fn range(base: Self, msb: Self, lsb: Self) -> Self {
-        Self::Range {
-            base: Box::new(base),
-            msb: Box::new(msb),
-            lsb: Box::new(lsb),
-        }
+    pub fn logical_not(Self(inner): Self) -> Self {
+        Self(["!", &inner].concat())
+    }
+
+    pub fn index(Self(base): Self, Self(idx): Self) -> Self {
+        Self([base.as_str(), "[", &idx, "]"].concat())
+    }
+
+    pub fn range(Self(base): Self, Self(msb): Self, Self(lsb): Self) -> Self {
+        Self([base.as_str(), "[", &msb, ":", &lsb, "]"].concat())
     }
 
     pub fn concat(exprs: Vec<Self>) -> Self {
-        Self::Concat(exprs)
+        let mut source = String::with_capacity(exprs.iter().map(|e| e.0.len() + 2).sum());
+        source.push('{');
+        for (i, part) in exprs.into_iter().enumerate() {
+            if i != 0 {
+                source.push_str(", ");
+            }
+            source.push_str(&part.0);
+        }
+        source.push('}');
+        Self(source)
+    }
+}
+
+impl std::fmt::Display for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
