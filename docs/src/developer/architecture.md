@@ -1177,9 +1177,13 @@ failed. A launch rejected before startup leaves existing requests in place.
 
 When memory arguments share a physical M-AXI interface, the simulators
 use one set of AXI handshakes and route each beat by address. Each
-argument keeps its control register and bounded host segment. The host
-assigns disjoint ranges after binding the segments.
-A resumed configuration must already have disjoint ranges on each bus.
+argument keeps its control register. Arguments sharing a host buffer
+name use one segment. The host takes the initial base of the first
+such argument in ID order and keeps only bits available on every
+attached bus. Each segment must fit the declared address width, even
+when it has its own bus. After binding, the host moves an overlapping
+segment to the next free 64-byte boundary on all its buses.
+A resumed map must already fit without overlaps.
 Both backends select the greatest base at or below the beat address,
 falling back to the first buffer below its base. Each checks the selected
 buffer's bounds. Verilator checks at compile time that the data and

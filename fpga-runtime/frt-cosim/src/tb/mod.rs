@@ -16,8 +16,7 @@ use tapa_protocol::{AxiPort, HlsPins, PortDir};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::{
-    memory_groups, normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode,
-    Register, StreamDir,
+    normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode, Register, StreamDir,
 };
 
 /// AXI-Lite channels as (testbench output, DUT acceptance).
@@ -797,9 +796,13 @@ fn mmap_buses<'a>(
     mode: &Mode,
     backend: Backend,
 ) -> Result<Vec<MmapBus<'a>>> {
-    let groups = memory_groups(args.iter().map(|arg| (arg.axi.as_ref().into(), arg)));
+    // Emit buses in the order of their first argument.
+    let mut groups: IndexMap<_, Vec<_>> = IndexMap::new();
+    for arg in args {
+        groups.entry(arg.axi.as_ref()).or_default().push(arg);
+    }
     let mut buses = Vec::with_capacity(groups.len());
-    for mut regions in groups {
+    for mut regions in groups.into_values() {
         let port = regions[0];
         let width = if *mode == Mode::Hls {
             dut.axi_data_width(&port.axi)?

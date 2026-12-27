@@ -118,18 +118,6 @@ impl ArgSpec {
     }
 }
 
-/// Keep the first-argument order of interfaces in the generated testbench.
-/// The host places the same groups in independent address spaces.
-pub(crate) fn memory_groups<'a, T: 'a>(
-    arguments: impl IntoIterator<Item = (Cow<'a, str>, T)>,
-) -> impl ExactSizeIterator<Item = Vec<T>> + 'a {
-    let mut groups = indexmap::IndexMap::new();
-    for (port, arg) in arguments {
-        groups.entry(port).or_insert_with(Vec::new).push(arg);
-    }
-    groups.into_values()
-}
-
 /// Resolve the XML names referenced by generated ports and registers.
 /// Preserve the first argument in ID order when a name is repeated.
 pub fn args_by_name<'a>(

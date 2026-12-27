@@ -1,10 +1,10 @@
 use crate::control::Control;
 use crate::error::{CosimError, Result};
-use crate::metadata::{memory_groups, ArgKind, KernelSpec};
+use crate::metadata::{ArgKind, KernelSpec};
 use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use serde::Deserialize as _;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 
 /// Size of the segment an mmap argument gets before the host binds one.
 ///
@@ -13,6 +13,11 @@ use std::collections::{BTreeMap, HashMap};
 /// reads as zero and its writes go nowhere, whatever the size.
 const PLACEHOLDER_BUFFER_BYTES: usize = 1;
 const BUFFER_STRIDE: u64 = 0x1000_0000;
+
+/// A full 64-bit bus has an exclusive upper bound of 2^64.
+fn address_space(width: u32) -> u128 {
+    1_u128 << width.min(u64::BITS)
+}
 
 #[derive(Default)]
 pub struct CosimContext {
@@ -59,15 +64,17 @@ impl CosimContext {
 
     pub fn new(spec: &KernelSpec) -> Result<Self> {
         let mut ctx = Self::default();
-        let mut mmap_idx = 1u64;
+        let mut next = BUFFER_STRIDE;
         for arg in &spec.args {
             match &arg.kind {
-                ArgKind::Mmap { .. } => {
-                    let seg = MmapSegment::create(&arg.name, PLACEHOLDER_BUFFER_BYTES)?;
-                    let base = mmap_idx * BUFFER_STRIDE;
-                    ctx.buffers.insert(arg.name.clone(), seg);
-                    ctx.base_addresses.insert(arg.name.clone(), base);
-                    mmap_idx += 1;
+                ArgKind::Mmap { addr_width, .. } => {
+                    let base = ctx.base_addresses.entry(arg.name.clone()).or_insert(next);
+                    // Every port of this segment sees only its low address bits.
+                    *base = (u128::from(*base) % address_space(*addr_width)) as u64;
+                    if let Entry::Vacant(slot) = ctx.buffers.entry(arg.name.clone()) {
+                        slot.insert(MmapSegment::create(&arg.name, PLACEHOLDER_BUFFER_BYTES)?);
+                    }
+                    next += BUFFER_STRIDE;
                 }
                 ArgKind::Stream { width, depth, .. } => {
                     // Both default queues and tapa-lib encode the RTL payload
@@ -117,53 +124,56 @@ impl CosimContext {
     }
 
     fn place_buffers(&mut self, spec: &KernelSpec, resume: bool) -> Result<()> {
-        let buses = memory_groups(spec.args.iter().filter_map(|arg| {
-            let ArgKind::Mmap { addr_width, .. } = arg.kind else {
-                return None;
-            };
-            let base = self.base_addresses.get(&arg.name).copied();
-            let segment = self.buffers.get(&arg.name);
-            Some((
-                arg.memory_port(&arg.name),
-                (base, arg.name.as_str(), addr_width, segment),
-            ))
-        }));
-        let mut updates = Vec::new();
-        for mut regions in buses {
-            if regions.len() < 2 {
-                continue;
+        let mut regions = Vec::new();
+        for arg in &spec.args {
+            if let ArgKind::Mmap { addr_width, .. } = arg.kind {
+                let name = arg.name.as_str();
+                let base = self.base_addresses.get(name).copied();
+                regions.push((base, name, addr_width, arg.memory_port(name)));
             }
-            regions.sort_by_key(|row| row.0);
-            // The exclusive upper bound of a valid allocation can be 2^64.
-            let mut end = 0_u128;
-            for (base, name, width, segment) in regions {
-                let (Some(base), Some(segment)) = (base, segment) else {
+        }
+        // XML argument IDs can name one mapping on several buses. Place it
+        // once after its predecessors on all of them, at their narrowest width.
+        regions.sort_unstable();
+        let mut ends = HashMap::new();
+        let mut updates = Vec::new();
+        for aliases in regions.chunk_by(|a, b| a.1 == b.1) {
+            let (base, name, width, _) = aliases[0];
+            let (Some(base), Some(segment)) = (base, self.buffers.get(name)) else {
+                return Err(CosimError::Metadata(format!(
+                    "missing shared AXI buffer {name:?}"
+                )));
+            };
+            let prior = aliases
+                .iter()
+                .filter_map(|(_, _, _, port)| ends.get(port.as_ref()))
+                .copied()
+                .max()
+                .unwrap_or(0);
+            let mut start = u128::from(base);
+            if !resume && start < prior {
+                // Match the M-AXI alignment in run_hls.tcl.
+                start = prior.next_multiple_of(64);
+            }
+            let bytes = segment.byte_len();
+            let end = start + bytes as u128;
+            if bytes == 0 || end > address_space(width) {
+                return Err(CosimError::Metadata(format!(
+                    "shared AXI buffer {name:?} ({bytes} bytes) exceeds its {width}-bit address space"
+                )));
+            }
+            for (_, _, _, port) in aliases {
+                if ends
+                    .insert(port.as_ref(), end)
+                    .is_some_and(|last| last > start)
+                {
                     return Err(CosimError::Metadata(format!(
-                        "missing shared AXI buffer {name:?}"
-                    )));
-                };
-                let mut start = u128::from(base);
-                if start < end {
-                    if resume {
-                        return Err(CosimError::Metadata(format!(
-                            "buffer {name:?} at {base:#x} overlaps another buffer on the same AXI interface"
-                        )));
-                    }
-                    start = end.next_multiple_of(u128::from(BUFFER_STRIDE));
-                }
-                let bytes = segment.byte_len();
-                end = start + bytes as u128;
-                if bytes == 0 || end > 1_u128 << width.min(64) {
-                    return Err(CosimError::Metadata(format!(
-                        "shared AXI buffer {name:?} ({bytes} bytes) exceeds its {width}-bit address space"
+                        "buffer {name:?} at {base:#x} overlaps another buffer on the same AXI interface"
                     )));
                 }
-                if start != u128::from(base) {
-                    updates.push((
-                        name.to_owned(),
-                        u64::try_from(start).expect("checked address"),
-                    ));
-                }
+            }
+            if start != u128::from(base) {
+                updates.push((name.to_owned(), start as u64));
             }
         }
         self.base_addresses.extend(updates);
@@ -275,11 +285,30 @@ mod tests {
     }
 
     #[test]
-    fn base_addresses_are_unique() {
-        let ctx = CosimContext::new(&make_spec()).expect("new");
-        let addrs: Vec<_> = ctx.base_addresses.values().collect();
-        assert_eq!(addrs.len(), 1);
-        assert_eq!(*addrs[0], 0x1000_0000u64);
+    fn narrow_buses_share_one_placement_per_buffer() {
+        let spec = crate::metadata::xo::parse_kernel_xml(
+            r#"<kernel name="Top">
+            <arg id="0" name="a" addressQualifier="1" port="m_axi_x" addrWidth="12"/>
+            <arg id="1" name="b" addressQualifier="1" port="m_axi_x" addrWidth="12"/>
+            <arg id="2" name="b" addressQualifier="1" port="m_axi_y" addrWidth="12"/>
+            <arg id="3" name="a" addressQualifier="1" port="m_axi_y" addrWidth="12"/>
+            <arg id="4" name="c" addressQualifier="1" port="m_axi_z" addrWidth="12"/>
+        </kernel>"#,
+        )
+        .unwrap();
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        ctx.resize_buffer("a", 128).unwrap();
+        ctx.resize_buffer("b", 64).unwrap();
+        ctx.resize_buffer("c", 4096).unwrap();
+        ctx.prepare_buffers(&spec).unwrap();
+        // Both buses must see the same disjoint ranges despite opposite ID order.
+        assert_eq!(ctx.base_addresses["a"], 0);
+        assert_eq!(ctx.base_addresses["b"], 128);
+        let mut saved: serde_json::Value = serde_json::from_str(&ctx.dpi_config_json()).unwrap();
+        CosimContext::open_from_config(&spec, &saved).unwrap();
+        saved["buffers"]["c"]["base_addr"] = 1.into();
+        let err = CosimContext::open_from_config(&spec, &saved).err().unwrap();
+        assert!(err.to_string().contains("12-bit address space"), "{err}");
     }
 
     #[test]
@@ -301,7 +330,8 @@ mod tests {
         let err = CosimContext::open_from_config(&spec, &saved).err().unwrap();
         assert!(err.to_string().contains("overlaps"), "{err}");
         ctx.prepare_buffers(&spec).unwrap();
-        assert_eq!(ctx.base_addresses["b"], 2 * BUFFER_STRIDE);
+        assert_eq!(ctx.base_addresses["a"], BUFFER_STRIDE);
+        assert_eq!(ctx.base_addresses["b"], BUFFER_STRIDE + 64);
         assert_eq!(ctx.base_addresses["c"], BUFFER_STRIDE + 4);
         ctx.base_addresses.insert("b".into(), u64::MAX);
         ctx.prepare_buffers(&spec)
