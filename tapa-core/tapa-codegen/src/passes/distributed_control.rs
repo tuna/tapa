@@ -316,7 +316,7 @@ impl<'a> DistributedControlPlan<'a> {
                 input.push(Expr::ident(sized));
                 output.push(Expr::ident(name));
             } else if payload_kind == Reg {
-                module.add_always(super::register(name, source));
+                module.register(HANDSHAKE_CLK, name, source);
             } else {
                 module.drive(name, source);
             }

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::builder::{AlwaysBlock, ContinuousAssign, ModuleInstance, ParamArg, PortArg, Statement};
+use crate::builder::{ModuleInstance, ParamArg, PortArg};
 use crate::module::{identifier, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
@@ -62,48 +62,6 @@ fn write_arg_lines(
 /// Comma-separated module ports, with one indented declaration per line.
 pub fn port_declarations(ports: &[Port]) -> impl fmt::Display + '_ {
     fmt::from_fn(|f| write_arg_lines(f, ports.iter()))
-}
-
-fn write_statements(f: &mut fmt::Formatter<'_>, stmts: &[Statement], indent: usize) -> fmt::Result {
-    let pad = fmt::from_fn(|f| write!(f, "{:indent$}", ""));
-    for stmt in stmts {
-        match stmt {
-            Statement::NonblockingAssign { lhs, rhs } => writeln!(f, "{pad}{lhs} <= {rhs};")?,
-            Statement::If {
-                cond,
-                then_body,
-                else_body,
-            } => {
-                writeln!(f, "{pad}if ({cond}) begin")?;
-                write_statements(f, then_body, indent + 2)?;
-                if !else_body.is_empty() {
-                    writeln!(f, "{pad}end else begin")?;
-                    write_statements(f, else_body, indent + 2)?;
-                }
-                writeln!(f, "{pad}end")?;
-            }
-            Statement::Case {
-                expr,
-                items,
-                default,
-            } => {
-                writeln!(f, "{pad}case ({expr})")?;
-                let mut branch = |value: &dyn fmt::Display, body: &[Statement]| {
-                    writeln!(f, "{pad}  {value}: begin")?;
-                    write_statements(f, body, indent + 4)?;
-                    writeln!(f, "{pad}  end")
-                };
-                for item in items {
-                    branch(&item.value, &item.body)?;
-                }
-                if !default.is_empty() {
-                    branch(&"default", default)?;
-                }
-                writeln!(f, "{pad}endcase")?;
-            }
-        }
-    }
-    Ok(())
 }
 
 impl fmt::Display for Width {
@@ -310,24 +268,10 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
     })
 }
 
-impl fmt::Display for ContinuousAssign {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "assign {} = {};", self.lhs, self.rhs)
-    }
-}
-
-impl fmt::Display for AlwaysBlock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "always @(posedge {}) begin", ident(&self.clk))?;
-        write_statements(f, &self.body, 2)?;
-        writeln!(f, "end")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::{CaseItem, Expr};
+    use crate::builder::Expr;
 
     #[test]
     fn expr_ident() {
@@ -431,68 +375,5 @@ mod tests {
         let text = inst.to_string();
         assert!(text.contains("#("), "got: {text}");
         assert!(text.contains(".WIDTH(32)"), "got: {text}");
-    }
-
-    #[test]
-    fn continuous_assign_display() {
-        let a = ContinuousAssign::new(Expr::ident("out"), Expr::ident("in"));
-        assert_eq!(a.to_string(), "assign out = in;");
-    }
-
-    #[test]
-    fn always_posedge() {
-        let mut block = AlwaysBlock::posedge(
-            "ap_clk",
-            vec![Statement::NonblockingAssign {
-                lhs: Expr::ident("q"),
-                rhs: Expr::ident("d"),
-            }],
-        );
-        let text = block.to_string();
-        assert!(
-            text.contains("always @(posedge ap_clk) begin"),
-            "got: {text}"
-        );
-        assert!(text.contains("q <= d;"), "got: {text}");
-        assert!(text.contains("end"), "got: {text}");
-        block.clk = "\\clk[0]".into();
-        assert!(block
-            .to_string()
-            .contains("always @(posedge \\clk[0] ) begin"));
-    }
-
-    #[test]
-    fn case_statement() {
-        let block = AlwaysBlock::posedge(
-            "clk",
-            vec![Statement::Case {
-                expr: Expr::ident("state"),
-                items: vec![
-                    CaseItem::new(
-                        Expr::int_const(2, 0),
-                        vec![Statement::NonblockingAssign {
-                            lhs: Expr::ident("state"),
-                            rhs: Expr::int_const(2, 1),
-                        }],
-                    ),
-                    CaseItem::new(
-                        Expr::int_const(2, 1),
-                        vec![Statement::NonblockingAssign {
-                            lhs: Expr::ident("state"),
-                            rhs: Expr::int_const(2, 2),
-                        }],
-                    ),
-                ],
-                default: vec![Statement::NonblockingAssign {
-                    lhs: Expr::ident("state"),
-                    rhs: Expr::int_const(2, 0),
-                }],
-            }],
-        );
-        let text = block.to_string();
-        assert!(text.contains("case (state)"), "got: {text}");
-        assert!(text.contains("2'd0: begin"), "got: {text}");
-        assert!(text.contains("default: begin"), "got: {text}");
-        assert!(text.contains("endcase"), "got: {text}");
     }
 }

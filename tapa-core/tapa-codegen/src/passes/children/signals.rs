@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
+use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, PortArg};
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{Direction, Port, Width};
@@ -13,8 +13,8 @@ use super::instance::{child_memory_lanes, ChildInstance, StreamSource};
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::{
-    add_wire, controllers::GlobalController, passthrough, register, AxiPipeline, ControlSource,
-    LocalControl, TaskControl, WireNames,
+    add_wire, controllers::GlobalController, passthrough, AxiPipeline, ControlSource, LocalControl,
+    TaskControl, WireNames,
 };
 use crate::rtl_state::MMapConnection;
 use crate::state::Interfaces;
@@ -139,7 +139,8 @@ impl LocalControl<'_> {
             self.instance.ports.push(PortArg::new(&input, driver));
             self.forward(Port::new(&output, Direction::Output, width))?;
             self.fsm.add_signal(Signal::new(&output, Reg, None))?;
-            self.fsm.add_always(register(&output, Expr::ident(input)));
+            self.fsm
+                .register(HANDSHAKE_CLK, &output, Expr::ident(input));
             Ok(())
         })
     }

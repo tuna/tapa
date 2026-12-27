@@ -10,7 +10,7 @@ use tapa_protocol::{
     m_axi_compact_ports, m_axi_ports, AxiChannelInfo, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
     M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
-use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
+use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::{BuilderError, VerilogModule};
@@ -316,14 +316,14 @@ pub(super) fn pad_slave_ids(
     for port in m_axi_compact_ports()
         .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
     {
-        module.add_assign(ContinuousAssign::new(
+        module.assign(
             super::bit_range(
                 Expr::ident([wire_prefix, port.suffix].concat()),
                 target_width - 1,
                 child_width,
             ),
             Expr::int_const(target_width - child_width, 0),
-        ));
+        );
     }
 }
 

@@ -22,7 +22,7 @@ use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task};
-use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
+use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
@@ -381,17 +381,6 @@ fn add_wire(
     bits: u32,
 ) -> Result<(), BuilderError> {
     module.add_signal(Signal::new(name, Wire, Width::bits(bits)))
-}
-
-/// One control pipeline stage, for local FSMs and retained scopes.
-fn register(output: &str, value: Expr) -> AlwaysBlock {
-    AlwaysBlock::posedge(
-        tapa_protocol::HANDSHAKE_CLK,
-        vec![Statement::NonblockingAssign {
-            lhs: Expr::ident(output),
-            rhs: value,
-        }],
-    )
 }
 
 /// Check the physical FIFO capacity before emitting a handshake pipeline.

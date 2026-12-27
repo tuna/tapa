@@ -9,12 +9,18 @@ use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::builder::{AlwaysBlock, ContinuousAssign, Expr, ModuleInstance};
+use crate::builder::{Expr, ModuleInstance};
 use crate::error::BuilderError;
 use crate::module::identifier;
 use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
+
+#[derive(Clone)]
+struct Assignment {
+    lhs: Expr,
+    rhs: Expr,
+}
 
 /// A parsed interface, editable body and generated logic.
 #[derive(Clone)]
@@ -26,10 +32,8 @@ pub struct MutableModule {
     preserve_syntax: bool,
     /// New instances in emission order.
     added_instances: Vec<ModuleInstance>,
-    /// New continuous assigns to append.
-    added_assigns: Vec<ContinuousAssign>,
-    /// New always blocks to append.
-    added_always: Vec<AlwaysBlock>,
+    assignments: Vec<Assignment>,
+    registers: Vec<(Expr, Assignment)>,
 }
 
 /// A port and a signal can share a name. Keep the first of each kind.
@@ -152,19 +156,23 @@ impl Declarations<'_> {
         self.module.added_instances.push(instance);
     }
 
-    /// Add a continuous assign to the body.
-    pub fn add_assign(&mut self, assign: ContinuousAssign) {
-        self.module.added_assigns.push(assign);
+    /// Drive a net or part-select continuously.
+    pub fn assign(&mut self, lhs: Expr, rhs: Expr) {
+        self.module.assignments.push(Assignment { lhs, rhs });
     }
 
-    /// Drive a complete named signal with a continuous assignment.
+    /// Drive a complete named signal continuously.
     pub fn drive(&mut self, name: impl Into<String>, value: Expr) {
-        self.add_assign(ContinuousAssign::new(Expr::ident(name), value));
+        self.assign(Expr::ident(name), value);
     }
 
-    /// Add an always block to the body.
-    pub fn add_always(&mut self, always: AlwaysBlock) {
-        self.module.added_always.push(always);
+    /// Sample `value` into `output` on each rising edge of `clock`.
+    pub fn register(&mut self, clock: &str, output: &str, value: Expr) {
+        let assignment = Assignment {
+            lhs: Expr::ident(output),
+            rhs: value,
+        };
+        self.module.registers.push((Expr::ident(clock), assignment));
     }
 }
 
@@ -190,8 +198,8 @@ impl MutableModule {
             preserve_syntax: false,
             inner: module,
             added_instances: Vec::new(),
-            added_assigns: Vec::new(),
-            added_always: Vec::new(),
+            assignments: Vec::new(),
+            registers: Vec::new(),
         }
     }
 
@@ -306,11 +314,14 @@ impl MutableModule {
             }
             let _ = writeln!(out, "{inst}");
         }
-        for assign in &self.added_assigns {
-            let _ = writeln!(out, "{assign}");
+        for Assignment { lhs, rhs } in &self.assignments {
+            let _ = writeln!(out, "assign {lhs} = {rhs};");
         }
-        for always in &self.added_always {
-            let _ = writeln!(out, "{always}");
+        for (clock, Assignment { lhs, rhs }) in &self.registers {
+            let _ = writeln!(
+                out,
+                "always @(posedge {clock}) begin\n  {lhs} <= {rhs};\nend\n"
+            );
         }
 
         let _ = writeln!(out, "endmodule //{}", self.inner.name);
@@ -767,8 +778,7 @@ wire signed [3:0] debug = sum;"#
             format!("module First(input i, output o);\nwire tmp;\n{body}endmodule\n{tail}");
         let mut mm = mutable(&source);
         assert_eq!(mm.body_text, format!("\n{body}"));
-        mm.declarations()
-            .add_assign(ContinuousAssign::new(Expr::ident("tmp"), Expr::ident("i")));
+        mm.declarations().drive("tmp", Expr::ident("i"));
         let emitted = mm.emit().unwrap();
 
         let (first, _) = emitted
@@ -793,14 +803,17 @@ wire signed [3:0] debug = sum;"#
 
     #[test]
     fn emit_folds_added_output_reg_port_declarations() {
-        let module = VerilogModule::parse("module Generated();\nendmodule").unwrap();
+        let module =
+            VerilogModule::parse("module Generated(input \\clk[0] , input d);\nendmodule").unwrap();
         let mut mm = MutableModule::from_parsed(module);
         let mut pins = mm.declarations();
         pins.add_port(Port::new("child_ap_start", Direction::Output, None))
             .unwrap();
         pins.add_signal(Signal::new("child_ap_start", Reg, None))
             .unwrap();
+        pins.register(r"\clk[0]", "child_ap_start", Expr::ident("d"));
         let emitted = mm.emit().unwrap();
+        assert!(emitted.contains("always @(posedge \\clk[0] ) begin\n  child_ap_start <= d;\nend"));
         assert!(
             emitted.contains("output reg child_ap_start"),
             "added output reg should be folded into the ANSI port:\n{emitted}"

@@ -134,10 +134,17 @@ before the compiler replaces the published RTL.
 A SLASH sweep stamps the cosimulation ports once. Each candidate borrows
 this checkpoint and its own placement to write the ZIP's `tapa.json`
 with the same serializer as the work directory.
+
 Generated Verilog expressions use `tapa_rtl::builder::Expr`. Its constructors
 preserve grouping and identifier separators. Equality compares the emitted
 source, and wide completion checks group six inputs at a time. Parsed
 parameter and range expressions use `Expression` to normalize spacing.
+
+`Declarations::drive` connects a whole net and `assign` also accepts a
+part-select. `register` samples one expression into a named output on
+a rising clock edge. The module emits instances, continuous assignments
+and clocked assignments in that order, preserving insertion order within
+each group.
 
 The RTL manifest owns the generated files for one candidate. All candidates
 share one table of Verilog sources embedded from `assets/verilog/` at build time.
