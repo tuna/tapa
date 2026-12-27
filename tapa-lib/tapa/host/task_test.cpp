@@ -158,7 +158,8 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
       << R"(","read_data":")" << data << R"("}]}}],)"
       << R"("plios":[{"index":5,"name":")" << requests
       << R"(","input":true,"element_words":1,"beat_words":2,"transfer_words":2}]})";
-  internal::frt::Instance instance(package);
+  internal::kernel_run kernel(package);
+  auto& instance = kernel.instance;
   EXPECT_EQ(std::remove(manifest.c_str()), 0);
   EXPECT_EQ(std::remove(package.c_str()), 0);
   const auto& tasks = instance.HostTasks();
@@ -175,6 +176,20 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
   EXPECT_EQ(memory.read_requests, requests);
   EXPECT_EQ(memory.read_data, data);
   EXPECT_TRUE(memory.write_requests.empty());
+
+  // A PLIO name belongs to an independent queue even for a sliced port.
+  streams<int, 2> host("host");
+  using Lane = istreams<int, 1>;
+  using Take = internal::accessor<Lane&, decltype(host)&>;
+  (void)Take::access(host);
+  auto slice = Take::access(host);
+  host[1].write(17);
+  kernel.data_ports.emplace(0, &instance.HostStreams().front());
+  using Port = internal::top_argument<const Lane&, Lane&>;
+  const auto& plio = Port::recorded(0, kernel, slice);
+  EXPECT_EQ(plio[0].get_name(), requests);
+  EXPECT_TRUE(plio[0].empty());
+  EXPECT_EQ(slice[0].read(), 17);
 }
 
 constexpr int kN = 5000;

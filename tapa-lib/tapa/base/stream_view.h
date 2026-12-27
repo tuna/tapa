@@ -142,6 +142,8 @@ class basic_streams {
   }
 
   struct channels {
+    explicit channels(uint64_t size) : refs(size) {}
+
     template <bool Infinite>
     channels(uint64_t size, queue_depth<T, Infinite> depth, const char* base,
              const char* function)

@@ -267,7 +267,6 @@ struct kernel_run : private synchronous_kernel {
 template <typename Param, typename Arg>
 struct top_argument {
   using View = std::decay_t<Param>;
-  using Object = std::decay_t<Arg>;
 
   using Input = std::conditional_t<stream_port<View>::array, View, Arg&&>;
 
@@ -293,12 +292,12 @@ struct top_argument {
   }
 
   static Param recorded(size_t index, kernel_run& kernel, Input& arg) {
-    if constexpr (is_tapa_stream<Object>::value) {
+    if constexpr (stream_port<View>::lanes != 0) {
       if (kernel.data_ports.count(index)) {
-        auto substitute = std::make_shared<Object>();
-        stream_access::queues<View>(*substitute, [&](const auto& queue) {
-          queue->set_name(kernel.data_ports.at(index++)->name);
-        });
+        auto substitute = stream_access::substitute<View>(
+            host<false>(arg), [&]() -> const auto& {
+              return kernel.data_ports.at(index++)->name;
+            });
         kernel.substitutes.push_back(substitute);
         return *substitute;
       }

@@ -169,6 +169,7 @@ template <typename T>
 class base_queue : public type_erased_queue,
                    public std::enable_shared_from_this<base_queue<T>> {
  public:
+  const uint64_t capacity;
   virtual void push(const elem_t<T>& val) = 0;
   virtual elem_t<T> pop() = 0;
   virtual elem_t<T> front() const = 0;
@@ -181,7 +182,9 @@ class base_queue : public type_erased_queue,
   Queue copy(bool reads) final;
 
  protected:
-  using type_erased_queue::type_erased_queue;
+  base_queue(const std::string& name, const std::string& log_name,
+             uint64_t depth = kStreamInfiniteDepth)
+      : type_erased_queue(name, log_name), capacity(depth) {}
 
   void observe(const elem_t<T>& elem) {
     this->maybe_log(elem);
@@ -271,7 +274,7 @@ class frt_queue : public base_queue<T>, private shared_queue_storage {
       : frt_queue(depth, name, name) {}
   frt_queue(uint64_t depth, const std::string& name,
             const std::string& log_name)
-      : base_queue<T>(name, log_name),
+      : base_queue<T>(name, log_name, depth),
         shared_queue_storage(depth, Codec::kBytes) {}
 
   ~frt_queue() override { this->check_leftover(); }
@@ -490,19 +493,38 @@ struct stream_access {
     return {task_reads, CHECK_NOTNULL(stream.queue)};
   }
 
-  // Borrow the queues of a formal port in argument order. A top-level
-  // binding may still be the concrete stream or array supplied by the host.
-  template <typename View, typename Arg, typename Fn>
-  static void queues(const Arg& arg, Fn fn) {
-    using Port = stream_port<View>;
-    auto visit = [&](const auto& stream) { fn(CHECK_NOTNULL(stream.queue)); };
-    if constexpr (Port::array) {
-      const basic_streams<typename Port::element_type>& lanes = arg;
-      for (uint64_t i = 0; i < Port::lanes; ++i)
-        visit(lanes.template at<Arg::length>(i));
+  template <typename View, typename Fn>
+  static void queues(const View& view, Fn fn) {
+    if constexpr (stream_port<View>::array) {
+      for (uint64_t i = 0; i < View::length; ++i)
+        fn(CHECK_NOTNULL(view.template at<View::length>(i).queue));
     } else {
-      visit(arg);
+      fn(CHECK_NOTNULL(view.queue));
     }
+  }
+
+  // A PLIO must never exchange data on the host ring's own queue. Give
+  // every selected lane a fresh queue of the same capacity, including
+  // when callers supply slices or directional views.
+  template <typename View, typename Fn>
+  static auto substitute(const View& view, Fn next_name) {
+    using T = typename stream_port<View>::element_type;
+    auto result = std::make_shared<View>(view);
+    auto copy = [&](const auto& lane) {
+      return std::make_shared<frt_queue<T>>(lane.queue->capacity, next_name(),
+                                            "");
+    };
+    if constexpr (stream_port<View>::array) {
+      auto slots =
+          std::make_shared<typename basic_streams<T>::channels>(View::length);
+      for (uint64_t i = 0; i < View::length; ++i)
+        slots->refs[i].queue = copy(view.template at<View::length>(i));
+      result->begin_ = 0;
+      result->channels_ = std::move(slots);
+    } else {
+      result->queue = copy(view);
+    }
+    return result;
   }
 };
 
@@ -537,14 +559,6 @@ type_erased_queue::Queue base_queue<T>::copy(bool reads) {
   (reads ? pops_ : pushes_) = copy;
   return copy;
 }
-
-// Concrete streams and arrays can provide independent queues for PLIOs.
-template <typename V>
-struct is_tapa_stream : std::false_type {};
-template <typename T, uint64_t N, uint64_t SimulationDepth>
-struct is_tapa_stream<stream<T, N, SimulationDepth>> : std::true_type {};
-template <typename T, uint64_t S, uint64_t N, uint64_t SimulationDepth>
-struct is_tapa_stream<streams<T, S, N, SimulationDepth>> : std::true_type {};
 
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.

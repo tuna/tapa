@@ -309,7 +309,9 @@ the FIFO) is in memory.
 - An [AI Engine top on a VCK5000](../howto/aie.md#on-a-vck5000) gets
   the same rings in a PL kernel TAPA builds for it. Each lane of a stream
   array gets its own ring. A `[[tapa::ring(S)]]` on the array gives every
-  lane `S` slots.
+  lane `S` slots. During hybrid cosimulation, each software-side PLIO
+  uses a separate queue with the simulation depth of its host lane,
+  including lanes supplied through a directional view or slice.
 - In `kernel.xml` the argument is a memory argument (its own `m_axi` port,
   placed by connectivity like any other), followed after every argument
   of the top by three registers per ring: the host's and the kernel's frame
