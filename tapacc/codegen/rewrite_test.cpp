@@ -246,7 +246,8 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
                     tapa::ostream<tapa::i<17>>& narrow) {
             out.write(CopyWord(in.read()));
           }
-          void Top(tapa::istream<Word>& in, tapa::ostream<Word>& out,
+          void Top(const tapa::istream<Word>& in,
+                   tapa::ostream<Word> const& out,
                    tapa::ostream<tapa::i<17>>& narrow) {
             tapa::task().invoke(Copy, in, out, narrow);
           }
@@ -265,7 +266,8 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
           }  // namespace tapa
           using Word = tapa::u<544>;
           static Word CopyWord(Word word) { return word; }
-          void Top(tapa::istream<Word>& in, tapa::ostream<Word>& out,
+          void Top(const tapa::istream<Word>& in,
+                   tapa::ostream<Word> const& out,
                    tapa::ostream<tapa::i<17>>& narrow);
         )cpp"}},
       {}, FlowTarget::kXilinxVitis);
@@ -279,8 +281,10 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
   EXPECT_THAT(header,
               HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));
   // Vendor templates must be outside the C linkage block in both files.
-  for (const auto* file : {&code, &header})
+  for (const auto* file : {&code, &header}) {
     ExpectStreamHeadersBefore(*file, "extern \"C\" {");
+    EXPECT_THAT(*file, Not(HasSubstr("const hls::stream")));
+  }
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& in"));
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<544, 0, 0, 0> >& out"));
   EXPECT_THAT(code, HasSubstr("hls::stream<qdma_axis<24, 0, 0, 0> >& narrow"));

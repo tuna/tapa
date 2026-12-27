@@ -246,8 +246,11 @@ void Backend::RewriteDeclSignature(EditSink& edits) const {
       rewrote_axis_stream = true;
     }
     if (!formal.IsArray() && !formal.ring) {
-      edits.ReplaceText(
-          param->getTypeSourceInfo()->getTypeLoc().getSourceRange(), type);
+      auto range = param->getTypeSourceInfo()->getTypeLoc().getSourceRange();
+      // A const TAPA view still binds a mutable AXIS queue. TypeLoc
+      // excludes leading qualifiers on the view.
+      if (!formal.HasBaseAddress()) range.setBegin(param->getBeginLoc());
+      edits.ReplaceText(range, type);
       if (formal.HasBaseAddress() && !port.names.front().empty())
         edits.ReplaceText(param->getLocation(), port.names.front());
       continue;
