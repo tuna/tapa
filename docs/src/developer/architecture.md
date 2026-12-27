@@ -1159,8 +1159,11 @@ assigns disjoint ranges after binding the segments.
 A resumed configuration must already have disjoint ranges on each bus.
 Both backends select the greatest base at or below the beat address,
 falling back to the first buffer below its base. Each checks the selected
-buffer's bounds. Verilator searches a sorted table. XSim tests bases in
-descending order and selects once for both halves of a masked write.
+buffer's bounds. Verilator checks at compile time that the data and
+strobe pins have enough storage for the bus. It searches a sorted table
+and clips each beat to the selected segment. Bytes outside the segment
+read as zero and writes to those bytes have no effect. XSim tests bases
+in descending order and selects once for both halves of a masked write.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
 from `tapa-protocol`. Both simulate the same 26 pins. XSim also connects
 the remaining outputs when declared, preserving their waveform names

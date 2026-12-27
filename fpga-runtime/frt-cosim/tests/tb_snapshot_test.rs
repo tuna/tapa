@@ -150,7 +150,8 @@ fn verilator_models_device_memory_as_a_flat_array_per_port() {
 fn verilator_hls_escapes_banked_mmap_names() {
     let tb = verilator(&banked_hls_spec());
     // Setup uses the conventional array spelling before Verilator emits its header.
-    tb.require("axi_bus_chan_0().capture();");
+    tb.require("service(axi_bus_chan_0());");
+    require_verilator_sample(&tb, "service_all_axi([](auto& bus) { bus.capture(); });");
     tb.require("dut->m_axi_chan_0_ARREADY");
     // Attaching the port's segment still uses the original name
     tb.require("mem_chan_0.attach(\"chan[0]\")");
@@ -359,8 +360,9 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
     cpp.require("static MemRegion mem_a(0x0000000000002000ULL);");
     cpp.require("static MemRegion mem_result(0x0000000000001000ULL);");
-    cpp.require("static MemRegion* const regions[] = {\n    &mem_result,\n    &mem_a,");
-    cpp.require("return MemRegion::lookup(regions, addr);");
+    cpp.require("static MemRegion* const regions[] = { &mem_result, &mem_a };");
+    cpp.require(r#"bind_axi<4>("a", regions,"#);
+    cpp.require("std::upper_bound(regions + 1, regions + region_count, addr,");
     let higher = sv.require("if (addr >= 64'h0000000000002000) return \"a\";");
     assert!(higher < sv.require("return \"result\";"));
     sv.require("ctrl_write(8'h10, 32'h00002000)");

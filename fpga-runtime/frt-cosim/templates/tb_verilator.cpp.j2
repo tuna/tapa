@@ -11,13 +11,10 @@
 #include <deque>
 
 extern "C" {
-void tapa_axi_read(const char* port, uint64_t addr, uint32_t width, uint8_t* out);
-void tapa_axi_write(const char* port, uint64_t addr, uint32_t width, const uint8_t* data);
 bool tapa_stream_istream_step(const char* port, bool consume, uint8_t* out);
 bool tapa_stream_try_read(const char* port, uint8_t* out);
 bool tapa_stream_try_write(const char* port, const uint8_t* data);
 bool tapa_stream_can_write(const char* port);
-bool tapa_hls_stream_ostream_step(const char* port, bool write, const uint8_t* data);
 uint8_t* tapa_axi_memory(const char* port, uint64_t* size);
 {% if control %}
 bool tapa_ctrl_request(uint8_t* out);
@@ -28,58 +25,62 @@ void tapa_ctrl_reply(const uint8_t* data);
 static V{{ spec.top_name }}* dut;
 
 {% if !buses.is_empty() %}
-// The device memory one mmap argument sees: the host's shared segment for
-// it, mapped in, so host and kernel see each other's writes as the run goes
-// (a ring's frames move during it). Arguments sharing one bus occupy
-// distinct address ranges.
-//
-// Addresses outside the range are ordinary traffic, not errors -- the last
-// full-width beat of a buffer can run past the end. Reads there yield zero and
-// writes there are dropped.
-class MemRegion {
- public:
-  explicit constexpr MemRegion(uint64_t base) : base_(base) {}
+// Map each host segment once. Host and device can both update it during
+// a run, including a ring's frames. Shared buses sort regions by base.
+struct MemRegion {
+  uint64_t base;
+  uint64_t size = 0;
+  uint8_t* data = nullptr;
 
-  template <size_t N>
-  static MemRegion& lookup(MemRegion* const (&regions)[N], uint64_t addr) {
-    // Search the boundaries between regions. The first is the fallback.
-    auto upper = std::upper_bound(
-        regions + 1, regions + N, addr,
-        [](uint64_t a, const MemRegion* r) { return a < r->base_; });
-    return **(upper - 1);
-  }
-
+  explicit constexpr MemRegion(uint64_t addr) : base(addr) {}
   void attach(const char* port) {
-    uint64_t size = 0;
-    data_ = tapa_axi_memory(port, &size);
-    size_ = data_ == nullptr ? 0 : static_cast<size_t>(size);
+    data = tapa_axi_memory(port, &size);
+    if (!data) size = 0;
   }
+};
 
-  void read(uint64_t addr, void* buf, size_t nbytes) const {
-    auto* dst = reinterpret_cast<uint8_t*>(buf);
-    for (size_t i = 0; i < nbytes; i++) {
-      // Below `base_` this wraps to a huge value, which the bound rejects.
-      const uint64_t off = addr + i - base_;
-      dst[i] = off < size_ ? data_[off] : 0;
+struct BusMemory {
+  const char* port;
+  size_t bytes;
+  MemRegion* const* regions;
+  size_t region_count;
+
+  // Select one region per beat. A final beat can extend past the host
+  // segment. Reads start with zero lanes. Writes carry a byte strobe.
+  void transfer(uint64_t addr, size_t size, void* payload, const void* strobes = nullptr) const {
+    size_t lane = addr % bytes;
+    if (size > bytes - lane) {
+      std::cerr << "Unsupported AXI transfer on " << port << ": " << size
+                << " bytes at address " << addr << " exceeds the " << bytes
+                << "-byte data bus\n";
+      std::exit(EXIT_FAILURE);
     }
-  }
-
-  void write(uint64_t addr, const void* buf, const void* strb_ptr, size_t nbytes,
-             size_t lane) {
-    auto* src = reinterpret_cast<const uint8_t*>(buf);
-    auto* strb = reinterpret_cast<const uint8_t*>(strb_ptr);
-    for (size_t i = 0; i < nbytes; i++) {
+    // The first region is the fallback below all base addresses.
+    auto upper = std::upper_bound(regions + 1, regions + region_count, addr,
+        [](uint64_t a, const MemRegion* r) { return a < r->base; });
+    const auto& region = **(upper - 1);
+    // Offsets are unsigned. A beat starting outside the segment can
+    // reach it only after skipping the distance to the base address.
+    uint64_t offset = addr - region.base;
+    if (offset >= region.size) {
+      const uint64_t skip = region.base - addr;
+      if (skip >= size || !region.size) return;
+      lane += skip;
+      size -= skip;
+      offset = 0;
+    }
+    size = std::min<uint64_t>(size, region.size - offset);
+    auto* data = static_cast<uint8_t*>(payload);
+    if (!strobes) {
+      std::memcpy(data + lane, region.data + offset, size);
+      return;
+    }
+    const auto* mask = static_cast<const uint8_t*>(strobes);
+    for (size_t i = 0; i < size; ++i) {
       const size_t byte = lane + i;
-      const uint64_t off = addr + i - base_;
-      if (off < size_ && (strb[byte / 8] & (1 << (byte % 8))))
-        data_[off] = src[byte];
+      if (mask[byte / 8] & (1u << (byte % 8))) region.data[offset + i] = data[byte];
     }
   }
-
- private:
-  uint64_t base_;
-  uint8_t* data_ = nullptr;
-  size_t size_ = 0;
 };
 
 static constexpr size_t kMaxOutstanding = {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
@@ -98,26 +99,13 @@ template <
 {% for pin in self::axi_signals() %}    class T{{ pin.suffix }}{% if !loop.last %},{% endif %}
 {% endfor %}>
 struct AxiBus {
-  const char* port;
-  size_t bus_bytes;
-  MemRegion& (*memory)(uint64_t);
+  BusMemory memory;
 {% for pin in self::axi_signals() %}  T{{ pin.suffix }}& {{ pin.suffix.trim_start_matches('_') }};
 {% endfor %}
   std::deque<AxiRequest<T_ARID>> rd_q{};
   bool rd_have_data = false;
   std::deque<AxiRequest<T_AWID>> wr_q{};
   std::deque<T_AWID> b_q{};
-
-  size_t lane(uint64_t addr, size_t bytes) const {
-    const size_t offset = addr % bus_bytes;
-    if (bytes > bus_bytes - offset) {
-      std::cerr << "Unsupported AXI transfer on " << port << ": " << bytes
-                << " bytes at address " << addr << " exceeds the " << bus_bytes
-                << "-byte data bus\n";
-      std::exit(EXIT_FAILURE);
-    }
-    return offset;
-  }
 
   void reset_pins() {
 {% for pin in self::axi_signals() %}{% if pin.direction == tapa_protocol::PortDir::Input %}    {{ pin.suffix.trim_start_matches('_') }} = {};
@@ -143,8 +131,7 @@ struct AxiBus {
     }
     if (WVALID && WREADY && !wr_q.empty()) {
       auto& w = wr_q.front();
-      const size_t offset = lane(w.addr, w.bytes);
-      memory(w.addr).write(w.addr, &WDATA, &WSTRB, w.bytes, offset);
+      memory.transfer(w.addr, w.bytes, &WDATA, &WSTRB);
       w.addr += w.bytes;
       if (WLAST) {
         b_q.push_back(w.id);
@@ -160,11 +147,10 @@ struct AxiBus {
     ARREADY = rd_q.size() < kMaxOutstanding;
     RVALID = !rd_q.empty();
     // Capture each beat once so a concurrent write cannot change stalled data.
-    if (!rd_q.empty() && !rd_have_data) {
+    if (RVALID && !rd_have_data) {
       const auto& r = rd_q.front();
-      const size_t offset = lane(r.addr, r.bytes);
       RDATA = {};
-      memory(r.addr).read(r.addr, reinterpret_cast<uint8_t*>(&RDATA) + offset, r.bytes);
+      memory.transfer(r.addr, r.bytes, &RDATA);
       RLAST = r.len == 0;
       RID = r.id;
       RRESP = 0;
@@ -173,7 +159,7 @@ struct AxiBus {
     AWREADY = wr_q.size() < kMaxOutstanding;
     WREADY = !wr_q.empty();
     BVALID = !b_q.empty();
-    if (!b_q.empty()) {
+    if (BVALID) {
       BID = b_q.front();
       BRESP = 0;
     }
@@ -182,10 +168,13 @@ struct AxiBus {
 
 // Each process creates one DUT. Bind on reset, after construction, and
 // use its pins through the last drain cycle before deleting it.
-template <class... T>
-static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
-                             MemRegion& (*memory)(uint64_t), T&... pins) {
-  return {port, bus_bytes, memory, pins...};
+template <size_t Bytes, size_t N, class... T>
+static AxiBus<T...> bind_axi(const char* port, MemRegion* const (&regions)[N], T&... pins) {
+  using Bus = AxiBus<T...>;
+  static_assert(sizeof(Bus::RDATA) >= Bytes, "AXI bus exceeds RDATA pin storage");
+  static_assert(sizeof(Bus::WDATA) >= Bytes, "AXI bus exceeds WDATA pin storage");
+  static_assert(8 * sizeof(Bus::WSTRB) >= Bytes, "AXI bus exceeds WSTRB pin storage");
+  return {BusMemory{port, Bytes, regions, N}, pins...};
 }
 
 #define TAPA_COSIM_PINS(BUS) \
@@ -195,19 +184,22 @@ static AxiBus<T...> bind_axi(const char* port, size_t bus_bytes,
 {% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
 {% endfor %}
 static auto& axi_bus_{{ arg.ident }}() {
-  static MemRegion* const regions[] = {
-{% for region in bus.regions %}    &mem_{{ region.ident }},
-{% endfor %}  };
-  static auto bus = bind_axi({{ backend.dpi_port(arg.name) }}, {{ bus.bytes }},
-      [](uint64_t addr) -> MemRegion& { return MemRegion::lookup(regions, addr); },
-{% if let Some(base) = backend.axi_prefix(arg.axi) %}      TAPA_COSIM_PINS({{ base }})
-{% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if !loop.last %},{% endif %}
-{% endfor %}{% endif %}  );
-  return bus;
+  static MemRegion* const regions[] = { {% for region in bus.regions -%}
+      &mem_{{ region.ident }}{% if !loop.last %}, {% endif %}
+  {%- endfor %} };
+  static auto bus = bind_axi<{{ bus.bytes }}>({{ backend.dpi_port(arg.name) }}, regions,
+{% if let Some(base) = backend.axi_prefix(arg.axi) %}      TAPA_COSIM_PINS({{ base }}));
+{% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if loop.last %});{% else %},{% endif %}
+{% endfor %}{% endif %}  return bus;
 }
 {% endfor %}
 #undef TAPA_COSIM_PINS
 {% endif %}
+
+template <typename Service>
+static void service_all_axi(Service{% if !buses.is_empty() %} service{% endif %}) {
+{% for bus in buses %}  service(axi_bus_{{ bus.port.ident }}());
+{% endfor %}}
 
 static bool kernel_done = false;
 {% if control %}
@@ -290,9 +282,7 @@ static void tick() {
 {% endif %}
 {% endif %}
   if (dut->ap_rst_n) {
-{% for bus in buses %}
-    axi_bus_{{ bus.port.ident }}().capture();
-{% endfor %}
+    service_all_axi([](auto& bus) { bus.capture(); });
 {% for arg in args.inputs %}
     stream_in_{{ arg.ident }}.capture({% if !hls %}dut->{{ arg.valid }} && {% endif %}dut->{{ arg.ready }});
 {% endfor %}
@@ -317,19 +307,13 @@ static void tick() {
 {% endif %}
 }
 
-static void service_all_axi() {
-{% for bus in buses %}
-  axi_bus_{{ bus.port.ident }}().drive();
-{% endfor %}
-}
-
 static void service_streams();
 {% if !hls %}
 static bool running = false;
 {% endif %}
 
 static void step() {
-  service_all_axi();
+  service_all_axi([](auto& bus) { bus.drive(); });
 {% if !hls %}
   if (running) service_streams();
   tick();
@@ -477,9 +461,7 @@ int main(int argc, char** argv) {
   dut->s_axi_control_BREADY = 0;
   dut->s_axi_control_RREADY = 0;
 {% endif %}
-{% for bus in buses %}
-  axi_bus_{{ bus.port.ident }}().reset_pins();
-{% endfor %}
+  service_all_axi([](auto& bus) { bus.reset_pins(); });
 
   for (int i = 0; i < 10; ++i) tick();
   dut->ap_rst_n = 1;
