@@ -158,6 +158,9 @@ or a symbolic link used to reach it.
 When an input occupies a generated configuration or timing path,
 `tapa link` stages those files separately. It keeps the timing hook,
 kernel clock and timing report together under `link/artifacts/`.
+The Vitis projects in `link/vitis.tmp/` and `link/vitis.tmp.package/` stay
+outside the downloaded artifacts. A link fails before running Vitis if a
+symbolic link makes an active project overlap the artifacts, reports or logs.
 
 [SLASH links](../howto/v80.md#the-flow) stage the IP, metadata and hooks
 in a private subdirectory under `link/` if their usual paths would overwrite

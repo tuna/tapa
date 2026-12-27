@@ -460,13 +460,38 @@ fn run_link(
     Ok(link)
 }
 
+/// Check physical overlap before removing old products. A project can
+/// still be absent under a symlink into the downloaded tree.
+fn check_project(job: &VitisLinkJob, temp: &Utf8Path) -> Result<()> {
+    let mut existing = temp;
+    while !existing.try_exists()? {
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let project = fs_err::canonicalize(existing)?;
+    for dir in [&job.artifacts_dir, &job.report_dir, &job.log_dir] {
+        let resolved = fs_err::canonicalize(dir)?;
+        if project.starts_with(&resolved) || (existing == temp && resolved.starts_with(&project)) {
+            return link_error(format!(
+                "Vitis project `{temp}` overlaps downloaded directory `{dir}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn package_project(job: &VitisLinkJob) -> Utf8PathBuf {
+    format!("{}.package", job.temp_dir).into()
+}
+
 fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocation {
     let aie = target.aie.as_ref();
-    let temp = format!("{}.package", job.temp_dir);
     let mut inv = invocation(job, "--package", &job.output_xclbin)
         .option("--platform", job.platform.clone())
         .arg("--save-temps")
-        .option("--temp_dir", ToolValue::path(temp));
+        .option("--temp_dir", ToolValue::path(package_project(job)));
     if job.mode == VitisLinkMode::HardwareEmulation {
         inv = aie_link::sd_package(inv, &job.work_dir);
     } else if aie.is_some() {
@@ -559,6 +584,10 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
     fs_err::create_dir_all(output_parent)?;
     fs_err::create_dir_all(&job.report_dir)?;
     fs_err::create_dir_all(&job.log_dir)?;
+    check_project(&job, &job.temp_dir)?;
+    if xsa.is_some() && job.mode != VitisLinkMode::PostRouteTiming {
+        check_project(&job, &package_project(&job))?;
+    }
     let products =
         std::iter::once(&job.output_xclbin).chain(xsa.as_ref().map(|target| &target.path));
     for path in products.clone() {
@@ -1343,6 +1372,24 @@ io_clk_ddr4_01                                                                  
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), b"not a timing report".to_vec());
         run_vitis_link(&runner, &fixture.job).expect_err("unparseable report must fail");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aliased_projects_leave_the_previous_bitstream_intact() {
+        for name in ["vitis.tmp", "vitis.tmp.package"] {
+            let mut fixture = Fixture::new();
+            fixture.job.mode = VitisLinkMode::Full;
+            fixture.job.versal = true;
+            let job = &fixture.job;
+            let temp = job.work_dir.join(name);
+            fs_err::create_dir_all(&job.artifacts_dir).unwrap();
+            std::os::unix::fs::symlink(&job.artifacts_dir, &temp).unwrap();
+            fs_err::write(&job.output_xclbin, "previous").unwrap();
+            let error = fixture.rejected("a project aliases the downloaded files");
+            assert!(error.to_string().contains(temp.as_str()));
+            assert_eq!(fs_err::read(&job.output_xclbin).unwrap(), b"previous");
+        }
     }
 
     #[test]
