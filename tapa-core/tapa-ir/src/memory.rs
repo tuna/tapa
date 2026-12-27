@@ -14,6 +14,22 @@ pub struct MemoryGeometry {
 #[error("{0}")]
 pub struct MemoryGeometryError(String);
 
+/// Both dimensions belong to one declaration. Byte layout is a separate
+/// synthesis check, after the element width is known.
+pub(crate) fn channel_error(
+    count: Option<u32>,
+    size: Option<u32>,
+) -> Option<(&'static str, &'static str)> {
+    let pair = "hmap must specify both chan_count and chan_size";
+    match (count, size) {
+        (Some(0), _) => Some(("chan_count", "hmap channel count is 0")),
+        (None, Some(_)) => Some(("chan_count", pair)),
+        (Some(_), None) => Some(("chan_size", pair)),
+        (_, Some(0)) => Some(("chan_size", "hmap channel size must be greater than zero")),
+        _ => None,
+    }
+}
+
 impl MemoryGeometry {
     /// Validate merged metadata without changing the serialized port schema.
     pub fn new(
@@ -21,16 +37,10 @@ impl MemoryGeometry {
         chan_count: Option<u32>,
         chan_size: Option<u32>,
     ) -> Result<Self, MemoryGeometryError> {
-        let channels = match (chan_count, chan_size) {
-            (Some(0), _) => return Err(MemoryGeometryError("hmap channel count is 0".into())),
-            (None, None) => None,
-            (Some(count), Some(size)) => Some((count, size)),
-            _ => {
-                return Err(MemoryGeometryError(
-                    "hmap must specify both chan_count and chan_size".into(),
-                ))
-            }
-        };
+        if let Some((_, message)) = channel_error(chan_count, chan_size) {
+            return Err(MemoryGeometryError(message.into()));
+        }
+        let channels = chan_count.zip(chan_size);
         if data_width == 0 || !data_width.is_multiple_of(8) {
             return Err(MemoryGeometryError(format!(
                 "mmap element width must be a nonzero multiple of 8 bits, got {data_width}"
@@ -38,11 +48,6 @@ impl MemoryGeometry {
         }
         if let Some((_, size)) = channels {
             let bytes = u64::from(size) * u64::from(data_width / 8);
-            if bytes == 0 {
-                return Err(MemoryGeometryError(
-                    "hmap channel size must be greater than zero".into(),
-                ));
-            }
             if !bytes.is_power_of_two() {
                 return Err(MemoryGeometryError(format!(
                     "hmap channel byte size must be a power of two: \

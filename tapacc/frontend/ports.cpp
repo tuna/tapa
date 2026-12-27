@@ -144,10 +144,15 @@ void CompletePorts(const clang::FunctionDecl* def, TaskModel& task) {
       port.width = 0;
       continue;
     }
-    if (port.IsArray()) {
-      const bool hmap = kind == TapaKind::kHmap;
-      port.channels = ArraySize(param, hmap ? "chan_count" : "channel count");
-      if (hmap) port.chan_size = GraphSizeArg(param, 2, "chan_size");
+    if (kind == TapaKind::kHmap) {
+      const auto count = GraphSizeArg(param, 1, "chan_count");
+      port.channels = count.value_or(0);
+      port.chan_size = GraphSizeArg(param, 2, "chan_size");
+      if (count == 0 || port.chan_size == 0)
+        DeclError(param, "hmap '%0' requires positive chan_count and chan_size")
+            << name;
+    } else if (port.IsArray()) {
+      port.channels = ArraySize(param, "channel count");
     } else if (IsFramesPort(kind)) {
       if (task.level != TaskLevel::kLower) {
         DeclError(param,

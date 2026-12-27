@@ -83,6 +83,9 @@ fn task_graph(ports: Vec<Port>) -> TaskGraph {
 fn port(name: &str, cat: ArgCategory, width: u32, chan_count: Option<u32>) -> Port {
     Port {
         chan_count,
+        chan_size: chan_count
+            .filter(|_| cat == ArgCategory::Mmap)
+            .map(|_| 1024),
         stream_depth: (cat.is_stream() && !cat.is_frames()).then_some(16),
         mmap_addr_width: cat.is_mmap_like().then_some(64),
         ..tasks::port(name, cat, "int", width)

@@ -58,8 +58,8 @@ struct Port {
   const TaskModel* UsedMover(bool writes) const;
   std::vector<Port> MoverPorts(bool writes) const;
 
-  // Only mmaps expand into individual graph ports. A zero-length stream
-  // array or hmap still has one graph port with a zero channel count.
+  // Only mmaps expand into individual graph ports. Even an empty stream
+  // array has one graph declaration.
   bool ExpandsInGraph() const { return kind == TapaKind::kMmaps; }
   uint32_t GraphPortCount() const { return ExpandsInGraph() ? channels : 1; }
 

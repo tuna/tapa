@@ -377,15 +377,30 @@ impl AieMovers {
 }
 
 impl Port {
-    /// A single stream and a one-lane stream array have different names.
-    pub(crate) fn check_stream_count(&self) -> Result<(), String> {
-        if self.chan_count.is_none() && self.cat.stream_element().is_some() {
-            return Err(format!(
-                "stream array `{}` requires an explicit `chan_count`",
-                self.name
-            ));
-        }
-        Ok(())
+    pub(crate) fn check_channels(&self) -> Result<(), (&'static str, String)> {
+        use ArgCategory::{Istreams, Mmap, Ostreams};
+        let (field, message) = match (self.cat, self.chan_count, self.chan_size) {
+            (Mmap, count, size) => match crate::memory::channel_error(count, size) {
+                None => return Ok(()),
+                Some(error) => error,
+            },
+            (Istreams | Ostreams, None, _) => {
+                return Err((
+                    "chan_count",
+                    format!(
+                        "stream array `{}` requires an explicit `chan_count`",
+                        self.name
+                    ),
+                ))
+            }
+            (Istreams | Ostreams, _, None) | (_, None, None) => return Ok(()),
+            (_, _, Some(_)) => ("chan_size", "only an hmap has a channel size"),
+            _ => (
+                "chan_count",
+                "only a stream array or hmap has a channel count",
+            ),
+        };
+        Err((field, format!("{message} for argument `{}`", self.name)))
     }
 
     pub(crate) fn stream_channels(&self) -> Option<u32> {
@@ -558,7 +573,7 @@ impl<'a> ControlNames<'a> {
 /// A Vitis ring's registers follow all user arguments.
 ///
 /// # Errors
-/// Stream arrays must declare their channel count. Each argument ID must
+/// Each port must declare its channel dimensions. Each argument ID must
 /// fit in 32 bits. The count can reach 2^32.
 pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result<u64, String> {
     const LIMIT: u64 = u32::MAX as u64 + 1;
@@ -573,7 +588,7 @@ pub fn checked_kernel_arg_count(ports: &[Port], target: crate::Target) -> Result
         Ok(())
     };
     for port in ports {
-        port.check_stream_count()?;
+        port.check_channels().map_err(|(_, message)| message)?;
         append(&port.name, port.kernel_arg_count())?;
     }
     if target == crate::Target::XilinxVitis {

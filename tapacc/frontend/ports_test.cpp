@@ -99,6 +99,8 @@ TEST(Ports, IntegralArgsFitIn32Bits) {
 
   for (const char* signature : {
            "void probe(tapa::hmap<char, 2, 4294967296LL> h);",
+           "void probe(tapa::hmap<char, 0, 8> h);",
+           "void probe(tapa::hmap<char, 2, 0> h);",
            "void probe(tapa::hmap<char, 2, -1> h);",
            "void probe(tapa::hmap<char, -1, 8> h);",
            "void probe(tapa::istreams<float, -1>& s);",

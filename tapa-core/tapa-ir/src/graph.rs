@@ -314,7 +314,7 @@ impl TaskGraph {
         for (index, port) in task.ports.iter().enumerate() {
             port.check_width(name, task)
                 .map_err(|e| issue(index, "width", e))?;
-            port.validate_stream_count(name, index)?;
+            port.validate_channels(name, index)?;
             port.requested_plio(name, &port.name)
                 .map_err(|e| issue(index, "aie_plio", e.0))?;
         }
@@ -591,13 +591,13 @@ impl TaskGraph {
         // Resolve array arguments with the same declarations used by validation.
         let mut lanes = None;
         self.walk_hierarchy(roots, edges, |name, task, children| {
-            let result = summarize(name, task, children)?;
             for (index, port) in task.ports.iter().enumerate() {
-                if port.cat.stream_element().is_some() {
-                    port.validate_stream_count(name, index)?;
+                port.validate_channels(name, index)?;
+                if port.stream_channels().is_some() {
                     lanes.get_or_insert_with(|| PortDeclarations::of_tasks(&self.tasks));
                 }
             }
+            let result = summarize(name, task, children)?;
             if let Some(ports) = &lanes {
                 for (arg, (source, _)) in task.stream_arguments() {
                     let binding = ports.binding(name, arg);
@@ -714,10 +714,10 @@ impl PortDeclarations<'_> {
 }
 
 impl Port {
-    fn validate_stream_count(&self, task: &str, index: usize) -> Result<(), ParseError> {
-        self.check_stream_count()
-            .map_err(|message| ParseError::Schema {
-                path: format!("tasks.{task}.ports[{index}].chan_count"),
+    fn validate_channels(&self, task: &str, index: usize) -> Result<(), ParseError> {
+        self.check_channels()
+            .map_err(|(field, message)| ParseError::Schema {
+                path: format!("tasks.{task}.ports[{index}].{field}"),
                 message,
             })
     }
@@ -1492,6 +1492,22 @@ mod tests {
             )
         };
         parse(&graph("h", 1024)).expect("an mmaps and an hmap of its shape");
+
+        // A parent count and a child size cannot combine into a new hmap.
+        let mut split = graph("h", 1024);
+        split["tasks"]["T"]["ports"][2]["chan_size"] = Value::Null;
+        split["tasks"]["Mid"]["ports"][2]["chan_count"] = Value::Null;
+        reject(
+            &split,
+            "tasks.Mid.ports[2].chan_count",
+            "both chan_count and chan_size",
+        );
+        split["tasks"]["Mid"]["ports"][2] = mmap("g");
+        reject(
+            &split,
+            "tasks.T.ports[2].chan_size",
+            "both chan_count and chan_size",
+        );
         let mut mismatch = graph("h", 1024);
         mismatch["tasks"]["T"]["ports"][0]["width"] = json!(64);
         for cat in ["mmap", "async_mmap"] {

@@ -41,22 +41,10 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
         let width = port.width;
         let kind = match port.cat {
             ArgCategory::Scalar => ArgKind::Scalar { width },
-            ArgCategory::Mmap | ArgCategory::AsyncMmap => {
-                if port.chan_count == Some(0) {
-                    return Err(CosimError::Metadata(format!(
-                        "hmap channel count is 0 for argument '{}'",
-                        rtl_array_name(&port.name)
-                    )));
-                }
-                ArgKind::Mmap {
-                    data_width: width,
-                    addr_width: required_cosim_metadata(
-                        port.mmap_addr_width,
-                        port,
-                        "mmap_addr_width",
-                    )?,
-                }
-            }
+            ArgCategory::Mmap | ArgCategory::AsyncMmap => ArgKind::Mmap {
+                data_width: width,
+                addr_width: required_cosim_metadata(port.mmap_addr_width, port, "mmap_addr_width")?,
+            },
             ArgCategory::Istream
             | ArgCategory::Ostream
             | ArgCategory::Istreams

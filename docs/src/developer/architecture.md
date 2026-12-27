@@ -489,7 +489,9 @@ Every `istreams` and `ostreams` declaration carries `chan_count` in
 the graph, including an array of one channel. That channel keeps its
 index in both graph bindings and kernel argument names. An empty
 array has no bindings, PL shell parameters or kernel argument IDs.
-A single `istream` or `ostream` is a distinct declaration.
+A single `istream` or `ostream` is a distinct declaration. An hmap is
+a `mmap` port with a positive `chan_count` and `chan_size` on the same
+declaration. Other ports carry neither dimension.
 
 For `xilinx-vitis` builds with `--platform`, synthesis records
 `flow.versal` from the same hardware archive as the part and clock.
