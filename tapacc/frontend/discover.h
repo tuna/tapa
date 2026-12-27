@@ -9,6 +9,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace tapa::cc {
@@ -57,6 +58,12 @@ struct SourceFunction {
   // The first control or unevaluated context enclosing an invoke.
   clang::SourceLocation invalid_chain;
   bool hidden = false;
+
+  // Indirect calls remain available for diagnostics but have no graph edge.
+  auto DirectCalls() const {
+    return llvm::make_filter_range(
+        calls, [](const Call& call) { return call.callee; });
+  }
 
   // Prefer the definition over a forward declaration. Return true once,
   // when its invoke chain is ready for discovery.

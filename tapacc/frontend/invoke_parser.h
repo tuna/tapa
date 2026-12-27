@@ -101,7 +101,6 @@ struct InvokeArguments {
     return step == other.step && repeat == other.repeat && name == other.name &&
            name_error == other.name_error && ports == other.ports;
   }
-  void IncludeSequences(const InvokeArguments& other);
 };
 
 struct SourceFunction;

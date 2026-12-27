@@ -349,14 +349,18 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
 
 // Equivalent signatures can spell different progressions that yield the
 // same bits after conversion. Check these only for lanes we actually emit.
-void InvokeArguments::IncludeSequences(const InvokeArguments& other) {
-  for (auto [a, b] : llvm::zip(ports, other.ports)) {
+bool ProgramBuilder::InvokeEdge::Merge(const Function* task,
+                                       const InvokeArguments& other) {
+  if (&callee != task || !(args == other)) return false;
+  using Constant = InvokeArguments::Constant;
+  for (auto [a, b] : llvm::zip(args.ports, other.ports)) {
     auto* value = std::get_if<Constant>(&a);
     if (!value || value->sequences.empty()) continue;
     for (const auto& seq : std::get<Constant>(b).sequences)
       if (!llvm::is_contained(value->sequences, seq))
         value->sequences.push_back(seq);
   }
+  return true;
 }
 
 namespace {
@@ -806,24 +810,21 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
         return llvm::isa<clang::DeclStmt>(stmt);
       });
 
-  // Ignore indirect calls here, diagnosed in every TU before replay.
   // Arguments may shift across TUs, but the owner's own arity must agree.
   bool complete = source.invalid_chain.isInvalid();
   auto next = edges.begin();
   InvokeArguments::Positions positions;
-  for (const auto& call : source.calls) {
+  for (const auto& call : source.DirectCalls()) {
     if (!complete || uc.HasFatalError()) break;
-    if (!call.callee) continue;
     InvokeArguments::Operands operands;
     InvokeArguments args(call.invoke, source.decl, call.callee, positions,
                          argument_names_, &operands);
-    if (next == edges.end() || &next->callee != tu.Lookup(call.callee).task ||
-        next->arity != call.invoke->getNumArgs() || !(next->args == args)) {
+    if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
+        !next->Merge(tu.Lookup(call.callee).task, args)) {
       complete = false;
       break;
     }
     auto& edge = *next++;
-    edge.args.IncludeSequences(args);
     const auto& child = edge.callee;
     BindInvocation(uc, call, edge.args, operands, child,
                    task.issues_calls && child.returns &&

@@ -97,19 +97,11 @@ ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
       fqn(decl->getQualifiedNameAsString()),
       internal(!IsExternalFreeFunction(decl)) {}
 
-ProgramBuilder::Callees ProgramBuilder::InvokeNames(
-    const std::vector<InvokeEdge>& invokes) {
-  Callees names;
-  names.reserve(invokes.size());
-  for (const auto& edge : invokes) names.push_back(edge.callee.plain_name);
-  return names;
-}
-
 void ProgramBuilder::IndexDefinition(TuIndex& tu,
                                      const TuIndex::Binding& source,
-                                     std::vector<InvokeEdge> invokes) {
+                                     bool changed_graph) {
   const auto* def = source.decl;
-  auto& owner = tu.Bind(def);
+  auto& owner = *source.task;
   const bool first = !owner.tu;
   auto loc = PresumedLocString(tu.ctx, def->getLocation());
   auto site = DefinitionSite(def);
@@ -158,22 +150,21 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
     const bool changed_level = owner.level != level;
     const bool changed_site = !implicit && owner.site != site;
     std::optional<Callees> callees;
-    if (!changed_signature && !changed_level && owner.invokes != invokes)
-      callees = InvokeNames(invokes);
-    if (changed_signature || changed_level || changed_site || callees) {
+    if (changed_graph && !changed_signature && !changed_level) {
+      auto& names = callees.emplace();
+      names.reserve(source.calls.size());
+      for (const auto& call : source.DirectCalls())
+        names.push_back(tu.Lookup(call.callee).task->plain_name);
+    }
+    if (changed_signature || changed_level || changed_site || callees)
       differences_.emplace(
           owner, Difference{std::move(name), loc + " (" + tu.unit.file + ")",
                             changed_signature, changed_level, changed_site,
                             std::move(callees)});
-    } else {
-      for (auto [a, b] : llvm::zip(owner.invokes, invokes))
-        a.args.IncludeSequences(b.args);
-    }
     return;
   }
 
   owner.tu = &tu.unit;
-  owner.invokes = std::move(invokes);
   owner.loc = std::move(loc);
   owner.site = std::move(site);
   owner.level = level;
@@ -246,28 +237,37 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     auto& source = Get(func).second;
     if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
     if (!source.Bind(func)) continue;
-    std::vector<InvokeEdge> invokes;
-    if (index_) invokes.reserve(source.calls.size());
-    InvokeArguments::Positions positions;
-    // A mapping can re-enable a source-ignored upper, including a template
-    // that instantiates another task.
-    for (const auto& [invoke, callee] : source.calls) {
-      if (!callee) continue;
+    // A target override can re-enable a source-ignored upper. Discover
+    // every callee before binding the caller, even if they share a symbol.
+    for (const auto& [invoke, callee] : source.DirectCalls()) {
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
         file_funcs.push_back(callee);
-      if (!index_) continue;
-      invokes.push_back(
-          {Bind(callee),
-           PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
-           invoke->getNumArgs(),
-           InvokeArguments(invoke, func, callee, positions,
-                           builder_.argument_names_)});
-      const auto& edge = invokes.back();
-      if (single && edge.args.step < 0 && edge.args.Count())
-        detached.insert(&edge.callee);
+      if (index_) Bind(callee);
     }
-    if (index_) builder_.IndexDefinition(*this, source, std::move(invokes));
+    if (!index_) continue;
+    auto& owner = Bind(func);
+    auto& edges = owner.invokes;
+    if (!owner.tu) edges.reserve(source.calls.size());
+    InvokeArguments::Positions positions;
+    bool changed = false;
+    size_t ordinal = 0;
+    for (const auto& [invoke, callee] : source.DirectCalls()) {
+      auto& child = *Lookup(callee).task;
+      InvokeArguments args(invoke, func, callee, positions,
+                           builder_.argument_names_);
+      if (single && args.step < 0 && args.Count()) detached.insert(&child);
+      if (!owner.tu) {
+        edges.push_back(
+            {child, PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
+             invoke->getNumArgs(), std::move(args)});
+      } else if (!changed) {
+        changed =
+            ordinal >= edges.size() || !edges[ordinal].Merge(&child, args);
+      }
+      ++ordinal;
+    }
+    builder_.IndexDefinition(*this, source, changed || ordinal != edges.size());
   }
   file_funcs.resize(written);
 
@@ -567,15 +567,19 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
                   other.where + " and " + first.Where() +
                   "; a task sighted in several translation "
                   "units must be identical in each");
-    if (!ignored && other.callees)
+    if (!ignored && other.callees) {
+      Callees names;
+      names.reserve(first.invokes.size());
+      for (const auto& edge : first.invokes)
+        names.push_back(edge.callee.plain_name);
       return Fail("task '" + first.name +
                   "' builds a different task graph in two "
                   "translation units: " +
                   other.where + " invokes " + invoke_list(*other.callees) +
-                  " but " + first.Where() + " invokes " +
-                  invoke_list(InvokeNames(first.invokes)) +
+                  " but " + first.Where() + " invokes " + invoke_list(names) +
                   "; each invoke must agree on its callee, mode, lane count, "
                   "name and port bindings, including FIFO counts and depths");
+    }
   }
 
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must

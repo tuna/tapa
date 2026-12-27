@@ -112,9 +112,7 @@ class ProgramBuilder {
     unsigned arity;  // Owner's C++ argument count, including host-only args.
     InvokeArguments args;
 
-    bool operator==(const InvokeEdge& other) const {
-      return &callee == &other.callee && args == other.args;
-    }
+    bool Merge(const Function* task, const InvokeArguments& other);
   };
 
   struct TranslationUnit {
@@ -244,11 +242,10 @@ class ProgramBuilder {
   };
 
   using Callees = std::vector<std::string_view>;
-  static Callees InvokeNames(const std::vector<InvokeEdge>& invokes);
   static std::string CanonicalSignature(const clang::FunctionDecl* func);
   void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
   void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source,
-                       std::vector<InvokeEdge> invokes);
+                       bool changed_graph);
   void BindGuards(Function& task);
   // Bind signatures only to declarations visible in this translation unit.
   void BindTasks(TuIndex& tu);
