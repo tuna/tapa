@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use tapa_xilinx::RemoteConfig;
+use tapa_xilinx::{absolute_path, RemoteConfig};
 
 use crate::globals::GlobalArgs;
 
 #[derive(Debug)]
 pub struct CliContext {
+    /// Store an absolute path so a remote tool can relocate even a
+    /// work directory that the first step has yet to create.
     pub work_dir: PathBuf,
     /// Resolved remote config (`~/.taparc` + CLI overrides). `None`
     /// means the run is purely local.
@@ -17,7 +19,7 @@ pub struct CliContext {
 impl CliContext {
     pub fn from_globals(globals: &GlobalArgs) -> Self {
         Self {
-            work_dir: absolutize_for_storage(&globals.work_dir),
+            work_dir: absolute_path(&globals.work_dir),
             remote_config: None,
         }
     }
@@ -38,26 +40,7 @@ impl CliContext {
 
     pub fn switch_work_dir(&mut self, path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)?;
-        self.work_dir = absolutize_for_storage(path);
+        self.work_dir = absolute_path(path);
         Ok(())
     }
-}
-
-/// Normalize a user-supplied `--work-dir` into an absolute path at
-/// storage time. The remote transport rewrites absolute local paths
-/// into the remote rootfs; a relative `./work.out` would sneak
-/// through unrewritten, leaving the remote command looking for
-/// `work.out/cpp/Foo.cpp` in its temporary cwd and failing.
-///
-/// Non-existent paths still get a plain `current_dir().join(...)` —
-/// `canonicalize` would fail before the first step creates the
-/// directory.
-fn absolutize_for_storage(path: &std::path::Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    let joined = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(path);
-    std::fs::canonicalize(&joined).unwrap_or(joined)
 }

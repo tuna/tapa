@@ -2,7 +2,7 @@
 
 use camino::Utf8PathBuf;
 use std::io::{Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zip::read::{ArchiveOffset, Config, ZipArchive};
 
 /// Open a platform or kernel archive. Ordinary ZIPs begin at byte zero,
@@ -91,17 +91,21 @@ pub fn utf8(path: impl Into<std::path::PathBuf>) -> Utf8PathBuf {
         .unwrap_or_else(|p| p.to_string_lossy().into_owned().into())
 }
 
-/// Absolute form of `p`: already-absolute paths pass through; relative
-/// paths are joined onto the current directory and canonicalized when
-/// they exist (a not-yet-created target keeps the plain joined form).
-pub fn absolutize(p: impl AsRef<camino::Utf8Path>) -> Utf8PathBuf {
-    let p = p.as_ref();
-    if p.is_absolute() {
-        return p.to_path_buf();
+/// Keep absolute paths as written. Resolve relative paths from the
+/// caller's directory and follow links when the target already exists.
+pub fn absolute_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_owned();
     }
     let joined = std::env::current_dir()
-        .map_or_else(|_| Utf8PathBuf::from(".").join(p), |cwd| utf8(cwd).join(p));
-    std::fs::canonicalize(&joined).map(utf8).unwrap_or(joined)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(path);
+    joined.canonicalize().unwrap_or(joined)
+}
+
+/// Resolve the native path before converting it for the toolchain.
+pub fn absolutize(path: impl AsRef<camino::Utf8Path>) -> Utf8PathBuf {
+    utf8(absolute_path(path.as_ref().as_std_path()))
 }
 
 /// Overlay `src` onto `dest`. Returns `true` if `dest` already existed
