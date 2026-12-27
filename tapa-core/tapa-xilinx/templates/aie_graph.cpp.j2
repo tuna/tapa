@@ -105,7 +105,7 @@ class TapaAieGraph : public adf::graph {
 TapaAieGraph {{ graph }};
 
 #if defined(__AIESIM__) || defined(__X86SIM__)
-{%- if let Some(main) = options.sim.as_ref() %}
+{%- if let Some(cycles) = options.sim_cycles %}
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -253,7 +253,7 @@ int main() {
 {%- endfor %}
 {%- if run_forever %}
   {{ graph }}.run();
-  {{ graph }}.wait({{ main.cycles }});
+  {{ graph }}.wait({{ cycles }});
 {%- else if !transfer %}
   {{ graph }}.run(1);
 {%- else %}

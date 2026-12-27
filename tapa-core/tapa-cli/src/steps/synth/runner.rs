@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn aie_wrappers_keep_rewritten_sources_distinct_from_build_outputs() {
         use crate::aie::{compile_job, prepare};
-        use tapa_xilinx::tools::aie::{graph::SimMain, AieDevice, AieTarget};
+        use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
@@ -394,8 +394,7 @@ mod tests {
             let device = AieDevice::Part(AIE_PART.into());
             let target = crate::util::utf8(target);
             let mut job = compile_job(target, AieTarget::X86sim, device, None);
-            let sim = Some(SimMain::default());
-            prepare(&work, graph, &partition, &[], &mut job, sim)
+            prepare(&work, graph, &partition, &[], &mut job, Some(0))
         };
         for src in ["graph.cpp", "Add_0.cc", "kernels/Add_0.cc"] {
             build(src, &output).unwrap();

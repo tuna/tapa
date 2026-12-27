@@ -12,7 +12,7 @@ use std::path::Path;
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::aie::package::{HostStream, ScalarArg, TopArguments};
 use tapa_ir::{AiePartition, AieStreamKind, ClockPeriod, Graph, TopFrames};
-use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource, SimMain};
+use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource};
 use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
 
 use crate::error::{CliError, Result};
@@ -209,7 +209,7 @@ pub fn prepare(
     partition: &AiePartition,
     args: &[(u32, &tapa_ir::Port)],
     job: &mut AieCompileJob,
-    sim: Option<SimMain>,
+    sim_cycles: Option<u64>,
 ) -> Result<Vec<ScalarArg>> {
     let tree = crate::util::utf8(work_dir.join(crate::tapacc::REWRITTEN_DIR));
     let mut sources = kernel_sources(&tree, graph, partition)?;
@@ -236,10 +236,10 @@ pub fn prepare(
             .collect(),
         plio_mhz: job.pl_freq_mhz,
         pl_control: job.pl_control,
-        sim,
+        sim_cycles,
     };
     let sources = render_graph(partition, &options)?;
-    write_graph_files(&job.graph_dir, &sources.files, options.sim.is_some())?;
+    write_graph_files(&job.graph_dir, &sources.files, sim_cycles.is_some())?;
     drop(sources.files);
 
     // Kernels compile the rewritten tree with the AI Engine target of

@@ -50,16 +50,6 @@ pub struct KernelSource {
     pub defines: Vec<String>,
 }
 
-/// The simulator entry point of a graph built for x86sim or aiesim. It
-/// reads the runtime parameters from `rtp.txt` in the directory the
-/// simulator runs in: one line per [`GraphSources::runtime_parameters`] entry,
-/// in order, holding the value's bits as a decimal 64-bit integer.
-#[derive(Debug, Clone, Default)]
-pub struct SimMain {
-    /// Cycles a run-forever graph runs before the host ends it.
-    pub cycles: u64,
-}
-
 /// Inputs of [`render_graph`] beyond the partition.
 #[derive(Debug, Clone, Default)]
 pub struct GraphOptions {
@@ -72,15 +62,17 @@ pub struct GraphOptions {
     pub plio_mhz: Option<f64>,
     /// Drive graph control through a PLIO and per-kernel packet controllers.
     pub pl_control: bool,
-    /// The simulator `main` that writes the runtime parameters and runs the
-    /// graph; without it, `main` only initializes and ends the graph.
-    pub sim: Option<SimMain>,
+    /// Generate the simulator `main` for x86sim or aiesim. A run-forever graph
+    /// runs this many cycles. With `None`, `main` only initializes and ends the graph.
+    pub sim_cycles: Option<u64>,
 }
 
 /// The generated files and the host arguments their entry point reads.
 #[derive(Debug)]
 pub struct GraphSources {
     pub files: BTreeMap<String, String>,
+    /// The simulator reads `rtp.txt` in this order, one decimal 64-bit
+    /// bit pattern per line.
     pub runtime_parameters: Vec<ScalarArg>,
 }
 
@@ -550,7 +542,7 @@ impl AdfGraph<'_> {
                  of the PL kernel"
             )));
         };
-        if self.options.sim.is_some() {
+        if self.options.sim_cycles.is_some() {
             self.runtime_parameters.push(ScalarArg {
                 index,
                 name: arg.to_owned(),
@@ -792,7 +784,7 @@ mod tests {
         );
     }
 
-    fn graph_options(sim: Option<SimMain>, pl_control: bool) -> GraphOptions {
+    fn graph_options(sim_cycles: Option<u64>, pl_control: bool) -> GraphOptions {
         GraphOptions {
             sources: BTreeMap::from([
                 ("Fan".into(), source("Fan")),
@@ -801,16 +793,16 @@ mod tests {
             rtp_args: BTreeMap::from([("n".into(), 3)]),
             plio_mhz: Some(312.5),
             pl_control,
-            sim,
+            sim_cycles,
         }
     }
 
     fn render_with_control(
         partition: &AiePartition,
-        sim: Option<SimMain>,
+        sim_cycles: Option<u64>,
         pl_control: bool,
     ) -> GraphSources {
-        render_graph(partition, &graph_options(sim, pl_control)).expect("render")
+        render_graph(partition, &graph_options(sim_cycles, pl_control)).expect("render")
     }
 
     #[test]
@@ -845,8 +837,8 @@ mod tests {
         );
     }
 
-    fn render(sim: Option<SimMain>) -> GraphSources {
-        render_with_control(&partition(), sim, false)
+    fn render(sim_cycles: Option<u64>) -> GraphSources {
+        render_with_control(&partition(), sim_cycles, false)
     }
 
     #[test]
@@ -991,14 +983,14 @@ mod tests {
                 width,
                 value: ArgSource::Name("n".into()),
             };
-            render_with_control(&part, Some(SimMain::default()), false).files
+            render_with_control(&part, Some(0), false).files
         };
         assert_eq!(render(1), render(8));
     }
 
     #[test]
     fn simulator_main_reads_every_runtime_parameter_at_run_time() {
-        let sources = render(Some(SimMain { cycles: 0 }));
+        let sources = render(Some(0));
         let graph = &sources.files["graph.cpp"];
         assert!(graph.contains(
             "static T tapa_scalar(std::istream& rtp) {\n  \
@@ -1016,7 +1008,7 @@ mod tests {
         let err = render_graph(
             &partition(),
             &GraphOptions {
-                sim: Some(SimMain::default()),
+                sim_cycles: Some(0),
                 ..GraphOptions::default()
             },
         )
@@ -1057,7 +1049,7 @@ mod tests {
     #[test]
     fn a_gmio_feeds_a_frame_buffer_and_its_writer_reports_and_drains_the_frames() {
         let (mut partition, mut options) = frame_pass();
-        options.sim = Some(SimMain::default());
+        options.sim_cycles = Some(0);
         let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
@@ -1167,7 +1159,7 @@ mod tests {
         for name in ["B_n", "B_n_2"] {
             part.kernels[0].ports.push(port(name, scalar.clone()));
         }
-        let sources = render_with_control(&part, Some(SimMain::default()), false);
+        let sources = render_with_control(&part, Some(0), false);
         let graph = &sources.files["graph.cpp"];
         for (suffix, input) in [("", "A.in[1]"), ("_2", "A.in[2]"), ("_3", "A_B.in[2]")] {
             let name = format!("rtp_3_A_B_n{suffix}");

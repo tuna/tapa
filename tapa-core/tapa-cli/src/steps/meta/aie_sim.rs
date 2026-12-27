@@ -12,7 +12,6 @@ use std::path::Path;
 
 use tapa_ir::aie::package::{AieSimulation, Manifest, MANIFEST};
 use tapa_ir::{AiePartition, Graph};
-use tapa_xilinx::tools::aie::graph::SimMain;
 use tapa_xilinx::tools::aie::{AieDevice, AieTarget};
 
 use crate::aie::{compile_job, device, host_streams, kernel_args, prepare, BUILD_MARKER};
@@ -78,9 +77,7 @@ pub fn package(
         &partition,
         &args,
         &mut job,
-        Some(SimMain {
-            cycles: RUN_FOREVER_CYCLES,
-        }),
+        Some(RUN_FOREVER_CYCLES),
     )?;
     ctx.with_tool_runner(|runner| -> Result<()> {
         Ok(tapa_xilinx::tools::aie::compile(runner, &job)?)
