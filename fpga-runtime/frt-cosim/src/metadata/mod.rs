@@ -218,10 +218,20 @@ impl KernelSpec {
     }
 
     /// HLS exposes memory controls as direct pins, Vitis as registers.
-    /// Both reserve the same scalar and stream names before generating
-    /// addresses. Extra ring registers never end with an address suffix.
+    /// Reserve the scalar and stream parameters of each generated signature.
+    /// Extra ring registers never end with an address suffix.
     pub(crate) fn control_args(&self) -> impl Iterator<Item = (&ArgSpec, Cow<'_, str>)> {
-        let names = ControlNames::new(unchanged_args(&self.args).map(|arg| arg.name.as_str()));
+        let names = ControlNames::new(unchanged_args(&self.args).map(|arg| {
+            let name = arg.name.as_str();
+            // A direct HLS control competes with the source parameter, before
+            // the stream becomes a single `_s` FIFO or a numbered lane.
+            if self.mode != Mode::Hls || !matches!(arg.kind, ArgKind::Stream { .. }) {
+                return name;
+            }
+            name.rsplit_once('_')
+                .filter(|(_, lane)| *lane == "s" || tapa_ir::port::channel_index(lane).is_some())
+                .map_or(name, |(base, _)| base)
+        }));
         self.args.iter().map(move |arg| {
             let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
                 Cow::Owned(names.offset(&arg.name))
@@ -237,7 +247,7 @@ impl KernelSpec {
         self.host_tasks = state.host_tasks;
         let rings = state.graph.rings();
         if self.mode == Mode::Vitis && !rings.is_empty() {
-            let controls = state.graph.tasks[&state.graph.top].control_names();
+            let controls = state.graph.tasks[&state.graph.top].control_names(state.graph.target);
             let args = args_by_name(
                 self.args
                     .iter()

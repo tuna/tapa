@@ -164,6 +164,36 @@ fn hls_memory_signals_follow_the_top_task_level() {
     }
 }
 
+#[test]
+fn hls_address_skips_source_stream_names_before_fifo_expansion() {
+    let mut graph = task_graph(vec![
+        port("data", ArgCategory::Mmap, 32, None),
+        port("data_offset", ArgCategory::Istream, 32, None),
+        port("data_offset_tapa", ArgCategory::Istreams, 32, Some(1)),
+    ]);
+    graph.tasks.get_mut("vadd").unwrap().level = TaskLevel::Upper;
+    let mut spec = spec_from_task_graph(&graph).unwrap();
+    let rtl = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        rtl.path(),
+        "module vadd(
+        input [63:0] data_offset_tapa_tapa, output [63:0] m_axi_data_ARADDR,
+        input [32:0] data_offset_s_dout, data_offset_tapa_0_dout,
+        input data_offset_s_empty_n, data_offset_tapa_0_empty_n,
+        output data_offset_s_read, data_offset_tapa_0_read); endmodule",
+    )
+    .unwrap();
+    spec.verilog_files.push(rtl.path().to_owned());
+    let mut ctx = CosimContext::default();
+    ctx.base_addresses.insert("data".into(), 0x1234);
+    assert!(verilator::render_tb(&spec, &ctx)
+        .unwrap()
+        .contains("dut->data_offset_tapa_tapa = 0x0000000000001234ULL;"));
+    assert!(xsim::render_tb(&spec, &ctx)
+        .unwrap()
+        .contains(".data_offset_tapa_tapa(64'h0000000000001234)"));
+}
+
 /// Every packed port must carry the cosim metadata that determines its
 /// kernel argument shape. Silently substituting defaults would bind an old
 /// archive against an interface its metadata does not describe.

@@ -19,8 +19,12 @@ use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget, Target};
 use crate::error::CodegenError;
 use crate::rtl_state::TopologyWithRtl;
 
-fn uses_axis(graph: &Design, task: &str) -> bool {
-    task == graph.top && matches!(graph.target, Target::XilinxVitis | Target::XilinxSlash)
+fn task_target(graph: &Design, task: &str) -> Target {
+    if task == graph.top {
+        graph.target
+    } else {
+        Target::XilinxHls
+    }
 }
 
 fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
@@ -54,7 +58,7 @@ pub fn render_rtl(
                     .map_err(CodegenError::InvalidMmapConnection)?;
                 continue;
             }
-            let width = if uses_axis(graph, name) && port.ring.is_none() {
+            let width = if task_target(graph, name) != Target::XilinxHls && port.ring.is_none() {
                 tapa_protocol::axis_data_width(port.width)
             } else {
                 tapa_protocol::stream_data_wire_width(port.width)
@@ -84,7 +88,7 @@ pub fn render_rtl(
                 .map(|p| u64::from(p.kernel_arg_count()))
                 .sum();
             if addresses > 0 && addresses <= module.ports.len() as u64 {
-                let controls = task.control_names();
+                let controls = task.control_names(task_target(graph, name));
                 signatures.insert(name.as_str(), state::control_inputs(task, &controls));
             }
         }

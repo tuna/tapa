@@ -171,12 +171,11 @@ pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(St
 /// HLS gave them in the control slave `control_s_axi` (its Verilog).
 pub(super) fn ring_register_ports(
     rings: &[tapa_ir::Ring],
-    ports: &[Port],
+    controls: &ControlNames<'_>,
     args: &[KernelXmlPort],
     slave: &str,
     control_s_axi: &str,
 ) -> Result<Vec<KernelXmlPort>, String> {
-    let controls = ControlNames::of_ports(ports);
     let registers: Vec<_> = rings
         .iter()
         .flat_map(|r| controls.ring_registers(&r.port))
@@ -228,13 +227,17 @@ mod tests {
         ports: &[Port],
         bases: &BTreeMap<&str, Option<u32>>,
     ) -> Vec<KernelXmlPort> {
-        build_kernel_xml_ports(target, ports, &ControlNames::of_ports(ports), bases)
+        build_kernel_xml_ports(target, ports, &ControlNames::of_ports(ports, target), bases)
     }
 
     #[test]
     fn ring_counter_skips_a_case_colliding_scalar_in_the_control_slave() {
         let ports = [
             port("Q_host_frames", ArgCategory::Scalar, "int", 32),
+            Port {
+                chan_count: Some(2),
+                ..port("q_ring_shape", ArgCategory::Istreams, "int", 32)
+            },
             Port {
                 ring: Some(4),
                 ..port("q", ArgCategory::Istream, "int", 32)
@@ -259,8 +262,9 @@ mod tests {
             ADDR_Q_RING_SHAPE_DATA_0    = 6'h34;
             endmodule";
         let rings = [ring];
+        let controls = ControlNames::of_ports(&ports, Target::XilinxVitis);
         let registers =
-            |slave| ring_register_ports(&rings, &ports, &args, "Top_control_s_axi", slave);
+            |slave| ring_register_ports(&rings, &controls, &args, "Top_control_s_axi", slave);
         let unresolved = slave.replace("6'h24", "6'h20 + STEP");
         assert!(registers(&unresolved)
             .unwrap_err()

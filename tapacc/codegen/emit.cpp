@@ -156,11 +156,11 @@ std::vector<PortContext> ProjectPorts(const TaskDecl& task,
     }
     return base;
   };
-  // An offset replaces its address in C++, but that address is still a
-  // kernel argument in XML. AXIS names must avoid both kinds of names.
+  // Controls compete only with parameters that remain in the signature.
+  // AXIS lanes must also avoid address and array names in the source.
   const auto claim = [&](std::string name, bool axis = false) {
     while (const auto* param = declared.lookup(name)) {
-      if (!axis && param->HasBaseAddress()) break;
+      if (!axis && expands(*param)) break;
       name += "_tapa";
     }
     return name;

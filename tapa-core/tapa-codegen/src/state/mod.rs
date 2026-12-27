@@ -135,7 +135,12 @@ impl<'a> ModulePorts<'a> {
                 ),
                 None => module.hls_pins(task),
             },
-            controls: task.map(tapa_ir::Task::control_names).unwrap_or_default(),
+            controls: task
+                .zip(source)
+                .map(|(t, (name, interfaces))| {
+                    t.control_names(crate::task_target(interfaces.design, name))
+                })
+                .unwrap_or_default(),
             async_fifos: OnceCell::new(),
             task,
             declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),

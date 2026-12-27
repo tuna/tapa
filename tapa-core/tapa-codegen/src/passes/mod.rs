@@ -102,7 +102,7 @@ fn plan_children<'a>(
     let mut wires = WireNames {
         top,
         floorplan: interfaces.floorplan.filter(|_| top),
-        axis: crate::uses_axis(graph, task_name),
+        axis: crate::task_target(graph, task_name) != tapa_ir::Target::XilinxHls,
         ..WireNames::default()
     };
     assign_wire_names(&mut wires, task, source, &instances, &bindings, rings);

@@ -730,8 +730,9 @@ void Forward(tapa::async_mmap<int>& addr) { tapa::task().invoke(Leaf, addr); }
 TEST(Rewrite, GeneratedControlsPreserveExistingParameterNames) {
   const auto run = Analyze("controls", R"tapa(
 void Leaf(tapa::mmap<int> m, [[tapa::frame(4)]] tapa::istream<int>& in) {}
-void Top(tapa::mmap<int> a, int a_offset, int, tapa::istream<int>&, int);
+void Top(tapa::mmap<int> a, int a_offset, int, tapa::istreams<int, 1>&, tapa::istream<int>&, int);
 void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset_tapa,
+         tapa::istreams<int, 1>& q_ring_shape,
          tapa::istream<int>& q, int q_kernel_frames) {
   tapa::task().invoke(Leaf, mem, q);
 }
@@ -741,6 +742,7 @@ void Top([[tapa::aggregate]] tapa::mmap<int> mem, int mem_offset, int mem_offset
   const auto& code = run.files.at("controls.cpp");
   EXPECT_THAT(code,
               HasSubstr("void Top(uint64_t a_offset_tapa, int a_offset, int, "
+                        "hls::stream<qdma_axis<32, 0, 0, 0> >&, "
                         "uint64_t, int, uint32_t, uint32_t&, uint64_t&);"));
   EXPECT_THAT(code, HasSubstr("uint64_t mem_offset_tapa_tapa, int mem_offset, "
                               "int mem_offset_tapa"));

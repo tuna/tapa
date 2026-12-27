@@ -841,8 +841,8 @@ invocation under a `lower` task, even a call with no arguments, so that
 flattening cannot silently discard work. An empty list of instances
 invokes no task.
 
-An upper PL task keeps the names of scalar and non-ring stream
-parameters. `Task::control_names` resolves a memory or ring from its source
+An upper PL task keeps scalars and single non-ring streams by name.
+`Task::control_names` resolves a memory or ring from its source
 name before flattening brackets. A numbered lane such as `a[0]` or channel
 zero of an `hmap` named `a` owns `a_0`. A direct address named `a_0`
 appends `_tapa` until the base is free of declared parameters. The order
@@ -851,8 +851,13 @@ linker and simulator use this same base.
 
 Each lane contributes a `<base>_offset` control. A ring also contributes `<base>_host_frames`,
 `<base>_kernel_frames` and `<base>_ring_shape` after the last argument.
-Only unchanged parameters can occupy a generated control name. A definition
-shares one layout across its signature, interface pragmas and body.
+Only parameters left in the signature can occupy a generated control name.
+Vitis and SLASH kernels expand stream arrays to AXIS lanes first. A stream
+array `mem_offset` leaves `mem_offset` free for the address of `mem`.
+Nested tasks and HLS kernels keep the array parameter. HLS cosimulation
+recovers each stream parameter by dropping the final `_s` or lane number
+from its logical FIFO argument. A definition shares one layout across
+its signature, interface pragmas and body.
 Forward declarations use their own parameter spellings. On a collision,
 append `_tapa` until the name is free. No natural control ends in that
 suffix. For example, a memory `mem` alongside a scalar `mem_offset`

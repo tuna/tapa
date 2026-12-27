@@ -74,7 +74,7 @@ pub fn build_with_scopes(
             (id, builder.vertices[id].name.as_str(), binding)
         });
     let interfaces = matched_memory_interfaces(bindings, memory)?;
-    let names = top.control_names();
+    let names = top.control_names(flat.target);
     builder.add_memory_interfaces(&interfaces, banks, &names)?;
     let (aliases, control_count) = generated_aliases(
         top,

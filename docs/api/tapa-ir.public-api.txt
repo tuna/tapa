@@ -2769,7 +2769,7 @@ pub fn tapa_ir::port::ControlNames<'a>::into_memory_aliases(self) -> alloc::coll
 pub fn tapa_ir::port::ControlNames<'a>::kernel_arg_names(&self, &tapa_ir::port::Port, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator + '_
 pub fn tapa_ir::port::ControlNames<'a>::memory<'p>(&'p self, &'p str) -> alloc::borrow::Cow<'p, str>
 pub fn tapa_ir::port::ControlNames<'a>::new(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
-pub fn tapa_ir::port::ControlNames<'a>::of_ports(&'a [tapa_ir::port::Port]) -> Self
+pub fn tapa_ir::port::ControlNames<'a>::of_ports(&'a [tapa_ir::port::Port], tapa_ir::target::Target) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::offset(&self, &str) -> alloc::string::String
 pub fn tapa_ir::port::ControlNames<'a>::remove(&mut self, &str)
 pub fn tapa_ir::port::ControlNames<'a>::ring_registers(&self, &str) -> [tapa_ir::graph::RingRegister; 3]
@@ -3223,7 +3223,7 @@ pub tapa_ir::task::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::
 pub tapa_ir::task::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
-pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
+pub fn tapa_ir::task::Task::control_names(&self, tapa_ir::target::Target) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocation_at(&self, &str, u32) -> core::option::Option<tapa_ir::task::Invocation<'_>>
@@ -6226,7 +6226,7 @@ pub tapa_ir::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string
 pub tapa_ir::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::arguments(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::task::Invocation<'_>, &str, &tapa_ir::instance::Arg)>
-pub fn tapa_ir::task::Task::control_names(&self) -> tapa_ir::port::ControlNames<'_>
+pub fn tapa_ir::task::Task::control_names(&self, tapa_ir::target::Target) -> tapa_ir::port::ControlNames<'_>
 pub fn tapa_ir::task::Task::indexed_ports<'a>(&'a self) -> impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>
 pub fn tapa_ir::task::Task::invocation(&self, &tapa_ir::interconnect::EndpointRef) -> core::option::Option<tapa_ir::task::Invocation<'_>>
 pub fn tapa_ir::task::Task::invocation_at(&self, &str, u32) -> core::option::Option<tapa_ir::task::Invocation<'_>>

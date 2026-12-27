@@ -176,8 +176,9 @@ fn prepare_package_inputs(
     reports: Option<(&Path, &WorkState)>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let top_task = resolve_top_task(design)?;
+    let controls = top_task.control_names(design.target);
     let (module, mut kernel_ports) =
-        project_rtl_ports(rtl_dir, design, &top_task.ports, &top_task.control_names())?;
+        project_rtl_ports(rtl_dir, design, &top_task.ports, &controls)?;
     let rings = design.rings();
     if !rings.is_empty() {
         let slave = format!("{}_control_s_axi", design.top);
@@ -185,7 +186,7 @@ fn prepare_package_inputs(
         let source = std::fs::read_to_string(&path)
             .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
         kernel_ports.extend(
-            ring_register_ports(&rings, &top_task.ports, &kernel_ports, &slave, &source)
+            ring_register_ports(&rings, &controls, &kernel_ports, &slave, &source)
                 .map_err(|e| CliError::Codegen(format!("`{}`: {e}", path.display())))?,
         );
     }
@@ -225,7 +226,9 @@ pub fn slash_bindings(
     interfaces: &[tapa_codegen::rtl_state::DirectMmapInterface],
 ) -> std::result::Result<tapa_ir::MemoryBindings, String> {
     let top = design.tasks.get(&design.top);
-    let controls = top.map(tapa_ir::Task::control_names).unwrap_or_default();
+    let controls = top
+        .map(|task| task.control_names(design.target))
+        .unwrap_or_default();
     let mut direct = interfaces
         .iter()
         .map(|interface| KernelXmlPort {
@@ -852,8 +855,13 @@ mod tests {
         ];
         state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
         let top = &state.graph.tasks["Top"];
-        let (module, mut ports) =
-            project_rtl_ports(dir.path(), &state.graph, &top.ports, &top.control_names()).unwrap();
+        let (module, mut ports) = project_rtl_ports(
+            dir.path(),
+            &state.graph,
+            &top.ports,
+            &top.control_names(state.graph.target),
+        )
+        .unwrap();
         let bases = master_widths(&module, &path, ["m_axi_b".into()]).unwrap();
         assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),

@@ -468,8 +468,8 @@ pub fn kernel_ports(ports: &[Port]) -> impl Iterator<Item = &Port> + Clone {
 /// Upper PL memory interfaces and controls. Mirrors `tapacc`'s `ProjectPorts`.
 #[derive(Default)]
 pub struct ControlNames<'a> {
-    // Address parameters are replaced by offset registers. Their bases
-    // still name XML arguments and cannot double as AXIS lane names.
+    // True for parameters replaced in the signature by address controls
+    // or individual AXIS lanes. Only lane names must avoid those bases.
     declared: BTreeMap<&'a str, bool>,
     aliases: BTreeMap<&'a str, String>,
 }
@@ -485,8 +485,10 @@ impl<'a> ControlNames<'a> {
 
     /// Preserve numbered lanes. If a direct address would use the same
     /// spelling, escape it past every declared parameter, in either order.
+    /// Vitis and SLASH kernels expand stream arrays before allocating
+    /// controls. Direct HLS interfaces keep the source array parameter.
     #[must_use]
-    pub fn of_ports(ports: &'a [Port]) -> Self {
+    pub fn of_ports(ports: &'a [Port], target: crate::Target) -> Self {
         let mut names = Self::default();
         // Only a direct name ending in _<index> can conflict. Index the
         // declarations on demand, without expanding even a single hmap.
@@ -510,8 +512,9 @@ impl<'a> ControlNames<'a> {
         for p in kernel_ports(ports) {
             let name = p.name.as_str();
             if !p.has_base_address() {
-                names.declared.insert(name, false);
-                axis |= p.chan_count.is_some();
+                let expanded = target != crate::Target::XilinxHls && p.chan_count.is_some();
+                names.declared.insert(name, expanded);
+                axis |= expanded;
                 continue;
             }
             if p.chan_count.is_some() {
@@ -600,7 +603,7 @@ impl<'a> ControlNames<'a> {
         while self
             .declared
             .get(name.as_str())
-            .is_some_and(|&address| axis || !address)
+            .is_some_and(|&expanded| axis || !expanded)
         {
             name.push_str("_tapa");
         }

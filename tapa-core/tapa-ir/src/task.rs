@@ -139,10 +139,11 @@ pub(crate) fn visit_instances<'g, I: Iterator<Item = Invocation<'g>>, S, E>(
 impl Task {
     /// Upper PL shells replace address arguments with generated controls.
     /// Leaf interfaces retain their own declared or synthesized pins.
+    /// Only the kernel uses its flow target. Nested tasks use direct HLS.
     #[must_use]
-    pub fn control_names(&self) -> crate::port::ControlNames<'_> {
+    pub fn control_names(&self, target: crate::Target) -> crate::port::ControlNames<'_> {
         match self.level {
-            TaskLevel::Upper => crate::port::ControlNames::of_ports(&self.ports),
+            TaskLevel::Upper => crate::port::ControlNames::of_ports(&self.ports, target),
             TaskLevel::Lower => crate::port::ControlNames::default(),
         }
     }

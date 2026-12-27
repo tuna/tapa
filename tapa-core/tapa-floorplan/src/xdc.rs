@@ -171,8 +171,9 @@ fn region_matches<'a>(
         );
     }
 
+    // Pipeline instances use memory bases only, before any AXIS expansion.
     let controls = flat_top
-        .map(tapa_ir::Task::control_names)
+        .map(|task| task.control_names(tapa_ir::Target::XilinxHls))
         .unwrap_or_default();
     let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
     let mut escaped = String::new();

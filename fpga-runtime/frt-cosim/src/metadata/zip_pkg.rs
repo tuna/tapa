@@ -35,7 +35,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
 
     tapa_ir::port::checked_kernel_arg_count(&top_task.ports, Target::XilinxHls)
         .map_err(CosimError::Metadata)?;
-    let controls = top_task.control_names();
+    let controls = top_task.control_names(Target::XilinxHls);
     let mut args = Vec::new();
     for port in tapa_ir::port::kernel_ports(&top_task.ports) {
         let width = port.width;

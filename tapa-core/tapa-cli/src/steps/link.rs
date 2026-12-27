@@ -292,7 +292,7 @@ impl PlTarget {
                         config
                             .as_ref()
                             .and_then(|_| design.tasks.get(&design.top))
-                            .map(tapa_ir::Task::control_names)
+                            .map(|task| task.control_names(design.target))
                             .unwrap_or_default()
                             .into_memory_aliases(),
                     )
