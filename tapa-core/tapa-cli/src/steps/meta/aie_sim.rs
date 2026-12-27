@@ -55,8 +55,8 @@ pub fn package(
         let part = match &device {
             AieDevice::Part(part) => part.clone(),
             AieDevice::Platform(xpfm) => {
-                let dir = xpfm.parent().expect("resolved platform file").to_owned();
-                let (info, _) = platform_info(&dir, synth, false)?;
+                let dir = xpfm.parent().expect("resolved platform file");
+                let (info, _) = platform_info(dir, synth, false)?;
                 info.part_num
             }
         };

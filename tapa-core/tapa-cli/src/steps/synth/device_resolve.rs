@@ -17,7 +17,7 @@ use super::SynthArgs;
 /// The graph compiler takes a platform in preference to a part. Place on
 /// that same array, even when the PL build has a part override.
 pub(in crate::steps) fn platform_info(
-    dir: &Utf8PathBuf,
+    dir: &Utf8Path,
     args: &SynthArgs,
     vitis_link: bool,
 ) -> Result<(DeviceInfo, Option<bool>)> {

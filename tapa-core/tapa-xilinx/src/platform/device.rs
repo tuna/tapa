@@ -24,19 +24,6 @@ fn invalid(detail: impl Into<String>) -> XilinxError {
     }
 }
 
-fn first_element<'a>(xml: &'a [u8], name: &str) -> Result<Option<BytesStart<'a>>> {
-    let mut reader = Reader::from_reader(xml);
-    loop {
-        match reader.read_event()? {
-            Event::Eof => return Ok(None),
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == name => {
-                return Ok(Some(e))
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Extract an attribute value by its local name.
 fn attr_value(e: &BytesStart<'_>, name: &str) -> Result<Option<String>> {
     for attr in e.attributes() {
@@ -156,7 +143,7 @@ fn archive_hpfm(reader: impl Read + Seek + Clone) -> Result<Vec<u8>> {
 }
 
 /// Read only the platform description, even for an archive with a bitstream.
-fn read_platform<T>(platform: &Utf8PathBuf, select: impl FnOnce(Hpfm) -> Result<T>) -> Result<T> {
+fn read_platform<T>(platform: &Utf8Path, select: impl FnOnce(Hpfm) -> Result<T>) -> Result<T> {
     let path = platform_archive(platform)?;
     let file = std::fs::File::open(&path)?;
     archive_hpfm(&file)
@@ -172,15 +159,29 @@ fn read_platform<T>(platform: &Utf8PathBuf, select: impl FnOnce(Hpfm) -> Result<
         })
 }
 
-fn platform_entries(dir: &Utf8Path) -> std::io::Result<impl Iterator<Item = Utf8PathBuf>> {
-    Ok(std::fs::read_dir(dir)?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| crate::util::utf8(entry.path())))
+/// Directory enumeration order must not select the synthesized part.
+fn platform_file(dir: &Utf8Path, exts: &[&str], kind: &str) -> Result<Option<Utf8PathBuf>> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|_| XilinxError::PlatformNotFound(dir.to_owned()))?;
+    let mut selected = None;
+    for entry in entries {
+        let path = entry?.path();
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if exts.contains(&ext) && path.metadata()?.is_file() && selected.replace(path).is_some() {
+            return Err(XilinxError::DeviceConfig {
+                path: dir.to_owned(),
+                detail: format!("the platform has several {kind}"),
+            });
+        }
+    }
+    Ok(selected.map(crate::util::utf8))
 }
 
 /// Select the same platform description for the PL and AI Engine tools.
-pub fn platform_xpfm(dir: &Utf8Path) -> std::io::Result<Option<Utf8PathBuf>> {
-    Ok(platform_entries(dir)?.find(|path| path.extension() == Some("xpfm")))
+pub fn platform_xpfm(dir: &Utf8Path) -> Result<Option<Utf8PathBuf>> {
+    platform_file(dir, &["xpfm"], "`.xpfm` descriptors")
 }
 
 /// The hardware archive (`.xsa`/`.dsa`) of the platform at `platform_path`:
@@ -188,17 +189,10 @@ pub fn platform_xpfm(dir: &Utf8Path) -> std::io::Result<Option<Utf8PathBuf>> {
 /// links against. A `hw/` directory may hold several (an extensible
 /// platform keeps its base `.xsa` beside the one it ships), so directory
 /// order is no answer. Without an `.xpfm`, the sole archive under `hw/`.
-fn platform_archive(platform_path: &Utf8PathBuf) -> Result<Utf8PathBuf> {
-    if !platform_path.is_dir() {
-        return Err(XilinxError::PlatformNotFound(platform_path.clone()));
-    }
+fn platform_archive(platform_path: &Utf8Path) -> Result<Utf8PathBuf> {
     if let Some(xpfm) = platform_xpfm(platform_path)? {
-        let named = xpfm_hardware_platform(&std::fs::read(&xpfm)?).map_err(|detail| {
-            XilinxError::DeviceConfig {
-                path: xpfm.clone(),
-                detail,
-            }
-        })?;
+        let named = xpfm_hardware_platform(&std::fs::read(&xpfm)?)
+            .map_err(|detail| XilinxError::DeviceConfig { path: xpfm, detail })?;
         let archive = platform_path.join(named);
         return if archive.is_file() {
             Ok(archive)
@@ -207,24 +201,33 @@ fn platform_archive(platform_path: &Utf8PathBuf) -> Result<Utf8PathBuf> {
         };
     }
     let hw = platform_path.join("hw");
-    let mut archives = platform_entries(&hw)
-        .map_err(|_| XilinxError::PlatformNotFound(hw.clone()))?
-        .filter(|path| matches!(path.extension(), Some("xsa" | "dsa")));
-    match (archives.next(), archives.next()) {
-        (Some(archive), None) => Ok(archive),
-        (None, _) => Err(XilinxError::PlatformNotFound(hw)),
-        _ => Err(XilinxError::DeviceConfig {
-            path: hw,
-            detail: "the platform has several hardware archives and no `.xpfm` naming one".into(),
-        }),
-    }
+    platform_file(
+        &hw,
+        &["xsa", "dsa"],
+        "hardware archives and no `.xpfm` naming one",
+    )?
+    .ok_or(XilinxError::PlatformNotFound(hw))
 }
 
 /// The `<path>/<name>` of an `.xpfm`'s `hardwarePlatform` element.
 fn xpfm_hardware_platform(xml: &[u8]) -> std::result::Result<Utf8PathBuf, String> {
-    let element = first_element(xml, "hardwarePlatform")
-        .map_err(|e| format!("cannot parse the .xpfm platform XML: {e}"))?
-        .ok_or_else(|| "the .xpfm names no `hardwarePlatform`".to_owned())?;
+    let mut reader = Reader::from_reader(xml);
+    let mut hardware = None;
+    loop {
+        match reader
+            .read_event()
+            .map_err(|e| format!("cannot parse the .xpfm platform XML: {e}"))?
+        {
+            Event::Eof => break,
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "hardwarePlatform" => {
+                if hardware.replace(e).is_some() {
+                    return Err("the .xpfm names several `hardwarePlatform` entries".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    let element = hardware.ok_or_else(|| "the .xpfm names no `hardwarePlatform`".to_owned())?;
     let attr = |name| {
         attr_value(&element, name)
             .map_err(|error| error.to_string())?
@@ -236,14 +239,14 @@ fn xpfm_hardware_platform(xml: &[u8]) -> std::result::Result<Utf8PathBuf, String
 /// Whether the platform installed at `platform_path` is a Versal device,
 /// its `deviceInfo` declaring the `versal` architecture: `v++ --link` makes
 /// an `.xsa` for it, which `v++ --package` turns into the xclbin.
-pub fn platform_is_versal(platform_path: &Utf8PathBuf) -> Result<bool> {
+pub fn platform_is_versal(platform_path: &Utf8Path) -> Result<bool> {
     read_platform(platform_path, |platform| Ok(platform.versal))
 }
 
 /// Resolve the device and, for a Vitis link, its Versal flag from the same
 /// archive. Part and clock overrides leave the architecture unchanged.
 pub fn parse_platform_info(
-    platform_path: &Utf8PathBuf,
+    platform_path: &Utf8Path,
     part_num_override: Option<&str>,
     clock_period_override: Option<ClockPeriod>,
     vitis_link: bool,
@@ -450,12 +453,24 @@ mod tests {
         .unwrap();
         let (info, _) = parse_platform_info(&root, None, None, false).expect("named archive");
         assert_eq!(info.part_num, "xcext");
+
+        // Neither directory order nor descriptor order selects an archive.
+        let base = r#"<hardwarePlatform path="hw" name="a_base.xsa"/>"#;
+        let ext = r#"<hardwarePlatform path="hw" name="z_ext.xsa"/>"#;
+        std::fs::write(root.join("base.xpfm"), base).unwrap();
+        assert!(matches!(
+            platform_xpfm(&root),
+            Err(XilinxError::DeviceConfig { .. })
+        ));
+        let both = format!("<platform>{base}{ext}</platform>");
+        let error = xpfm_hardware_platform(both.as_bytes()).unwrap_err();
+        assert!(error.contains("several `hardwarePlatform`"), "{error}");
     }
 
     #[test]
     fn parse_device_info_nonexistent_path_is_typed_error() {
         let err = parse_platform_info(
-            &Utf8PathBuf::from("/definitely/not/a/platform"),
+            Utf8Path::new("/definitely/not/a/platform"),
             None,
             None,
             false,
