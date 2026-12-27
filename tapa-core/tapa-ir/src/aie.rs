@@ -309,6 +309,12 @@ fn word_count(what: &str, name: &str, elements: u32, words: u32) -> Result<u32, 
     })
 }
 
+fn frame_words(name: &str, frame: Option<u32>, words: u32) -> Result<Option<u32>, AieError> {
+    frame
+        .map(|n| word_count("frame on", name, n, words))
+        .transpose()
+}
+
 impl Port {
     /// Streams and asynchronous memory transfer whole AI Engine words.
     /// Each memory element must also fit one AXI beat.
@@ -412,25 +418,17 @@ impl AieStream {
 
     /// 32-bit words per frame, or `None` for an unframed stream.
     pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
-        self.frame
-            .map(|n| word_count("frame on", &self.name, n, self.words))
-            .transpose()
+        frame_words(&self.name, self.frame, self.words)
     }
 }
 
 impl AieKernelPort {
     /// 32-bit words per frame, or `None` for a parameter without frames.
     pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
-        match self.kind {
-            AiePortKind::Streams {
-                frame: Some(n),
-                words,
-                ..
-            } => word_count("frame on", &self.name, n, words).map(Some),
-            AiePortKind::Streams { frame: None, .. }
-            | AiePortKind::Scalar { .. }
-            | AiePortKind::Memory(_) => Ok(None),
-        }
+        let AiePortKind::Streams { frame, words, .. } = self.kind else {
+            return Ok(None);
+        };
+        frame_words(&self.name, frame, words)
     }
 }
 
@@ -548,7 +546,8 @@ impl AiePartition {
         let expanded = expansion(graph)?;
         let mut tasks = instance_list(expanded.live[graph.top.as_str()].host_entries.0)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
-        let plios = self.data_plios().collect();
+        // A memory-only host plan never looks up a stream binding.
+        let plios = std::cell::LazyCell::new(|| self.data_plios().collect());
         let top = task(graph, &graph.top)?;
         let mut scope = String::new();
         let mut kernel = String::new();
@@ -558,13 +557,14 @@ impl AiePartition {
         let path = LiftedPath::root(&graph.top);
         visit_instances(
             host_calls(&mut tasks, &graph.top, top, String::new())?,
-            (None, path, root, Cow::Borrowed(&plios)),
+            (None, path, root, None),
             |(owner, path, prefix, bindings), (name, index, call)| {
                 scope.truncate(path.end);
                 let (start, parent) = *prefix;
                 let def = task(graph, name)?;
                 let local = || call.canonical_name(name, index);
-                let crossing = |arg: &Arg| bound_plio(arg, *owner, &scope, bindings, &plios);
+                let crossing =
+                    |arg: &Arg| bound_plio(arg, *owner, &scope, bindings.as_ref(), || &plios);
                 let body = &expanded.live[name];
                 if body.kind != ScopeKind::Retain {
                     let next = call
@@ -584,7 +584,7 @@ impl AiePartition {
                         let next_start = scope.len() + usize::from(!scope.is_empty());
                         (next_start, parent.append(&mut kernel, &scope[start..]))
                     };
-                    return Ok(Some((calls, (inlined, path, prefix, Cow::Owned(next)))));
+                    return Ok(Some((calls, (inlined, path, prefix, Some(next)))));
                 }
 
                 // Host slots follow formal parameter order and ascending lane
@@ -602,7 +602,7 @@ impl AiePartition {
                             scoped_name(&scope, &local())
                         ))
                     })?;
-                    streams.push(crossing(arg).map(|(i, _)| self.streams[i].name.clone()));
+                    streams.push(crossing(arg).map(|i| self.streams[i].name.clone()));
                 }
                 tasks.push(if def.synth == SynthTarget::Aie {
                     // An upper may share a name with an unrelated kernel.
@@ -1109,13 +1109,10 @@ impl AiePartition {
 
     /// Only data PLIOs inherit a stream binding. Ring counts share
     /// the FIFO of the frames they count.
-    fn data_plios(&self) -> impl Iterator<Item = (&str, DataPlio)> {
-        let indexed = self.streams.iter().enumerate();
-        indexed.filter_map(|(index, s)| match s.kind {
-            AieStreamKind::Plio { input, .. } => {
-                (s.ring != Some(RingPlio::Count)).then_some((s.fifo.as_str(), (index, input)))
-            }
-            AieStreamKind::Net { .. } | AieStreamKind::Gmio { .. } => None,
+    fn data_plios(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.streams.iter().enumerate().filter_map(|(i, s)| {
+            (matches!(s.kind, AieStreamKind::Plio { .. }) && s.ring != Some(RingPlio::Count))
+                .then_some((s.fifo.as_str(), i))
         })
     }
 
@@ -1128,17 +1125,17 @@ impl AiePartition {
         declarations: &PortDeclarations<'_>,
     ) -> Result<(), AieError> {
         let mut requests = BTreeMap::new();
-        let mut request = |(index, input): DataPlio, source: Option<(&'g str, &'g str)>| {
+        let mut request = |index: usize, source: Option<(&'g str, &'g str)>| {
             let fifo = self.streams[index].fifo.as_str();
             let top = (graph.top.as_str(), fifo);
             let (task, port) = source.unwrap_or(top);
-            let bits = declarations
+            let Some(bits) = declarations
                 .port(task, port)
-                .map_or(Ok(None), |p| p.requested_plio(task, port))?;
-            let Some(bits) = bits else {
+                .map_or(Ok(None), |p| p.requested_plio(task, port))?
+            else {
                 return Ok(());
             };
-            if let Some((_, old, previous)) = requests.insert(index, (input, bits, source)) {
+            if let Some((old, previous)) = requests.insert(index, (bits, source)) {
                 if old != bits {
                     let (parent, name) = previous.unwrap_or(top);
                     return Err(AieError(format!(
@@ -1158,20 +1155,22 @@ impl AiePartition {
         let mut path = String::new();
         visit_instances(
             top.invocations(),
-            (LiftedPath::root(&graph.top), None, Cow::Borrowed(&plios)),
+            (LiftedPath::root(&graph.top), None, None),
             |(scope, owner, bindings), (child, index, instance)| {
                 path.truncate(scope.end);
                 let def = task(graph, child)?;
                 let mut next = BTreeMap::new();
                 for (port, arg) in &instance.args {
-                    let Some(plio @ (_, input)) = bound_plio(arg, *owner, &path, bindings, &plios)
+                    let Some(i) = bound_plio(arg, *owner, &path, bindings.as_ref(), || &plios)
                     else {
                         continue;
                     };
-                    if input == arg.cat.is_input_stream() {
-                        request(plio, Some((child, port.as_str())))?;
+                    let dir = arg.cat.is_input_stream();
+                    if matches!(self.streams[i].kind, AieStreamKind::Plio { input, .. } if input == dir)
+                    {
+                        request(i, Some((child, port.as_str())))?;
                         if def.level == TaskLevel::Upper {
-                            next.insert(port.as_str(), plio);
+                            next.insert(port.as_str(), i);
                         }
                     }
                 }
@@ -1184,11 +1183,13 @@ impl AiePartition {
                 }
                 let name = instance.canonical_name(child, index);
                 let scope = scope.enter(&mut path, child, &name, body.inlined());
-                Ok(Some((def.invocations(), (scope, local, Cow::Owned(next)))))
+                Ok(Some((def.invocations(), (scope, local, Some(next)))))
             },
         )?;
-        for (index, (input, width, ..)) in requests {
-            self.streams[index].kind = AieStreamKind::Plio { input, width };
+        for (index, (bits, _)) in requests {
+            if let AieStreamKind::Plio { width, .. } = &mut self.streams[index].kind {
+                *width = bits;
+            }
         }
         Ok(())
     }
@@ -1295,20 +1296,18 @@ fn host_calls<'g>(
     Ok(calls.into_iter().flatten())
 }
 
-/// Stream index and direction as seen from the AI Engine.
-type DataPlio = (usize, bool);
-
-/// The root borrows the crossing table. Nested calls receive only their
-/// bound ports. An inlined task may also lift one of its local FIFOs.
-fn bound_plio(
+/// Only the root sees every crossing. Nested calls receive their bound
+/// ports and inlined tasks can also lift their local FIFOs.
+fn bound_plio<'a>(
     arg: &Arg,
     owner: Option<&Task>,
     path: &str,
-    bindings: &BTreeMap<&str, DataPlio>,
-    plios: &BTreeMap<&str, DataPlio>,
-) -> Option<DataPlio> {
+    bindings: Option<&BTreeMap<&str, usize>>,
+    plios: impl FnOnce() -> &'a BTreeMap<&'a str, usize>,
+) -> Option<usize> {
     let (local, _) = arg.stream_endpoint()?;
-    if let Some(&plio) = bindings.get(local) {
+    let plios = plios();
+    if let Some(&plio) = bindings.unwrap_or(plios).get(local) {
         return Some(plio);
     }
     owner?.fifos.get(local)?.depth?;
