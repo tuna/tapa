@@ -49,6 +49,15 @@ def colorize(text, language):
     return Markup(highlight(text, lexer, HtmlFormatter(nowrap=True)).rstrip("\n"))
 
 
+def public_link(source, href):
+    """Resolve a relative mdBook link for the directory URLs on tapa.build."""
+    target = urlsplit(urljoin("/docs/" + source.lstrip("/"), href))
+    if target.path.endswith(".html"):
+        path = target.path.removesuffix("index.html").removesuffix(".html")
+        target = target._replace(path=path.rstrip("/") + "/")
+    return target.geturl()
+
+
 def read_chapter(book, chapter, rtd):
     body = BeautifulSoup((book / chapter.path).read_text(), "html.parser").main
     for tag in body.select(".admonition-anchor-link"):
@@ -59,11 +68,7 @@ def read_chapter(book, chapter, rtd):
             link["class"] = ["permalink"]
         if rtd or urlsplit(href).scheme or href.startswith(("#", "/")):
             continue
-        target = urlsplit(urljoin("/docs/" + chapter.path, href))
-        if target.path.endswith(".html"):
-            path = target.path.removesuffix("index.html").removesuffix(".html")
-            target = target._replace(path=path.rstrip("/") + "/")
-        link["href"] = target.geturl()
+        link["href"] = public_link(chapter.path, href)
     if not rtd:
         for img in body.select("img[src]"):
             img["src"] = urljoin("/docs/" + chapter.path, img["src"])
