@@ -105,7 +105,7 @@ pub fn run_hls_for_tasks(
         }
         let dir = task_hls_dir(work_dir, task_name);
 
-        let job = HlsJob::builder()
+        let (job, cache_key) = HlsJob::builder()
             .srcs(sources.srcs(task))
             .cflags(task_cflags(&design.cflags, &sources.tree, task, cflags))
             .target_part(device.part_num.clone())
@@ -114,7 +114,8 @@ pub fn run_hls_for_tasks(
             .reports_out_dir(dir.join(REPORT_DIR))
             .hdl_out_dir(dir.join(HDL_DIR))
             .other_configs(args.other_hls_configs.clone())
-            .build();
+            .build()
+            .prepare()?;
         let load = move |task: &mut Task, report: &CsynthReport, files| {
             apply_hls_report(task, task_name, report)?;
             read_module(files, task_name, task, top, target, || {
@@ -124,7 +125,6 @@ pub fn run_hls_for_tasks(
                 ))
             })
         };
-        let cache_key = job.cache_key()?;
         let settings = dir.join(SETTINGS);
         let cached = if args.hls_fixtures {
             // Hand-authored files can replace the output of a matching run.

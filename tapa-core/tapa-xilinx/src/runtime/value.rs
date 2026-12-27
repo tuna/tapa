@@ -23,16 +23,16 @@ impl ToolValue {
     pub fn kernel_flags(cflags: &[String]) -> Self {
         let mut parts = Vec::new();
         let mut literal = String::new();
-        for (index, (text, path)) in Self::kernel_parts(cflags).enumerate() {
+        let mut split = false;
+        for (index, text) in cflags.iter().enumerate() {
             if index != 0 {
                 literal.push(' ');
             }
-            if let Some(path) = path {
-                let end = text.trim_end().len();
-                literal.push_str(&text[..end - path.len()]);
+            if let Some(path) = Self::kernel_include(text, &mut split) {
+                literal.push_str(&text[..path.start]);
                 parts.push(Part::Literal(std::mem::take(&mut literal)));
-                parts.push(Part::Path(path.into()));
-                literal.push_str(&text[end..]);
+                parts.push(Part::Path(text[path.clone()].into()));
+                literal.push_str(&text[path.end..]);
             } else {
                 literal.push_str(text);
             }
@@ -43,23 +43,19 @@ impl ToolValue {
         Self(parts.into())
     }
 
-    /// Each original flag and the include path within it, if any.
-    pub(crate) fn kernel_parts(cflags: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
-        let mut split = false;
-        cflags.iter().map(move |text| {
-            let flag = text.trim();
-            let include = if std::mem::take(&mut split) {
-                Some(flag)
-            } else {
-                flag.strip_prefix("-I")
-                    .or_else(|| flag.strip_prefix("-isystem"))
-                    .inspect(|v| split = v.is_empty())
-            };
-            (
-                text.as_str(),
-                include.map(str::trim).filter(|s| !s.is_empty()),
-            )
-        })
+    /// Byte range of the include path, preserving any surrounding whitespace.
+    pub(crate) fn kernel_include(text: &str, split: &mut bool) -> Option<std::ops::Range<usize>> {
+        let text = text.trim_end();
+        let flag = text.trim_start();
+        let path = if std::mem::take(split) {
+            flag
+        } else {
+            flag.strip_prefix("-I")
+                .or_else(|| flag.strip_prefix("-isystem"))
+                .inspect(|v| *split = v.is_empty())?
+                .trim_start()
+        };
+        (!path.is_empty()).then_some(text.len() - path.len()..text.len())
     }
 
     pub fn path(path: impl Into<Utf8PathBuf>) -> Self {

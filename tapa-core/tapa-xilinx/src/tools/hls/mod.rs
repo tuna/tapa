@@ -80,27 +80,34 @@ impl HlsJob {
         Ok(report)
     }
 
-    /// Exact synthesis inputs other than source contents (checked by mtime).
-    /// Include the rendered script so changes to built-in Tcl also invalidate
-    /// cached output. Debug escaping keeps paths and flag boundaries distinct.
-    pub fn cache_key(&self) -> Result<String> {
-        use std::fmt::Write as _;
-        let mut key = format!(
+    /// Resolve relative inputs once, before the job enters the worker queue.
+    /// All attempts use the paths recorded in the key, even if a relative
+    /// symlink moves while another task is running.
+    pub fn prepare(mut self) -> Result<(Self, String)> {
+        for src in &mut self.srcs {
+            if src.is_relative() {
+                *src = crate::util::absolutize(&*src);
+            }
+        }
+        let mut split = false;
+        for flag in &mut self.cflags {
+            let Some(range) = ToolValue::kernel_include(flag, &mut split) else {
+                continue;
+            };
+            let path = camino::Utf8Path::new(&flag[range.clone()]);
+            if path.is_relative() {
+                let resolved = crate::util::absolutize(path);
+                flag.replace_range(range, resolved.as_str());
+            }
+        }
+        // Include built-in Tcl and preserve each flag and source boundary.
+        let key = format!(
             "tapa-hls-cache-v1\n{}\n{:?}\n{:?}\n",
             self.tcl()?,
             self.srcs,
             self.cflags,
         );
-        // A relative path is resolved from the caller's directory at launch.
-        let includes = ToolValue::kernel_parts(&self.cflags)
-            .filter_map(|(_, path)| path)
-            .map(camino::Utf8Path::new);
-        for path in self.srcs.iter().map(Utf8PathBuf::as_path).chain(includes) {
-            if path.is_relative() {
-                let _ = writeln!(key, "{:?}", crate::util::absolutize(path));
-            }
-        }
-        Ok(key)
+        Ok((self, key))
     }
 
     /// The cache and the tool use the same validated script. The top
@@ -416,6 +423,7 @@ mod tests {
             existing.as_str().into(),
             "  -I .  ".into(),
         ];
+        let (job, key) = job.prepare().unwrap();
         let inv = kernel_inputs(&job);
         assert_eq!(inv.uploads[0], inv.cwd.unwrap().join("run_hls.tcl"));
         let uploads = &inv.uploads[1..];
@@ -424,7 +432,9 @@ mod tests {
         assert_eq!(uploads[1..5], vec![existing; 4]);
         let relative = crate::util::absolutize(".");
         assert_eq!(uploads[5], relative);
-        assert!(job.cache_key().unwrap().contains(&format!("{relative:?}")));
+        let flag = format!("  -I {relative}  ");
+        assert!(key.contains(&format!("{flag:?}")));
+        assert!(inv.env["TAPA_KERNEL_CFLAGS_0"].to_string().ends_with(&flag));
     }
 
     fn write_synthesis(stage: &camino::Utf8Path, metadata: &str) -> Utf8PathBuf {
