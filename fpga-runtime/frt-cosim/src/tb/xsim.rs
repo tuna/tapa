@@ -125,20 +125,31 @@ pub fn render_tcl(
     .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
 }
 
-/// `path` as one Tcl word, whatever it holds: a work directory may have
-/// spaces or other characters Tcl would split or substitute on. The
-/// escapes also hold inside the template's double quotes.
-fn tcl_word(path: &Path) -> impl std::fmt::Display + '_ {
-    use std::fmt::Write;
-    std::fmt::from_fn(move |f| {
+// xelab passes -sv_root unquoted to the linker as a search directory.
+// Keep directories that need quoting in the library path, which it quotes.
+fn dpi_root(lib: &Path) -> &Path {
+    lib.ancestors()
+        .skip(1)
+        .find(|dir| !dir.as_os_str().is_empty() && dir.to_string_lossy().chars().all(unquoted))
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn unquoted(c: char) -> bool {
+    !c.is_ascii() || c.is_ascii_alphanumeric() || "/_.-+:,@%=".contains(c)
+}
+
+/// Keep paths together in Tcl words and double quotes. The braced xelab
+/// options pass the backslashes through to the generated shell script.
+fn tcl_word(path: &Path) -> impl fmt::Display + '_ {
+    use fmt::Write as _;
+    fmt::from_fn(move |f| {
         for c in path.to_string_lossy().chars() {
-            if matches!(
-                c,
-                ' ' | '\t' | '"' | '$' | '[' | ']' | '{' | '}' | '\\' | ';'
-            ) {
-                f.write_char('\\')?;
+            match c {
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                _ if unquoted(c) => f.write_char(c)?,
+                _ => write!(f, "\\{c}")?,
             }
-            f.write_char(c)?;
         }
         Ok(())
     })
@@ -156,11 +167,11 @@ mod tests {
     fn tcl_paths_stay_one_word() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![]);
         spec.verilog_files.push("/x/a b/Top.v".into());
-        spec.tcl_files.push("/x/a b/[ip].tcl".into());
+        spec.tcl_files.push("/x/a b/[ip]\ninit\r.tcl".into());
         let tcl = render_tcl(
             &spec,
             Path::new("/work/my run $1;{x}"),
-            Path::new("/tmp/libfrt_dpi_xsim.so"),
+            Path::new("/tmp/my libs (x)/libfrt_dpi_xsim.so"),
             "xcu55c-fsvh2892-2L-e",
             XsimOptions::default(),
         )
@@ -169,7 +180,8 @@ mod tests {
             r"create_project -force cosim /work/my\ run\ \$1\;\{x\}/run -part",
             r#"set ORIG_RTL_PATH "/work/my\ run\ \$1\;\{x\}""#,
             r"add_files -norecurse -scan_for_includes [list /x/a\ b/Top.v]",
-            r"source /x/a\ b/\[ip\].tcl",
+            r"source /x/a\ b/\[ip\]\ninit\r.tcl",
+            r"-value {-sv_root /tmp -sv_lib my\ libs\ \(x\)/libfrt_dpi_xsim}",
             r"add_files [list /work/my\ run\ \$1\;\{x\}/tb_Top.sv]",
             r#"set custom_tcl "/work/my\ run\ \$1\;\{x\}/xsim_init.tcl""#,
         ] {

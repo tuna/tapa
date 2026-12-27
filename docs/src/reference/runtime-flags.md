@@ -21,7 +21,7 @@ is not a supported way to reconfigure execution.
 | `FRT_STREAM_DEBUG` | (unset) | Log every successful fast-cosim stream read and write. Produces high-volume output; use only for targeted debugging. |
 | `FRT_COSIM_YIELD` | `1` (enabled) | Yield CPU briefly on empty reads or full writes so other cosim processes can progress. Disable with `0` to busy-wait instead. |
 | `FRT_COSIM_TIMEOUT_SECONDS` | `0` (disabled) | Maximum wall-clock time for a fast-cosim simulator process. On expiry, TAPA terminates the simulator process group and reports a timeout. Set a positive integer to enable it. |
-| `FRT_XSIM_LEGACY` | `0` | Set to `1` to use the legacy xelab command-line format for older Vivado versions. |
+| `FRT_XSIM_LEGACY` | `0` | Set to `1` for older Vivado versions that use the `xelab.more_options` fileset property. The default uses `xsim.elaborate.xelab.more_options`. Both pass the same DPI options to `xelab`. |
 | `FRT_VERILATOR_BUILD_LOCK` | `frt-verilator-build.lock` in `$TMPDIR` | Lock file that serializes Verilator builds across cosim processes on one host. |
 | `VERILATOR_BIN` | (unset — `verilator` from `PATH`) | Verilator executable for `-cosim_simulator verilator`. |
 | `FRT_XOCL_BDF` | (unset) | PCIe Bus:Device:Function for XRT device selection. Equivalent to the `-xocl_bdf` gflag. Without it, devices are tried in index order until one accepts the xclbin; set it on multi-device hosts. |

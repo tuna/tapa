@@ -986,6 +986,12 @@ In batch mode it checks that the testbench reached its own finish point.
 XSim can report a successful process exit after a fatal assertion or a
 premature `$finish` in the DUT. The GUI stays open for inspection.
 
+The renderer escapes each input path as a single Tcl word. `xelab` passes
+the DPI search directory to the linker without quotes, so the renderer
+uses the nearest parent that needs no quotes for `-sv_root`. It puts the
+remaining path without its extension in `-sv_lib`, preserving shell escapes
+inside Tcl braces.
+
 XSim uses a literal decimal control address width when available. For
 an expression such as `8 + 1`, it sizes the testbench from the register offsets.
 XSim rejects a literal width too small to address the highest register.
