@@ -38,7 +38,7 @@ fn render_xdc(result: &tapa_ir::FloorplanResult, design: &tapa_ir::Design) -> Re
     let top = design.tasks.get(&design.top).ok_or_else(|| {
         CliError::Floorplan(format!("missing flattened top task `{}`", design.top))
     })?;
-    tapa_floorplan::render_xdc_with_top(result, top)
+    tapa_floorplan::render_xdc(result, Some(top))
         .map_err(|error| CliError::Floorplan(error.to_string()))
 }
 

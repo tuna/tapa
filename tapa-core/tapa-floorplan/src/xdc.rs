@@ -224,16 +224,12 @@ fn region_matches<'a>(
 
 /// Render the floorplan as XDC constraints, terminated by a newline.
 ///
-/// The result is validated first: it must belong to `device`, every region
-/// and route stage must be a valid in-device rectangle, every route must have
-/// slots, and no two region keys may collide under the optional `_fifo`
-/// cell-pattern suffix. Malformed persisted results are a hard error rather
-/// than silently wrong or injectable Tcl.
-pub fn emit_xdc(result: &FloorplanResult, device: &Device) -> Result<String, XdcError> {
-    emit_xdc_with_top(result, device, None)
-}
-
-pub(crate) fn emit_xdc_with_top(
+/// Pass the flattened top as for [`crate::render_xdc`] to check stream
+/// endpoints and disambiguate hierarchy names. In either mode the result
+/// must match `device`, every region and stage must lie within the grid,
+/// routes must have slots, and no two region keys may collide under the
+/// optional `_fifo` cell-pattern suffix.
+pub fn emit_xdc(
     result: &FloorplanResult,
     device: &Device,
     flat_top: Option<&tapa_ir::Task>,
@@ -703,7 +699,7 @@ if {[llength $tapa_reset_nets]} {
   set_false_path -quiet -through [get_nets -quiet -top_net_of_hierarchical_group -segments $tapa_reset_nets]
 }
 ";
-        assert_eq!(emit_xdc(&result, &device).expect("render"), expected);
+        assert_eq!(emit_xdc(&result, &device, None).expect("render"), expected);
     }
 
     #[test]
@@ -827,7 +823,8 @@ if {[llength $tapa_reset_nets]} {
     fn v80_rejects_a_task_region_that_spans_slrs() {
         let device = select_device("v80", None).expect("v80");
         let result = placement(device, &[("Worker_0", Coor::span(0, 1, 0, 2))], Vec::new());
-        let error = emit_xdc(&result, device).expect_err("one task cannot span multiple SLRs");
+        let error =
+            emit_xdc(&result, device, None).expect_err("one task cannot span multiple SLRs");
 
         assert!(error.to_string().contains("one atomic SLR per instance"));
     }
@@ -839,7 +836,7 @@ if {[llength $tapa_reset_nets]} {
         result.regions = (0..40)
             .map(|index| (format!("Worker_{index}"), Coor::slot(0, 0)))
             .collect();
-        let xdc = emit_xdc(&result, device).expect("render");
+        let xdc = emit_xdc(&result, device, None).expect("render");
         let section = pblock_section(&xdc, "SLOT_X0Y0_TO_SLOT_X0Y0");
 
         assert_eq!(section.matches("set cells [get_cells ").count(), 1);
@@ -976,7 +973,7 @@ if {[llength $tapa_reset_nets]} {
     #[test]
     fn xdc_separates_a_task_and_a_fifo_with_the_same_rtl_stem() {
         use crate::graph::fixtures;
-        use crate::{plan_with_inputs, render_xdc, render_xdc_with_top, PlanInputs, PlanOptions};
+        use crate::{plan_with_inputs, render_xdc, PlanInputs, PlanOptions};
 
         let large = Area {
             lut: 120_000,
@@ -1002,7 +999,7 @@ if {[llength $tapa_reset_nets]} {
                 ..PlanInputs::default()
             };
             let mut result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
-            let xdc = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap();
+            let xdc = render_xdc(&result, Some(&flat.flat.tasks["Top"])).unwrap();
             let cells = |key: &str| pblock_section(&xdc, &result.regions[key].to_string());
             assert_ne!(result.regions[task], result.regions["B_0"]);
             assert!(!xdc.contains("q_0_1_Top(_fifo)?"));
@@ -1011,7 +1008,7 @@ if {[llength $tapa_reset_nets]} {
                 assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo/TAPA_HS_TAIL(/.*)?$"));
                 assert_eq!(
                     xdc,
-                    render_xdc(&result).unwrap(),
+                    render_xdc(&result, None).unwrap(),
                     "the route identifies the FIFO"
                 );
                 // A later valid occurrence must not mask a reversed route
@@ -1024,7 +1021,7 @@ if {[llength $tapa_reset_nets]} {
                     .clone();
                 reversed.route.reverse();
                 result.routes.insert(0, reversed);
-                let error = render_xdc_with_top(&result, &flat.flat.tasks["Top"]).unwrap_err();
+                let error = render_xdc(&result, Some(&flat.flat.tasks["Top"])).unwrap_err();
                 assert!(error
                     .to_string()
                     .contains("conflicts with producer placement"));
@@ -1352,7 +1349,7 @@ if {[llength $tapa_reset_nets]} {
 
     fn render(part: &str, regions: &[(&str, Coor)], routes: Vec<PipelineRoute>) -> String {
         let device = select_device(part, None).expect("test device");
-        emit_xdc(&placement(device, regions, routes), device).expect("render")
+        emit_xdc(&placement(device, regions, routes), device, None).expect("render")
     }
 
     fn placement(
@@ -1379,7 +1376,7 @@ if {[llength $tapa_reset_nets]} {
 
         let wrong_device = placement(select_device("u250", None).expect("u250"), &[], Vec::new());
         assert!(matches!(
-            emit_xdc(&wrong_device, device),
+            emit_xdc(&wrong_device, device, None),
             Err(XdcError::DeviceMismatch { .. })
         ));
 
@@ -1388,7 +1385,7 @@ if {[llength $tapa_reset_nets]} {
             ..placement(device, &[], Vec::new())
         };
         assert!(matches!(
-            emit_xdc(&wrong_grid, device),
+            emit_xdc(&wrong_grid, device, None),
             Err(XdcError::GridMismatch { .. })
         ));
 
@@ -1401,7 +1398,7 @@ if {[llength $tapa_reset_nets]} {
             let result = placement(device, &[("T", bad)], Vec::new());
             assert!(
                 matches!(
-                    emit_xdc(&result, device),
+                    emit_xdc(&result, device, None),
                     Err(XdcError::InvalidRegion { .. })
                 ),
                 "{bad} must fail"
@@ -1419,25 +1416,25 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
         assert!(matches!(
-            emit_xdc(&routed, device),
+            emit_xdc(&routed, device, None),
             Err(XdcError::EmptyRoute { .. })
         ));
 
         routed.routes[0].route = vec![(0, 0), (9, 9)];
         assert!(matches!(
-            emit_xdc(&routed, device),
+            emit_xdc(&routed, device, None),
             Err(XdcError::InvalidRegion { .. })
         ));
         routed.routes[0].route[1] = (0, 1);
         routed.routes[0].reg_regions.push((9, 9));
         assert!(matches!(
-            emit_xdc(&routed, device),
+            emit_xdc(&routed, device, None),
             Err(XdcError::InvalidRegion { .. })
         ));
 
         let ambiguous = placement(device, &[("foo", slot), ("foo_fifo", slot)], Vec::new());
         assert!(matches!(
-            emit_xdc(&ambiguous, device),
+            emit_xdc(&ambiguous, device, None),
             Err(XdcError::AmbiguousFifoSuffix { .. })
         ));
     }

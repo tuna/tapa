@@ -291,22 +291,15 @@ fn validate_platform(
 
 /// Render a persisted floorplan, selecting the device from the result.
 ///
-/// Use [`render_xdc_with_top`] if a task and FIFO or two memory arguments
-/// share a flattened name. Their source declarations disambiguate the cells.
-pub fn render_xdc(result: &FloorplanResult) -> Result<String, RenderXdcError> {
-    let device = select_device(&result.device, None)?;
-    Ok(xdc::emit_xdc(result, device)?)
-}
-
-/// Render XDC using the flattened top task from the same physical design.
-/// Its declarations resolve ambiguous cell names and identify the placed
-/// endpoints to check against each directed stream route.
-pub fn render_xdc_with_top(
+/// Pass the flattened top to check stream routes against their endpoints
+/// and resolve task, FIFO and memory names that share a physical spelling.
+/// Use `None` for a standalone result with unambiguous hierarchy names.
+pub fn render_xdc(
     result: &FloorplanResult,
-    flat_top: &tapa_ir::Task,
+    flat_top: Option<&tapa_ir::Task>,
 ) -> Result<String, RenderXdcError> {
     let device = select_device(&result.device, None)?;
-    Ok(xdc::emit_xdc_with_top(result, device, Some(flat_top))?)
+    Ok(xdc::emit_xdc(result, device, flat_top)?)
 }
 
 #[cfg(test)]
@@ -361,7 +354,7 @@ mod tests {
             "the physical FIFO is co-located with its consumer Tail"
         );
         // The rendered XDC references the assigned pblock.
-        let xdc = render_xdc(&result).expect("render xdc");
+        let xdc = render_xdc(&result, None).expect("render xdc");
         assert!(xdc.contains("create_pblock SLOT_X"));
     }
 
@@ -508,7 +501,7 @@ mod tests {
                 assert_eq!(launch.reg_regions, reset.reg_regions);
             }
         }
-        let xdc = render_xdc(&result).expect("render control XDC");
+        let xdc = render_xdc(&result, None).expect("render control XDC");
         assert!(xdc.contains(global));
         assert!(xdc.contains(&tapa_ir::local_controller_instance_name(
             "normal#0_background_Top"

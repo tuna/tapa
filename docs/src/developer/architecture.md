@@ -142,13 +142,13 @@ and unresolved pins use the declared widths. The planner uses this data
 width for storage estimates and adds two handshake wires for crossings.
 The graph and its saved port widths stay unchanged.
 
-`FloorGraph::nets()` lists directed connections in routing order. Streams
-come first, followed by enabled fabric AXI channels and then distributed
-control channels in child order. Each `DirectedNet` records the source
-and destination vertex indices and physical width. Match its `NetKind`
-to read the FIFO name and depth, the AXI endpoint and bank, or the child
-and control channel. `FloorGraph::placement_edges()` sums widths by
-unordered vertex pair and tracks both directions for register costs.
+In `FloorGraph`, the `nets` field lists directed connections in routing
+order. Streams come first, followed by enabled fabric AXI channels and
+then distributed control channels in child order. Each `DirectedNet`
+records the source and destination vertex indices and physical width.
+Its `NetKind` identifies the FIFO and depth, the AXI endpoint and bank,
+or the child and control channel. The `placement_edges` field sums widths
+by unordered vertex pair and tracks both directions for register costs.
 
 The planner resolves the partition strategy and whole-channel boundary
 budgets once per sweep. In multilevel placement, column refinement and
@@ -569,7 +569,7 @@ route stages are individual `Slot` coordinates. The state file encodes them
 as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
-RTL generation, `render_xdc_with_top` and packaging check stream routes
+RTL generation, graph-aware XDC rendering and packaging check stream routes
 against the flattened PL top. Each known producer region must contain the
 first slot and each known consumer region the last. Disjoint placements
 require a route. Two endpoints assigned to the same single slot cannot
@@ -761,9 +761,10 @@ gets the control `mem_offset_tapa`. Graph names and host
 argument positions stay unchanged.
 
 The linker uses the top in `tapa.json` for ambiguous Vitis memory names.
-Floorplan candidates already have the top in memory. When rendering a
-saved plan with colliding source names, pass the flattened top to
-`render_xdc_with_top` to resolve the pipeline and FIFO hierarchy.
+Floorplan candidates already have the top in memory. For a saved plan,
+`render_xdc(result, Some(flat_top))` resolves the pipeline and FIFO
+hierarchy even when source names collide. Use `None` only when the
+hierarchy is unambiguous without the graph.
 
 Only Vitis XOs need to distinguish a user memory lane from a ring in the
 absence of the task graph. If the signature occupies all three natural
