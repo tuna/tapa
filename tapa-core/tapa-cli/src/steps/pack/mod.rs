@@ -29,7 +29,7 @@ mod custom_rtl;
 mod kernel_xml_ports;
 pub(crate) mod vitis_packaging;
 
-pub(crate) use cosim_metadata::stamp_cosim_port_metadata;
+pub(crate) use cosim_metadata::{stamp_cosim_port_metadata, with_package_state};
 use custom_rtl::apply_pack_overlays;
 use vitis_packaging::{pack_slash, pack_vitis};
 

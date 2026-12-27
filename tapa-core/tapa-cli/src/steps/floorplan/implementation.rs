@@ -17,9 +17,8 @@ use tapa_xilinx::{
 use crate::error::{CliError, Result};
 use crate::state::json;
 use crate::steps::link::{run_plan, LinkPlan, PlBackend, PlTarget};
-use crate::steps::pack::stamp_cosim_port_metadata;
 use crate::steps::pack::vitis_packaging::{
-    package_prepared_slash_zip, resolve_device_settings, VitisPackage,
+    package_prepared_slash_zip, resolve_device_settings, validate_slash_top, VitisPackage,
 };
 use crate::steps::synth::rtl_codegen::{stage_rtl_tree, TaskHdlInputs};
 
@@ -165,28 +164,6 @@ fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usiz
     requested_jobs.min(candidate_count)
 }
 
-/// Only the top's ports differ in the SLASH cosim checkpoint. All candidates
-/// borrow the same stamped state. Publish the original ports after selection.
-pub(super) fn with_package_state<T>(
-    mut state: WorkState,
-    implement: bool,
-    run: impl FnOnce(&WorkState) -> Result<T>,
-) -> Result<(WorkState, T)> {
-    let graph = &state.graph;
-    let mut original = None;
-    if implement && graph.target == Target::XilinxSlash {
-        original = graph.tasks.get(&graph.top).map(|top| top.ports.clone());
-        state = stamp_cosim_port_metadata(state);
-    }
-    let result = run(&state)?;
-    if let Some(ports) = original {
-        let graph = &mut state.graph;
-        let top = graph.tasks.get_mut(&graph.top).expect("unchanged top");
-        top.ports = ports;
-    }
-    Ok((state, result))
-}
-
 /// Each worker borrows the same design and parsed modules. Only the
 /// candidate's placement and generated files differ within a sweep.
 pub(super) struct Implementation<'a> {
@@ -276,6 +253,7 @@ impl Implementation<'_> {
             }
             PlBackend::Slash { .. } => {
                 log::info!("floorplan candidate [2/3]: packaging SLASH ZIP with Vivado");
+                validate_slash_top(self.state)?;
                 let zip = package_prepared_slash_zip(
                     self.runner,
                     self.state,
@@ -642,6 +620,7 @@ fn recreate_candidate_root(work_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steps::pack::with_package_state;
     use crate::testutil::{state_with_top, top_task};
     use tapa_ir::{Area, ClockPeriod, TaskLevel};
     use tapa_xilinx::{run_vitis_link, MockToolRunner, ToolInvocation, ToolOutput};

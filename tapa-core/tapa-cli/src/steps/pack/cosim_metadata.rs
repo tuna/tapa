@@ -1,22 +1,47 @@
 //! Port metadata embedded in HLS and SLASH ZIPs for `frt-cosim`.
 
-use tapa_ir::WorkState;
+use crate::error::Result;
+use tapa_ir::{Graph, Port, Target, WorkState};
 use tapa_protocol::{AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
 
-/// Fill only missing metadata on the archive's top ports. Consuming the
-/// package state keeps the work directory and other candidates untouched.
+fn top_ports(graph: &mut Graph) -> &mut [Port] {
+    graph
+        .tasks
+        .get_mut(&graph.top)
+        .map_or(&mut [], |t| &mut t.ports)
+}
+
+/// Fill only missing metadata on the archive's top ports.
 #[must_use]
 pub fn stamp_cosim_port_metadata(mut state: WorkState) -> WorkState {
-    if let Some(top_task) = state.graph.tasks.get_mut(&state.graph.top) {
-        for port in &mut top_task.ports {
-            if port.cat.is_stream() {
-                port.stream_depth.get_or_insert(COSIM_STREAM_DEPTH);
-            } else if port.cat.is_mmap_like() {
-                port.mmap_addr_width.get_or_insert(AXI_ADDR_WIDTH);
-            }
+    for port in top_ports(&mut state.graph) {
+        if port.cat.is_stream() {
+            port.stream_depth.get_or_insert(COSIM_STREAM_DEPTH);
+        } else if port.cat.is_mmap_like() {
+            port.mmap_addr_width.get_or_insert(AXI_ADDR_WIDTH);
         }
     }
     state
+}
+
+/// All candidates share one SLASH snapshot. Keep only the two metadata
+/// fields to restore for the published work checkpoint.
+pub fn with_package_state<T>(
+    mut state: WorkState,
+    implement: bool,
+    run: impl FnOnce(&WorkState) -> Result<T>,
+) -> Result<(WorkState, T)> {
+    let mut prior = Vec::new();
+    if implement && state.graph.target == Target::XilinxSlash {
+        let ports = top_ports(&mut state.graph);
+        prior.extend(ports.iter().map(|p| (p.stream_depth, p.mmap_addr_width)));
+        state = stamp_cosim_port_metadata(state);
+    }
+    let result = run(&state)?;
+    for (fields, p) in prior.into_iter().zip(top_ports(&mut state.graph)) {
+        (p.stream_depth, p.mmap_addr_width) = fields;
+    }
+    Ok((state, result))
 }
 
 #[cfg(test)]

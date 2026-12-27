@@ -118,7 +118,7 @@ pub(super) fn pack_slash(args: &PackArgs, ctx: &CliContext, state: WorkState) ->
 
 /// Package an already prepared RTL tree with the K5 SLASH ZIP layout.
 ///
-/// The caller supplies the cosim-stamped state and the physical PL graph
+/// The caller supplies the validated, cosim-stamped state and physical PL graph
 /// and placement used for this RTL. The synthesis report comes from the
 /// original, read-only `report_work_dir`.
 pub fn package_prepared_slash_zip(
@@ -130,7 +130,6 @@ pub fn package_prepared_slash_zip(
     report_work_dir: &Path,
     (design, plan): (&Design, Option<&FloorplanResult>),
 ) -> Result<Utf8PathBuf> {
-    validate_slash_top(state)?;
     if !rtl_dir.is_dir() {
         return Err(CliError::MissingState {
             name: "RTL directory (run `tapa synth` first)".into(),
@@ -149,10 +148,9 @@ pub fn package_prepared_slash_zip(
     Ok(crate::util::utf8(zip_path))
 }
 
-fn validate_slash_top(state: &WorkState) -> Result<()> {
-    let top_task = resolve_top_task(&state.graph)?;
-    let host_streams: Vec<&str> = top_task
-        .ports
+pub fn validate_slash_top(state: &WorkState) -> Result<()> {
+    let ports = &resolve_top_task(&state.graph)?.ports;
+    let host_streams: Vec<&str> = ports
         .iter()
         .filter(|port| port.cat.is_stream())
         .map(|port| port.name.as_str())
@@ -163,11 +161,8 @@ fn validate_slash_top(state: &WorkState) -> Result<()> {
             host_streams.join(", ")
         )));
     }
-    if !top_task
-        .ports
-        .iter()
-        .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like())
-    {
+    // Once streams are excluded, every remaining argument uses control.
+    if ports.is_empty() {
         return Err(CliError::InvalidArg(
             "the xilinx-slash target requires the ap_ctrl_hs control protocol; the top task must have a scalar or mmap argument"
                 .into(),
