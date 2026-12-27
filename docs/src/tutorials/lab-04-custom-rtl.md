@@ -91,7 +91,7 @@ tapa compile \
   -o work.out/pipeline.xo
 ```
 
-Because `Rsqrt` is tagged `ignore`, TAPA generates RTL template files under `work.out/template/`. These templates define the exact port signatures the replacement RTL module must match.
+Because `Rsqrt` is tagged `ignore`, TAPA generates RTL template files under `work.out/template/`. These templates define the exact port signatures the replacement RTL module must match. An empty stream array contributes no pins. A single lane uses the same names as a scalar stream.
 
 The XO this step packs still holds the empty template for `Rsqrt`, so `tapa` warns that it is packaging an empty port shell that will not compute anything. Step 6 replaces it.
 

@@ -321,16 +321,25 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
 }
 
 #[test]
-fn test_generate_rtl_template_task() {
-    let shell = ignored("shell", [int_scalar("n")]);
+fn template_skips_empty_arrays_before_claiming_physical_pins() {
+    let shell = ignored(
+        "shell",
+        [
+            lanes(port("istreams", "i", "int", 32), 0),
+            lanes(port("ostreams", "o", "int", 32), 0),
+            int_scalar("i_s_dout"),
+        ],
+    );
     let top = task("top", "upper", |t| {
-        t["tasks"] = json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
+        t["tasks"] = json!({"shell": [{"args": {"i_s_dout": {"arg": "1", "cat": "scalar"}}}]});
     });
     let state = prepare(hls([shell, top]), &[&module_src("top", &[HANDSHAKE])]);
     let manifest = generate_manifest(&state);
     let files = manifest.files();
     assert_eq!(files["rtl/shell.v"], files["template/shell.v"]);
-    files["template/shell.v"].assert_contains(&["module shell", "endmodule"]);
+    files["template/shell.v"]
+        .assert_contains(&["module shell", "input wire [31:0] i_s_dout", "endmodule"])
+        .assert_excludes(&["i_s_empty_n", "i_peek", "o_s_", "o_peek"]);
     assert!(!files.contains_key("rtl/shell_fsm.v"));
 }
 

@@ -46,7 +46,7 @@ pub fn render_rtl(
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
-        for port in &task.ports {
+        for port in tapa_ir::port::kernel_ports(&task.ports) {
             if !port.cat.is_stream() {
                 port.cat
                     .check_async_mmap_width(name, &port.name, port.width)

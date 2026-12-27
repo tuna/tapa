@@ -32,7 +32,7 @@ fn add_streams(ports: &mut Vec<Port>, port: &tapa_ir::Port) {
     let width = stream_data_wire_width(port.width).expect("checked stream port");
     let writes = port.cat.is_output_stream();
     let count = port.kernel_arg_count() as usize;
-    for index in 0..count.max(1) {
+    for index in 0..count {
         let (name, peek) = template_stream_names(&name, count, index);
         add_stream_ports(ports, &name, &peek, writes, width);
     }
@@ -88,7 +88,7 @@ pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
 /// The port-only Verilog module for a `target("ignore")` implementation.
 pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError> {
     let mut ports: Vec<_> = task_handshake().map(handshake_port).collect();
-    for task_port in &task.ports {
+    for task_port in tapa_ir::port::kernel_ports(&task.ports) {
         match task_port.cat {
             ArgCategory::Scalar => ports.push(Port::new(
                 rtl_array_name(&task_port.name),
