@@ -121,7 +121,12 @@ bool ScalarType::CanForwardFrom(clang::QualType source) const {
   return from.kind_ == Kind::kInteger && width_ == from.width_;
 }
 
-uint64_t ScalarType::Convert(const llvm::APSInt& value) const {
+std::optional<uint64_t> ScalarType::Convert(const llvm::APSInt& value,
+                                            clang::QualType source) const {
+  if (type_->isEnumeralType() || source->isScopedEnumeralType()) {
+    if (!ctx_.hasSameUnqualifiedType(type_, source)) return std::nullopt;
+    return value.extOrTrunc(ctx_.getIntWidth(type_)).getZExtValue();
+  }
   if (type_->isBooleanType()) return !value.isZero();
   if (type_->isRealFloatingType()) {
     llvm::APFloat converted(ctx_.getFloatTypeSemantics(type_));
@@ -143,10 +148,8 @@ uint64_t ScalarType::Convert(const llvm::APSInt& value) const {
         arg(2, q_mode::trn), arg(3, o_mode::wrap), arg(4, 0));
     return llvm::APInt(64, bits.to_uint64()).zextOrTrunc(width_).getZExtValue();
   }
-  const unsigned width = kind_ == Kind::kInteger   ? width_
-                         : type_->isEnumeralType() ? ctx_.getIntWidth(type_)
-                                                   : 64;
-  return value.extOrTrunc(width).getZExtValue();
+  if (kind_ == Kind::kInteger) return value.extOrTrunc(width_).getZExtValue();
+  return std::nullopt;
 }
 
 uint64_t StreamElementWidth(const clang::ParmVarDecl* param) {

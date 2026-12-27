@@ -151,13 +151,16 @@ The `--bitstream` flag is what controls which backend runs:
   host or parent; use an mmap or stream for results.
   Integer constant expressions passed through task `.invoke(...)`, including
   named `constexpr` and constant-initialized `const` integers, are converted to
-  the child scalar parameter type. A scoped enum constant can bind a parameter
-  of the same enum type, preserving its underlying bits.
+  the child scalar parameter type. An enum port accepts constants only of its
+  own type, preserving the constant's underlying bits.
   Both integer constants and `tapa::seq` indices use the destination's
   floating-point format (including `_Float16`, `__bf16`,
   `float` and `double` where supported) or its fixed-point scale, rounding
   and overflow modes. A graph constant can occupy up to 64 bits. For example,
   binding `-3` to `tapa::fixed<13, 5>` gives the 13-bit pattern `0x1d00`.
+  Analysis sees the original argument before any user-defined conversion
+  runs. For a custom record, forward a parent parameter of that type or
+  pass the integer and construct the record inside the leaf task.
   Floating-point constants, including named `constexpr` and `const` values, are
   rejected as invocation arguments.
   Runtime scalar bindings must refer to a parent-task parameter and use the same

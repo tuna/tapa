@@ -48,9 +48,10 @@ class ScalarType {
   uint64_t Width() const;
   bool CanForwardFrom(clang::QualType source) const;
 
-  // Convert an integer to this port's bits. Both must fit the graph's
-  // 64-bit constant form.
-  uint64_t Convert(const llvm::APSInt& value) const;
+  // An integer argument and its port must each fit 64 bits. An opaque
+  // destination can still require a user-defined conversion.
+  std::optional<uint64_t> Convert(const llvm::APSInt& value,
+                                  clang::QualType source) const;
 
  private:
   enum class Kind { kObject, kInteger, kFixed, kUFixed };

@@ -222,12 +222,9 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     if (stream && !IsStreamInstance(kind)) return &kNoStream;
     binding.declaration = name(decl);
     binding.depth = StreamDepth(decl, kind);
-    // Only language constants may fold from a declaration. A scoped enum
-    // cannot promote to an integer but can bind its own type directly.
-    const auto from = arg->getType();
-    if (stream || binding.lane || !from->isIntegralOrEnumerationType() ||
-        (from->isScopedEnumeralType() &&
-         !ctx.hasSameUnqualifiedType(from, type)) ||
+    // Only language constants may fold from a declaration.
+    if (stream || binding.lane ||
+        !arg->getType()->isIntegralOrEnumerationType() ||
         !arg->isCXX11ConstantExpr(ctx, &eval.Val) || !eval.Val.isInt())
       return binding;
   } else if (!arg->EvaluateAsInt(eval, ctx)) {
@@ -236,7 +233,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   if (!FitsIn64Bits(eval)) return &kWideConstant;
   const ScalarType dest(ctx, type);
   InvokeArguments::Constant value{dest.Width(), {}};
-  if (value.Fits()) value.bits = dest.Convert(eval.Val.getInt());
+  if (value.Fits())
+    value.bits = dest.Convert(eval.Val.getInt(), arg->getType());
   return value;
 }
 
@@ -601,7 +599,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
           << value->width << port;
       return;
     }
-    auto bits = value->LiteralBits();
+    auto bits = value->bits;
     for (const auto& seq : value->sequences) {
       const auto position = seq.first + instance.lane * seq.stride;
       if (position >= std::numeric_limits<int32_t>::max()) {
@@ -610,9 +608,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
             << port << instance.lane;
         return;
       }
-      const auto next =
-          ScalarType(ctx, type).Convert(llvm::APSInt::get(position));
-      if (bits && *bits != next) {
+      const auto next = ScalarType(ctx, type).Convert(
+          llvm::APSInt::get(position), arg->getType());
+      if (bits && bits != next) {
         ErrorAt(ctx, loc,
                 "shared invoke supplies different sequence values "
                 "for task port '%0' in replica %1")
@@ -620,6 +618,14 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         return;
       }
       bits = next;
+    }
+    if (!bits) {
+      ErrorAt(ctx, loc,
+              "cannot encode this constant or sequence as type %0 "
+              "for task port '%1'; pass a matching parent parameter "
+              "or convert inside a leaf task")
+          << type << port;
+      return;
     }
     if (instance.lane == 0) WarnHandleQuery(ctx, arg, port);
     instance.args.push_back(

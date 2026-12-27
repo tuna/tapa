@@ -638,6 +638,25 @@ TEST(InvokeParser, InstancesAndArgs) {
   EXPECT_EQ(BoundArg(p.Instances("Top", "Consumer")[0], "in"), "qc");
 }
 
+TEST(InvokeParser, IntegerBindingsCannotBypassAConstructor) {
+  auto run = Analyze("scalar_constructor", R"tapa(
+    struct Box {
+      int value;
+      constexpr Box(int n) : value(3 * n + 5) {}
+    };
+    enum class Mode : unsigned { First };
+    void Leaf(Box literal, Box lane, Mode mode, Box forwarded) {}
+    void Top(Box original) {
+      tapa::task().invoke(Leaf, 7, tapa::seq{2}, 0, original);
+    }
+  )tapa");
+  EXPECT_THAT(run.diags, MessageSubstrings("type 'Box' for task port 'literal'",
+                                           "type 'Box' for task port 'lane'",
+                                           "type 'Mode' for task port 'mode'"));
+  EXPECT_EQ(BoundArg(run.Instances("Top", "Leaf").at(0), "forwarded"),
+            "original");
+}
+
 TEST(InvokeParser, RuntimeScalarBindingsRequireBitPreservingTypes) {
   auto p = ParseCode(R"cpp(
     using Scalar = float;
