@@ -129,91 +129,6 @@ struct elem_io<vec_t<E, N, true>, Words> {
   }
 };
 
-// One frame-buffer walk, shared by `iframe` and `oframe` below: the buffer
-// is acquired when a frame starts (position 0) and released when it fills
-// (position N * the stream element's words). The position is in words, so a
-// bulk walk of values narrower than an element keeps the boundary exactly.
-// The port determines the direction. ADF can return a mutable pointer
-// even for input data. With `released`, each release counts there.
-template <typename Buffer, int N>
-struct frame_cursor {
-  Buffer& buf_;
-  int32* released_;
-  decltype(std::declval<Buffer&>().data()) ptr_ = nullptr;
-  int pos_ = 0;  // words into the frame
-
-  TAPA_AIE_INLINE explicit frame_cursor(Buffer& buf, int32* released = nullptr)
-      : buf_(buf), released_(released) {}
-
-  TAPA_AIE_INLINE void acquire() {
-    buf_.acquire();
-    ptr_ = buf_.data();
-  }
-  TAPA_AIE_INLINE void release() {
-    buf_.release();
-    pos_ = 0;
-    if (released_ != nullptr) ++*released_;
-  }
-  // A per-element access meets a frame boundary once every N calls, so its
-  // tests are hinted cold. A bulk copy meets one on nearly every pass of its
-  // loop and tests unhinted: the hint costs it cycles there.
-  TAPA_AIE_INLINE void acquire_at_start() {
-    if (pos_ == 0) [[unlikely]] {
-      acquire();
-    }
-  }
-
-  // Steps past one stream element of `elem_words` words.
-  TAPA_AIE_INLINE void advance_element(int elem_words) {
-    ptr_ += elem_words;
-    pos_ += elem_words;
-    if (pos_ == N * elem_words) [[unlikely]] {
-      release();
-    }
-  }
-  // Transfer whole runs directly in tile memory. A scalar access may
-  // have left us between the boundaries of wider values. In that case,
-  // or when a value straddles frames, let bulk_transfer move
-  // complete stream elements through the ordinary cursor instead.
-  template <typename T, typename U>
-  TAPA_AIE_INLINE bool copy_values(U* values, int n) {
-    using value_type = std::remove_all_extents_t<U>;
-    using E = std::remove_const_t<value_type>;
-    constexpr int kFrameWords = N * kWords<T>;
-    // Bulk values occupy their full storage. Unpack compressed elements
-    // through the ordinary cursor before grouping them into values.
-    if constexpr (kDistinctLayouts<T> || sizeof(E) % sizeof(int32) != 0 ||
-                  kFrameWords * sizeof(int32) % sizeof(E) != 0) {
-      return false;
-    } else {
-      constexpr int kValueWords = sizeof(E) / sizeof(int32);
-      if (kWords<T> % kValueWords != 0 && pos_ % kValueWords != 0) return false;
-      // Rows of an array are contiguous. A const pointer supplies the
-      // values to write, a mutable one receives the values read.
-      auto* data = reinterpret_cast<value_type*>(values);
-      n *= int(sizeof(U) / sizeof(E));
-      while (n > 0) {
-        if (pos_ == 0) acquire();
-        const int room = (kFrameWords - pos_) / kValueWords;
-        const int m = n < room ? n : room;
-        for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
-            if constexpr (std::is_const_v<value_type>) {
-              elem_io<E, kValueWords>::store(ptr_, data[i]);
-            } else {
-              data[i] = elem_io<E, kValueWords>::load(ptr_);
-            }
-            ptr_ += kValueWords;
-          }
-        data += m;
-        n -= m;
-        pos_ += m * kValueWords;
-        if (pos_ == kFrameWords) release();
-      }
-      return true;
-    }
-  }
-};
-
 // Keeps every later operation behind a stream write in a kernel a stream
 // cycle runs through (the graph defines `TAPA_AIE_ORDERED_STREAMS` for it).
 // A source whose kernels place a `tapa::fence()` between each loop that
@@ -249,10 +164,6 @@ class istream {
     if (memory_) return internal::aie::memory_io<T>::read(port_);
     return internal::aie::elem_io<T>::read(port_);
   }
-  TAPA_AIE_INLINE bool try_read(T& value) {
-    value = read();
-    return true;
-  }
 
 #include "tapa/base/istream.inc"
 
@@ -273,10 +184,6 @@ class ostream {
     else
       internal::aie::elem_io<T>::write(port_, value);
     internal::aie::after_write();
-  }
-  TAPA_AIE_INLINE bool try_write(const T& value) {
-    write(value);
-    return true;
   }
 
 #include "tapa/base/ostream.inc"
@@ -369,6 +276,104 @@ class frame_port {
   int32* released_;
 };
 
+// One frame-buffer walk, for a frame-annotated stream: the buffer
+// is acquired when a frame starts (position 0) and released when it fills
+// (position N * the stream element's words). The position is in words, so a
+// bulk walk of values narrower than an element keeps the boundary exactly.
+// The port determines the direction. ADF can return a mutable pointer
+// even for input data. With `released`, each release counts there.
+template <typename T, int N, bool Writes>
+struct frame_cursor {
+  using Buffer = typename frame_port<T, N, Writes>::buffer;
+  static constexpr int kFrameWords = N * kWords<T>;
+  Buffer& buf_;
+  int32* released_;
+  decltype(std::declval<Buffer&>().data()) ptr_ = nullptr;
+  int pos_ = 0;  // words into the frame
+
+  TAPA_AIE_INLINE explicit frame_cursor(Buffer& buf, int32* released = nullptr)
+      : buf_(buf), released_(released) {}
+
+  frame_cursor(const frame_cursor&) = delete;
+  // Discard unread input padding or zero-pad a partial output when
+  // the task returns. Copies of the port borrow the same cursor.
+  ~frame_cursor() {
+    if (pos_ != 0) {
+      if constexpr (Writes) {
+        std::memset(ptr_, 0, (kFrameWords - pos_) * sizeof(int32));
+      }
+      release();
+    }
+  }
+
+  TAPA_AIE_INLINE void acquire() {
+    buf_.acquire();
+    ptr_ = buf_.data();
+  }
+  TAPA_AIE_INLINE void release() {
+    buf_.release();
+    pos_ = 0;
+    if (released_ != nullptr) ++*released_;
+  }
+  // A per-element access meets a frame boundary once every N calls, so its
+  // tests are hinted cold. A bulk copy meets one on nearly every pass of its
+  // loop and tests unhinted: the hint costs it cycles there.
+  TAPA_AIE_INLINE void acquire_at_start() {
+    if (pos_ == 0) [[unlikely]] {
+      acquire();
+    }
+  }
+
+  // Steps past one stream element of `kWords<T>` words.
+  TAPA_AIE_INLINE void advance_element() {
+    ptr_ += kWords<T>;
+    pos_ += kWords<T>;
+    if (pos_ == kFrameWords) [[unlikely]] {
+      release();
+    }
+  }
+  // Transfer whole runs directly in tile memory. A scalar access may
+  // have left us between the boundaries of wider values. In that case,
+  // or when a value straddles frames, let bulk_transfer move
+  // complete stream elements through the ordinary cursor instead.
+  template <typename U>
+  TAPA_AIE_INLINE bool copy_values(U* values, int n) {
+    using value_type = std::remove_all_extents_t<U>;
+    using E = std::remove_const_t<value_type>;
+    // Bulk values occupy their full storage. Unpack compressed elements
+    // through the ordinary cursor before grouping them into values.
+    if constexpr (kDistinctLayouts<T> || sizeof(E) % sizeof(int32) != 0 ||
+                  kFrameWords * sizeof(int32) % sizeof(E) != 0) {
+      return false;
+    } else {
+      constexpr int kValueWords = sizeof(E) / sizeof(int32);
+      if (kWords<T> % kValueWords != 0 && pos_ % kValueWords != 0) return false;
+      // Rows of an array are contiguous. A const pointer supplies the
+      // values to write, a mutable one receives the values read.
+      auto* data = reinterpret_cast<value_type*>(values);
+      n *= int(sizeof(U) / sizeof(E));
+      while (n > 0) {
+        if (pos_ == 0) acquire();
+        const int room = (kFrameWords - pos_) / kValueWords;
+        const int m = n < room ? n : room;
+        for (int i = 0; i < m; ++i) chess_prepare_for_pipelining {
+            if constexpr (std::is_const_v<value_type>) {
+              elem_io<E, kValueWords>::store(ptr_, data[i]);
+            } else {
+              data[i] = elem_io<E, kValueWords>::load(ptr_);
+            }
+            ptr_ += kValueWords;
+          }
+        data += m;
+        n -= m;
+        pos_ += m * kValueWords;
+        if (pos_ == kFrameWords) release();
+      }
+      return true;
+    }
+  }
+};
+
 }  // namespace internal::aie
 
 template <typename T, uint64_t S>
@@ -401,72 +406,50 @@ namespace aie {
 // `N` elements in tile memory (async ping-pong buffers), and `read()` walks
 // the current frame, acquiring the next buffer every `N` reads. tapacc
 // rewrites the port's type to `frame_t<...>` in the AI Engine variant only.
+template <typename Port, int N>
+class frame_stream;
+
+#define TAPA_AIE_FRAME_
 template <typename T, int N>
-class iframe {
+class frame_stream<tapa::istream<T>, N> {
  public:
-  using buffer = input_frame<int32, N * internal::aie::kWords<T>>;
-  TAPA_AIE_INLINE explicit iframe(buffer& buf) : cursor_(buf) {}
+  using cursor = internal::aie::frame_cursor<T, N, false>;
+  TAPA_AIE_INLINE explicit frame_stream(cursor& c) : cursor_(&c) {}
+
   TAPA_AIE_INLINE T read() {
-    cursor_.acquire_at_start();
-    const T value = internal::aie::elem_io<T>::load(cursor_.ptr_);
-    cursor_.advance_element(internal::aie::kWords<T>);
+    cursor_->acquire_at_start();
+    const T value = internal::aie::elem_io<T>::load(cursor_->ptr_);
+    cursor_->advance_element();
     return value;
   }
 
-#define TAPA_AIE_FRAME_
 #include "tapa/base/istream.inc"
 
-  // A final frame may be padded; unread padding is discarded on release.
-  ~iframe() {
-    if (cursor_.pos_ != 0) cursor_.buf_.release();
-  }
-
  private:
-  internal::aie::frame_cursor<buffer, N> cursor_;
+  cursor* cursor_;
 };
 
 template <typename T, int N>
-class oframe {
+class frame_stream<tapa::ostream<T>, N> {
  public:
-  using buffer = output_frame<int32, N * internal::aie::kWords<T>>;
-  // With `released`, each frame released counts there.
-  TAPA_AIE_INLINE explicit oframe(buffer& buf, int32* released = nullptr)
-      : cursor_(buf, released) {}
+  using cursor = internal::aie::frame_cursor<T, N, true>;
+  TAPA_AIE_INLINE explicit frame_stream(cursor& c) : cursor_(&c) {}
+
   TAPA_AIE_INLINE void write(const T& value) {
-    cursor_.acquire_at_start();
-    internal::aie::elem_io<T>::store(cursor_.ptr_, value);
-    cursor_.advance_element(internal::aie::kWords<T>);
+    cursor_->acquire_at_start();
+    internal::aie::elem_io<T>::store(cursor_->ptr_, value);
+    cursor_->advance_element();
   }
 
 #include "tapa/base/ostream.inc"
-#undef TAPA_AIE_FRAME_
-
-  // Zero-pad and release any final partial frame.
-  ~oframe() {
-    if (cursor_.pos_ != 0) {
-      std::memset(
-          cursor_.buf_.data() + cursor_.pos_, 0,
-          (N * internal::aie::kWords<T> - cursor_.pos_) * sizeof(int32));
-      cursor_.release();
-    }
-  }
 
  private:
-  internal::aie::frame_cursor<buffer, N> cursor_;
+  cursor* cursor_;
 };
+#undef TAPA_AIE_FRAME_
 
 template <typename Port, int N>
-struct frame_of;
-template <typename T, int N>
-struct frame_of<tapa::istream<T>, N> {
-  using type = iframe<T, N>;
-};
-template <typename T, int N>
-struct frame_of<tapa::ostream<T>, N> {
-  using type = oframe<T, N>;
-};
-template <typename Port, int N>
-using frame_t = typename frame_of<std::remove_reference_t<Port>, N>::type;
+using frame_t = frame_stream<std::remove_reference_t<Port>, N>;
 
 // The channels of an `istreams`/`ostreams` port, as the generated kernel
 // wrapper passes them.
@@ -532,6 +515,15 @@ struct arg<Port&> {
   TAPA_AIE_INLINE Port& get() { return value; }
 };
 
+// Keep frame ownership with the invocation, including for counted GMIO.
+template <typename Port, int N>
+struct arg<frame_stream<Port, N>&>
+    : arg<typename frame_stream<Port, N>::cursor&> {
+  using view = frame_stream<Port, N>;
+  using arg<typename view::cursor&>::arg;
+  TAPA_AIE_INLINE view get() { return view(this->value); }
+};
+
 // Calls a task with its ports built from the kernel wrapper's ADF ports,
 // in parameter order. The holders are temporaries of the full expression,
 // so they outlive the call.
@@ -539,7 +531,9 @@ template <typename... Params, typename... Raw>
 TAPA_AIE_INLINE void invoke(void (*task)(Params...), Raw&&... raw) {
   static_assert(sizeof...(Params) == sizeof...(Raw),
                 "one kernel argument per task parameter");
-  task(arg<Params>(static_cast<Raw&&>(raw)).get()...);
+  // Name temporary frame views so the task can borrow them by reference.
+  auto call = [task](auto&&... ports) { task(ports...); };
+  call(arg<Params>(static_cast<Raw&&>(raw)).get()...);
 }
 
 }  // namespace aie

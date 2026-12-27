@@ -105,6 +105,12 @@ buffer value of type `U` occupies `sizeof(U)` bytes, including padding
 between numeric lanes. A buffer of those same vectors uses eight bytes
 per vector.
 
+Copying a `[[tapa::frame(N)]]` stream handle within the task shares its
+position. For example, after `auto src = in;`, reading from `src` also
+advances `in`. A full frame is released immediately. When the task returns,
+it discards any unread input padding and zero-pads a partial output frame
+before releasing it.
+
 A PL task must not call `close()` or `try_close()` on a stream that feeds an
 AI Engine task. The AI Engine would read the end-of-transmission token as
 data. `tapa analyze` follows the lane through helper arguments and local

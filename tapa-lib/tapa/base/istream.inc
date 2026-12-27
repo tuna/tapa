@@ -41,6 +41,11 @@ T read(std::nullptr_t) {
   bool ignored;
   return read(ignored);
 }
+#else
+TAPA_FUNC bool try_read(T& value) {
+  value = read();
+  return true;
+}
 #endif
 
 /// Reads into @p value and returns @c *this, blocking until data arrives.
@@ -58,7 +63,7 @@ TAPA_FUNC void read(U* dst, int n) {
 #if defined(TAPA_HOST_STREAM_)
   internal::check_bulk_count<T, U>(n);
 #elif defined(TAPA_AIE_FRAME_)
-  if (cursor_.template copy_values<T>(dst, n)) return;
+  if (cursor_->copy_values(dst, n)) return;
 #endif
   internal::bulk_transfer</*Write=*/false, T, U>(*this, dst, n);
 }

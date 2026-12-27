@@ -30,14 +30,20 @@ void Scale([[tapa::frame(kFrame)]] tapa::istream<int>& in,
     out.write((head[2 * i] + head[2 * i + 1]) * factor);
 
   // Start one element off alignment so vectors span buffer releases.
+  auto src = in;
+  auto dst = out;
   int i = 5;
   for (; i + 4 <= count; i += 4) {
     tapa::vec_t<int, 4> values;
-    in.read(&values, 1);
+    src.read(&values, 1);
     values *= factor;
-    out.write(&values, 1);
+    dst.write(&values, 1);
   }
-  for (; i < count; ++i) out.write(in.read() * factor);
+  for (; i < count; ++i) {
+    int value;
+    if (!in.try_read(value)) value = in.read();
+    if (!out.try_write(value * factor)) out.write(value * factor);
+  }
 }
 
 [[tapa::target("aie")]]
