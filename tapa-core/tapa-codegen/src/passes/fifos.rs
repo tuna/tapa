@@ -290,10 +290,7 @@ pub(super) fn instantiate_fifos<'a>(
                 None,
             ))
         } else if let Some(depth) = fifo.definition.depth {
-            let producer = fifo
-                .producer
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
-            Some((resolve_fifo_width(modules, &producer, name)?, depth, level))
+            Some((modules.resolve_fifo_width(&fifo, name)?, depth, level))
         } else {
             None
         };
@@ -352,8 +349,8 @@ impl Interfaces<'_> {
         fifo.depth.is_some() || owner == self.graph.top
     }
 
-    /// The emitted FIFO data width including the end-of-transmission bit.
-    /// Fall back to the graph when no measured width is available.
+    /// The measured FIFO data width including the end-of-transmission bit.
+    /// For an ordinary stream, only the bound writer's data pin can supply it.
     #[must_use]
     pub fn stream_data_width(&self, fifo: &FifoBindings<'_>) -> Option<u32> {
         // Generation replaces custom headers with shells built from the
@@ -372,46 +369,22 @@ impl Interfaces<'_> {
             });
             return tapa_protocol::stream_data_wire_width(width);
         }
-        rtl_fifo_width(self, &fifo.producer?)
+        let binding = fifo.producer?.binding?;
+        let header = self.get(binding.invocation.0)?;
+        let data = header.stream(binding.port_name, OSTREAM_PORTS[0].suffix, false)?;
+        header.pin_width(&data.name)
     }
-}
 
-/// Look up the producer's bound data pin on the parsed child RTL.
-fn rtl_fifo_width(modules: &Interfaces<'_>, producer: &tapa_ir::FifoEndpoint<'_>) -> Option<u32> {
-    let header = modules.get(&producer.reference.0)?;
-    let data = [OSTREAM_PORTS, ISTREAM_PORTS].map(|[data, ..]| data.suffix);
-    if let Some(binding) = producer.binding {
-        data.into_iter().find_map(|suffix| {
-            let pin = header.stream(binding.port_name, suffix, false)?;
-            header.pin_width(&pin.name)
-        })
-    } else {
-        // Incomplete external topology may lack a logical port. Use
-        // the first stream data signal with a known width.
-        header
-            .bus_ports()
-            .filter(|(name, _)| data.iter().any(|suffix| name.ends_with(suffix)))
-            .find_map(|(_, pin)| pin.bit_width_with_parameters(&header.module.parameters))
+    /// An absent or opaque data pin falls back to that output's declaration.
+    fn resolve_fifo_width(&self, fifo: &FifoBindings<'_>, name: &str) -> Result<u32, CodegenError> {
+        self.stream_data_width(fifo)
+            .or_else(|| {
+                let binding = fifo.producer?.binding?;
+                let port = binding.port.filter(|p| p.cat.is_output_stream())?;
+                tapa_protocol::stream_data_wire_width(port.width)
+            })
+            .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))
     }
-}
-
-/// Fall back to the producer task's declared stream width.
-fn resolve_fifo_width(
-    modules: &Interfaces<'_>,
-    producer: &tapa_ir::FifoEndpoint<'_>,
-    fifo_name: &str,
-) -> Result<u32, CodegenError> {
-    rtl_fifo_width(modules, producer)
-        .or_else(|| {
-            let task = producer.task?;
-            let port = producer
-                .binding
-                .and_then(|binding| binding.port)
-                .filter(|port| port.cat.is_output_stream())
-                .or_else(|| task.ports.iter().find(|port| port.cat.is_output_stream()))?;
-            tapa_protocol::stream_data_wire_width(port.width)
-        })
-        .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.to_owned()))
 }
 
 /// Only the data contains the payload and end-of-transmission bit.
@@ -538,7 +511,7 @@ fn connect_external<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{connect_stream, hls, leaf, mmap_leaf, port, task};
+    use crate::fixture::{connect_stream, hls, leaf, port, task};
     use crate::rtl_fixture::{parse_module, RtlAssertions};
     use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
@@ -672,34 +645,26 @@ mod tests {
         let top = &design.tasks["top"];
         let fifos = tapa_ir::task::PortDeclarations::of_tasks(&design.tasks)
             .fifo_bindings(design, "top", top);
-        let narrow = fifos["narrow_fifo"].producer.unwrap();
-        let wide = fifos["wide_fifo"].producer.unwrap();
-        assert_eq!(
-            resolve_fifo_width(&state.interfaces(), &narrow, "narrow_fifo").unwrap(),
-            9
-        );
-        assert_eq!(
-            resolve_fifo_width(&state.interfaces(), &wide, "wide_fifo").unwrap(),
-            33
-        );
+        let widths = |state: &TopologyWithRtl| {
+            let interfaces = state.interfaces();
+            ["narrow_fifo", "wide_fifo"]
+                .map(|name| interfaces.resolve_fifo_width(&fifos[name], name).unwrap())
+        };
+        assert_eq!(widths(&state), [9, 33]);
 
+        // A measured writer wins. An opaque writer still uses its bound
+        // declaration even when a read pin has the same stem.
         state.module_map.insert(
             "producer".into(),
             parse_module(
-                "module producer #(parameter WIDTH = 17) \
-                 (output wire [WIDTH - 1:0] narrow_s_din, output wire [2 * WIDTH - 1:0] wide_0_s_din); endmodule",
-            ).into(),
+                "module producer #(parameter WIDTH = 17) (\
+                 output wire [WIDTH - 1:0] narrow_s_din, \
+                 output wire [2 * WIDTH - 1:0] wide_0_s_din, \
+                 input wire [5:0] wide_0_s_dout); endmodule",
+            )
+            .into(),
         );
-        assert_eq!(
-            resolve_fifo_width(&state.interfaces(), &narrow, "narrow_fifo").unwrap(),
-            17,
-            "a known child pin width takes precedence over the logical element"
-        );
-        assert_eq!(
-            resolve_fifo_width(&state.interfaces(), &wide, "wide_fifo").unwrap(),
-            33,
-            "an opaque RTL width must fall back to the bound topology port"
-        );
+        assert_eq!(widths(&state), [17, 33]);
     }
 
     #[test]
@@ -720,30 +685,28 @@ mod tests {
 
     #[test]
     fn fifo_width_unresolved_is_an_error() {
-        // The producer task exposes no stream port and has no attached RTL, so
-        // neither resolution path yields a width. This must fail rather than
-        // silently default to 32.
+        // The named producer has no argument bound to this queue. Its
+        // other output cannot supply the missing width.
         let top = task("top", "upper", |t| {
-            t["tasks"]["producer"] =
-                json!([{"args": {"mem": {"arg": "orphan_fifo", "cat": "mmap"}}}]);
-            t["fifos"]["orphan_fifo"] = json!({
-                "depth": 2, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
-            });
+            connect_stream(
+                t,
+                "orphan_fifo",
+                2,
+                ("producer", "data"),
+                ("consumer", "in_data"),
+            );
+            t["tasks"]["producer"][0]["args"] = json!({});
         });
-        let program = hls([top, mmap_leaf("producer", "mem")]);
-        let state = TopologyWithRtl::from(program);
-        let top = &state.design.tasks["top"];
-        let producer = state
-            .interfaces()
-            .declarations
-            .fifo_bindings(&state.design, "top", top)["orphan_fifo"]
-            .producer
+        let producer = leaf("producer", [port("ostream", "other", "char", 8)]);
+        let consumer = leaf("consumer", [port("istream", "in_data", "int", 32)]);
+        let mut state = TopologyWithRtl::from(hls([top, producer, consumer]));
+        state
+            .attach_module(parse_module(
+                "module producer(output wire [8:0] other_din); endmodule",
+            ))
             .unwrap();
-        let err = resolve_fifo_width(&state.interfaces(), &producer, "orphan_fifo")
-            .expect_err("mmap-only producer has no stream width");
-        assert!(
-            matches!(err, CodegenError::FifoWidthUnresolved(ref f) if f == "orphan_fifo"),
-            "expected FifoWidthUnresolved(orphan_fifo), got {err:?}"
-        );
+        assert!(matches!(crate::render_rtl(&state, None),
+            Err(CodegenError::FifoWidthUnresolved(name)) if name == "orphan_fifo"
+        ));
     }
 }
