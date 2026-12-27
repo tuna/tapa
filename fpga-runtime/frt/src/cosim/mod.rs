@@ -660,7 +660,7 @@ mod tests {
     use super::*;
     use crate::device::BufferAccess;
     use crate::fixtures::{mmap, scalar, stream32};
-    use frt_cosim::metadata::{ring_args, ArgSpec, Mode, StreamDir, StreamProtocol};
+    use frt_cosim::metadata::{ring_args, ArgSpec, Mode, StreamDir};
     use std::collections::HashMap;
     use std::process::{Child, Command};
     use std::time::Duration;
@@ -730,10 +730,6 @@ mod tests {
             };
             device
         }
-    }
-
-    fn fifo(id: u32, name: &str, depth: u32, dir: StreamDir) -> ArgSpec {
-        stream32(id, name, dir, StreamProtocol::ApFifo, depth)
     }
 
     unsafe fn word_buffer(word: *mut u32) -> HostBuffer {
@@ -897,7 +893,10 @@ mod tests {
     #[test]
     fn kill_removes_the_runs_files_but_keeps_its_buffers_readable() {
         let mut host_word = 10u32;
-        let mut dev = device(kernel(vec![buf0(), fifo(1, "s", 2, StreamDir::In)]), 5.0);
+        let mut dev = device(
+            kernel(vec![buf0(), stream32(1, "s", StreamDir::In, 2)]),
+            5.0,
+        );
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
@@ -1017,7 +1016,7 @@ mod tests {
         assert!(ring_args(&spec.args).is_empty());
         spec.args[0].host_type = "unsigned*".into();
         // A stream can also claim the natural shape name.
-        spec.args[3] = fifo(3, "buf0_ring_shape", 2, StreamDir::In);
+        spec.args[3] = stream32(3, "buf0_ring_shape", StreamDir::In, 2);
         CosimRing::of(spec).expect("stream forces the shape suffix");
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
@@ -1262,8 +1261,8 @@ mod tests {
         // Like CosimContext::open_from_config, leave the queues unallocated.
         let mut dev = make_test_device(0.01);
         dev.spec.args = vec![
-            fifo(1, "s_in", 16, StreamDir::In),
-            fifo(2, "s_out", 16, StreamDir::Out),
+            stream32(1, "s_in", StreamDir::In, 16),
+            stream32(2, "s_out", StreamDir::Out, 16),
             scalar(7, "n", 32),
         ];
         dev.resume_from_post_sim = true;
@@ -1343,7 +1342,10 @@ mod tests {
     fn non_resume_set_stream_arg_binds_shm_path_override() {
         // Queue names live in system-wide shm; keep them process-unique.
         let stream_name = format!("frt_resume_strict_{}_s", std::process::id());
-        let mut dev = device(kernel(vec![fifo(1, &stream_name, 16, StreamDir::In)]), 0.01);
+        let mut dev = device(
+            kernel(vec![stream32(1, &stream_name, StreamDir::In, 16)]),
+            0.01,
+        );
 
         dev.set_stream_arg(1, "/dev/shm/host_s")
             .expect("declared stream binds outside resume mode");

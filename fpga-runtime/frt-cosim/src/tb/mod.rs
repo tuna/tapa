@@ -15,6 +15,7 @@ use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::{
     memory_groups, normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode,
+    StreamDir,
 };
 
 /// AXI-Lite channels as (testbench output, DUT acceptance).
@@ -249,7 +250,6 @@ impl<'src> Dut<'src> {
         mode: &Mode,
         controls: &'a [(&ArgSpec, Cow<'_, str>)],
     ) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
-        use crate::metadata::{StreamDir, StreamProtocol};
         if *mode == Mode::Vitis {
             return Default::default();
         }
@@ -257,12 +257,7 @@ impl<'src> Dut<'src> {
             .iter()
             .enumerate()
             .filter_map(|(order, (arg, _))| {
-                let ArgKind::Stream {
-                    dir,
-                    protocol: StreamProtocol::ApFifo,
-                    ..
-                } = &arg.kind
-                else {
+                let ArgKind::Stream { dir, .. } = &arg.kind else {
                     return None;
                 };
                 let name = arg.port.as_deref().unwrap_or(&arg.name);
@@ -503,8 +498,6 @@ fn classify_args<'a>(
     dut: &Dut,
     backend: Backend,
 ) -> Result<Arguments<'a>> {
-    use crate::metadata::{StreamDir, StreamProtocol};
-
     let controls: Vec<_> = spec.control_args().collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
@@ -592,15 +585,8 @@ fn classify_args<'a>(
                     ),
                 });
             }
-            ArgKind::Stream {
-                width,
-                dir,
-                protocol,
-                ..
-            } => {
+            ArgKind::Stream { width, dir, .. } => {
                 let writes = *dir == StreamDir::Out;
-                let axis = *protocol == StreamProtocol::Axis;
-                let fifo = hls && !axis;
                 let [data, valid, ready] = stream_signals(&spec.mode, writes);
                 let binding = fifos.get(&arg.name);
                 let mut base = binding
@@ -608,7 +594,7 @@ fn classify_args<'a>(
                     .or(arg.port.as_deref())
                     .unwrap_or_else(|| pins.fifo(&arg.name));
                 let mut primary = [base, data].concat();
-                if fifo && binding.is_none() && !dut.ports.contains_key(primary.as_str()) {
+                if hls && binding.is_none() && !dut.ports.contains_key(primary.as_str()) {
                     if let Some(other) = alias(&arg.name, writes, false) {
                         base = other;
                         primary = [base, data].concat();
@@ -634,7 +620,7 @@ fn classify_args<'a>(
                         .map(|peek| ([peek, data].concat(), [peek, valid].concat()))
                 };
                 let width_bytes = (*width as usize).div_ceil(8);
-                let payload_width_bits = if fifo {
+                let payload_width_bits = if hls {
                     dut.fifo_payload_bits(&spec.top_name, &primary, peek.as_ref(), width_bytes * 8)?
                 } else {
                     width_bytes * 8
@@ -650,7 +636,6 @@ fn classify_args<'a>(
                     peek: peek.map(|(data, valid)| (backend.port(data), backend.port(valid))),
                     width_bytes,
                     payload_width_bits,
-                    axis,
                 };
                 match dir {
                     StreamDir::In => args.inputs.push(s),
@@ -860,10 +845,8 @@ struct StreamArg<'a> {
     peek: Option<(String, String)>,
     /// Payload storage bytes in the host frame, before its EoT/TLAST byte.
     width_bytes: usize,
-    /// Exact RTL payload bits, excluding the `ApFifo` `EoT` bit.
+    /// Exact RTL payload bits, excluding the HLS FIFO's `EoT` bit.
     payload_width_bits: usize,
-    /// True when the stream uses AXI-Stream (Vitis mode).
-    axis: bool,
 }
 
 #[cfg(test)]
@@ -872,7 +855,7 @@ mod direct_offsets;
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_args, CosimContext, Dut, KernelSpec, Mode};
+    use super::{classify_args, CosimContext, Dut, KernelSpec, Mode, StreamDir};
     use crate::fixtures::{mmap, scalar, stream32};
     use std::collections::HashMap;
 
@@ -968,11 +951,10 @@ mod tests {
 
     #[test]
     fn numbered_fifo_keeps_its_host_name_and_excludes_other_scalar_pins() {
-        use crate::metadata::{StreamDir::In, StreamProtocol::ApFifo};
         let args = vec![
             scalar(0, "din_s", 32),
             scalar(1, "din_peek_dout", 32),
-            stream32(2, "din_s", In, ApFifo, 16),
+            stream32(2, "din_s", StreamDir::In, 16),
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         let ports = "input [31:0] din_s_r, din_peek_dout_r;

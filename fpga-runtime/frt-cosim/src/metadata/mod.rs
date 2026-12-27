@@ -11,9 +11,12 @@ use tapa_ir::graph::RING_SHAPE_SUFFIX;
 use tapa_ir::port::ControlNames;
 use tapa_ir::work_state::{WorkState, FILE_NAME};
 
+/// The package interface fixes both the controls and all stream handshakes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
+    /// Direct pins and HLS FIFOs.
     Hls,
+    /// AXI-Lite registers and AXI streams, including SLASH packages.
     Vitis,
 }
 
@@ -34,12 +37,6 @@ pub enum StreamDir {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamProtocol {
-    Axis,
-    ApFifo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgKind {
     Scalar {
         width: u32,
@@ -52,7 +49,6 @@ pub enum ArgKind {
         width: u32,
         depth: u32,
         dir: StreamDir,
-        protocol: StreamProtocol,
     },
 }
 

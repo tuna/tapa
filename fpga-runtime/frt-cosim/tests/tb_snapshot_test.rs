@@ -6,7 +6,6 @@ use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{
     ArgKind, ArgSpec, KernelSpec, Mode,
     StreamDir::{In, Out},
-    StreamProtocol::{ApFifo, Axis},
 };
 use frt_cosim::tb::xsim::XsimOptions;
 use frt_cosim::tb::{verilator, xsim};
@@ -32,7 +31,7 @@ fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec
 }
 
 fn hls_spec() -> KernelSpec {
-    let input = stream32(2, "s", In, ApFifo, 16);
+    let input = stream32(2, "s", In, 16);
     vadd(
         Mode::Hls,
         vec![mmap(0, "a", 512), scalar(1, "n", 32), input],
@@ -41,7 +40,7 @@ fn hls_spec() -> KernelSpec {
 }
 
 fn vitis_spec() -> KernelSpec {
-    let input = stream32(1, "s", In, Axis, 8);
+    let input = stream32(1, "s", In, 8);
     vadd(
         Mode::Vitis,
         vec![mmap(0, "a", 32), input, scalar(2, "n", 32)],
@@ -61,7 +60,7 @@ fn banked_hls_spec() -> KernelSpec {
 }
 
 fn vitis_stream_out_spec() -> KernelSpec {
-    let output = stream32(1, "s_out", Out, Axis, 8);
+    let output = stream32(1, "s_out", Out, 8);
     vadd(
         Mode::Vitis,
         vec![scalar(0, "n", 32), output],
@@ -70,17 +69,13 @@ fn vitis_stream_out_spec() -> KernelSpec {
 }
 
 fn hls_stream_out_spec() -> KernelSpec {
-    let output = stream32(1, "s_out", Out, ApFifo, 16);
+    let output = stream32(1, "s_out", Out, 16);
     vadd(Mode::Hls, vec![scalar(0, "n", 32), output], &[("n", 0x18)])
 }
 
 fn two_stream_out_spec(mode: Mode) -> KernelSpec {
-    let protocol = match mode {
-        Mode::Hls => ApFifo,
-        Mode::Vitis => Axis,
-    };
-    let s = stream32(1, "s_out", Out, protocol.clone(), 8);
-    let t = stream32(2, "t_out", Out, protocol, 8);
+    let s = stream32(1, "s_out", Out, 8);
+    let t = stream32(2, "t_out", Out, 8);
     let mut spec = vadd(mode, vec![scalar(0, "n", 32), s, t], &[("n", 0x10)]);
     spec.part_num = Some(PART.into());
     spec
@@ -234,7 +229,7 @@ fn xsim_preserves_utf8_queue_keys_separately_from_physical_pins() {
 #[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
     let mut spec = hls_spec();
-    spec.args.push(stream32(3, "next_s", In, ApFifo, 16));
+    spec.args.push(stream32(3, "next_s", In, 16));
     let tb = xsim(&spec, 3);
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
@@ -370,7 +365,7 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     tb.require("bool tapa_stream_try_read(const char* port, uint8_t* out);");
     tb.require("if (!have) have = tapa_stream_try_read(port, frame.data());");
     tb.require("stream_in_s.drive(\"s\", dut->s_TDATA,");
-    tb.require("dut->s_TVALID, dut->s_TLAST, true);");
+    tb.require("dut->s_TVALID, dut->s_TLAST);");
     let consume = tb.require("if (stream_in_s.have && dut->s_TVALID && dut->s_TREADY) {");
     let settle = tb.require("dut->eval();");
     let edge = tb.require("dut->ap_clk = 1;");

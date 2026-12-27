@@ -1,4 +1,4 @@
-use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
+use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir};
 
 use crate::error::{CosimError, Result};
 use tapa_ir::port::{rtl_array_name, ArgCategory, Port};
@@ -64,7 +64,6 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
                 width,
                 depth: required_cosim_metadata(port.stream_depth, port, "stream_depth")?,
                 dir: stream_dir(port),
-                protocol: StreamProtocol::ApFifo,
             },
             // A frame port never reaches a kernel boundary (graph
             // validation); this backstops hand-built archives.

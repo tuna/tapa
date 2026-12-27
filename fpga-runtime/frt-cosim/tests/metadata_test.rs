@@ -1,6 +1,6 @@
 use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::zip_pkg::spec_from_task_graph;
-use frt_cosim::metadata::{self, ArgKind, KernelSpec, Mode, StreamDir, StreamProtocol};
+use frt_cosim::metadata::{self, ArgKind, KernelSpec, Mode, StreamDir};
 use frt_cosim::tb::{verilator, xsim};
 use tapa_ir::port::{ArgCategory, Port};
 use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
@@ -30,13 +30,7 @@ fn parse_vitis_kernel_xml() {
     assert_eq!(spec.args.len(), 3);
     assert!(matches!(spec.args[0].kind, ArgKind::Mmap { .. }));
     assert!(matches!(spec.args[1].kind, ArgKind::Scalar { .. }));
-    assert!(matches!(
-        spec.args[2].kind,
-        ArgKind::Stream {
-            protocol: StreamProtocol::Axis,
-            ..
-        }
-    ));
+    assert!(matches!(spec.args[2].kind, ArgKind::Stream { .. }));
 }
 
 #[test]
@@ -175,7 +169,6 @@ const PLAIN_INPUT: ArgKind = ArgKind::Stream {
     width: 32,
     depth: 16,
     dir: StreamDir::In,
-    protocol: StreamProtocol::ApFifo,
 };
 
 /// A fan-out (`hmap` / plural streams) carries the port's stamped metadata
@@ -204,7 +197,6 @@ fn stamped_metadata_propagates_across_fanout() {
         width: 32,
         depth: 4,
         dir: StreamDir::Out,
-        protocol: StreamProtocol::ApFifo,
     };
     let kinds: Vec<_> = spec.args.iter().map(|a| &a.kind).collect();
     assert_eq!(

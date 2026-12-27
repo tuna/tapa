@@ -5,7 +5,7 @@
 //! `.xclbin`. Both runtimes read it through this module; the fields each
 //! one ignores are simply the fields it does not need.
 
-use super::{ArgKind, ArgSpec, StreamDir, StreamProtocol};
+use super::{ArgKind, ArgSpec, StreamDir};
 use crate::error::{CosimError, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -318,7 +318,6 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
             width,
             depth: arg.depth.unwrap_or(COSIM_STREAM_DEPTH),
             dir: stream_dir(port, &arg.port),
-            protocol: StreamProtocol::Axis,
         },
         q => {
             return Err(CosimError::Metadata(format!(
@@ -609,12 +608,7 @@ mod tests {
         ] {
             assert_eq!(
                 arg(&parsed, name).kind,
-                ArgKind::Stream {
-                    width,
-                    depth,
-                    dir,
-                    protocol: StreamProtocol::Axis
-                },
+                ArgKind::Stream { width, depth, dir },
                 "stream {name}"
             );
         }

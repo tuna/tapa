@@ -71,9 +71,7 @@ impl CosimContext {
                 }
                 ArgKind::Stream { width, depth, .. } => {
                     // Both default queues and tapa-lib encode the RTL payload
-                    // bytes followed by a separate EOS byte.
-                    // AXIS maps the extra EOS byte to TLAST; ApFifo maps it to
-                    // the MSB of the dout/din FIFO port.
+                    // bytes followed by a separate EoT or TLAST byte.
                     let width_bytes = (*width).div_ceil(8) + 1;
                     let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
                     ctx.stream_bindings.insert(
@@ -245,16 +243,13 @@ impl CosimContext {
 mod tests {
     use super::*;
     use crate::fixtures::{mmap, stream32};
-    use crate::metadata::{Mode, StreamDir, StreamProtocol};
+    use crate::metadata::{Mode, StreamDir};
 
     fn make_spec() -> KernelSpec {
         KernelSpec::new(
             "vadd".into(),
             Mode::Hls,
-            vec![
-                mmap(0, "a", 512),
-                stream32(1, "s", StreamDir::In, StreamProtocol::ApFifo, 8),
-            ],
+            vec![mmap(0, "a", 512), stream32(1, "s", StreamDir::In, 8)],
         )
     }
 

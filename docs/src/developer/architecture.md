@@ -897,6 +897,10 @@ If two host names escape to the same testbench identifier, the later
 argument uses its numeric ID for its private state. The host queue and
 DUT pin keep their separate names.
 
+The package selects one stream protocol for the whole kernel. An HLS
+ZIP uses HLS FIFOs, including for custom RTL. An XO or a SLASH ZIP
+with a root `kernel.xml` uses AXI streams.
+
 Both testbenches hold an HLS kernel's `ap_start` until the rising edge
 that samples `ap_ready` or completion. They retire stream transfers on
 the completion edge before finishing. A stream output transfers with
@@ -915,7 +919,7 @@ The HLS FIFO pin packs EoT directly above the payload. The host queue
 stores it in the last byte of the frame, after any padding. Verilator
 uses the same packing operation for a read pin and its peek pin. Each
 accepted output gets a fresh host frame. Its last byte carries the HLS
-EoT bit or the AXIS `TLAST` value, and stays zero without either marker.
+EoT bit or the AXIS `TLAST` value.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.

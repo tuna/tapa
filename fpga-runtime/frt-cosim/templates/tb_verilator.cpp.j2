@@ -236,10 +236,10 @@ struct StreamInput {
     data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
   }
 {% else %}  template <typename Pin, typename Valid, typename Last>
-  void drive(const char* port, Pin& pin, Valid& valid, Last& last, bool axis) {
+  void drive(const char* port, Pin& pin, Valid& valid, Last& last) {
     if (!have) have = tapa_stream_try_read(port, frame.data());
     valid = have;
-    last = have && axis ? frame.back() : 0;
+    last = have ? frame.back() : 0;
     if (have) std::memcpy(&pin, frame.data(), Bytes);
   }
 {% endif %}};
@@ -300,7 +300,7 @@ static void tick() {
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
       write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
-          {%- if hls %} {{ arg.payload_width_bits }}{% else if arg.axis %} dut->{{ arg.last }}{% else %} 0{% endif %});
+          {%- if hls %} {{ arg.payload_width_bits }}{% else %} dut->{{ arg.last }}{% endif %});
     }
 {% endfor %}
   }
@@ -396,7 +396,7 @@ static void service_streams() {
 {% if let Some((data, valid)) = arg.peek %}  stream_in_{{ arg.ident }}.drive<{{ arg.payload_width_bits }}>(dut->{{ data }}, dut->{{ valid }});
 {% endif -%}
 {% else %}  stream_in_{{ arg.ident }}.drive({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
-          dut->{{ arg.valid }}, dut->{{ arg.last }}, {{ arg.axis }});
+          dut->{{ arg.valid }}, dut->{{ arg.last }});
 {% endif -%}
 {% endfor %}  // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
