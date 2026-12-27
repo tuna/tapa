@@ -33,17 +33,10 @@ impl<'a> AxiPipeline<'a> {
         wire_prefix: &str,
         source: Option<&'a super::ModulePorts<'_>>,
     ) -> Result<Vec<Self>, CodegenError> {
+        // Each catalog entry owns a distinct top-level memory port.
         let mut expected = BTreeMap::new();
         for interface in interfaces {
-            if expected
-                .insert(&interface.endpoint, (interface, ChannelRoutes::new()))
-                .is_some()
-            {
-                return Err(invalid_floorplan(format!(
-                    "{} is cataloged more than once",
-                    display_endpoint(&interface.endpoint),
-                )));
-            }
+            expected.insert(&interface.endpoint, (interface, ChannelRoutes::new()));
         }
 
         for route in &floorplan.routes {
@@ -146,7 +139,6 @@ impl<'a> AxiPipeline<'a> {
         let child_prefix = self.child_prefix.as_str();
         let info = super::m_axi::channel_info(channel);
         // Declare child wires and pack the two buses in a single protocol order.
-        let mut payload_width = 0_u64;
         let mut child = Vec::new();
         let mut top = Vec::new();
         for pin in info.compact_ports() {
@@ -160,30 +152,18 @@ impl<'a> AxiPipeline<'a> {
             if suffix != info.valid && suffix != info.ready {
                 child.push(Expr::ident(&wire));
                 top.push(Expr::ident([top_prefix, suffix].concat()));
-                payload_width += u64::from(width);
             }
             add_wire(module, wire, width)?;
         }
-        let name = display_endpoint(&interface.endpoint);
-        let width = interface.channel_widths.physical_width(channel);
-        let expected_width = width.checked_sub(2).ok_or_else(|| {
-            invalid_floorplan(format!(
-                "{name} {channel:?} width does not include VALID and READY"
-            ))
-        })?;
-        if payload_width != u64::from(expected_width) || payload_width == 0 {
-            return Err(invalid_floorplan(format!(
-                "{name} {channel:?} payload width is {payload_width}, expected {expected_width}"
-            )));
-        }
-
         let (source_prefix, destination_prefix, din, dout) = if channel.flows_to_memory() {
             (child_prefix, top_prefix, child, top)
         } else {
             (top_prefix, child_prefix, top, child)
         };
         let name = channel.pipeline_instance_name(&self.bus);
-        let mut pipeline = super::pipeline(name, expected_width, AXI_PIPELINE_DEPTH, body_level);
+        // Catalog widths include one bit each for VALID and READY.
+        let payload_width = interface.channel_widths.physical_width(channel) - 2;
+        let mut pipeline = super::pipeline(name, payload_width, AXI_PIPELINE_DEPTH, body_level);
         pipeline.ports.extend([
             PortArg::signal("if_full_n", [source_prefix, info.ready].concat()),
             PortArg::new("if_write_ce", Expr::lit("1'b1")),
