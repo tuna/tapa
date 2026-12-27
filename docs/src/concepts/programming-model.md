@@ -171,6 +171,10 @@ The `--bitstream` flag is what controls which backend runs:
   argument, replica count, packet field or leaf branch can silently change
   if it depends on a handle's `sizeof`, `alignof`, base subobject addresses
   or implementation-specific type traits.
+  When an `.invoke` binds a scalar directly to `sizeof` or `alignof` of a
+  stream, frame port or `async_mmap` handle, `tapa analyze` warns once per
+  argument and uses the analysis value. The warning does not cover named
+  constants, larger expressions, type definitions or leaf task bodies.
   Use explicit dimensions and `tapa::widthof<T>()` for the bit width of
   element type `T`.
   Upper tasks can use [stream depth and length](../reference/api.md#streams).

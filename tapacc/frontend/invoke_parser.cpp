@@ -500,6 +500,26 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
   }
 }
 
+// A direct query measures the analysis stub. Named constants, arithmetic
+// and other expressions keep the usual integer constant rules.
+void WarnHandleQuery(const clang::ASTContext& ctx, const clang::Expr* arg,
+                     const std::string& port) {
+  const auto* query = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(
+      arg->IgnoreParenImpCasts());
+  if (!query) return;
+  const auto op = query->getKind();
+  if (op != clang::UETT_SizeOf && op != clang::UETT_AlignOf &&
+      op != clang::UETT_PreferredAlignOf)
+    return;
+  const auto type = query->getTypeOfArgument();
+  const auto kind = ClassifyTapaType(type);
+  if (IsStream(kind) || IsAsyncMmap(kind))
+    WarningAt(ctx, query->getOperatorLoc(),
+              "%0 on %1 can differ between software simulation and "
+              "analysis. Pass an explicit value for task port '%2'")
+        << clang::getTraitSpelling(op) << type << port;
+}
+
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
 // so Clang has not inserted a conversion to the child port's type.
 void BindScalar(const clang::ASTContext& ctx, Instance& instance,
@@ -537,6 +557,7 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
       }
       bits = next;
     }
+    if (instance.lane == 0) WarnHandleQuery(ctx, arg, port);
     instance.args.push_back(
         {param, ConstantArg{*bits, static_cast<uint32_t>(value->width)}});
   } else if (arg->getType()->isFloatingType() && !parent_param) {
