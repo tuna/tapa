@@ -651,12 +651,39 @@ fn primary_streams_keep_their_pins_before_peeks() {
         ".q_peek_s_dout(q_peek_dout)",
         ".q_peek_dout(__tapa_q0_dout)",
     ]);
+    // The optional peek carries the same payload and EoT bit as q.
+    let short = module_src(
+        "reader",
+        &[
+            &q,
+            &stream_input("q_peek", 15),
+            &stream_input("q_peek_s", 32),
+        ],
+    );
+    reject(
+        &render(&short),
+        None,
+        &["reader", "q_peek_dout", "width 16", "width 33"],
+    );
     let incomplete = module_src("reader", &[&other]);
     reject(&render(&incomplete), None, &["reader", "q_dout"]);
 }
 
 #[test]
 fn stream_wire_widths_must_fit_before_rtl_mutation() {
+    // Both formals carry floats. Only the measured writer shows that this
+    // FIFO has a 32-bit physical word instead of the usual 33 bits.
+    let mut state = stream_state(16);
+    replace_module(
+        &mut state,
+        &module_src("consumer", &[&stream_input("in_data", 32)]),
+    );
+    reject(
+        &state,
+        None,
+        &["consumer", "in_data_dout", "width 33", "width 32"],
+    );
+
     for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
         let top = task("top", "upper", |t| {
             t["ports"] = json!([port("ostream", "out", "T", width)]);

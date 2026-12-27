@@ -357,6 +357,10 @@ a matching pin in the expected direction. The HLS report takes precedence.
 For a single stream, try its conventional `_s` spelling before other HLS
 infixes. A bare primary such as `q_peek` belongs to its own stream when
 needed there. No instance can connect the same named pin twice.
+The writer sets the word width of an internal FIFO. All resolved data
+and peek pins must match the width of the connecting wire. Status and
+transfer pins each carry one bit. For a forwarded stream, the first
+resolved data pin supplies the width.
 An upper Vitis shell passes each AXIS lane as a separate byte-aligned
 stream. For example, `q[0]` binds to `q_0` even when it is the only lane.
 If a parameter already uses that name, append `_tapa` until the name is

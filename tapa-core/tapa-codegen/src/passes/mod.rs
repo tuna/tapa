@@ -79,14 +79,13 @@ fn plan_children<'a>(
         }
     }
     let source = interfaces.get(task_name);
-    let rings = if top { graph.rings() } else { Vec::new() };
     let mut wires = WireNames {
         top,
         floorplan: interfaces.floorplan.filter(|_| top),
         axis: crate::task_target(graph, task_name) != tapa_ir::Target::XilinxHls,
         ..WireNames::default()
     };
-    assign_wire_names(&mut wires, task, source, &instances, &bindings, rings);
+    assign_wires(&mut wires, interfaces, task, source, &instances, &bindings)?;
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
     if wires.floorplan.is_none() {
@@ -115,20 +114,27 @@ struct WireNames<'a> {
 
 struct PrivateStream {
     stream: String,
+    /// Width of the payload and end-of-transmission bit.
+    width: u32,
     rename_storage: bool,
 }
 
 /// Children and queues have independent, deterministic ordinals within
 /// the private namespace. Neither depends on the length or spelling of
 /// identifiers in the source.
-fn assign_wire_names<'a>(
+fn assign_wires<'a>(
     wires: &mut WireNames<'a>,
+    interfaces: &Interfaces<'_>,
     task: &'a Task,
     source: Option<&ModulePorts<'_>>,
     instances: &HashMap<Cow<'_, str>, &str>,
     bindings: &StreamBindings<'a>,
-    rings: Vec<tapa_ir::Ring>,
-) {
+) -> Result<(), CodegenError> {
+    let rings = if wires.top {
+        interfaces.graph.rings()
+    } else {
+        Vec::new()
+    };
     let declared = task
         .ports
         .iter()
@@ -171,7 +177,7 @@ fn assign_wire_names<'a>(
         }
         owners
     });
-    let mut add = |name: &'a str, movable: bool| {
+    let mut add = |name: &'a str, movable: bool, width| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
         // Reserve each unplaced frame bank in FIFO order too.
         let rename_storage =
@@ -180,22 +186,25 @@ fn assign_wire_names<'a>(
             name,
             PrivateStream {
                 stream,
+                width,
                 rename_storage,
             },
         );
     };
     for (&name, fifo) in bindings {
         if fifo.definition.depth.is_some() {
-            add(name, false);
+            add(name, false, interfaces.resolve_fifo_width(fifo, name)?);
         } else if wires.top {
+            let port = fifo
+                .port
+                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.into()))?;
             let buffered = fifo.frame.is_some() || is_ring(fifo);
             let direct = !buffered
                 && !wires.axis
-                && source.zip(fifo.port).is_some_and(|(header, port)| {
-                    fifos::ExternalPins::resolve(header, name, port).direct
-                });
+                && source.is_some_and(|h| fifos::ExternalPins::resolve(h, name, port).direct);
             if !direct {
-                add(name, buffered && !fixed_storage(name, fifo));
+                let width = crate::stream_wire_width(name, port.width)?;
+                add(name, buffered && !fixed_storage(name, fifo), width);
             }
         }
     }
@@ -203,7 +212,8 @@ fn assign_wire_names<'a>(
         // AI Engine rings have PLIO adapters without corresponding FIFOs.
         for port in &task.ports {
             if port.aie_plio.is_some() && !bindings.contains_key(port.name.as_str()) {
-                add(&port.name, false);
+                let width = crate::stream_wire_width(&port.name, port.width)?;
+                add(&port.name, false, width);
             }
         }
     }
@@ -212,6 +222,7 @@ fn assign_wire_names<'a>(
             .then(|| format!("{}drained_{}", wires.prefix, rtl_array_name(&ring.port)));
         wires.rings.push(rings::RingPins { ring, drained });
     }
+    Ok(())
 }
 
 /// One controller owns a task's launches and completions throughout wiring.

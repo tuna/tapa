@@ -93,23 +93,48 @@ impl ChildInstance<'_, '_> {
 
         for pin in stream_ports(output) {
             let suffix = pin.suffix;
-            let signal = match source {
-                None => format!("{}{suffix}", rtl_array_name(parent)),
-                Some(module) => stream_signal(Some(module), parent, pin)?,
+            // A forwarded lane has no private wire. Its first measured
+            // width constrains every other pin, including the peek.
+            let mut width = if pin.is_data {
+                fifo.map(|f| f.width)
+            } else {
+                Some(1)
             };
-            port_args.push(PortArg::signal(
-                stream_signal(self.ports, child, pin)?,
-                &signal,
-            ));
+            let mut bind = |module: Option<&ModulePorts<'_>>, name: &str, peek: bool| {
+                let Some(module) = module else {
+                    return Ok(None);
+                };
+                let p = match module.stream(name, suffix, peek) {
+                    Some(p) if p.direction == pin.direction.into() => p,
+                    None if peek => return Ok(None),
+                    _ => {
+                        return Err(tapa_rtl::BuilderError::MissingPort {
+                            module: module.module.name.clone(),
+                            name: format!("{name}{suffix}"),
+                        })
+                    }
+                };
+                let bits = module.pin_width(&p.name);
+                if let Some((required, actual)) = width.zip(bits).filter(|(a, b)| a != b) {
+                    return Err(tapa_rtl::BuilderError::ConflictingDeclaration {
+                        module: module.module.name.clone(),
+                        existing: format!("{} (width {actual})", p.name),
+                        required: format!("{name}{suffix} (width {required})"),
+                    });
+                }
+                width = width.or(bits);
+                Ok(Some(p.name.clone()))
+            };
+            let signal = bind(source, parent, false)?
+                .unwrap_or_else(|| format!("{}{suffix}", rtl_array_name(parent)));
+            let port = bind(self.ports, child, false)?
+                .unwrap_or_else(|| stream_port_name(&rtl_array_name(child), suffix));
+            port_args.push(PortArg::signal(port, &signal));
             if !output && pin.direction == PortDir::Input {
-                if let Some(port) = self.ports.and_then(|rtl| rtl.stream(child, suffix, true)) {
-                    // A forwarded stream can carry a distinct peek group. A kernel
-                    // input or local FIFO presents the same front element to both.
-                    let peek = source
-                        .filter(|_| !self.wires.top)
-                        .and_then(|module| module.stream(parent, suffix, true))
-                        .map_or(signal, |p| p.name.clone());
-                    port_args.push(PortArg::signal(&port.name, peek));
+                if let Some(port) = bind(self.ports, child, true)? {
+                    let peek =
+                        bind(source.filter(|_| !self.wires.top), parent, true)?.unwrap_or(signal);
+                    port_args.push(PortArg::signal(port, peek));
                 }
             }
         }
@@ -195,24 +220,6 @@ impl ChildInstance<'_, '_> {
             }
         }
         Ok(())
-    }
-}
-
-/// Only synthesize a name if the module is unavailable.
-fn stream_signal(
-    ports: Option<&ModulePorts<'_>>,
-    name: &str,
-    pin: &tapa_protocol::StreamPort,
-) -> Result<String, tapa_rtl::BuilderError> {
-    let Some(module) = ports else {
-        return Ok(stream_port_name(&rtl_array_name(name), pin.suffix));
-    };
-    match module.stream(name, pin.suffix, false) {
-        Some(p) if p.direction == pin.direction.into() => Ok(p.name.clone()),
-        _ => Err(tapa_rtl::BuilderError::MissingPort {
-            module: module.module.name.clone(),
-            name: format!("{name}{}", pin.suffix),
-        }),
     }
 }
 

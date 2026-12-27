@@ -289,10 +289,10 @@ pub(super) fn instantiate_fifos<'a>(
                 RING_FIFO_DEPTH,
                 None,
             ))
-        } else if let Some(depth) = fifo.definition.depth {
-            Some((modules.resolve_fifo_width(&fifo, name)?, depth, level))
         } else {
-            None
+            fifo.definition
+                .depth
+                .map(|depth| (aliases.streams[name].width, depth, level))
         };
         let external = fifo.definition.depth.is_none() && ring.is_none();
         let private = aliases.streams.get(name);
@@ -379,7 +379,11 @@ impl Interfaces<'_> {
     }
 
     /// An absent or opaque data pin falls back to that output's declaration.
-    fn resolve_fifo_width(&self, fifo: &FifoBindings<'_>, name: &str) -> Result<u32, CodegenError> {
+    pub(super) fn resolve_fifo_width(
+        &self,
+        fifo: &FifoBindings<'_>,
+        name: &str,
+    ) -> Result<u32, CodegenError> {
         self.stream_data_width(fifo)
             .or_else(|| {
                 let binding = fifo.producer?;
