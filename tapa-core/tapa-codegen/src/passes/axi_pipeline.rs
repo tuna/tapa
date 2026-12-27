@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use tapa_ir::port::sanitize_identifier_name;
-use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, PipelineRoute, RoutedChannel};
+use tapa_ir::port::rtl_identifier;
+use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, RoutedChannel};
 use tapa_rtl::builder::{Expr, PortArg};
 
 use super::{add_wire, invalid_floorplan, route_endpoints, Slot};
@@ -13,17 +13,15 @@ use crate::rtl_state::DirectMmapInterface;
 use tapa_ir::floorplan::{slot_tag, AXI_PIPELINE_DEPTH};
 use tapa_rtl::mutation::Declarations;
 
-type ChannelRoutes<'a> = BTreeMap<AxiChannel, (MemoryBank, &'a PipelineRoute)>;
-
 /// One direct M-AXI crossing. A co-located endpoint needs no pipeline.
-/// Each crossing has one route per enabled channel, including for an
-/// async bridge with only a read or a write direction.
+/// Index routes and Body levels by the five AXI channels. Only enabled
+/// channels of an async bridge get a pipeline.
 #[derive(Debug)]
 pub(super) struct AxiPipeline<'a> {
     interface: &'a DirectMmapInterface,
     bus: std::borrow::Cow<'a, str>,
     child_prefix: String,
-    body_levels: Vec<(AxiChannel, u32)>,
+    body_levels: [u32; 5],
 }
 
 impl<'a> AxiPipeline<'a> {
@@ -36,7 +34,7 @@ impl<'a> AxiPipeline<'a> {
         // Each catalog entry owns a distinct top-level memory port.
         let mut expected = BTreeMap::new();
         for interface in interfaces {
-            expected.insert(&interface.endpoint, (interface, ChannelRoutes::new()));
+            expected.insert(&interface.endpoint, (interface, None));
         }
 
         for route in &floorplan.routes {
@@ -57,7 +55,8 @@ impl<'a> AxiPipeline<'a> {
                     "{name} has a route for disabled {channel:?} channel"
                 )));
             }
-            if routes.insert(*channel, (*bank, route)).is_some() {
+            let slots = routes.get_or_insert_with(|| Box::new([None; 5]));
+            if slots[*channel as usize].replace((*bank, route)).is_some() {
                 return Err(invalid_floorplan(format!(
                     "{name} has more than one {channel:?} route"
                 )));
@@ -65,16 +64,15 @@ impl<'a> AxiPipeline<'a> {
         }
 
         // Preserve endpoint order for emission and channel order within each endpoint.
-        let mut routed = Vec::new();
-        for (endpoint, (interface, channel_routes)) in expected {
-            let child_slot = endpoint_slot(endpoint, floorplan)?;
-            if channel_routes.is_empty() {
+        let mut pipelines = Vec::new();
+        for (endpoint, (interface, routes)) in expected {
+            let child = endpoint_slot(endpoint, floorplan)?;
+            let Some(routes) = routes else {
                 continue;
-            }
-            let missing = interface
-                .channel_widths
-                .enabled_channels()
-                .filter(|(channel, _)| !channel_routes.contains_key(channel))
+            };
+            let enabled = || interface.channel_widths.enabled_channels();
+            let missing = enabled()
+                .filter(|(channel, _)| routes[*channel as usize].is_none())
                 .map(|(channel, _)| format!("{channel:?}"))
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
@@ -85,34 +83,25 @@ impl<'a> AxiPipeline<'a> {
                 )));
             }
 
-            let mut common_bank = None;
-            let mut body_levels = Vec::with_capacity(channel_routes.len());
-            for (channel, (bank, route)) in channel_routes {
-                validate_channel_route(
-                    endpoint,
-                    channel,
-                    bank,
-                    &route.route,
-                    child_slot,
-                    &mut common_bank,
-                )?;
-                let body_level = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
+            let mut common = None;
+            let mut body_levels = [0; 5];
+            for (channel, _) in enabled() {
+                let slot = channel as usize;
+                let (bank, route) = routes[slot].expect("checked all enabled channels");
+                validate_channel_route(endpoint, channel, bank, &route.route, child, &mut common)?;
+                body_levels[slot] = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
                     format!("{} {channel:?}", display_endpoint(endpoint))
                 })?;
-                body_levels.push((channel, body_level));
             }
             let bus = super::ModulePorts::memory(source, &endpoint.top_port);
-            routed.push(Self {
-                child_prefix: format!(
-                    "{wire_prefix}bus_pipe_{}_child",
-                    sanitize_identifier_name(&bus)
-                ),
+            pipelines.push(Self {
+                child_prefix: [wire_prefix, "bus_pipe_", &rtl_identifier(&bus), "_child"].concat(),
                 bus,
                 interface,
                 body_levels,
             });
         }
-        Ok(routed)
+        Ok(pipelines)
     }
 
     /// The direct catalog maps each top port to exactly one child interface.
@@ -122,8 +111,8 @@ impl<'a> AxiPipeline<'a> {
 
     pub(super) fn instantiate(&self, module: &mut Declarations<'_>) -> Result<(), CodegenError> {
         let top = super::m_axi::wire_prefix(&self.bus);
-        for &(channel, level) in &self.body_levels {
-            self.add_channel(module, &top, channel, level)?;
+        for (channel, width) in self.interface.channel_widths.enabled_channels() {
+            self.add_channel(module, &top, channel, width)?;
         }
         Ok(())
     }
@@ -133,7 +122,7 @@ impl<'a> AxiPipeline<'a> {
         module: &mut Declarations<'_>,
         top_prefix: &str,
         channel: AxiChannel,
-        body_level: u32,
+        channel_width: u32,
     ) -> Result<(), CodegenError> {
         let interface = self.interface;
         let child_prefix = self.child_prefix.as_str();
@@ -162,8 +151,8 @@ impl<'a> AxiPipeline<'a> {
         };
         let name = channel.pipeline_instance_name(&self.bus);
         // Catalog widths include one bit each for VALID and READY.
-        let payload_width = interface.channel_widths.physical_width(channel) - 2;
-        let mut pipeline = super::pipeline(name, payload_width, AXI_PIPELINE_DEPTH, body_level);
+        let body = self.body_levels[channel as usize];
+        let mut pipeline = super::pipeline(name, channel_width - 2, AXI_PIPELINE_DEPTH, body);
         pipeline.ports.extend([
             PortArg::signal("if_full_n", [source_prefix, info.ready].concat()),
             PortArg::new("if_write_ce", Expr::lit("1'b1")),
