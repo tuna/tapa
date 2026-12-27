@@ -210,38 +210,54 @@ void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
     if (next().isNot(tok::l_square)) continue;
 
     std::vector<AttributeEntry> entries;
-    llvm::SmallVector<clang::Token, 3> prefix;
+    llvm::StringRef shared;
     unsigned begin = lexer.getCurrentBufferOffset();
-    unsigned depth = 0;
-    for (auto token = next(); token.isNot(tok::eof); token = next()) {
+    auto token = next();
+    const auto identifier = [&]() {
+      if (token.isNot(tok::raw_identifier)) return llvm::StringRef{};
+      const auto name = token.getRawIdentifier();
+      token = next();
+      return name;
+    };
+    for (;;) {
+      auto name = identifier();
+      if (entries.empty() && name == "using") {
+        shared = identifier();
+        if (token.isNot(tok::colon)) break;
+        token = next();
+        name = identifier();
+      }
+      auto scope = shared;
+      if (!name.empty() && token.is(tok::coloncolon)) {
+        scope = name;
+        token = next();
+        name = identifier();
+      }
       // A qualified name inside another attribute's arguments is just C++.
-      if (depth == 0 && token.isOneOf(tok::comma, tok::r_square)) {
-        AttributeEntry entry{begin, offset(token), {}, 0};
-        if (prefix.size() == 3 && prefix[0].is(tok::raw_identifier) &&
-            prefix[0].getRawIdentifier() == "tapa" &&
-            prefix[1].is(tok::coloncolon) &&
-            prefix[2].is(tok::raw_identifier)) {
-          entry.name = prefix[2].getRawIdentifier();
-          entry.scope = prefix[0].getRawIdentifier().data() - buffer.data();
-        }
-        entries.push_back(entry);
-        if (token.is(tok::r_square)) {
-          if (next().is(tok::r_square)) {
-            visit(open, lexer.getCurrentBufferOffset(), entries);
-          }
-          break;
-        }
-        prefix.clear();
-        begin = lexer.getCurrentBufferOffset();
-        continue;
+      unsigned depth = 0;
+      while (token.isNot(tok::eof) &&
+             (depth || !token.isOneOf(tok::comma, tok::r_square))) {
+        if (token.isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
+          ++depth;
+        else if (depth &&
+                 token.isOneOf(tok::r_paren, tok::r_square, tok::r_brace))
+          --depth;
+        token = next();
       }
-      if (prefix.size() < 3) prefix.push_back(token);
-      if (token.isOneOf(tok::l_paren, tok::l_square, tok::l_brace)) {
-        ++depth;
-      } else if (depth &&
-                 token.isOneOf(tok::r_paren, tok::r_square, tok::r_brace)) {
-        --depth;
+      if (token.is(tok::eof)) break;
+      AttributeEntry entry{begin, offset(token), {}, 0};
+      if (scope == "tapa") {
+        entry.name = name;
+        entry.scope = scope.data() - buffer.data();
       }
+      entries.push_back(entry);
+      if (token.is(tok::r_square)) {
+        if (next().is(tok::r_square))
+          visit(open, lexer.getCurrentBufferOffset(), entries);
+        break;
+      }
+      begin = lexer.getCurrentBufferOffset();
+      token = next();
     }
   }
 }

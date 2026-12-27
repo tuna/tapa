@@ -1133,6 +1133,9 @@ TEST(Rewrite, AttrWhitespaceAndListsDoNotHideALeak) {
       {"combined", R"tapa([[maybe_unused,
   tapa :: partition("complete")]])tapa",
        2},
+      {"shared", R"tapa([[using
+  tapa /* shared */ : pipeline, partition("complete")]])tapa",
+       2},
   };
   unsigned source_prefix_lines = 0;
   for (const Case& test : cases) {
@@ -1314,6 +1317,8 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
 #if defined(TAPA_TARGET_AIE_)
       [[tapa::partition("complete"),maybe_unused]] int first[4];
       [ [maybe_unused, tapa :: partition("complete"), gnu::aligned(16)] ] int second[4];
+      [[using tapa: partition("complete"), storage("RAM")]]
+      [[using gnu: aligned(16)]] int third[4];
       [[tapa::pipeline(1)]] for (unsigned long long i = 0; i < n; ++i)
         out.write(mem[i] * 2);  // keeps [[tapa::unroll]] in a comment
 #else
@@ -1330,6 +1335,9 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
   EXPECT_THAT(code, HasSubstr("[[maybe_unused]] int first[4]"));
   EXPECT_THAT(code,
               HasSubstr("[ [maybe_unused, gnu::aligned(16)] ] int second[4]"));
+  EXPECT_THAT(code, HasSubstr("[[using gnu: aligned(16)]] int third[4]"));
+  EXPECT_THAT(code, Not(HasSubstr("using tapa:")));
+  EXPECT_THAT(code, Not(HasSubstr("storage(")));
   EXPECT_THAT(code, HasSubstr("HLS pipeline II = 1"));
   EXPECT_THAT(code, Not(HasSubstr("[[tapa::pipeline")));
   EXPECT_THAT(code, HasSubstr("keeps [[tapa::unroll]] in a comment"));
