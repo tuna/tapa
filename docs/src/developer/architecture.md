@@ -992,7 +992,9 @@ reader uses `hostSize` in bytes, capped by `size` when present. Without
 qualifies the type only as a separate word. An alias such as `constint`
 therefore needs width or size metadata.
 
-When a separate user kernel exists, the XML reader treats
+The XML reader decodes character references before selecting the
+platform, emulation target and kernel, just as it does for arguments.
+When a separate user kernel exists, it treats
 `tapa_aie_pl_control` as the AI Engine controller. A PL top can use
 that name if it is the only kernel with that name, no other user kernel
 exists and its vendor, library, name and version (VLNV) match

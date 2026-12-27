@@ -8,7 +8,7 @@
 use super::{ArgKind, ArgSpec, Register, StreamDir};
 use crate::error::{CosimError, Result};
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
 use tapa_protocol::{kernel_port_index, AXI_ADDR_WIDTH, COSIM_STREAM_DEPTH};
@@ -167,22 +167,24 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
             Err(e) => return Err(CosimError::metadata(e)),
         };
         let name = element.name();
-        let mut ai_engine = false;
+        let mut vlnv = Cow::Borrowed("");
         let mut controller = false;
-        for attr in element.attributes().flatten() {
-            match (name.0, attr.key.0, attr.value.as_ref()) {
-                ("platform", "name" | "vbnv" | "platformVBNV", value) => {
-                    value.trim().clone_into(&mut platform);
+        for attr in element.attributes() {
+            let attr = attr.map_err(CosimError::metadata)?;
+            let value = || {
+                attr.normalized_value(XmlVersion::Implicit1_0)
+                    .map_err(CosimError::metadata)
+            };
+            match (name.0, attr.key.0) {
+                ("platform", "name" | "vbnv" | "platformVBNV") => {
+                    value()?.trim().clone_into(&mut platform);
                     if !platform.is_empty() {
                         break;
                     }
                 }
-                ("core", "target", value) => target = parse_target(value),
-                ("kernel", "name", "tapa_aie_pl_control") => {
-                    controller = true;
-                    break;
-                }
-                ("kernel", "vlnv", "xilinx.com:ip:ai_engine:1.0") => ai_engine = true,
+                ("core", "target") => target = parse_target(&value()?),
+                ("kernel", "name") => controller = value()? == "tapa_aie_pl_control",
+                ("kernel", "vlnv") => vlnv = value()?,
                 _ => {}
             }
         }
@@ -193,11 +195,13 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         reader.read_to_end(name).map_err(CosimError::metadata)?;
         let body = &xml[start..reader.buffer_position() as usize];
         if controller {
-            lone_controller = (!aie_pl_control).then_some((element, body));
+            // A standalone user top may share the PL controller's name.
+            lone_controller =
+                (!aie_pl_control && vlnv == "tapa:xrtl:tapa_aie_pl_control:1.0").then_some(body);
             aie_pl_control = true;
             continue;
         }
-        if ai_engine {
+        if vlnv == "xilinx.com:ip:ai_engine:1.0" {
             continue;
         }
         if kernel.is_some() {
@@ -208,14 +212,9 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         kernel = Some(decode(body)?);
     }
 
-    // A standalone RTL top may have the controller's name. Its VLNV
-    // identifies the user kernel only when no other candidate exists.
-    if let (None, Some((tag, body))) = (&kernel, lone_controller) {
-        const RTL_VLNV: &str = "tapa:xrtl:tapa_aie_pl_control:1.0";
-        if matches!(tag.try_get_attribute("vlnv"), Ok(Some(v)) if v.value == RTL_VLNV) {
-            aie_pl_control = false;
-            kernel = Some(decode(body)?);
-        }
+    if let (None, Some(body)) = (&kernel, lone_controller) {
+        kernel = Some(decode(body)?);
+        aie_pl_control = false;
     }
     let kernel = kernel
         .filter(|kernel| !kernel.name.is_empty())
@@ -476,6 +475,7 @@ mod tests {
         assert_eq!(top.top_name, "tapa_aie_pl_control");
         assert_eq!(top.args[0].name, "seed");
         assert!(!top.aie_pl_control);
+        assert_eq!(parse(&rtl.replace('_', "&#x5f;")).unwrap(), top);
         parse(&rtl.replace("tapa:xrtl:", "xilinx.com:hls:"))
             .expect_err("an HLS controller alone has no user kernel");
 
@@ -487,8 +487,7 @@ mod tests {
 
     #[test]
     fn xclbin_metadata_yields_kernel_platform_and_target() {
-        let parsed = parse(
-            r#"<?xml version="1.0"?>
+        let xml = r#"<?xml version="1.0"?>
 <project>
   <platform name="xilinx_u250_gen3x16_xdma_3_1_202020_1">
     <device><core target="hw_em">
@@ -502,9 +501,9 @@ mod tests {
       </kernel>
     </core></device>
   </platform>
-</project>"#,
-        )
-        .expect("parse");
+</project>"#;
+        let parsed = parse(xml).expect("parse");
+        assert_eq!(parse(&xml.replace('_', "&#95;")).unwrap(), parsed);
         assert_eq!(parsed.top_name, "vadd");
         assert_eq!(parsed.platform, "xilinx_u250_gen3x16_xdma_3_1_202020_1");
         assert_eq!(parsed.target, XclbinTarget::HwEmu);
