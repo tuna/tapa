@@ -604,14 +604,14 @@ impl TaskGraph {
                 }
             }
             let result = summarize(name, task, children)?;
-            if arrays.is_empty() && task.fifos.is_empty() {
-                return Ok(result);
-            }
+            // A forwarded stream can have no FIFO entry. Its reader and writer
+            // still have to be unique before flattening or wiring the calls.
             task.check_streams(name, |raw @ ((child, ..), formal, arg), fifo| {
-                if !arrays.contains(&(child, stem(formal)))
-                    && !arg
-                        .name()
-                        .is_some_and(|s| arrays.contains(&(name, stem(s))))
+                if arrays.is_empty()
+                    || !(arrays.contains(&(child, stem(formal)))
+                        || arg
+                            .name()
+                            .is_some_and(|s| arrays.contains(&(name, stem(s)))))
                 {
                     return Ok(None);
                 }
@@ -1019,6 +1019,9 @@ impl Task {
             Option<&'g InterconnectDefinition>,
         ) -> Result<Option<(u32, Option<u32>)>, ParseError>,
     ) -> Result<(), ParseError> {
+        if self.tasks.is_empty() && self.fifos.is_empty() {
+            return Ok(());
+        }
         let mut streams = HashMap::with_capacity(self.fifos.len());
         let mut missing = None;
         for raw @ ((child, index, _), name, argument) in self.arguments() {

@@ -102,7 +102,8 @@ fn flatten_preserves_external_stream_boundary_names() {
             (output): {"produced_by": ["A", 0]}
         });
 
-        let out = flatten(&parse(&graph)).expect("flatten");
+        let graph = parse(&graph);
+        let out = flatten(&graph).expect("flatten");
         let top = &out.tasks["VecAdd"];
         assert!(top.fifos.contains_key(input), "external input {input}");
         assert!(top.fifos.contains_key(output), "external output {output}");
@@ -116,6 +117,21 @@ fn flatten_preserves_external_stream_boundary_names() {
             top.fifos[output].produced_by,
             Some(EndpointRef("A".into(), 0))
         );
+
+        // External ports do not need FIFO entries. Without one, a second
+        // call would drive the same data or read strobe as the first.
+        for (task, action) in [("A", "produced"), ("B", "consumed")] {
+            let mut repeated = graph.clone();
+            let top = repeated.tasks.get_mut("VecAdd").unwrap();
+            top.fifos.clear();
+            let calls = top.tasks.get_mut(task).unwrap();
+            calls.push(calls[0].clone());
+            let error = flatten(&repeated).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{action} more than once")),
+                "{error}"
+            );
+        }
     }
 }
 

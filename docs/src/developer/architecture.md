@@ -611,8 +611,9 @@ Every `produced_by` or `consumed_by` reference must name a child instance
 that binds the stream in that direction. A stored FIFO needs a reference
 for each bound direction. An unbound direction has none. A depthless
 external port such as a projected PLIO can omit its references.
-The compiler checks both directions on graph loading and before a
-hierarchy transformation can discard a conflicting reference.
+Each stream still has at most one reader and one writer when there
+is no FIFO entry. The compiler checks both directions on graph loading
+and before a hierarchy transformation can discard a conflicting reference.
 
 The `producer` and `consumer` of each `FifoBindings` are the child
 `PortBinding` values. Their invocations identify the placement vertices.
