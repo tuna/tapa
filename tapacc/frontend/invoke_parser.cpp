@@ -176,7 +176,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   };
   InvokeArguments::Named binding;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> aliases;
-  auto source = GetNamedSource(arg);
+  auto source = GetNamedSource(arg, stream ? &ctx : nullptr);
   binding.temporary = stream && source && source->copied_array;
   while (source) {
     const auto* decl = source->Declaration();
@@ -187,7 +187,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
       binding.lane = lane;
     }
     if (!stream) break;
-    if (!decl) return &kOpaqueStream;
+    if (!decl) return aliases.empty() ? &kUnbound : &kOpaqueStream;
     if (!IsStream(source->kind)) return &kNoStream;
     const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
     if (!var || var->getDeclContext() != caller || var->hasExternalStorage())

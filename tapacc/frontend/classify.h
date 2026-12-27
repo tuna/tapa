@@ -108,9 +108,8 @@ std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
 // Sequences and stream references follow the same C++ forwarding forms.
 const clang::Expr* Referent(const clang::Expr* expr,
                             const clang::ASTContext& ctx);
-// Supply the context to trace handle initializers or closes. A constructor
-// that creates storage has no source. An invoke argument itself must
-// still name a declaration or a channel.
+// Pass the context to follow stream copies and selections in arguments,
+// initializers and closes. Other arguments use direct names or constants.
 std::optional<NamedSource> GetNamedSource(
     const clang::Expr* expr, const clang::ASTContext* ctx = nullptr);
 

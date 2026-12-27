@@ -143,45 +143,41 @@ const clang::Expr* Referent(const clang::Expr* expr,
 std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
                                           const clang::ASTContext* ctx) {
   if (!expr) return std::nullopt;
-  const auto operand = [ctx](const clang::Expr* arg) {
-    arg = arg->IgnoreParenImpCasts();
-    return ctx ? Referent(arg, *ctx) : arg;
-  };
-  expr = operand(expr);
-  const bool temporary = expr->isPRValue();
-  // A copied stream handle still refers to the same queue. In C++14 a
-  // selected lane can have a copy even when the source spells none.
-  if (!llvm::isa<clang::DeclRefExpr, clang::CXXOperatorCallExpr>(expr) &&
-      !expr->getType().isNull() &&
-      IsStream(ClassifyTapaType(expr->getType()))) {
-    if (!ctx) expr = operand(expr->IgnoreUnlessSpelledInSource());
+  // A copied handle still refers to the same queue, including a copy
+  // before a subscript. A copied array has its own invocation cursor.
+  const auto object = [ctx](const clang::Expr* arg) {
+    bool temporary = false;
     while (true) {
-      if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr)) {
-        if (!copy->getConstructor()->isCopyOrMoveConstructor())
-          return std::nullopt;
-        expr = operand(copy->getArg(0));
-        continue;
-      }
-      const auto* selected = ctx ? SelectedOperand(expr, *ctx) : nullptr;
-      if (!selected) break;
-      expr = operand(selected);
+      arg = arg->IgnoreParenImpCasts();
+      if (!ctx) break;
+      arg = Referent(arg, *ctx);
+      temporary |= arg->isPRValue();
+      if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(arg);
+          copy && copy->getConstructor()->isCopyOrMoveConstructor())
+        arg = copy->getArg(0);
+      else if (const auto* selected = SelectedOperand(arg, *ctx))
+        arg = selected;
+      else
+        break;
     }
-  }
-  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
-    const auto* decl = ref->getDecl();
-    const auto kind = ClassifyTapaType(decl->getType());
-    return NamedSource{ref, kind, temporary && IsChannelArray(kind)};
-  }
-  if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
+    const auto kind = arg->getType().isNull()
+                          ? TapaKind::kNotTapa
+                          : ClassifyTapaType(arg->getType());
+    return NamedSource{arg, kind, temporary && IsChannelArray(kind)};
+  };
+  const auto source = object(expr);
+  if (source.Declaration()) return source;
+  if (const auto* op =
+          llvm::dyn_cast<clang::CXXOperatorCallExpr>(source.object);
       op && op->getOperator() == clang::OO_Subscript && op->getNumArgs() == 2) {
-    const auto* array = operand(op->getArg(0));
-    const auto kind = ClassifyTapaType(array->getType());
-    if (IsChannelArray(kind))
-      return NamedSource{array, kind, false, op->getArg(1)};
+    const auto array = object(op->getArg(0));
+    if (IsChannelArray(array.kind))
+      return NamedSource{array.object, array.kind, false, op->getArg(1)};
   }
   // An unrecognized handle initializer must not create a second queue.
-  if (ctx && !llvm::isa<clang::InitListExpr>(expr))
-    return NamedSource{expr, TapaKind::kNotTapa};
+  if (ctx &&
+      !llvm::isa<clang::CXXConstructExpr, clang::InitListExpr>(source.object))
+    return source;
   return std::nullopt;
 }
 

@@ -414,10 +414,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       const auto source = GetNamedSource(expr, &ctx);
       if (!source) return {};
       const auto* decl = source->Declaration();
-      if (source->subscript) {
-        if (!decl) return PortsOf(source->object, source->subscript);
-        subscript = source->subscript;
-      }
+      if (source->subscript) subscript = source->subscript;
       if (const auto* choice =
               llvm::dyn_cast<clang::ConditionalOperator>(source->object)) {
         auto ports = PortsOf(choice->getTrueExpr(), subscript);

@@ -994,8 +994,8 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
       tapa::task()
           .invoke(Read, same)
           .invoke(Read, inputs)
-          .invoke(Read, last)
-          .invoke(Send, q[0])
+          .invoke(Read, true ? last : inputs[0])
+          .invoke(Send, decltype(q){q}[0])
           .invoke(Read, local);
     }
   )cpp");

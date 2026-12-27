@@ -240,11 +240,11 @@ ordinary element stream handle also shares the FIFO. After
 writer and one reader. In a PL leaf, HLS stream objects cannot be copied.
 Use a reference such as `auto& alias = q` or `auto&& lane = qs[0]`.
 
-Construct channels directly in the upper task. For each handle passed to
-a child, `tapa analyze` must be able to trace the initializer to a channel
-or parent port. A compile-time choice such as `auto copy = true ? q : r`
-names `q`. A runtime choice or a helper returning a stream handle cannot
-supply a child argument.
+Construct channels directly in the upper task. `tapa analyze` must be
+able to trace each stream argument to a channel or parent port. A
+compile-time choice such as `true ? q : r` names `q` in an argument or
+an initializer. A runtime choice or a helper returning a stream handle
+cannot supply a child argument.
 
 ```cpp
 template <typename T, uint64_t Depth = 2>
