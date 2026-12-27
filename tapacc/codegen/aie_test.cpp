@@ -1040,7 +1040,7 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
 TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   const std::string code = R"cpp(
     void Finish(tapa::ostreams<int, 2>& pair, int i) {
-      if constexpr (auto&& out = RECEIVER[LANE]; true) {
+      if constexpr (auto&& out = RECEIVER; true) {
         out.close();
       } else {
         pair[1].close();
@@ -1058,7 +1058,9 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
     }
   )cpp";
   for (const std::string receiver :
-       {"pair", "static_cast<tapa::ostreams<int, 2>&>(pair)"}) {
+       {"pair[LANE]", "static_cast<tapa::ostreams<int, 2>&>(pair)[LANE]",
+        "true ? pair[LANE] : pair[1]", "i == 0 ? pair[0] : pair[LANE]",
+        "(i ? tapa::ostreams<int, 2>{pair} : pair)[LANE]"}) {
     for (const std::string lane : {"0", "1", "i"}) {
       std::string source = code;
       source.replace(source.find("RECEIVER"), 8, receiver);

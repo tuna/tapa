@@ -179,15 +179,17 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   auto source = GetNamedSource(arg);
   binding.temporary = stream && source && source->copied_array;
   while (source) {
-    if (source->indexed) {
+    const auto* decl = source->Declaration();
+    if (source->subscript) {
       if (source->kind == TapaKind::kMmaps) return &kIndexedMmap;
-      if (!source->index || binding.lane) return &kBadIndex;
-      binding.lane = source->index;
+      const auto lane = FixedLane(decl, source->subscript);
+      if (!lane || binding.lane) return &kBadIndex;
+      binding.lane = lane;
     }
     if (!stream) break;
-    if (!source->decl) return &kOpaqueStream;
+    if (!decl) return &kOpaqueStream;
     if (!IsStream(source->kind)) return &kNoStream;
-    const auto* var = llvm::dyn_cast<clang::VarDecl>(source->decl);
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
     if (!var || var->getDeclContext() != caller || var->hasExternalStorage())
       return &kNoStream;
     const auto alias = StreamAlias(var);
@@ -201,7 +203,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
   if (stream && !source) return &kUnbound;
   clang::Expr::EvalResult eval;
   if (source) {
-    const auto* decl = source->decl;
+    const auto* decl = source->Declaration();
     const auto kind = source->kind;
     if (IsChannelArray(kind)) binding.channels = ArraySize(decl);
     // A local copy or same-named global cannot stand in for a parameter.

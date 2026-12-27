@@ -8,6 +8,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/Type.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 
 namespace tapa::cc {
 
@@ -89,15 +90,21 @@ inline TapaKind ClassifyTapaType(const clang::ParmVarDecl* param) {
 // A stream port has no local storage.
 int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind);
 
-// An argument or a stream handle's source. An unresolved handle has no
-// declaration. A dynamic or invalid subscript has no fixed index.
+// An invoke needs one declaration. A close can reach either arm of a
+// runtime choice, so keep the subscript until its array is known.
 struct NamedSource {
-  const clang::ValueDecl* decl;
+  const clang::Expr* object;
   TapaKind kind;
-  bool indexed = false;
   bool copied_array = false;
-  std::optional<uint32_t> index = std::nullopt;
+  const clang::Expr* subscript = nullptr;
+
+  const clang::ValueDecl* Declaration() const {
+    const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(object);
+    return ref ? ref->getDecl() : nullptr;
+  }
 };
+std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
+                                  const clang::Expr* subscript);
 // Sequences and stream references follow the same C++ forwarding forms.
 const clang::Expr* Referent(const clang::Expr* expr,
                             const clang::ASTContext& ctx);

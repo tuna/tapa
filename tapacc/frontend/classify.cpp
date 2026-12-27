@@ -170,28 +170,29 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
   if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(expr)) {
     const auto* decl = ref->getDecl();
     const auto kind = ClassifyTapaType(decl->getType());
-    return NamedSource{decl, kind, false, temporary && IsChannelArray(kind)};
+    return NamedSource{ref, kind, temporary && IsChannelArray(kind)};
+  }
+  if (const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
+      op && op->getOperator() == clang::OO_Subscript && op->getNumArgs() == 2) {
+    const auto* array = operand(op->getArg(0));
+    const auto kind = ClassifyTapaType(array->getType());
+    if (IsChannelArray(kind))
+      return NamedSource{array, kind, false, op->getArg(1)};
   }
   // An unrecognized handle initializer must not create a second queue.
-  std::optional<NamedSource> unresolved;
   if (ctx && !llvm::isa<clang::InitListExpr>(expr))
-    unresolved = NamedSource{nullptr, TapaKind::kNotTapa};
-  const auto* op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expr);
-  if (!op || op->getOperator() != clang::OO_Subscript || op->getNumArgs() != 2)
-    return unresolved;
-  const auto* array = operand(op->getArg(0));
-  const auto kind = ClassifyTapaType(array->getType());
-  if (!IsChannelArray(kind)) return unresolved;
-  NamedSource element{nullptr, kind, true};
-  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(array)) {
-    element.decl = ref->getDecl();
-    const auto index =
-        op->getArg(1)->getIntegerConstantExpr(element.decl->getASTContext());
-    if (index && !index->isNegative() && index->getActiveBits() <= 32 &&
-        index->getZExtValue() < ArraySize(element.decl))
-      element.index = static_cast<uint32_t>(index->getZExtValue());
-  }
-  return element;
+    return NamedSource{expr, TapaKind::kNotTapa};
+  return std::nullopt;
+}
+
+std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
+                                  const clang::Expr* subscript) {
+  if (!decl) return std::nullopt;
+  const auto index = subscript->getIntegerConstantExpr(decl->getASTContext());
+  if (index && !index->isNegative() && index->getActiveBits() <= 32 &&
+      index->getZExtValue() < ArraySize(decl))
+    return static_cast<uint32_t>(index->getZExtValue());
+  return std::nullopt;
 }
 
 const char* TapaKindCat(TapaKind kind) {

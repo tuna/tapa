@@ -19,6 +19,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include "build_program.h"
@@ -376,7 +377,8 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     clang::ASTNameGenerator names;
     llvm::SmallDenseMap<const clang::FunctionDecl*, Parameters*> seen;
     Parameters* current = nullptr;
-    llvm::SmallDenseMap<const clang::ValueDecl*, PortIndex> aliases;
+    using Ports = llvm::SmallVector<PortIndex, 1>;
+    llvm::SmallDenseMap<const clang::ValueDecl*, Ports> aliases;
 
     // A redeclaration can rename or omit every parameter. Match by
     // position within the linked function, including overloads, methods
@@ -401,17 +403,34 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       current = &Bind(def);
       aliases.clear();
       for (const auto* param : def->parameters())
-        aliases[param] = {param->getFunctionScopeIndex(), std::nullopt};
+        aliases[param].emplace_back(param->getFunctionScopeIndex(),
+                                    std::nullopt);
     }
 
-    // Follow casts, stream subscripts and local aliases by declaration.
-    std::optional<PortIndex> PortOf(const clang::Expr* expr) const {
+    // A run-time choice can close either stream. Keep distinct lanes
+    // through copies and helpers, including a selection before indexing.
+    Ports PortsOf(const clang::Expr* expr,
+                  const clang::Expr* subscript = nullptr) const {
       const auto source = GetNamedSource(expr, &ctx);
-      if (!source) return std::nullopt;
-      const auto it = aliases.find(source->decl);
-      if (it == aliases.end()) return std::nullopt;
-      const auto& [position, lane] = it->second;
-      return PortIndex{position, source->indexed ? source->index : lane};
+      if (!source) return {};
+      const auto* decl = source->Declaration();
+      if (source->subscript) {
+        if (!decl) return PortsOf(source->object, source->subscript);
+        subscript = source->subscript;
+      }
+      if (const auto* choice =
+              llvm::dyn_cast<clang::ConditionalOperator>(source->object)) {
+        auto ports = PortsOf(choice->getTrueExpr(), subscript);
+        for (const auto& port : PortsOf(choice->getFalseExpr(), subscript))
+          if (!llvm::is_contained(ports, port)) ports.push_back(port);
+        return ports;
+      }
+      auto ports = aliases.lookup(decl);
+      if (subscript && !ports.empty()) {
+        const auto lane = FixedLane(decl, subscript);
+        for (auto& port : ports) port.second = lane;
+      }
+      return ports;
     }
 
     // A constexpr if still executes its initializer. Only a discarded
@@ -426,21 +445,22 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     }
 
     bool VisitVarDecl(clang::VarDecl* var) override {
-      if (auto port = PortOf(var->getInit())) aliases[var] = *port;
+      if (auto ports = PortsOf(var->getInit()); !ports.empty())
+        aliases[var] = std::move(ports);
       return true;
     }
 
     void MemberCall(clang::CXXMemberCallExpr* call,
                     llvm::StringRef op) override {
       if (op == "close" || op == "try_close")
-        if (auto port = PortOf(call->getImplicitObjectArgument()))
-          graph.pending_.emplace_back(current, *port);
+        for (auto port : PortsOf(call->getImplicitObjectArgument()))
+          graph.pending_.emplace_back(current, port);
     }
 
     void Follow(const clang::FunctionDecl* callee, Args args) override {
       for (unsigned i = 0; i < callee->getNumParams() && i < args.size(); ++i)
-        if (auto source = PortOf(args[i]))
-          Bind(callee).callers[i].emplace_back(current, *source);
+        for (auto source : PortsOf(args[i]))
+          Bind(callee).callers[i].emplace_back(current, source);
     }
   } visitor(*this, tu.ctx);
 

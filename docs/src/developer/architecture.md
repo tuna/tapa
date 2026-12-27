@@ -698,8 +698,11 @@ child's formal port and optional lane, in parameter order. The task
 index owns the ports and the rewrite fills them in place. JSON emission
 derives each argument's name and category from its formal port. The
 AI Engine end-of-transmission check follows FIFO endpoints through
-forwarding tasks by parameter position and lane. The JSON FIFO records
-only the immediate producer and consumer as task and instance pairs.
+forwarding tasks by parameter position and lane. In a PL leaf or a helper,
+each stream alias can refer to several ports. The visitor follows both
+arms of a runtime choice and applies a fixed subscript to each possible
+array. The JSON FIFO records only the immediate producer and consumer as
+task and instance pairs.
 
 A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for
