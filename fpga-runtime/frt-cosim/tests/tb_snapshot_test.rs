@@ -167,6 +167,7 @@ fn xsim_hls_tb_snapshot() {
     assert!(!tb.contains("simulation timeout"));
     let tcl = tcl(&spec, XsimOptions::default());
     tcl.require("set_property top tb_vadd");
+    tcl.require("set_property -name xsim.elaborate.xelab.more_options");
     tcl.require("set_property XELAB.MT_LEVEL off [get_filesets sim_1]");
     tcl.require("set custom_tcl \"/tmp/tb/xsim_init.tcl\"");
     // The generated simulate.sh does not quote the script's path: a batch
@@ -195,6 +196,7 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
             ..XsimOptions::default()
         },
     );
+    assert!(!tcl.contains("-scan_for_includes"), "{tcl}");
     assert!(!tcl.contains("-scripts_only"), "{tcl}");
     tcl.require("launch_simulation");
     // The GUI stays open for inspection once the run finishes.
@@ -481,9 +483,9 @@ fn xsim_vitis_tb_drains_output_streams_before_finish() {
 #[test]
 fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
     let mut spec = vitis_spec();
-    spec.verilog_files = vec![std::path::PathBuf::from("/tmp/rtl/top.v")];
-    spec.xci_files = vec![std::path::PathBuf::from("/tmp/ip/example.xci")];
-    spec.tcl_files = vec![std::path::PathBuf::from("/tmp/ip/setup_ip.tcl")];
+    spec.verilog_files = vec!["top.sv".into(), "child module.v".into()];
+    spec.tcl_files = vec!["setup_ip.tcl".into()];
+    spec.xci_files = vec!["left.xci".into(), "right.xci".into()];
 
     let tcl = tcl(
         &spec,
@@ -493,9 +495,11 @@ fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
             start_gui: false,
         },
     );
-    tcl.require("add_files -norecurse -scan_for_includes [list /tmp/ip/example.xci]");
-    tcl.require("source /tmp/ip/setup_ip.tcl");
-    tcl.require("upgrade_ip -quiet [get_ips *]");
-    tcl.require("set_property -name {xelab.more_options}");
+    let rtl = tcl.require(r"add_files -norecurse -scan_for_includes [list top.sv child\ module.v]");
+    let script = tcl.require("source setup_ip.tcl");
+    let ip = tcl.require("add_files -norecurse -scan_for_includes [list left.xci right.xci]");
+    let upgrade = tcl.require("upgrade_ip -quiet [get_ips *]");
+    assert!(rtl < script && script < ip && ip < upgrade, "{tcl}");
+    tcl.require("set_property -name xelab.more_options");
     tcl.require("set_property -name {xsim.simulate.wdb}");
 }

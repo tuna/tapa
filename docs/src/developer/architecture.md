@@ -975,6 +975,11 @@ Both runners pass the kernel specification, buffer addresses and scalar
 values to the same testbench renderer. Verilator writes `tb.cpp`.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
 The Tcl script carries the target part, DPI library and XSim options.
+It adds the RTL, headers and data to Vivado as one list in archive order.
+It sources the package's Tcl scripts in order before adding the XCI files
+as a second list and upgrading the IP. Empty lists are skipped.
+Package scripts should look up included headers by name. Vivado can
+discover them during the scan, so their positions in `get_files` can vary.
 In batch mode it checks that the testbench reached its own finish point.
 XSim can report a successful process exit after a fatal assertion or a
 premature `$finish` in the DUT. The GUI stays open for inspection.
