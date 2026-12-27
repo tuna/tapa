@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::error::{Result, XilinxError};
+use crate::runtime::process::ToolOutput;
 use crate::runtime::ssh::SshSession;
 
 pub fn shell_quote(s: &str) -> Cow<'_, str> {
@@ -41,12 +42,26 @@ pub(super) fn unique_session_id() -> String {
     format!("tapa-{pid}-{ns}-{n}")
 }
 
-pub(super) fn spawn_ssh(command: &mut Command, purpose: impl std::fmt::Display) -> Result<Child> {
+fn spawn_ssh(command: &mut Command, purpose: impl std::fmt::Display) -> Result<Child> {
     command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| XilinxError::RemoteTransfer(format!("cannot spawn ssh to {purpose}: {e}")))
+}
+
+/// Capture a remote shell command. The caller decides whether a failed
+/// command warrants resetting the multiplexed connection.
+pub fn run_ssh(command: &mut Command) -> Result<ToolOutput> {
+    let child = spawn_ssh(command, "run a remote command")?;
+    let out = child.wait_with_output().map_err(|e| {
+        XilinxError::RemoteTransfer(format!("cannot wait for the ssh command: {e}"))
+    })?;
+    Ok(ToolOutput {
+        exit_code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy_owned(out.stdout),
+        stderr: String::from_utf8_lossy_owned(out.stderr),
+    })
 }
 
 // Take the archive pipe before waiting. Drain the remaining pipes concurrently

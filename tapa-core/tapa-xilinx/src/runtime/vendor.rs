@@ -1,53 +1,17 @@
 //! Vendor-include sync over SSH.
 //!
-//! Exposes one public entry point,
-//! [`sync_remote_vendor_includes`], plus a [`VendorRemoteFs`] trait
-//! so unit tests drive the algorithm without a live `SshSession`.
-//! The `SshSession`-backed implementation streams
-//! `$XILINX_HLS/include` and every `$XILINX_HLS/tps/lnx64/gcc-*/include`
-//! directory into a cache keyed by
-//! `sha256(host:port:xilinx_settings)[:16]`.
+//! Cache the remote HLS and bundled GCC headers under a key derived
+//! from the tool host and its settings script.
 
 use std::path::Path;
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 
 use crate::error::{Result, XilinxError};
-use crate::runtime::process::HLS_ROOT_VARS;
-use crate::runtime::remote::shell_quote;
+use crate::runtime::process::{ToolOutput, HLS_ROOT_VARS};
+use crate::runtime::remote::{download_path, run_ssh, shell_quote};
 use crate::runtime::ssh::SshSession;
-
-/// Abstraction over the two remote operations the vendor sync
-/// needs: running a shell command over SSH and capturing
-/// stdout/stderr/exit-code, and streaming a remote directory's
-/// contents into a local destination via tar-pipe.
-pub trait VendorRemoteFs {
-    /// Run `cmd` on the remote in a login-style shell. Returns
-    /// `(exit_code, stdout_bytes, stderr_bytes)`.
-    fn ssh_exec(&self, cmd: &str) -> Result<(i32, Vec<u8>, Vec<u8>)>;
-
-    /// Stream the remote directory at `remote_path` into the local
-    /// directory `local_dest` (created if missing). Equivalent to
-    /// `ssh … tar -czf - -C remote_path . | tar -xzf - -C local_dest`.
-    fn download_dir(&self, remote_path: &str, local_dest: &Path) -> Result<()>;
-}
-
-struct SshVendorFs<'a> {
-    session: &'a SshSession,
-}
-
-impl VendorRemoteFs for SshVendorFs<'_> {
-    fn ssh_exec(&self, cmd: &str) -> Result<(i32, Vec<u8>, Vec<u8>)> {
-        let out = self.session.exec_cmd(cmd).output().map_err(|e| {
-            XilinxError::RemoteTransfer(format!("cannot spawn ssh to run a remote command: {e}"))
-        })?;
-        Ok((out.status.code().unwrap_or(-1), out.stdout, out.stderr))
-    }
-
-    fn download_dir(&self, remote_path: &str, local_dest: &Path) -> Result<()> {
-        crate::runtime::remote::download_path(self.session, remote_path, local_dest)
-    }
-}
 
 /// Prefer the last nonempty setting for each root, even if the sourced
 /// script also printed assignments before our probe.
@@ -152,19 +116,21 @@ pub fn sync_remote_vendor_includes(session: &SshSession) -> Result<Utf8PathBuf> 
         )
     })?;
     session.ensure_established()?;
-    let fs = SshVendorFs { session };
     let cache_dir = vendor_cache_dir(&cfg.host, cfg.port, xilinx_settings);
-    sync_vendor_includes_impl(&fs, xilinx_settings, cache_dir.as_std_path()).map(|()| cache_dir)
+    sync_vendor_includes(
+        xilinx_settings,
+        cache_dir.as_std_path(),
+        |cmd| run_ssh(session.exec_cmd(cmd).stdin(Stdio::null())),
+        |remote, local| download_path(session, remote, local),
+    )?;
+    Ok(cache_dir)
 }
 
-/// Pure algorithm driving the vendor include sync, parameterized
-/// over a [`VendorRemoteFs`] and an explicit cache root so unit
-/// tests can exercise every branch without a live SSH session and
-/// without racing on the process-wide `XDG_CACHE_HOME` env var.
-pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
-    fs: &F,
+fn sync_vendor_includes(
     xilinx_settings: &str,
     cache_dir: &Path,
+    execute: impl Fn(&str) -> Result<ToolOutput>,
+    download: impl Fn(&str, &Path) -> Result<()>,
 ) -> Result<()> {
     std::fs::create_dir_all(cache_dir)
         .map_err(cache_error("create the vendor include cache", cache_dir))?;
@@ -188,15 +154,15 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
         "source {} && echo {hls}=${hls} && echo {vitis}=${vitis}",
         shell_quote(xilinx_settings),
     );
-    let (rc, stdout, stderr) = fs.ssh_exec(&probe)?;
-    if rc != 0 {
+    let probe = execute(&probe)?;
+    if probe.exit_code != 0 {
         return Err(XilinxError::RemoteTransfer(format!(
-            "probe xilinx_settings: exit {rc}: {}",
-            String::from_utf8_lossy(&stderr).trim()
+            "probe xilinx_settings: exit {}: {}",
+            probe.exit_code,
+            probe.stderr.trim()
         )));
     }
-    let stdout = String::from_utf8_lossy(&stdout);
-    let xilinx_tool = remote_hls_root(&stdout).ok_or_else(|| {
+    let xilinx_tool = remote_hls_root(&probe.stdout).ok_or_else(|| {
         XilinxError::RemoteTransfer(format!(
             "remote {hls} / {vitis} not set after sourcing xilinx_settings"
         ))
@@ -215,7 +181,7 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
     // Download include/.
     let remote_include = format!("{xilinx_tool}/include");
     let local_include = cache_dir.join("include");
-    fs.download_dir(&remote_include, &local_include)?;
+    download(&remote_include, &local_include)?;
 
     // Glob remote tps/lnx64/gcc-*/include directories and mirror each
     // one under the same relative path locally.
@@ -223,9 +189,9 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
         "ls -d {xt}/tps/lnx64/gcc-*/include 2>/dev/null || true",
         xt = shell_quote(xilinx_tool),
     );
-    let (_, ls_out, _) = fs.ssh_exec(&ls_cmd)?;
     let prefix = format!("{xilinx_tool}/");
-    for remote_gcc_inc in String::from_utf8_lossy(&ls_out)
+    for remote_gcc_inc in execute(&ls_cmd)?
+        .stdout
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -233,7 +199,7 @@ pub(crate) fn sync_vendor_includes_impl<F: VendorRemoteFs>(
         let rel = remote_gcc_inc
             .strip_prefix(&prefix)
             .unwrap_or(remote_gcc_inc);
-        fs.download_dir(remote_gcc_inc, &cache_dir.join(rel))?;
+        download(remote_gcc_inc, &cache_dir.join(rel))?;
     }
 
     apply_macos_vendor_patch(cache_dir)?;
@@ -248,26 +214,27 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
-    type SshCannedResponse = (i32, Vec<u8>, Vec<u8>);
-
     const HLS: &str = "XILINX_HLS=/opt/xilinx/hls\n";
 
-    fn stdout(text: &str) -> SshCannedResponse {
-        (0, text.into(), Vec::new())
+    fn stdout(text: &str) -> ToolOutput {
+        ToolOutput {
+            stdout: text.into(),
+            ..ToolOutput::default()
+        }
     }
 
     // Consume SSH replies in order and materialize each download in the
     // temporary cache so marker and header checks read the actual files.
     #[derive(Default)]
     struct MockFs {
-        ssh_exec_responses: RefCell<VecDeque<SshCannedResponse>>,
+        ssh_exec_responses: RefCell<VecDeque<ToolOutput>>,
         download_fail_on: Option<&'static str>,
         recorded_downloads: RefCell<Vec<String>>,
         write_ap_special: bool,
     }
 
     impl MockFs {
-        fn new(responses: Vec<SshCannedResponse>) -> Self {
+        fn new(responses: Vec<ToolOutput>) -> Self {
             Self {
                 ssh_exec_responses: RefCell::new(responses.into()),
                 ..Self::default()
@@ -279,27 +246,20 @@ mod tests {
         }
 
         fn sync(&self, cache: &Path) -> Result<()> {
-            sync_vendor_includes_impl(self, "/opt/settings64.sh", cache)
+            sync_vendor_includes(
+                "/opt/settings64.sh",
+                cache,
+                |_| {
+                    Ok(self
+                        .ssh_exec_responses
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("unexpected command"))
+                },
+                |remote, local| self.download_dir(remote, local),
+            )
         }
-    }
 
-    fn special_header(include: &Path, tail: &str) -> std::path::PathBuf {
-        let etc = include.join("etc");
-        std::fs::create_dir_all(&etc).unwrap();
-        let path = etc.join("ap_fixed_special.h");
-        std::fs::write(&path, format!("{AP_AUTOCC_COMPLEX_BLOCK}\n{tail}")).unwrap();
-        path
-    }
-
-    impl VendorRemoteFs for MockFs {
-        fn ssh_exec(&self, _cmd: &str) -> Result<(i32, Vec<u8>, Vec<u8>)> {
-            self.ssh_exec_responses
-                .borrow_mut()
-                .pop_front()
-                .ok_or_else(|| {
-                    XilinxError::RemoteTransfer("MockFs: no more canned ssh responses".into())
-                })
-        }
         fn download_dir(&self, remote_path: &str, local_dest: &Path) -> Result<()> {
             self.recorded_downloads
                 .borrow_mut()
@@ -322,6 +282,14 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    fn special_header(include: &Path, tail: &str) -> std::path::PathBuf {
+        let etc = include.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let path = etc.join("ap_fixed_special.h");
+        std::fs::write(&path, format!("{AP_AUTOCC_COMPLEX_BLOCK}\n{tail}")).unwrap();
+        path
     }
 
     fn isolate_cache() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -386,7 +354,11 @@ mod tests {
                 &["XILINX_HLS"][..],
             ),
             (
-                (127, vec![], "settings64.sh: not found".into()),
+                ToolOutput {
+                    exit_code: 127,
+                    stderr: "settings64.sh: not found".into(),
+                    ..ToolOutput::default()
+                },
                 None,
                 &["probe", "127"],
             ),

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use self::transport::{cleanup_session, local_to_remote_path, unique_session_id, upload_batch};
-pub(crate) use self::transport::{download_path, shell_quote};
+pub(crate) use self::transport::{download_path, run_ssh, shell_quote};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{
     unified_hls_args, xilinx_tool_name, ToolInvocation, ToolOutput, ToolRunner,
@@ -145,29 +145,18 @@ impl RemoteToolRunner {
             directory: &directory,
         };
         upload_batch(&self.session, &directory, &plan.uploads)?;
-        self.exec_and_collect(&plan)
-    }
-
-    fn exec_and_collect(&self, plan: &RemoteInvocation<'_>) -> Result<ToolOutput> {
-        let child = transport::spawn_ssh(
-            &mut self.session.exec_cmd(&plan.script),
-            "run a remote command",
-        )?;
-        let out = child.wait_with_output().map_err(|e| {
-            XilinxError::RemoteTransfer(format!("cannot wait for the ssh command: {e}"))
-        })?;
-        let stdout = String::from_utf8_lossy_owned(out.stdout);
-        let stderr = String::from_utf8_lossy_owned(out.stderr);
-        let code = out.status.code().unwrap_or(-1);
+        let output = run_ssh(&mut self.session.exec_cmd(&plan.script))?;
         // ssh forwards the remote command's own exit status and stderr, and
         // exits 255 only for its own failures. A tool that fails with "Broken
         // pipe" in its log is a tool failure, not a lost connection to retry.
-        if code == SSH_FAILURE_EXIT
-            && !stderr.is_empty()
-            && classify_ssh_error(&stderr) == SshErrorKind::TransientMux
+        if output.exit_code == SSH_FAILURE_EXIT
+            && !output.stderr.is_empty()
+            && classify_ssh_error(&output.stderr) == SshErrorKind::TransientMux
         {
             self.session.invalidate();
-            return Err(XilinxError::SshMuxLost { detail: stderr });
+            return Err(XilinxError::SshMuxLost {
+                detail: output.stderr,
+            });
         }
 
         // Download artifacts regardless of exit code so that failure logs
@@ -178,18 +167,14 @@ impl RemoteToolRunner {
         for (raw, remote_src) in &plan.downloads {
             match download_path(&self.session, remote_src, raw.as_std_path()) {
                 Ok(()) => {}
-                Err(error) if code != 0 => {
+                Err(error) if output.exit_code != 0 => {
                     log::warn!("cannot download `{raw}` after the remote tool failed: {error}");
                 }
                 Err(error) => return Err(error),
             }
         }
 
-        Ok(ToolOutput {
-            exit_code: code,
-            stdout,
-            stderr,
-        })
+        Ok(output)
     }
 }
 
