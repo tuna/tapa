@@ -1,7 +1,8 @@
 # Provenance: `frame-views-floorplanned` golden case
 
 This render shares the [design and HLS inputs](../PROVENANCE.md) with
-`frame-views`. The harness flattens the graph with `tapa_ir::flatten` before
+`frame-views`. The harness uses
+`tapa_ir::transforms::flatten_with_origins` before
 applying the plan. The generated stream names include `rows_CornerTurn` and
 `cols_Drain_0_CornerTurn`.
 
@@ -34,12 +35,18 @@ its frame port; a channel in one slot has no halves.
 
 ## Blessed output
 
-Same rules as the other cases; the floorplanned top has distributed
-control and no `CornerTurn_fsm.v`. This case exercises a frame channel
-copied across slots: a crossing stream whose frame-port end gets its half
-of the channel (`frame_channel`, `W_VIEW = 1, R_VIEW = 0` for `_send`,
-`W_VIEW = 0, R_VIEW = 1` for `_recv`, the channel's banks), whose element
-side is joined to the stream's own `{stream}_fifo` pipeline (a
-`tapa_hs_pipeline` of the element and end-of-transmission bits, `DEPTH`
-2, `BODY_LEVEL` from the route), and whose element-stream end binds that
-pipeline directly; next to the shared channel `once_CornerTurn_fifo`.
+The flattened graph retains two nested control scopes from the source.
+The top waits for `Load`, `Turn`, `Emit` and `Drain`. `Emit` waits for
+`TurnOut` and `Drain` waits for both `TurnIn` and `Store`. Each scope has
+a local controller and its own controller for its children. The saved
+plan places all four at the global controller. Each scope registers
+`n`, and `Drain` also registers `dst_offset` for `Store`.
+
+The top uses distributed control and has no `CornerTurn_fsm.v`. A frame
+channel that crosses slots has a `frame_channel` at each frame-port end.
+Its element side connects to the stream's `{stream}_fifo` pipeline.
+A sending half uses `W_VIEW = 1, R_VIEW = 0`. A receiving half uses
+`W_VIEW = 0, R_VIEW = 1`. The `tapa_hs_pipeline` carries the element and
+end-of-transmission bit with `DEPTH = 2` and `BODY_LEVEL` from the route.
+Element-stream ends connect directly to the pipeline. Both ends of
+`once_CornerTurn_fifo` use the same banks.

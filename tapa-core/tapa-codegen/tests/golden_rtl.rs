@@ -12,16 +12,16 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_codegen::{render_rtl, ArtifactManifest};
-use tapa_ir::{Design, FloorplanResult};
+use tapa_ir::{transforms::flatten_with_origins, Design};
 use walkdir::WalkDir;
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-fn generate(dir: &Path, design: &Design, plan: Option<&FloorplanResult>) -> ArtifactManifest {
+fn prepare<'g>(dir: &Path, design: &'g Design) -> TopologyWithRtl<&'g Design> {
     let name = dir.display();
     let mut state = TopologyWithRtl::from(design);
     for (task, definition) in &design.tasks {
@@ -36,7 +36,7 @@ fn generate(dir: &Path, design: &Design, plan: Option<&FloorplanResult>) -> Arti
             .attach_module(module)
             .unwrap_or_else(|e| panic!("[{name}] cannot attach {task}: {e}"));
     }
-    render_rtl(&state, plan).unwrap_or_else(|e| panic!("[{name}] render_rtl failed: {e}"))
+    state
 }
 
 fn read_blessed(expected: &Path) -> BTreeMap<String, String> {
@@ -152,14 +152,21 @@ fn golden_rtl_matches_blessed() {
         }
         let design = Design::from_json(&read(&dir.join("design.json")))
             .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        cases.insert(dir.clone(), generate(&dir, &design, None));
+        let mut state = prepare(&dir, &design);
+        let unplaced =
+            render_rtl(&state, None).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         let placed = dir.join("floorplanned");
+        cases.insert(dir, unplaced);
         if placed.is_dir() {
             let plan = serde_json::from_str(&read(&placed.join("floorplan.json")))
                 .unwrap_or_else(|e| panic!("{}: {e}", placed.display()));
-            let flat =
-                tapa_ir::flatten(&design).unwrap_or_else(|e| panic!("{}: {e}", placed.display()));
-            cases.insert(placed, generate(&dir, &flat, Some(&plan)));
+            state.flat_projection = Some(
+                flatten_with_origins(&design)
+                    .unwrap_or_else(|e| panic!("{}: {e}", placed.display())),
+            );
+            let manifest = render_rtl(&state, Some(&plan))
+                .unwrap_or_else(|e| panic!("{}: {e}", placed.display()));
+            cases.insert(placed, manifest);
         }
     }
     assert!(

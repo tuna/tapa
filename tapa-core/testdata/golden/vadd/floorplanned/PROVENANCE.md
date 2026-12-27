@@ -1,7 +1,8 @@
 # Provenance: `vadd-floorplanned` golden case
 
 This render shares the [design and HLS inputs](../PROVENANCE.md) with
-`vadd`. The harness flattens the graph with `tapa_ir::flatten` before
+`vadd`. The harness uses
+`tapa_ir::transforms::flatten_with_origins` before
 applying the plan. The generated stream names include `a_q_VecAdd`.
 
 ## Floorplan: produced by the real planner
