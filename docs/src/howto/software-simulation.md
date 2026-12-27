@@ -118,9 +118,9 @@ Vitis HLS C simulation executes dataflow functions sequentially rather than
 reproducing their cycle-by-cycle concurrency. TAPA instead schedules each task
 as a coroutine. A blocking stream operation yields so another task can run;
 worker threads (`TAPA_CONCURRENCY`, defaulting to the physical cores the
-process may run on) can
-also run tasks in parallel. With `tapa::stream<T, Depth>`, the same depth
-limits apply, so producers experience backpressure when a FIFO fills.
+process may run on) can also run tasks in parallel. With
+`tapa::stream<T, Depth>`, a producer encounters backpressure after
+`Depth` unread words. RTL may have extra buffering.
 
 When several host threads submit work, keep the first host `tapa::task`
 alive until the other threads finish submitting work and destroy their own

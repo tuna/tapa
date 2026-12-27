@@ -95,6 +95,8 @@ fn build_fifo_instance(
 ) -> ModuleInstance {
     let name = rtl_array_name(name);
     let instance = format!("{name}_fifo");
+    let stream = private.unwrap_or(&name);
+    let mut write_ce = Expr::lit("1'b1");
     let mut fifo = if let Some(level) = crossing {
         super::pipeline(instance, width, depth, level)
     } else {
@@ -111,16 +113,21 @@ fn build_fifo_instance(
         let module = if storage == depth {
             "fifo"
         } else {
+            // A local producer may hold a write while ready is low. Only
+            // crossing tails must accept writes already in flight.
+            write_ce = Expr::ident(format!("{stream}_full_n"));
             params.push(ParamArg::int("GRACE_PERIOD", 1u32));
             "fifo_almost_full"
         };
         super::clocked(module, instance, "reset").with_params(params)
     };
-    let stream = private.unwrap_or(&name);
-    for (writes, enable) in [(false, "if_read_ce"), (true, "if_write_ce")] {
+    for (writes, enable) in [
+        (false, PortArg::new("if_read_ce", Expr::lit("1'b1"))),
+        (true, PortArg::new("if_write_ce", write_ce)),
+    ] {
         fifo.ports
             .extend(stream_side("if", writes, Some(stream), width));
-        fifo.ports.push(PortArg::new(enable, Expr::lit("1'b1")));
+        fifo.ports.push(enable);
     }
     fifo
 }
@@ -560,6 +567,7 @@ mod tests {
     fn zero_body_crossing_uses_head_and_tail_pipeline() {
         let inst = build_fifo_instance(("data_q", None), 32, 16, true, Some(0));
         assert_eq!(inst.module_name, "tapa_hs_pipeline");
+        inst.to_string().assert_contains(&[".if_write_ce(1'b1)"]);
         assert!(
             inst.params
                 .iter()
@@ -580,11 +588,17 @@ mod tests {
 
     #[test]
     fn floorplanned_shallow_colocated_fifo_registers_ready_without_data_pipeline() {
-        let inst = build_fifo_instance(("data_q", None), 33, 16, true, None);
+        let inst = build_fifo_instance(("data_q", Some("lane")), 33, 16, true, None);
         let text = inst.to_string();
         assert_eq!(inst.module_name, "fifo_almost_full");
-        text.assert_contains(&[".ADDR_WIDTH(5)", ".DEPTH(21)", ".GRACE_PERIOD(1)"])
-            .assert_excludes(&["BODY_LEVEL"]);
+        text.assert_contains(&[
+            ".ADDR_WIDTH(5)",
+            ".DEPTH(21)",
+            ".GRACE_PERIOD(1)",
+            ".if_full_n(lane_full_n)",
+            ".if_write_ce(lane_full_n)",
+        ])
+        .assert_excludes(&["BODY_LEVEL"]);
     }
 
     #[test]

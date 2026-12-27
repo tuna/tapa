@@ -3,7 +3,12 @@
 **When to use this page:** When software simulation or fast cosim hangs without producing output, or terminates without printing results.
 
 ```admonish note
-`tapa::stream` enforces the declared depth in both software simulation and fast cosim/RTL. A blocking `write()` on a full stream yields the current coroutine and retries until space is available — so shallow stream depth can deadlock in software simulation too. The exception is `tapa::hls::stream` (the Vitis HLS compatibility alias), which uses effectively infinite depth in software simulation.
+A full stream blocks its writer. In software simulation a blocking
+`write()` yields and retries, so a shallow stream can also deadlock
+there. The simulation depth defaults to the declared depth for
+`tapa::stream` and is effectively infinite for `tapa::hls::stream`.
+RTL cosimulation includes any extra buffering in the hardware. A design
+that relies on that extra space can still deadlock in software.
 ```
 
 If a host stream reports that it is still empty or full after its peer

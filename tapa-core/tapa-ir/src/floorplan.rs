@@ -22,9 +22,8 @@ use crate::port::rtl_identifier;
 /// Physical storage depth used for a shallow FIFO while floorplanning.
 ///
 /// A shallow co-located FIFO uses an almost-full Tail with one cycle of
-/// registered ready feedback. One grace entry plus four safety entries keep
-/// its logical capacity unchanged. Deeper FIFOs retain their original
-/// implementation and depth.
+/// registered ready feedback. Allocate one grace entry and four safety
+/// entries beyond the requested depth. Deeper FIFOs retain their depth.
 #[must_use]
 pub const fn floorplanned_fifo_storage_depth(logical_depth: u32) -> u32 {
     if logical_depth <= 64 {

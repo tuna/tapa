@@ -36,9 +36,10 @@ void Producer(tapa::ostream<float>& out) { /* ... */ }
 void Consumer(tapa::istream<float>& in)  { /* ... */ }
 ```
 
-The `stream<T, Depth>` template parameter controls the hardware FIFO depth
-(default: 2). A larger depth can reduce stalls at the cost of additional FPGA
-resources.
+`stream<T, Depth>` requests a FIFO depth of `Depth` (default 2). A larger
+depth can reduce stalls at the cost of FPGA resources. Hardware may buffer
+extra words in registers for prefetch or pipelining. Design the tasks to
+make progress with the requested depth alone.
 
 ---
 
@@ -352,10 +353,10 @@ the FIFO) is in memory.
   in its body. A top-level kernel likewise exposes external stream ports as
   `istream`/`ostream`.
 - Each stream instance must have exactly one reader and exactly one writer.
-- With `tapa::stream<T, Depth>`, software simulation enforces `Depth`: a full
-  stream blocks the writer, matching hardware behavior. The compatibility
-  alias `tapa::hls::stream<T, Depth>` is the exception: its simulation depth is
-  effectively infinite while its hardware depth remains `Depth`.
+- Software simulation enforces `Depth` for `tapa::stream<T, Depth>`. The
+  optional third template argument overrides the simulation depth.
+  `tapa::hls::stream<T, Depth>` uses an effectively infinite simulation
+  depth and requests `Depth` in hardware.
 - Software simulation copies the elements of a `tapa::stream` byte for byte,
   so `T` must be trivially destructible, as every synthesizable type is: a
   `std::string`, `std::vector` or smart pointer is a compile error. Only

@@ -666,7 +666,7 @@ fifo_almost_full #(
   .if_din(__tapa_q3_din),
   .if_full_n(__tapa_q3_full_n),
   .if_write(__tapa_q3_write),
-  .if_write_ce(1'b1)
+  .if_write_ce(__tapa_q3_full_n)
 );
 
 tapa_local_controller #(

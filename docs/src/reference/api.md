@@ -228,7 +228,7 @@ and an output view supplies only writers. A frame port can take the
 corresponding element stream.
 
 In host code and during analysis, `stream::depth` and `streams::depth`
-are `uint64_t` constants giving the hardware FIFO depth. The simulation
+are `uint64_t` constants giving the requested FIFO depth. The simulation
 depth can differ. `streams::length`, `istreams::length` and
 `ostreams::length` give the channel count as a `uint64_t`. Use these
 members in upper-level tasks. HLS and AI Engine kernels do not expose

@@ -640,9 +640,15 @@ A one-entry ordinary FIFO uses a forwarding register. Deeper FIFOs use
 shift registers below 128 entries, then block RAM, with UltraRAM from
 36 bits by 4,096 entries. RAM FIFOs size the last address to the pointer
 width so both the address wrap and the full check use depth minus one,
-including at power-of-two depths. A tail lowers ready early to cover the
-return path and stores writes already in flight. Its shift-register read
-address has a separate fanout-limited register.
+including at power-of-two depths. A pipeline tail lowers ready early to
+cover the return path and accepts writes already in flight. Its
+shift-register read address has a separate fanout-limited register.
+
+A floorplanned FIFO of depth 64 or less with no crossing uses the same
+storage with one cycle of ready feedback. The local producer can hold a
+pending write while ready is low. The compiler connects the write enable
+to that registered ready signal so the FIFO accepts the word only on a
+handshake.
 
 The CLI writes the state file and its small JSON side artifacts atomically
 through `tapa-core/tapa-cli/src/state/json.rs`. Vendor tools still write their
