@@ -830,7 +830,7 @@ class streams : public istreams<T, S>, public ostreams<T, S> {
           const char* function = __builtin_FUNCTION())
       : internal::basic_streams<T>(S, kSimulation, name, function) {}
 
-  stream<T, N> operator[](int pos) const {
+  stream<T, N, SimulationDepth> operator[](int pos) const {
     return internal::basic_streams<T>::operator[](pos);
   }
 };

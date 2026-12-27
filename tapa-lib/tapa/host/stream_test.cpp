@@ -514,6 +514,13 @@ TEST(StreamElementTest, InfiniteStreamsTakeElementsThatOwnMemory) {
   words.write(std::string(100, 'b'));
   EXPECT_EQ(words.read(), std::string(100, 'a'));
   EXPECT_EQ(words.read(), std::string(100, 'b'));
+
+  tapa::streams<std::string, 2, 2, kStreamInfiniteDepth> rows;
+  auto lane = rows[1];
+  static_assert(std::is_same_v<decltype(lane), decltype(words)>);
+  for (char c : {'x', 'y', 'z'})
+    ASSERT_TRUE(lane.try_write(std::string(100, c)));
+  for (char c : {'x', 'y', 'z'}) EXPECT_EQ(rows[1].read(), std::string(100, c));
 }
 
 TEST(StreamReadTest, EmptyReadsReturnValueInitializedElements) {

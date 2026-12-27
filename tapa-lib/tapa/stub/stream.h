@@ -113,7 +113,7 @@ class streams : public istreams<T, S>, public ostreams<T, S> {
   streams();
   template <size_t name_length>
   streams(const char (&name)[name_length]);
-  stream<T, N> operator[](int pos) const;
+  stream<T, N, SimulationDepth> operator[](int pos) const;
 };
 
 }  // namespace tapa

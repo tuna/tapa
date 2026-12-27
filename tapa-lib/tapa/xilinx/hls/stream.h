@@ -286,6 +286,6 @@ using ostreams = ostream<T>[S];
 
 template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
-using streams = stream<T, N>[S];
+using streams = stream<T, N, SimulationDepth>[S];
 
 }  // namespace tapa

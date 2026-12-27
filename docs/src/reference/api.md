@@ -291,6 +291,11 @@ Write-only view of a stream. Always passed by reference in task signatures: `tap
 
 Array of `N` streams of type `T`, each with depth `Depth`. Declared in an upper-level task and unpacked by index when passed to child tasks.
 
+In host code and during analysis, indexing preserves both depths. For
+example, a lane of `tapa::streams<int, 3, 2, 8>` has type
+`tapa::stream<int, 2, 8>`. Its hardware depth is two and its software
+simulation depth is eight.
+
 ### `tapa::istreams<T, N>` / `tapa::ostreams<T, N>`
 
 Array of `N` read-only or write-only stream views. Always passed by reference in task signatures.
