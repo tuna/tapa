@@ -949,7 +949,10 @@ or generate block cannot set a port width. Stream and control pins can
 use a decimal default even when its declared storage width is symbolic.
 The renderer releases the RTL source before expanding the template.
 XSim resolves the master wire ranges with `$bits` on the DUT pins.
-The memory interface takes its ID widths from the local wires.
+The memory interface takes separate read and write ID parameters from
+the request or response pin on each channel. A width that the scanner
+cannot resolve uses `$bits` on the local request wire in XSim. Verilator
+5.026 cannot use this fallback when compiling the XSim testbench.
 
 Both runners pass the kernel specification, buffer addresses and scalar
 values to the same testbench renderer. Verilator writes `tb.cpp`.

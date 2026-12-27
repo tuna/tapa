@@ -279,7 +279,9 @@ fn xsim_hls_escapes_banked_mmap_names() {
     // The generated blocks for addr_mem and mem_blk used to alias.
     assert_eq!(tb.matches("axi_``ARG``_bus (").count(), 1);
     for name in names {
-        let call = format!("`TAPA_COSIM_AXI({name}, 64)");
+        let call = format!(
+            "`TAPA_COSIM_AXI({name}, 64, $bits(m_axi_{name}_ARID), $bits(m_axi_{name}_AWID))"
+        );
         assert_eq!(tb.matches(&call).count(), 1, "{tb}");
     }
     tb.require("m_axi_chan__05b0__05d_ARADDR");
@@ -304,10 +306,15 @@ fn xsim_connects_only_declared_optional_axi_outputs() {
         } else {
             "output"
         };
+        let id = if matches!(pin.suffix, "_ARID" | "_RID") {
+            7
+        } else {
+            3
+        };
         writeln!(
             code,
             "{dir} [{}:0] m_axi_a{};",
-            pin.width(64, 64, 1) - 1,
+            pin.width(64, 64, id) - 1,
             pin.suffix
         )
         .unwrap();
@@ -317,6 +324,7 @@ fn xsim_connects_only_declared_optional_axi_outputs() {
     spec.verilog_files.push(rtl.path().to_owned());
     let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
     tb.require("`TAPA_COSIM_ACTIVE(m_axi_a, a)");
+    tb.require("`TAPA_COSIM_AXI(a, 8, 7, 3)");
     for suffix in ["_AWLEN", "_ARBURST", "_AWBURST"] {
         tb.require(&format!(
             "`TAPA_COSIM_PIN(m_axi_a{suffix}, m_axi_a{suffix},"

@@ -65,7 +65,6 @@ fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {
 /// Its local wires take their actual widths from the DUT.
 pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display {
     let symbolic = match (pin.width_rule(), pin.suffix) {
-        (AxiWidth::Fixed(1), _) => "",
         (AxiWidth::Data, _) => "[8*N-1:0] ",
         (AxiWidth::Strobe, _) => "[N-1:0] ",
         (AxiWidth::Id, "_AWID" | "_BID") => "[W-1:0] ",

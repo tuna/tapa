@@ -777,6 +777,9 @@ fn axi_signals() -> impl Iterator<Item = &'static AxiPort> {
 struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
     bytes: usize,
+    // XSim needs constant interface parameters for each ID channel.
+    read_id: Option<usize>,
+    write_id: Option<usize>,
     // XSim spells out escaped pins and incomplete sets of waveform outputs.
     explicit: Option<Vec<&'static AxiPort>>,
     // Ascending by base. Both simulators fall back to the first region
@@ -812,9 +815,17 @@ fn mmap_buses<'a>(
                 )));
             }
         }
+        let id = |suffix: &str| match backend {
+            Backend::Xsim => dut
+                .pin_width(&[port.axi.as_ref(), suffix].concat())?
+                .bits(|key| dut.parameters.get(key)?.checked()),
+            Backend::Verilator(_) => None,
+        };
         buses.push(MmapBus {
             port,
             bytes,
+            read_id: id("_ARID").or_else(|| id("_RID")),
+            write_id: id("_AWID").or_else(|| id("_BID")),
             explicit: match backend {
                 Backend::Xsim => xsim::explicit_pins(dut, &port.axi),
                 Backend::Verilator(_) => None,
