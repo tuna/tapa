@@ -1,5 +1,6 @@
 #include "tree_writer.h"
 
+#include <algorithm>
 #include <cassert>
 #include <optional>
 #include <set>
@@ -7,10 +8,14 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -62,7 +67,7 @@ SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp,
         site->text = std::move(text);
     }
   };
-  auto* source = new SourceRecorder(pp.getSourceManager());
+  auto* source = new SourceRecorder(pp);
   pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
   if (pass == SourcePass::kVendorIndex) {
     source->vendor_scan_ = true;
@@ -84,8 +89,9 @@ void SourceRecorder::PragmaDirective(clang::SourceLocation loc,
   if (!rewrite_ || !rewrite_->collector || kind != clang::PIK__Pragma ||
       !loc.isMacroID())
     return;
-  const auto site = rewrite_->pragmas.emplace(
-      sm_.getExpansionLoc(loc), ExpansionPragma{loc, std::nullopt});
+  const auto site =
+      rewrite_->pragmas.emplace(pp_.getSourceManager().getExpansionLoc(loc),
+                                ExpansionPragma{loc, std::nullopt});
   rewrite_->pending = &site->second;
 }
 
@@ -106,7 +112,8 @@ void SourceRecorder::LexedFileChanged(clang::FileID file,
     return;
   auto& record = log_[pending_];
   pending_ = log_.size();
-  if (record.target && record.target->entry == sm_.getFileEntryRefForID(file))
+  if (record.target &&
+      record.target->entry == pp_.getSourceManager().getFileEntryRefForID(file))
     record.entries.push_back(file);
 }
 
@@ -114,45 +121,56 @@ void SourceRecorder::InclusionDirective(
     clang::SourceLocation hash_loc, const clang::Token& include_tok,
     llvm::StringRef file_name, bool is_angled,
     clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
-    llvm::StringRef, llvm::StringRef, const clang::Module*, bool,
+    llvm::StringRef search_path, llvm::StringRef, const clang::Module*, bool,
     clang::SrcMgr::CharacteristicKind file_type) {
-  if (vendor_scan_) ScanVendorInclude(sm_, hash_loc, file_name);
+  auto& sm = pp_.getSourceManager();
+  if (vendor_scan_) ScanVendorInclude(sm, hash_loc, file_name);
   clang::OptionalFileEntryRef writing =
-      sm_.getFileEntryRefForID(sm_.getFileID(hash_loc));
+      sm.getFileEntryRefForID(sm.getFileID(hash_loc));
   pending_ = log_.size();
   if (!writing) return;  // built-in virtual buffers carry no file entry
 
   const auto bind = [&](clang::FileEntryRef ref) {
-    auto [it, fresh] = files_.try_emplace(&ref.getMapEntry());
-    if (fresh) {
-      using File = IncludeDirective::File;
-      it->second =
-          std::make_shared<File>(File{ref, CanonicalPath(ref.getName())});
+    auto& source = files_[ref];
+    if (source) {
+      if (source->entry.isSameRef(ref)) return source;
+      // #pragma once and #import bind aliases to the same header. Other
+      // spellings may resolve relative includes in different directories.
+      const auto* info = pp_.getHeaderSearchInfo().getExistingFileInfo(ref);
+      if (info && (info->isPragmaOnce || info->isImport)) return source;
     }
-    return it->second;
+    using File = IncludeDirective::File;
+    source = std::make_shared<File>(File{ref, CanonicalPath(ref.getName())});
+    return source;
   };
   auto& record = log_.emplace_back();
   record.writer = bind(*writing);
-  record.offset = sm_.getFileOffset(hash_loc);
+  record.offset = sm.getFileOffset(hash_loc);
   record.spelling = file_name.str();
   record.angled = is_angled;
   if (const auto* id = include_tok.getIdentifierInfo())
     record.include_next = id->getPPKeywordID() == clang::tok::pp_include_next;
-  // The characteristic kind is the include lookup's own verdict on the
-  // search entry used: C_User for -I and includer-relative quoted
-  // lookups, C_System/C_ExternCSystem for -isystem-style entries.
-  record.from_system_search = file_type == clang::SrcMgr::C_System ||
-                              file_type == clang::SrcMgr::C_ExternCSystem;
   // A computed header name belongs to the preprocessor. Its spelling
   // can be in a file with no parser tokens at all.
   record.computed = filename_range.getBegin().isMacroID();
-  record.filename_range = sm_.getExpansionRange(filename_range);
-  if (file) record.target = bind(*file);
+  record.filename_range = sm.getExpansionRange(filename_range);
+  if (file) {
+    record.target = bind(*file);
+    if (file_type == clang::SrcMgr::C_System ||
+        file_type == clang::SrcMgr::C_ExternCSystem) {
+      // A quoted sibling inherits the includer's system classification.
+      const bool local = !is_angled && !record.include_next &&
+                         !search_path.empty() &&
+                         search_path == writing->getDir().getName();
+      record.search =
+          local ? IncludeDirective::kRelative : IncludeDirective::kSystem;
+    }
+  }
   const auto [it, fresh] = sites_.insert(log_.size() - 1);
   if (!fresh) {
     // The same relative include can inherit different search kinds on
     // repeated visits. A user lookup counts even if a guard skipped it.
-    log_[*it].from_system_search &= record.from_system_search;
+    log_[*it].search = std::min(log_[*it].search, record.search);
     log_.pop_back();
   }
   pending_ = *it;
@@ -162,26 +180,53 @@ MirroredFiles MirrorFiles(clang::ASTContext& ctx,
                           const std::vector<std::string>& main_files,
                           const std::vector<IncludeDirective>& log) {
   clang::SourceManager& sm = ctx.getSourceManager();
-  // Both frontend passes use this predicate so indexing and tree
-  // materialization agree about whether a source file is user code.
-  std::set<llvm::StringRef> mirrored(main_files.begin(), main_files.end());
-  for (const IncludeDirective& record : log) {
-    if (record.MirrorsTarget()) mirrored.insert(record.target->path);
+  // User visibility belongs to the Clang file. Preserve the spelling of
+  // each visit separately for relative lookup and tree placement.
+  const std::set<llvm::StringRef> mains(main_files.begin(), main_files.end());
+  llvm::SmallSetVector<clang::FileEntryRef, 8> mirrored;
+  llvm::DenseMap<clang::FileEntryRef, llvm::SmallVector<clang::FileEntryRef, 1>>
+      local;
+  for (const auto& record : log) {
+    if (mains.count(record.writer->path)) mirrored.insert(record.writer->entry);
+    if (!record.target || record.target->path.empty()) continue;
+    if (record.search == IncludeDirective::kUser ||
+        mains.count(record.target->path))
+      mirrored.insert(record.target->entry);
+    else if (record.search == IncludeDirective::kRelative)
+      local[record.writer->entry].push_back(record.target->entry);
+  }
+  // A later user lookup can promote a guarded header without re-entering
+  // it. Follow only the includes Clang resolved relative to it.
+  for (size_t i = 0; !local.empty() && i < mirrored.size(); ++i) {
+    const auto found = local.find(mirrored[i]);
+    if (found != local.end())
+      mirrored.insert(found->second.begin(), found->second.end());
   }
   MirroredFiles files;
   if (const auto main = sm.getFileEntryRefForID(sm.getMainFileID()))
     files[CanonicalPath(main->getName())].insert(sm.getMainFileID());
   for (const auto& record : log) {
-    if (mirrored.count(record.writer->path))
+    if (mirrored.contains(record.writer->entry))
       files[record.writer->path].insert(
           sm.getFileID(record.filename_range.getBegin()));
-    if (!record.target || !mirrored.count(record.target->path)) continue;
+    if (!record.target || !mirrored.contains(record.target->entry)) continue;
     auto& ids = files[record.target->path];
     ids.insert(record.entries.begin(), record.entries.end());
     // Even a guard-skipped header contributes its source.
-    if (ids.empty())
-      ids.insert(
-          sm.getOrCreateFileID(record.target->entry, clang::SrcMgr::C_User));
+    if (ids.empty()) {
+      const auto entry = record.target->entry;
+      auto id = sm.getOrCreateFileID(entry, clang::SrcMgr::C_User);
+      // A skipped hard link can reuse another mirror's FileID. Keep its
+      // original bytes without stealing the entered file's edits.
+      if (const auto first = sm.getFileEntryRefForID(id);
+          first && !first->isSameRef(entry)) {
+        const auto owner = files.find(CanonicalPath(first->getName()));
+        if (owner != files.end() && owner->second.count(id))
+          id = sm.createFileID(entry, record.filename_range.getBegin(),
+                               clang::SrcMgr::C_User);
+      }
+      ids.insert(id);
+    }
   }
   return files;
 }
@@ -267,7 +312,7 @@ std::string TreeLayout::IncludeReplacement(
     const IncludeDirective& record) const {
   if (!record.target || record.target->path.empty()) return {};
   const auto key = TreeKey(record.target->path);
-  if (record.from_system_search) {
+  if (record.search == IncludeDirective::kSystem) {
     // Redirect literal aliases to a user's copy for #pragma once. Macros
     // can select other headers, and #include_next may skip the mirror root.
     const auto found = search_.find(key);

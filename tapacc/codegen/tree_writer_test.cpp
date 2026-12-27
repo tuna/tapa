@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -60,7 +61,9 @@ RunResult ParseInto(
       },
       [&](clang::ASTContext& ctx) {
         result.log = recorder->includes();
-        EditSink edits(ctx, MirrorFiles(ctx, writer.main_files(), result.log));
+        auto mirrored = MirrorFiles(ctx, writer.main_files(), result.log);
+        writer.Index(mirrored);
+        EditSink edits(ctx, std::move(mirrored));
         edit(edits);
         result.ok = writer.AddTu(edits, result.log, &result.error);
       });
@@ -160,20 +163,74 @@ TEST(IncludeRecorder, RecordsResolutionKindAndSpelling) {
   EXPECT_EQ(keep.writer->path, "/w/src/main.cpp");
   EXPECT_EQ(keep.spelling, "keep.h");
   EXPECT_FALSE(keep.angled);
-  EXPECT_FALSE(keep.from_system_search);
+  EXPECT_EQ(keep.search, IncludeDirective::kUser);
   EXPECT_EQ(keep.target->path, "/w/src/keep.h");
 
   const IncludeDirective& move = run.log[1];
   EXPECT_EQ(move.spelling, "move.h");
   EXPECT_FALSE(move.angled);
-  EXPECT_FALSE(move.from_system_search);
+  EXPECT_EQ(move.search, IncludeDirective::kUser);
   EXPECT_EQ(move.target->path, "/w/vendor/move.h");
 
   const IncludeDirective& sys = run.log[2];
   EXPECT_EQ(sys.spelling, "syshdr.h");
   EXPECT_TRUE(sys.angled);
-  EXPECT_TRUE(sys.from_system_search);
+  EXPECT_EQ(sys.search, IncludeDirective::kSystem);
   EXPECT_EQ(sys.target->path, "/w/sys/syshdr.h");
+}
+
+TEST(TreeWriter, HardLinksShareOnlyOnceGuardedMirrors) {
+  struct Header {
+    const char* body;
+    bool once, reentered;
+  };
+  for (const auto& [body, once, reentered] :
+       {Header{"#pragma once\n#include \"local.h\"\n", true, false},
+        Header{"#ifndef SEEN\n#define SEEN\n#include \"local.h\"\n#endif\n",
+               false, false},
+        Header{"#include \"local.h\"\n", false, true}}) {
+    SCOPED_TRACE(body);
+    namespace fs = llvm::sys::fs;
+    const auto root = CanonicalPath(TempRoot());
+    ASSERT_FALSE(fs::create_directory(root + "/sub"));
+    std::error_code ec;
+    for (const auto* name : {"/real.h", "/sub/copy.h"}) {
+      llvm::raw_fd_ostream(root + name, ec) << body;
+      ASSERT_FALSE(ec);
+    }
+    ASSERT_FALSE(fs::create_symlink(root + "/real.h", root + "/sub/sym.h"));
+    ASSERT_FALSE(fs::create_hard_link(root + "/real.h", root + "/again.h"));
+
+    TreeWriter writer(root + "/out", {root + "/main.cpp"});
+    auto run = ParseInto(
+        writer, 0,
+        "#include <sym.h>\n#include \"again.h\"\n"
+        "#include \"sub/copy.h\"\n",
+        {"-isystem", root + "/sub"},
+        {{root + "/sub/local.h", "#pragma once\n"},
+         {root + "/local.h", "#pragma once\n"}},
+        [](EditSink& edits) {
+          for (const auto& [path, buffer] : edits.buffers())
+            for (const auto id : buffer.files())
+              EXPECT_EQ(edits.BufferForLocation(
+                            edits.getSourceMgr().getLocForStartOfFile(id)),
+                        &buffer)
+                  << path;
+        });
+    ASSERT_TRUE(run.ok) << run.error;
+    ASSERT_TRUE(writer.Write(&run.error)) << run.error;
+    const auto tree = ReadTree(root + "/out");
+    const std::string alias = once ? "real.h" : "again.h";
+    EXPECT_NE(tree.at("main.cpp")
+                  .find("#include <real.h>\n#include \"" + alias +
+                        "\"\n#include \"sub/copy.h\"\n"),
+              std::string::npos);
+    EXPECT_EQ(tree.count("again.h"), !once);
+    EXPECT_EQ(tree.count("local.h"), reentered);
+    EXPECT_NE(tree.at("real.h").find("#include \"sub/local.h\""),
+              std::string::npos);
+    EXPECT_EQ(tree.at("sub/copy.h"), body);
+  }
 }
 
 TEST(TreeWriter, MirrorsTheTreeAndRewritesOnlyMovedIncludes) {

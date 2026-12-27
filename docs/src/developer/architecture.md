@@ -759,13 +759,20 @@ JSON. A serialization error leaves the previous tree intact. The CLI
 prints the graph only after the source files have been written.
 
 Within each translation unit, a header is user code if any lookup reaches
-it through a user search path, even when a system lookup came first and
-an include guard skips the later visit. The index collects mirror paths
-across translation units. Literal `#include` directives for a mirrored
-header use the same copy so that `#pragma once` still applies. A computed
-system include keeps its macro operand because another expansion may
-select a different header. System lookups through `#include_next` keep
-their spelling because the search may start past the mirror root.
+the same file through a user search path, even when a system lookup came
+first and a guard skips the later visit. The mirror follows nested
+quoted includes whenever Clang resolves them relative to the header,
+even when a macro supplies the name. Headers found only through separate
+system search paths stay outside the mirror.
+
+The index collects mirror paths across translation units. Within a
+translation unit, literal includes of a header protected by `#pragma once`
+or `#import` use the copy Clang entered, even through hard links.
+Other hard links keep separate paths so a new visit after `#undef`
+can resolve its own relative includes.
+A macro that selects a header through system search keeps its operand
+because another expansion may select a different header. System
+`#include_next` directives keep their spelling.
 
 AI Engine kernel wrappers include each task's translation unit by its
 relative path from `kernels/` to the rewritten tree. This keeps a source
@@ -782,7 +789,8 @@ names the target's external directory explicitly. Quoted includes try
 the including file's directory first. If a rewritten tree key would select
 another file there, the rewriter uses the target's relative path from
 that directory. These shadow checks skip `#include_next` because its search
-resumes after the directory that supplied the including file.
+resumes after the directory that supplied the including file. Moving
+that file can change which same-named header is selected.
 
 Each translation unit rewrites one buffer per mirrored source path.
 All visits to a computed include such as `#include HEADER` must keep

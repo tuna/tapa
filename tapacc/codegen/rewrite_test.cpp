@@ -87,16 +87,28 @@ TEST(Rewrite, UserLookupCountsEvenAfterASystemInclude) {
     SCOPED_TRACE(includes);
     const auto run = [&](const std::string& leaf, const std::string& top) {
       return test_support::RunTreePipeline(
-          {{"/proj/top.cpp", includes + top}}, "Top", {},
-          {"-std=c++17", "-isystem/proj/lib"},
+          {{"/proj/top.cpp", "#include <detail.h>\n" + includes + top}}, "Top",
+          {}, {"-std=c++17", "-isystem/proj/lib"},
           {{"/proj/lib/wrap.h", "#include \"leaf.h\"\n"},
            {"/proj/lib/leaf.h",
-            "#pragma once\n[[tapa::pipeline(3)]] void Leaf(int x)" + leaf}});
+            "#pragma once\n#include \"detail.h\"\n"
+            "[[tapa::pipeline(3)]] void Leaf(int x)" +
+                leaf},
+           {"/proj/lib/detail.h",
+            "#pragma once\n#define DETAIL_BASE \"base.h\"\n"
+            "#include DETAIL_BASE\n#include <system.h>\n"},
+           {"/proj/lib/base.h", ""},
+           {"/proj/lib/system.h", ""}});
     };
     const auto task =
         run(" {}\n", "void Top(int x) { tapa::task().invoke(Leaf, x); }\n");
     ASSERT_TRUE(task.ok);
     EXPECT_THAT(task.files.at("top.cpp"), HasSubstr("#include <lib/wrap.h>"));
+    // detail.h and its sibling were visited before the user lookup.
+    EXPECT_THAT(task.files.at("top.cpp"), HasSubstr("#include <lib/detail.h>"));
+    EXPECT_EQ(task.files.count("lib/detail.h"), 1u);
+    EXPECT_EQ(task.files.count("lib/base.h"), 1u);
+    EXPECT_EQ(task.files.count("lib/system.h"), 0u);
     const auto& header = task.files.at("lib/leaf.h");
     EXPECT_THAT(header, HasSubstr("TAPA_TASK_DEF_Leaf"));
     EXPECT_THAT(header, HasSubstr("HLS pipeline II = 3"));

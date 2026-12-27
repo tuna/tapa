@@ -11,6 +11,7 @@
 #include "clang/Basic/FileEntry.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Lex/PPCallbacks.h"
+#include "llvm/ADT/DenseMap.h"
 
 #include "edit_sink.h"
 #include "frontend/vendor_scan.h"
@@ -19,7 +20,6 @@
 namespace clang {
 class ASTContext;
 class Preprocessor;
-class SourceManager;
 }  // namespace clang
 
 namespace tapa::cc {
@@ -32,7 +32,7 @@ namespace tapa::cc {
 
 // One resolved `#include` directive as written in user source.
 struct IncludeDirective {
-  // Preserve the exact file reference for virtual paths. Copied records
+  // Keep the file reference used for the mirror. Copied records
   // retain the canonical spelling after Clang releases the source manager.
   struct File {
     clang::FileEntryRef entry;
@@ -46,13 +46,10 @@ struct IncludeDirective {
   bool angled = false;
   // #include_next resumes after the directory that supplied the includer.
   bool include_next = false;
-  // Only resolutions reached exclusively through system search entries
-  // (-isystem or a system framework dir) can be omitted from the mirror.
-  bool from_system_search = false;
+  // The strongest lookup wins on repeated visits. A relative
+  // lookup inherits its writer's visibility when the writer is mirrored.
+  enum Search : unsigned char { kUser, kRelative, kSystem } search = kUser;
   bool computed = false;  // The include operand expands a macro.
-  bool MirrorsTarget() const {
-    return target && !target->path.empty() && !from_system_search;
-  }
   // The quoted, bracketed or computed argument in the writing file, driving
   // in-place rewriting. Only valid against the SourceManager of the TU that
   // recorded it.
@@ -75,7 +72,7 @@ class SourceRecorder : public clang::PPCallbacks {
   const TokenRecording* Consume();
 
  private:
-  explicit SourceRecorder(clang::SourceManager& sm) : sm_(sm) {}
+  explicit SourceRecorder(clang::Preprocessor& pp) : pp_(pp) {}
   void SourceRangeSkipped(clang::SourceRange range,
                           clang::SourceLocation) override;
   void PragmaDirective(clang::SourceLocation loc,
@@ -96,7 +93,7 @@ class SourceRecorder : public clang::PPCallbacks {
   struct Rewrite;
   std::shared_ptr<Rewrite> rewrite_;
   bool vendor_scan_ = false;
-  clang::SourceManager& sm_;
+  clang::Preprocessor& pp_;
   std::vector<IncludeDirective> log_;
 
   // A repeated header can resolve the same macro include differently.
@@ -113,9 +110,9 @@ class SourceRecorder : public clang::PPCallbacks {
   };
   std::set<size_t, ByResolution> sites_{ByResolution{log_}};
   size_t pending_ = 0;
-  // FileEntryRef equality ignores distinct spellings of the same file.
-  std::map<const clang::FileEntryRef::MapEntry*,
-           std::shared_ptr<const IncludeDirective::File>>
+  // FileEntry identity includes hard links and virtual aliases.
+  llvm::DenseMap<clang::FileEntryRef,
+                 std::shared_ptr<const IncludeDirective::File>>
       files_;
 };
 
@@ -156,17 +153,9 @@ class TreeLayout {
   std::set<std::string> buckets_;
 };
 
-// Materializes the mirror tree: which files to mirror (the `-f` inputs
-// plus every non-system include target recorded across TUs), where
-// (TreeLayout), and with what bytes (a TreeFileBuffer per file rewritten,
-// byte-identical copies for the rest). Deterministic: the same inputs,
-// logs and edit sequence produce the same bytes, and files whose on-disk
-// bytes already match are left untouched.
-//
-// ASTs never outlive their TU, so the SM-bound work (include rewriting,
-// rendering) happens per TU inside AddTu, while that TU's SourceManager
-// is still alive -- the same shape as tapacc's index/rewrite passes.
-// Write() then works on plain bytes only.
+// MirrorFiles selects inputs and user-visible headers across TUs. AddTu
+// rewrites and merges them while each TU's SourceManager is live. Write
+// validates the layout and updates only changed files in path order.
 class TreeWriter {
  public:
   // `main_files` are the input paths, canonicalized here before layout;
