@@ -26,7 +26,6 @@ pub(crate) fn is_transient_hls_output(stdout: &str) -> bool {
 
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct HlsJob {
-    pub task_name: String,
     /// The task's translation units, added to the HLS project in
     /// order. Values carry absolute local paths: the remote runner's
     /// path rewriter remaps them into its rootfs mirror.
@@ -69,7 +68,7 @@ impl HlsJob {
         if self.srcs.is_empty() {
             return Err(XilinxError::HlsReportParse(format!(
                 "HLS job for task `{}` lists no source files",
-                self.task_name
+                self.top_name
             )));
         }
         self.clock_period
@@ -255,7 +254,6 @@ mod tests {
 
     fn fixture_job(tmp: &camino::Utf8Path) -> HlsJob {
         HlsJob::builder()
-            .task_name("k".into())
             .srcs(vec![tmp.join("k.cpp")])
             .cflags(vec!["-I/tmp/inc".into()])
             .target_part("xcu250-figd2104-2L-e".into())

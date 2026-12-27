@@ -95,7 +95,6 @@ pub fn run_hls_for_tasks(
         let dir = task_hls_dir(work_dir, task_name);
 
         let job = HlsJob::builder()
-            .task_name(task_name.clone())
             .srcs(sources.srcs(task))
             .cflags(task_cflags(&design.cflags, &sources.tree, task, cflags))
             .target_part(device.part_num.clone())
@@ -122,7 +121,7 @@ pub fn run_hls_for_tasks(
                 match apply_cached_report(task, &job) {
                     Ok(()) => {
                         log::info!("reusing HLS output for `{task_name}`");
-                        inputs.insert(job.task_name, hdl_files);
+                        inputs.insert(job.top_name, hdl_files);
                         continue;
                     }
                     Err(error) if strict => return Err(error),
@@ -153,8 +152,8 @@ pub fn run_hls_for_tasks(
         pending.push(move || {
             super::refresh_cache(settings.as_std_path(), || {
                 let output = run_hls_with_retry(runner, &job, HLS_MAX_ATTEMPTS, stage.as_deref())?;
-                apply_hls_report(task, &job.task_name, &output.csynth)?;
-                Ok((cache_key, (job.task_name, output.verilog_files)))
+                apply_hls_report(task, &job.top_name, &output.csynth)?;
+                Ok((cache_key, (job.top_name, output.verilog_files)))
             })
         });
     }
@@ -257,12 +256,12 @@ fn apply_cached_report(task: &mut Task, job: &HlsJob) -> Result<()> {
     {
         return Err(CliError::Codegen(format!(
             "cached HLS report for `{}` does not match requested part {} and clock {} ns",
-            job.task_name, job.target_part, job.clock_period,
+            job.top_name, job.target_part, job.clock_period,
         )));
     }
     // As for live results, reject an unreadable report tree.
     list_hdl_files(&job.reports_out_dir)?;
-    apply_hls_report(task, &job.task_name, &csynth)
+    apply_hls_report(task, &job.top_name, &csynth)
 }
 
 /// Whether a csynth report's `TargetClockPeriod` records the requested

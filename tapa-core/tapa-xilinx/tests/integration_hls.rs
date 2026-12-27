@@ -44,7 +44,6 @@ fn run_vadd_hls<R: ToolRunner>(runner: &R) {
     let reports = common::utf8(tmp.path().join("reports"));
     let hdl = common::utf8(tmp.path().join("hdl"));
     let job = HlsJob::builder()
-        .task_name("vadd".into())
         .srcs(vec![src])
         .cflags(vec!["-std=c++17".into()])
         .target_part("xcu250-figd2104-2L-e".into())
@@ -175,7 +174,6 @@ fn vitis_hls_round_trips_shared_vadd_fixture() {
         let tmp = tempfile::tempdir().unwrap();
         let stage = common::utf8(tmp.path());
         let job = HlsJob::builder()
-            .task_name(name.clone())
             .srcs(vec![vadd_cpp.clone()])
             .cflags(cflags.clone())
             .target_part("xcu250-figd2104-2L-e".into())
