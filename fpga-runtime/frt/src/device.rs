@@ -176,19 +176,7 @@ pub fn mmap_name(
     Ok(&arg.name)
 }
 
-/// A stream argument the host binds, as the kernel metadata declares it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HostStream {
-    pub index: u32,
-    pub name: String,
-    /// Whether the kernel reads the stream (the host writes it).
-    pub kernel_reads: bool,
-    /// A PLIO of the ring of an AI Engine top's stream argument, in the PL
-    /// kernel TAPA builds for the top (see `tapa_ir::RingPlio`).
-    pub ring: Option<HostRing>,
-}
-
-/// The ring a [`HostStream`] is a PLIO of.
+/// Ring metadata for a frame or count PLIO of an AI Engine top.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
 pub struct HostRing {
@@ -227,12 +215,12 @@ impl<R> ExecutionState<R> {
 
 pub use tapa_ir::aie::package::AieSimulation;
 
+/// The callback borrows names and ring descriptors only for the call.
+pub type StreamVisitor<'a> = dyn FnMut(u32, &str, bool, Option<&HostRing>) + 'a;
+
 pub trait Device: Send {
-    /// The stream arguments the host binds, in argument order. A backend
-    /// without host streams has none.
-    fn host_streams(&self) -> Vec<HostStream> {
-        Vec::new()
-    }
+    /// Visit each index, name, kernel read direction and ring in binding order.
+    fn visit_host_streams(&self, _visit: &mut StreamVisitor<'_>) {}
     /// The top body and its calls in preorder. Empty for a device with
     /// no compiler-supplied hybrid plan.
     fn host_tasks(&self) -> &[tapa_ir::HostTask] {

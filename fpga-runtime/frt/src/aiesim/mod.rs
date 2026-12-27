@@ -42,7 +42,7 @@ use std::time::Instant;
 use frt_shm::SharedMemoryQueue;
 use tapa_ir::aie::package::{HostStream as Plio, Manifest, GMIO_FRAMES_FILE, MANIFEST};
 
-use crate::device::{AieSimulation, Device, HostBuffer, HostStream};
+use crate::device::{AieSimulation, Device, HostBuffer, StreamVisitor};
 use crate::error::{FrtError, Result};
 use crate::host_frames::POLL;
 
@@ -383,15 +383,10 @@ fn plio_file(dir: &Path, plio: &Plio, gmio: bool) -> PathBuf {
 }
 
 impl Device for AieSimDevice {
-    fn host_streams(&self) -> Vec<HostStream> {
-        self.streams()
-            .map(|(plio, _)| HostStream {
-                index: plio.index,
-                name: plio.name.clone(),
-                kernel_reads: plio.input,
-                ring: None,
-            })
-            .collect()
+    fn visit_host_streams(&self, visit: &mut StreamVisitor<'_>) {
+        for (port, _) in self.streams() {
+            visit(port.index, &port.name, port.input, None);
+        }
     }
 
     fn host_tasks(&self) -> &[tapa_ir::HostTask] {

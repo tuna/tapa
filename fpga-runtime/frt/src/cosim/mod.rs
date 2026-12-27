@@ -1,4 +1,6 @@
-use crate::device::{argument, mmap_name, scalar_width, Device, HostBuffer, HostRing, HostStream};
+use crate::device::{
+    argument, mmap_name, scalar_width, Device, HostBuffer, HostRing, StreamVisitor,
+};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -456,7 +458,7 @@ impl Device for CosimDevice {
         &self.spec.host_tasks
     }
 
-    fn host_streams(&self) -> Vec<HostStream> {
+    fn visit_host_streams(&self, visit: &mut StreamVisitor<'_>) {
         // Index each frame or count PLIO once, including for a resumed
         // simulation where there are no live ring pumps.
         let mut plios = HashMap::with_capacity(self.spec.rings.len());
@@ -471,21 +473,16 @@ impl Device for CosimDevice {
                 plios.insert(tapa_ir::ring_count_plio(&ring.port), binding(true));
             }
         }
-        self.spec
-            .args
-            .iter()
-            .filter_map(|arg| {
-                let ArgKind::Stream { dir, .. } = &arg.kind else {
-                    return None;
-                };
-                Some(HostStream {
-                    index: arg.id,
-                    name: arg.name.clone(),
-                    kernel_reads: *dir == frt_cosim::metadata::StreamDir::In,
-                    ring: plios.get(&arg.name).copied(),
-                })
-            })
-            .collect()
+        for arg in &self.spec.args {
+            if let ArgKind::Stream { dir, .. } = &arg.kind {
+                visit(
+                    arg.id,
+                    &arg.name,
+                    *dir == frt_cosim::metadata::StreamDir::In,
+                    plios.get(&arg.name),
+                );
+            }
+        }
     }
 
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()> {

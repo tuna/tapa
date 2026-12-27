@@ -1089,8 +1089,10 @@ PLIO, it sets outgoing TLAST on the last beat of each element and ignores
 incoming TLAST. PLIO TLAST does not terminate the TAPA stream.
 
 When tapa-lib opens a device, `frt_instance_bindings` visits the streams and
-plan once. The C++ instance copies the length-delimited names, optional
-ring information, stream slots and memory bindings during the callbacks.
+plan once. The device lends each name and optional ring to the callback
+directly from the manifest or kernel metadata. The C++ instance copies
+the names, ring information, stream slots and memory bindings before
+the callback returns.
 
 The generated C header is another guarded boundary:
 `frt/tests/c_api_header_test.rs` compares the checked-in `c_api.h` with fresh

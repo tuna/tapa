@@ -40,7 +40,7 @@ struct FrtName {
   uintptr_t len;
 };
 
-/// The ring a [`HostStream`] is a PLIO of.
+/// Ring metadata for a frame or count PLIO of an AI Engine top.
 struct HostRing {
   /// The top's argument the ring carries.
   uint32_t arg;

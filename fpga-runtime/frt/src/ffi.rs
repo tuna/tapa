@@ -251,17 +251,15 @@ pub extern "C" fn frt_instance_bindings(
     memory: extern "C" fn(*mut c_void, u32, FrtName, FrtName, FrtName, FrtName),
 ) -> c_int {
     query(handle, |device| {
-        for port in device.host_streams() {
+        device.visit_host_streams(&mut |index, name, reads, ring| {
             stream(
                 context,
-                port.index,
-                port.name.as_str().into(),
-                port.kernel_reads,
-                port.ring
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
+                index,
+                name.into(),
+                reads,
+                ring.map_or(std::ptr::null(), std::ptr::from_ref),
             );
-        }
+        });
         for call in device.host_tasks() {
             let (kind, streams, memories): (_, _, &[_]) = match call {
                 tapa_ir::HostTask::Inline { name, invokes } => {
