@@ -4,7 +4,7 @@
 //! [`run_vivado`] runs the packaging script. [`pack_xo`] normalizes the
 //! archive with the same pass exposed by [`redact_xo`].
 
-use crate::ToolValue;
+use crate::{publish_zip, ToolValue};
 use askama::Template;
 use camino::{Utf8Path, Utf8PathBuf};
 use typed_builder::TypedBuilder;
@@ -107,8 +107,9 @@ fn build_xo(
     redact: bool,
 ) -> Result<Utf8PathBuf> {
     let (package, tcl) = prepare(inputs, false)?;
-    let output = crate::util::absolutize(path);
-    crate::publish_zip(path.as_std_path(), XilinxError::XoRedaction, |staged, _| {
+    let output = super::artifact_path(path)?;
+    publish_zip(path.as_ref(), XilinxError::XoRedaction, |staged, dest| {
+        super::vitis::check_xo_sidecars(path, dest)?;
         let staged = Utf8Path::from_path(staged).ok_or_else(|| {
             XilinxError::XoRedaction(format!("non-UTF-8 staging path for {output}"))
         })?;
@@ -235,6 +236,11 @@ mod tests {
                 std::env::current_dir().unwrap(),
                 std::fs::canonicalize(dir).unwrap()
             );
+            #[cfg(unix)]
+            {
+                std::fs::write("previous.xo", "old").unwrap();
+                std::os::unix::fs::symlink("previous.xo", "out.xo").unwrap();
+            }
             check_xo(Utf8Path::new("out.xo"));
             return;
         }
@@ -319,6 +325,16 @@ mod tests {
         assert!(corrupt.contains("zip archive") && corrupt.contains(output.as_str()));
         assert_eq!(std::fs::read(output).unwrap(), previous);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        #[cfg(unix)]
+        {
+            let alias = dir.join("alias.xo");
+            std::os::unix::fs::symlink(output, alias.with_extension("aie.cfg")).unwrap();
+            std::os::unix::fs::symlink("alias.aie.cfg", &alias).unwrap();
+            let err = pack_xo(&runner, &inputs, &alias).unwrap_err();
+            assert!(err.to_string().contains("alias.aie.cfg"));
+            assert_eq!(std::fs::read(&alias).unwrap(), previous);
+        }
     }
 
     #[test]

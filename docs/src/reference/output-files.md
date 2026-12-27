@@ -17,7 +17,10 @@ next to the XO, and `tapa link` links and packages all three. A VCK5000 build
 also writes `<name>.aie_control.xo`, a PL kernel that controls the AI Engine
 graph through two PLIOs of its own; link includes it in the same hardware
 image. Repacking the same XO clears only these three sidecar paths,
-including symbolic links, even when the new design needs none.
+including symbolic links, even when the new design needs none. If the XO
+is a symbolic link, pack and link use the sidecars next to the requested
+link name. Pack rejects a link through any of its own sidecars so clearing
+them cannot break the XO.
 
 For a Versal hardware link from an XO, the hardware archive is
 `<work-dir>/link/artifacts/<name>.xsa`, where `<name>` is the output

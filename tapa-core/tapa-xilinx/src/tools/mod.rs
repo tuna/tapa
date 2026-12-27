@@ -125,9 +125,9 @@ struct LinkFiles {
     error: fn(String) -> XilinxError,
 }
 
-// Keep the parent resolution used for relative work and download paths,
-// but replace the destination link itself, never the file it points to.
-fn link_destination(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+// Preserve the selected directory entry. XO sidecars follow the requested
+// package name, and replacing a link output must leave a symlink target intact.
+fn artifact_path(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
     if path.is_relative() && path.is_symlink() {
         return entry(&std::path::absolute(path)?).map(crate::util::utf8);
     }
@@ -175,9 +175,14 @@ impl LinkFiles {
     }
 
     fn output(&mut self, path: &Utf8Path) -> Result<()> {
-        if !self.paths.insert(entry(path.as_std_path())?) {
+        self.reserve(path.as_std_path(), "link output")
+    }
+
+    fn reserve(&mut self, path: &Path, label: &str) -> Result<()> {
+        if !self.paths.insert(entry(path)?) {
             return Err((self.error)(format!(
-                "link output `{path}` overlaps another input or output"
+                "{label} `{}` overlaps another input or output",
+                path.display()
             )));
         }
         Ok(())

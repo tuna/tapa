@@ -153,9 +153,9 @@ fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
     }
     validate_vpp(&job.vpp, job.vivado_threads)?;
     let mut job = job.clone();
-    job.output_xclbin = super::link_destination(&job.output_xclbin)?;
+    job.xo = super::artifact_path(&job.xo)?;
+    job.output_xclbin = super::artifact_path(&job.output_xclbin)?;
     for path in [
-        &mut job.xo,
         &mut job.work_dir,
         &mut job.artifacts_dir,
         &mut job.report_dir,
@@ -267,6 +267,18 @@ fn aie_sidecars(xo: &Path) -> std::result::Result<[PathBuf; 3], &'static str> {
         name.push(suffix);
         parent.join(name)
     }))
+}
+
+// Cleanup must not unlink the package or any symlink needed to reach it.
+// Publication has resolved the final entry even if the XO is still dangling.
+pub(super) fn check_xo_sidecars(xo: &Utf8Path, destination: &Path) -> Result<()> {
+    let mut files = LinkFiles::new(XilinxError::XoRedaction);
+    files.protect_links(xo.as_std_path())?;
+    files.reserve(destination, "XO")?;
+    for path in aie_sidecars(&std::path::absolute(xo)?).map_err(std::io::Error::other)? {
+        files.reserve(&path, "XO sidecar")?;
+    }
+    Ok(())
 }
 
 /// Clear the previous graph and controller after publishing a new XO.
@@ -1054,6 +1066,14 @@ ap_clk             -0.100       -1.000
     #[test]
     fn incomplete_aie_sidecars_fail_before_invocation() {
         let mut fixture = Fixture::new();
+        #[cfg(unix)]
+        {
+            let path = &fixture.job.xo;
+            let other = path.with_extension("target.xo");
+            fs_err::rename(path, &other).unwrap();
+            std::os::unix::fs::symlink(other, path).unwrap();
+            fixture.job.xo = crate::relative::from_cwd(path);
+        }
         let libadf = fixture.job.xo.with_extension("libadf.a");
         fs_err::write(libadf, b"adf").expect("write libadf");
         let runner = MockToolRunner::new();
