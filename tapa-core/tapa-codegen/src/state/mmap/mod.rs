@@ -167,17 +167,6 @@ impl<'g> MMapConnection<'g> {
         if geometry.is_hmap() && slave_count == 0 {
             return Err(invalid("crossbar has no downstream connections"));
         }
-        // A sole, internally shared child would need per-channel routing
-        // of an already-multiplexed ID stream, unsupported by this wrapper.
-        if geometry.is_hmap() && slave_count == 1 && total_threads > 1 {
-            let slave = &ports[0];
-            return Err(CodegenError::InvalidMmapConnection(format!(
-                "hmap argument `{arg_name}` is driven only by `{}.{}`, which \
-                 internally shares the mmap ({total_threads} threads); \
-                 this combination is not supported",
-                slave.binding.invocation.0, slave.binding.port_name
-            )));
-        }
         let id_width = id_width_for_slaves(slave_id_width, slave_count)
             .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
         Ok(Self {
@@ -522,37 +511,6 @@ mod tests {
         let outer = state.interfaces().connections("layer33").unwrap();
         assert_eq!(outer["elems"].ports[0].threads, u32::MAX);
         assert_eq!(outer["elems"].id_width, 34);
-    }
-
-    #[test]
-    fn aggregate_propagates_nested_slave_threads() {
-        let program = nested_shared_mmap(mmap_port("elems"), "d");
-        let state = TopologyWithRtl::from(program);
-
-        let mid_conns = state.interfaces().connections("mid").unwrap();
-        let mid_threads: Vec<u32> = mid_conns["data"].ports.iter().map(|s| s.threads).collect();
-        assert_eq!(mid_threads, vec![1, 1]);
-
-        let top_conns = state.interfaces().connections("top").unwrap();
-        let conn = &top_conns["elems"];
-        assert_eq!(conn.slave_count, 2, "two slave ports at top level");
-        // Task iteration is alphabetical: `leaf` (1 thread) then `mid`
-        // (2 aggregated threads).
-        let threads: Vec<u32> = conn.ports.iter().map(|s| s.threads).collect();
-        assert_eq!(threads, vec![1, 2]);
-    }
-
-    #[test]
-    fn aggregate_rejects_hmap_with_internally_shared_child() {
-        // A single hmap child port whose task internally shares the
-        // mmap: unsupported, rejected at aggregation time.
-        let mut program = nested_shared_mmap(hmap_port("elems", 2), "d");
-        program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
-        let state = TopologyWithRtl::from(program);
-        check_mmap_error(
-            state.interfaces().connections("top"),
-            &["internally shares the mmap", "mid.data"],
-        );
     }
 
     #[test]

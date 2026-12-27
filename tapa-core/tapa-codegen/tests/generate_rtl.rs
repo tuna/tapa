@@ -2007,19 +2007,25 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
 
 #[test]
 fn test_generate_rtl_nested_shared_mmap_threads() {
-    // `mid` internally shares its mmap between two leaves; `top`
-    // shares `mem` between `mid` and a plain leaf. The top-level
-    // crossbar must provision the aggregated per-slave thread
-    // counts (leaf: 1, mid: 2), not a flat 1.
+    let shells: [&str; 3] = [&stub("top"), &stub("mid"), &stub("leaf")];
     let prog = nested_shared_mmap(mmap_port("mem"), "d");
-    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &stub("leaf")]);
-
-    // mid's own crossbar arbitrates two leaves, 1 thread each.
+    let manifest = run_manifest(prog, &shells);
+    // The top shares its port between a leaf and mid, in task order.
     rtl_file(&manifest, "mid.v").assert_contains(&[".S_THREADS({32'd1, 32'd1})"]);
+    rtl_file(&manifest, "top.v").assert_contains(&[".S_COUNT(2)", ".S_THREADS({32'd2, 32'd1})"]);
 
-    // top's crossbar: slave 0 = leaf (1 thread), slave 1 = mid
-    // (2 aggregated threads). Task iteration is alphabetical.
-    rtl_file(&manifest, "top.v").assert_contains(&[".S_THREADS({32'd2, 32'd1})"]);
+    // A sole source still carries both leaf IDs when it fans out to banks.
+    let mut prog = nested_shared_mmap(hmap_port("mem", 2), "d");
+    prog.tasks.get_mut("top").unwrap().tasks.remove("leaf");
+    let manifest = run_manifest(prog, &shells);
+    rtl_file(&manifest, "top.v").assert_contains(&[
+        ".S_COUNT(1)",
+        ".M_COUNT(2)",
+        ".S_THREADS(32'd2)",
+        ".S_ID_WIDTH(2)",
+        ".M_ID_WIDTH(2)",
+        ".M_ADDR_WIDTH({2{32'd12}})",
+    ]);
 }
 
 /// A whole `mmaps` and a direct `mmap` keep independent addresses across
