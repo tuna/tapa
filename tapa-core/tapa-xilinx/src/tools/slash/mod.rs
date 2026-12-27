@@ -155,18 +155,19 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
     let relocate_metrics = files.occupied(&root, &[METRICS_NAME])?;
     let (work, hls_data) = staging_paths(&root, &files, relocate_metrics)?;
     let ip = work.join("ip");
-    let metadata = package::extract_package(&package, &ip, &hls_data)?;
+    let (top, ports) = package::extract_package(&package, &ip, &hls_data)?;
 
     let input_config_text = fs_err::read_to_string(&input_config)?;
     let clock_hz = super::requested_hz(job.target_mhz);
-    let (bindings, mut config_text) = crate::connectivity::prepare_slash_config(
+    let (bindings, config_text) = crate::connectivity::parse_slash_config(
         &input_config_text,
-        &metadata.top_name,
-        &metadata.ports,
-        clock_hz,
+        &top,
+        &ports,
         job.platform,
+        Some(clock_hz),
     )
     .map_err(XilinxError::SlashLink)?;
+    let mut config_text = config_text.into_owned();
     if !config_text.ends_with('\n') {
         config_text.push('\n');
     }

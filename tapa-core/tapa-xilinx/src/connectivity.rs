@@ -8,7 +8,6 @@ use std::ops::Range;
 use tapa_ir::port::is_ascii_identifier;
 use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint};
 
-use crate::platform::kernel_xml::{memory_interfaces, KernelXmlPort};
 use crate::SlashPlatform;
 
 /// Errors produced while extracting memory assignments from a connectivity
@@ -220,41 +219,16 @@ fn sp_endpoint<'a>(
     Ok(Some((kernel, port, target)))
 }
 
-/// Resolve a single-kernel SLASH configuration to TAPA's logical top ports.
-/// Physical interface names come from the typed compiled ports; array names
-/// are never reconstructed by guessing which underscores used to be brackets.
-/// A bank assignment applies to every argument bundled on that interface.
-pub fn parse_slash_config(
-    input: &str,
-    top: &str,
-    ports: &[KernelXmlPort],
-    platform: &SlashPlatform,
-) -> Result<MemoryBindings, String> {
-    Ok(parse_slash(input, top, ports, platform, None)?.0)
-}
+/// Logical arguments grouped by the exact M-AXI name used in SLASH `sp` lines.
+pub type SlashPorts<'a> = std::collections::HashMap<String, Vec<Cow<'a, str>>>;
 
-/// Validate a SLASH configuration and add the one kernel clock and the
-/// platform's `shell=` line when absent. The shell is always named because
-/// slashkit's own default is compute, not service.
-/// Every `krnl` and `freqhz` in each clock section must match the sole `nk`
-/// instance and requested frequency, including repeated entries.
-/// Returns the resolved bindings alongside the prepared text so callers need
-/// not parse the same config twice.
-pub fn prepare_slash_config(
-    input: &str,
-    top: &str,
-    ports: &[KernelXmlPort],
-    requested_hz: u64,
-    platform: &SlashPlatform,
-) -> Result<(MemoryBindings, String), String> {
-    let (bindings, text) = parse_slash(input, top, ports, platform, Some(requested_hz))?;
-    Ok((bindings, text.into_owned()))
-}
-
-fn parse_slash<'a>(
+/// Bind each physical SLASH interface to all its logical arguments.
+/// With a requested frequency, check every supplied clock entry and insert
+/// any missing clock and shell settings. Preflight leaves the text intact.
+pub fn parse_slash_config<'a>(
     input: &'a str,
     top: &str,
-    ports: &[KernelXmlPort],
+    ports: &SlashPorts<'_>,
     platform: &SlashPlatform,
     requested_hz: Option<u64>,
 ) -> Result<(MemoryBindings, Cow<'a, str>), String> {
@@ -335,10 +309,9 @@ fn slash_bindings(
     entries: Vec<(usize, &str)>,
     instance: &str,
     top: &str,
-    ports: &[KernelXmlPort],
+    ports: &SlashPorts<'_>,
     platform: &SlashPlatform,
 ) -> Result<MemoryBindings, String> {
-    let interfaces = memory_interfaces(ports).map_err(|error| error.to_string())?;
     let prefix = format!("{instance}.");
     let mut bindings = ParsedBindings::default();
     for (line, entry) in entries {
@@ -349,8 +322,9 @@ fn slash_bindings(
             .trim()
             .strip_prefix(&prefix)
             .ok_or_else(|| format!("unknown kernel instance in `{entry}`"))?;
-        let logical = interfaces
+        let logical = ports
             .get(physical)
+            .filter(|args| !args.is_empty())
             .ok_or_else(|| format!("SLASH port `{physical}` is not a compiled top interface"))?;
         let bank = ["HBM", "DDR"]
             .into_iter()
@@ -361,7 +335,7 @@ fn slash_bindings(
             .ok_or_else(|| format!("unsupported SLASH memory `{target}`"))?;
         for port in logical {
             bindings
-                .add(line, top, &port.name, &bank)
+                .add(line, top, port, &bank)
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -471,8 +445,8 @@ mod tests {
         );
     }
 
-    fn slash_port(name: &str) -> KernelXmlPort {
-        crate::fixtures::port(name, crate::PortCategory::MAxi, 512, "int*")
+    fn slash_ports() -> SlashPorts<'static> {
+        SlashPorts::from([("m_axi_a".into(), vec!["a".into()])])
     }
 
     fn service() -> &'static SlashPlatform {
@@ -487,7 +461,7 @@ mod tests {
                 "[connectivity] # shell selection\nnk=Top:1:Top_0\nsp=Top_0.m_axi_a:{target}\n"
             );
             let (_, prepared) =
-                prepare_slash_config(&input, "Top", &[slash_port("a")], 200_000_000, platform)
+                parse_slash_config(&input, "Top", &slash_ports(), platform, Some(200_000_000))
                     .expect("available interface");
             // slashkit builds the compute shell when `shell=` is absent, so
             // the service shell must be named too.
@@ -498,7 +472,7 @@ mod tests {
                 )),
                 "{prepared}"
             );
-            parse_slash_config(&prepared, "Top", &[slash_port("a")], platform)
+            parse_slash_config(&prepared, "Top", &slash_ports(), platform, None)
                 .expect("prepared config");
         }
         for (platform, entry) in [
@@ -511,7 +485,7 @@ mod tests {
             (compute, "shell=unknown"),
         ] {
             let input = format!("[connectivity]\nnk=Top:1:Top_0\n{entry}\n");
-            parse_slash_config(&input, "Top", &[slash_port("a")], platform)
+            parse_slash_config(&input, "Top", &slash_ports(), platform, None)
                 .expect_err("wrong shell or unavailable interface");
         }
     }
@@ -519,15 +493,19 @@ mod tests {
     #[test]
     fn slash_config_uses_typed_compiled_ports_and_appends_clock() {
         let input = "[connectivity]\nnk=VecAdd:1:VecAdd_0\nsp=VecAdd_0.m_axi_a:HBM0\n";
-        let (_, prepared) =
-            prepare_slash_config(input, "VecAdd", &[slash_port("a")], 300_000_000, service())
-                .expect("valid SLASH config");
+        let (_, prepared) = parse_slash_config(
+            input,
+            "VecAdd",
+            &slash_ports(),
+            service(),
+            Some(300_000_000),
+        )
+        .expect("valid SLASH config");
         assert!(prepared.ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
-        let mut second = slash_port("b");
-        second.port = "a".into();
-        let bindings =
-            parse_slash_config(&prepared, "VecAdd", &[slash_port("a"), second], service())
-                .expect("typed port resolves");
+        let mut ports = slash_ports();
+        ports.get_mut("m_axi_a").unwrap().push("b".into());
+        let (bindings, _) = parse_slash_config(&prepared, "VecAdd", &ports, service(), None)
+            .expect("typed port resolves");
         assert_eq!(bindings.get("VecAdd", "b"), bindings.get("VecAdd", "a"));
         assert_eq!(
             bindings.get("VecAdd", "a"),
@@ -539,8 +517,14 @@ mod tests {
     fn slash_conflicts_keep_source_locations_and_logical_port_names() {
         let input = "# header\n[connectivity]\nnk=Top:1:Top_0\n\n\
                      sp=Top_0.m_axi_arr_0:DDR0\n# other bank\nsp=Top_0.m_axi_arr_0:HBM3\n";
-        let error =
-            parse_slash_config(input, "Top", &[slash_port("arr[0]")], service()).unwrap_err();
+        let error = parse_slash_config(
+            input,
+            "Top",
+            &SlashPorts::from([("m_axi_arr_0".into(), vec!["arr[0]".into()])]),
+            service(),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error,
             "line 7: conflicting binding for `Top.arr[0]`: line 5 assigns DDR[0], but this entry assigns HBM[3]");
     }
@@ -549,12 +533,13 @@ mod tests {
     fn slash_config_accepts_matching_clock_and_rejects_drift() {
         let input = "[connectivity]\nshell=service\nnk=VecAdd:1:VecAdd_0\n\n[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n";
         let prepare = |config: &str, hz| {
-            prepare_slash_config(config, "VecAdd", &[slash_port("a")], hz, service())
+            parse_slash_config(config, "VecAdd", &slash_ports(), service(), Some(hz))
+                .map(|(_, text)| text.into_owned())
         };
-        assert_eq!(prepare(input, 300_000_000).unwrap().1, input);
+        assert_eq!(prepare(input, 300_000_000).unwrap(), input);
         prepare(input, 200_000_000).expect_err("different requested clock must fail");
         let repeated = format!("{input}KRNL=VecAdd_0\nFREQHZ=0300000000\n");
-        assert_eq!(prepare(&repeated, 300_000_000).unwrap().1, repeated);
+        assert_eq!(prepare(&repeated, 300_000_000).unwrap(), repeated);
         for entry in ["krnl=other", "freqhz=100000000", "FreqHz=bad"] {
             let config = input.replace("[clock]", &format!("[clock]\n{entry}"));
             prepare(&config, 300_000_000).expect_err("a later match cannot mask an error");

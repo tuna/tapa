@@ -5,8 +5,8 @@ use std::io::Read as _;
 use camino::Utf8Path;
 use tapa_protocol::{kernel_port_index, M_AXI_PREFIX};
 
+use crate::connectivity::SlashPorts;
 use crate::error::Result;
-use crate::platform::kernel_xml::{KernelXmlArgs, KernelXmlPort, PortCategory};
 
 use super::super::KernelDocument;
 use super::slash_error;
@@ -19,7 +19,7 @@ pub(super) fn extract_package(
     package: &Utf8Path,
     ip_dir: &Utf8Path,
     hls_data_path: &Utf8Path,
-) -> Result<KernelXmlArgs> {
+) -> Result<(String, SlashPorts<'static>)> {
     if ip_dir.exists() {
         fs_err::remove_dir_all(ip_dir)?;
     }
@@ -85,7 +85,7 @@ pub(super) fn extract_package(
     )
 }
 
-fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
+fn parse_kernel_xml(xml: &str) -> Result<(String, SlashPorts<'static>)> {
     let document: KernelDocument = quick_xml::de::from_str(xml)
         .map_err(|error| slash_error(format!("cannot parse SLASH kernel.xml: {error}")))?;
     let kernel = document.kernel;
@@ -97,7 +97,7 @@ fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
     }
     let physical_ports = kernel_port_index(kernel.ports.ports.iter().map(|p| (p.name.as_ref(), p)))
         .map_err(slash_error)?;
-    let mut ports = Vec::new();
+    let mut ports = SlashPorts::with_capacity(physical_ports.len());
     for arg in kernel.args.args {
         if arg.address_qualifier != 1 {
             continue;
@@ -111,24 +111,18 @@ fn parse_kernel_xml(xml: &str) -> Result<KernelXmlArgs> {
                     arg.name, arg.port
                 ))
             })?;
-        let base = physical.name.strip_prefix(M_AXI_PREFIX).ok_or_else(|| {
-            slash_error(format!(
+        if !physical.name.starts_with(M_AXI_PREFIX) {
+            return Err(slash_error(format!(
                 "SLASH M-AXI port `{}` lacks the m_axi_ prefix",
                 physical.name
-            ))
-        })?;
-        ports.push(KernelXmlPort {
-            name: arg.name.into_owned(),
-            category: PortCategory::MAxi,
-            width: physical.data_width,
-            port: base.to_string(),
-            ctype: arg.ctype.into_owned(),
-        });
+            )));
+        }
+        ports
+            .entry(arg.port.into_owned())
+            .or_insert_with(|| Vec::with_capacity(1))
+            .push(arg.name.into_owned().into());
     }
-    Ok(KernelXmlArgs {
-        top_name: kernel.name.into_owned(),
-        ports,
-    })
+    Ok((kernel.name.into_owned(), ports))
 }
 
 #[cfg(test)]
@@ -140,8 +134,12 @@ mod tests {
     fn shared_bundles_require_one_physical_width() {
         let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
             .replace("m_axi_b", "m_axi_&#97;");
-        let shared = parse_kernel_xml(&xml).expect("two arguments sharing one memory");
-        assert_eq!(shared.ports[1].compiled_port(), "m_axi_a");
+        let (_, shared) = parse_kernel_xml(&xml).expect("two arguments sharing one memory");
+        assert_eq!(shared["m_axi_a"], ["a", "b"]);
+        let exact = xml.replace("m_axi_c", "m_axi_q[0]");
+        let (_, mapped) = parse_kernel_xml(&exact).unwrap();
+        assert_eq!(mapped["m_axi_q[0]"], ["c"]);
+        assert!(!mapped.contains_key("m_axi_q_0"));
         let conflict = xml.replacen("dataWidth=\"32\"", "dataWidth=\"512\"", 1);
         let error = parse_kernel_xml(&conflict).expect_err("conflicting memory widths");
         assert!(error.to_string().contains("m_axi_a"), "{error}");
@@ -155,7 +153,7 @@ mod tests {
         let stale = work.join("ip").join("Stale.v");
         fs_err::create_dir_all(work.join("ip")).expect("earlier link's IP");
         fs_err::write(&stale, "").expect("earlier link's file");
-        let metadata = extract_package(
+        let (top, ports) = extract_package(
             &Utf8PathBuf::from(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/testdata/slash/vadd-package.zip"
@@ -164,10 +162,9 @@ mod tests {
             &root.join("work").join("hls_data.json"),
         )
         .expect("extract K5 package");
-        assert_eq!(metadata.top_name, "VecAdd");
-        assert_eq!(metadata.ports.len(), 3);
-        assert_eq!(metadata.ports[0].category, PortCategory::MAxi);
-        assert_eq!(metadata.ports[0].compiled_port(), "m_axi_a");
+        assert_eq!(top, "VecAdd");
+        assert_eq!(ports.len(), 3);
+        assert_eq!(ports["m_axi_a"], ["a"]);
         assert!(work.join("ip").join("component.xml").is_file());
         assert!(work.join("ip").join("VecAdd.v").is_file());
         assert!(!stale.exists(), "a new link replaces the earlier IP");
@@ -177,12 +174,12 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/testdata/slash/vadd-config.cfg"
         ));
-        crate::connectivity::prepare_slash_config(
+        crate::connectivity::parse_slash_config(
             config,
-            &metadata.top_name,
-            &metadata.ports,
-            300_000_000,
+            &top,
+            &ports,
             crate::find_slash_platform("slash_v80_service").expect("service"),
+            Some(300_000_000),
         )
         .expect("real config matches real typed ports");
     }

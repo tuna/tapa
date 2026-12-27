@@ -68,8 +68,9 @@ struct KernelArgument<'a> {
     address_qualifier: u8,
     #[serde(rename = "@port", borrow)]
     port: Cow<'a, str>,
+    // Both linkers require this XML attribute, even though binding uses the port.
     #[serde(rename = "@type", borrow)]
-    ctype: Cow<'a, str>,
+    _ctype: Cow<'a, str>,
 }
 
 /// A routed PL kernel measurement and the report it came from.

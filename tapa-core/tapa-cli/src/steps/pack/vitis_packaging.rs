@@ -229,32 +229,27 @@ pub fn slash_bindings(
     let controls = top
         .map(|task| task.control_names(design.target))
         .unwrap_or_default();
-    let mut direct = interfaces
-        .iter()
-        .map(|interface| KernelXmlPort {
-            name: interface.endpoint.top_port.clone(),
-            category: PortCategory::MAxi,
-            width: interface.data_width,
-            port: controls.memory(&interface.endpoint.top_port).into_owned(),
-            ctype: String::new(),
-        })
-        .collect::<Vec<_>>();
-    let parse = |ports: &[_]| {
-        tapa_xilinx::connectivity::parse_slash_config(text, &design.top, ports, platform)
+    let parse = |aliases: &BTreeMap<&str, &str>| {
+        let mut ports = tapa_xilinx::connectivity::SlashPorts::with_capacity(interfaces.len());
+        for interface in interfaces {
+            let name = &interface.endpoint.top_port;
+            let bus = controls.memory(name);
+            let base = aliases.get(bus.as_ref()).copied().unwrap_or(&bus);
+            ports
+                .entry(format!("{M_AXI_PREFIX}{base}"))
+                .or_insert_with(|| Vec::with_capacity(1))
+                .push(name.as_str().into());
+        }
+        tapa_xilinx::connectivity::parse_slash_config(text, &design.top, &ports, platform, None)
+            .map(|(bindings, _)| bindings)
     };
-    parse(&direct).or_else(|original| {
+    parse(&BTreeMap::new()).or_else(|original| {
         let (module, mut ports) = top
             .and_then(|task| {
                 project_rtl_ports(&work.join("rtl"), design, &task.ports, &controls).ok()
             })
             .ok_or(original)?;
-        let aliases = assign_master_aliases(&module, &mut ports);
-        for port in &mut direct {
-            if let Some(&alias) = aliases.get(port.port.as_str()) {
-                alias.clone_into(&mut port.port);
-            }
-        }
-        parse(&direct)
+        parse(&assign_master_aliases(&module, &mut ports))
     })
 }
 

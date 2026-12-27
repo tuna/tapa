@@ -65,7 +65,7 @@ impl KernelXmlPort {
         }
     }
 
-    pub(crate) fn compiled_port(&self) -> Cow<'_, str> {
+    fn compiled_port(&self) -> Cow<'_, str> {
         match self.category {
             PortCategory::Register { .. } => S_AXI_NAME.into(),
             PortCategory::MAxi => {
@@ -93,23 +93,6 @@ impl KernelXmlPort {
         }
         Ok(())
     }
-}
-
-/// Group logical arguments by physical M-AXI port, retaining argument order.
-/// Each bundle has one data width, one clock and one memory bank.
-pub(crate) fn memory_interfaces(
-    ports: &[KernelXmlPort],
-) -> Result<HashMap<String, Vec<&KernelXmlPort>>> {
-    let mut interfaces = HashMap::<_, Vec<&KernelXmlPort>>::new();
-    for port in ports.iter().filter(|p| p.category == PortCategory::MAxi) {
-        let name = port.compiled_port().into_owned();
-        let aliases = interfaces.entry(name).or_default();
-        if let Some(first) = aliases.first() {
-            first.check_alias(port)?;
-        }
-        aliases.push(port);
-    }
-    Ok(interfaces)
 }
 
 #[derive(Debug, askama::Template)]
