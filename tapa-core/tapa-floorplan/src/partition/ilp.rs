@@ -27,7 +27,7 @@ use crate::graph::{FloorGraph, Vertex};
 use crate::partition::cut::{self, Cut};
 use crate::plan::PreparedPlan;
 use crate::route::paths::Cell;
-use crate::solver::assign::{ChoiceRow, OneOfKError};
+use crate::solver::assign::ChoiceRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, Solver, SolverError,
 };
@@ -696,30 +696,8 @@ impl FloorplanModel {
         let mut assignments = Vec::with_capacity(graph.vertices.len());
 
         for (vi, vertex) in graph.vertices.iter().enumerate() {
-            let row = self.x[vi];
-            let selected = row.read(solution).map_err(|error| {
-                // Print only the prefix checked before the failure.
-                let values = |count| {
-                    row.vars()
-                        .take(count)
-                        .map(|v| solution.value(v))
-                        .collect::<Vec<_>>()
-                };
-                let name = &vertex.name;
-                IlpError::InvalidSolution(match error {
-                    OneOfKError::MissingVariable { position } => format!(
-                        "solver result omitted assignment variable x{} for vertex `{name}`",
-                        row.var(position).0
-                    ),
-                    OneOfKError::NonBinary { position, .. } => format!(
-                        "vertex `{name}` has non-binary values {:?}",
-                        values(position + 1)
-                    ),
-                    OneOfKError::SelectionCount { .. } => format!(
-                        "vertex `{name}` must select exactly one candidate, got {:?}",
-                        values(row.vars().len())
-                    ),
-                })
+            let selected = self.x[vi].read(solution).map_err(|error| {
+                IlpError::InvalidSolution(format!("{error} for vertex `{}`", vertex.name))
             })?;
             assignments.push(self.domains[vi][selected]);
         }

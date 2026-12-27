@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use crate::device::model::Device;
 use crate::route::paths::{enumerate_paths, Cell};
-use crate::solver::assign::{ChoiceRow, OneOfKError};
+use crate::solver::assign::ChoiceRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
 };
@@ -271,21 +271,7 @@ impl Candidates {
         let mut routes = Vec::with_capacity(path_vars.len());
         for (net_index, (&(pair, _), row)) in self.nets.iter().zip(path_vars).enumerate() {
             let path_index = row.read(solution).map_err(|error| {
-                RouteError::InvalidSolution(match error {
-                    OneOfKError::MissingVariable { position } => format!(
-                        "solver omitted path variable for net {net_index}, candidate {position}"
-                    ),
-                    OneOfKError::NonBinary { position, value } => format!(
-                        "path variable for net {net_index}, candidate {position} \
-                         is not binary: {value}"
-                    ),
-                    OneOfKError::SelectionCount { selected: 0 } => {
-                        format!("no path selected for net {net_index}")
-                    }
-                    OneOfKError::SelectionCount { .. } => {
-                        format!("more than one path selected for net {net_index}")
-                    }
-                })
+                RouteError::InvalidSolution(format!("{error} for net {net_index}"))
             })?;
             routes.push(&self.paths[pair][path_index]);
         }
@@ -556,8 +542,8 @@ mod tests {
         // On a bounded device x0 is utilization and x1 is the direct path.
         for (capacity, width, answer, expected) in [
             (100, 1, Answer::Empty(LpStatus::Optimal), "omitted"),
-            (100, 1, Answer::Uniform(0.0), "no path selected"),
-            (100, 1, Answer::Uniform(1.0), "more than one path"),
+            (100, 1, Answer::Uniform(0.0), "selected 0 candidates"),
+            (100, 1, Answer::Uniform(1.0), "selected 2 candidates"),
             (100, 1, Answer::Uniform(0.5), "not binary"),
             (
                 10,

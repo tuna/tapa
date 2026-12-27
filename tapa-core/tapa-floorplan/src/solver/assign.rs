@@ -29,6 +29,7 @@ impl ChoiceRow {
         self.0.into_iter().map(LpVar::at)
     }
 
+    #[cfg(test)]
     pub fn var(self, position: usize) -> LpVar {
         self.vars()
             .nth(position)
@@ -51,8 +52,8 @@ impl ChoiceRow {
             let &value = solution
                 .values
                 .get(&var)
-                .ok_or(OneOfKError::MissingVariable { position })?;
-            if binary(value).ok_or(OneOfKError::NonBinary { position, value })? {
+                .ok_or(OneOfKError::MissingVariable(var, position))?;
+            if binary(value).ok_or(OneOfKError::NonBinary(var, position, value))? {
                 chosen = position;
                 selected += 1;
             }
@@ -65,14 +66,15 @@ impl ChoiceRow {
     }
 }
 
-/// The formulations give selection errors their own context and wording.
+/// The caller identifies the vertex or net. Report the solver column and
+/// candidate index together so a malformed answer can be checked against the LP.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum OneOfKError {
-    #[error("solver result omitted the one-of-k variable at position {position}")]
-    MissingVariable { position: usize },
-    #[error("one-of-k variable at position {position} is not binary: {value}")]
-    NonBinary { position: usize, value: f64 },
-    #[error("one-of-k row selected {selected} choices instead of exactly one")]
+    #[error("solver omitted x{column} (candidate {1})", column = .0.0)]
+    MissingVariable(LpVar, usize),
+    #[error("variable x{column} (candidate {1}) is not binary ({2})", column = .0.0)]
+    NonBinary(LpVar, usize, f64),
+    #[error("selected {selected} candidates instead of exactly one")]
     SelectionCount { selected: usize },
 }
 
@@ -108,10 +110,10 @@ mod tests {
         for (position, var) in row.vars().enumerate() {
             let mut invalid = solution([0.0, 1.0, 0.0]);
             invalid.values.remove(&var);
-            assert_eq!(row.read(&invalid), Err(MissingVariable { position }));
+            assert_eq!(row.read(&invalid), Err(MissingVariable(var, position)));
             let value = 0.5;
             invalid.values.insert(var, value);
-            assert_eq!(row.read(&invalid), Err(NonBinary { position, value }));
+            assert_eq!(row.read(&invalid), Err(NonBinary(var, position, value)));
         }
         for (values, selected) in [([0.0; 3], 0), ([1.0, 1.0, 0.0], 2), ([1.0; 3], 3)] {
             assert_eq!(
