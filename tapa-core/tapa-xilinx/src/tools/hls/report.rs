@@ -252,8 +252,6 @@ struct Resources {
 }
 
 impl Resources {
-    /// One resource's count. A class the report omits is none of it used;
-    /// a value that is not a count fails rather than silently becoming zero.
     fn count(&self, resource: Resource) -> Result<u64> {
         let raw = match resource {
             Resource::Bram18k => &self.bram_18k,
@@ -262,16 +260,22 @@ impl Resources {
             Resource::Lut => &self.lut,
             Resource::Uram => &self.uram,
         };
-        let Some(raw) = raw.as_deref().map(str::trim) else {
-            return Ok(0);
-        };
-        raw.parse().map_err(|error| {
-            XilinxError::HlsReportParse(format!(
-                "csynth.xml: `{}` area `{raw}` is not a resource count: {error}",
-                resource.name(),
-            ))
-        })
+        let raw = raw.as_deref().map_or("0", str::trim);
+        area_count("csynth.xml", resource.name(), raw)
     }
+}
+
+/// Reports can omit resource classes. A present cell must be an integer.
+fn area_count<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+    report: &str,
+    key: &str,
+    raw: &str,
+) -> Result<T> {
+    raw.parse().map_err(|error| {
+        XilinxError::HlsReportParse(format!(
+            "{report}: `{key}` area `{raw}` is not a resource count: {error}"
+        ))
+    })
 }
 
 /// Normalize metadata that changes between otherwise identical HLS runs.
@@ -343,36 +347,46 @@ impl<'a> UtilizationRow<'a> {
         self.cells.split('|').next().unwrap_or_default().trim()
     }
 
-    /// Repeated metrics use the last cell.
-    pub fn metrics(&self) -> HashMap<&'a str, &'a str> {
+    fn columns(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.header
             .split('|')
             .zip(self.cells.split('|'))
             .skip(1)
             .map(|(key, value)| (key.trim(), value.trim()))
-            .collect()
     }
 
-    /// Vivado reports BRAM in two sizes. Keep signed arithmetic through
-    /// the conversion to 18K blocks. Missing or non-integer cells count as zero.
-    pub fn area(&self) -> Area {
-        let metrics = self.metrics();
-        let metric = |key: &str| {
-            metrics
-                .get(key)
-                .and_then(|value| value.parse::<i64>().ok())
-                .unwrap_or(0)
-        };
-        Area {
-            lut: metric("Total LUTs").unsigned_abs(),
-            ff: metric("FFs").unsigned_abs(),
-            bram_18k: metric("RAMB36")
-                .saturating_mul(2)
-                .saturating_add(metric("RAMB18"))
-                .unsigned_abs(),
-            dsp: metric("DSP Blocks").unsigned_abs(),
-            uram: metric("URAM").unsigned_abs(),
+    /// Repeated metrics use the last cell.
+    pub fn metrics(&self) -> HashMap<&'a str, &'a str> {
+        self.columns().collect()
+    }
+
+    /// Vivado reports BRAM in two sizes. Sum signed counts in 18K units
+    /// before taking the magnitude. An omitted resource column contributes zero.
+    pub fn area(&self) -> Result<Area> {
+        let mut area = Area::default();
+        let mut bram = 0_i128;
+        let mut seen = std::collections::HashSet::new();
+        for (key, raw) in self.columns() {
+            let count = || area_count::<i64>("utilization.rpt", key, raw);
+            match key {
+                "Total LUTs" => area.lut = count()?.unsigned_abs(),
+                "FFs" => area.ff = count()?.unsigned_abs(),
+                "RAMB36" => bram += i128::from(count()?) * 2,
+                "RAMB18" => bram += i128::from(count()?),
+                "DSP Blocks" => area.dsp = count()?.unsigned_abs(),
+                "URAM" => area.uram = count()?.unsigned_abs(),
+                _ => continue,
+            }
+            if !seen.insert(key) {
+                return Err(XilinxError::HlsReportParse(format!(
+                    "utilization.rpt: duplicate `{key}` column"
+                )));
+            }
         }
+        area.bram_18k = bram.unsigned_abs().try_into().map_err(|_| {
+            XilinxError::HlsReportParse("utilization.rpt: BRAM_18K area overflow".into())
+        })?;
+        Ok(area)
     }
 }
 

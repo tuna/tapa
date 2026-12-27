@@ -138,7 +138,7 @@ fn read_report(path: &Path, settings: &str) -> Result<(String, Area)> {
     let text = fs::read_to_string(path)?;
     let (root, _) = parse_utilization_rpt(&text)?;
     let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(&text)));
-    Ok((stamp, root.area()))
+    Ok((stamp, root.area()?))
 }
 
 /// Measure only the emitted top's direct children. Release the parsed
@@ -337,8 +337,9 @@ mod tests {
         let run = || emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources);
 
         runner.push_ok("vivado", ToolOutput::default());
-        runner.attach_output("truncated");
-        run().expect_err("no utilization rows");
+        runner.attach_output(sample_rpt("Add", 100).replace(" 200 ", " 200x "));
+        let error = run().expect_err("a malformed count cannot certify an area of zero");
+        assert!(error.to_string().contains("`FFs` area `200x`"), "{error}");
         assert!(path.is_file() && !settings.exists());
 
         fixtures::age_cache(work, &path);
