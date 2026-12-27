@@ -4,7 +4,7 @@ mod common;
 
 use common::control_floorplan;
 use common::graph::{bound_tasks, design, hls, plain, port, task};
-use common::run_manifest::{generate_manifest, prepare, reject_preserving_modules, rtl_file};
+use common::run_manifest::{generate_manifest, prepare, reject, rtl_file};
 use common::verilator::run_cosim;
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
@@ -21,8 +21,8 @@ fn control_state(graph: tapa_ir::Design, flattened: bool, modules: &[&str]) -> T
 
 /// Use the generated task hierarchy for this layout, including each FSM
 /// that survives flattening or distributed control.
-fn run_control(mut state: TopologyWithRtl, harness: &str, extra: &[(&str, &str)], testbench: &str) {
-    let manifest = generate_manifest(&mut state);
+fn run_control(state: &TopologyWithRtl, harness: &str, extra: &[(&str, &str)], testbench: &str) {
+    let manifest = generate_manifest(state);
     // Also check the top when Verilator is unavailable.
     rtl_file(&manifest, &format!("{}.v", state.design.top));
     let mut sources: Vec<_> = manifest
@@ -407,7 +407,7 @@ fn flattened_detached_scope_preserves_its_joined_children() {
                 .replace("FORWARDING_CYCLES", if floorplanned { "4" } else { "1" })
                 .replace("BLOCKED", &(step == -1).to_string());
             run_control(
-                scope_state(graph.clone(), sibling, floorplanned),
+                &scope_state(graph.clone(), sibling, floorplanned),
                 "scope_harness",
                 &[
                     ("Once.v", SCOPE_ONCE),
@@ -426,7 +426,7 @@ fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
     let graph = scope_design(-1, &json!({}));
     for floorplanned in [false, true] {
         let state = scope_state(graph.clone(), SCOPE_NEVER, floorplanned);
-        reject_preserving_modules(state, &["captured", "scalar"]);
+        reject(&state, &["captured", "scalar"]);
     }
 }
 
@@ -651,7 +651,7 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
         let inner = if flattened { "inner_g_Top" } else { "g.inner" };
         let harness = DETACHED_HARNESS.replace("INNER", inner);
         run_control(
-            state,
+            &state,
             "detached_harness",
             &[
                 ("Worker.v", DETACHED_WORKER),
@@ -840,7 +840,7 @@ fn run_worker(
     for (flattened, floorplan) in [(false, None), (false, Some(plan)), (true, None)] {
         let mut state = control_state(graph.clone(), flattened, &[&header, worker]);
         state.floorplan = floorplan;
-        run_control(state, target, &extra, testbench);
+        run_control(&state, target, &extra, testbench);
     }
 }
 

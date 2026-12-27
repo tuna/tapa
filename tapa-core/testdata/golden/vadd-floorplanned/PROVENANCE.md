@@ -45,7 +45,7 @@ tie-break), so re-running the probe reproduces this file byte-for-byte.
 Coverage note for Phase 1: the planner co-locates every direct M-AXI child
 with its bank, so this plan contains no cross-region `Axi` routes — the
 `axi_pipeline` insertion path is not exercised by this golden (it remains
-unit-covered in `generate_rtl_tests.rs`). Distorting bank bindings to
+unit-covered in `generate_rtl.rs`). Distorting bank bindings to
 manufacture an AXI crossing was rejected as fake provenance.
 
 ## Blessed output

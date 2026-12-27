@@ -641,7 +641,7 @@ mod tests {
             ],
         );
         let program = hls([top, consumer, producer]);
-        let mut state = TopologyWithRtl::new(program);
+        let mut state = TopologyWithRtl::from(program);
 
         let design = &state.design;
         let top = &design.tasks["top"];
@@ -706,7 +706,7 @@ mod tests {
             });
         });
         let program = hls([top, mmap_leaf("producer", "mem")]);
-        let state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::from(program);
         let top = &state.design.tasks["top"];
         let producer = state
             .interfaces()

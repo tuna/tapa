@@ -2,7 +2,7 @@
 
 ## Design: hand-authored, modeled on the `async-mmap` case
 
-This case pins the `SynthTarget::Ignore` path through `generate_rtl`'s
+This case pins the `SynthTarget::Ignore` path through `render_rtl`'s
 `ArtifactManifest`, including both copies of the generated shell.
 
 `design.json` follows the exact schema of the `async-mmap` case (same

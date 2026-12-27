@@ -38,7 +38,7 @@ assets are blessed once, repo-wide, under `_assets/`).
 
 ## Blessed output
 
-`expected/rtl/` mirrors the design-specific files in `generate_rtl`'s
+`expected/rtl/` mirrors the design-specific files in `render_rtl`'s
 `ArtifactManifest`. The shared support files are pinned under `_assets/`.
 This case emits no custom-RTL templates. Content is normalized (trailing
 whitespace trimmed, single trailing newline).

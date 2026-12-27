@@ -285,7 +285,7 @@ mod tests {
         fs::write(work.join("rtl/Add.v"), "module Add(); endmodule\n").expect("rtl");
         seed_report(work, "Add", "xcu55c-fsvh2892-2L-e");
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
-        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let rtl = TopologyWithRtl::from(fixtures::vadd_design());
         let sources = fixtures::staged(work, &rtl.design);
         let run = |part: &str| {
             let runner = MockToolRunner::new();
@@ -332,7 +332,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "VecAdd"]);
-        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let rtl = TopologyWithRtl::from(fixtures::vadd_design());
         let sources = fixtures::staged(work, &rtl.design);
         let path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
         let settings = path.with_extension("settings");
@@ -376,7 +376,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "VecAdd"]);
-        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let rtl = TopologyWithRtl::from(fixtures::vadd_design());
 
         let rpt_path = post_syn_rpt_path(work, "Add");
         let src_path = work.join(crate::tapacc::REWRITTEN_DIR).join("Add.cpp");
@@ -414,7 +414,7 @@ mod tests {
         fixtures::write_manifest(work, &["Add.cpp", "Add.h", "VecAdd.cpp"]);
 
         let part = "xcu250-figd2104-2L-e";
-        let rtl = TopologyWithRtl::new(fixtures::vadd_design());
+        let rtl = TopologyWithRtl::from(fixtures::vadd_design());
         let sources = fixtures::staged(work, &rtl.design);
         seed_report(work, "Add", part);
         let rpt_path = crate::util::utf8(post_syn_rpt_path(work, "Add"));
@@ -442,7 +442,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let work = tmp.path();
         setup_work_dir(work, &["Add", "Mul", "VecAdd"]);
-        let rtl = TopologyWithRtl::new(design([
+        let rtl = TopologyWithRtl::from(design([
             (
                 "VecAdd",
                 timed_task("VecAdd", 3330, &[("Add", 1), ("Mul", 1)]),
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn utilization_measures_direct_children_of_the_emitted_top() {
-        let mut rtl = TopologyWithRtl::new(design([
+        let mut rtl = TopologyWithRtl::from(design([
             ("Top", timed_task("Top", 3330, &[("VecAdd", 1)])),
             ("VecAdd", timed_task("VecAdd", 3330, &[("Add", 2)])),
             ("Add", task("Add")),

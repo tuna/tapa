@@ -364,8 +364,8 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
     // Also exercise one memory with a skid buffer on R and a simple
     // register on B. Both IDs can then differ from the pins at the memory.
     for (masters, hmap, buffered) in [(3, false, false), (2, true, false), (3, false, true)] {
-        let (mut state, sources) = shared_memory_state(masters, hmap);
-        let manifest = generate_manifest(&mut state);
+        let (state, sources) = shared_memory_state(masters, hmap);
+        let manifest = generate_manifest(&state);
         let mut top = rtl_file(&manifest, "top.v").to_owned();
         if buffered {
             top = top.replacen(

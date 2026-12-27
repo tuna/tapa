@@ -30,13 +30,6 @@ pub struct TopologyWithRtl<D = Design> {
     pub module_map: super::ModuleTable,
 }
 
-impl TopologyWithRtl {
-    /// Create a new `TopologyWithRtl` from a `Design`.
-    pub fn new(design: Design) -> Self {
-        Self::from(design)
-    }
-}
-
 impl<D: Borrow<Design>> From<D> for TopologyWithRtl<D> {
     fn from(design: D) -> Self {
         Self {
@@ -69,7 +62,7 @@ impl<D: Borrow<Design>> TopologyWithRtl<D> {
     /// Whether codegen can emit the distributed controller for the top task.
     ///
     /// This deliberately checks the same upper-task boundary used by
-    /// [`crate::generate_rtl`]. Callers preparing a floorplan can use it to
+    /// [`crate::render_rtl`]. Callers preparing a floorplan can use it to
     /// avoid requesting controller hierarchy that codegen would not create.
     #[must_use]
     pub fn supports_distributed_control(&self) -> bool {
@@ -126,7 +119,7 @@ mod tests {
 
     #[test]
     fn attach_module_rejects_unknown_task() {
-        let mut state = TopologyWithRtl::new(sample_program());
+        let mut state = TopologyWithRtl::from(sample_program());
         let module = VerilogModule::parse("module unknown(); endmodule").unwrap();
         let result = state.attach_module("nonexistent", module);
         assert!(
@@ -137,7 +130,7 @@ mod tests {
 
     #[test]
     fn attach_module_rejects_duplicate() {
-        let mut state = TopologyWithRtl::new(sample_program());
+        let mut state = TopologyWithRtl::from(sample_program());
         let module1 = VerilogModule::parse("module child_a(); endmodule").unwrap();
         let module2 = VerilogModule::parse("module child_a(); endmodule").unwrap();
         state.attach_module("child_a", module1).unwrap();
@@ -150,8 +143,8 @@ mod tests {
 
     #[test]
     fn create_fsm_for_upper_task() {
-        let mut state = TopologyWithRtl::new(sample_program());
-        let manifest = crate::generate_rtl(&mut state).unwrap();
+        let state = TopologyWithRtl::from(sample_program());
+        let manifest = crate::render_rtl(&state, None).unwrap();
         assert!(manifest.files().contains_key("rtl/top_task_fsm.v"));
     }
 }

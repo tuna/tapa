@@ -13,7 +13,6 @@ use tapa_rtl::port::Direction;
 use crate::error::CodegenError;
 use crate::passes::async_mmap::{Bridge, EnabledAxiDirections, MmapPins};
 use crate::state::mmap::{MMapConnection, MMapSlave};
-use crate::state::rtl_state::TopologyWithRtl;
 
 /// One child M-AXI interface connected directly to a top-level mmap port.
 ///
@@ -38,7 +37,7 @@ pub struct DirectMmapInterface {
     pub bridge_instance: Option<String>,
 }
 
-impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
+impl crate::state::Interfaces<'_> {
     /// Catalog child M-AXI interfaces connected directly to ports of
     /// `task_name`.
     ///
@@ -46,17 +45,6 @@ impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
     /// require a crossbar and are rejected. A FIFO-style async mmap
     /// is represented by its generated bridge and only the AXI directions
     /// that survive conservative RTL tie-off analysis.
-    pub fn direct_mmap_interfaces(
-        &self,
-        task_name: &str,
-    ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
-        self.interfaces().direct_mmap_interfaces(task_name)
-    }
-}
-
-impl crate::state::Interfaces<'_> {
-    /// As [`TopologyWithRtl::direct_mmap_interfaces`], sharing the pin index
-    /// with stream width queries.
     pub fn direct_mmap_interfaces(
         &self,
         task_name: &str,
@@ -275,6 +263,7 @@ mod tests {
         channelized, compact_axi_declarations, design, memory_tasks, typed_mmap_port,
     };
     use crate::state::mmap::check_mmap_error;
+    use crate::state::rtl_state::TopologyWithRtl;
     use tapa_protocol::m_axi_compact_ports;
     use tapa_rtl::VerilogModule;
 
@@ -327,9 +316,9 @@ mod tests {
         module: VerilogModule,
     ) -> Result<DirectMmapInterface, CodegenError> {
         let design = direct_mmap_program(name, 1, category, false);
-        let mut state = TopologyWithRtl::new(design);
+        let mut state = TopologyWithRtl::from(design);
         state.attach_module("leaf", module).unwrap();
-        let mut interfaces = state.direct_mmap_interfaces("top")?;
+        let mut interfaces = state.interfaces().direct_mmap_interfaces("top")?;
         assert_eq!(interfaces.len(), 1);
         Ok(interfaces.pop().unwrap())
     }
@@ -390,8 +379,11 @@ mod tests {
             (1, true, "is an hmap"),
         ] {
             let design = direct_mmap_program(None, copies, "mmap", hmap);
-            let state = TopologyWithRtl::new(design);
-            check_mmap_error(state.direct_mmap_interfaces("top"), &[expected]);
+            let state = TopologyWithRtl::from(design);
+            check_mmap_error(
+                state.interfaces().direct_mmap_interfaces("top"),
+                &[expected],
+            );
         }
     }
 
@@ -469,10 +461,10 @@ mod tests {
     fn direct_mmap_catalog_requires_a_flattened_child() {
         let mut design = direct_mmap_program(None, 1, "mmap", false);
         design.tasks.get_mut("leaf").expect("leaf").level = TaskLevel::Upper;
-        let state = TopologyWithRtl::new(design);
+        let state = TopologyWithRtl::from(design);
 
         check_mmap_error(
-            state.direct_mmap_interfaces("top"),
+            state.interfaces().direct_mmap_interfaces("top"),
             &["catalog a flattened design"],
         );
     }

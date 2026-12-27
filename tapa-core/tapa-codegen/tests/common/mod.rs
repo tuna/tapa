@@ -2,7 +2,7 @@
 //! tests: parse one Verilog module and assemble a `tapa_ir::Design` from
 //! the wire-schema JSON with repeated defaults filled in, so each test
 //! only states what varies. [`run_manifest`] drives the full
-//! `generate_rtl` pipeline for the behavior tests and hands back the
+//! `render_rtl` pipeline for the behavior tests and hands back the
 //! shipped `ArtifactManifest`.
 //!
 //! Each consumer declares `mod common;` at its target root; files under

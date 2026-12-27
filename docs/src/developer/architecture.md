@@ -131,7 +131,10 @@ share one table of Verilog sources embedded from `assets/verilog/` at build time
 Packaging borrows both sets in relative path order.
 
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per
-original module. HLS aliases match the Verilog identifier, so an escaped
+original module. Temporary custom RTL shells take part in that render and
+leave the prepared HLS headers untouched. Use the shared
+`Interfaces` index for memory connections and direct AXI interfaces.
+HLS aliases match the Verilog identifier, so an escaped
 pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
 scalar and frame memory pins the index resolves parameter bounds once

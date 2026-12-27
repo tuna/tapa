@@ -12,7 +12,7 @@
 //!   3. Run Vitis HLS for every task that targets HLS — all tasks,
 //!      not just leaves, since codegen needs the upper-task shells —
 //!      harvesting Verilog into `<work_dir>/hls/<task>/verilog/`.
-//!   4. Drive `tapa_codegen::generate_rtl` to instrument upper tasks
+//!   4. Drive `tapa_codegen::render_rtl` to instrument upper tasks
 //!      and emit `<work_dir>/rtl/{<task>.v, <task>_fsm.v, ...}`.
 //!   5. Persist `<work_dir>/templates_info.json` and re-store the
 //!      state with the annotated graph (`synthed=true`).

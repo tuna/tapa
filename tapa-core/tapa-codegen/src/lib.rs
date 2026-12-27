@@ -30,41 +30,19 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
     })
 }
 
-/// Run the full RTL codegen pipeline and return
-/// the complete [`ArtifactManifest`].
+/// Render an ordered RTL tree from the original HLS interfaces.
 ///
-/// The manifest owns generated RTL and custom templates and shares the
-/// embedded support files. A conflicting filename fails generation.
-///
-/// Port-only shells are staged alongside the original HLS interfaces.
-/// Each parent reads the same source headers independently of task order,
-/// and repeated generation starts with fresh wiring and controllers.
-/// Failed generation leaves the source modules unchanged.
-pub fn generate_rtl(state: &mut TopologyWithRtl) -> Result<ArtifactManifest, CodegenError> {
-    let (artifacts, shells) = build_rtl(state, None)?;
-    state.module_map.extend(shells);
-    Ok(artifacts)
-}
-
-/// Render a complete RTL tree without changing the prepared design.
-///
-/// A candidate floorplan overrides the state's placement for this call.
-/// Generated custom-RTL shells participate in wiring and the manifest as
-/// in [`generate_rtl`], but are local to this generation.
+/// A candidate floorplan overrides the prepared placement for this call.
+/// Custom shells participate in wiring just like HLS modules and ship as
+/// both templates and placeholders. Each render owns its temporary headers,
+/// so a parent always sees the same interface, independent of task order.
 pub fn render_rtl(
     state: &TopologyWithRtl<impl std::borrow::Borrow<Design>>,
     candidate: Option<&FloorplanResult>,
 ) -> Result<ArtifactManifest, CodegenError> {
-    build_rtl(state, candidate).map(|(artifacts, _)| artifacts)
-}
-
-fn build_rtl(
-    state: &TopologyWithRtl<impl std::borrow::Borrow<Design>>,
-    candidate: Option<&FloorplanResult>,
-) -> Result<(ArtifactManifest, state::ModuleTable), CodegenError> {
     let mut artifacts = ArtifactManifest::new();
     let graph = state.data_design();
-    let mut shells = state::ModuleTable::new();
+    let mut shells = Vec::new();
     let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
@@ -90,7 +68,7 @@ fn build_rtl(
         if task.synth == SynthTarget::Ignore {
             let shell = template::task_shell(name, task)?;
             artifacts.add_template(name, shell.emit()?)?;
-            shells.insert(name.clone(), shell.inner.into());
+            shells.push((name.as_str(), shell.inner));
         } else if task.level == TaskLevel::Upper
             && !(name == &graph.top && state.top_instantiates_control_s_axi())
         {
@@ -110,8 +88,6 @@ fn build_rtl(
             }
         }
     }
-    // Use the authoritative shell headers for planning, but publish them
-    // only once every task has generated successfully.
     let mut interfaces = state.with_inputs(graph, candidate, |name| {
         signatures.get(name).map(Vec::as_slice)
     });
@@ -126,7 +102,7 @@ fn build_rtl(
         }
         passes::instrument_task(&interfaces, &mut artifacts, name, connections, &mut views)?;
     }
-    Ok((artifacts, shells))
+    Ok(artifacts)
 }
 
 #[cfg(test)]

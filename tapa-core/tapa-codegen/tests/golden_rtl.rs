@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_codegen::{generate_rtl, ArtifactManifest};
+use tapa_codegen::{render_rtl, ArtifactManifest};
 
 struct GoldenCase {
     name: String,
@@ -41,14 +41,14 @@ impl GoldenCase {
         let mut state = if self.dir.join("floorplan.json").is_file() {
             let flat = tapa_ir::flatten(&design)
                 .unwrap_or_else(|e| panic!("[{name}] flatten failed: {e}"));
-            let mut state = TopologyWithRtl::new(flat);
+            let mut state = TopologyWithRtl::from(flat);
             state.floorplan = Some(
                 serde_json::from_str(&read("floorplan.json"))
                     .unwrap_or_else(|e| panic!("[{name}] floorplan.json does not parse: {e}")),
             );
             state
         } else {
-            TopologyWithRtl::new(design)
+            TopologyWithRtl::from(design)
         };
         let tasks: Vec<_> = state
             .design
@@ -79,7 +79,7 @@ impl GoldenCase {
                 .attach_module(&task, module)
                 .unwrap_or_else(|e| panic!("[{name}] cannot attach {task}: {e}"));
         }
-        generate_rtl(&mut state).unwrap_or_else(|e| panic!("[{name}] generate_rtl failed: {e}"))
+        render_rtl(&state, None).unwrap_or_else(|e| panic!("[{name}] render_rtl failed: {e}"))
     }
 
     fn read_blessed(&self, expected: &Path) -> BTreeMap<String, String> {

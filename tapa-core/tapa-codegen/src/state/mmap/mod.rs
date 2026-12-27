@@ -15,7 +15,7 @@ use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::error::CodegenError;
-use crate::state::rtl_state::{routing_id_bits, TopologyWithRtl};
+use crate::state::rtl_state::routing_id_bits;
 
 /// The memory the parent hands the child, in the host element layout.
 fn merge_mmap_port_metadata(
@@ -255,21 +255,9 @@ type MmapPlans<'g> = BTreeMap<&'g str, BTreeMap<String, MMapConnection>>;
 /// Parent-facing ID width, outstanding threads and physical data width.
 type MmapSummary = (u32, u32, Option<u32>);
 
-impl<D: std::borrow::Borrow<tapa_ir::Design>> TopologyWithRtl<D> {
-    /// Aggregate M-AXI `MMapConnection` data from topology instances.
-    ///
-    /// For each upper-level task, collects all mmap/`async_mmap` arguments
-    /// from child instances and groups them by argument name.
-    pub fn aggregate_mmap_connections(
-        &self,
-        task_name: &str,
-    ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
-        self.interfaces().connections(task_name)
-    }
-}
-
 impl crate::state::Interfaces<'_> {
-    fn connections(
+    /// Collect each upper task's child memory arguments by parent argument.
+    pub fn connections(
         &self,
         task_name: &str,
     ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
@@ -417,6 +405,7 @@ mod tests {
         channelized, design, hmap_port, mmap_arg, mmap_port, nested_shared_mmap, task,
         typed_mmap_port,
     };
+    use crate::state::rtl_state::TopologyWithRtl;
     use serde_json::{json, Value};
     use tapa_ir::Design;
     use tapa_rtl::VerilogModule;
@@ -452,8 +441,9 @@ mod tests {
     fn channelized_children_count_all_slaves_without_expanding_the_graph() {
         let port = hmap_port("elems", u32::MAX);
         let plan = |children: &[(&str, Value)]| {
-            TopologyWithRtl::new(mmap_design(std::slice::from_ref(&port), children))
-                .aggregate_mmap_connections("top")
+            TopologyWithRtl::from(mmap_design(std::slice::from_ref(&port), children))
+                .interfaces()
+                .connections("top")
         };
         let conns = plan(&[("wide", port.clone())]).unwrap();
         let conn = &conns["elems"];
@@ -473,8 +463,9 @@ mod tests {
         // Each region spans 2^31 four-byte words. Exactly 2^31 fit.
         let plan = |count: u32| {
             let port = channelized(mmap_port("elems"), count, 1_u32 << 31);
-            TopologyWithRtl::new(mmap_design(&[port], &[("leaf", mmap_port("data"))]))
-                .aggregate_mmap_connections("top")
+            TopologyWithRtl::from(mmap_design(&[port], &[("leaf", mmap_port("data"))]))
+                .interfaces()
+                .connections("top")
         };
         plan(1 << 31).unwrap();
         check_mmap_error(plan((1 << 31) + 1), &["65 address bits"]);
@@ -486,13 +477,13 @@ mod tests {
             &[mmap_port("elems")],
             &[("wide", mmap_port("data")), ("other", mmap_port("data"))],
         );
-        let mut state = TopologyWithRtl::new(design);
+        let mut state = TopologyWithRtl::from(design);
         let rtl = "module wide(output wire [4294967294:0] m_axi_data_ARID); endmodule";
         state
             .attach_module("wide", VerilogModule::parse(rtl).unwrap())
             .unwrap();
         check_mmap_error(
-            state.aggregate_mmap_connections("top"),
+            state.interfaces().connections("top"),
             &["ID width", "`elems`"],
         );
     }
@@ -501,7 +492,7 @@ mod tests {
     fn aggregate_mmap_connections_preserves_child_axi_id_width() {
         let mut program = mmap_design(&[mmap_port("elems")], &[("mid", mmap_port("data"))]);
         program.tasks.get_mut("mid").unwrap().level = TaskLevel::Upper;
-        let mut state = TopologyWithRtl::new(program);
+        let mut state = TopologyWithRtl::from(program);
         state
             .attach_module(
                 "mid",
@@ -517,7 +508,7 @@ mod tests {
             )
             .unwrap();
 
-        let conns = state.aggregate_mmap_connections("top").unwrap();
+        let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
             conns["elems"].id_width(),
             2,
@@ -536,13 +527,13 @@ mod tests {
             graph.top = format!("layer{i}");
             graph.tasks.insert(graph.top.clone(), task);
         }
-        TopologyWithRtl::new(graph)
+        TopologyWithRtl::from(graph)
     }
 
     #[test]
     fn deeply_forwarded_memory_keeps_its_leaf_threads() {
         let state = nested_mmap(4096, 1);
-        let connections = state.aggregate_mmap_connections(&state.design.top).unwrap();
+        let connections = state.interfaces().connections(&state.design.top).unwrap();
         assert_eq!(connections["elems"].total_threads(), 1);
     }
 
@@ -550,10 +541,10 @@ mod tests {
     fn nested_threads_fit_each_crossbar_lane_without_wrapping() {
         // The sum reaches 2^32 with only 32 distinct upper tasks.
         let state = nested_mmap(33, 2);
-        let inner = state.aggregate_mmap_connections("layer32").unwrap();
+        let inner = state.interfaces().connections("layer32").unwrap();
         assert_eq!(inner["elems"].total_threads(), 1_u64 << 32);
         assert_eq!(inner["elems"].ports[0].threads, 1_u32 << 31);
-        let outer = state.aggregate_mmap_connections("layer33").unwrap();
+        let outer = state.interfaces().connections("layer33").unwrap();
         assert_eq!(outer["elems"].ports[0].threads, u32::MAX);
         assert_eq!(outer["elems"].id_width(), 34);
     }
@@ -561,13 +552,13 @@ mod tests {
     #[test]
     fn aggregate_propagates_nested_slave_threads() {
         let program = nested_shared_mmap(mmap_port("elems"), "d");
-        let state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::from(program);
 
-        let mid_conns = state.aggregate_mmap_connections("mid").unwrap();
+        let mid_conns = state.interfaces().connections("mid").unwrap();
         let mid_threads: Vec<u32> = mid_conns["data"].ports.iter().map(|s| s.threads).collect();
         assert_eq!(mid_threads, vec![1, 1]);
 
-        let top_conns = state.aggregate_mmap_connections("top").unwrap();
+        let top_conns = state.interfaces().connections("top").unwrap();
         let conn = &top_conns["elems"];
         assert_eq!(conn.slave_count(), 2, "two slave ports at top level");
         // Task iteration is alphabetical: `leaf` (1 thread) then `mid`
@@ -582,9 +573,9 @@ mod tests {
         // mmap: unsupported, rejected at aggregation time.
         let mut program = nested_shared_mmap(hmap_port("elems", 2), "d");
         program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
-        let state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::from(program);
         check_mmap_error(
-            state.aggregate_mmap_connections("top"),
+            state.interfaces().connections("top"),
             &["internally shares the mmap", "mid.data"],
         );
     }
@@ -593,7 +584,7 @@ mod tests {
     fn aggregate_rejects_conflicting_channel_shapes() {
         // One consumer declares channel geometry on its `d` port while
         // the other is plain: the shapes must agree across consumers.
-        let state = TopologyWithRtl::new(mmap_design(
+        let state = TopologyWithRtl::from(mmap_design(
             &[],
             &[
                 ("chan_leaf", hmap_port("d", 2)),
@@ -601,15 +592,15 @@ mod tests {
             ],
         ));
         check_mmap_error(
-            state.aggregate_mmap_connections("top"),
+            state.interfaces().connections("top"),
             &["conflicting data widths or channel shapes", "plain_leaf.d"],
         );
     }
 
     #[track_caller]
     fn reject_mismatch(parent: Value, child: Value, expected: &[&str]) {
-        let state = TopologyWithRtl::new(mmap_design(&[parent], &[("leaf", child)]));
-        check_mmap_error(state.aggregate_mmap_connections("top"), expected);
+        let state = TopologyWithRtl::from(mmap_design(&[parent], &[("leaf", child)]));
+        check_mmap_error(state.interfaces().connections("top"), expected);
     }
 
     #[test]
@@ -655,9 +646,9 @@ mod tests {
     fn aggregate_mmap_connections_preserves_nested_child_crossbar_id_width() {
         let mut program = nested_shared_mmap(mmap_port("elems"), "mmap");
         program.tasks.get_mut("top").unwrap().tasks.remove("leaf");
-        let state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::from(program);
 
-        let conns = state.aggregate_mmap_connections("top").unwrap();
+        let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
             conns["elems"].id_width(),
             2,
@@ -668,9 +659,9 @@ mod tests {
     #[test]
     fn aggregate_mmap_connections_expands_wide_child_id_for_parent_crossbar() {
         let program = nested_shared_mmap(mmap_port("elems"), "mmap");
-        let state = TopologyWithRtl::new(program);
+        let state = TopologyWithRtl::from(program);
 
-        let conns = state.aggregate_mmap_connections("top").unwrap();
+        let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
             conns["elems"].id_width(),
             3,

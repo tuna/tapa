@@ -1,4 +1,4 @@
-//! Tests for the `generate_rtl` orchestration in `lib.rs`.
+//! Tests for the `render_rtl` orchestration in `lib.rs`.
 
 mod common;
 
@@ -8,13 +8,11 @@ use common::graph::{
     nested_shared_mmap, plain, port, task, typed_mmap_port,
 };
 use common::rtl::RtlAssertions;
-use common::run_manifest::{
-    generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
-};
+use common::run_manifest::{generate_manifest, prepare, reject, rtl_file, run_manifest};
 use common::{module_src, parse_module, stream_input, stream_output, stub, WritePin, HANDSHAKE};
 use serde_json::{json, Value};
+use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_codegen::{generate_rtl, render_rtl};
 use tapa_ir::{
     AxiChannel, AxiEndpoint, FloorplanResult, PipelineRoute, PipelineScheme, RoutedChannel,
 };
@@ -56,7 +54,7 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
         calls("middle", &["leaf"]),
         plain("leaf", "lower"),
     ]);
-    let mut state = prepare(
+    let state = prepare(
         graph,
         &[
             &stub("top"),
@@ -66,10 +64,8 @@ fn repeated_generation_uses_original_shared_child_interfaces() {
             &stub("leaf"),
         ],
     );
-    let headers = state.module_map.clone();
-    let first = generate_manifest(&mut state);
-    let second = generate_manifest(&mut state);
-    assert_eq!(state.module_map, headers);
+    let first = generate_manifest(&state);
+    let second = generate_manifest(&state);
     for parent in ["a_parent", "z_parent"] {
         assert_eq!(
             rtl_file(&second, &format!("{parent}.v"))
@@ -87,12 +83,12 @@ fn generated_tasks_cannot_replace_a_controller_or_support_module() {
         let top = task("top", "upper", |task| {
             task["tasks"] = json!({(child): [{"args": {}}]});
         });
-        let mut state = prepare(
+        let state = prepare(
             hls([top, plain(child, "upper")]),
             &[&stub("top"), &stub(child)],
         );
         assert!(matches!(
-            generate_rtl(&mut state),
+            render_rtl(&state, None),
             Err(tapa_codegen::error::CodegenError::ConflictingArtifact(path))
                 if path == format!("rtl/{child}.v")
         ));
@@ -176,8 +172,8 @@ fn empty_physical_child_name_is_diagnosed_before_mutation() {
     let mut prog = child_design(json!([{"name": "", "args": {}}]));
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
-    reject_preserving_modules(
-        prepare(prog, &[&stub("top"), &stub("child")]),
+    reject(
+        &prepare(prog, &[&stub("top"), &stub("child")]),
         &["task `top`", "`child` instance 0", "empty RTL name"],
     );
 }
@@ -193,8 +189,8 @@ fn test_generate_rtl_rejects_colliding_child_instance_names_before_mutation() {
             child_design(json!([{"name": first, "args": {}}, {"name": second, "args": {}}])),
             &[&stub("top"), &stub("child")],
         );
-        reject_preserving_modules(
-            state,
+        reject(
+            &state,
             &[
                 &format!(
                     "task `top`: `{}` and `{}`",
@@ -327,29 +323,12 @@ fn test_generate_rtl_template_task() {
     let top = task("top", "upper", |t| {
         t["tasks"] = json!({"shell": [{"args": {"n": {"arg": "1", "cat": "scalar"}}}]});
     });
-    let mut state = prepare(hls([shell, top]), &[&module_src("top", &[HANDSHAKE])]);
-    let rendered = render_rtl(&state, None).unwrap();
-    assert!(!state.module_map.contains_key("shell"));
-    let manifest = generate_manifest(&mut state);
-    assert!(state.module_map.contains_key("shell"));
-    assert_eq!(manifest.files(), rendered.files());
-
-    // The ignored task is emitted both as a package placeholder and as an
-    // author-facing template. It must not create an FSM implementation.
-    assert!(
-        manifest.files().contains_key("rtl/shell.v"),
-        "should emit a shell placeholder, got keys: {:?}",
-        manifest.files().keys().collect::<Vec<_>>(),
-    );
-    let template_v = &manifest.files()["template/shell.v"];
-    template_v.assert_contains(&["module shell", "endmodule"]);
-
-    // NO FSM module should be generated for a template task
-    assert!(
-        !manifest.files().contains_key("rtl/shell_fsm.v"),
-        "template task should not have an FSM module, got keys: {:?}",
-        manifest.files().keys().collect::<Vec<_>>()
-    );
+    let state = prepare(hls([shell, top]), &[&module_src("top", &[HANDSHAKE])]);
+    let manifest = generate_manifest(&state);
+    let files = manifest.files();
+    assert_eq!(files["rtl/shell.v"], files["template/shell.v"]);
+    files["template/shell.v"].assert_contains(&["module shell", "endmodule"]);
+    assert!(!files.contains_key("rtl/shell_fsm.v"));
 }
 
 /// A custom-RTL task's template declares the peek ports of each channel of
@@ -450,7 +429,7 @@ fn frame_views_forward_only_their_own_array_channels() {
     let args = &mut top.tasks.get_mut("relay").unwrap()[0].args;
     let input = args.remove("i[0]").unwrap();
     args.insert("i[2]".into(), input);
-    reject_preserving_modules(prepare(invalid, &sources), &["declares no port `i[2]`"]);
+    reject(&prepare(invalid, &sources), &["declares no port `i[2]`"]);
 
     // Direct codegen must not invent a one-bit wire past the last channel.
     let top = prog.tasks.get_mut("top").unwrap();
@@ -458,8 +437,8 @@ fn frame_views_forward_only_their_own_array_channels() {
         "i[1]".into(),
         tapa_ir::Arg::named("q[2]", tapa_ir::ArgCategory::Istream),
     );
-    reject_preserving_modules(
-        prepare(prog, &sources),
+    reject(
+        &prepare(prog, &sources),
         &["i[1]", "q[2]", "declares no port or FIFO"],
     );
     rtl_file(&manifest, "top.v")
@@ -606,7 +585,7 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
             t["ports"] = json!([port("ostream", "out", "T", width)]);
         });
         let state = prepare(design("top", target, [top]), &[&stub("top")]);
-        reject_preserving_modules(state, &["top.out", "exceeds u32"]);
+        reject(&state, &["top.out", "exceeds u32"]);
     }
 }
 
@@ -645,7 +624,7 @@ fn external_streams_need_distinct_physical_outputs() {
         ] {
             let prog = design("top", target, [top.clone(), writer.clone()]);
             let state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
-            reject_preserving_modules(state, &reason);
+            reject(&state, &reason);
         }
 
         // An AXIS lane colliding with a literal stream uses its own
@@ -666,7 +645,7 @@ fn external_streams_need_distinct_physical_outputs() {
             ],
         );
         let mut state = prepare(hls([top, writer]), &[&header]);
-        let manifest = generate_manifest(&mut state);
+        let manifest = generate_manifest(&state);
         let rtl = rtl_file(&manifest, "top.v");
         if cat == "oframes" {
             rtl.assert_contains(&[
@@ -684,7 +663,7 @@ fn external_streams_need_distinct_physical_outputs() {
             plan.regions
                 .insert("__tapa_fifo_1_q_0_fifo".into(), tapa_ir::Coor::slot(0, 0));
             state.floorplan = Some(plan);
-            let placed = generate_manifest(&mut state);
+            let placed = generate_manifest(&state);
             rtl_file(&placed, "top.v")
                 .assert_contains(&[") q_0_fifo (", ") __tapa_fifo_1_q_0_fifo ("]);
             reject_plan(&state, "frame bank `q_0`", |plan| {
@@ -750,7 +729,7 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
     for pin in ["a_TLAST", "c_TREADY"] {
         let missing = top.replace(pin, "other");
         let state = prepare(prog.clone(), &[&missing, &worker]);
-        reject_preserving_modules(state, &["AXIS", pin]);
+        reject(&state, &["AXIS", pin]);
     }
     let manifest = run_manifest(prog, &[top, &worker]);
     rtl_file(&manifest, "top.v")
@@ -930,7 +909,7 @@ fn indexed_and_literal_fifos_keep_both_ends_of_each_queue() {
     let mut state = fifo_state(2, "", &channels);
     let flat = tapa_ir::flatten(&state.design).unwrap();
     add_top_pin(&mut state, "input wire __tapa_q1_fifo");
-    rtl_file(&generate_manifest(&mut state), "top.v").assert_contains(&[
+    rtl_file(&generate_manifest(&state), "top.v").assert_contains(&[
         ") q_0_fifo (",
         "input wire __tapa_q1_fifo",
         ") __tapa__q1_fifo (",
@@ -942,7 +921,7 @@ fn indexed_and_literal_fifos_keep_both_ends_of_each_queue() {
 
     // A supplied plan requires distinct physical keys up front.
     state.floorplan = Some(common::empty_floorplan((2, 3)));
-    reject_preserving_modules(state, &["instance name `q_0_fifo`"]);
+    reject(&state, &["instance name `q_0_fifo`"]);
 
     let top = &flat.tasks["top"];
     assert!(top.fifos.contains_key("q[0]_top"));
@@ -992,7 +971,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         &mut state,
         "input wire fifo_0_w_buf_we0, input wire fifo_0_w_acquire_read",
     );
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             "frame_channel #(",
@@ -1013,7 +992,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
     routed.floorplan = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new()).floorplan;
     let mut kernel = routed.clone();
     add_top_pin(&mut routed, "input wire fifo_0_send_read");
-    let manifest = generate_manifest(&mut routed);
+    let manifest = generate_manifest(&routed);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             "input wire fifo_0_send_read",
@@ -1039,7 +1018,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
     peer.depth = None;
     peer.produced_by = None;
     add_top_pin(&mut kernel, &stream_input("fifo_0_send_s", 32));
-    let manifest = generate_manifest(&mut kernel);
+    let manifest = generate_manifest(&kernel);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             ") fifo_0_send (",
@@ -1052,7 +1031,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
 
 #[test]
 fn test_generate_rtl_with_fifo() {
-    let manifest = generate_manifest(&mut stream_state(16));
+    let manifest = generate_manifest(&stream_state(16));
     let top_v = rtl_file(&manifest, "top.v");
 
     top_v.assert_contains(&[
@@ -1066,8 +1045,8 @@ fn test_generate_rtl_with_fifo() {
     let mut missing = stream_state(16);
     let top = missing.design.tasks.get_mut("top").unwrap();
     top.fifos.get_mut("fifo_0").unwrap().consumed_by = None;
-    reject_preserving_modules(
-        missing,
+    reject(
+        &missing,
         &["tasks.top.fifos.fifo_0.consumed_by", "consumer[0].in_data"],
     );
 }
@@ -1076,7 +1055,7 @@ fn test_generate_rtl_with_fifo() {
 fn retained_input_does_not_share_the_routed_fifo_write_strobe() {
     let mut state = floorplanned_stream_state(16, PipelineScheme::Single, Vec::new());
     add_top_pin(&mut state, "input wire fifo_0_write");
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             "input wire fifo_0_write",
@@ -1105,7 +1084,7 @@ fn child_scalar_and_indexed_fifo_strobe_use_separate_wires() {
             arg: tapa_ir::ArgSource::Literal(tapa_ir::WireValue { width: 1, value: 0 }),
         },
     );
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[".if_write(__tapa_q0_write)", ".write(__tapa_i0_write_arg)"])
         .assert_excludes(&[".write(__tapa_q0_write)"]);
@@ -1169,7 +1148,7 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         (reversed, "conflicts with producer placement"),
         (missing, "missing its route"),
     ] {
-        reject_preserving_modules(invalid, &["fifo_0", reason]);
+        reject(&invalid, &["fifo_0", reason]);
     }
 }
 
@@ -1178,7 +1157,7 @@ fn generate_floorplanned_stream_pipeline(
     reg_regions: Vec<tapa_ir::floorplan::Slot>,
 ) -> String {
     let mut state = floorplanned_stream_state(16, scheme, reg_regions);
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     let plan = state.floorplan.take().unwrap();
     let rendered = render_rtl(&state, Some(&plan)).unwrap();
     assert_eq!(
@@ -1293,7 +1272,7 @@ fn test_generate_rtl_distributes_floorplanned_control() {
     let mut plan = serde_json::to_value(state.floorplan.take()).unwrap();
     plan["regions"]["worker#0"] = "SLOT_X1Y0".into();
     state.floorplan = serde_json::from_value(plan).unwrap();
-    let manifest = generate_rtl(&mut state).unwrap();
+    let manifest = render_rtl(&state, None).unwrap();
     let top = rtl_file(&manifest, "top.v");
 
     assert!(
@@ -1355,7 +1334,7 @@ fn the_routed_reset_is_derived_from_the_instance_name() {
     // must keep distinct, private resets and their physical instance names.
     let mut state = distributed_control_state();
     add_top_pin(&mut state, "input __tapa_ctl_worker_0__reset_n");
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     let top = rtl_file(&manifest, "top.v");
     top.assert_contains(&[
         "input wire __tapa_ctl_worker_0__reset_n",
@@ -1385,7 +1364,7 @@ fn routed_completion_keeps_the_physical_pipeline_name() {
         PipelineScheme::Single,
         &[("worker", true), ("worker__local", true)],
     ));
-    rtl_file(&generate_manifest(&mut state), "top.v").assert_contains(&[
+    rtl_file(&generate_manifest(&state), "top.v").assert_contains(&[
         ") __tapa_control_worker__local_completion (",
         ".completion(__tapa_ctl_worker__local_completion)",
     ]);
@@ -1396,7 +1375,7 @@ fn routed_completion_keeps_the_physical_pipeline_name() {
 fn reject_plan(valid: &TopologyWithRtl, expected: &str, change: impl FnOnce(&mut FloorplanResult)) {
     let mut state = valid.clone();
     change(state.floorplan.as_mut().unwrap());
-    reject_preserving_modules(state, &[expected]);
+    reject(&state, &[expected]);
 }
 
 #[test]
@@ -1417,9 +1396,9 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
             Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
         state.floorplan = Some(common::empty_floorplan((2, 1)));
         if has_scope {
-            reject_preserving_modules(state, &["missing global controller placement"]);
+            reject(&state, &["missing global controller placement"]);
         } else {
-            let manifest = generate_rtl(&mut state)
+            let manifest = render_rtl(&state, None)
                 .expect("empty source top has no distributed controller to place");
             assert!(manifest.files().contains_key("rtl/top_fsm.v"));
         }
@@ -1430,16 +1409,16 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     let mut stream = valid.clone();
     stream.design.tasks.get_mut("worker").unwrap().ports[0].cat = tapa_ir::ArgCategory::Istream;
     let mismatch = "a scalar argument cannot bind the `istream` port `worker.count`";
-    reject_preserving_modules(stream.clone(), &[mismatch]);
+    reject(&stream, &[mismatch]);
     stream.floorplan = None;
-    reject_preserving_modules(stream, &[mismatch]);
+    reject(&stream, &[mismatch]);
 
     let mut missing = valid.clone();
     // Preparing a custom RTL shell before this failure must leave no header behind.
     missing.design.tasks.get_mut("worker").unwrap().synth = tapa_ir::SynthTarget::Ignore;
     missing.module_map.remove("worker");
     missing.floorplan.as_mut().unwrap().routes.remove(1);
-    reject_preserving_modules(missing, &["missing its Reset route"]);
+    reject(&missing, &["missing its Reset route"]);
 
     reject_plan(&valid, "more than one Launch route", |plan| {
         plan.routes.push(plan.routes[0].clone());
@@ -1470,7 +1449,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
         ],
     );
     replace_module(&mut missing_s_axi, &header);
-    reject_preserving_modules(missing_s_axi, &["missing placement 'control_s_axi_U'"]);
+    reject(&missing_s_axi, &["missing placement 'control_s_axi_U'"]);
 }
 
 #[test]
@@ -1485,8 +1464,8 @@ fn test_generate_rtl_rejects_control_scalar_width_mismatch_without_mutation() {
              );\nendmodule"
         );
         replace_module(&mut state, &rtl);
-        reject_preserving_modules(
-            state,
+        reject(
+            &state,
             &["scalar width mismatch for `worker.count`: topology is 17 bits but RTL is 16 bits"],
         );
     }
@@ -1512,7 +1491,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     let mut state = direct_axi_state(None);
     state.floorplan = Some(memory_floorplan("reader#0", direct_axi_routes()));
 
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     let top = rtl_file(&manifest, "top.v");
     top.assert_contains(&[
         ".WIDTH(66)",
@@ -1647,8 +1626,8 @@ fn check_axi_pipelines(top: &str, bus: &str, enabled: &[&str]) {
 
 #[test]
 fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
-    let mut state = direct_axi_state(Some(direct_axi_routes()));
-    let manifest = generate_manifest(&mut state);
+    let state = direct_axi_state(Some(direct_axi_routes()));
+    let manifest = generate_manifest(&state);
     let top_v = rtl_file(&manifest, "top.v");
 
     check_axi_pipelines(top_v, "mem", &["ar", "r", "aw", "w", "b"]);
@@ -1685,8 +1664,8 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
         reader.replace("[127:0] m_axi_data_RDATA", "[2*64-1:0] m_axi_data_RDATA"),
         reader,
     ] {
-        let mut state = direct_axi_state_with(None, 96, &child);
-        let manifest = generate_manifest(&mut state);
+        let state = direct_axi_state_with(None, 96, &child);
+        let manifest = generate_manifest(&state);
         rtl_file(&manifest, "top.v")
             .assert_contains(&[
                 "input wire [127:0] m_axi_mem_RDATA",
@@ -1701,8 +1680,8 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
         let child =
             reader_module(128).replace("[127:0] m_axi_data_WDATA", "[63:0] m_axi_data_WDATA");
         let state = direct_axi_state_with(floorplan, 96, &child);
-        reject_preserving_modules(
-            state,
+        reject(
+            &state,
             &[
                 "conflicting data widths",
                 "m_axi_data_WDATA",
@@ -1721,8 +1700,8 @@ fn generated_axi_rejects_conflicting_upper_ports() {
         let child = reader_module(128);
         let mut state = direct_axi_state_with(None, 96, &child);
         add_top_pin(&mut state, &format!("{declaration} m_axi_mem_WDATA"));
-        reject_preserving_modules(
-            state,
+        reject(
+            &state,
             &["module `top`", "output wire [127:0] m_axi_mem_WDATA"],
         );
     }
@@ -1730,10 +1709,10 @@ fn generated_axi_rejects_conflicting_upper_ports() {
 
 #[test]
 fn test_generate_rtl_co_located_direct_axi_preserves_original_wiring() {
-    let mut without_floorplan = direct_axi_state(None);
-    let without_manifest = generate_manifest(&mut without_floorplan);
-    let mut co_located = direct_axi_state(Some(Vec::new()));
-    let co_located_manifest = generate_manifest(&mut co_located);
+    let without_floorplan = direct_axi_state(None);
+    let without_manifest = generate_manifest(&without_floorplan);
+    let co_located = direct_axi_state(Some(Vec::new()));
+    let co_located_manifest = generate_manifest(&co_located);
 
     assert_eq!(
         rtl_file(&without_manifest, "top.v"),
@@ -1796,7 +1775,7 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         Channel("small_fifo", "small", "small_in", token("uint8_t", 8)),
         Channel("wide_fifo", "wide", "wide_in", token("uint32_t", 32)),
     ];
-    let manifest = generate_manifest(&mut fifo_state(2, "_s", &channels));
+    let manifest = generate_manifest(&fifo_state(2, "_s", &channels));
     rtl_file(&manifest, "top.v").assert_contains(&[
         "small_fifo_fifo",
         ".DATA_WIDTH(9)",
@@ -1850,11 +1829,11 @@ fn crossbar_slaves_keep_public_memories_and_pins_separate() {
         ],
     );
     let mut state = prepare(prog, &[&header, &reader_module(32)]);
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     let top = rtl_file(&manifest, "top.v");
     // The child signatures alone imply the same public masters.
     state.design.tasks.get_mut("top").unwrap().ports.clear();
-    let sparse = generate_manifest(&mut state);
+    let sparse = generate_manifest(&state);
     assert_eq!(top, rtl_file(&sparse, "top.v"));
     top.assert_contains(&[
         ".s_axi_araddr({__tapa_bus_slave_mem_s1_ARADDR, __tapa_bus_slave_mem_s0_ARADDR})",
@@ -2026,7 +2005,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     state.flat_projection = Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
     state.data_design().validate().unwrap();
 
-    rtl_file(&generate_manifest(&mut state), "top.v")
+    rtl_file(&generate_manifest(&state), "top.v")
         .assert_contains(&[
             "__tapa_i0_s_0_offset <= 64'd0;",
             "__tapa_i0_s_1_offset <= 64'd4096;",
@@ -2325,8 +2304,8 @@ fn test_generate_rtl_rejects_hmap_channels_below_the_crossbar_region() {
         let port = |name| typed_mmap_port(name, "char*", 8);
         let memory = channelized(port("mem"), 2, bytes);
         let tasks = memory_tasks("worker", memory, port("data"), 1);
-        reject_preserving_modules(
-            prepare(hls(tasks), &[&stub("top"), &stub("worker")]),
+        reject(
+            &prepare(hls(tasks), &[&stub("top"), &stub("worker")]),
             &[&format!("`mem` has {bytes}-byte channels"), "4096"],
         );
     }
@@ -2399,7 +2378,7 @@ fn an_async_binding_inheriting_a_plain_mmap_width_still_needs_one_beat() {
     let mut state = async_mmap_state(tasks, ASYNC_COPY_MODULE_SRC, None);
     state.design.tasks.get_mut("copy").unwrap().ports.clear();
     state.design.tasks.get_mut("top").unwrap().ports[0].width = 2048;
-    let err = state.aggregate_mmap_connections("top").unwrap_err();
+    let err = state.interfaces().connections("top").unwrap_err();
     assert!(err.to_string().contains("one AXI beat"), "{err}");
 }
 
@@ -2408,8 +2387,8 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
     let child = ASYNC_COPY_MODULE_SRC.replace("mem_", "mem_0_");
     for planned in [false, true] {
         let tasks = async_copy_tasks("chan[0]", "mem[0]", 1);
-        let mut state = async_mmap_state(tasks, &child, planned.then_some("mem[0]"));
-        rtl_file(&generate_manifest(&mut state), "top.v")
+        let state = async_mmap_state(tasks, &child, planned.then_some("mem[0]"));
+        rtl_file(&generate_manifest(&state), "top.v")
             .assert_contains(&[
                 "async_mmap #(",
                 ".mem_0_read_addr_s_din(",
@@ -2596,10 +2575,10 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
             (int_scalar("mem_read_addr_tag_din"), n),
         ];
         let tasks = bound_tasks("copy", [elem_memory("chan[0]")], args, 1);
-        let mut state = async_mmap_state(tasks, &rtl, fifo.then_some("mem"));
-        let bus = state.direct_mmap_interfaces("top").unwrap();
+        let state = async_mmap_state(tasks, &rtl, fifo.then_some("mem"));
+        let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
         assert_eq!(bus[0].bridge_instance.is_some(), fifo);
-        let manifest = generate_manifest(&mut state);
+        let manifest = generate_manifest(&state);
         let top = rtl_file(&manifest, "top.v");
         assert_eq!(top.matches(".mem_read_addr_tag_din(").count(), 1, "{top}");
         top.assert_contains(&[
@@ -2620,8 +2599,8 @@ fn direct_memory_owns_its_offset_in_an_async_shell() {
     let direct = mmap_port("mem_read_addr_aux");
     for ports in [[&direct, &fifo], [&fifo, &direct]] {
         copy.1["ports"] = json!(ports);
-        let mut state = prepare(hls([top.clone(), copy.clone()]), &[&stub("top")]);
-        rtl_file(&generate_manifest(&mut state), "top.v")
+        let state = prepare(hls([top.clone(), copy.clone()]), &[&stub("top")]);
+        rtl_file(&generate_manifest(&state), "top.v")
             .assert_contains(&[
                 ".mem_read_addr_offset(__tapa_i0_mem_offset)",
                 ".mem_read_addr_aux_offset(__tapa_i0_mem_read_addr_aux_offset)",
@@ -2648,10 +2627,10 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
         32,
         "MEM_r_r_r, input wire [31:0] mem, mem_r, MEM_r_r_r_r",
     );
-    let mut state = prepare(hls(tasks), &[&stub("top"), &rtl]);
-    let bus = state.direct_mmap_interfaces("top").unwrap();
+    let state = prepare(hls(tasks), &[&stub("top"), &rtl]);
+    let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus[0].id_width, 3);
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v").assert_contains(&[
         ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
         ".MEM_r_r_r(__tapa_i0_MEM_offset)",
@@ -2668,9 +2647,9 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
         "mem_offset, output wire mem_read_addr_s_write",
     );
     let tasks = async_copy_tasks("chan[0]", "mem", 1);
-    let mut state = async_mmap_state(tasks, &source, None);
+    let state = async_mmap_state(tasks, &source, None);
 
-    rtl_file(&generate_manifest(&mut state), "top.v")
+    rtl_file(&generate_manifest(&state), "top.v")
         .assert_contains(&[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"])
         .assert_excludes(&["async_mmap #(", ".m_axi_ARADDR(m_axi_chan_0_ARADDR)"]);
 }
@@ -2694,11 +2673,11 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
         (output, stream),
     ];
     let tasks = bound_tasks("copy", ports, args, 1);
-    let mut state = async_mmap_state(tasks, &rtl, None);
-    let bus = state.direct_mmap_interfaces("top").unwrap();
+    let state = async_mmap_state(tasks, &rtl, None);
+    let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
     assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
 
     let top_v = rtl_file(&manifest, "top.v");
     assert_eq!(top_v.matches(".mem_write_data_s_s_write(").count(), 1);
@@ -2806,7 +2785,7 @@ fn crossbar_slaves_keep_explicit_names_for_async_children() {
 fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
     let tasks = async_copy_tasks("chan[0]", "mem", 1);
     let mut state = async_mmap_state(tasks, ASYNC_COPY_MODULE_SRC, Some("mem"));
-    let manifest = generate_manifest(&mut state);
+    let manifest = generate_manifest(&state);
 
     let top_v = rtl_file(&manifest, "top.v");
     check_axi_pipelines(top_v, "chan_0", &["ar", "r"]);
@@ -2835,7 +2814,7 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
         "wire __tapa_bus_pipe_chan_0_child_ARADDR; parameter __tapa_ctl_fabric_reset_n=1; endmodule",
     );
     replace_module(&mut state, &source);
-    let rebound = generate_manifest(&mut state);
+    let rebound = generate_manifest(&state);
     let top = rtl_file(&rebound, "top.v");
     check_axi_pipelines(top, "chan_0", &["ar", "r"]);
     top.assert_contains(&[
