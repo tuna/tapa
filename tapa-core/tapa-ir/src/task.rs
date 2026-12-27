@@ -123,17 +123,19 @@ pub(crate) fn visit_instances<'g, I: Iterator<Item = Invocation<'g>>, S, E>(
     root: S,
     mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(I, S)>, E>,
 ) -> Result<(), E> {
-    let mut stack = vec![(calls, root)];
-    while let Some((children, scope)) = stack.last_mut() {
+    // A scope with no nested calls needs no heap stack.
+    let mut root = (calls, root);
+    let mut stack = Vec::new();
+    loop {
+        let (children, scope) = stack.last_mut().unwrap_or(&mut root);
         if let Some(call) = children.next() {
             if let Some(next) = visit(scope, call)? {
                 stack.push(next);
             }
-        } else {
-            stack.pop();
+        } else if stack.pop().is_none() {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
 impl Task {
