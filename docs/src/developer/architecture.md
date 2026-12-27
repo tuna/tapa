@@ -885,6 +885,9 @@ When a separate user kernel exists, the XML reader treats
 that name if it is the only kernel with that name, no other user kernel
 exists and its vendor, library, name and version (VLNV) match
 `tapa:xrtl:tapa_aie_pl_control:1.0`.
+XRT checks that the controller can reach every runtime parameter and
+iteration count before the first successful graph launch. Later launches
+reuse the same tile assignment and program the current scalar values.
 
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names

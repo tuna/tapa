@@ -31,9 +31,6 @@ impl PlControl {
     pub(super) fn execute(&self, graph: &AieGraph, values: Option<&Scalars>) -> Result<()> {
         let reset = values.is_some() && graph.run_forever;
         let commands = program(graph, values)?;
-        if commands.is_empty() {
-            return Err(FrtError::Xrt("empty AIE PL control command".into()));
-        }
         let api = self.kernel.api();
         let group = self
             .kernel
@@ -70,7 +67,7 @@ impl PlControl {
 /// packet controller; every runtime parameter and iteration count must lie
 /// there, as the graph keeps them (each kernel's stack, and the iteration
 /// count beside it, is pinned to the kernel's tile).
-fn validate(graph: &AieGraph) -> Result<()> {
+pub(super) fn validate(graph: &AieGraph) -> Result<()> {
     let mut cores = graph.cores.clone();
     cores.sort_unstable();
     if cores.is_empty() {
@@ -108,7 +105,6 @@ fn program(graph: &AieGraph, values: Option<&Scalars>) -> Result<Vec<u8>> {
     let cores = &graph.cores;
     let mut setup = Vec::new();
     let (iterations, control) = if let Some(values) = values {
-        validate(graph)?;
         setup.reserve(graph.rtps.len());
         for rtp in &graph.rtps {
             let value = rtp.scalar_value(values)?;
@@ -287,8 +283,7 @@ mod tests {
 
     #[test]
     fn parameters_outside_the_kernels_tiles_or_double_buffered_are_rejected() {
-        let values = Scalars::new();
-        let error = |graph: &AieGraph| program(graph, Some(&values)).unwrap_err().to_string();
+        let error = |graph: &AieGraph| validate(graph).unwrap_err().to_string();
         let mut double = graph(false);
         double.rtps[0].pong_address = 0x2000;
         assert!(error(&double).contains("single-buffered"));

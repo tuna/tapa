@@ -31,16 +31,17 @@ struct BufferBinding {
     staged: bool,
 }
 
-/// The PL controller restarts its kernels on every start. A native
-/// run-forever graph needs a reset after its first invocation.
 enum Control {
-    Native { handle: NativeGraph, has_run: bool },
+    Native(NativeGraph),
     Pl(PlControl),
 }
 
 struct Graph {
     control: Control,
     meta: AieGraph,
+    /// PL restarts reuse the checked tile assignment. A native
+    /// run-forever graph needs a reset after its first launch.
+    has_run: bool,
 }
 
 /// XRT's user-pointer buffers must start on a 4 KiB boundary.
@@ -165,14 +166,12 @@ impl XrtDevice {
             let control = if meta.aie_pl_control {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)
             } else {
-                Control::Native {
-                    handle: api.open_graph(device, &uuid, graph.name())?,
-                    has_run: false,
-                }
+                Control::Native(api.open_graph(device, &uuid, graph.name())?)
             };
             this.graph = Some(Graph {
                 control,
                 meta: graph,
+                has_run: false,
             });
         }
         Ok(this)
@@ -191,17 +190,24 @@ impl XrtDevice {
         let Some(graph) = &mut self.graph else {
             return Ok(());
         };
-        let (handle, has_run) = match &mut graph.control {
-            Control::Native { handle, has_run } => (handle, has_run),
-            Control::Pl(control) => return control.execute(&graph.meta, Some(&self.scalars)),
-        };
-        if graph.meta.run_forever && *has_run {
-            check(handle.reset(), "reset the AI Engine graph")?;
+        let meta = &graph.meta;
+        match &graph.control {
+            Control::Native(handle) => {
+                if meta.run_forever && graph.has_run {
+                    check(handle.reset(), "reset the AI Engine graph")?;
+                }
+                update_rtps(handle, &meta.rtps, &self.scalars)?;
+                let iterations = if meta.run_forever { -1 } else { 1 };
+                check(handle.run(iterations), "run the AI Engine graph")?;
+            }
+            Control::Pl(control) => {
+                if !graph.has_run {
+                    super::pl_control::validate(meta)?;
+                }
+                control.execute(meta, Some(&self.scalars))?;
+            }
         }
-        update_rtps(handle, &graph.meta.rtps, &self.scalars)?;
-        let iterations = if graph.meta.run_forever { -1 } else { 1 };
-        check(handle.run(iterations), "run the AI Engine graph")?;
-        *has_run = true;
+        graph.has_run = true;
         Ok(())
     }
 
@@ -215,11 +221,11 @@ impl XrtDevice {
         };
         match &graph.control {
             Control::Pl(control) => control.execute(&graph.meta, None),
-            Control::Native { handle, .. } if completed => {
+            Control::Native(handle) if completed => {
                 let cycles = u64::from(graph.meta.run_forever);
                 check(handle.wait(cycles), "wait for the AI Engine graph")
             }
-            Control::Native { handle, .. } => check(
+            Control::Native(handle) => check(
                 handle.reset(),
                 "reset the AI Engine graph after a kernel failure",
             ),
