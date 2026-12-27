@@ -392,9 +392,12 @@ number of `U` elements and its address must satisfy `alignof(U)`.
 This is the host's class. In HLS a task's `tapa::mmap<T>` parameter is a
 plain `T*`, so task code uses only subscripts (`mem[i]`) and pointer
 arithmetic on it. A `const tapa::mmap<T>` fixes the address, like `T* const`.
-The elements remain writable unless `T` is const. A synchronous view can
-have `volatile` elements. The handle passed to `task::invoke` must itself
-be non-volatile, including for `mmaps` and `hmap`.
+The elements remain writable unless `T` is const.
+
+Pass non-volatile `mmap`, `mmaps` and `hmap` handles to `task::invoke`.
+Ordinary calls between tasks can use `volatile` elements. Host buffer
+binding through `tapa::invoke` or `tapa::executable` requires non-volatile
+elements, even when an empty path selects software simulation.
 
 A `tapa::mmap<const T>` parameter takes a `tapa::mmap<T>`,
 an `mmaps<T, N>` region or a host's writable wrapper, as `T*` converts to
