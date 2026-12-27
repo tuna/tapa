@@ -988,9 +988,10 @@ whether programmed through control registers or wired to direct HLS pins.
 
 For a scalar, an explicit bit width takes precedence. Otherwise the
 reader uses `hostSize` in bytes, capped by `size` when present. Without
-`hostSize` it tries the primitive C type, then `size`. A leading `const`
-qualifies the type only as a separate word. An alias such as `constint`
-therefore needs width or size metadata.
+`hostSize` it tries the primitive C type, then `size`. Integer specifiers
+can occur in any order. The qualifier `const` and signs `signed` and
+`unsigned` must be separate words. An alias such as `constint` therefore
+needs width or size metadata.
 
 XRT passes up to eight bytes per PL scalar in little-endian order through
 the Vitis `xrtRunSetArgV` extension. XRT copies up to the register size,

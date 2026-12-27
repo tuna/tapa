@@ -339,33 +339,28 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
     Ok(arg)
 }
 
-/// Scalar register width must match the kernel's declaration or XRT
-/// rejects the argument, so there is no silent default. `hostSize` is the
-/// host object's bytes; `size` is the `s_axi` register footprint, ceil(W/32)
-/// words, so 4-byte-padded for sub-32-bit scalars (a `uint16_t` arg ships
-/// `hostSize="0x2"` with `size="0x4"`) and narrower than the object for an
-/// arbitrary-precision one (an `ap_uint<80>` ships `hostSize="0x10"` with
-/// `size="0xc"`, and a fourth word would land on its control register).
-/// The value spans the smaller of the two. `type` can be a bare typedef name.
+/// `hostSize` counts host bytes. The register footprint `size` can be
+/// larger (two host bytes and a four-byte register for `uint16_t`) or
+/// smaller (16 host bytes but only three words for `ap_uint<80>`). A
+/// fourth word in the latter case would overwrite the control register.
 fn scalar_width(arg: &RawArg) -> Result<u32> {
-    let host_bytes = match (arg.host_size_bytes, arg.size_bytes) {
-        (Some(host), Some(size)) => Some(host.min(size)),
-        (host, _) => host,
-    };
-    let bits = |bytes: u32| u64::from(bytes) * 8;
-    let width = arg
-        .data_width
-        .map(u64::from)
-        .or_else(|| host_bytes.map(bits))
-        .or_else(|| c_scalar_type_bits(&arg.c_type).map(u64::from))
-        .or_else(|| arg.size_bytes.map(bits))
-        .ok_or_else(|| {
+    if let Some(width) = arg.data_width {
+        return Ok(width);
+    }
+    let bytes = if let Some(host) = arg.host_size_bytes {
+        host.min(arg.size_bytes.unwrap_or(host))
+    } else if let Some(width) = c_scalar_type_bits(&arg.c_type) {
+        return Ok(width);
+    } else {
+        arg.size_bytes.ok_or_else(|| {
             CosimError::Metadata(format!(
                 "cannot determine scalar width for arg {:?}: no dataWidth/width, hostSize, \
                  recognizable type (got {:?}), or size attribute",
                 arg.name, arg.c_type
             ))
-        })?;
+        })?
+    };
+    let width = u64::from(bytes) * 8;
     u32::try_from(width).map_err(|err| {
         CosimError::Metadata(format!(
             "scalar width {width} of argument {:?} overflows 32 bits: {err}",
@@ -390,18 +385,30 @@ fn stream_dir(port: Option<&PortInfo<'_>>, port_name: &str) -> StreamDir {
 /// (`type="uint16_t"`); returns `None` for pointers, composites, and other
 /// non-primitive spellings so callers can fall back to `size`.
 fn c_scalar_type_bits(ty: &str) -> Option<u32> {
-    let ty = ty.trim();
-    let base = match ty.split_once(char::is_whitespace) {
-        Some(("const", rest)) => rest.trim_start(),
-        _ => ty,
-    };
+    // C integer specifiers are unordered. Remove each modifier once so
+    // conflicting signs and repeated words cannot look like valid types.
+    let (mut qualified, mut sign, mut int) = (false, false, false);
+    let mut base = None;
+    for word in ty.split_whitespace() {
+        match word {
+            "const" if !qualified => qualified = true,
+            "signed" | "unsigned" if !sign => sign = true,
+            "int" if !int => int = true,
+            "long" if base == Some("long") => base = Some("long long"),
+            _ if base.is_none() => base = Some(word),
+            _ => return None,
+        }
+    }
     match base {
-        "bool" | "char" | "signed char" | "unsigned char" | "int8_t" | "uint8_t" => Some(8),
-        "short" | "short int" | "unsigned short" | "unsigned short int" | "int16_t"
-        | "uint16_t" => Some(16),
-        "int" | "unsigned" | "unsigned int" | "int32_t" | "uint32_t" | "float" => Some(32),
-        "long" | "long int" | "unsigned long" | "unsigned long int" | "long long"
-        | "unsigned long long" | "int64_t" | "uint64_t" | "double" => Some(64),
+        None if sign || int => Some(32),
+        Some("char") if !int => Some(8),
+        Some("short") => Some(16),
+        Some("long" | "long long") => Some(64),
+        _ if sign || int => None,
+        Some("bool" | "int8_t" | "uint8_t") => Some(8),
+        Some("int16_t" | "uint16_t") => Some(16),
+        Some("int32_t" | "uint32_t" | "float") => Some(32),
+        Some("int64_t" | "uint64_t" | "double") => Some(64),
         _ => None,
     }
 }
@@ -640,16 +647,18 @@ mod tests {
     }
 
     #[test]
-    fn scalar_width_falls_back_to_vitis_size_bytes() {
-        // A typedef such as `using constint = uint64_t` can start with "const".
-        for (ty, width) in [
-            ("", 64),
-            (r#"type="constint""#, 64),
-            (r#"type="const int""#, 32),
+    fn scalar_width_uses_primitive_specifiers_before_the_register_size() {
+        for (attrs, width) in [
+            (r#"size="0x8""#, 64),
+            (r#"size="0x8" type="constint""#, 64),
+            (r#"size="0x8" type="const int""#, 32),
+            (r#"size="0x8" type="signed""#, 32),
+            (r#"size="0x4" type="const signed  short int""#, 16),
+            (r#"size="0x8" type="signed unsigned int""#, 64),
+            (r#"type="long unsigned long int""#, 64),
         ] {
-            let attrs = format!(r#"id="0" size="0x8" offset="0x10" {ty}"#);
-            let parsed = parse_arg("n", 0, &attrs).expect("parse");
-            assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width }, "{ty}");
+            let parsed = parse_arg("n", 0, &format!(r#"id="0" {attrs}"#)).expect("parse");
+            assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width }, "{attrs}");
         }
     }
 
