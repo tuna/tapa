@@ -16,7 +16,7 @@
 
 use std::ffi::{c_char, CString, NulError};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -39,6 +39,8 @@ use tapa_ir::aie::package::{HostStream, TopArguments};
 /// transfer can outlive even that thread and keeps only the device open.
 struct Graph {
     native: NativeGraph,
+    /// Set before attempting a run until XRT confirms that every tile stopped.
+    unconfirmed: AtomicBool,
     /// Each output pump with its frame-count parameter, in GMIO order.
     outputs: Vec<(Arc<Pump>, CString)>,
     /// Report a malformed drain name at launch, after pump startup.
@@ -54,8 +56,8 @@ struct Pump {
     frames: FrameQueue,
     /// Output frames delivered during this invocation.
     delivered: AtomicU64,
-    /// An output either waits for a run, delivers frames, or discards a
-    /// single drain frame. Only that last transfer returns it to idle.
+    /// An output waits for a run, delivers ordinary frames until the
+    /// count is confirmed, or discards a single drain frame.
     phase: AtomicU8,
 }
 
@@ -106,6 +108,7 @@ impl XrtAieTopDevice {
         let graph_name = meta.name();
         let mut graph = Graph {
             native,
+            unconfirmed: AtomicBool::new(false),
             outputs: Vec::new(),
             drains: meta.drains.into_iter().map(CString::new).collect(),
         };
@@ -140,6 +143,29 @@ impl XrtAieTopDevice {
             threads: Vec::new(),
             state: ExecutionState::Idle,
         })
+    }
+
+    /// A stopped pump cannot restart. An unconfirmed run may still use
+    /// its original queues, even after a launch or wait returned an error.
+    fn check_reuse(&self, action: &'static str) -> Result<()> {
+        self.state.ensure_not_running(action, "AI Engine")?;
+        let Some(pump) = self.pumps.first() else {
+            return Ok(());
+        };
+        // stop_pumps stops all of this device's queues together.
+        if pump.frames.stopped() {
+            return Err(FrtError::Xrt("the GMIO pumps have stopped".into()));
+        }
+        // Only a failed attempt with live workers can need recovery.
+        if self.threads.is_empty() || matches!(self.state, ExecutionState::Finished(_)) {
+            return Ok(());
+        }
+        if self.graph.unconfirmed.load(Ordering::Acquire) {
+            return Err(FrtError::Xrt(
+                "the previous AI Engine run may still own its GMIO transfers".into(),
+            ));
+        }
+        self.graph.confirm_outputs(self.gmio, false)
     }
 
     /// Starts every pump, once each GMIO has a host queue.
@@ -211,6 +237,7 @@ impl Device for XrtAieTopDevice {
                 "argument {index} of a top on the AI Engine is not a stream"
             )));
         };
+        self.check_reuse("change a stream binding")?;
         pump.frames.bind(shm_path);
         Ok(())
     }
@@ -224,8 +251,7 @@ impl Device for XrtAieTopDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
-        self.state
-            .ensure_not_running("start the graph again", "AI Engine")?;
+        self.check_reuse("start the graph again")?;
         // A drain can outlive a failed graph launch or wait. Only the
         // output pump knows when its posted transfer has actually retired.
         for (pump, _) in &self.graph.outputs {
@@ -241,8 +267,7 @@ impl Device for XrtAieTopDevice {
         let graph = Arc::clone(&self.graph);
         graph.set_drains(false)?;
         update_rtps(&graph.native, &self.rtps, &self.scalars)?;
-        // Each count belongs to this invocation. Reset all of them before
-        // waking any output, including when retrying a failed launch.
+        // Reset every count before waking any output for this invocation.
         for (pump, _) in &graph.outputs {
             pump.delivered.swap(0, Ordering::AcqRel);
         }
@@ -250,29 +275,15 @@ impl Device for XrtAieTopDevice {
             pump.phase.store(DELIVER, Ordering::Release);
         }
         let started = Instant::now();
+        graph.unconfirmed.store(true, Ordering::Release);
         check(graph.native.run(1), "run the AI Engine graph")?;
         let gmio = self.gmio;
         let wait = move || {
             let native = &graph.native;
             check(native.wait(0), "wait for the AI Engine graph")?;
+            graph.unconfirmed.store(false, Ordering::Release);
+            graph.confirm_outputs(gmio, true)?;
             let outputs = &graph.outputs;
-            for (pump, alias) in outputs {
-                let mut frames = [0u8; 4];
-                // SAFETY: live graph handle; the buffer holds 4 bytes.
-                let rc = unsafe {
-                    (gmio.graph_read_rtp)(
-                        native.raw(),
-                        alias.as_ptr(),
-                        frames.as_mut_ptr().cast::<c_char>(),
-                        frames.len(),
-                    )
-                };
-                let name = &pump.frames.name;
-                check(rc, format_args!("read the frame count of `{name}`"))?;
-                let frames = u64::from(u32::from_le_bytes(frames));
-                pump.frames
-                    .wait_for(|| Ok(pump.delivered.load(Ordering::Acquire) >= frames))?;
-            }
             let elapsed = crate::elapsed_ns(started);
             // The drain run fills the transfer each output left
             // posted. With no output there is none, and no kernel
@@ -314,7 +325,10 @@ impl Device for XrtAieTopDevice {
     }
 
     fn kill(&mut self) -> Result<()> {
-        self.stop_pumps();
+        // Before startup there is no worker or posted transfer to stop.
+        if !self.threads.is_empty() || matches!(self.state, ExecutionState::Running(_)) {
+            self.stop_pumps();
+        }
         self.state = ExecutionState::Finished(self.compute_ns());
         check(self.graph.native.reset(), "reset the AI Engine graph")
     }
@@ -322,22 +336,22 @@ impl Device for XrtAieTopDevice {
     fn is_finished(&mut self) -> Result<bool> {
         // The graph thread can be waiting on the very pump that failed.
         // Polling hosts must observe that error before they call finish.
-        self.state = match std::mem::replace(&mut self.state, ExecutionState::Idle) {
-            ExecutionState::Running(run) => {
-                if let Some(error) = self.pump_failure() {
-                    self.kill()?;
-                    return Err(error);
-                }
-                if run.is_finished() {
-                    let elapsed = run
-                        .join()
-                        .map_err(|_panic| FrtError::Xrt("the AI Engine run panicked".into()))??;
-                    ExecutionState::Finished(elapsed)
-                } else {
-                    ExecutionState::Running(run)
-                }
+        if matches!(self.state, ExecutionState::Running(_)) {
+            if let Some(error) = self.pump_failure() {
+                self.kill()?;
+                return Err(error);
             }
-            state @ (ExecutionState::Idle | ExecutionState::Finished(_)) => state,
+        }
+        self.state = match std::mem::replace(&mut self.state, ExecutionState::Idle) {
+            ExecutionState::Running(run) if run.is_finished() => {
+                let elapsed = run
+                    .join()
+                    .map_err(|_panic| FrtError::Xrt("the AI Engine run panicked".into()))??;
+                ExecutionState::Finished(elapsed)
+            }
+            state @ (ExecutionState::Idle
+            | ExecutionState::Running(_)
+            | ExecutionState::Finished(_)) => state,
         };
         Ok(matches!(self.state, ExecutionState::Finished(_)))
     }
@@ -354,6 +368,42 @@ impl Drop for XrtAieTopDevice {
 }
 
 impl Graph {
+    /// An async count can be read again once the graph has stopped.
+    /// A retry must never wait for a queue its own caller may have to drain.
+    fn confirm_outputs(&self, gmio: &GmioApi, wait: bool) -> Result<()> {
+        for (pump, alias) in &self.outputs {
+            if pump.phase.load(Ordering::Acquire) != DELIVER {
+                continue;
+            }
+            let mut frames = [0u8; 4];
+            // SAFETY: live graph handle; the buffer holds 4 bytes.
+            let rc = unsafe {
+                (gmio.graph_read_rtp)(
+                    self.native.raw(),
+                    alias.as_ptr(),
+                    frames.as_mut_ptr().cast::<c_char>(),
+                    frames.len(),
+                )
+            };
+            let name = &pump.frames.name;
+            check(rc, format_args!("read the frame count of `{name}`"))?;
+            let frames = u64::from(u32::from_le_bytes(frames));
+            let delivered = || pump.delivered.load(Ordering::Acquire);
+            if wait {
+                pump.frames.wait_for(|| Ok(delivered() >= frames))?;
+            } else {
+                let done = delivered();
+                if done != frames {
+                    return Err(FrtError::Xrt(format!(
+                        "GMIO `{name}` delivered {done} frames from the previous run, expected {frames}"
+                    )));
+                }
+            }
+            pump.phase.store(IDLE, Ordering::Release);
+        }
+        Ok(())
+    }
+
     /// Sets every kernel's drain flag.
     fn set_drains(&self, on: bool) -> Result<()> {
         let drains = self
@@ -575,16 +625,41 @@ mod tests {
         assert!(error.contains("too narrow"), "{error}");
         assert_eq!(fake.count("graph_reset"), 1);
         assert!(top.is_finished().expect("stopped"));
+        top.exec().expect_err("the pump was cancelled");
+        assert_eq!(fake.count("graph_run"), 1);
     }
 
     #[test]
-    fn retry_waits_only_for_a_drain_that_may_have_started() {
-        use std::sync::{atomic::AtomicBool, Barrier};
+    fn a_failed_graph_wait_keeps_the_original_streams() {
+        unsafe extern "C" fn fail(_: Handle, _: u64) -> i32 {
+            1
+        }
+        static FAILED: Api = Api {
+            graph_wait: fail,
+            ..API
+        };
+        let fake = Fake::leak();
+        let mut top = device(&FAILED, fake, vec![port(true)]);
+        let queue = SharedMemoryQueue::create("failed_input", 4, 5).unwrap();
+        let path = queue.path().to_string_lossy();
+        top.set_stream_arg(0, &path).unwrap();
+        top.exec().unwrap();
+        top.finish().expect_err("graph wait failed");
+        top.set_stream_arg(0, &path).expect_err("unconfirmed run");
+        top.exec().expect_err("unconfirmed run");
+        assert_eq!(fake.count("graph_run"), 1);
+    }
+
+    #[test]
+    fn retry_needs_the_previous_frames_and_any_launched_drain() {
+        use std::sync::Barrier;
 
         static DMA: Barrier = Barrier::new(2);
         static DRAINING: AtomicBool = AtomicBool::new(false);
         static FAIL_UPDATE: AtomicBool = AtomicBool::new(true);
         static FAIL_WAIT: AtomicBool = AtomicBool::new(true);
+        static FAIL_COUNT: AtomicBool = AtomicBool::new(true);
+        static RUNS: AtomicU8 = AtomicU8::new(0);
         unsafe extern "C" fn update(
             _: Handle,
             _: *const c_char,
@@ -593,6 +668,9 @@ mod tests {
         ) -> i32 {
             // SAFETY: this graph's only RTP is its four-byte drain flag.
             let drain = unsafe { *value } != 0;
+            if !drain {
+                RUNS.fetch_add(1, Ordering::Release);
+            }
             DRAINING.store(drain, Ordering::Release);
             i32::from(drain && FAIL_UPDATE.swap(false, Ordering::AcqRel))
         }
@@ -614,7 +692,21 @@ mod tests {
             graph_wait,
             ..API
         };
-        static PORT: GmioApi = GmioApi { wait, ..GMIO };
+        unsafe extern "C" fn count(
+            _: Handle,
+            _: *const c_char,
+            value: *mut c_char,
+            _: usize,
+        ) -> i32 {
+            // SAFETY: the caller supplies a zeroed four-byte frame count.
+            unsafe { *value = (RUNS.load(Ordering::Acquire) == 1) as c_char };
+            i32::from(FAIL_COUNT.swap(false, Ordering::AcqRel))
+        }
+        static PORT: GmioApi = GmioApi {
+            wait,
+            graph_read_rtp: count,
+            ..GMIO
+        };
         let fake = Fake::leak();
         let mut top = device(&GRAPH, fake, vec![port(false)]);
         top.gmio = &PORT;
@@ -622,19 +714,28 @@ mod tests {
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .unwrap();
 
+        let release_and_retry = |top: &mut XrtAieTopDevice| {
+            DMA.wait();
+            let start = Instant::now();
+            while let Err(error) = top.exec() {
+                assert!(start.elapsed().as_secs() < 10, "{error}");
+                std::thread::sleep(POLL);
+            }
+        };
         top.exec().unwrap();
+        top.finish().expect_err("frame count unavailable");
+        top.exec().expect_err("one old frame still in transit");
+        release_and_retry(&mut top);
+        for _ in 0..4 {
+            assert!(queue.pop_into(&mut [0; 5]));
+        }
         top.finish().expect_err("drain flag rejected");
         top.exec().expect("no drain was launched");
         top.finish().expect_err("drain wait failed");
         let err = top.exec().expect_err("drain still in flight");
         assert!(err.to_string().contains("frames"), "{err}");
 
-        DMA.wait();
-        let start = Instant::now();
-        while let Err(error) = top.exec() {
-            assert!(start.elapsed().as_secs() < 10, "{error}");
-            std::thread::sleep(POLL);
-        }
+        release_and_retry(&mut top);
         top.finish().expect("drained the retry");
         assert!(queue.is_empty());
         drop(top);
@@ -649,6 +750,8 @@ mod tests {
         let fake = Fake::leak();
         let queue = SharedMemoryQueue::create("aie_top_input", 4, 5).expect("queue");
         let mut top = device(&API, fake, vec![port(true)]);
+        top.kill().expect("no transfers to cancel");
+        assert!(top.is_finished().unwrap());
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         top.exec().expect("exec");

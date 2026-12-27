@@ -326,6 +326,14 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
   Input frames the graph did not read stay for the next invoke, so push
   only what it reads. After a successful run, the runtime waits for the
   transfer threads to release their buffers before closing the graph.
+- On an XRT device with GMIO, change stream bindings only between runs.
+  A cancellation before the transfer threads start permits a fresh run.
+  Cancelling after startup or losing a transfer thread stops the queues.
+  If the XRT launch or wait call for an ordinary run fails, the graph
+  may still use its original queues. In either case the device rejects new
+  stream bindings and launches. If only a frame count read failed, a
+  retry checks that count again and requires every reported frame to
+  have reached the original queue.
   If setting a drain flag fails, the host can retry immediately. Once the
   runtime asks XRT to launch the drain, a launch or wait error can leave
   transfers in flight. A retry on that device fails until every output has
