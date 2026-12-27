@@ -255,6 +255,7 @@ dependencies = [
  "frt-cosim",
  "frt-shm",
  "libc",
+ "nix",
  "quick-xml",
  "serde",
  "serde_json",

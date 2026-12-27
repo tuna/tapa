@@ -40,6 +40,10 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use frt_shm::SharedMemoryQueue;
+use nix::fcntl::{fcntl, OFlag, F_GETFL, F_SETFL};
+use nix::sys::signal::{SigSet, Signal};
+use nix::sys::stat::Mode;
+use nix::unistd::{mkfifo, setsid};
 use tapa_ir::aie::package::{HostStream as Plio, Manifest, GMIO_FRAMES_FILE, MANIFEST};
 
 use crate::device::{AieSimulation, Device, HostBuffer, StreamVisitor};
@@ -204,15 +208,8 @@ impl AieSimDevice {
         // The launcher reads its worker's session ID to forward signals.
         // If it reads before the worker calls setsid, the inherited session
         // must also belong to the simulator, never to the host.
-        let new_session = || {
-            // SAFETY: setsid takes no arguments and only affects this child.
-            if unsafe { libc::setsid() } < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        };
-        // SAFETY: setsid is async-signal-safe and the error only captures errno.
-        unsafe { command.pre_exec(new_session) };
+        // SAFETY: setsid is async-signal-safe. The error only captures errno.
+        unsafe { command.pre_exec(|| setsid().map(drop).map_err(Into::into)) };
         let child = command
             .arg("--pkg-dir=./Work")
             .arg(format!("--input-dir={}", dir.path().display()))
@@ -251,7 +248,10 @@ impl AieSimDevice {
 
     fn start_live(&self, dir: tempfile::TempDir, queues: Vec<SharedMemoryQueue>) -> Result<Run> {
         for (plio, gmio) in self.streams().filter(|(plio, _)| plio.input) {
-            make_fifo(&plio_file(dir.path(), plio, gmio))?;
+            let file = plio_file(dir.path(), plio, gmio);
+            let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes())
+                .map_err(|e| FrtError::AieSim(e.to_string()))?;
+            mkfifo(path.as_c_str(), Mode::S_IRUSR | Mode::S_IWUSR).map_err(std::io::Error::from)?;
         }
         let mut run = self.spawn(dir, Vec::new())?;
         for ((plio, gmio), queue) in self.streams().zip(queues) {
@@ -259,7 +259,8 @@ impl AieSimDevice {
             let exited = Arc::clone(&run.exited);
             let port = plio.clone();
             run.relays.start(&plio.name, move |stop| {
-                block_sigpipe();
+                // A closed simulator pipe must report EPIPE and leave the host running.
+                let _ = SigSet::from(Signal::SIGPIPE).thread_block();
                 if port.input {
                     relay_input(&file, &queue, &port, &exited)
                 } else {
@@ -473,28 +474,6 @@ impl Device for AieSimDevice {
     }
 }
 
-fn make_fifo(path: &Path) -> Result<()> {
-    let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|e| FrtError::AieSim(e.to_string()))?;
-    // SAFETY: `c_path` is a valid NUL-terminated path.
-    if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
-}
-
-/// A write to a pipe the simulator has closed must fail with `EPIPE`, not
-/// end the host program.
-fn block_sigpipe() {
-    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-    // SAFETY: libc initializes the set in place.
-    unsafe { libc::sigemptyset(set.as_mut_ptr()) };
-    // SAFETY: the initialized signal set stays in the same storage.
-    unsafe { libc::sigaddset(set.as_mut_ptr(), libc::SIGPIPE) };
-    // SAFETY: only this worker blocks SIGPIPE.
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut()) };
-}
-
 /// A host queue slot holds one `elem_t<T>`: the element's data, then its
 /// end-of-transmission flag byte, then any padding to the slot width. Both
 /// of the host's encodings put the flag right after the data, which for an
@@ -546,7 +525,7 @@ fn relay_input(
     let pipe = loop {
         match OpenOptions::new()
             .write(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(OFlag::O_NONBLOCK.bits())
             .open(file)
         {
             Ok(pipe) => break pipe,
@@ -559,23 +538,13 @@ fn relay_input(
             Err(e) => return Err(e.into()),
         }
     };
-    set_blocking(&pipe)?;
+    let flags = fcntl(&pipe, F_GETFL).map_err(std::io::Error::from)?;
+    let flags = OFlag::from_bits_retain(flags) - OFlag::O_NONBLOCK;
+    fcntl(&pipe, F_SETFL(flags)).map_err(std::io::Error::from)?;
     match plio::write_beats(pipe, plio, queue_words(queue, eot_offset(plio), exited)) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
-}
-
-fn set_blocking(file: &File) -> Result<()> {
-    use std::os::fd::AsRawFd;
-    let fd = file.as_raw_fd();
-    // SAFETY: `fd` is an open descriptor owned by `file`.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    // SAFETY: as above; only the status flags change.
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
 }
 
 /// Simulator output file -> host queue, until the simulator has exited and

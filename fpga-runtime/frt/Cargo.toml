@@ -19,6 +19,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 frt-cosim = { workspace = true }
 frt-shm = { workspace = true }
 libc = { workspace = true }
+nix = { version = "0.31", default-features = false, features = ["fs", "signal"] }
 quick-xml = { workspace = true }
 serde = { workspace = true }
 # XRT processes RTPs and drain aliases in the order stored in AIE_METADATA.
