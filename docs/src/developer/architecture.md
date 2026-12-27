@@ -112,11 +112,11 @@ DDR and LPDDR without an index.
 The planner resolves each bank once. Each port on the hard NoC takes a
 local NoC master unit, including bridges with no enabled channels. A
 fabric bank gets one shared placement vertex at its first enabled AXI
-channel. When codegen and XDC read a saved plan, `FloorplanResult::axi_routes`
-checks the direction of each AXI channel against its known child placement.
-All routed ports for one bank must agree on its terminal slot. XDC also
-checks the slot against the device table's fabric bank tags. Only codegen
-can check the set of channels enabled by the attached RTL.
+channel. RTL generation, XDC rendering and packaging call
+`FloorplanResult::axi_routes` to check AXI directions against known child
+placements. All routed ports for one bank must agree on its terminal
+slot. XDC also checks the slot against the device table's fabric bank
+tags. Only codegen can check the channels enabled by the attached RTL.
 
 Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Ring movers and their data and count

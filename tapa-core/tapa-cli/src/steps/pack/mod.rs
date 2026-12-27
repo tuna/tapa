@@ -102,7 +102,7 @@ pub(crate) fn run_from(
             path: work_io::path_in(&ctx.work_dir),
         });
     }
-    if state.floorplan.is_some() {
+    if let Some(plan) = &state.floorplan {
         // An overlay could change the cell names the placement constrains.
         if !args.custom_rtl.is_empty() {
             return Err(CliError::InvalidArg(
@@ -116,6 +116,7 @@ pub(crate) fn run_from(
             &path,
             "published floorplan constraints (rerun `tapa floorplan`)",
         )?;
+        plan.axi_routes().map_err(CliError::Floorplan)?;
     }
     match state.graph.target {
         Target::XilinxVitis => pack_vitis(args, ctx, &state),
@@ -333,12 +334,6 @@ mod tests {
         state
     }
 
-    fn activate_floorplan(work_dir: &Path) {
-        let mut state = work_io::load(work_dir).expect("load state");
-        state.floorplan = Some(crate::testutil::mock_floorplan_result("u280", (2, 3)));
-        work_io::store(work_dir, &state).expect("store floorplan");
-    }
-
     #[test]
     fn package_output_appends_only_a_missing_suffix() {
         for ext in ["xo", "zip"] {
@@ -494,41 +489,49 @@ mod tests {
     }
 
     #[test]
-    fn every_target_requires_the_active_floorplan_publication_marker() {
+    fn every_target_checks_the_published_floorplan_before_packaging() {
+        use tapa_ir::{
+            AxiChannel, AxiEndpoint, Coor, MemoryBank, PipelineRoute, PipelineScheme, RoutedChannel,
+        };
+
         for target in [Target::XilinxVitis, Target::XilinxHls, Target::XilinxSlash] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            write_state(dir.path(), target);
-            activate_floorplan(dir.path());
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path();
+            let mut state = write_state(work, target);
+            let mut plan = crate::testutil::mock_floorplan_result("u280", (2, 3));
+            plan.regions.insert("reader".into(), Coor::slot(0, 1));
+            // Read data must travel from the bank to the reader.
+            plan.routes.push(PipelineRoute {
+                channel: RoutedChannel::Axi {
+                    endpoint: AxiEndpoint {
+                        instance: "reader".into(),
+                        port: "data".into(),
+                        top_port: "mem".into(),
+                    },
+                    bank: MemoryBank::Hbm { index: 0 },
+                    channel: AxiChannel::ReadData,
+                },
+                route: vec![(0, 1), (0, 0)],
+                scheme: PipelineScheme::Double,
+                reg_regions: vec![],
+            });
+            state.floorplan = Some(plan);
+            work_io::store(work, &state).unwrap();
+            let pack = |args: &[&str]| run(&parse_pack(args), &ctx_at(work)).unwrap_err();
+            assert!(matches!(pack(&[]), CliError::MissingState { name, .. }
+                if name.contains("floorplan constraints")));
 
-            let error = run(&parse_pack(&[]), &ctx_at(dir.path()))
-                .expect_err("unpublished floorplan must not be packaged");
-
-            assert!(
-                matches!(error, CliError::MissingState { ref name, .. }
-                    if name.contains("floorplan constraints")),
-                "got {error}",
-            );
-        }
-    }
-
-    #[test]
-    fn every_target_rejects_custom_rtl_after_floorplanning() {
-        for target in [Target::XilinxVitis, Target::XilinxHls, Target::XilinxSlash] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            write_state(dir.path(), target);
-            activate_floorplan(dir.path());
             fs_err::write(
-                dir.path().join(crate::steps::floorplan::FLOORPLAN_XDC),
+                work.join(crate::steps::floorplan::FLOORPLAN_XDC),
                 "constraints",
             )
-            .expect("write marker");
-
-            let args = parse_pack(&["--custom-rtl", "replacement.v"]);
-            let error = run(&args, &ctx_at(dir.path()))
-                .expect_err("post-floorplan RTL mutation must be rejected");
-
-            assert!(matches!(error, CliError::InvalidArg(ref message)
-                if message.contains("--custom-rtl") && message.contains("after floorplanning")));
+            .unwrap();
+            assert!(
+                matches!(pack(&["--custom-rtl", "replacement.v"]), CliError::InvalidArg(message)
+                if message.contains("--custom-rtl") && message.contains("after floorplanning"))
+            );
+            assert!(matches!(pack(&[]), CliError::Floorplan(message)
+                if message.contains("reader") && message.contains("ReadData")));
         }
     }
 }
