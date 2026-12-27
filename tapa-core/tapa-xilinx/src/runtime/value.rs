@@ -15,15 +15,6 @@ pub struct ToolValue(Arc<[Part]>);
 enum Part {
     Literal(String),
     Path(Utf8PathBuf),
-    Member(Box<DirectoryMember>),
-}
-
-/// A relative file symlink can resolve outside the selected directory locally.
-/// Uploads follow symlinks and keep the name of the file inside the directory.
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryMember {
-    file: Utf8PathBuf,
-    dir: Utf8PathBuf,
 }
 
 impl ToolValue {
@@ -72,14 +63,14 @@ impl ToolValue {
         ]))
     }
 
-    /// Stage the containing directory while preserving the file a local tool sees.
+    /// Relocate the directory as a unit. The member can be a symlink to a
+    /// file outside that directory, beside unrelated hardware archives.
     pub(crate) fn prefixed_member(prefix: &str, dir: Utf8PathBuf, file: &Utf8Path) -> Self {
+        let name = file.file_name().expect("directory member");
         Self(Arc::new([
             Part::Literal(prefix.into()),
-            Part::Member(Box::new(DirectoryMember {
-                file: file.to_owned(),
-                dir,
-            })),
+            Part::Path(dir),
+            Part::Literal(format!("/{name}")),
         ]))
     }
 
@@ -87,29 +78,16 @@ impl ToolValue {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Utf8PathBuf> {
         self.0.iter().filter_map(|part| match part {
             Part::Path(path) => Some(path),
-            Part::Member(member) => Some(&member.dir),
             Part::Literal(_) => None,
         })
     }
 
     pub(crate) fn render(&self, resolve: impl Fn(&Utf8Path) -> String) -> String {
-        self.render_with(&resolve, |member| {
-            let name = member.file.file_name().expect("directory member");
-            format!("{}/{name}", resolve(&member.dir))
-        })
-    }
-
-    fn render_with(
-        &self,
-        resolve: impl Fn(&Utf8Path) -> String,
-        member: impl Fn(&DirectoryMember) -> String,
-    ) -> String {
         self.0
             .iter()
             .map(|part| match part {
                 Part::Literal(value) => Cow::Borrowed(value.as_str()),
                 Part::Path(path) => Cow::Owned(resolve(path)),
-                Part::Member(input) => Cow::Owned(member(input)),
             })
             .collect()
     }
@@ -118,8 +96,7 @@ impl ToolValue {
     /// relative to this process's cwd, exactly as the remote runner relocates
     /// it, never relative to the cwd the tool is started in.
     pub(crate) fn render_local(&self) -> String {
-        let resolve = |path: &Utf8Path| crate::util::absolutize(path).into_string();
-        self.render_with(resolve, |member| resolve(&member.file))
+        self.render(|path| crate::util::absolutize(path).into_string())
     }
 }
 
@@ -141,7 +118,6 @@ impl std::fmt::Display for ToolValue {
             match part {
                 Part::Literal(value) => f.write_str(value)?,
                 Part::Path(path) => f.write_str(path.as_str())?,
-                Part::Member(member) => f.write_str(member.file.as_str())?,
             }
         }
         Ok(())

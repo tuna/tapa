@@ -89,6 +89,7 @@ fn temp_root() -> (tempfile::TempDir, Utf8PathBuf) {
 #[test]
 fn aiecompiler_receives_the_selected_platform_directory() {
     use tapa_xilinx::tools::aie::{compile, AieCompileJob, AieDevice, AieTarget};
+    use tapa_xilinx::{MockToolRunner, ToolOutput};
 
     let (_temp, root) = temp_root();
     let platform = root.join("platforms/selected");
@@ -99,11 +100,27 @@ fn aiecompiler_receives_the_selected_platform_directory() {
     std::fs::write(platform.join("hw/board.xsa"), "hardware").unwrap();
     std::fs::write(root.join("platforms/unrelated"), "private").unwrap();
 
+    // Exercise a relative descriptor without changing the other tests' cwd.
+    let back: Utf8PathBuf = std::env::current_dir()
+        .unwrap()
+        .ancestors()
+        .skip(1)
+        .map(|_| "..")
+        .collect();
+    let xpfm = back.join(xpfm.strip_prefix("/").unwrap());
     let job = AieCompileJob::builder()
         .graph_dir(root.join("local work"))
         .target(AieTarget::Hw)
         .device(AieDevice::Platform(xpfm))
         .build();
+    let local = MockToolRunner::new();
+    local.push_ok("aiecompiler", ToolOutput::default());
+    compile(&local, &job).expect("local AI Engine command");
+    let selected = platform.canonicalize_utf8().unwrap().join("board.xpfm");
+    assert!(local.calls()[0]
+        .local_args()
+        .contains(&format!("--platform={selected}")));
+
     compile(&runner(&root), &job).expect("remote AI Engine build");
     assert_eq!(
         std::fs::read_to_string(job.graph_dir.join("libadf.a")).unwrap(),
