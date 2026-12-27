@@ -55,10 +55,17 @@ template <typename T, uint64_t Depth>
 inline constexpr queue_depth<T, Depth == kStreamInfiniteDepth> simulation{
     Depth};
 
+// Instantiate a visible payload definition even if a task only queries the
+// view. A forward declaration can still provide a width, as for ap_uint<W>.
+template <typename T, typename = void>
+inline constexpr bool valid_stream_element = std::is_object<T>::value;
+template <typename T>
+inline constexpr bool valid_stream_element<T, decltype(void(sizeof(T)))> =
+    sizeof(T) > 0;
+
 template <typename T>
 class basic_stream {
-  // Analysis needs the element width even when a task only names its view.
-  static_assert(sizeof(T) > 0, "a stream element must be a complete type");
+  static_assert(valid_stream_element<T>, "a stream element must be nonempty");
 
  public:
   const std::string& get_name() const { return get_queue().get_name(); }
@@ -92,6 +99,8 @@ class basic_stream {
 // lane and the shared ownership of the channels travel with the view.
 template <typename T>
 class basic_streams {
+  static_assert(valid_stream_element<T>, "a stream element must be nonempty");
+
  protected:
   basic_streams() = default;
   template <bool Infinite>

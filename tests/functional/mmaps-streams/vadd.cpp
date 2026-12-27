@@ -52,6 +52,13 @@ void VecAdd(tapa::mmaps<float, M> a, tapa::mmaps<float, M> b,
   static_assert(
       sizeof(a) >= sizeof(std::vector<tapa::mmap<float>>) + sizeof(uint64_t),
       "mmaps must include its region list and cursor");
+#if defined(__clang__)
+  // Ask without instantiating the element in the check itself.
+  using Packet = tapa::vec_t<float, 4>;
+  static_assert(
+      sizeof(tapa::istreams<Packet, M>) > 0 && __is_complete_type(Packet),
+      "array views must expose the element width to analysis");
+#endif
   using Port = tapa::istream<float>;
   static_assert(
       sizeof(a_q) >= sizeof(tapa::istreams<float, M>) + sizeof(uint64_t),
