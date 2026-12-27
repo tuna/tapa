@@ -655,7 +655,7 @@ class frame_port : virtual public basic_stream<T> {
           data_(std::move(other.data_)) {}
     ~frame() { release(); }
 
-    const T& operator[](int i) const { return locate(i); }
+    T operator[](int i) const { return locate(i); }
 
     void release() {
       if (auto* port = std::exchange(port_, nullptr)) {

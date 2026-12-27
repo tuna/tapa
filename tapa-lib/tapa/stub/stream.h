@@ -61,30 +61,22 @@ class iframes {
   class view {
    public:
     view(view&&) noexcept;
-    const T& operator[](int i) const;
+    ~view();
+    T operator[](int i) const;
     void release();
+
+   protected:
+    using address = T*;
+    address locate(int i) const;
+    static void store(address at, const T& value);
   };
   view acquire();
 };
 
 template <typename T, uint64_t N>
 class oframes {
-  static_assert(sizeof(T) > 0, "a stream element must be a complete type");
-
  public:
-  class view {
-   public:
-    view(view&&) noexcept;
-    class slot {
-     public:
-      slot() = default;
-      slot(const slot&) = default;
-      slot& operator=(const slot&) = delete;
-      const T& operator=(const T& value);
-    };
-    slot operator[](int i);
-    void release();
-  };
+  using view = internal::frame_output<T, typename iframes<T, N>::view, oframes>;
   view acquire();
 };
 

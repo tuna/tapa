@@ -318,7 +318,7 @@ takes (an upper task, or the top's own stream argument). See
 | Member | Description |
 |--------|-------------|
 | `acquire()` | Blocks until a whole frame has arrived (`iframes`) or a frame is free to fill (`oframes`), and returns a view of it. A port holds one view at a time. |
-| `view[i]` | Element `i`, `0 <= i < N`: a value of an `iframes` view; assignable only, `view[i] = x`, on an `oframes` view. A slot of an output frame the task does not write holds an unspecified value. |
+| `view[i]` | Element `i`, `0 <= i < N`: an `iframes` view returns `T` by value. An `oframes` view returns a write-only slot for `view[i] = x`. A slot of an output frame the task does not write holds an unspecified value. |
 | `view.release()` | Frees an input frame or publishes an output frame. Scope exit also releases the frame. In a detached producer, call `view.release()` explicitly so [software simulation](../howto/software-simulation.md) can cancel a blocked write. |
 
 A chained write such as `view[0] = view[1] = x` assigns `x` to both slots.

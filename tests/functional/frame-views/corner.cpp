@@ -1,3 +1,4 @@
+#include <type_traits>
 #include <utility>
 
 #include "corner.h"
@@ -24,6 +25,13 @@ void Turn(tapa::iframes<float, kFrame>& in, tapa::oframes<float, kFrame>& out,
     auto output = out.acquire();
     auto src = std::move(input);
     auto dst = std::move(output);
+    static_assert(!std::is_trivially_destructible<decltype(src)>::value &&
+                      !std::is_trivially_destructible<decltype(dst)>::value,
+                  "both views own their release at scope exit");
+    static_assert(std::is_same<decltype(src[0]), float>::value,
+                  "input frames return values on every target");
+    static_assert(!std::is_default_constructible<decltype(dst[0])>::value,
+                  "an output slot must belong to a frame");
     for (int r = 0; r < kEdge; ++r) {
       [[tapa::pipeline(1)]] for (int c = 0; c < kEdge; ++c) {
         dst[c * kEdge + r] = src[r * kEdge + c];

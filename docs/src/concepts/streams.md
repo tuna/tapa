@@ -271,6 +271,9 @@ Rules:
 - A port holds one view at a time. Release the frame before acquiring the
   next. Moving a view transfers responsibility for the release to the new
   view. A view cannot be copied.
+- Indexing an input view returns a value on every target. A saved value
+  remains valid after release. Indexing an output view selects a write-only
+  slot in that frame. Use the slot before releasing the view.
 - A frame port's stream carries no end-of-transmission token; loop over a
   frame count.
 - Frames on one port never overlap in time. In HLS the loop around an
