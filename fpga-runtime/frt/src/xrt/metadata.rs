@@ -289,10 +289,9 @@ mod tests {
         buf
     }
 
-    /// The runtime finds each runtime parameter's value by the argument
-    /// index `tapa synth` puts in its alias, and how to run the graph by
-    /// the graph's name (`tapa_xilinx::tools::aie::graph::rtp_name`). The
-    /// values are strings, as xclbinutil writes them.
+    /// The graph name selects its run mode. The first index of each
+    /// runtime parameter selects the argument even if the kernel and
+    /// input have different indices. xclbinutil quotes numeric values.
     #[test]
     fn the_aie_graph_and_its_runtime_parameters_come_from_aie_metadata() {
         let json = br#"{"aie_metadata": {
@@ -302,7 +301,7 @@ mod tests {
                 "iteration_memory_rows": ["0", "0"],
                 "iteration_memory_addresses": ["8196", "16388"]}},
             "RTPs": {
-                "rtp0": {"alias_name": "tapa_aie_forever.rtp_3_Scale_0_factor",
+                "rtp0": {"alias_name": "tapa_aie_forever.rtp_3_0_1",
                          "port_name": "tapa_aie_forever.k_Scale_0.in[1]",
                          "number_of_bytes": "4",
                          "ping_buffer_column": "24", "ping_buffer_row": "0",
@@ -328,7 +327,7 @@ mod tests {
                     (AieTile { column: 25, row: 0 }, 0x4004)
                 ],
                 rtps: vec![AieRtp {
-                    alias: "tapa_aie_forever.rtp_3_Scale_0_factor".into(),
+                    alias: "tapa_aie_forever.rtp_3_0_1".into(),
                     arg: 3,
                     bytes: 4,
                     tile: AieTile { column: 24, row: 0 },

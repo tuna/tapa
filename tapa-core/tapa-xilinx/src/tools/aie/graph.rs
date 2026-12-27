@@ -89,7 +89,6 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         counts: BTreeMap::new(),
         drain: false,
         kernels: Vec::with_capacity(partition.kernels.len()),
-        rtp_names: BTreeMap::new(),
         runtime_parameters: Vec::new(),
     };
     for (index, stream) in partition.streams.iter().enumerate() {
@@ -406,7 +405,7 @@ fn kernel_wrapper<'a>(
             } => match value {
                 ArgSource::Name(arg) => {
                     let ty = rtp_type(ctype, *width)?;
-                    let rtp = graph.scalar_name(&kernel.name, &name, arg)?;
+                    let rtp = graph.scalar_name(&kernel.name, arg, params.inputs)?;
                     invoke.push_str(params.parameter(rtp, Some(ty), &name));
                 }
                 ArgSource::Literal(value) => {
@@ -526,16 +525,14 @@ struct AdfGraph<'s> {
     counts: BTreeMap<&'s str, usize>,
     drain: bool,
     kernels: Vec<(&'s AieKernel, KernelPorts<'s>)>,
-    /// Ordinals 1 through this value are taken for each base (1 is the bare name).
-    rtp_names: BTreeMap<Box<str>, usize>,
     /// The simulation entry point writes each runtime parameter in graph order.
     runtime_parameters: Vec<ScalarArg>,
 }
 
 impl AdfGraph<'_> {
-    /// Name and record a scalar in declaration order. The leading index
-    /// identifies the host argument that supplies the value at runtime.
-    fn scalar_name(&mut self, kernel: &str, port: &str, arg: &str) -> Result<String> {
+    /// XRT reads the leading argument index. Kernel order and the ADF
+    /// input index distinguish every use, including repeated arguments.
+    fn scalar_name(&mut self, kernel: &str, arg: &str, input: usize) -> Result<String> {
         let Some(&index) = self.options.rtp_args.get(arg) else {
             return Err(XilinxError::AieGraph(format!(
                 "the AI Engine kernel `{kernel}` reads `{arg}`, which is not a scalar argument \
@@ -548,20 +545,7 @@ impl AdfGraph<'_> {
                 name: arg.to_owned(),
             });
         }
-        // Kernel and port names can both contain underscores. Keep the argument
-        // index intact when disambiguating, including an already taken suffix.
-        let mut name = format!("rtp_{index}_{kernel}_{port}");
-        let base_len = name.len();
-        while let Some(ordinal) = self.rtp_names.get_mut(&name[..base_len]) {
-            *ordinal += 1;
-            name.truncate(base_len);
-            let _ = write!(name, "_{ordinal}");
-            if !self.rtp_names.contains_key(name.as_str()) {
-                break;
-            }
-        }
-        self.rtp_names.insert(name.as_str().into(), 1);
-        Ok(name)
+        Ok(format!("rtp_{index}_{}_{input}", self.kernels.len()))
     }
 
     fn scalar_inputs(&self) -> impl Iterator<Item = (&str, &'static str)> {
@@ -885,7 +869,7 @@ mod tests {
             "adf::connect n_a_q(p_a_q.out[0], k_Fan_0.in[0]);",
             "adf::connect<adf::stream> n_fan_1(k_Fan_0.out[1], k_Join_0.in[1]);",
             "adf::fifo_depth(n_fan_1) = 32;",
-            "adf::connect<adf::parameter>(rtp_3_Join_0_n, adf::async(k_Join_0.in[2]));",
+            "adf::connect<adf::parameter>(rtp_3_1_2, adf::async(k_Join_0.in[2]));",
             "adf::connect<adf::stream> n_c_q(k_Join_0.out[0], p_c_q.in[0]);",
             "adf::location<adf::kernel>(k_Join_0) = adf::tile(10, 1);",
             "adf::stack_size(k_Join_0) = 1136;",
@@ -999,7 +983,7 @@ mod tests {
         ));
         assert!(graph.contains(
             "  std::ifstream rtp(\"rtp.txt\");\n  \
-             tapa_aie.update(tapa_aie.rtp_3_Join_0_n, tapa_scalar<uint64>(rtp));\n  \
+             tapa_aie.update(tapa_aie.rtp_3_1_2, tapa_scalar<uint64>(rtp));\n  \
              tapa_aie.run(1);\n  tapa_aie.end();"
         ));
         assert!(
@@ -1151,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_parameters_distinguish_kernel_and_port_name_boundaries() {
+    fn repeated_scalar_uses_have_distinct_adf_input_addresses() {
         let mut part = partition();
         part.kernels[0].name = "A".into();
         part.kernels[1].name = "A_B".into();
@@ -1161,8 +1145,11 @@ mod tests {
         }
         let sources = render_with_control(&part, Some(0), false);
         let graph = &sources.files["graph.cpp"];
-        for (suffix, input) in [("", "A.in[1]"), ("_2", "A.in[2]"), ("_3", "A_B.in[2]")] {
-            let name = format!("rtp_3_A_B_n{suffix}");
+        for (name, input) in [
+            ("rtp_3_0_1", "A.in[1]"),
+            ("rtp_3_0_2", "A.in[2]"),
+            ("rtp_3_1_2", "A_B.in[2]"),
+        ] {
             assert!(
                 graph.contains(&format!("({name}, adf::async(k_{input}));")),
                 "{graph}"

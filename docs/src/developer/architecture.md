@@ -1094,9 +1094,12 @@ For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
 The `value` of `AiePortKind::Scalar` keeps the argument resolved through
 the enclosing tasks. `ArgSource::Name` selects a top-level runtime
-parameter. `ArgSource::Literal` supplies the converted bits in the
-generated wrapper. The runtime writes `rtp.txt` in the order the
-simulator entry point reads host arguments.
+parameter. ADF names each use `rtp_<argument>_<kernel>_<input>`.
+XRT reads the argument index to select the value. The kernel's position
+in the partition and its ADF input index distinguish repeated uses of
+that argument. All three indices start at zero. The runtime writes
+`rtp.txt` in the order the simulator entry point reads host arguments.
+`ArgSource::Literal` supplies the converted bits in the generated wrapper.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. The compiler checks tile pins and
