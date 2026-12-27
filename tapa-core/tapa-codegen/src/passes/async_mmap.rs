@@ -440,7 +440,7 @@ impl Bridge {
                 direct
             };
             for port in channel_info(channel).ports {
-                let connection = if port.is_compact || ring {
+                let connection = if port.tie_off.is_none() || ring {
                     super::m_axi::slave_signal(
                         channel_prefix,
                         port,

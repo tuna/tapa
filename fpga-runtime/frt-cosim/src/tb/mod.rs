@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::verilog::{declaration_words, modules};
-use tapa_protocol::{AxiPort, HlsPins, PortDir};
+use tapa_protocol::{AxiPort, AxiWidth, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -144,8 +144,10 @@ impl<'src> Dut<'src> {
     /// on a 128-bit master. Trust only unambiguous whole-byte pins.
     fn axi_data_width(&self, bus: &str) -> Result<Option<u32>> {
         let mut width = None;
-        for suffix in ["_RDATA", "_WDATA"] {
-            let name = [bus, suffix].concat();
+        for port in
+            tapa_protocol::m_axi_ports().filter(|pin| matches!(pin.width_rule(), AxiWidth::Data))
+        {
+            let name = [bus, port.suffix].concat();
             let Some(pin) = self.pin_width(&name) else {
                 continue;
             };
@@ -768,7 +770,7 @@ struct MmapArg<'a> {
 /// Reads count ARLEN, writes retire on WLAST and both increment by
 /// SIZE. Burst-type pins and AWLEN are only useful for the waveform.
 fn simulated(pin: &AxiPort) -> bool {
-    pin.is_compact && !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST")
+    pin.tie_off.is_none() && !matches!(pin.suffix, "_AWLEN" | "_ARBURST" | "_AWBURST")
 }
 
 fn axi_signals() -> impl Iterator<Item = &'static AxiPort> {

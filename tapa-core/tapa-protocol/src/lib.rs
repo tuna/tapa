@@ -681,7 +681,7 @@ impl<'a> HlsPins<'a> {
                 && name.starts_with(M_AXI_PREFIX)
                 && name.rsplit_once('_').is_some_and(|(bus, field)| {
                     bus.len() >= M_AXI_PREFIX.len()
-                        && (m_axi_suffixes().any(|suffix| name.ends_with(suffix))
+                        && (m_axi_suffixes().any(|(suffix, _)| name.ends_with(suffix))
                             || field == "WID"
                             || field.strip_suffix("USER").and_then(m_axi_channel).is_some())
                         && declared(&sorted, bus, "_ARADDR", PortDir::Output)
@@ -1096,19 +1096,6 @@ pub const AXI_ID_WIDTH: u32 = 1;
 /// The value matches the `S_ACCEPT` default in `axi_crossbar.v`.
 pub const M_AXI_MAX_OUTSTANDING: u32 = 16;
 
-/// Extract the sub-port name from an M-AXI signal suffix:
-/// `_ARADDR` → `ADDR`, `_RDATA` → `DATA`, `_BRESP` → `RESP`.
-/// Unknown suffixes are returned with channel prefixes and leading
-/// underscores stripped.
-#[must_use]
-pub fn axi_subport_from_suffix(suffix: &str) -> &str {
-    let s = suffix.trim_start_matches('_');
-    M_AXI_CHANNELS
-        .iter()
-        .find_map(|channel| s.strip_prefix(channel.name))
-        .unwrap_or(s)
-}
-
 /// Port direction as seen by the emitting module: `"output"` means the
 /// emitting module drives the signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1132,7 +1119,8 @@ pub enum AxiWidth {
 pub struct AxiPort {
     pub suffix: &'static str,
     pub direction: PortDir,
-    pub is_compact: bool,
+    /// Constant driven on a full master when the compact fabric omits this pin.
+    pub tie_off: Option<&'static str>,
     width: AxiWidth,
 }
 
@@ -1169,7 +1157,7 @@ pub struct AxiChannelInfo {
 
 impl AxiChannelInfo {
     pub fn compact_ports(&self) -> impl Iterator<Item = &AxiPort> {
-        self.ports.iter().filter(|port| port.is_compact)
+        self.ports.iter().filter(|port| port.tie_off.is_none())
     }
 
     /// Total compact channel width including VALID and READY. The sum can
@@ -1183,7 +1171,7 @@ impl AxiChannelInfo {
 }
 
 macro_rules! channel {
-    ($channel:literal, $fifo:literal, $extra:literal, $(($name:ident, $direction:ident, $width:expr, $compact:literal)),+ $(,)?) => {
+    ($channel:literal, $fifo:literal, $extra:literal, $(($name:ident, $direction:ident, $width:expr, $default:expr)),+ $(,)?) => {
         AxiChannelInfo {
             name: $channel,
             fifo: $fifo,
@@ -1194,7 +1182,7 @@ macro_rules! channel {
                 suffix: concat!("_", $channel, stringify!($name)),
                 direction: PortDir::$direction,
                 width: $width,
-                is_compact: $compact,
+                tie_off: $default,
             }),+],
         }
     };
@@ -1206,17 +1194,17 @@ macro_rules! address_channel {
             $channel,
             $fifo,
             "offset",
-            (ADDR, Output, AxiWidth::Address, true),
-            (BURST, Output, AxiWidth::Fixed(2), true),
-            (CACHE, Output, AxiWidth::Fixed(4), false),
-            (ID, Output, AxiWidth::Id, true),
-            (LEN, Output, AxiWidth::Fixed(8), true),
-            (LOCK, Output, AxiWidth::Fixed(1), false),
-            (PROT, Output, AxiWidth::Fixed(3), false),
-            (QOS, Output, AxiWidth::Fixed(4), false),
-            (READY, Input, AxiWidth::Fixed(1), true),
-            (SIZE, Output, AxiWidth::Fixed(3), true),
-            (VALID, Output, AxiWidth::Fixed(1), true),
+            (ADDR, Output, AxiWidth::Address, None),
+            (BURST, Output, AxiWidth::Fixed(2), None),
+            (CACHE, Output, AxiWidth::Fixed(4), Some("4'b0011")),
+            (ID, Output, AxiWidth::Id, None),
+            (LEN, Output, AxiWidth::Fixed(8), None),
+            (LOCK, Output, AxiWidth::Fixed(1), Some("1'b0")),
+            (PROT, Output, AxiWidth::Fixed(3), Some("3'b000")),
+            (QOS, Output, AxiWidth::Fixed(4), Some("4'b0000")),
+            (READY, Input, AxiWidth::Fixed(1), None),
+            (SIZE, Output, AxiWidth::Fixed(3), None),
+            (VALID, Output, AxiWidth::Fixed(1), None),
         )
     };
 }
@@ -1228,31 +1216,31 @@ pub const AXI_B: AxiChannelInfo = channel!(
     "B",
     "write_resp",
     "peek",
-    (ID, Input, AxiWidth::Id, true),
-    (READY, Output, AxiWidth::Fixed(1), true),
-    (RESP, Input, AxiWidth::Fixed(2), true),
-    (VALID, Input, AxiWidth::Fixed(1), true),
+    (ID, Input, AxiWidth::Id, None),
+    (READY, Output, AxiWidth::Fixed(1), None),
+    (RESP, Input, AxiWidth::Fixed(2), None),
+    (VALID, Input, AxiWidth::Fixed(1), None),
 );
 pub const AXI_R: AxiChannelInfo = channel!(
     "R",
     "read_data",
     "peek",
-    (DATA, Input, AxiWidth::Data, true),
-    (ID, Input, AxiWidth::Id, true),
-    (LAST, Input, AxiWidth::Fixed(1), true),
-    (READY, Output, AxiWidth::Fixed(1), true),
-    (RESP, Input, AxiWidth::Fixed(2), true),
-    (VALID, Input, AxiWidth::Fixed(1), true),
+    (DATA, Input, AxiWidth::Data, None),
+    (ID, Input, AxiWidth::Id, None),
+    (LAST, Input, AxiWidth::Fixed(1), None),
+    (READY, Output, AxiWidth::Fixed(1), None),
+    (RESP, Input, AxiWidth::Fixed(2), None),
+    (VALID, Input, AxiWidth::Fixed(1), None),
 );
 pub const AXI_W: AxiChannelInfo = channel!(
     "W",
     "write_data",
     "peek",
-    (DATA, Output, AxiWidth::Data, true),
-    (LAST, Output, AxiWidth::Fixed(1), true),
-    (READY, Input, AxiWidth::Fixed(1), true),
-    (STRB, Output, AxiWidth::Strobe, true),
-    (VALID, Output, AxiWidth::Fixed(1), true),
+    (DATA, Output, AxiWidth::Data, None),
+    (LAST, Output, AxiWidth::Fixed(1), None),
+    (READY, Input, AxiWidth::Fixed(1), None),
+    (STRB, Output, AxiWidth::Strobe, None),
+    (VALID, Output, AxiWidth::Fixed(1), None),
 );
 
 /// Emitted channels and sub-ports in canonical order.
@@ -1272,14 +1260,19 @@ pub fn m_axi_ports() -> impl Iterator<Item = &'static AxiPort> {
 
 /// Compact fabric ports in emission order, excluding optional attributes.
 pub fn m_axi_compact_ports() -> impl Iterator<Item = &'static AxiPort> {
-    m_axi_ports().filter(|port| port.is_compact)
+    M_AXI_CHANNELS
+        .iter()
+        .flat_map(AxiChannelInfo::compact_ports)
 }
 
-/// Full recognition vocabulary, including attributes the fabric never emits.
-pub fn m_axi_suffixes() -> impl Iterator<Item = &'static str> {
+/// Every recognized suffix and its width rule. Only external RTL supplies REGION.
+pub fn m_axi_suffixes() -> impl Iterator<Item = (&'static str, AxiWidth)> {
+    let region = M_AXI_RECOGNITION_ONLY_SUFFIXES
+        .iter()
+        .map(|&suffix| (suffix, AxiWidth::Fixed(4)));
     m_axi_ports()
-        .map(|port| port.suffix)
-        .chain(M_AXI_RECOGNITION_ONLY_SUFFIXES.iter().copied())
+        .map(|pin| (pin.suffix, pin.width))
+        .chain(region)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────

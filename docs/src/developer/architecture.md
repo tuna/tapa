@@ -425,6 +425,13 @@ address before the base offset is added. An implicit master introduced
 by a child binding keeps its public name even when the original shell
 omits it.
 
+Each AXI pin in `tapa-protocol` carries its width rule and an optional
+`tie_off` value. A pin without a tie-off travels through the compact
+fabric. The full master drives the catalog defaults on the other pins.
+The packer gets each recognized suffix and its width rule together from
+`m_axi_suffixes()`. The packer and simulators use the `Data` rule to
+identify data pins.
+
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low
 bits. The same order applies to thread counts, region widths, base

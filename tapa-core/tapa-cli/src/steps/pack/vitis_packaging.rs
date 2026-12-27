@@ -17,7 +17,7 @@ use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, WorkSta
 use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
-use tapa_protocol::{axi_subport_from_suffix, m_axi_suffixes, M_AXI_PREFIX};
+use tapa_protocol::{m_axi_suffixes, AxiWidth, M_AXI_PREFIX};
 use tapa_xilinx::{
     normalize_hls_report_text, pack_ip, pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs,
     KernelXmlPort, PackageXoInputs, PackagedIp, PortCategory, ToolRunner,
@@ -329,7 +329,7 @@ fn stage_master_aliases(
     }
     let rtl = module
         .with_port_aliases(|pin| {
-            let (base, suffix) = master_pin(pin)?;
+            let (base, suffix, _) = master_pin(pin)?;
             let alias = aliases.get(base)?;
             Some(format!("{M_AXI_PREFIX}{alias}{suffix}"))
         })
@@ -415,9 +415,9 @@ fn project_rtl_ports(
     Ok((module, ports))
 }
 
-fn master_pin(name: &str) -> Option<(&str, &'static str)> {
+fn master_pin(name: &str) -> Option<(&str, &'static str, AxiWidth)> {
     let rest = identifier(name).strip_prefix(M_AXI_PREFIX)?;
-    m_axi_suffixes().find_map(|suffix| Some((rest.strip_suffix(suffix)?, suffix)))
+    m_axi_suffixes().find_map(|(suffix, width)| Some((rest.strip_suffix(suffix)?, suffix, width)))
 }
 
 /// The M-AXI ports the top RTL declares, by base name, each with the width
@@ -433,7 +433,7 @@ fn master_widths<'a>(
     let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
     let mut out = BTreeMap::new();
     for port in &module.ports {
-        let Some((base, suffix)) = master_pin(&port.name) else {
+        let Some((base, _, rule)) = master_pin(&port.name) else {
             // Keep the existing drift diagnostic scoped to ordinary identifiers.
             if !port.name.starts_with(M_AXI_PREFIX) {
                 continue;
@@ -454,7 +454,7 @@ fn master_widths<'a>(
             )));
         };
         let width = out.entry(base).or_insert(None);
-        if axi_subport_from_suffix(suffix) != "DATA" {
+        if !matches!(rule, AxiWidth::Data) {
             continue;
         }
         tapa_codegen::m_axi::merge_data_width(width, module, port).map_err(|conflict| {

@@ -18,19 +18,6 @@ use super::{child_memory_interface, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::{Connections, MMapConnection};
 
-/// Keep the address attributes in the order emitted on the crossbar.
-/// The external master drives these same suffixes with HLS defaults.
-const AXI_ATTRIBUTES: [(&str, &str); 8] = [
-    ("_AWLOCK", "1'b0"),
-    ("_AWCACHE", "4'b0011"),
-    ("_AWPROT", "3'b000"),
-    ("_AWQOS", "4'b0000"),
-    ("_ARLOCK", "1'b0"),
-    ("_ARCACHE", "4'b0011"),
-    ("_ARPROT", "3'b000"),
-    ("_ARQOS", "4'b0000"),
-];
-
 /// One slot per compact protocol pin, in emission order, including
 /// missing declarations. A longer bundle name cannot fill a shorter one's slot.
 pub(crate) fn declared_axi<'m, 'a>(
@@ -257,20 +244,19 @@ fn crossbar_side(
     };
     let count = names.len();
     let args = &mut core.ports;
-    for (suffix, value) in AXI_ATTRIBUTES {
-        let tie = if master {
-            Expr::lit("")
-        } else {
-            replicate(count, value)
+    for port in m_axi_ports() {
+        let value = match port.tie_off {
+            Some(_) if master => Expr::lit(""),
+            Some(value) => replicate(count, value),
+            None => {
+                let mut fields = Vec::with_capacity(count);
+                for name in names {
+                    fields.push(Expr::ident(signal(name.as_ref(), port)?));
+                }
+                packed(fields)
+            }
         };
-        args.push(PortArg::new(pin(suffix), tie));
-    }
-    for port in m_axi_compact_ports() {
-        let mut fields = Vec::with_capacity(count);
-        for name in names {
-            fields.push(Expr::ident(signal(name.as_ref(), port)?));
-        }
-        args.push(PortArg::new(pin(port.suffix), packed(fields)));
+        args.push(PortArg::new(pin(port.suffix), value));
     }
     // USER follows the payload. Tie inputs low and leave outputs open.
     for channel in super::async_mmap::fifo_channels() {
@@ -337,9 +323,10 @@ pub(super) fn add_m_axi_and_crossbars(
             for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width) {
                 module.require_port(pin)?;
             }
-            // Optional outputs are absent from the compact child interface.
-            for (suffix, value) in AXI_ATTRIBUTES {
-                module.drive(master_pin(port, suffix), Expr::lit(value));
+            for pin in m_axi_ports() {
+                if let Some(value) = pin.tie_off {
+                    module.drive(master_pin(port, pin.suffix), Expr::lit(value));
+                }
             }
         }
         if conn.needs_crossbar() {
