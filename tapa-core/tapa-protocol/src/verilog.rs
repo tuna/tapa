@@ -82,8 +82,10 @@ fn expression<'a>(
     let mut pending: [Option<(i32, Op)>; 2] = [None; 2];
     'atom: loop {
         let _ = words.next_if_eq(&"+");
-        if words.next_if_eq(&"(").is_some() {
-            groups.push(pending);
+        let clog2 = words.next_if_eq(&"$clog2").is_some();
+        if clog2 || words.peek() == Some(&"(") {
+            words.next_if_eq(&"(")?;
+            groups.push((pending, clog2));
             pending = [None; 2];
             continue;
         }
@@ -108,7 +110,7 @@ fn expression<'a>(
                 }
                 lookup(name)?
             } else {
-                hexadecimal(word, words, signed)?
+                based(word, words, signed)?
             })
         };
         loop {
@@ -126,10 +128,13 @@ fn expression<'a>(
                     continue 'atom;
                 }
             }
-            let Some(outer) = groups.pop() else {
+            let Some((outer, clog2)) = groups.pop() else {
                 return Some(value);
             };
             words.next_if_eq(&")")?;
+            if clog2 {
+                value = u64::from(u32::try_from(value).ok()?.saturating_sub(1).bit_width());
+            }
             pending = outer;
         }
     }
@@ -371,12 +376,8 @@ fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> O
     fits(value, width, sign.unwrap_or(signed))
 }
 
-/// HLS may split a hexadecimal literal across several tokens.
-fn hexadecimal<'a>(
-    word: &str,
-    rest: &mut impl Iterator<Item = &'a str>,
-    signed: bool,
-) -> Option<u32> {
+/// A based literal can be split across tokens. Unknown digits cannot supply a width.
+fn based<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, signed: bool) -> Option<u32> {
     let (size, base) = match word.split_once('\'') {
         Some(pair) => pair,
         None => (word, rest.next()?.strip_prefix('\'')?),
@@ -387,9 +388,19 @@ fn hexadecimal<'a>(
         digits(size).parse().ok()?
     };
     let unsigned = base.strip_prefix(['s', 'S']).unwrap_or(base);
-    let hex = unsigned.strip_prefix(['h', 'H'])?;
-    let hex = if hex.is_empty() { rest.next()? } else { hex };
-    let value = u32::from_str_radix(&digits(hex), 16).ok()?;
+    let radix = match unsigned.as_bytes().first()?.to_ascii_lowercase() {
+        b'h' => 16,
+        b'd' => 10,
+        b'o' => 8,
+        b'b' => 2,
+        _ => return None,
+    };
+    let body = if unsigned.len() == 1 {
+        rest.next()?
+    } else {
+        &unsigned[1..]
+    };
+    let value = u32::from_str_radix(&digits(body), radix).ok()?;
     fits(value, width, unsigned != base || signed)
 }
 

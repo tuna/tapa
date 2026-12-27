@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], Some(128));
 
-        let unknown = VerilogModule::parse(&source.replace("2*64", "$clog2(256)*16")).unwrap();
+        let unknown = VerilogModule::parse(&source.replace("2*64", "$bits(int)*4")).unwrap();
         let error = master_widths(&unknown, path, []).unwrap_err();
         assert!(error.to_string().contains("m_axi_a_WDATA"), "{error}");
 

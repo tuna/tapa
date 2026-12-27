@@ -1149,9 +1149,9 @@ A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional
 generate or a procedural block has its own scope. The reader checks the
 whole initializer and its storage. It accepts decimal arithmetic with
-at most one hexadecimal literal. For example, `8'h1_c`, `8'h10 + 1_2`
-and `8'h10 + 3 * 4` select byte 28. A displacement such as `_12` names
-an identifier and leaves the address unresolved.
+at most one literal with an explicit base. For example, `8'h1_c`,
+`8'h10 + 1_2` and `8'h10 + 3 * 4` select byte 28. A displacement such as
+`_12` names an identifier and leaves the address unresolved.
 
 A selected slave with an unresolved or conflicting low word fails
 before HLS alias recovery. The address is unresolved if a new declaration
@@ -1174,11 +1174,13 @@ Packages with `kernel.xml` use the bus width in that file. A port's
 reject a resolved data width of zero for a memory or stream argument.
 
 For bounds, defaults and addresses, the reader evaluates parentheses,
-unary plus, products, integer divisions, sums and differences. Arithmetic
-operands and intermediate results must fit the nonnegative range of a
-signed 32-bit integer. Each bound can use one parameter or hexadecimal
-literal. The other operands are unsized decimal numbers, so each binary
-operation has at least 32 bits.
+unary plus, `$clog2`, products, integer divisions, sums and differences.
+For example, `$clog2(8'd129)` is 8. Operands and intermediate results
+must fit the nonnegative range of a signed 32-bit integer. Each
+expression allows one parameter reference or one literal with an
+explicit base (binary, octal, decimal or hex).
+The other operands are unsized decimal numbers, so each binary operation
+has at least 32 bits. Register addresses allow no parameter references.
 
 HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 64 + 64`, the compiler and simulators recognize

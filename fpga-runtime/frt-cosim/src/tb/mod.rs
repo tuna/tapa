@@ -1018,6 +1018,8 @@ mod tests {
             (Mode::Hls, "DATA_BITS-1:0", 16),
             (Mode::Hls, "CUSTOM_WIDTH - 1:0", 16),
             (Mode::Hls, "8'h10*8 - 1:0", 16),
+            (Mode::Hls, "$clog2(8'd129)*16 - 1:0", 16),
+            (Mode::Hls, "8'o20*8 - 1:0", 16),
             (Mode::Hls, r"\8'h10 - 1:0", 8),
             (Mode::Hls, r"BASE:\127 ", 16),
             (Mode::Hls, "0:1][63:0", 16),
@@ -1054,7 +1056,7 @@ mod tests {
         assert_eq!(lanes("output [1:0][63:0] m_axi_src_WDATA;").unwrap(), 16);
         for (pins, needle) in [
             (
-                "parameter BUS=$clog2(256)*16; input [BUS-1:0] m_axi_src_RDATA; output [127:0] m_axi_src_WDATA;",
+                "parameter BUS=$bits(int)*4; input [BUS-1:0] m_axi_src_RDATA; output [127:0] m_axi_src_WDATA;",
                 "m_axi_src_RDATA",
             ),
             (

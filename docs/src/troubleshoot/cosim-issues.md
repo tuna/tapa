@@ -102,11 +102,11 @@ offsets, check that the archive contains the top and its matching slave.
 
 For an HLS ZIP, check the named pin on the top module. Use a packed range
 such as `[2*64-1:0]` or `[DATA_BITS-1:0]` with `parameter DATA_BITS = 128`.
-Check that the default fits its declared type. Replace calls such as
-`$clog2(256)` in bounds with their known values. If the reader reports
-conflicting widths, check that `RDATA` and `WDATA` on the same
-bus agree. The graph's element width can differ from the physical bus
-width, so it cannot resolve a conflict.
+Check that the default fits its declared type. The reader understands
+`$clog2`. Replace calls such as `$bits(int)` in bounds with their known
+values. If the reader reports conflicting widths, check that `RDATA` and
+`WDATA` agree on the same bus. The graph's element width can differ
+from the physical bus width, so it cannot resolve a conflict.
 
 ---
 

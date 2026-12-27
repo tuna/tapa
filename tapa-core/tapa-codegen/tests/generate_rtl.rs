@@ -1707,6 +1707,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
         reader.replace("[127:0]", "[128 - 1:0]"),
         reader.replace("[127:0]", "[(1_28 /* bus */ - 1):0]"),
         reader.replace("[127:0]", "[2*64-1:0]"),
+        reader.replace("[127:0]", "[$clog2(9'b1_0000_0000)*16-1:0]"),
         reader,
     ] {
         let state = direct_axi_state_with(96, &child);
@@ -1724,7 +1725,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     for plan in [None, Some(direct_axi_plan(Vec::new()))] {
         let opaque = reader_module(128).replace(
             "[127:0] m_axi_data_WDATA",
-            "[$clog2(256)*16-1:0] m_axi_data_WDATA",
+            "[$bits(int)*4-1:0] m_axi_data_WDATA",
         );
         reject(
             &direct_axi_state_with(96, &opaque),
