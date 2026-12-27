@@ -1056,8 +1056,7 @@ XRT checks that the controller can reach every runtime parameter and
 iteration count before the first successful graph launch. Later launches
 reuse the same tile assignment and program the current scalar values.
 
-The DUT port scanner and Verilator's combinational assignment pass share
-Verilog token boundaries. `state$end` is one identifier. Escaped names
+The DUT port scanner treats `state$end` as one identifier. Escaped names
 extend to the next whitespace, even across `//` or `/*`. When matching
 modules, instances and registers, the scanner skips macro definitions,
 including continued lines and register comments inside them. It does
@@ -1103,9 +1102,11 @@ write at `0x100` to the start register at zero. Ring requests also check
 the offset against the active channel before each transfer. A narrow
 read port can serve a low counter even when writes need more bits.
 
-Verilator stages a private copy of each input before changing assignments
-or replacing protected IP. Reusing a simulation directory replaces any
-existing links at those input paths and leaves their targets untouched.
+Verilator stages a private copy of each input before replacing protected
+IP. Reusing a simulation directory replaces any existing links at those
+input paths and leaves their targets untouched. FRT preserves the
+original assignments and comparisons. Verilator handles nonblocking
+assignments in combinational processes when it compiles the RTL.
 The testbench starts with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the
 members declared by its generated header before compiling the testbench.

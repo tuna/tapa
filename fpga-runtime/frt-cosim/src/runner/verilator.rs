@@ -2,10 +2,9 @@ use super::{simulator, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{rtl_code, rtl_tokens, verilator};
+use crate::tb::{rtl_code, verilator};
 use askama::Template;
 use regex_lite::Regex;
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,8 +87,8 @@ impl SimRunner for VerilatorRunner {
         std::fs::create_dir_all(&rtl_dir)?;
         for f in spec.verilog_files.iter().chain(spec.tcl_files.iter()) {
             if let Some(fname) = f.file_name() {
-                // IP replacement and assignment rewrites need a private inode
-                // even when an old work directory links back to the input.
+                // Isolate IP replacement from the input, even when an old
+                // work directory links back to the original file.
                 // Avoid copy_file_range, which can expose zeroed RTL on ZFS.
                 let source = std::fs::metadata(f)?;
                 if !source.is_file() {
@@ -222,8 +221,9 @@ fn num_cpus_str() -> String {
     std::thread::available_parallelism().map_or_else(|_| "4".into(), |n| n.to_string())
 }
 
-/// Inspect each staged source once. Finish rewriting the original files
-/// before adding models so a protected stub cannot overwrite its replacement.
+/// Find all required and available implementations before adding IP models.
+/// Let Verilator classify nonblocking assignments. A comparison in a case
+/// item can have the same spelling as a procedural assignment.
 fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
     static IP: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^\s*(\w+_ip)\s+\w+\s*\(").unwrap());
@@ -242,14 +242,9 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
                 implemented.insert(name.to_owned());
             }
         }
-        let code = std::cell::LazyCell::new(|| rtl_code(&content));
         if content.contains("_ip") {
+            let code = rtl_code(&content);
             required.extend(IP.captures_iter(&code).map(|caps| caps[1].to_owned()));
-        }
-        if content.contains("always @(*)") && content.contains("<=") {
-            if let Cow::Owned(fixed) = rewrite_combinational_nba(&content, &code) {
-                std::fs::write(path, fixed)?;
-            }
         }
     }
 
@@ -263,64 +258,6 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Verilator converts non-blocking assignments inside combinational
-/// `always @(*)` blocks to blocking ones. Apply that conversion explicitly.
-fn rewrite_combinational_nba<'a>(content: &'a str, code: &str) -> Cow<'a, str> {
-    // Match plain assignments immediately after a statement boundary. A line
-    // break alone can also occur inside a comparison or a larger expression.
-    static NBA: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*\w+[ \t]*(<=)[^\n;]*;").unwrap());
-
-    let mut matches = NBA.capture_locations();
-    let mut result = None;
-    let mut copied = 0;
-    // Depth zero means a single statement or a 'begin' still to come.
-    let mut depth = None;
-    let mut parentheses = 0usize;
-    let mut tokens = rtl_tokens(code);
-    while let Some((word, mut tail)) = tokens.next() {
-        match (word, depth) {
-            ("always", _) => {
-                depth = None;
-                let Some(body) = tail
-                    .trim_start_matches(|c: char| c != '\n' && c.is_whitespace())
-                    .strip_prefix("@(*)")
-                else {
-                    continue;
-                };
-                tail = body;
-                tokens = rtl_tokens(body);
-                depth = Some(0);
-                parentheses = 0;
-            }
-            (_, None) => continue,
-            ("(", _) => parentheses += 1,
-            (")", _) => parentheses = parentheses.saturating_sub(1),
-            ("begin", Some(level)) => depth = Some(level + 1),
-            ("end", Some(level)) if level > 1 => depth = Some(level - 1),
-            ("end", _) => depth = None,
-            (";", Some(0)) if parentheses == 0 => depth = None,
-            (";" | "endcase" | "else", _) => {}
-            _ => continue,
-        }
-        if depth.is_none() || parentheses != 0 {
-            continue;
-        }
-        if let Some(stmt) = NBA.captures_read(&mut matches, tail) {
-            if word == "always" || stmt.as_str().contains('\n') {
-                let operator = code.len() - tail.len() + matches.get(1).unwrap().0;
-                let out = result.get_or_insert_with(|| String::with_capacity(content.len()));
-                out.push_str(&content[copied..operator]);
-                copied = operator + 1;
-            }
-        }
-    }
-    result.map_or(Cow::Borrowed(content), |mut out| {
-        out.push_str(&content[copied..]);
-        Cow::Owned(out)
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,114 +426,25 @@ fn warn_if_unmodeled_fp_ip(ip_module: &str) {
 mod tests {
     use super::*;
 
-    /// Only the combinational block should change. In particular the next
-    /// clocked assignment must still be nonblocking.
-    fn check_block(combinational: &str, rewritten: &str) {
-        let module = |block: &str| {
-            format!(
-                "module m;
-{block}
-always @(posedge clk) begin
-    q <= d;
-end
-endmodule
-"
-            )
-        };
-        let src = module(combinational);
-        assert_eq!(
-            rewrite_combinational_nba(&src, &rtl_code(&src)),
-            module(rewritten)
-        );
-    }
-
     #[test]
-    fn nba_rewrite_stays_inside_combinational_block() {
-        let block = "always @(*) begin
-    a <= b;
-end";
-        check_block(block, &block.replace("a <= b;", "a = b;"));
-    }
-
-    /// A keyword within a pin name must not open or close a block. Both
-    /// underscores and dollar signs are ordinary identifier characters.
-    #[test]
-    fn nba_rewrite_ignores_begin_inside_identifiers() {
-        let block = "always @(*) begin
-    state_begin <= state$end;
-    done <= next;
-end";
-        check_block(block, &block.replace(" <= ", " = "));
-    }
-
-    /// The `end` inside `endcase` must not close the block early:
-    /// statements after the case would silently keep their NBAs.
-    #[test]
-    fn nba_rewrite_survives_endcase() {
-        let src = "\
-module m;
+    fn staging_preserves_comparisons_and_nonblocking_assignments() {
+        let original = "module Probe(input wire clk, first, a, b, output reg d, q, ready);
 always @(*) begin
-    case (s)
-        1'b0: x <= a;
+    case (1'b1)
+        first: d = a;
+        a <= b: d = b;
+        default: d = a;
     endcase
-    y <= b;
 end
+always @(*) ready <= first;
+always @(posedge clk) q <= d;
 endmodule
 ";
-        assert_eq!(
-            rewrite_combinational_nba(src, &rtl_code(src)),
-            src.replace("y <= b;", "y = b;")
-        );
-    }
-
-    /// Keywords in comments must not perturb the depth either way.
-    #[test]
-    fn nba_rewrite_ignores_keywords_in_comments() {
-        let block = r#"always @(*) begin
-    // end of the hot path
-    /* begin
-    x <= q;
-    */
-    $display("begin");
-    a <= b; /* begin */
-end"#;
-        check_block(block, &block.replace("a <= b;", "a = b;"));
-    }
-
-    #[test]
-    fn nba_rewrite_preserves_comparisons_in_nested_conditions() {
-        let src = "\
-always @(*)
-begin
-    if (enable) begin
-        if (
-            a <= b) result <= c;
-        else
-            result <= (a <= b) ? c : d;
-    end
-    flag =
-        a <= b;
-    valid <= enable;
-end
-";
-        assert_eq!(
-            rewrite_combinational_nba(src, &rtl_code(src)),
-            src.replace("result <= (", "result = (")
-                .replace("valid <=", "valid =")
-        );
-    }
-
-    /// A single-line `always @(*) a <= b;` must be rewritten on that line,
-    /// and the rewrite must not leak one line past it into sequential logic.
-    #[test]
-    fn nba_rewrite_single_line_form_does_not_leak() {
-        check_block("always @(*) a <= b;", "always @(*) a = b;");
-    }
-
-    /// The statement-on-next-line form rewrites exactly that statement.
-    #[test]
-    fn nba_rewrite_next_line_form_stops_after_the_statement() {
-        check_block("always @(*)\n    a <= b;", "always @(*)\n    a = b;");
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Probe.v");
+        std::fs::write(&path, original).unwrap();
+        prepare_rtl(tmp.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 
     #[test]
@@ -785,7 +633,7 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
         assert!(model.contains("import \"DPI-C\" function int unsigned fp32_add"));
 
         // An earlier simulation can leave an alias of a protected input.
-        // Rewriting its NBA and replacing the stub must leave the source intact.
+        // Replacing the stub must leave the source intact.
         let original = "`pragma protect\nalways @(*) begin\n    x <= a;\nend\n";
         let stub = tmp.path().join(name);
         std::fs::write(&stub, original).unwrap();

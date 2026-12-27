@@ -77,8 +77,7 @@ fn comment_or_string(word: &str) -> bool {
     word.len() > 1 && word.starts_with(['/', '"'])
 }
 
-/// Hide comments and string literals while keeping byte offsets and line breaks
-/// aligned with the source for edits to the staged Verilog.
+/// Hide comments and strings while preserving line starts for IP discovery.
 pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
     let mut masked = None;
     for (word, tail) in rtl_tokens(src).filter(|(word, _)| comment_or_string(word)) {
