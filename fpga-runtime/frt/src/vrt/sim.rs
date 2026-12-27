@@ -269,21 +269,21 @@ impl<T: FrameTransport> SimDevice<T> {
 
     fn acknowledge(&mut self, request: &Request, command: &str) -> Result<()> {
         self.transport
-            .request(&[&encode(request)?], |reply| expect_ok(reply, command))
+            .request(&encode(request)?, None, |reply| expect_ok(reply, command))
     }
 
     fn populate(&mut self, addr: u64, data: &[u8]) -> Result<()> {
         let size = data.len();
         let command = encode(&Request::Populate { addr, size })?;
         self.transport
-            .request(&[&command, data], |reply| expect_ok(reply, "populate"))
+            .request(&command, Some(data), |reply| expect_ok(reply, "populate"))
     }
 
     fn fetch_buffer(&mut self, addr: u64, size: usize) -> Result<Vec<u8>> {
         let command = encode(&Request::Fetch(FetchTarget::Buffer { addr, size }))?;
         let data: Vec<u8> = self
             .transport
-            .request(&[&command], |reply| json_reply(reply, "buffer fetch"))?;
+            .request(&command, None, |reply| json_reply(reply, "buffer fetch"))?;
         if data.len() != size {
             return Err(FrtError::Vrt(format!(
                 "SLASH simulation buffer fetch at {addr:#x} returned {} bytes, expected {size}",
@@ -317,7 +317,7 @@ impl<T: FrameTransport> Backend for SimDevice<T> {
     fn ctrl_read(&mut self, addr: u64) -> Result<u32> {
         let command = encode(&Request::Fetch(FetchTarget::Scalar { addr }))?;
         self.transport
-            .request(&[&command], |reply| json_reply(reply, "scalar fetch"))
+            .request(&command, None, |reply| json_reply(reply, "scalar fetch"))
     }
 
     type Buffer = Range<u64>;
@@ -406,15 +406,16 @@ mod tests {
     impl FrameTransport for FakeTransport {
         fn request<T>(
             &mut self,
-            frames: &[&[u8]],
+            command: &[u8],
+            payload: Option<&[u8]>,
             decode: impl FnOnce(&[u8]) -> Result<T>,
         ) -> Result<T> {
             // Check the wire format before keeping just the decoded commands.
-            let command: Value = serde_json::from_slice(frames[0])
+            assert!(!command.ends_with(&[0]), "NUL-terminated JSON command");
+            let command: Value = serde_json::from_slice(command)
                 .map_err(|error| FrtError::Vrt(format!("bad fake request: {error}")))?;
-            assert!(!frames[0].ends_with(&[0]), "NUL-terminated JSON command");
             let populate = command["command"] == "populate";
-            assert_eq!(frames.len(), if populate { 2 } else { 1 }, "{command}");
+            assert_eq!(payload.is_some(), populate, "{command}");
 
             let mut guard = self.state.lock().expect("fake state");
             let state = &mut *guard;
@@ -443,10 +444,11 @@ mod tests {
                     }
                 }
                 "populate" => {
-                    if frames[1].len() as u64 != size() {
+                    let data = payload.expect("binary frame");
+                    if data.len() as u64 != size() {
                         return Err(FrtError::Vrt("populate size does not match frame 1".into()));
                     }
-                    state.memory.insert(address(), frames[1].to_vec());
+                    state.memory.insert(address(), data.to_vec());
                 }
                 "fetch" if command["type"] == "scalar" => {
                     let value = state.registers.get(&address()).copied().unwrap_or(0);

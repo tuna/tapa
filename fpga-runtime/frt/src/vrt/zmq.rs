@@ -19,13 +19,14 @@ const ZMQ_RCVTIMEO: c_int = 27;
 const ZMQ_SNDTIMEO: c_int = 28;
 const IO_TIMEOUT_MS: c_int = 60_000;
 
-/// A request is one JSON frame, optionally followed by one binary frame.
+/// Each request sends a JSON command. Only `populate` has a binary payload.
 /// Keeping this interface below JSON lets tests inspect the exact wire frames.
 /// Decode each reply while its transport still owns the frame.
 pub(super) trait FrameTransport: Send {
     fn request<T>(
         &mut self,
-        frames: &[&[u8]],
+        command: &[u8],
+        payload: Option<&[u8]>,
         decode: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T>;
 }
@@ -126,34 +127,17 @@ impl ZmqTransport {
             .check(rc == 0, "configure the SLASH simulation REQ socket")
     }
 
-    fn send(&mut self, frames: &[&[u8]]) -> Result<()> {
-        if self.socket.is_null() {
-            return Err(FrtError::Vrt("SLASH simulation transport is closed".into()));
-        }
-        if frames.is_empty() || frames.len() > 2 {
+    fn send(&mut self, index: usize, frame: &[u8], flags: c_int) -> Result<()> {
+        // SAFETY: socket is live and frame is readable for its full length.
+        // libzmq copies request data before returning from zmq_send.
+        let rc = unsafe { (self.api.send)(self.socket, frame.as_ptr().cast(), frame.len(), flags) };
+        self.api
+            .check(rc >= 0, "send a SLASH simulation request frame")?;
+        if usize::try_from(rc).ok() != Some(frame.len()) {
             return Err(FrtError::Vrt(format!(
-                "SLASH simulation requests need one or two frames, got {}",
-                frames.len()
+                "libzmq sent {rc} of {} bytes in request frame {index}",
+                frame.len()
             )));
-        }
-        for (index, frame) in frames.iter().enumerate() {
-            let flags = if index + 1 == frames.len() {
-                0
-            } else {
-                ZMQ_SNDMORE
-            };
-            // SAFETY: socket is live and frame is readable for its full length.
-            // libzmq copies request data before returning from zmq_send.
-            let rc =
-                unsafe { (self.api.send)(self.socket, frame.as_ptr().cast(), frame.len(), flags) };
-            self.api
-                .check(rc >= 0, "send a SLASH simulation request frame")?;
-            if usize::try_from(rc).ok() != Some(frame.len()) {
-                return Err(FrtError::Vrt(format!(
-                    "libzmq sent {rc} of {} bytes in request frame {index}",
-                    frame.len()
-                )));
-            }
         }
         Ok(())
     }
@@ -162,10 +146,16 @@ impl ZmqTransport {
 impl FrameTransport for ZmqTransport {
     fn request<T>(
         &mut self,
-        frames: &[&[u8]],
+        command: &[u8],
+        payload: Option<&[u8]>,
         decode: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<T> {
-        self.send(frames)?;
+        let more = if payload.is_some() { ZMQ_SNDMORE } else { 0 };
+        self.send(0, command, more)?;
+        if let Some(data) = payload {
+            self.send(1, data, 0)?;
+        }
+
         let mut message = Message::default();
         // SAFETY: message points to 64 suitably aligned writable bytes.
         let rc = unsafe { (self.api.msg_init)(&raw mut message) };
