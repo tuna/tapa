@@ -23,7 +23,7 @@ use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
-    array_channel, private_prefix, rtl_array_name, rtl_identifier, sanitize_identifier_name,
+    array_channel, private_prefix_with, rtl_array_name, rtl_identifier, sanitize_identifier_name,
     ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
@@ -513,11 +513,14 @@ impl AiePartition {
                 .fifos
                 .keys()
                 .chain(top.ports.iter().map(|port| &port.name))
-                .chain(partition.streams.iter().map(|s| &s.name));
-            let prefix = private_prefix("tapa_mover_", reserved);
+                .chain(partition.streams.iter().map(|s| &s.name))
+                .map(|name| rtl_identifier(name));
+            // Letter padding avoids both Vivado's forbidden double underscore
+            // and the numbered lane of a public array called `tapa_mover`.
+            let prefix = private_prefix_with("tapa_mover_s", 'x', reserved);
             for index in builder.mover_conflicts {
                 let stream = &mut partition.streams[index];
-                stream.name.insert_str(0, &prefix);
+                stream.name = format!("{prefix}{index}");
                 stream.fifo.clone_from(&stream.name);
             }
         }

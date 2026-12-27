@@ -110,13 +110,24 @@ pub fn rtl_array_name(name: &str) -> Cow<'_, str> {
 /// generated name must start with this prefix and have a nonempty suffix.
 #[must_use]
 pub fn private_prefix(stem: &str, names: impl Iterator<Item = impl AsRef<str>>) -> String {
+    private_prefix_with(stem, '_', names)
+}
+
+pub(crate) fn private_prefix_with(
+    stem: &str,
+    fill: char,
+    names: impl Iterator<Item = impl AsRef<str>>,
+) -> String {
     let mut padding = 0;
     for name in names {
         if let Some(tail) = name.as_ref().strip_prefix(stem) {
-            padding = padding.max(1 + tail.bytes().take_while(|&b| b == b'_').count());
+            padding = padding.max(1 + tail.chars().take_while(|&c| c == fill).count());
         }
     }
-    format!("{stem}{}", "_".repeat(padding))
+    let mut prefix = String::with_capacity(stem.len() + padding);
+    prefix.push_str(stem);
+    prefix.extend(std::iter::repeat_n(fill, padding));
+    prefix
 }
 
 /// Convert a frontend name into a plain Verilog identifier.

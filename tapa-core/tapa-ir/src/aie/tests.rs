@@ -1023,7 +1023,7 @@ fn a_generated_mover_does_not_claim_a_private_pl_fifo() {
     top["ports"]
         .as_array_mut()
         .unwrap()
-        .push(scalar(&format!("tapa_mover_{local}")));
+        .extend([scalar("tapa_mover_s0"), scalar("tapa_mover_sx0")]);
     top["tasks"]["Push"] = json!([{"position": 1, "args": {"out": arg(local, "ostream")}}]);
     top["tasks"]["Pop"] = json!([{"position": 2, "args": {"in": arg(local, "istream")}}]);
     top["fifos"][local] = fifo(2, ("Push", 0), ("Pop", 0));
@@ -1040,6 +1040,7 @@ fn a_generated_mover_does_not_claim_a_private_pl_fifo() {
     };
     assert_eq!([push, pop], [&private; 2]);
     let name = memories[0].read_requests.as_deref().unwrap();
+    assert!(!name.contains("__"), "invalid Vivado net: {name}");
     let projected = projected.unwrap();
     projected.validate().expect("projected graph");
     let top = &projected.tasks["Top"];

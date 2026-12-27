@@ -1142,8 +1142,10 @@ configuration. For a mixed call named `stage-0`, the local crossing
 `mid` becomes `stage_0_mid` on the PL side. After adding the memory
 movers, the compiler renames a conflicting private FIFO and its child
 bindings together. If a generated memory channel would claim a private
-PL FIFO by name, the compiler gives the channel a distinct prefix before
-resolving stream bindings. The host plan, ADF graph and PL mover all use
+PL FIFO by name, the compiler names the channel `tapa_mover_s<index>`
+using its partition stream index. If the prefix is taken, the compiler
+appends `x` characters to the prefix to avoid consecutive underscores in
+Vivado block-design nets. The host plan, ADF graph and PL mover all use
 that name. A private name cannot resolve collisions between public
 arguments, including individual memory lanes.
 
