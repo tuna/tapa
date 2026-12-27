@@ -13,6 +13,7 @@ namespace tapa {
 namespace internal {
 
 std::string instance_path(const char*);
+std::string binding_log_prefix();
 std::string join_path(const std::string&, const std::string&);
 extern thread_local bool task_cancelled;
 

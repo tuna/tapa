@@ -79,78 +79,17 @@ inline std::ostream& operator<<(std::ostream& os, const burst& value) {
   return os << value.offset << "+" << value.n;
 }
 
-namespace internal {
-
-// An address channel of an async_mmap. It queues bursts; an element index
-// is a burst of one.
-class request_ostream : public ostream<burst> {
-  using index_arg = int64_t;
-
- public:
-  explicit request_ostream(const ostream<burst>& channel)
-      : basic_stream<burst>(channel), ostream<burst>(channel) {}
-
-  bool try_write(const burst& value) {
-    return ostream<burst>::try_write(checked(value));
-  }
-  void write(const burst& value) { ostream<burst>::write(checked(value)); }
-
-#include "tapa/base/request.inc"
-
- private:
-  // The hardware request carries a 32-bit count.
-  static const burst& checked(const burst& value) {
-    CHECK_GE(value.n, 0) << "a burst cannot request " << value.n << " elements";
-    CHECK_LT(value.n, int64_t{1} << 32)
-        << "a burst holds fewer than 2^32 elements, got " << value.n;
-    return value;
-  }
-};
-
-}  // namespace internal
+inline bool internal::request_ostream::try_write(const burst& value) {
+  return ostream<burst>::try_write(checked(value));
+}
+inline void internal::request_ostream::write(const burst& value) {
+  ostream<burst>::write(checked(value));
+}
 
 /// Asynchronous random-access memory view backed by AXI-like channels.
 template <typename T>
 class async_mmap {
- public:
-  using addr_t = int64_t;
-  using resp_t = uint8_t;
-
- private:
-  mmap<T> buffer_;
-
-  // Log each finite channel under its invoke binding.
-  template <typename U>
-  static internal::basic_stream<U> channel(const std::string& name) {
-    return {name, internal::simulation<U, 64>,
-            internal::join_path(internal::binding_log_prefix(), name)};
-  }
-
-  // A size of 0 is unknown (`mmap(T* ptr)`): only a known one bounds it.
-  T& at(int64_t index) {
-    CHECK_GE(index, 0);
-    if (buffer_.size() != 0) {
-      CHECK_LT(index, buffer_.size());
-    }
-    return buffer_[index];
-  }
-
-  explicit async_mmap(const mmap<T>& mem) : buffer_(mem) {}
-
- public:
-  /// Read address channel: write an element index, or a `burst` of
-  /// consecutive elements, to trigger an async read.
-  internal::request_ostream read_addr{channel<burst>("read_addr")};
-  /// Read data channel: read the data returned by a prior read request.
-  istream<T> read_data{channel<T>("read_data")};
-  /// Write address channel: write an element index, or a `burst` of
-  /// consecutive elements, to trigger an async write.
-  internal::request_ostream write_addr{channel<burst>("write_addr")};
-  /// Write data channel: write data to supply to the pending write request.
-  ostream<T> write_data{channel<T>("write_data")};
-  /// Write response channel: read to consume a write-completion
-  /// acknowledgement.
-  istream<resp_t> write_resp{channel<resp_t>("write_resp")};
+#include "tapa/base/async_mmap.inc"
 
   // Serves each request element by element, in order; a write response
   // acknowledges up to 256 element writes, as the hardware bridge does.
@@ -232,6 +171,15 @@ class async_mmap {
   }
 
  private:
+  // A size of 0 is unknown (`mmap(T* ptr)`): only a known one bounds it.
+  T& at(int64_t index) {
+    CHECK_GE(index, 0);
+    if (buffer_.size() != 0) {
+      CHECK_LT(index, buffer_.size());
+    }
+    return buffer_[index];
+  }
+
   friend struct internal::memory_crossing;
   template <typename, typename, typename>
   friend struct internal::accessor;

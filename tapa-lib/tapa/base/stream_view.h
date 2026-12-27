@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "tapa/base/mmap.h"
 #include "tapa/base/stream.h"
 
 // The host and analysis use the same handles, including ownership,
@@ -318,6 +319,30 @@ class ostream : virtual public internal::basic_stream<T> {
 };
 
 namespace internal {
+
+// An address channel of an async_mmap. It queues bursts; an element index
+// is a burst of one.
+class request_ostream : public ostream<burst> {
+  using index_arg = int64_t;
+
+ public:
+  explicit request_ostream(const ostream<burst>& channel)
+      : basic_stream<burst>(channel), ostream<burst>(channel) {}
+
+  bool try_write(const burst& value);
+  void write(const burst& value);
+
+#include "tapa/base/request.inc"
+
+ private:
+  // The hardware request carries a 32-bit count.
+  static const burst& checked(const burst& value) {
+    CHECK_GE(value.n, 0) << "a burst cannot request " << value.n << " elements";
+    CHECK_LT(value.n, int64_t{1} << 32)
+        << "a burst holds fewer than 2^32 elements, got " << value.n;
+    return value;
+  }
+};
 
 // Simulation copies one whole frame at acquire (input) or release (output).
 // Each end can hold that frame in addition to the depth of the stream.
