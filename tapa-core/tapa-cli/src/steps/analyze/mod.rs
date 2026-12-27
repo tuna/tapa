@@ -100,7 +100,7 @@ pub struct AnalyzeArgs {
     pub top: String,
 
     /// Compiler flags for the kernel; may appear many times.
-    #[arg(short, long, value_name = "FLAG")]
+    #[arg(short, long, value_name = "FLAG", allow_hyphen_values = true)]
     pub cflags: Vec<String>,
 
     /// Emit flat RTL with every leaf at top and original controller ownership.

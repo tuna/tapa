@@ -10,7 +10,7 @@
 //! that happens to equal a subcommand name (e.g. `--top synth`) is
 //! consumed by clap as the flag value, never as a chunk boundary.
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
@@ -23,11 +23,14 @@ use crate::update;
 pub struct ChainTail<T: clap::Args> {
     #[command(flatten)]
     pub args: T,
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    // The next command starts the tail. Accepting a leading dash here
+    // would let clap take an attached option like -j1 as a positional.
+    #[arg(trailing_var_arg = true, hide = true)]
     pub chain_tail: Vec<String>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parser)]
+#[command(disable_help_subcommand = true)]
 pub enum Step {
     /// Link a packaged TAPA kernel for its persisted Vitis or SLASH target.
     Link(ChainTail<link::LinkArgs>),
@@ -60,18 +63,6 @@ pub enum Step {
     UpdateCheck(ChainTail<update::UpdateCheckArgs>),
 }
 
-/// Standalone parser for re-parsing the trailing chain.
-#[derive(Debug, Parser)]
-#[command(
-    bin_name = "tapa",
-    no_binary_name = true,
-    disable_help_subcommand = true
-)]
-struct ChainParser {
-    #[command(subcommand)]
-    step: Step,
-}
-
 impl Step {
     /// Parse the whole chain before creating the work directory or
     /// bootstrapping remote tools, including when a later step requests help.
@@ -83,7 +74,16 @@ impl Step {
             if tail.is_empty() {
                 break;
             }
-            self = parse_chain_tail(tail)?;
+            self = Self::try_parse_from(std::iter::once(String::from("tapa")).chain(tail))
+                .map_err(|error| {
+                    if error.kind() == clap::error::ErrorKind::DisplayHelp {
+                        error.exit();
+                    }
+                    CliError::ClapParse {
+                        step: "<chain>".to_owned(),
+                        message: error.to_string(),
+                    }
+                })?;
         }
         // Replacing the running tool cannot compose with compiler work:
         // a step chained after `update` would run under the binary image
@@ -167,23 +167,6 @@ impl Step {
     }
 }
 
-fn parse_chain_tail(tail: Vec<String>) -> Result<Step> {
-    let parsed = ChainParser::try_parse_from(tail).map_err(|e| {
-        if matches!(e.kind(), clap::error::ErrorKind::DisplayHelp) {
-            // `--help` in the chain tail is a graceful exit handled the
-            // same way as the top-level parser. ChainParser declares no
-            // version metadata, so clap never reports DisplayVersion here.
-            let _ = e.print();
-            std::process::exit(0);
-        }
-        CliError::ClapParse {
-            step: "<chain>".to_string(),
-            message: e.to_string(),
-        }
-    })?;
-    Ok(parsed.step)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,9 +180,9 @@ mod tests {
     fn compile_and_chained_steps_parse_the_same_flags() {
         use std::path::Path;
 
-        let input = ["--input", "vadd.cpp", "--top", "VecAdd"];
-        let device = ["--platform", "xilinx_u250"];
-        let output = ["--output", "vadd.xo"];
+        let input = ["-fvadd.cpp", "-t=VecAdd", "-c", "-Iinclude"];
+        let device = ["-pxilinx_u250", "-j1"];
+        let output = ["-o=vadd.xo"];
         let argv = [&["compile"][..], &input, &device, &output].concat();
         let standalone = meta::CompileArgs::try_parse_from(&argv).unwrap();
         let Some(Step::Compile(compile)) = parse(&argv).unwrap().step else {
@@ -229,6 +212,8 @@ mod tests {
         ] {
             assert_eq!(analysis.input_files, [Path::new("vadd.cpp")]);
             assert_eq!(analysis.top, "VecAdd");
+            assert_eq!(analysis.cflags, ["-Iinclude"]);
+            assert_eq!(synthesis.jobs, Some(1));
             assert_eq!(synthesis.platform.as_deref(), Some("xilinx_u250"));
             assert_eq!(package.output.as_deref(), Some(Path::new("vadd.xo")));
         }

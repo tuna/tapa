@@ -13,7 +13,6 @@ use crate::steps::version::VERSION;
     name = "tapa",
     about = "The TAPA compiler.",
     version = VERSION,
-    disable_help_subcommand = true,
     after_help = SUBCOMMAND_HELP,
 )]
 pub struct Cli {

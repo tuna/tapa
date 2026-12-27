@@ -19,6 +19,12 @@ tapa --work-dir work.out \
   pack -o vadd.xo
 ```
 
+Short options accept a separate or attached value. For example, `-j 1`,
+`-j1` and `-j=1` all select one job. A command name used as an option
+value, as in `--top synth`, stays with that option. Compiler flags may
+start with a dash (`-c -Iinclude`). For other values starting with a dash,
+attach them to the option, as in `--output=-kernel.xo`.
+
 Each of `analyze`, `synth` and `floorplan` saves its state in `tapa.json`.
 An immediately following `synth`, `floorplan` or `pack` uses that same
 snapshot in memory. A separate invocation reads it from the work directory.
