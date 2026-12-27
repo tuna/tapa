@@ -46,6 +46,24 @@ pub fn add_m_axi_ports_with_id_width(
         .try_for_each(|port| pins.require_port(port))
 }
 
+/// The HLS shell may already provide a bus, but even a type-compatible
+/// pin cannot serve as both a scalar input and an AXI signal.
+pub(super) fn declare_master(
+    module: &mut Declarations<'_>,
+    source: &ModulePorts<'_>,
+    name: &str,
+    data_width: u32,
+    id_width: u32,
+) -> Result<(), BuilderError> {
+    for pin in build_m_axi_ports(name, data_width, AXI_ADDR_WIDTH, id_width) {
+        if source.pins.is_scalar(&pin.name) {
+            return Err(BuilderError::DuplicatePort(pin.name));
+        }
+        module.require_port(pin)?;
+    }
+    Ok(())
+}
+
 /// The caller supplies a resolved physical interface, including HLS aliases.
 pub(crate) fn master_pin(interface: &str, suffix: &str) -> String {
     [M_AXI_PREFIX, interface, suffix].concat()
@@ -298,15 +316,13 @@ pub(super) fn pad_slave_ids(
 pub(super) fn add_m_axi_and_crossbars(
     module: &mut Declarations<'_>,
     mmap_conns: &Connections<'_>,
-    controls: Option<&ModulePorts<'_>>,
+    source: &ModulePorts<'_>,
     wires: &WireNames,
 ) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
         let masters = master_ports(conn);
         for port in &masters {
-            for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width) {
-                module.require_port(pin)?;
-            }
+            declare_master(module, source, port, conn.bus_width, conn.id_width)?;
             for pin in m_axi_ports() {
                 if let Some(value) = pin.tie_off {
                     module.drive(master_pin(port, pin.suffix), Expr::lit(value));
@@ -314,7 +330,7 @@ pub(super) fn add_m_axi_and_crossbars(
             }
         }
         if conn.needs_crossbar() {
-            add_crossbar(module, conn, &masters, controls, wires)?;
+            add_crossbar(module, conn, &masters, Some(source), wires)?;
         }
     }
     Ok(())

@@ -89,9 +89,7 @@ pub(super) fn instantiate_rings(
         let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
         let name = rtl_array_name(&ring.port);
         let memory = controls.memory(&ring.port);
-        for pin in super::m_axi::build_m_axi_ports(&memory, width, AXI_ADDR_WIDTH, AXI_ID_WIDTH) {
-            mm.require_port(pin)?;
-        }
+        super::m_axi::declare_master(mm, source, &memory, width, AXI_ID_WIDTH)?;
         let mut mover = super::clocked("frame_ring", format!("{name}_ring"), "rst");
         let bridge = format!("{}bus_ring_{name}", wires.prefix);
         let interface = Bridge::ring(ring.input, width, AXI_ADDR_WIDTH + LEN_WIDTH);

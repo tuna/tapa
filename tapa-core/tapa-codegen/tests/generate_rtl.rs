@@ -1851,6 +1851,17 @@ fn generated_axi_rejects_conflicting_upper_ports() {
             &["module `top`", "output wire [127:0] m_axi_mem_WDATA"],
         );
     }
+
+    // A type-compatible input can provide the bus pin until a separate
+    // scalar argument claims that very same input.
+    let mut state = direct_axi_state();
+    let pin = "m_axi_mem_RDATA";
+    add_top_pin(&mut state, &format!("input [31:0] {pin}"));
+    generate_manifest(&state);
+    let top = state.design.tasks.get_mut("top").unwrap();
+    top.ports
+        .push(serde_json::from_value(int_scalar(pin)).unwrap());
+    reject(&state, None, &["duplicate port name", pin]);
 }
 
 #[test]

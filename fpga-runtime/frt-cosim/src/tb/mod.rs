@@ -688,6 +688,20 @@ fn classify_args<'a>(
             }
         }
     }
+    if hls {
+        for mmap in &args.mmaps {
+            let mut name = mmap.axi.to_string();
+            for pin in axi_signals() {
+                name.truncate(mmap.axi.len());
+                name.push_str(pin.suffix);
+                if pins.is_scalar(&name) {
+                    return Err(CosimError::Metadata(format!(
+                        "AXI pin '{name}' is also bound to a scalar"
+                    )));
+                }
+            }
+        }
+    }
     // Even an inferred primary owns its pins before any optional peek.
     primaries.extend(inputs.iter().map(|&(_, base)| (base, false)));
     let peek = dut.fifo_groups(&pins, &fifos, &primaries);
@@ -1185,6 +1199,26 @@ mod tests {
             assert_eq!(args.scalars[2].port, last);
             assert_eq!(args.scalars[4].port, "Q");
         }
+    }
+
+    #[test]
+    fn a_scalar_must_have_its_own_pin_beside_an_axi_master() {
+        let pin = "m_axi_data_RDATA";
+        let spec = KernelSpec::new(
+            "Top".into(),
+            Mode::Hls,
+            vec![mmap(0, "data", 32), scalar(1, pin, 32)],
+        );
+        let ports = format!(
+            "input [63:0] data_offset; output [63:0] m_axi_data_ARADDR; input [31:0] {pin};"
+        );
+        let Err(err) = classify(&spec, &Dut::parse(&ports)) else {
+            panic!("shared AXI scalar")
+        };
+        assert!(err.to_string().contains(pin), "{err}");
+        let distinct = format!("{ports} input [31:0] {pin}_r;");
+        let args = classify(&spec, &Dut::parse(&distinct)).unwrap();
+        assert_eq!(args.scalars[0].port, "m_axi_data_RDATA_r");
     }
 
     /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.

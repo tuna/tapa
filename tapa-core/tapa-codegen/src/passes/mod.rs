@@ -333,7 +333,7 @@ pub fn instrument_task<'g>(
         &ring_channels,
         &wires,
     )?;
-    if let Some(mut pins) = pins {
+    if let Some((mut pins, source)) = pins.zip(source) {
         m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires)?;
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
@@ -341,7 +341,7 @@ pub fn instrument_task<'g>(
         if let Some(plan) = distributed {
             plan.instantiate_global(&mut pins, &wires.rings)?;
         }
-        if let Some(source) = source.filter(|_| wires.top && interfaces.control_s_axi) {
+        if wires.top && interfaces.control_s_axi {
             s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;
         }
     }

@@ -302,6 +302,11 @@ FIFO or an AXI master pin, repeating it for reserved spellings. A declared
 that name. This also protects input pins such as `m_axi_<bus>_RDATA` and
 the extra `WID` and `USER` pins of a native HLS master.
 
+A generated master may reuse an existing bus pin of matching width and
+direction. A scalar or address input must have its own physical pin.
+Synthesis and HLS cosimulation reject a scalar wired to an active master
+signal, even when both pins are inputs of the same width.
+
 An HDL keyword can shift every name in a group. For example, `logic` and
 `LOGIC` can become `logic_r` and `LOGIC_r_r`. A pin can also be the source
 name of a different argument. An earlier argument can claim `ap_done_r`
