@@ -359,7 +359,10 @@ impl Interfaces<'_> {
             task.is_some_and(|task| task.synth == tapa_ir::SynthTarget::Ignore)
         };
         if fifo.frame.is_none_or(|frame| frame.producer_view)
-            && custom(fifo.producer.and_then(|end| end.task))
+            && custom(
+                fifo.producer
+                    .and_then(|end| self.graph.tasks.get(end.invocation.0)),
+            )
         {
             return None;
         }
@@ -369,7 +372,7 @@ impl Interfaces<'_> {
             });
             return tapa_protocol::stream_data_wire_width(width);
         }
-        let binding = fifo.producer?.binding?;
+        let binding = fifo.producer?;
         let header = self.get(binding.invocation.0)?;
         let data = header.stream(binding.port_name, OSTREAM_PORTS[0].suffix, false)?;
         header.pin_width(&data.name)
@@ -379,7 +382,7 @@ impl Interfaces<'_> {
     fn resolve_fifo_width(&self, fifo: &FifoBindings<'_>, name: &str) -> Result<u32, CodegenError> {
         self.stream_data_width(fifo)
             .or_else(|| {
-                let binding = fifo.producer?.binding?;
+                let binding = fifo.producer?;
                 let port = binding.port.filter(|p| p.cat.is_output_stream())?;
                 tapa_protocol::stream_data_wire_width(port.width)
             })

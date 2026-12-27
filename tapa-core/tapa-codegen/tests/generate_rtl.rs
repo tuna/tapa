@@ -501,7 +501,7 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
     let args = [(output, "out"), (flag("flag"), "out_w_buf_we0")];
     let [mut top, mut writer] = bound_tasks("writer", ports, args, 1);
     writer.1["synth"] = json!("ignore");
-    top.1["fifos"]["out"] = json!({"produced_by": ["writer",0]});
+    top.1["fifos"]["out"] = json!({});
     let header = module_src(
         "top",
         &[

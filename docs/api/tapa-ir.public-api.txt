@@ -889,13 +889,11 @@ pub const tapa_ir::aie::PLIO_WIDTHS: [u32; 3]
 pub type tapa_ir::aie::StreamEndpoints = (core::option::Option<usize>, core::option::Option<usize>)
 pub mod tapa_ir::bindings
 pub struct tapa_ir::bindings::FifoBindings<'a>
-pub tapa_ir::bindings::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
-pub tapa_ir::bindings::FifoBindings::consumer_width: core::option::Option<u32>
+pub tapa_ir::bindings::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 pub tapa_ir::bindings::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
 pub tapa_ir::bindings::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
 pub tapa_ir::bindings::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
-pub tapa_ir::bindings::FifoBindings::producer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
-pub tapa_ir::bindings::FifoBindings::producer_width: core::option::Option<u32>
+pub tapa_ir::bindings::FifoBindings::producer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 impl tapa_ir::bindings::FifoBindings<'_>
 pub fn tapa_ir::bindings::FifoBindings<'_>::stream_depth(&self) -> core::option::Option<u32>
 impl<'a> core::clone::Clone for tapa_ir::bindings::FifoBindings<'a>
@@ -932,44 +930,6 @@ impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoBindings<'a> where
 pub unsafe fn tapa_ir::bindings::FifoBindings<'a>::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::bindings::FifoBindings<'a>
 pub fn tapa_ir::bindings::FifoBindings<'a>::from(T) -> T
-pub struct tapa_ir::bindings::FifoEndpoint<'a>
-pub tapa_ir::bindings::FifoEndpoint::binding: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
-pub tapa_ir::bindings::FifoEndpoint::reference: &'a tapa_ir::interconnect::EndpointRef
-pub tapa_ir::bindings::FifoEndpoint::task: core::option::Option<&'a tapa_ir::task::Task>
-impl<'a> core::clone::Clone for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::clone(&self) -> tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::fmt::Debug for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'a> core::marker::Copy for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Freeze for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Send for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Sync for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Unpin for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::UnsafeUnpin for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_ir::bindings::FifoEndpoint<'a>
-impl<T, U> core::convert::Into<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::From<T>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::Into<T>
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Error = core::convert::Infallible
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::TryFrom<T>
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::bindings::FifoEndpoint<'a> where T: core::clone::Clone
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Owned = T
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::clone_into(&self, &mut T)
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::bindings::FifoEndpoint<'a> where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::bindings::FifoEndpoint<'a> where T: ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::bindings::FifoEndpoint<'a> where T: ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoEndpoint<'a> where T: core::clone::Clone
-pub unsafe fn tapa_ir::bindings::FifoEndpoint<'a>::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::from(T) -> T
 pub struct tapa_ir::bindings::PortBinding<'a>
 pub tapa_ir::bindings::PortBinding::argument: &'a tapa_ir::instance::Arg
 pub tapa_ir::bindings::PortBinding::invocation: tapa_ir::task::Invocation<'a>
@@ -2472,6 +2432,8 @@ pub unsafe fn tapa_ir::interconnect::EndpointRole::clone_to_uninit(&self, *mut u
 impl<T> core::convert::From<T> for tapa_ir::interconnect::EndpointRole
 pub fn tapa_ir::interconnect::EndpointRole::from(T) -> T
 pub struct tapa_ir::interconnect::EndpointRef(pub alloc::string::String, pub u32)
+impl tapa_ir::interconnect::EndpointRef
+pub fn tapa_ir::interconnect::EndpointRef::matches(&self, &str, usize) -> bool
 impl core::clone::Clone for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::clone(&self) -> tapa_ir::interconnect::EndpointRef
 impl core::cmp::Eq for tapa_ir::interconnect::EndpointRef
@@ -3174,7 +3136,7 @@ impl<'g> tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::binding(&self, &str, (tapa_ir::task::Invocation<'g>, &'g str, &'g tapa_ir::instance::Arg)) -> tapa_ir::bindings::PortBinding<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::bindings<'a>(&'a self, &'a str, &'g tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'g>> + 'a
 pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings(&self, &'g tapa_ir::graph::TaskGraph, &str, &'g tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>
-pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings_with_views(&self, &'g tapa_ir::graph::TaskGraph, &str, &'g tapa_ir::task::Task, impl core::ops::function::FnMut(tapa_ir::bindings::PortBinding<'g>) -> core::option::Option<u32>) -> alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>
+pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings_with_views(&self, &str, &'g tapa_ir::task::Task, impl core::ops::function::FnMut(tapa_ir::bindings::PortBinding<'g>) -> core::option::Option<u32>) -> alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>
 impl<'g> tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::exact(&self, &str, &str) -> core::option::Option<&'g tapa_ir::port::Port>
 pub fn tapa_ir::task::PortDeclarations<'g>::of_tasks(&'g alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>) -> Self
@@ -5350,6 +5312,8 @@ pub unsafe fn tapa_ir::connectivity::DuplicateMemoryEndpoint::clone_to_uninit(&s
 impl<T> core::convert::From<T> for tapa_ir::connectivity::DuplicateMemoryEndpoint
 pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::from(T) -> T
 pub struct tapa_ir::EndpointRef(pub alloc::string::String, pub u32)
+impl tapa_ir::interconnect::EndpointRef
+pub fn tapa_ir::interconnect::EndpointRef::matches(&self, &str, usize) -> bool
 impl core::clone::Clone for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::clone(&self) -> tapa_ir::interconnect::EndpointRef
 impl core::cmp::Eq for tapa_ir::interconnect::EndpointRef
@@ -5395,13 +5359,11 @@ impl<T> core::convert::From<T> for tapa_ir::interconnect::EndpointRef
 pub fn tapa_ir::interconnect::EndpointRef::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::interconnect::EndpointRef where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::FifoBindings<'a>
-pub tapa_ir::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
-pub tapa_ir::FifoBindings::consumer_width: core::option::Option<u32>
+pub tapa_ir::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 pub tapa_ir::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
 pub tapa_ir::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
 pub tapa_ir::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
-pub tapa_ir::FifoBindings::producer: core::option::Option<tapa_ir::bindings::FifoEndpoint<'a>>
-pub tapa_ir::FifoBindings::producer_width: core::option::Option<u32>
+pub tapa_ir::FifoBindings::producer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
 impl tapa_ir::bindings::FifoBindings<'_>
 pub fn tapa_ir::bindings::FifoBindings<'_>::stream_depth(&self) -> core::option::Option<u32>
 impl<'a> core::clone::Clone for tapa_ir::bindings::FifoBindings<'a>
@@ -5438,44 +5400,6 @@ impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoBindings<'a> where
 pub unsafe fn tapa_ir::bindings::FifoBindings<'a>::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::bindings::FifoBindings<'a>
 pub fn tapa_ir::bindings::FifoBindings<'a>::from(T) -> T
-pub struct tapa_ir::FifoEndpoint<'a>
-pub tapa_ir::FifoEndpoint::binding: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
-pub tapa_ir::FifoEndpoint::reference: &'a tapa_ir::interconnect::EndpointRef
-pub tapa_ir::FifoEndpoint::task: core::option::Option<&'a tapa_ir::task::Task>
-impl<'a> core::clone::Clone for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::clone(&self) -> tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::fmt::Debug for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'a> core::marker::Copy for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Freeze for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Send for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Sync for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::Unpin for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::marker::UnsafeUnpin for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::bindings::FifoEndpoint<'a>
-impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_ir::bindings::FifoEndpoint<'a>
-impl<T, U> core::convert::Into<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::From<T>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::Into<T>
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Error = core::convert::Infallible
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::bindings::FifoEndpoint<'a> where U: core::convert::TryFrom<T>
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::bindings::FifoEndpoint<'a> where T: core::clone::Clone
-pub type tapa_ir::bindings::FifoEndpoint<'a>::Owned = T
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::clone_into(&self, &mut T)
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::bindings::FifoEndpoint<'a> where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::bindings::FifoEndpoint<'a> where T: ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::bindings::FifoEndpoint<'a> where T: ?core::marker::Sized
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::bindings::FifoEndpoint<'a> where T: core::clone::Clone
-pub unsafe fn tapa_ir::bindings::FifoEndpoint<'a>::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::bindings::FifoEndpoint<'a>
-pub fn tapa_ir::bindings::FifoEndpoint<'a>::from(T) -> T
 pub struct tapa_ir::FloorplanResult
 pub tapa_ir::FloorplanResult::device: alloc::string::String
 pub tapa_ir::FloorplanResult::grid: (u32, u32)

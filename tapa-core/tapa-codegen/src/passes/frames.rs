@@ -46,8 +46,7 @@ pub(super) fn frame_widths<'a, 'm: 'a>(
     let views = [
         fifo.producer.filter(|_| shape.producer_view),
         fifo.consumer.filter(|_| shape.consumer_view),
-    ]
-    .map(|end| end?.binding);
+    ];
     let width = views
         .iter()
         .flatten()

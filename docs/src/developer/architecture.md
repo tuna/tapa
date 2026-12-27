@@ -590,6 +590,12 @@ external port such as a projected PLIO can omit its references.
 The compiler checks both directions on graph loading and before a
 hierarchy transformation can discard a conflicting reference.
 
+The `producer` and `consumer` of each `FifoBindings` are the child
+`PortBinding` values. Their invocations identify the placement vertices.
+Their ports supply element widths and frame sizes, including on forwarded
+streams without explicit references. The external declaration gives the
+direction for matching the HLS pins.
+
 A depthless entry on a nested stream port forwards its pins, including
 frame views, just as when the entry is omitted. Only the kernel connects
 external streams to adapters.

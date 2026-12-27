@@ -32,7 +32,7 @@ use crate::transforms::{
     append_scope, backfill_endpoints, expand, expansion_counts, instance_list, scoped_name,
     with_tasks, LiftedPath,
 };
-use crate::{ring_count_plio, ring_plio, FifoEndpoint, TaskGraph};
+use crate::{ring_count_plio, ring_plio, PortBinding, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -848,7 +848,7 @@ impl AiePartition {
         if rings {
             ports.add(&pl.top, top);
         }
-        let fifos = ports.logical_fifos(pl, &pl.top, top, crossings);
+        let fifos = ports.logical_fifos(&pl.top, top, crossings);
         let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
@@ -1999,15 +1999,13 @@ impl<'g> Builder<'g> {
         let local = def.fifos.iter().filter(|(name, fifo)| {
             fifo.depth.is_some() || !scope.bindings.contains_key(name.as_str())
         });
-        let nets = self
-            .declarations
-            .logical_fifos(self.graph, scope.task, def, local);
+        let nets = self.declarations.logical_fifos(scope.task, def, local);
         for (fifo_name, fifo) in nets {
             let Some(end) = fifo.producer.or(fifo.consumer) else {
                 continue;
             };
             let aie_port = end.stream_port(fifo_name)?;
-            let words = aie_port.aie_transfer_words(&end.reference.0)?;
+            let words = aie_port.aie_transfer_words(end.invocation.0)?;
             let frame = aie_port.frame;
             scope.prefix.append(&mut self.path, fifo_name);
             let stream = self.push_stream(
@@ -2118,12 +2116,12 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
     }
 }
 
-impl<'g> FifoEndpoint<'g> {
+impl<'g> PortBinding<'g> {
     fn stream_port(&self, name: &str) -> Result<&'g Port, AieError> {
-        self.binding.and_then(|b| b.port).ok_or_else(|| {
+        self.port.ok_or_else(|| {
             AieError(format!(
                 "the task `{}` has no port bound to stream `{name}`",
-                self.reference.0
+                self.invocation.0
             ))
         })
     }

@@ -35,7 +35,7 @@ pub use aie::{
     AiePartition, AiePortKind, AieStream, AieStreamKind, HostTask, MemoryCrossing, RingPlio,
     TopFrames,
 };
-pub use bindings::{FifoBindings, FifoEndpoint, PortBinding};
+pub use bindings::{FifoBindings, PortBinding};
 pub use clock::ClockPeriod;
 pub use connectivity::{
     DuplicateMemoryEndpoint, MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint,

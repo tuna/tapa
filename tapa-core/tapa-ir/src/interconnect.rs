@@ -45,7 +45,8 @@ pub struct EndpointRef(pub String, pub u32);
 
 impl EndpointRef {
     /// The instance number is local to the child definition.
-    pub(crate) fn matches(&self, child: &str, index: usize) -> bool {
+    #[must_use]
+    pub fn matches(&self, child: &str, index: usize) -> bool {
         self.0 == child && self.1 as usize == index
     }
 

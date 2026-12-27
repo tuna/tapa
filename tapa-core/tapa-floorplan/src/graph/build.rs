@@ -8,8 +8,8 @@ use tapa_ir::port::sanitize_array_name;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
-    global_controller_instance_name, Area, ControlChannel, FifoBindings, FifoEndpoint, MemoryBank,
-    TaskGraph,
+    global_controller_instance_name, Area, ControlChannel, EndpointRef, FifoBindings, MemoryBank,
+    PortBinding, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -165,23 +165,26 @@ impl FloorGraphBuilder<'_> {
             }
             let (data_width, physical_width) = fifo_widths(&fifo, fifo_name, width)?;
 
-            // A missing endpoint is external. A declared one must resolve.
-            let vertex = |role, end: Option<FifoEndpoint<'_>>| {
-                let Some(end) = end else { return Ok(None) };
-                let key = end.reference;
-                self.task_vertices
-                    .get(key.0.as_str())
-                    .and_then(|range| range.clone().nth(key.1 as usize))
-                    .map(Some)
-                    .ok_or_else(|| GraphError::DanglingFifoEndpoint {
-                        fifo: fifo_name.to_owned(),
-                        role,
-                        definition: key.0.clone(),
-                        index: key.1,
-                    })
-            };
-            let src = vertex("producer", fifo.producer)?;
-            let dst = vertex("consumer", fifo.consumer)?;
+            // Use the same invocation as the width and frame lookup. Reject
+            // contradictory references even on directly constructed graphs.
+            let vertex =
+                |role, binding: Option<PortBinding<'_>>, declared: &Option<EndpointRef>| {
+                    let call = binding.map(|b| b.invocation);
+                    if let Some(key) = declared
+                        .as_ref()
+                        .filter(|r| !call.is_some_and(|(child, i, _)| r.matches(child, i)))
+                    {
+                        return Err(GraphError::DanglingFifoEndpoint {
+                            fifo: fifo_name.to_owned(),
+                            role,
+                            definition: key.0.clone(),
+                            index: key.1,
+                        });
+                    }
+                    Ok(call.map(|(child, i, _)| self.task_vertices[child].start + i))
+                };
+            let src = vertex("producer", fifo.producer, &fifo.definition.produced_by)?;
+            let dst = vertex("consumer", fifo.consumer, &fifo.definition.consumed_by)?;
             let host = dst
                 .or(src)
                 .ok_or_else(|| GraphError::UnanchoredFifo(fifo_name.to_owned()))?;
@@ -442,7 +445,8 @@ fn fifo_widths(
     fifo_name: &str,
     rtl: &crate::StreamDataWidth<'_>,
 ) -> Result<(u32, u32), GraphError> {
-    if let (Some(producer), Some(consumer)) = (fifo.producer_width, fifo.consumer_width) {
+    let widths = [fifo.producer, fifo.consumer].map(|end| Some(end?.port?.width));
+    if let [Some(producer), Some(consumer)] = widths {
         if producer != consumer {
             return Err(GraphError::FifoWidthMismatch {
                 fifo: fifo_name.to_owned(),
@@ -452,9 +456,10 @@ fn fifo_widths(
         }
     }
     let unresolved = || GraphError::UnresolvedFifoWidth(fifo_name.to_owned());
-    let declared = fifo
-        .producer_width
-        .or(fifo.consumer_width)
+    let declared = widths
+        .into_iter()
+        .flatten()
+        .next()
         .and_then(|width| width.checked_add(3)) // EoT, write and full_n
         .ok_or_else(unresolved)?;
     let wires = match rtl(fifo) {

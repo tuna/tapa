@@ -48,9 +48,7 @@ fn plan_children<'a>(
     let top = task_name == graph.top;
     let bindings = interfaces
         .declarations
-        .fifo_bindings_with_views(graph, task_name, task, |b| {
-            views(b.invocation.0, b.port_name)
-        });
+        .fifo_bindings_with_views(task_name, task, |b| views(b.invocation.0, b.port_name));
     // Keep canonical names in invocation order for both controller paths.
     let mut children = Vec::with_capacity(task.tasks.values().map(Vec::len).sum());
     for call @ (definition, i, instance) in task.invocations() {
