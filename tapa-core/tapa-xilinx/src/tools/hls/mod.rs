@@ -96,9 +96,7 @@ impl HlsJob {
                 .filter(|p| p.is_absolute() && p.is_dir())
                 .unwrap_or(src);
             inv.uploads.push(upload.to_owned());
-            inv = inv
-                .env(format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src))
-                .env(format!("TAPA_KERNEL_CFLAGS_{index}"), flags.clone());
+            inv = inv.env(format!("TAPA_KERNEL_PATH_{index}"), ToolValue::path(src));
         }
         inv.uploads.extend(
             flags
@@ -107,7 +105,9 @@ impl HlsJob {
                 .filter(|p| p.is_dir()),
         );
         inv.downloads.push(dir.to_owned());
-        Ok(inv)
+        // Every source shares these flags. Repeating them can exceed the
+        // OS argument limit, especially in a single remote shell command.
+        Ok(inv.env("TAPA_KERNEL_CFLAGS_0", flags))
     }
 }
 
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn kernel_env_entries_emit_one_pair_per_src() {
+    fn kernel_env_shares_one_relocatable_flags_value() {
         let mut job = fixture_job(camino::Utf8Path::new("/tmp"));
         job.srcs = vec![
             Utf8PathBuf::from("/abs/src/a.cpp"),
@@ -322,12 +322,11 @@ mod tests {
             flags.render(|path| format!("/remote{path}")),
             "-I/remote/abs/inc -DFOO=/abs/inc"
         );
-        // One count, one PATH/CFLAGS pair per src, shared cflags value.
         assert_eq!(lookup("TAPA_KERNEL_COUNT"), "2");
         assert_eq!(lookup("TAPA_KERNEL_PATH_0"), "/abs/src/a.cpp");
         assert_eq!(lookup("TAPA_KERNEL_PATH_1"), "/abs/src/sub/b.cpp");
         assert_eq!(lookup("TAPA_KERNEL_CFLAGS_0"), "-I/abs/inc -DFOO=/abs/inc");
-        assert_eq!(lookup("TAPA_KERNEL_CFLAGS_1"), "-I/abs/inc -DFOO=/abs/inc");
+        assert!(!env.contains_key("TAPA_KERNEL_CFLAGS_1"));
     }
 
     #[test]
@@ -490,9 +489,9 @@ mod tests {
                 inv.env[&format!("TAPA_KERNEL_PATH_{i}")].to_string(),
                 src.as_str()
             );
-            let flags = inv.env[&format!("TAPA_KERNEL_CFLAGS_{i}")].to_string();
-            assert!(flags.contains(&job.cflags[0]), "missing include in {flags}");
         }
+        let flags = inv.env["TAPA_KERNEL_CFLAGS_0"].to_string();
+        assert!(flags.contains(&job.cflags[0]), "missing include in {flags}");
         assert!(inv.uploads.contains(&src_dir), "src dir not uploaded");
         assert!(inv.uploads.contains(&inc_dir), "include dir not uploaded");
         assert!(
