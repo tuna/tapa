@@ -140,9 +140,7 @@ pub fn package_prepared_slash_zip(
     super::require_file(&report_yaml, "TAPA report (run `tapa synth` first)")?;
     super::require_extension(zip_path, "zip", "SLASH package output")?;
 
-    let staging = tempfile::tempdir()?;
-    let ip_dir = staging.path().join("impl/ip");
-    let (inputs, _staged_rtl) = prepare_package_inputs(design, device, rtl_dir, &ip_dir, None)?;
+    let (inputs, _staged_rtl) = prepare_package_inputs(design, device, rtl_dir, None)?;
     let packaged = pack_ip(runner, &inputs)?;
     write_slash_zip(zip_path, &packaged, &report_yaml, &state.snapshot(plan))?;
     Ok(crate::util::utf8(zip_path))
@@ -175,7 +173,6 @@ fn prepare_package_inputs(
     design: &Graph,
     device: DeviceInfo,
     rtl_dir: &Path,
-    output_path: &Path,
     reports: Option<(&Path, &WorkState)>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let top_task = resolve_top_task(design)?;
@@ -212,7 +209,6 @@ fn prepare_package_inputs(
             top_name: design.top.clone(),
             ports: kernel_ports,
         })
-        .kernel_out_path(crate::util::utf8(output_path))
         .report_paths(report_paths)
         .build();
     Ok((inputs, staged))
@@ -351,7 +347,7 @@ fn write_slash_zip(
     state: &impl serde::Serialize,
 ) -> Result<()> {
     super::write_zip(output_path, |zip, destination| {
-        super::add_dir_to_zip(zip, packaged.path.as_std_path(), "impl/ip", destination)?;
+        super::add_dir_to_zip(zip, &packaged.path(), "impl/ip", destination)?;
         super::add_zip_entry(zip, "hls_data.json", packaged.hls_data.as_bytes())?;
         super::add_zip_entry(zip, "kernel.xml", packaged.kernel_xml.as_bytes())?;
         super::add_synthesis_report(zip, report)?;
@@ -592,9 +588,8 @@ impl VitisPackage<'_> {
         let reports = candidate_root
             .is_none()
             .then_some((self.work_dir, self.state));
-        let (inputs, _staged_rtl) =
-            prepare_package_inputs(self.design, device, rtl_dir, xo_path, reports)?;
-        let xo = xilinx_pack_xo(runner, &inputs)?;
+        let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, rtl_dir, reports)?;
+        let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(xo_path))?;
         let Some((output, run_forever)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
         };
@@ -1147,7 +1142,12 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
     #[test]
     fn slash_zip_has_the_link_and_cosim_layout() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let ip_dir = dir.path().join("unpacked/impl/ip");
+        let package = PackagedIp {
+            work_dir: tempfile::tempdir().unwrap(),
+            hls_data: "{\"Args\":{}}\n".into(),
+            kernel_xml: "<root/>\n".into(),
+        };
+        let ip_dir = package.path();
         fs_err::create_dir_all(ip_dir.join("hdl")).expect("hdl");
         fs_err::create_dir_all(ip_dir.join("xgui")).expect("xgui");
         fs_err::write(ip_dir.join("component.xml"), "<component/>").expect("component");
@@ -1162,11 +1162,6 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo[0].tapa
         top.ports[0].ctype = "int*".into();
         let output = dir.path().join("vadd.zip");
 
-        let package = PackagedIp {
-            path: crate::util::utf8(&ip_dir),
-            hls_data: "{\"Args\":{}}\n".into(),
-            kernel_xml: "<root/>\n".into(),
-        };
         let stamped = super::super::stamp_cosim_port_metadata(state);
         let pack = || write_slash_zip(&output, &package, &report, &stamped);
         pack().expect("write SLASH zip");

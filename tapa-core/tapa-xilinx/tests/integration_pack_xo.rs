@@ -107,7 +107,6 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
             clock_period: tapa_ir::ClockPeriod::from_picoseconds(3330),
         })
         .kernel_xml(kernel_xml_args())
-        .kernel_out_path(xo_out)
         .build();
 
     let session = Arc::new(SshSession::new(cfg));
@@ -117,7 +116,7 @@ fn live_pack_xo_roundtrips_vadd_rtl() {
     // Drive Rust's live `pack_xo` pipeline but stop short of the
     // reproducibility redaction pass so the test can exercise
     // `redact_xo` directly.
-    let produced = pack_xo_without_redaction(&runner, &inputs)
+    let produced = pack_xo_without_redaction(&runner, &inputs, &xo_out)
         .expect("live pack_xo_without_redaction must succeed");
     assert!(
         produced.is_file(),
