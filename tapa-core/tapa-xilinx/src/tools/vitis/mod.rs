@@ -1,7 +1,6 @@
 //! Direct `v++ --link` orchestration and implementation timing extraction.
 
 use crate::ToolValue;
-use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -119,6 +118,10 @@ pub struct VitisLinkJob {
     pub floorplan_xdc: Option<Utf8PathBuf>,
     #[builder(default)]
     pub connectivity_config: Option<Utf8PathBuf>,
+    /// Direct source names escaped to avoid collisions with numbered memory
+    /// lanes. Keep these from the top signature used to package the kernel.
+    #[builder(default)]
+    pub memory_aliases: BTreeMap<String, String>,
     /// Parallel Vivado synthesis job count for this link, forwarded to
     /// `--vivado.synth.jobs`. Acts as the per-link thread budget.
     #[builder(default = DEFAULT_VIVADO_THREADS)]
@@ -485,7 +488,7 @@ fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocat
 /// For example, v++ renames both memory `x[0]` and scalar `x_0`, leaving
 /// only the packaged physical port addressable by the linker. Physical port
 /// names also take precedence over argument names.
-fn linked_config(job: &VitisLinkJob, text: &str, top: Option<&tapa_ir::Task>) -> Result<String> {
+fn linked_config(job: &VitisLinkJob, text: &str) -> Result<String> {
     let file = fs_err::File::open(&job.xo)?;
     let mut archive = crate::open_archive(&file)?;
     let Some(index) = archive
@@ -518,35 +521,15 @@ fn linked_config(job: &VitisLinkJob, text: &str, top: Option<&tapa_ir::Task>) ->
         }
     }
     drop(doc.kernel.ports);
-    // Only TAPA's source signature distinguishes a[0] from a direct a_0.
-    // Reuse a known top during exploration. Archives lacking usable state
-    // retain the ordinary XML lookup and array spelling.
-    let escaped = masters.keys().any(|name| name.ends_with("_tapa"));
-    let archived = LazyCell::new(|| {
-        let entry = archive.by_name(tapa_ir::work_state::FILE_NAME).ok()?;
-        let mut state =
-            tapa_ir::WorkState::from_json(&std::io::read_to_string(entry).ok()?).ok()?;
-        if state.graph.top != job.kernel_name || state.graph.target != tapa_ir::Target::XilinxVitis
-        {
-            return None;
-        }
-        state.graph.tasks.remove(&job.kernel_name)
-    });
-    let controls = LazyCell::new(|| {
-        top.or_else(|| archived.as_ref())
-            .map(tapa_ir::Task::control_names)
-            .unwrap_or_default()
-    });
     let physical = |kernel: &str, source: &str, flat: &str| {
         if kernel != job.kernel_name {
             return None;
         }
-        let alias = if escaped && source == flat {
-            masters.get(controls.memory(source).as_ref())
-        } else {
-            None
-        };
-        let &(arg, count) = alias.or_else(|| masters.get(flat))?;
+        let &(arg, count) = job
+            .memory_aliases
+            .get(source)
+            .and_then(|alias| masters.get(alias.as_str()))
+            .or_else(|| masters.get(flat))?;
         Some(if count > 1 {
             arg.port.as_ref()
         } else {
@@ -557,13 +540,7 @@ fn linked_config(job: &VitisLinkJob, text: &str, top: Option<&tapa_ir::Task>) ->
 }
 
 /// Run one link and return the routed kernel timing if implemented.
-/// Resolve memory endpoints with the top task used to package this XO.
-/// A standalone link can recover the signature from the embedded work state.
-pub fn run_vitis_link(
-    runner: &dyn ToolRunner,
-    source: &VitisLinkJob,
-    top: Option<&tapa_ir::Task>,
-) -> Result<LinkOutput> {
+pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<LinkOutput> {
     let mut job = prepare_job(source)?;
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let xsa = xsa_link(&job, &mut files)?;
@@ -591,7 +568,7 @@ pub fn run_vitis_link(
     let config_stage;
     if let Some(config) = &job.connectivity_config {
         let text = fs_err::read_to_string(config)?;
-        let linked = linked_config(&job, &text, top)?;
+        let linked = linked_config(&job, &text)?;
         if linked != text {
             config_stage = files.scratch(&job.work_dir, &[LINK_CONFIG_NAME])?;
             job.connectivity_config = Some(stage_file(
@@ -717,7 +694,7 @@ mod tests {
             let runner = MockToolRunner::new();
             runner.push_exit("v++", 0, "linked", "warning");
             runner.attach_download(self.timing_report(), timing_report());
-            let output = run_vitis_link(&runner, &self.job, None).expect("link succeeds");
+            let output = run_vitis_link(&runner, &self.job).expect("link succeeds");
             (output, runner.calls())
         }
 
@@ -742,7 +719,7 @@ mod tests {
             runner.attach_download(self.timing_report(), timing_report());
             runner.push_exit("v++", 0, package, "");
             runner.attach_download(&self.job.output_xclbin, xclbin);
-            let output = run_vitis_link(&runner, &self.job, None).expect("full XSA link succeeds");
+            let output = run_vitis_link(&runner, &self.job).expect("full XSA link succeeds");
             let calls = runner.calls();
             assert_eq!(calls.len(), 2);
             assert_versal_link(&calls[0].local_args(), &xsa);
@@ -751,7 +728,7 @@ mod tests {
 
         fn rejected(&self, reason: &str) -> XilinxError {
             let runner = MockToolRunner::new();
-            let error = run_vitis_link(&runner, &self.job, None).expect_err(reason);
+            let error = run_vitis_link(&runner, &self.job).expect_err(reason);
             assert!(runner.calls().is_empty());
             error
         }
@@ -904,7 +881,7 @@ ap_clk             -0.100       -1.000
         runner.attach_download(&fixture.job.output_xclbin, b"xclbin".to_vec());
         runner.attach_download(fixture.timing_report(), timing_report());
 
-        let output = run_vitis_link(&runner, &fixture.job, None).expect("full link succeeds");
+        let output = run_vitis_link(&runner, &fixture.job).expect("full link succeeds");
 
         assert_eq!(output.bitstream, fixture.job.output_xclbin);
         // WNS -0.100 ns on the 3.333 ns kernel period: v++ scales the clock
@@ -992,7 +969,7 @@ ap_clk             -0.100       -1.000
         job.output_xclbin = job.xo.with_extension("hw_emu.xclbin");
         let xsa = job.xo.with_extension("hw_emu.xsa");
         let runner = MockToolRunner::new();
-        run_vitis_link(&runner, job, None).expect_err("a hybrid-only build has no graph");
+        run_vitis_link(&runner, job).expect_err("a hybrid-only build has no graph");
         assert!(runner.calls().is_empty());
         fs_err::write(job.xo.with_extension("libadf.a"), "adf").expect("graph");
         fs_err::write(job.xo.with_extension("aie.cfg"), "config").expect("config");
@@ -1001,7 +978,7 @@ ap_clk             -0.100       -1.000
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"xclbin".to_vec());
 
-        let output = run_vitis_link(&runner, job, None).expect("emulate");
+        let output = run_vitis_link(&runner, job).expect("emulate");
         assert!(output.timing.is_none());
         let calls = runner.calls();
         assert!(calls[0].downloads.contains(&xsa));
@@ -1051,11 +1028,11 @@ ap_clk             -0.100       -1.000
         let libadf = fixture.job.xo.with_extension("libadf.a");
         fs_err::write(libadf, b"adf").expect("write libadf");
         let runner = MockToolRunner::new();
-        let error = run_vitis_link(&runner, &fixture.job, None).expect_err("missing AIE config");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing AIE config");
         assert!(error.to_string().contains("kernel.aie.cfg"));
         fixture.job.platform = "xilinx_vck5000_gen4x8_qdma_2_202220_1".into();
         fs_err::write(fixture.job.xo.with_extension("aie.cfg"), b"config").expect("write config");
-        let error = run_vitis_link(&runner, &fixture.job, None).expect_err("missing PL controller");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing PL controller");
         assert!(error.to_string().contains("kernel.aie_control.xo"));
         assert!(runner.calls().is_empty());
     }
@@ -1108,7 +1085,7 @@ ap_clk             -0.100       -1.000
         fixture.job.connectivity_config = Some(config.clone());
         fixture.job.floorplan_xdc = Some(xdc.clone());
 
-        let output = run_vitis_link(&Timing, &fixture.job, None).unwrap();
+        let output = run_vitis_link(&Timing, &fixture.job).unwrap();
         assert_eq!(
             fs_err::read(output.timing.unwrap().report).unwrap(),
             timing_report()
@@ -1141,42 +1118,23 @@ ap_clk             -0.100       -1.000
     /// or argument name: chan[0]") and knows the kernel argument `chan_0`.
     #[test]
     fn link_distinguishes_direct_memory_from_numbered_channel() {
-        let fixture = Fixture::new();
-        let job = &fixture.job;
+        let mut fixture = Fixture::new();
+        let job = &mut fixture.job;
         let xml = include_str!("../../../testdata/slash/vadd-kernel.xml")
             .replace("VecAdd", "Top")
             .replace(r#"arg name="a""#, r#"arg name="data_0""#)
             .replace(r#"arg name="b""#, r#"arg name="data_0_tapa""#);
         let config = "[connectivity]\nsp=Top.data[0]:HBM[1]\nsp=Top.data_0:HBM[2]\n";
         let expected = "[connectivity]\nsp=Top.data_0:HBM[1]\nsp=Top.data_0_tapa:HBM[2]\n";
-        let mut graph = tapa_ir::TaskGraph::from_json(include_str!(
-            "../../../../testdata/task-graph/mmap_ports.json"
-        ))
-        .unwrap();
-        graph.target = tapa_ir::Target::XilinxVitis;
-        let top = graph.tasks.get_mut("Top").unwrap();
-        top.level = tapa_ir::TaskLevel::Upper;
-        top.ports.truncate(2);
-        top.ports[1].name = "data_0".into();
-
-        // Exploration XOs have no checkpoint. Without the graph, the XML
-        // cannot distinguish a direct source name from a flattened one.
+        // Only the source signature distinguishes a direct name from a lane.
         crate::util::write_xo(&job.xo, &[("kernel.xml", &xml)]);
         assert_eq!(
-            linked_config(job, config, None).unwrap(),
+            linked_config(job, config).unwrap(),
             crate::connectivity::vitis_link_config(config)
         );
-        assert_eq!(linked_config(job, config, Some(top)).unwrap(), expected);
-
-        let state = serde_json::to_string(&tapa_ir::WorkState::new(graph)).unwrap();
-        crate::util::write_xo(
-            &job.xo,
-            &[
-                ("kernel.xml", &xml),
-                (tapa_ir::work_state::FILE_NAME, &state),
-            ],
-        );
-        assert_eq!(linked_config(job, config, None).unwrap(), expected);
+        job.memory_aliases
+            .insert("data_0".into(), "data_0_tapa".into());
+        assert_eq!(linked_config(job, config).unwrap(), expected);
     }
 
     #[test]
@@ -1290,8 +1248,7 @@ ap_clk             -0.100       -1.000
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
 
-        let error =
-            run_vitis_link(&runner, &fixture.job, None).expect_err("stale output must not pass");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("stale output must not pass");
         assert!(error.to_string().contains("did not produce timing report"));
         assert!(!fixture.job.output_xclbin.exists());
         assert!(!fixture.timing_report().exists());
@@ -1303,8 +1260,7 @@ ap_clk             -0.100       -1.000
         let runner = MockToolRunner::new();
         runner.push_exit("v++", 7, "link phase context", "implementation failed");
         runner.attach_download(fixture.timing_report(), timing_report());
-        let error =
-            run_vitis_link(&runner, &fixture.job, None).expect_err("nonzero exit must fail");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("nonzero exit must fail");
         let XilinxError::ToolFailure {
             code,
             stderr: output,
@@ -1354,8 +1310,7 @@ io_clk_ddr4_01                                                                  
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), report.clone());
-        run_vitis_link(&runner, &fixture.job, None)
-            .expect_err("the DDR clock has no setup columns");
+        run_vitis_link(&runner, &fixture.job).expect_err("the DDR clock has no setup columns");
 
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
@@ -1364,7 +1319,7 @@ io_clk_ddr4_01                                                                  
             fixture.job.artifacts_dir.join(KERNEL_CLOCK_NAME),
             b"clk_kernel_00_unbuffered_net\n".to_vec(),
         );
-        let output = run_vitis_link(&runner, &fixture.job, None).expect("the hook names the clock");
+        let output = run_vitis_link(&runner, &fixture.job).expect("the hook names the clock");
         let timing = output.timing.expect("timing").kernel;
         assert!((timing.wns_ns - 0.4).abs() < 1e-9);
 
@@ -1380,15 +1335,14 @@ io_clk_ddr4_01                                                                  
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
-        let error =
-            run_vitis_link(&runner, &fixture.job, None).expect_err("missing report must fail");
+        let error = run_vitis_link(&runner, &fixture.job).expect_err("missing report must fail");
         assert!(error.to_string().contains("did not produce timing report"));
 
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), b"not a timing report".to_vec());
-        run_vitis_link(&runner, &fixture.job, None).expect_err("unparseable report must fail");
+        run_vitis_link(&runner, &fixture.job).expect_err("unparseable report must fail");
     }
 
     #[test]

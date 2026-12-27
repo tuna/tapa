@@ -97,7 +97,7 @@ pub(crate) enum LinkPlan {
 
 pub fn run(args: &LinkArgs, ctx: &CliContext) -> Result<()> {
     let plan = read_package_plan(args, &ctx.work_dir)?;
-    let output = ctx.with_tool_runner(|runner| run_plan(runner, &plan, None))?;
+    let output = ctx.with_tool_runner(|runner| run_plan(runner, &plan))?;
     // Each backend records the clock its bitstream runs at and warns when it
     // missed the request; the result line reports both with the routed timing.
     match plan {
@@ -138,13 +138,9 @@ fn link_summary(backend: &str, output: &LinkOutput) -> String {
     line
 }
 
-pub(crate) fn run_plan(
-    runner: &dyn ToolRunner,
-    plan: &LinkPlan,
-    top: Option<&tapa_ir::Task>,
-) -> Result<LinkOutput> {
+pub(crate) fn run_plan(runner: &dyn ToolRunner, plan: &LinkPlan) -> Result<LinkOutput> {
     match plan {
-        LinkPlan::Vitis(job) => Ok(run_vitis_link(runner, job, top)?),
+        LinkPlan::Vitis(job) => Ok(run_vitis_link(runner, job)?),
         LinkPlan::Aie(job) => Ok(tapa_xilinx::tools::aie::link::link(runner, job)?),
         LinkPlan::Slash(job) => Ok(tapa_xilinx::tools::slash::link(runner, job)?),
     }
@@ -191,7 +187,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
     }
     let target = PlTarget::resolve(state, &args.programs, target_mhz, args.jobs)?;
     let mut plan = target.plan(
-        &state.graph.top,
+        &state.graph,
         &work,
         crate::util::utf8(&args.package),
         &args.output,
@@ -273,7 +269,7 @@ impl PlTarget {
     /// link and each isolated candidate in a floorplan sweep.
     pub fn plan(
         &self,
-        top: &str,
+        design: &tapa_ir::TaskGraph,
         work: &Path,
         package: camino::Utf8PathBuf,
         output: &Path,
@@ -291,7 +287,15 @@ impl PlTarget {
                 vpp,
             } => Ok(LinkPlan::Vitis(
                 VitisLinkJob::builder()
-                    .kernel_name(top.to_string())
+                    .kernel_name(design.top.clone())
+                    .memory_aliases(
+                        config
+                            .as_ref()
+                            .and_then(|_| design.tasks.get(&design.top))
+                            .map(tapa_ir::Task::control_names)
+                            .unwrap_or_default()
+                            .into_memory_aliases(),
+                    )
                     .xo(package)
                     .platform(platform.clone())
                     .target_mhz(self.target_mhz)
@@ -778,6 +782,16 @@ mod tests {
         let mut parsed = args("Top.xo", "Top.xclbin");
         parsed.package = dir.path().join("Top.xo");
         let mut state = state(Target::XilinxVitis);
+        // Keep the escaped source address when releasing the package graph.
+        let top = state.graph.tasks.get_mut("Top").unwrap();
+        top.level = TaskLevel::Upper;
+        let mut array = crate::testutil::port("data", tapa_ir::ArgCategory::Mmap, "float*", 32);
+        array.chan_count = Some(4);
+        array.chan_size = Some(1024);
+        top.ports = vec![
+            array,
+            crate::testutil::port("data_0", tapa_ir::ArgCategory::AsyncMmap, "int*", 32),
+        ];
         // The linking host has no local copy of this platform.
         for versal in [true, false] {
             state.flow.versal = Some(versal);
@@ -787,6 +801,7 @@ mod tests {
                 panic!("expected a Vitis link");
             };
             assert_eq!(job.versal, versal);
+            assert_eq!(job.memory_aliases["data_0"], "data_0_tapa");
         }
         state.flow.versal = None;
         write_package(&parsed.package, &state, &[]);

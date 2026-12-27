@@ -183,20 +183,18 @@ impl Implementation<'_> {
         jobs: usize,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
         recreate_candidate_root(self.work_dir)?;
-        let top = self.rtl.design.tasks.get(&self.rtl.design.top);
         run_sweep(self.work_dir, candidates, jobs, |candidate| {
-            let (output, job) = self.implement_one(&candidate, top).map_err(|error| {
+            let (output, job) = self.implement_one(&candidate).map_err(|error| {
                 CandidateDiagnostic::planned(&candidate, Err(error.to_string()))
             })?;
             ImplementedCandidate::from_link(candidate, output, job)
         })?
-        .finish(self.runner, self.target.target_mhz, top)
+        .finish(self.runner, self.target.target_mhz)
     }
 
     fn implement_one(
         &self,
         candidate: &PlannedCandidate,
-        top: Option<&tapa_ir::Task>,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
         let root = candidate_root(self.work_dir, candidate.index);
         create_candidate_dirs(&root)?;
@@ -222,7 +220,7 @@ impl Implementation<'_> {
             "floorplan candidate_{:03} [3/3]: running implementation",
             candidate.index
         );
-        let output = run_plan(self.runner, &plan, top)?;
+        let output = run_plan(self.runner, &plan)?;
         let job = if let LinkPlan::Vitis(job) = plan {
             Some(Box::new(job))
         } else {
@@ -268,7 +266,7 @@ impl Implementation<'_> {
         let constraints = root.join("constraints");
         let link = root.join("link");
         let mut plan = self.target.plan(
-            top,
+            self.rtl.design,
             &link,
             package,
             &link.join("artifacts").join(format!("{top}.{extension}")),
@@ -351,7 +349,6 @@ impl ImplementedCandidate {
         mut self,
         runner: &dyn ToolRunner,
         target_mhz: u32,
-        top: Option<&tapa_ir::Task>,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
         if let Some(mut job) = self.pending_link {
             job.mode = VitisLinkMode::Full;
@@ -359,7 +356,7 @@ impl ImplementedCandidate {
                 "floorplan candidate_{:03}: running final full Vitis link",
                 self.candidate.index,
             );
-            let output = run_vitis_link(runner, &job, top)?;
+            let output = run_vitis_link(runner, &job)?;
             self.timing = output.timing.ok_or(XilinxError::MissingHardwareTiming)?;
             self.bitstream = output.bitstream;
         }
@@ -768,7 +765,7 @@ ap_clk              0.400        0.000
         let job = vitis_job_for(dir.path(), 0, &state, &MockToolRunner::new(), true);
         let runner = MockToolRunner::new();
         queue_link(&runner, &job);
-        run_vitis_link(&runner, &job, None).expect("exploration link");
+        run_vitis_link(&runner, &job).expect("exploration link");
 
         let args = runner.calls()[0].local_args();
         let xsa = job.artifacts_dir.join("Top.xsa");
@@ -797,7 +794,7 @@ ap_clk              0.400        0.000
         let outcomes = vec![Ok(loser), Ok(winner)];
         let (_, winner) = run_sweep(dir.path(), outcomes, 3, Ok)
             .expect("winner")
-            .finish(&runner, 300, None)
+            .finish(&runner, 300)
             .expect("winner final link");
         assert_eq!(winner.candidate_index, 1);
         assert!((winner.timing.fmax_mhz - final_fmax).abs() < f64::EPSILON);
@@ -1011,12 +1008,12 @@ ap_clk              0.400        0.000
         runner.attach_download(job.artifacts_dir.join("VecAdd.xsa"), b"xsa".to_vec());
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
-        let output = run_vitis_link(&runner, &job, None).unwrap();
+        let output = run_vitis_link(&runner, &job).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
         let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
         let (_, winner) = run_sweep(work, vec![outcome], 3, Ok)
             .unwrap()
-            .finish(&runner, 300, None)
+            .finish(&runner, 300)
             .unwrap();
         assert_eq!(fs_err::read(winner.source_bitstream).unwrap(), b"mixed");
         let calls = runner.calls();
@@ -1139,9 +1136,7 @@ ap_clk              0.400        0.000
         winner.candidate.realized_max_utilization = 0.82;
         winner.timing.report = crate::util::utf8(source_timing);
         winner.bitstream = crate::util::utf8(source_bitstream);
-        let (_, winner) = winner
-            .finish(&SlashZipPackRunner, 300, None)
-            .expect("winner");
+        let (_, winner) = winner.finish(&SlashZipPackRunner, 300).expect("winner");
 
         winner
             .publish_artifacts(dir.path())

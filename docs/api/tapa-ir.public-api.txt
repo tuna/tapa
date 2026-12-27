@@ -2765,6 +2765,7 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::AieMovers where T: f
 pub struct tapa_ir::port::ControlNames<'a>
 impl<'a> tapa_ir::port::ControlNames<'a>
 pub fn tapa_ir::port::ControlNames<'a>::axis_alias(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn tapa_ir::port::ControlNames<'a>::into_memory_aliases(self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn tapa_ir::port::ControlNames<'a>::kernel_arg_names(&self, &tapa_ir::port::Port, tapa_ir::target::Target) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = alloc::string::String> + core::iter::traits::double_ended::DoubleEndedIterator + '_
 pub fn tapa_ir::port::ControlNames<'a>::memory<'p>(&'p self, &'p str) -> alloc::borrow::Cow<'p, str>
 pub fn tapa_ir::port::ControlNames<'a>::new(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self

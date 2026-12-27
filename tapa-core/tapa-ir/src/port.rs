@@ -532,6 +532,15 @@ impl<'a> ControlNames<'a> {
         names
     }
 
+    /// Keep just the escaped direct addresses when releasing the source graph.
+    #[must_use]
+    pub fn into_memory_aliases(self) -> BTreeMap<String, String> {
+        self.aliases
+            .into_iter()
+            .map(|(source, alias)| (source.to_owned(), alias))
+            .collect()
+    }
+
     /// Physical bus base of one source address, before any platform overrides.
     #[must_use]
     pub fn memory<'p>(&'p self, source: &'p str) -> Cow<'p, str> {
