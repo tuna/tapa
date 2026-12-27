@@ -230,11 +230,15 @@ depth can differ. `streams::length`, `istreams::length` and
 members in upper-level tasks. HLS and AI Engine kernels do not expose
 them.
 
-A reference or a copied handle names the same FIFO. After
-`tapa::stream<int>& alias{q}` or `auto copy = q`, all calls using these
-names together must still have a single writer and a single reader. A
-reference to an array of streams also shares its position when successive
-calls take one lane each.
+A reference such as `tapa::stream<int>& alias{q}` names the same FIFO as
+`q`. A reference to an array of streams also shares its position when
+successive calls take one lane each.
+
+In host code, upper tasks and AI Engine kernels, a local copy of an
+ordinary element stream handle also shares the FIFO. After
+`auto copy = q`, all uses of `q` and `copy` together must still have one
+writer and one reader. In a PL leaf, HLS stream objects cannot be copied.
+Use a reference such as `auto& alias = q` or `auto&& lane = qs[0]`.
 
 Construct channels directly in the upper task. For each handle passed to
 a child, `tapa analyze` must be able to trace the initializer to a channel

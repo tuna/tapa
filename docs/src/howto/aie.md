@@ -107,11 +107,13 @@ per vector.
 
 A PL task must not call `close()` or `try_close()` on a stream that feeds an
 AI Engine task. The AI Engine would read the end-of-transmission token as
-data. `tapa analyze` follows the lane through helper arguments, copied
-handles and direct references. After `tapa::ostream<float>& alias{out}`,
-both `alias.close()` and `std::move(out).close()` close the same lane as
-`out.close()`. For `auto copy = select ? a : b`, the check follows the
-selected handle when `select` is a compile-time constant. Otherwise it
+data. `tapa analyze` follows the lane through helper arguments and local
+aliases. Use references in PL leaves because HLS streams cannot be
+copied. After `tapa::ostream<float>& alias{out}`, both `alias.close()` and
+`std::move(out).close()` close the same lane as `out.close()`.
+
+For `auto&& selected = choose ? a : b`, the check follows the selected
+handle when `choose` is a compile-time constant. Otherwise it
 checks both arms independently, just as a runtime index can select any
 lane of an array. The check does not correlate runtime tests or reliably
 follow later assignments, pointers or handles returned by helpers.
