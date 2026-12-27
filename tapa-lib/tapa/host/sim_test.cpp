@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -155,6 +156,16 @@ void IdleTop(bool block_on_read) {
 TEST(TapaSimTest, DetachedTasksEndWithTheirInvoke) {
   tapa::invoke(IdleTop, /*bitstream=*/"", true);
   tapa::invoke(IdleTop, /*bitstream=*/"", false);
+}
+
+TEST(TapaSimDeathTest, FirstHostTaskOwnsTheScheduler) {
+  EXPECT_DEATH(
+      {
+        auto first = std::make_unique<tapa::task>();
+        tapa::task sibling;
+        first.reset();
+      },
+      "keep the first host task alive");
 }
 
 volatile std::sig_atomic_t interrupted = 0;

@@ -122,11 +122,12 @@ process may run on) can also run tasks in parallel. With
 `tapa::stream<T, Depth>`, a producer encounters backpressure after
 `Depth` unread words. RTL may have extra buffering.
 
-When several host threads submit work, keep the first host `tapa::task`
-alive until the other threads finish submitting work and destroy their own
-`tapa::task` objects. For example, join those threads inside the first
-task's scope. The coroutine scheduler can shut down when that scope ends
-even if another host thread still holds a task.
+The first host `tapa::task` owns the scheduler. Keep it alive until all
+other host `tapa::task` objects have been destroyed. If several host threads
+submit work, join those threads inside the first task's scope. Both schedulers
+report a fatal error if another host scope is still live when the first ends
+or if a host starts a new scope during shutdown. Tasks running on workers can
+still invoke children while the scheduler joins their parents.
 
 An invocation waits for all joined tasks, including descendants scheduled by
 upper tasks on other workers. Detached tasks do not hold up completion, nor do

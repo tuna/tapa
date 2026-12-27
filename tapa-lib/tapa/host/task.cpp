@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <sys/mman.h>
 #include <time.h>
@@ -66,8 +67,12 @@ struct instance {
 // invoke counters. Its path stays empty even across scheduler restarts.
 std::mutex mtx;
 const task* top_task = nullptr;
+size_t host_scopes = 0;
 instance root_instance;
 thread_local instance* current_instance = &root_instance;
+
+// A suspended coroutine can unwind while its worker is between tasks.
+bool on_host() { return current_instance == &root_instance && !task_cancelled; }
 
 // The body and its identity move together to one worker. Once running, the
 // instance stays in place even when its coroutine yields.
@@ -578,11 +583,6 @@ using coroutine_stack = boost::coroutines2::segmented_stack;
 #include <boost/context/fixedsize_stack.hpp>
 using coroutine_stack = boost::context::fixedsize_stack;
 #endif
-using std::condition_variable;
-using std::mutex;
-
-using std::function;
-using std::string;
 
 #ifdef BOOST_USE_SEGMENTED_STACKS
 // libgcc's split-stack runtime keeps the page size in a static that only
@@ -598,7 +598,6 @@ extern "C" void __morestack_load_mmap(void) __attribute__((weak));
 
 using pull_type = boost::coroutines2::coroutine<void>::pull_type;
 using push_type = boost::coroutines2::coroutine<void>::push_type;
-using std::unique_lock;
 
 namespace tapa {
 
@@ -608,7 +607,7 @@ namespace {
 
 thread_local pull_type* current_handle = nullptr;
 thread_local bool debug = false;
-mutex debug_mtx;  // Serialize debug logging across threads.
+std::mutex debug_mtx;  // Serialize debug logging across threads.
 
 void yield_to_scheduler() {
   if (current_handle == nullptr) {
@@ -629,15 +628,15 @@ void yield_to_scheduler() {
 
 void yield(const char* reason) {
   if (debug) {
-    unique_lock l(debug_mtx);
+    std::lock_guard l(debug_mtx);
     LOG(INFO) << reason;
   }
   yield_to_scheduler();
 }
 
-void yield(const string& channel_name, const char* state) {
+void yield(const std::string& channel_name, const char* state) {
   if (debug) {
-    unique_lock l(debug_mtx);
+    std::lock_guard l(debug_mtx);
     LOG(INFO) << "channel '" << channel_name << "' is " << state;
   }
   note_blocked_poll(channel_name, state);
@@ -652,12 +651,15 @@ uint64_t get_time_ns() {
   return static_cast<uint64_t>(tp.tv_sec) * 1000000000 + tp.tv_nsec;
 }
 
-// Idempotent: safe whether or not the .init_array entry already ran.
-void ensure_split_stack_runtime_ready() {
+// Initialize libgcc before startup even without its .init_array entry.
+int worker_count() {
 #ifdef BOOST_USE_SEGMENTED_STACKS
   if (__morestack_load_mmap != nullptr) __morestack_load_mmap();
 #endif
+  return get_worker_count(std::getenv("TAPA_CONCURRENCY"));
 }
+
+void complete_joined_task();
 
 #include "tapa/host/private_scheduler.h"
 
@@ -682,36 +684,26 @@ void signal_handler(int signal) {
   pool->send(signal);
 }
 
-void enqueue(instance&& task) { pool->add_task(std::move(task)); }
+void complete_joined_task() {
+  std::lock_guard lock(mtx);
+  if (--pool->joined == 0) pool->idle.notify_one();
+}
+
+void enqueue(instance&& task) {
+  std::lock_guard lock(mtx);
+  const bool join = !task.detached;
+  pool->add_task(std::move(task));
+  // Count only after enqueueing succeeds, before a worker can complete.
+  if (join) ++pool->joined;
+}
 
 }  // namespace
 
-void schedule_cleanup(const function<void()>& f) { pool->add_cleanup_task(f); }
+void schedule_cleanup(const std::function<void()>& f) {
+  pool->add_cleanup_task(f);
+}
 
 }  // namespace internal
-
-task::task(const char* function) : function_(function) {
-  unique_lock lock(internal::mtx);
-  if (internal::pool == nullptr) {
-    internal::pool = new internal::thread_pool;
-    internal::top_task = this;
-    internal::reset_root_instance();
-    // The handler requires a live pool. Building its workers can throw.
-    internal::previous_sigint = signal(SIGINT, internal::signal_handler);
-  }
-}
-
-task::~task() {
-  if (this == internal::top_task) {
-    internal::pool->wait();
-    internal::pool->stop();
-    unique_lock lock(internal::mtx);
-    signal(SIGINT, internal::previous_sigint);
-    delete internal::pool;
-    internal::pool = nullptr;
-    internal::top_task = nullptr;
-  }
-}
 
 }  // namespace tapa
 
@@ -733,8 +725,6 @@ namespace {
 // Owned by the top task. A static deque would destroy joinable threads
 // if the synchronous device handler exits with a simulation in flight.
 std::deque<std::thread>* joined = nullptr;
-size_t host_scopes = 0;
-std::condition_variable host_done;
 
 // The invokes whose top task was constructed (under `mtx`), and those whose
 // top task has returned. A task's thread serves the invoke it was scheduled
@@ -792,35 +782,53 @@ void schedule_cleanup(const std::function<void()>&) {}
 
 }  // namespace internal
 
+}  // namespace tapa
+
+#endif  // TAPA_ENABLE_COROUTINE
+
+namespace tapa {
+
 task::task(const char* function) : function_(function) {
-  // A detached task may construct its own task after its invoke ends.
-  // Only the host starts a new invoke.
-  if (internal::thread_invoke != 0) return;
+  if (!internal::on_host()) return;
   std::lock_guard lock(internal::mtx);
-  if (internal::top_task == nullptr) {
+  if (!internal::top_task) {
+#if TAPA_ENABLE_COROUTINE
+    internal::pool = new internal::thread_pool;
+    // The handler requires a live pool. Building its workers can throw.
+    internal::previous_sigint = signal(SIGINT, internal::signal_handler);
+#else
     internal::joined = new std::deque<std::thread>;
-    internal::top_task = this;
     ++internal::invokes_begun;
+#endif
+    internal::top_task = this;
     internal::reset_root_instance();
+  } else {
+    CHECK_NE(internal::host_scopes, 0u)
+        << "cannot submit while the first host task shuts down";
   }
   ++internal::host_scopes;
 }
 
 task::~task() {
-  if (internal::thread_invoke != 0) return;
+  if (!internal::on_host()) return;
   std::unique_lock lock(internal::mtx);
-  if (--internal::host_scopes == 0) internal::host_done.notify_one();
+  --internal::host_scopes;
   if (this != internal::top_task) return;
-  // A joined upper task enqueues all its children before it returns.
-  // Release the lock while joining so it can do so. Only detached tasks
-  // remain once the queue drains, and their children are detached too.
-  auto& joined = *internal::joined;
-  for (;;) {
-    // Another host scope can still enqueue work while the lock is free.
-    internal::host_done.wait(lock, [] { return internal::host_scopes == 0; });
-    if (joined.empty()) break;
-    auto thread = std::move(joined.front());
-    joined.pop_front();
+  CHECK_EQ(internal::host_scopes, 0u) << "keep the first host task alive until "
+                                         "all other host scopes have ended";
+#if TAPA_ENABLE_COROUTINE
+  internal::pool->idle.wait(lock, [] { return internal::pool->joined == 0; });
+  // Detached workers can still submit detached children during shutdown.
+  lock.unlock();
+  internal::pool->stop();
+  lock.lock();
+  signal(SIGINT, internal::previous_sigint);
+  delete std::exchange(internal::pool, nullptr);
+#else
+  // Joining without the lock lets an upper task enqueue its children.
+  while (!internal::joined->empty()) {
+    auto thread = std::move(internal::joined->front());
+    internal::joined->pop_front();
     lock.unlock();
     thread.join();
     internal::blocked_poll_streak = 0;
@@ -829,14 +837,10 @@ task::~task() {
   delete std::exchange(internal::joined, nullptr);
   internal::invokes_ended.store(internal::invokes_begun,
                                 std::memory_order_release);
+#endif
   internal::top_task = nullptr;
 }
 
-}  // namespace tapa
-
-#endif  // TAPA_ENABLE_COROUTINE
-
-namespace tapa {
 namespace internal {
 
 void deallocate(void* addr, size_t length) {
