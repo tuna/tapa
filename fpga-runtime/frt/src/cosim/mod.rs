@@ -45,6 +45,16 @@ impl SimulationState {
     fn active(&self) -> bool {
         matches!(self, Self::Running(_) | Self::Resuming)
     }
+
+    fn ensure_idle(&self, action: &'static str) -> Result<()> {
+        if self.active() {
+            return Err(FrtError::Busy {
+                action,
+                kernel: "cosim",
+            });
+        }
+        Ok(())
+    }
 }
 
 pub struct CosimDevice {
@@ -439,6 +449,11 @@ impl Device for CosimDevice {
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
+        // A live simulator keeps the mapping it opened at launch. Resuming
+        // leaves the bytes under host control throughout.
+        if !self.resume_from_post_sim {
+            self.simulation_state.ensure_idle("change a buffer")?;
+        }
         // The segment is keyed by its physical argument name. Another XML
         // index can name that same mapping, even on a different AXI port.
         let args = &self.spec.args;
@@ -519,6 +534,7 @@ impl Device for CosimDevice {
         if self.resume_from_post_sim {
             return Ok(());
         }
+        self.simulation_state.ensure_idle("upload buffers")?;
         for (name, host) in &self.pending_buffers {
             if let (Some(data), Some(segment)) = (host.input(), self.ctx.buffers.get_mut(name)) {
                 let len = data.len().min(segment.byte_len());
@@ -539,12 +555,8 @@ impl Device for CosimDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
-        if self.simulation_state.active() {
-            return Err(FrtError::Busy {
-                action: "start a second simulation",
-                kernel: "cosim",
-            });
-        }
+        self.simulation_state
+            .ensure_idle("start a second simulation")?;
         if self.resume_from_post_sim {
             self.record_launch(SimulationState::Resuming);
             return Ok(());
@@ -1062,6 +1074,34 @@ mod tests {
         control.close();
         poll.join().expect("host").kill().expect("kill");
         assert!(!status.expect("poll blocked").expect("poll"));
+    }
+
+    #[test]
+    fn live_simulator_keeps_its_mapping_until_readback() {
+        let (mut original, mut replacement) = (10, 87);
+        let mut dev = make_test_device_with_mmap(false);
+        let bind = |dev: &mut CosimDevice, word| {
+            // SAFETY: both words outlive the device and are idle during transfers.
+            dev.set_buffer_arg(0, unsafe { word_buffer(word) })
+        };
+        bind(&mut dev, &raw mut original).expect("bind output");
+        dev.write_to_device().expect("upload");
+        dev.exec().expect("run");
+        dev.read_from_device().expect("schedule readback");
+
+        // The simulator opens the launch-time path once, like the DPI driver.
+        let path = dev.ctx.buffers["buf0"].path().to_string_lossy();
+        let mut sim = frt_shm::MmapSegment::open(&path).expect("simulator mapping");
+        sim.as_mut_slice()[..4].copy_from_slice(&42u32.to_ne_bytes());
+        assert!(matches!(dev.write_to_device(), Err(FrtError::Busy { .. })));
+        assert_eq!(sim.as_slice()[..4], 42u32.to_ne_bytes());
+        assert!(matches!(
+            bind(&mut dev, &raw mut replacement),
+            Err(FrtError::Busy { .. })
+        ));
+        sim.as_mut_slice()[..4].copy_from_slice(&73u32.to_ne_bytes());
+        dev.finish().expect("finish");
+        assert_eq!((original, replacement), (73, 87));
     }
 
     #[test]

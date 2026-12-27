@@ -957,8 +957,11 @@ For nonempty host mmaps, `frt` rounds simulated storage up to 4 KiB pages
 to accommodate the last beat. Upload and readback copy only the bytes in
 the host buffer.
 
-For fast cosimulation and PL kernels on XRT, calling `read_from_device`
-during a run schedules a copy at `finish` for each bound output buffer.
+Fast cosimulation and PL kernels on XRT reject buffer replacement and
+upload while the simulator or kernel is running. A resumed cosimulation
+has no live simulator and skips the upload to preserve the results.
+Calling `read_from_device` during a run schedules a copy at `finish`
+for each bound output buffer.
 Polling leaves these requests pending. Replacing a buffer after polling
 cancels only its own copy. The replacement receives no data from the
 pending request, and `finish` still copies the other outputs.
