@@ -327,6 +327,7 @@ initial begin
     byte unsigned request[12];
     byte unsigned reply[8];
     bit [31:0] offset;
+    int unsigned bits;
     bit [31:0] value;
     bit done_told;
     done_told = 1'b0;
@@ -347,11 +348,11 @@ initial begin
         if (request[0] == 8'd2) begin
           control_finished = 1'b1;
         end else begin
-          if (request[0] == 8'd0) begin
-            ctrl_read(offset[{{ control_addr_width - 1 }}:0], value);
-          end else begin
-            ctrl_write(offset[{{ control_addr_width - 1 }}:0], value);
-          end
+          bits = request[0] == 0 ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
+          if (bits > {{ control_addr_width }}) bits = {{ control_addr_width }};
+          if ((offset >> bits) != 0) $fatal(1, "control offset 0x%h exceeds %0d address bits", offset, bits);
+          if (request[0] == 0) ctrl_read({{ control_addr_width }}'(offset), value);
+          else ctrl_write({{ control_addr_width }}'(offset), value);
           reply = '{8{8'h00}};
           {reply[7], reply[6], reply[5], reply[4]} = value;
           tapa_ctrl_reply(reply);

@@ -693,7 +693,7 @@ impl Testbench<'_> {
 #[derive(Clone, Copy)]
 enum Backend<'a> {
     Xsim,
-    Verilator(&'a HashMap<String, &'a str>, Option<u32>),
+    Verilator(&'a verilator::Header<'a>),
 }
 
 impl Backend<'_> {
@@ -703,7 +703,7 @@ impl Backend<'_> {
         let testbench = {
             let top;
             let (dut, control_width) = match self {
-                Self::Verilator(_, width) if spec.mode == Mode::Vitis => (Dut::default(), width),
+                Self::Verilator(pins) if spec.mode == Mode::Vitis => (Dut::default(), pins.write),
                 Self::Xsim | Self::Verilator(..) => {
                     top = Dut::read(spec);
                     let dut = Dut::parse(&top);
@@ -863,7 +863,6 @@ mod direct_offsets;
 mod tests {
     use super::{classify_args, CosimContext, Dut, KernelSpec, Mode, StreamDir};
     use crate::fixtures::{mmap, scalar, stream32};
-    use std::collections::HashMap;
 
     fn scalar_spec(mode: Mode) -> KernelSpec {
         KernelSpec::new("Top".into(), mode, vec![scalar(0, "n", 32)])
@@ -941,8 +940,8 @@ mod tests {
         spec.verilog_files.push(rtl.path().to_owned());
         super::resolve_interfaces(&mut spec).unwrap();
         spec.args[0].register = crate::metadata::Register::Decoded(0x10);
-        let pins = HashMap::new();
-        for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins, None)] {
+        let pins = super::verilator::Header::default();
+        for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins)] {
             let args = classify_args(&spec, &CosimContext::default(), &Dut::default(), backend)
                 .expect("arguments");
             assert_eq!(args.mmaps[0].name, "data");

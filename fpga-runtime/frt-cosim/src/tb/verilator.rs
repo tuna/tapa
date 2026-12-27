@@ -7,8 +7,15 @@ use crate::error::Result;
 use crate::metadata::KernelSpec;
 use crate::tb::Backend;
 
+#[derive(Default)]
+pub(super) struct Header<'a> {
+    pub(super) renamed: HashMap<String, &'a str>,
+    pub(super) write: Option<u32>,
+    pub(super) read: Option<u32>,
+}
+
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
-    Backend::Verilator(&HashMap::new(), None).render(spec, ctx)
+    Backend::Verilator(&Header::default()).render(spec, ctx)
 }
 
 /// `--cc` emits the top's C++ header. Use the elaborated control
@@ -22,15 +29,19 @@ pub(crate) fn bind_header(
         Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
     });
     static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
-    let mut pins = HashMap::new();
-    let mut width = None;
+    let mut pins = Header::default();
     for decl in PORT.captures_iter(header) {
         let member = decl.get(1).unwrap().as_str();
-        if member == "s_axi_control_AWADDR" {
+        let address = match member {
+            "s_axi_control_AWADDR" => Some(&mut pins.write),
+            "s_axi_control_ARADDR" => Some(&mut pins.read),
+            _ => None,
+        };
+        if let Some(width) = address {
             // The first two numbers after the member are its packed bounds.
             let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
             let mut index = || bounds.next()?.trim().parse::<i32>().ok();
-            width = index()
+            *width = index()
                 .zip(index())
                 .and_then(|(a, b)| a.abs_diff(b).checked_add(1));
         }
@@ -44,11 +55,11 @@ pub(crate) fn bind_header(
             char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
         });
         if raw != member {
-            pins.insert(raw.into_owned(), member);
+            pins.renamed.insert(raw.into_owned(), member);
         }
     }
-    (!pins.is_empty() || width.is_some())
-        .then(|| Backend::Verilator(&pins, width).render(spec, ctx))
+    (!pins.renamed.is_empty() || pins.write.is_some() || pins.read.is_some())
+        .then(|| Backend::Verilator(&pins).render(spec, ctx))
         .transpose()
 }
 

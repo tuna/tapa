@@ -57,7 +57,8 @@ impl Backend<'_> {
     pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> String {
         let name = name.into();
         match self {
-            Self::Verilator(pins, _) => pins
+            Self::Verilator(pins) => pins
+                .renamed
                 .get(name.as_ref())
                 .map_or_else(|| self.ident(name).into_owned(), |pin| (*pin).to_owned()),
             Self::Xsim if is_ascii_identifier(&name) => name.into_owned(),
@@ -69,7 +70,7 @@ impl Backend<'_> {
     // individual members. Paste only a prefix shared by every used pin.
     pub(super) fn axi_prefix<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         let pins = match self {
-            Self::Verilator(pins, _) if !pins.is_empty() => pins,
+            Self::Verilator(pins) if !pins.renamed.is_empty() => &pins.renamed,
             Self::Xsim | Self::Verilator(..) => return is_ascii_identifier(name).then_some(name),
         };
         let mut member = name.to_owned();
@@ -123,8 +124,8 @@ mod tests {
 
     #[test]
     fn conventional_cpp_spelling_without_a_verilated_header() {
-        let members = std::collections::HashMap::new();
-        let backend = Backend::Verilator(&members, None);
+        let members = crate::tb::verilator::Header::default();
+        let backend = Backend::Verilator(&members);
         assert_eq!(backend.ident("plain_name"), "plain_name");
         assert_eq!(backend.ident("chan[0]"), "chan_0");
         assert_eq!(backend.ident("a.b"), "a_b");

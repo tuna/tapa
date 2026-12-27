@@ -528,7 +528,7 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
             slots: 2,
         },
     ));
-    for xsim in [true, false] {
+    let transfer = |xsim, offset| -> Result<(), String> {
         let mut ctx = CosimContext::new(&spec).expect("create cosim context");
         ctx.resize_buffer("a", 4).expect("resize mmap");
         ctx.streams["s"]
@@ -538,9 +538,9 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
         let queues = ctx.control.as_ref().expect("control").entry();
         SharedMemoryQueue::open(&queues.requests)
             .expect("requests")
-            .try_push(&Request::Read { offset: 0x1c }.encode())
+            .try_push(&Request::Read { offset }.encode())
             .expect("queue read");
-        run_testbench(&spec, &ctx, xsim).expect("control transfers");
+        run_testbench(&spec, &ctx, xsim)?;
         let replies = SharedMemoryQueue::open(&queues.replies).expect("replies");
         let mut reply = [0; REPLY_BYTES];
         let values = CONTROL_REPLIES.map(|_| {
@@ -553,6 +553,19 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
         );
         assert!(replies.is_empty());
         assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
+        Ok(())
+    };
+    for xsim in [true, false] {
+        transfer(xsim, 0x1c).expect("control transfers");
+        // On the eight-bit read port, truncation would silently answer
+        // this request with the very same scalar.
+        let error = transfer(xsim, 0x11c).expect_err("aliased control read");
+        let reason = if xsim {
+            "exceeds 8 address bits"
+        } else {
+            "exit status: 1"
+        };
+        assert!(error.contains(reason), "{error}");
     }
 }
 

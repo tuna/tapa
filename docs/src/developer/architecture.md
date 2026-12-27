@@ -919,7 +919,9 @@ XSim rejects a literal width too small to address the highest register.
 Both backends stop before a write can truncate on the elaborated AXI-Lite
 port. XSim checks the port in SystemVerilog and Verilator supplies the
 bounds in its generated header. An eight-bit address port would send a
-write at `0x100` to the start register at zero.
+write at `0x100` to the start register at zero. Ring requests also check
+the offset against the active channel before each transfer. A narrow
+read port can serve a low counter even when writes need more bits.
 
 Verilator stages a private copy of each input before changing assignments
 or replacing protected IP. Reusing a simulation directory replaces any
