@@ -425,6 +425,33 @@ void ReverseFrame(tapa::iframes<T, 2>& in, tapa::oframes<T, 2>& out) {
   dst[1] = src[0];
 }
 
+TEST(StreamAccessorDeathTest, FrameViewsKeepTheAcquiredQueue) {
+  stream<int, 2> data("data"), other;
+  using Out = internal::accessor<oframes<int, 2>&, decltype(data)&>;
+  using In = internal::accessor<iframes<int, 2>&, decltype(data)&>;
+
+  auto out = Out::access(data);
+  auto alias = out;
+  auto first = alias.acquire();
+  alias = Out::access(other);
+  EXPECT_DEATH(out.acquire(), "frame port 'data' acquired while");
+  first[0] = 4;
+  first[1] = 5;
+  first.release();
+  ASSERT_TRUE(other.empty());
+
+  // Opposite ends may hold views concurrently, even through temporary ports.
+  auto input = In::access(data).acquire();
+  auto second = out.acquire();
+  second[0] = input[1];
+  second[1] = input[0];
+  second.release();
+  EXPECT_DEATH(In::access(data).acquire(), "frame port 'data' acquired while");
+  input.release();
+  EXPECT_EQ(data.read(), 5);
+  EXPECT_EQ(data.read(), 4);
+}
+
 TEST(StreamAccessorTest, OutputSlotsChainWritesWithoutReading) {
   tapa::stream<int, 2> data;
   using Access = internal::accessor<oframes<int, 2>&, decltype(data)&>;

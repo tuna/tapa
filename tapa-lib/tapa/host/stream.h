@@ -145,6 +145,11 @@ class type_erased_queue {
   enum class Peer { kSoftware, kKernel, kDone };
   std::atomic<Peer> peer_{Peer::kSoftware};
 
+  // A queue can have one outstanding frame at each end, across all aliases.
+  template <typename, uint64_t, bool>
+  friend class frame_port;
+  std::atomic<bool> frame_live_[2]{{false}, {false}};
+
   // `log_name` names the log file, `<log_name>.txt` (see `LogContext`).
   type_erased_queue(const std::string& name, const std::string& log_name);
 
@@ -378,6 +383,8 @@ class basic_stream {
 
  private:
   friend struct internal::stream_access;
+  template <typename, uint64_t, bool>
+  friend class frame_port;
 
   std::shared_ptr<base_queue<T>> queue;
 };
@@ -667,41 +674,57 @@ namespace internal {
 // Simulation copies one whole frame at acquire (input) or release (output).
 // Each end can hold that frame in addition to the depth of the stream.
 template <typename T, uint64_t N, bool Writes>
-class frame_port : virtual public basic_stream<T> {
+class frame_port : public basic_stream<T> {
   static_assert(N > 0, "a frame holds at least one element");
+
+  // A view keeps its queue when the port is rebound or goes out of scope.
+  // Hold the endpoint through the final transfer, including cancellation.
+  struct binding : basic_stream<T> {
+    explicit binding(const frame_port& port) : basic_stream<T>(port) {
+      const bool held = this->get_queue().frame_live_[Writes].exchange(
+          true, std::memory_order_acquire);
+      CHECK(!held) << "frame port '" << this->get_name()
+                   << "' acquired while a frame of it is still held; release "
+                      "one before acquiring the next";
+    }
+    binding(binding&&) noexcept = default;
+    ~binding() {
+      if (this->queue) {
+        this->queue->frame_live_[Writes].store(false,
+                                               std::memory_order_release);
+      }
+    }
+  };
 
   class frame {
    public:
-    frame(frame&& other) noexcept
-        : port_(std::exchange(other.port_, nullptr)),
-          data_(std::move(other.data_)) {}
+    frame(frame&&) noexcept = default;
     ~frame() { release(); }
 
     T operator[](int i) const { return locate(i); }
 
     void release() {
-      if (auto* port = std::exchange(port_, nullptr)) {
-        if constexpr (Writes) {
-          if (!task_cancelled) {
-            ostream<T> out(*port);
-            for (uint64_t i = 0; i < N; ++i) out.write(data_[i]);
-          }
+      auto port = std::move(port_);
+      if constexpr (Writes) {
+        if (port.queue && !task_cancelled) {
+          ostream<T> out(port);
+          for (uint64_t i = 0; i < N; ++i) out.write(data_[i]);
         }
-        port->live_ = false;
       }
     }
 
    protected:
     friend class frame_port;
     explicit frame(frame_port& port)
-        : port_(&port), data_(std::make_unique<T[]>(N)) {}
+        : port_(port), data_(std::make_unique<T[]>(N)) {}
 
     using address = T&;
     address locate(int i) const {
       constexpr const char* op = Writes ? "written" : "read";
-      CHECK(port_ != nullptr) << "a released frame of a frame port was " << op;
+      CHECK(port_.queue != nullptr)
+          << "a released frame of a frame port was " << op;
       CHECK(i >= 0 && static_cast<uint64_t>(i) < N)
-          << "frame port '" << port_->get_name() << "' " << op << " at " << i
+          << "frame port '" << port_.get_name() << "' " << op << " at " << i
           << ", outside its frame of " << N;
       return data_[i];
     }
@@ -709,7 +732,7 @@ class frame_port : virtual public basic_stream<T> {
     static void store(address at, const T& value) { at = value; }
 
    private:
-    frame_port* port_;
+    binding port_;
     // Views need addressable elements even for bool.
     std::unique_ptr<T[]> data_;
   };
@@ -719,15 +742,11 @@ class frame_port : virtual public basic_stream<T> {
       std::conditional_t<Writes, frame_output<T, frame, frame_port>, frame>;
 
   view acquire() {
-    CHECK(!live_) << "frame port '" << this->get_name()
-                  << "' acquired while a frame of it is still held; release "
-                     "one before acquiring the next";
     view result(*this);
     if constexpr (!Writes) {
-      istream<T> in(*this);
+      istream<T> in(result.port_);
       for (uint64_t i = 0; i < N; ++i) result.data_[i] = in.read();
     }
-    live_ = true;
     return result;
   }
 
@@ -735,7 +754,6 @@ class frame_port : virtual public basic_stream<T> {
   template <typename, typename, typename>
   friend struct accessor;
   explicit frame_port(const basic_stream<T>& base) : basic_stream<T>(base) {}
-  bool live_ = false;
 };
 
 }  // namespace internal

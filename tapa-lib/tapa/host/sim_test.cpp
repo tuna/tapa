@@ -141,6 +141,13 @@ void IdleTop(bool block_on_read) {
     EXPECT_EQ(value, i < 3 ? 7 : 42);
   }
   EXPECT_TRUE(out.empty());
+
+  // Cancellation also releases the queue when a write is already blocked.
+  using Out = tapa::internal::accessor<tapa::oframes<int, 3>&, decltype(out)&>;
+  auto frame = Out::access(out).acquire();
+  frame[0] = frame[1] = frame[2] = 9;
+  frame.release();
+  for (int i = 0; i < 3; ++i) EXPECT_EQ(out.read(), 9);
 }
 
 // A detached task unwinds at its blocked operation, even when holding a
