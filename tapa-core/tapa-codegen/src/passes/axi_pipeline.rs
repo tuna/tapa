@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, PipelineRoute, RoutedChannel};
 use tapa_rtl::builder::{Expr, PortArg};
-use tapa_rtl::module::sanitize_identifier_name;
 
 use super::{add_wire, invalid_floorplan, route_endpoints, Slot};
 use crate::error::CodegenError;

@@ -18,11 +18,11 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
+use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
@@ -286,9 +286,10 @@ pub fn instrument_task(
         cleanup::cleanup_hls_artifacts(module, reset_n)?;
         Some(if wires.top {
             let find = |key: &str| interfaces.declarations.port(name, key);
-            module.inner.ports.retain(|pin| {
-                !tapa_rtl::module::is_input_peek_port_with(find, &pin.name, &source.pins)
-            });
+            module
+                .inner
+                .ports
+                .retain(|pin| !tapa_rtl::module::is_input_peek_port(find, &pin.name, &source.pins));
             module.declarations()
         } else {
             frames::thread_views(interfaces, module, name, source, views)?

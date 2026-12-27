@@ -230,18 +230,6 @@ impl MutableModule {
         self.declare_signal(signal, &mut pos, true)
     }
 
-    /// Apply [`Self::require_wire`] in order with one index for this batch.
-    /// On error, earlier declarations remain and later requests are skipped.
-    pub fn require_wires(&mut self, wires: Vec<(String, u32)>) -> Result<(), BuilderError> {
-        if !wires.is_empty() {
-            let mut batch = self.declarations();
-            for (name, bits) in wires {
-                batch.require_wire(name, bits)?;
-            }
-        }
-        Ok(())
-    }
-
     fn declare_signal(
         &mut self,
         signal: Signal,
@@ -515,12 +503,13 @@ mod tests {
 
         // Each batch sees all previous edits, including a direct rename.
         let mut single = mm.clone();
-        let wire = |bits| ("fifo".to_owned(), bits);
-        mm.require_wires(vec![wire(32), wire(32)]).unwrap();
+        let mut batch = mm.declarations();
+        batch.require_wire("fifo", 32).unwrap();
+        batch.require_wire("fifo", 32).unwrap();
         mm.require_wire("fifo", 32).unwrap().name = "old".to_owned();
-        let conflict = mm
-            .require_wires(vec![wire(16), wire(32), ("late".into(), 1)])
-            .unwrap_err();
+        let mut batch = mm.declarations();
+        batch.require_wire("fifo", 16).unwrap();
+        let conflict = batch.require_wire("fifo", 32).unwrap_err();
         assert!(matches!(
             conflict,
             BuilderError::ConflictingDeclaration { .. }

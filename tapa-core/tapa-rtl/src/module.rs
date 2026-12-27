@@ -59,11 +59,6 @@ pub(crate) struct SignalSyntax {
     pub(crate) suffix: Range<usize>,
 }
 
-/// The port-name convention belongs to the schema, so that `tapa-codegen`,
-/// `tapa pack` and `frt-cosim` cannot drift apart on it. Re-exported here
-/// because RTL identifiers are where it gets applied.
-pub use tapa_ir::port::{sanitize_array_name, sanitize_identifier_name};
-
 /// Declaration identity of one Verilog identifier. Escaping adds a leading
 /// backslash and terminating whitespace, neither of which belongs to the name.
 #[must_use]
@@ -219,21 +214,6 @@ impl VerilogModule {
     pub fn find_port(&self, name: &str) -> Option<&Port> {
         self.ports.iter().find(|p| p.name == name)
     }
-
-    /// Find a port by prefix and suffix.
-    pub fn find_port_by_affixes(&self, prefix: &str, suffix: &str) -> Option<&Port> {
-        self.ports
-            .iter()
-            .find(|p| p.name.starts_with(prefix) && p.name.ends_with(suffix))
-    }
-
-    /// Resolve a FIFO pin in HLS infix order, allowing a one-channel
-    /// array to omit its index.
-    pub fn get_port_of(&self, fifo: &str, suffix: &str) -> Option<&Port> {
-        resolve_stream_port(fifo, false, |base| {
-            self.find_port(&format!("{base}{suffix}"))
-        })
-    }
 }
 
 /// Resolve primary or peek pins using only names available to the stream.
@@ -251,24 +231,6 @@ pub fn resolve_stream_port<'a>(
     .find_map(|base| find(&base))
 }
 
-/// A declared FIFO prefix can identify a primary stream or its peek interface.
-/// A primary declaration wins over an apparent peek alias.
-#[must_use]
-pub fn stream_is_peek(task: &tapa_ir::Task, stem: &str, writes: bool) -> Option<bool> {
-    classify_stream(&|name| task.port(name), stem, writes)
-}
-
-fn classify_stream<'a>(
-    find: &impl Fn(&str) -> Option<&'a tapa_ir::Port>,
-    stem: &str,
-    writes: bool,
-) -> Option<bool> {
-    tapa_protocol::fifo_is_peek(stem, writes, |name, index| {
-        stream_declaration(find, name, index)
-            .is_some_and(|port| port.cat.is_stream() && port.cat.is_output_stream() == writes)
-    })
-}
-
 fn stream_declaration<T>(find: impl Fn(&str) -> T, name: &str, index: Option<&str>) -> T {
     match index {
         Some(index) => find(&format!("{name}[{index}]")),
@@ -276,18 +238,8 @@ fn stream_declaration<T>(find: impl Fn(&str) -> T, name: &str, index: Option<&st
     }
 }
 
-/// Match a top input's peek pins in either HLS index order.
-#[must_use]
-pub fn is_input_peek_port(
-    task: &tapa_ir::Task,
-    pin: &str,
-    pins: &tapa_protocol::HlsPins<'_>,
-) -> bool {
-    is_input_peek_port_with(|name| task.port(name), pin, pins)
-}
-
 /// Match a top input's peek pins using a shared port lookup.
-pub fn is_input_peek_port_with<'a>(
+pub fn is_input_peek_port<'a>(
     find: impl Fn(&str) -> Option<&'a tapa_ir::Port>,
     pin: &str,
     pins: &tapa_protocol::HlsPins<'_>,
@@ -305,7 +257,16 @@ pub fn is_input_peek_port_with<'a>(
                 && match pins.peek(stem) {
                     None => false,
                     Some(peek) if peek != pins.fifo(stem) => peek == stem,
-                    Some(_) => classify_stream(&find, pins.logical_fifo(stem), false) == Some(true),
+                    Some(_) => {
+                        tapa_protocol::fifo_is_peek(
+                            pins.logical_fifo(stem),
+                            false,
+                            |name, index| {
+                                stream_declaration(&find, name, index)
+                                    .is_some_and(|port| port.cat.is_input_stream())
+                            },
+                        ) == Some(true)
+                    }
                 }
         })
 }
@@ -319,60 +280,32 @@ mod tests {
     }
 
     #[test]
-    fn only_singleton_arrays_can_omit_the_index_from_peek() {
-        let m = module("input foo_peek_dout");
-        let peek =
-            |name| resolve_stream_port(name, true, |base| m.find_port(&format!("{base}_dout")));
-        assert!(peek("foo[0]").is_some());
-        for other in ["foo[3]", "foo[bar]", "foo[0]_tail"] {
-            assert!(peek(other).is_none());
-        }
-    }
-
-    #[test]
-    fn sanitize_array_name_is_reexported_from_the_schema() {
-        // Behavior is pinned in `tapa_ir::port`; this only guards the
-        // re-export that keeps this crate's callers working.
-        assert_eq!(sanitize_array_name("foo[3]"), "foo_3");
-    }
-
-    #[test]
-    fn sanitize_identifier_name_replaces_invalid_chars() {
-        assert_eq!(sanitize_identifier_name("Module1Func#1"), "Module1Func_1");
-        assert_eq!(sanitize_identifier_name("foo[3]"), "foo_3");
-        assert_eq!(sanitize_identifier_name("1foo"), "_1foo");
-    }
-
-    #[test]
-    fn get_port_of_resolves_hls_infixes_and_array_channels() {
-        let pins=module("output qs_24_Network_s_dout, a_q_VecAdd_s_dout, a_q_VecAdd_s_din, x_s_dout, input other");
+    fn fifo_pins_follow_hls_infix_and_array_precedence() {
+        let pins = module(
+            "output qs_24_Network_s_dout, a_q_VecAdd_s_dout, a_q_VecAdd_s_din,
+             x_s_dout, y_dout, y_s_dout, y_r_dout, y_V_dout, z_dout, x_peek_dout",
+        );
+        let find = |name, suffix, peek| {
+            resolve_stream_port(name, peek, |base| {
+                pins.find_port(&format!("{base}{suffix}"))
+            })
+            .map(|p| p.name.as_str())
+        };
         for (name, suffix, expected) in [
             ("qs[24]_Network", "_dout", "qs_24_Network_s_dout"),
             ("a_q_VecAdd", "_dout", "a_q_VecAdd_s_dout"),
             ("a_q_VecAdd", "_din", "a_q_VecAdd_s_din"),
             ("x[0]", "_dout", "x_s_dout"),
+            ("y", "_dout", "y_V_dout"),
+            ("z", "_dout", "z_dout"),
         ] {
-            assert_eq!(
-                pins.get_port_of(name, suffix).unwrap().name,
-                expected,
-                "{name}{suffix}"
-            );
+            assert_eq!(find(name, suffix, false), Some(expected), "{name}{suffix}");
         }
-        for name in ["x[1]", "missing"] {
-            assert_eq!(pins.get_port_of(name, "_dout"), None, "{name}");
-        }
-    }
-
-    #[test]
-    fn get_port_of_prefers_v_infix_and_accepts_plain_fallback() {
-        for (ports, expected) in [
-            ("input x_dout, x_s_dout, x_r_dout, x_V_dout", "x_V_dout"),
-            ("input x_dout", "x_dout"),
-        ] {
-            assert_eq!(
-                module(ports).get_port_of("x", "_dout").unwrap().name,
-                expected
-            );
+        assert_eq!(find("x[0]", "_dout", true), Some("x_peek_dout"));
+        for name in ["x[1]", "x[bar]", "x[0]_tail", "missing"] {
+            for peek in [false, true] {
+                assert!(find(name, "_dout", peek).is_none(), "{name}");
+            }
         }
     }
 

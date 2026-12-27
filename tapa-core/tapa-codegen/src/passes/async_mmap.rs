@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use tapa_ir::port::sanitize_array_name;
 use tapa_ir::ArgCategory;
 use tapa_ir::AxiChannel::{self, ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
 use tapa_protocol::{
@@ -13,7 +14,6 @@ use tapa_protocol::{
     M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Port;
 
@@ -714,13 +714,11 @@ mod tests {
 
     #[test]
     fn add_bridge_signals_creates_wires() {
-        let mut mm = empty_module("top");
         let mut bridge = Bridge::ring(true, 64, AXI_ADDR_WIDTH);
         bridge
             .channels
             .extend(Bridge::ring(false, 64, AXI_ADDR_WIDTH).channels);
-        mm.require_wires(bridge.signals("chan").collect()).unwrap();
-        let emitted = mm.emit().unwrap();
+        let emitted = instantiate(&bridge, "m_axi_chan");
         emitted.assert_contains(&["chan_read_addr__din", "chan_read_data__dout"]);
         assert!(
             emitted.contains("wire [64:0] chan_write_data__din"),

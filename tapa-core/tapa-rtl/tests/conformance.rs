@@ -53,7 +53,6 @@ fn hls_headers_preserve_handshakes_streams_and_state_parameters() {
         );
         let input = port("istream_s_dout");
         assert_eq!(input.direction, Direction::Input);
-        assert_eq!(m.find_port_by_affixes("istream_s", "_dout"), Some(input));
         let width = input.width.as_ref().unwrap();
         assert_eq!(width.msb.as_str(), "64");
         assert_eq!(width.lsb.as_str(), "0");

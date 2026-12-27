@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
+use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
@@ -11,7 +12,6 @@ use tapa_ir::{
 };
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::sanitize_identifier_name;
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Width;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};

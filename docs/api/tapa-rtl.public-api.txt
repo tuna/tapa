@@ -527,8 +527,6 @@ pub unsafe fn tapa_rtl::expression::Expression::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::expression::Expression
 pub fn tapa_rtl::expression::Expression::from(T) -> T
 pub mod tapa_rtl::module
-pub use tapa_rtl::module::sanitize_array_name
-pub use tapa_rtl::module::sanitize_identifier_name
 pub struct tapa_rtl::module::VerilogModule
 pub tapa_rtl::module::VerilogModule::fifos: alloc::sync::Arc<tapa_ir::port::HlsFifos>
 pub tapa_rtl::module::VerilogModule::leaf_ports: core::option::Option<alloc::sync::Arc<tapa_ir::port::HlsLeafPorts>>
@@ -539,8 +537,6 @@ pub tapa_rtl::module::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
-pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
-pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::Option<&tapa_ir::task::Task>) -> bool
 pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::hls_pins_for<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>, impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone) -> tapa_protocol::HlsPins<'a>
@@ -593,10 +589,8 @@ impl<T> core::convert::From<T> for tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::from(T) -> T
 pub fn tapa_rtl::module::identifier(&str) -> &str
 pub fn tapa_rtl::module::is_handshake_output(&str) -> bool
-pub fn tapa_rtl::module::is_input_peek_port(&tapa_ir::task::Task, &str, &tapa_protocol::HlsPins<'_>) -> bool
-pub fn tapa_rtl::module::is_input_peek_port_with<'a>(impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>, &str, &tapa_protocol::HlsPins<'_>) -> bool
+pub fn tapa_rtl::module::is_input_peek_port<'a>(impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_ir::port::Port>, &str, &tapa_protocol::HlsPins<'_>) -> bool
 pub fn tapa_rtl::module::resolve_stream_port<'a>(&str, bool, impl core::ops::function::Fn(&str) -> core::option::Option<&'a tapa_rtl::port::Port>) -> core::option::Option<&'a tapa_rtl::port::Port>
-pub fn tapa_rtl::module::stream_is_peek(&tapa_ir::task::Task, &str, bool) -> core::option::Option<bool>
 pub mod tapa_rtl::mutation
 pub struct tapa_rtl::mutation::Declarations<'a>
 impl tapa_rtl::mutation::Declarations<'_>
@@ -652,7 +646,6 @@ pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogM
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)
 pub fn tapa_rtl::mutation::MutableModule::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<&mut tapa_rtl::signal::Signal, tapa_rtl::BuilderError>
-pub fn tapa_rtl::mutation::MutableModule::require_wires(&mut self, alloc::vec::Vec<(alloc::string::String, u32)>) -> core::result::Result<(), tapa_rtl::BuilderError>
 impl core::clone::Clone for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::clone(&self) -> tapa_rtl::mutation::MutableModule
 impl core::marker::Freeze for tapa_rtl::mutation::MutableModule
@@ -1079,8 +1072,6 @@ pub tapa_rtl::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
-pub fn tapa_rtl::module::VerilogModule::find_port_by_affixes(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
-pub fn tapa_rtl::module::VerilogModule::get_port_of(&self, &str, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::Option<&tapa_ir::task::Task>) -> bool
 pub fn tapa_rtl::module::VerilogModule::hls_pins<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>) -> tapa_protocol::HlsPins<'a>
 pub fn tapa_rtl::module::VerilogModule::hls_pins_for<'a>(&'a self, core::option::Option<&'a tapa_ir::task::Task>, impl core::iter::traits::iterator::Iterator<Item = (&'a str, bool)> + core::clone::Clone) -> tapa_protocol::HlsPins<'a>
