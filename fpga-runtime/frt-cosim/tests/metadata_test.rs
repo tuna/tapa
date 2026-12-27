@@ -606,6 +606,7 @@ fn control_registers_follow_the_simulated_module() {
                 localparam ADDR_N_0 = 8'h24;
                 localparam ADDR_HELPER_0 = OTHER;
               endmodule
+              module Local; endmodule
               module /* endmodule */ \Actual ;
                 // 0x10 : Data signal of n
                 if (1) localparam ADDR_N_0 = 8'h10;
@@ -637,6 +638,14 @@ fn control_registers_follow_the_simulated_module() {
     assert_eq!(load(top, other, literal).unwrap(), 0x10);
     let array = "macromodule vadd; Actual u[0:0] (); endmodule";
     assert_eq!(load(array, other, literal).unwrap(), 0x10);
+    // A helper instantiated beside the slave must not bring Unused into scope.
+    let pair = "module vadd; Actual u(); Local local_inst(); endmodule";
+    assert_eq!(load(pair, other, literal).unwrap(), 0x10);
+    let pair = "module vadd; Actual u(); Unused h(); endmodule";
+    assert!(load(pair, other, literal)
+        .unwrap_err()
+        .to_string()
+        .contains("ambiguous control register maps"));
     assert_eq!(load("", other, literal).unwrap(), 0x20);
     let error = load("", "child_control_s_axi.v", literal).unwrap_err();
     assert!(error

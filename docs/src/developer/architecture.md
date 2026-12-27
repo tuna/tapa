@@ -1104,9 +1104,12 @@ slave. An offset in `kernel.xml` must agree with the slave and cannot
 supply a missing address. Both drivers and the ring pump use that binding.
 
 When several modules share a file, packaging reads the ring counters from
-`<top>_control_s_axi` and cosimulation uses the unique module instantiated
-by the top. This includes arrays of instances and Verilog's
-`macromodule` spelling. A low-word address comes from a module-level `localparam`,
+`<top>_control_s_axi`. Cosimulation checks each module instantiated by
+the top separately, including arrays of instances and Verilog's
+`macromodule` spelling. Helpers without a register map contribute no
+addresses. All selected maps must agree, even within one file.
+
+A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional
 generate or a procedural block has its own scope. The reader checks the
 whole initializer and its storage. It accepts decimal defaults and
