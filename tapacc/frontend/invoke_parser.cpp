@@ -13,6 +13,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -243,28 +244,25 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
                                  const clang::FunctionDecl* callee,
-                                 Positions& positions, Names& names,
-                                 Operands* operands) {
+                                 Positions& positions, Names& names) {
   auto& ctx = caller->getASTContext();
   const unsigned arity = invoke->getNumArgs();
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
   const auto* spec = method->getTemplateSpecializationArgs();
-  // Only mode and count precede the callable type. Inspect the overload's
-  // parameters: with an empty Args pack, a name length in the flattened
-  // argument list can otherwise look like an explicit count.
-  const auto number = [&](unsigned i) -> std::optional<int64_t> {
-    if (!primary || !spec) return std::nullopt;
-    const auto params = primary->getTemplateParameters()->asArray();
-    const auto args = spec->asArray();
-    if (i >= params.size() || i >= args.size() ||
-        !llvm::isa<clang::NonTypeTemplateParmDecl>(params[i]) ||
-        args[i].getKind() != clang::TemplateArgument::Integral)
+  // Only a leading mode and count precede Func. A name length after
+  // the callable type is never a replica count, even with an empty pack.
+  auto params =
+      spec ? spec->asArray() : llvm::ArrayRef<clang::TemplateArgument>{};
+  const auto number = [&]() -> std::optional<int64_t> {
+    if (params.empty() ||
+        params.front().getKind() != clang::TemplateArgument::Integral)
       return std::nullopt;
-    return args[i].getAsIntegral().getSExtValue();
+    return params.consume_front().getAsIntegral().getSExtValue();
   };
-  step = number(0).value_or(0);
-  repeat = number(1);
+  const auto mode = number();
+  step = mode.value_or(0);
+  repeat = number();
 
   // Check the declared overload. An array forwarded through Args&&
   // also becomes an array reference after substitution.
@@ -306,8 +304,8 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
     const auto kind = ClassifyTapaType(arg->getType());
-    if (kind == TapaKind::kExecutable) continue;
-    if (operands) operands->push_back({arg});
+    // Only invoke(func, executable, args...) has a host override.
+    if (i == 1 && !mode && kind == TapaKind::kExecutable) continue;
     const unsigned index = ports.size();
     auto& binding = ports.emplace_back(&kUnbound);
     // Count even malformed operands for the port count diagnostic.
@@ -380,6 +378,12 @@ struct UpperTaskContext {
     bool handed_on = false;
   };
   std::unordered_map<InvokeArguments::Named::Declaration, Access> accesses{};
+
+  uint64_t& Cursor(const InvokeArguments::Named& source, TapaKind kind) {
+    auto& access = accesses[source.cursor ? source.cursor : source.declaration];
+    if (!IsStreamInterface(kind)) return access.memory;
+    return IsInputStream(kind) ? access.input : access.output;
+  }
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -652,9 +656,9 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
   }
 }
 
+using Copies = llvm::SmallDenseMap<const InvokeArguments::Named*, uint64_t>;
 void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
-              clang::QualType type, InvokeArguments::Operand& operand) {
-  const auto* arg = operand.expr;
+              clang::QualType type, const clang::Expr* arg, Copies& copies) {
   const auto& binding = instance.invoke.ports.at(endpoint.port.first);
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
@@ -708,7 +712,8 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
   if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;
     if (!whole) {
-      auto& cursor = operand.shared ? *operand.shared : operand.local;
+      auto& cursor =
+          named->temporary ? copies.at(named) : uc.Cursor(*named, kind);
       bound.first = cursor % bound.channels;
       cursor += param.channels;
     }
@@ -725,8 +730,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
 
 // The owner has already checked the call against its indexed edge.
 void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
-                    const InvokeArguments& args,
-                    InvokeArguments::Operands& operands, const TaskModel& child,
+                    const InvokeArguments& args, const TaskModel& child,
                     bool returning_pl_leaf) {
   const auto& [invoke, task_fn] = call;
   if (args.ports.size() != task_fn->getNumParams()) {
@@ -755,21 +759,14 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   if (uc.HasFatalError()) return;
   // Every argument is evaluated before the first port is bound. A copy
   // snapshots its source position now, then advances across all replicas.
-  for (auto [binding, operand, port] :
-       llvm::zip(args.ports, operands, child.ports)) {
-    const auto* named = std::get_if<InvokeArguments::Named>(&binding);
-    if (!named || named->lane || !named->channels || IsMmapArray(port.kind))
-      continue;
-    auto& access =
-        uc.accesses[named->cursor ? named->cursor : named->declaration];
-    auto& cursor = !IsStreamInterface(port.kind) ? access.memory
-                   : IsInputStream(port.kind)    ? access.input
-                                                 : access.output;
-    if (named->temporary)
-      operand.local = cursor;
-    else
-      operand.shared = &cursor;
+  Copies copies;
+  for (auto [binding, port] : llvm::zip(args.ports, child.ports)) {
+    if (const auto* source = std::get_if<InvokeArguments::Named>(&binding);
+        source && source->temporary)
+      copies.try_emplace(source, uc.Cursor(*source, port.kind));
   }
+  const auto operands = llvm::ArrayRef(invoke->getArgs(), invoke->getNumArgs())
+                            .take_back(args.ports.size());
   auto& instances = uc.body.instances[&child];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());
@@ -778,7 +775,7 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
     instance.args.reserve(args.ports.size());
     for (unsigned i = 0; i < args.ports.size(); ++i) {
       BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), operands[i]);
+               task_fn->getParamDecl(i)->getType(), operands[i], copies);
       if (uc.HasFatalError()) return;
     }
   }
@@ -882,9 +879,8 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   InvokeArguments::Positions positions;
   for (const auto& call : source.DirectCalls()) {
     if (!complete || uc.HasFatalError()) break;
-    InvokeArguments::Operands operands;
     InvokeArguments args(call.invoke, source.decl, call.callee, positions,
-                         argument_names_, &operands);
+                         argument_names_);
     if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
         !next->Merge(tu.Lookup(call.callee).task, args)) {
       complete = false;
@@ -892,7 +888,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
     }
     auto& edge = *next++;
     const auto& child = edge.callee;
-    BindInvocation(uc, call, edge.args, operands, child,
+    BindInvocation(uc, call, edge.args, child,
                    task.issues_calls && child.returns &&
                        child.level == TaskLevel::kLower &&
                        child.target == SynthTarget::HLS);

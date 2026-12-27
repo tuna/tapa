@@ -132,8 +132,9 @@ empty path selects software simulation. A nonempty `.xo` or `.zip` starts
 fast cosimulation; an `.xclbin` requests XRT execution. Parallel RTL
 emulation uses XO or ZIP archives because the XRT path does not accept the
 external stream ports used to connect those kernel instances.
-Construct the `tapa::executable` directly in the call. It cannot be copied
-or moved.
+Construct `tapa::executable` directly after the callable in a plain
+`.invoke(...)` call. This overload takes no instance name, mode or replica
+count. The executable cannot be copied or moved.
 
 ```cpp
 class executable {

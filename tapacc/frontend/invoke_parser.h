@@ -26,18 +26,10 @@ struct InvokeArguments {
   // its declaration or copied array cursor across translation units.
   using Names = std::set<std::string>;
   using Positions = llvm::SmallDenseMap<const clang::VarDecl*, int64_t>;
-  // A temporary view has its own position for the duration of one invoke.
-  // All other array operands advance the named handle in the caller.
-  struct Operand {
-    const clang::Expr* expr;
-    uint64_t* shared = nullptr;
-    uint64_t local = 0;
-  };
-  using Operands = llvm::SmallVector<Operand>;
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
                   const clang::FunctionDecl* callee, Positions& positions,
-                  Names& names, Operands* operands = nullptr);
+                  Names& names);
 
   // A parent parameter is identified by position, a local channel by its
   // declaration in the upper body. A fixed lane belongs to that endpoint.

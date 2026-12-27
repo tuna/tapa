@@ -1179,19 +1179,25 @@ TEST(InvokeParser, AnInvokeBindsEveryParameter) {
   // applies no default. A wide string is forwarded as a port argument
   // through Args&&, not accepted by the const char (&)[N] name overload.
   const auto run = Analyze("arity", R"cpp(
+    const tapa::executable Override();
     void Leaf(tapa::mmap<int> m, int n = 4);
     void Leaf(tapa::mmap<int> m, int n) {}
     void Top(tapa::mmap<int> a, tapa::mmap<int> b, int n) {
       tapa::task()
           .invoke(Leaf, a)
           .invoke(Leaf, L"wide", b, n)
-          .invoke(Leaf, "named", b, n);
+          .invoke(Leaf, "named", b, n)
+          .invoke(Leaf, Override(), b, n)
+          .invoke(Leaf, b, Override(), n)
+          .invoke<0>(Leaf, Override(), b, n);
     }
   )cpp");
+  constexpr auto kExtra =
+      "invoke binds 3 port arguments to task 'Leaf', which has 2";
   ASSERT_THAT(run.diags,
               MessageSubstrings(
                   "invoke binds 1 port arguments to task 'Leaf', which has 2",
-                  "invoke binds 3 port arguments to task 'Leaf', which has 2"))
+                  kExtra, kExtra, kExtra))
       << run.json;
 }
 
