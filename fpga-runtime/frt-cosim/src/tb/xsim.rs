@@ -138,7 +138,8 @@ fn tcl_word(path: &Path) -> impl std::fmt::Display + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgKind, ArgSpec, Mode};
+    use crate::fixtures::{mmap, scalar};
+    use crate::metadata::Mode;
     use crate::tb::Dut;
 
     /// A work directory, and the files under it, may have spaces and other
@@ -189,15 +190,7 @@ mod tests {
     /// A 64-bit mmap address occupies two consecutive AXI-Lite words.
     #[test]
     fn splits_mmap_base_address_into_low_and_high_words() {
-        let memory = ArgKind::Mmap {
-            data_width: 32,
-            addr_width: 64,
-        };
-        let mut spec = KernelSpec::new(
-            "Top".into(),
-            Mode::Vitis,
-            vec![ArgSpec::new(0, "buf".into(), memory)],
-        );
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![mmap(0, "buf", 32)]);
         spec.scalar_register_map.insert("buf".into(), 0x10);
         let base_addresses = HashMap::from([("buf".to_owned(), 0xdead_beef_1234_5678_u64)]);
         let tb = XsimTbGenerator::new(
@@ -232,8 +225,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let scalar = ArgSpec::new(0, "value".into(), ArgKind::Scalar { width: 64 });
-        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar]);
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 64)]);
         spec.verilog_files.push(rtl.path().to_owned());
         spec.scalar_register_map.insert("value".into(), 0x100);
         let base_addresses = HashMap::new();

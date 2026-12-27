@@ -601,8 +601,8 @@ mod tests {
     #[test]
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
         use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
+        use crate::fixtures::mmap;
         use crate::xrt::fake::{Fake, API};
-        use frt_cosim::metadata::{ArgKind, ArgSpec};
 
         let mut output = 0u8;
         let fake = Fake::leak();
@@ -610,14 +610,7 @@ mod tests {
             .kernel_run(&fake.device(), &[0; 16], "test", false)
             .expect("kernel");
         let mut device = super::XrtDevice {
-            args: vec![ArgSpec::new(
-                0,
-                "a".into(),
-                ArgKind::Mmap {
-                    data_width: 32,
-                    addr_width: 64,
-                },
-            )],
+            args: vec![mmap(0, "a", 32)],
             kernel: std::sync::Arc::new(kernel),
             run,
             graph: None,

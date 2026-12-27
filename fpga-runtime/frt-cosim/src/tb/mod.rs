@@ -878,12 +878,11 @@ mod direct_offsets;
 #[cfg(test)]
 mod tests {
     use super::{classify_args, Dut, KernelSpec, Mode};
-    use crate::metadata::{ArgKind, ArgSpec};
+    use crate::fixtures::{mmap, scalar, stream32};
     use std::collections::HashMap;
 
     fn scalar_spec(mode: Mode) -> KernelSpec {
-        let scalar = ArgSpec::new(0, "n".into(), ArgKind::Scalar { width: 32 });
-        KernelSpec::new("Top".into(), mode, vec![scalar])
+        KernelSpec::new("Top".into(), mode, vec![scalar(0, "n", 32)])
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
@@ -986,24 +985,13 @@ mod tests {
 
     #[test]
     fn numbered_fifo_keeps_its_host_name_and_excludes_other_scalar_pins() {
-        use crate::metadata::{StreamDir, StreamProtocol};
-        let mut spec = scalar_spec(Mode::Hls);
-        spec.args[0].name = "din_s".to_owned();
-        spec.args.push(ArgSpec::new(
-            1,
-            "din_peek_dout".into(),
-            ArgKind::Scalar { width: 32 },
-        ));
-        spec.args.push(ArgSpec::new(
-            2,
-            "din_s".into(),
-            ArgKind::Stream {
-                width: 32,
-                depth: 16,
-                dir: StreamDir::In,
-                protocol: StreamProtocol::ApFifo,
-            },
-        ));
+        use crate::metadata::{StreamDir::In, StreamProtocol::ApFifo};
+        let args = vec![
+            scalar(0, "din_s", 32),
+            scalar(1, "din_peek_dout", 32),
+            stream32(2, "din_s", In, ApFifo, 16),
+        ];
+        let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         let ports = "input [31:0] din_s_r, din_peek_dout_r;
             input [1:33] din_s7_dout;
             input [39:7] din_peek_dout;
@@ -1036,15 +1024,7 @@ mod tests {
     /// an HLS parameter. A nonliteral default gives no usable width.
     #[test]
     fn hls_mmap_lanes_follow_the_master_width() {
-        let memory = ArgKind::Mmap {
-            data_width: 96,
-            addr_width: 64,
-        };
-        let mut spec = KernelSpec::new(
-            "Top".into(),
-            Mode::Hls,
-            vec![ArgSpec::new(0, "src".into(), memory)],
-        );
+        let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "src", 96)]);
         spec.scalar_register_map.insert("src".into(), 0x10);
         for (mode, range, bytes) in [
             (Mode::Hls, "127:0", 16),
@@ -1123,7 +1103,7 @@ mod tests {
     fn hls_control_aliases_follow_physical_declaration_order() {
         let args = (0..)
             .zip(["ap_done", "AP_DONE", "ap_done_r", "q", "Q"])
-            .map(|(id, name)| ArgSpec::new(id, name.into(), ArgKind::Scalar { width: 32 }))
+            .map(|(id, name)| scalar(id, name, 32))
             .collect();
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         for (first, last) in [("ap_done_r", "ap_done_r_r"), ("ap_done_r_r", "ap_done_r")] {
@@ -1139,18 +1119,9 @@ mod tests {
     /// HLS 2025.2 numbers the pointer after the reserved scalar spellings.
     #[test]
     fn hls_scalar_aliases_do_not_drive_a_direct_offset() {
-        let mut spec = scalar_spec(Mode::Hls);
-        spec.args[0] = ArgSpec::new(
-            0,
-            "data".into(),
-            ArgKind::Mmap {
-                data_width: 32,
-                addr_width: 64,
-            },
-        );
+        let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "data", 32)]);
         for (id, name) in (1..).zip(["data_offset", "data_r", "data_r1", "data_r2"]) {
-            spec.args
-                .push(ArgSpec::new(id, name.into(), ArgKind::Scalar { width: 32 }));
+            spec.args.push(scalar(id, name, 32));
         }
         let ports = "input [31:0] data_offset, data_r_r, data_r1, data_r2;";
         let code = format!("{ports} input [63:0] data_r3;");
@@ -1171,11 +1142,7 @@ mod tests {
             };
             assert!(err.to_string().contains("belongs to a scalar"), "{err}");
         }
-        spec.args.push(ArgSpec::new(
-            5,
-            "data_offset_tapa".into(),
-            ArgKind::Scalar { width: 32 },
-        ));
+        spec.args.push(scalar(5, "data_offset_tapa", 32));
         let code =
             format!("{ports} input [31:0] data_offset_tapa; input [63:0] data_offset_tapa_tapa;");
         let args = classify(&spec, &Dut::parse(&code)).unwrap();

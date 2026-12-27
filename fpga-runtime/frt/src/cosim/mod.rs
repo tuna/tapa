@@ -647,7 +647,8 @@ impl Device for CosimDevice {
 mod tests {
     use super::*;
     use crate::device::BufferAccess;
-    use frt_cosim::metadata::{ring_args, ArgKind, ArgSpec, Mode, StreamDir, StreamProtocol};
+    use crate::fixtures::{mmap, scalar, stream32};
+    use frt_cosim::metadata::{ring_args, ArgSpec, Mode, StreamDir, StreamProtocol};
     use std::collections::HashMap;
     use std::process::{Child, Command};
     use std::time::Duration;
@@ -720,16 +721,7 @@ mod tests {
     }
 
     fn fifo(id: u32, name: &str, depth: u32, dir: StreamDir) -> ArgSpec {
-        ArgSpec::new(
-            id,
-            name.into(),
-            ArgKind::Stream {
-                width: 32,
-                depth,
-                dir,
-                protocol: StreamProtocol::ApFifo,
-            },
-        )
+        stream32(id, name, dir, StreamProtocol::ApFifo, depth)
     }
 
     unsafe fn word_buffer(word: *mut u32) -> HostBuffer {
@@ -741,14 +733,7 @@ mod tests {
     }
 
     fn buf0() -> ArgSpec {
-        ArgSpec::new(
-            0,
-            "buf0".to_owned(),
-            ArgKind::Mmap {
-                data_width: 32,
-                addr_width: 64,
-            },
-        )
+        mmap(0, "buf0", 32)
     }
 
     fn write_buf0(dev: &mut CosimDevice, value: u32) {
@@ -994,8 +979,7 @@ mod tests {
             let name = format!("{}{suffix}", reg.name);
             spec.scalar_register_map.insert(name.clone(), offset);
             let id = u32::try_from(spec.args.len()).unwrap();
-            spec.args
-                .push(ArgSpec::new(id, name, ArgKind::Scalar { width: reg.bits }));
+            spec.args.push(scalar(id, name, reg.bits));
         }
     }
 
@@ -1032,7 +1016,7 @@ mod tests {
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;
         let mut dev = device(output_ring(), 0.01);
-        dev.spec.args.push(ArgSpec { id: 7, ..buf0() });
+        dev.spec.args.push(mmap(7, "buf0", 32));
         let path = dev.ctx.buffers["buf0"].path().to_owned();
         for index in [0, 7] {
             // SAFETY: the word outlives the device and is idle during transfers.
@@ -1083,12 +1067,7 @@ mod tests {
     #[test]
     fn resume_from_post_sim_defers_copyback_until_finish() {
         let (mut host_word, mut previous, mut replacement) = (10u32, 77u32, 87u32);
-        let other = ArgSpec {
-            id: 1,
-            name: "other".into(),
-            ..buf0()
-        };
-        let mut dev = device(kernel(vec![buf0(), other]), 0.01);
+        let mut dev = device(kernel(vec![buf0(), mmap(1, "other", 32)]), 0.01);
         dev.resume_from_post_sim = true;
         let bind = |dev: &mut CosimDevice, index, word| {
             // SAFETY: all three words outlive the device and are idle during transfers.
@@ -1245,7 +1224,7 @@ mod tests {
         dev.spec.args = vec![
             fifo(1, "s_in", 16, StreamDir::In),
             fifo(2, "s_out", 16, StreamDir::Out),
-            ArgSpec::new(7, "n".into(), ArgKind::Scalar { width: 32 }),
+            scalar(7, "n", 32),
         ];
         dev.resume_from_post_sim = true;
         dev

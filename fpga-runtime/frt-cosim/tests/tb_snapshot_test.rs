@@ -1,4 +1,12 @@
-use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir, StreamProtocol};
+#[path = "common/args.rs"]
+mod fixtures;
+
+use fixtures::{mmap, scalar, stream32};
+use frt_cosim::metadata::{
+    ArgKind, ArgSpec, KernelSpec, Mode,
+    StreamDir::{In, Out},
+    StreamProtocol::{ApFifo, Axis},
+};
 use frt_cosim::tb::verilator::VerilatorTbGenerator;
 use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
 use std::collections::HashMap;
@@ -22,48 +30,20 @@ fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec
     spec
 }
 
-fn buffer(name: &str, data_width: u32) -> ArgSpec {
-    ArgSpec::new(
-        0,
-        name.into(),
-        ArgKind::Mmap {
-            data_width,
-            addr_width: 64,
-        },
-    )
-}
-
-fn scalar(id: u32) -> ArgSpec {
-    ArgSpec::new(id, "n".into(), ArgKind::Scalar { width: 32 })
-}
-
-fn stream(id: u32, name: &str, dir: StreamDir, protocol: StreamProtocol, depth: u32) -> ArgSpec {
-    ArgSpec::new(
-        id,
-        name.into(),
-        ArgKind::Stream {
-            width: 32,
-            depth,
-            dir,
-            protocol,
-        },
-    )
-}
-
 fn hls_spec() -> KernelSpec {
-    let input = stream(2, "s", StreamDir::In, StreamProtocol::ApFifo, 16);
+    let input = stream32(2, "s", In, ApFifo, 16);
     vadd(
         Mode::Hls,
-        vec![buffer("a", 512), scalar(1), input],
+        vec![mmap(0, "a", 512), scalar(1, "n", 32), input],
         &[("n", 0x18)],
     )
 }
 
 fn vitis_spec() -> KernelSpec {
-    let input = stream(1, "s", StreamDir::In, StreamProtocol::Axis, 8);
+    let input = stream32(1, "s", In, Axis, 8);
     vadd(
         Mode::Vitis,
-        vec![buffer("a", 32), input, scalar(2)],
+        vec![mmap(0, "a", 32), input, scalar(2, "n", 32)],
         &[("a", 0x10), ("n", 0x1c)],
     )
 }
@@ -71,7 +51,7 @@ fn vitis_spec() -> KernelSpec {
 fn banked_hls_spec() -> KernelSpec {
     let mut spec = vadd(
         Mode::Hls,
-        vec![buffer("chan[0]", 512), scalar(1)],
+        vec![mmap(0, "chan[0]", 512), scalar(1, "n", 32)],
         &[("n", 0x18)],
     );
     spec.top_name = "Bandwidth".into();
@@ -80,23 +60,27 @@ fn banked_hls_spec() -> KernelSpec {
 }
 
 fn vitis_stream_out_spec() -> KernelSpec {
-    let output = stream(1, "s_out", StreamDir::Out, StreamProtocol::Axis, 8);
-    vadd(Mode::Vitis, vec![scalar(0), output], &[("n", 0x10)])
+    let output = stream32(1, "s_out", Out, Axis, 8);
+    vadd(
+        Mode::Vitis,
+        vec![scalar(0, "n", 32), output],
+        &[("n", 0x10)],
+    )
 }
 
 fn hls_stream_out_spec() -> KernelSpec {
-    let output = stream(1, "s_out", StreamDir::Out, StreamProtocol::ApFifo, 16);
-    vadd(Mode::Hls, vec![scalar(0), output], &[("n", 0x18)])
+    let output = stream32(1, "s_out", Out, ApFifo, 16);
+    vadd(Mode::Hls, vec![scalar(0, "n", 32), output], &[("n", 0x18)])
 }
 
 fn two_stream_out_spec(mode: Mode) -> KernelSpec {
     let protocol = match mode {
-        Mode::Hls => StreamProtocol::ApFifo,
-        Mode::Vitis => StreamProtocol::Axis,
+        Mode::Hls => ApFifo,
+        Mode::Vitis => Axis,
     };
-    let s = stream(1, "s_out", StreamDir::Out, protocol.clone(), 8);
-    let t = stream(2, "t_out", StreamDir::Out, protocol, 8);
-    let mut spec = vadd(mode, vec![scalar(0), s, t], &[("n", 0x10)]);
+    let s = stream32(1, "s_out", Out, protocol.clone(), 8);
+    let t = stream32(2, "t_out", Out, protocol, 8);
+    let mut spec = vadd(mode, vec![scalar(0, "n", 32), s, t], &[("n", 0x10)]);
     spec.part_num = Some(PART.into());
     spec
 }
@@ -263,13 +247,7 @@ fn xsim_preserves_utf8_queue_keys_separately_from_physical_pins() {
 #[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
     let mut spec = hls_spec();
-    spec.args.push(stream(
-        3,
-        "next_s",
-        StreamDir::In,
-        StreamProtocol::ApFifo,
-        16,
-    ));
+    spec.args.push(stream32(3, "next_s", In, ApFifo, 16));
     let tb = xsim(&spec, 3);
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
@@ -309,9 +287,7 @@ fn xsim_hls_escapes_banked_mmap_names() {
     let mut spec = banked_hls_spec();
     let names = ["addr_mem", "mem_blk", "port"];
     for name in names {
-        let mut arg = buffer(name, 512);
-        arg.id = spec.args.len() as u32;
-        spec.args.push(arg);
+        spec.args.push(mmap(spec.args.len() as u32, name, 512));
     }
     let tb = xsim(&spec, 7);
     // Each bus owns its queues and stays distinct from the address decoder.

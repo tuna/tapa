@@ -11,6 +11,10 @@ mod shm_ffi;
 mod vrt;
 mod xrt;
 
+#[cfg(test)]
+#[path = "../../frt-cosim/tests/common/args.rs"]
+mod fixtures;
+
 pub use device::{BufferAccess, Device, HostBuffer};
 pub use error::{FrtError, Result};
 pub use instance::{open, Simulator};

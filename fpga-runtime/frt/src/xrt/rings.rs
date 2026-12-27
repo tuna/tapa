@@ -218,8 +218,8 @@ pub(super) fn run_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{mmap, scalar};
     use crate::xrt::fake::{Fake, API};
-    use frt_cosim::metadata::ArgKind;
     use frt_shm::SharedMemoryQueue;
 
     #[test]
@@ -233,18 +233,11 @@ mod tests {
 
     fn open(fake: &'static Fake, api: &'static Api) -> Result<XrtRing> {
         let name = "out";
-        let arg = ArgSpec::new(
-            0,
-            name.into(),
-            ArgKind::Mmap {
-                data_width: 8,
-                addr_width: 64,
-            },
-        );
+        let arg = mmap(0, name, 8);
         let mut index = 0;
         let regs = tapa_ir::ring_registers(name).map(|reg| {
             index += 1;
-            ArgSpec::new(index, reg.name, ArgKind::Scalar { width: reg.bits })
+            scalar(index, reg.name, reg.bits)
         });
         // The fake assigns one register pair per argument starting at 0x10.
         fake.set_register(0x28, 2);

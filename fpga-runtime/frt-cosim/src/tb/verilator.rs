@@ -75,22 +75,18 @@ impl<'a> VerilatorTbGenerator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgKind, ArgSpec, Mode};
+    use crate::fixtures::{mmap, scalar};
+    use crate::metadata::Mode;
 
     #[test]
     fn header_selects_actual_pins_without_changing_the_host_buffer_name() {
-        let memory = ArgKind::Mmap {
-            data_width: 64,
-            addr_width: 64,
-        };
-        let scalar = ArgKind::Scalar { width: 32 };
         let args = vec![
-            ArgSpec::new(0, "chan[0]".into(), memory.clone()),
-            ArgSpec::new(1, "class".into(), scalar.clone()),
-            ArgSpec::new(2, "a.b".into(), scalar.clone()),
-            ArgSpec::new(3, "a_b".into(), scalar),
+            mmap(0, "chan[0]", 64),
+            scalar(1, "class", 32),
+            scalar(2, "a.b", 32),
+            scalar(3, "a_b", 32),
             // Bare bus names can include a Verilator escape too.
-            ArgSpec::new(4, "a__0".into(), memory),
+            mmap(4, "a__0", 64),
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &HashMap::new())
@@ -119,8 +115,7 @@ mod tests {
 
     #[test]
     fn control_write_address_does_not_truncate_large_offsets() {
-        let value = ArgSpec::new(0, "value".to_owned(), ArgKind::Scalar { width: 32 });
-        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![value]);
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 32)]);
         spec.scalar_register_map.insert("value".into(), 0x100);
         let base_addresses = HashMap::new();
         let scalar_values = HashMap::from([(0, vec![0; 4])]);

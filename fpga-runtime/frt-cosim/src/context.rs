@@ -244,31 +244,16 @@ impl CosimContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{ArgSpec, Mode, StreamDir};
+    use crate::fixtures::{mmap, stream32};
+    use crate::metadata::{Mode, StreamDir, StreamProtocol};
 
     fn make_spec() -> KernelSpec {
         KernelSpec::new(
             "vadd".into(),
             Mode::Hls,
             vec![
-                ArgSpec::new(
-                    0,
-                    "a".into(),
-                    ArgKind::Mmap {
-                        data_width: 512,
-                        addr_width: 64,
-                    },
-                ),
-                ArgSpec::new(
-                    1,
-                    "s".into(),
-                    ArgKind::Stream {
-                        width: 32,
-                        depth: 8,
-                        dir: StreamDir::In,
-                        protocol: crate::metadata::StreamProtocol::ApFifo,
-                    },
-                ),
+                mmap(0, "a", 512),
+                stream32(1, "s", StreamDir::In, StreamProtocol::ApFifo, 8),
             ],
         )
     }
