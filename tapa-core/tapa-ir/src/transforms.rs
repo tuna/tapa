@@ -318,47 +318,6 @@ pub(crate) fn append_scope(path: &mut String, local: &str) {
     path.push_str(local);
 }
 
-/// The suffix at `start..end` is being joined within `owner`. A source
-/// walk entering a body that expanded separately starts a fresh suffix,
-/// even when its full path already has a prefix.
-#[derive(Clone, Copy)]
-pub(crate) struct LiftedPath<'g> {
-    owner: &'g str,
-    start: usize,
-    pub end: usize,
-}
-
-impl<'g> LiftedPath<'g> {
-    pub fn root(owner: &'g str) -> Self {
-        Self {
-            owner,
-            start: 0,
-            end: 0,
-        }
-    }
-
-    // Owners expand in name order. An earlier child is still available
-    // because its direct caller is this owner or a later definition that
-    // this owner lifted before the caller itself expanded.
-    pub fn expanded(&self, child: &str) -> bool {
-        child < self.owner
-    }
-
-    pub fn enter(mut self, path: &mut String, child: &'g str, name: &str, inline: bool) -> Self {
-        // Joining an empty mixed name at the start of a body leaves
-        // its children unprefixed, just like scoped_name("", child).
-        if !inline || self.start != self.end || !name.is_empty() {
-            append_scope(path, name);
-        }
-        self.end = path.len();
-        if !inline || self.expanded(child) {
-            self.owner = child;
-            self.start = self.end;
-        }
-        self
-    }
-}
-
 /// Inline every invoke of `child`, qualifying each FIFO and inner call with
 /// the instance name. Detach propagates. A sequential invoke at either
 /// level is an error, even on calls to an empty body.

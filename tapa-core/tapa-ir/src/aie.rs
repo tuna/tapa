@@ -30,7 +30,7 @@ use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
     append_scope, backfill_endpoints, expand, expansion_counts, instance_list, scoped_name,
-    with_tasks, LiftedPath,
+    with_tasks,
 };
 use crate::{ring_count_plio, ring_plio, PortBinding, TaskGraph};
 
@@ -1296,6 +1296,41 @@ fn host_calls<'g>(
     Ok(calls.into_iter().flatten())
 }
 
+/// The suffix at `start..end` is being joined within `owner`. A source
+/// walk entering a body that expanded separately starts a fresh suffix,
+/// even when its full path already has a prefix.
+#[derive(Clone, Copy)]
+struct LiftedPath<'g> {
+    owner: &'g str,
+    start: usize,
+    end: usize,
+}
+
+impl<'g> LiftedPath<'g> {
+    fn root(owner: &'g str) -> Self {
+        Self {
+            owner,
+            start: 0,
+            end: 0,
+        }
+    }
+
+    fn enter(mut self, path: &mut String, child: &'g str, name: &str, inline: bool) -> Self {
+        // Joining an empty mixed name at the start of a body leaves
+        // its children unprefixed, just like scoped_name("", child).
+        if !inline || self.start != self.end || !name.is_empty() {
+            append_scope(path, name);
+        }
+        self.end = path.len();
+        // A child earlier in name order was expanded under its own root.
+        if !inline || child < self.owner {
+            self.owner = child;
+            self.start = self.end;
+        }
+        self
+    }
+}
+
 /// Only the root sees every crossing. Nested calls receive their bound
 /// ports and inlined tasks can also lift their local FIFOs.
 fn bound_plio<'a>(
@@ -1524,9 +1559,8 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
     if !expanded.rewrite && live.len() == graph.tasks.len() {
         return Ok(None);
     }
-    // An earlier caller inlines the original definition. A later
-    // caller sees its already expanded children. Preserve that ordering
-    // without expanding owners only ever used in their original form.
+    // Only cache a mixed body if a later caller can use its expanded
+    // children. Bodies with no mixed children already have their final form.
     let selected = |name: &String| {
         let (&key, body) = live.get_key_value(name.as_str())?;
         body.inlined().then_some(key)
@@ -1534,29 +1568,28 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
     let mut last_caller = BTreeMap::new();
     for &parent in live.keys() {
         for child in graph.tasks[parent].children().filter_map(selected) {
-            last_caller.insert(child, parent);
+            if child < parent {
+                last_caller.insert(child, parent);
+            }
         }
     }
     let mut tasks = BTreeMap::new();
     for (&name, scope) in live {
-        if scope.inlined() && (scope.body == Body::Empty || last_caller[name] < name) {
+        if scope.inlined() && (scope.body == Body::Empty || !last_caller.contains_key(name)) {
             continue;
         }
-        let path = LiftedPath::root(name);
-        let mut owner = graph.tasks[name].clone();
+        let source = &graph.tasks[name];
+        let mut pending = BTreeSet::from_iter(source.children().filter_map(selected));
+        if scope.inlined() && pending.is_empty() {
+            continue;
+        }
+        let mut owner = source.clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
-        // Always expand the first eligible child, including newly lifted
-        // children, without rescanning retained siblings.
-        let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
         if !pending.is_empty() {
+            // Expand the first eligible child, including newly lifted children.
             while let Some(child) = pending.pop_first() {
-                let def = if live[child].body == Body::Empty {
-                    None
-                } else if path.expanded(child) {
-                    Some(&tasks[child])
-                } else {
-                    Some(&graph.tasks[child])
-                };
+                let def = (live[child].body != Body::Empty)
+                    .then(|| tasks.get(child).unwrap_or_else(|| &graph.tasks[child]));
                 if let Some(def) = def {
                     pending.extend(def.children().filter_map(selected));
                 }
@@ -1566,7 +1599,6 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
                          into its parent, so it and its children must be invoked joined or detached"
                     ))
                 })?;
-                // Indirect references were lifted before the last direct caller.
                 if last_caller.get(child) == Some(&name) {
                     tasks.remove(child);
                 }
