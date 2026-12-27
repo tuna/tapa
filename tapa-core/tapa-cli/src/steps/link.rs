@@ -165,16 +165,22 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
         }
     };
     let work = work_dir.join("link");
+    let mut projected = None;
     match state.graph.target {
         Target::XilinxVitis => {
             if args.package.extension().is_some_and(|ext| ext == "zip") {
                 return plan_aie_link(args, &crate::util::utf8(work), state);
             }
-            if args.sim && crate::aie::partition(state)?.is_none() {
-                return Err(CliError::InvalidArg(
-                    "`--sim` requires the `xilinx-slash` target or a Vitis package with AI Engine tasks"
-                        .into(),
-                ));
+            // Packaging assigns memory aliases after adding the crossing PLIOs.
+            if args.sim || args.connectivity.is_some() {
+                let (partition, kernel) = crate::aie::split(state)?;
+                if args.sim && partition.is_none() {
+                    return Err(CliError::InvalidArg(
+                        "`--sim` requires the `xilinx-slash` target or a Vitis package with AI Engine tasks"
+                            .into(),
+                    ));
+                }
+                projected = kernel;
             }
             require_extension(&args.package, "xo", "Vitis package")?;
             require_extension(&args.output, "xclbin", "Vitis link output")?;
@@ -187,7 +193,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
     }
     let target = PlTarget::resolve(state, &args.programs, target_mhz, args.jobs)?;
     let mut plan = target.plan(
-        &state.graph,
+        projected.as_ref().unwrap_or(&state.graph),
         &work,
         crate::util::utf8(&args.package),
         &args.output,
@@ -778,22 +784,37 @@ mod tests {
 
     #[test]
     fn target_is_read_from_the_package_not_the_work_directory() {
+        use tapa_ir::SynthTarget::{Aie, Hls};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let mut parsed = args("Top.xo", "Top.xclbin");
         parsed.package = dir.path().join("Top.xo");
         let mut state = state(Target::XilinxVitis);
-        // Keep the escaped source address when releasing the package graph.
-        let top = state.graph.tasks.get_mut("Top").unwrap();
-        top.level = TaskLevel::Upper;
-        let mut array = crate::testutil::port("data", tapa_ir::ArgCategory::Mmap, "float*", 32);
-        array.chan_count = Some(4);
-        array.chan_size = Some(1024);
-        top.ports = vec![
-            array,
-            crate::testutil::port("data_0", tapa_ir::ArgCategory::AsyncMmap, "int*", 32),
-        ];
+        let mut array = typed_port("mmap", "data", "float*", 32);
+        array["chan_count"] = 4.into();
+        array["chan_size"] = 1024.into();
+        // Only a crossing stream occupies a name in the packaged signature.
+        state.graph = vitis_state(
+            "Top",
+            serde_json::json!({
+                "Top": {"level": "upper", "ports": [
+                    array, typed_port("async_mmap", "data_0", "int*", 32)
+                ], "tasks": {
+                    "A": [{"args": {"out": arg("data_0_tapa", "ostream")}}],
+                    "B": [{"args": {"in": arg("data_0_tapa", "istream")}}]
+                }, "fifos": {"data_0_tapa": crate::testutil::fifo(2, ("A", 0), ("B", 0))}},
+                "A": {"level": "lower", "ports": [typed_port("ostream", "out", "int", 32)]},
+                "B": {"level": "lower", "ports": [typed_port("istream", "in", "int", 32)]}
+            }),
+        )
+        .graph;
         // The linking host has no local copy of this platform.
-        for versal in [true, false] {
+        for (versal, sink, alias) in [
+            (false, Hls, "data_0_tapa"),
+            (true, Hls, "data_0_tapa"),
+            (true, Aie, "data_0_tapa_tapa"),
+        ] {
+            state.graph.tasks.get_mut("B").unwrap().synth = sink;
             state.flow.versal = Some(versal);
             write_package(&parsed.package, &state, &[]);
             let plan = read_package_plan(&parsed, dir.path()).expect("packaged flow");
@@ -801,7 +822,7 @@ mod tests {
                 panic!("expected a Vitis link");
             };
             assert_eq!(job.versal, versal);
-            assert_eq!(job.memory_aliases["data_0"], "data_0_tapa");
+            assert_eq!(job.memory_aliases["data_0"], alias);
         }
         state.flow.versal = None;
         write_package(&parsed.package, &state, &[]);

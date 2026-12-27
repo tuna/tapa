@@ -888,8 +888,10 @@ suffix. For example, a memory `mem` alongside a scalar `mem_offset`
 gets the control `mem_offset_tapa`. Graph names and host
 argument positions stay unchanged.
 
-The linker uses the top in `tapa.json` for ambiguous Vitis memory names.
-Floorplan candidates already have the top in memory. For a saved plan,
+For Vitis connectivity, the linker reconstructs the same PL kernel from
+`tapa.json` as the packager. A crossing PLIO can occupy the first alias of
+a memory address. Floorplan candidates already have this kernel in memory.
+For a saved plan,
 `render_xdc(result, Some(flat_top))` resolves the pipeline and FIFO
 hierarchy even when source names collide. Use `None` only when the
 hierarchy is unambiguous without the graph.
