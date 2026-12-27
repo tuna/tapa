@@ -1472,7 +1472,15 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.pl = !aie;
                 }
                 if empty && !below.pl {
-                    below.body = if task.arguments().any(|(_, _, arg)| arg.name().is_some()) {
+                    // Forwarded scalars have already passed the hierarchy check.
+                    // Inlining preserves the inner argument's category, so a
+                    // lifted stream or memory can still need a top binding.
+                    let forwards = !aie
+                        && task.arguments().any(|((child, ..), _, arg)| {
+                            let nested = descendants[child].body == Body::Forwarding;
+                            arg.name().is_some() && (nested || !arg.cat.is_scalar())
+                        });
+                    below.body = if forwards {
                         Body::Forwarding
                     } else {
                         Body::Empty
@@ -1530,8 +1538,8 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
         }
     }
     let mut tasks = BTreeMap::new();
-    for &name in live.keys() {
-        if last_caller.get(name).is_some_and(|&last| last < name) {
+    for (&name, scope) in live {
+        if scope.inlined() && (scope.body == Body::Empty || last_caller[name] < name) {
             continue;
         }
         let path = LiftedPath::root(name);

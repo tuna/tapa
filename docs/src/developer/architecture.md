@@ -1234,8 +1234,9 @@ requests follow the original stream bindings. If no crossing enters a
 subtree, the compiler visits it only to lift internal FIFOs. A retained
 AI Engine scope emits no net for a FIFO with neither endpoint. Inlining
 a mixed PL scope lifts even unused local FIFOs and checks their names.
-The same hierarchy check covers empty AI Engine bodies, so the compiler
-can skip their expansion once it has resolved the call arguments.
+The hierarchy check also resolves forwarded scalar names in empty
+AI Engine subtrees. The compiler can skip those bodies during inlining.
+A forwarded stream or memory can still require a binding at the top.
 
 Analysis, cycle detection and tile placement share a checked traversal
 of stream references in kernel, port and lane order. In Rust,

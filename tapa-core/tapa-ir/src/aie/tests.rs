@@ -163,14 +163,16 @@ fn doubled_hierarchy(synth: &str, base: &Value) -> Value {
 fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     // H0's invoke<tapa::join, 0> creates no instances. Other still runs.
     let mut tasks = doubled_hierarchy("aie", &json!({"level": "upper", "synth": "aie"}));
-    // A literal from H2 passes through H1 to H0's unused parameter.
-    for name in ["H0", "H1"] {
+    // Forward a literal through the mixed stretch to H0's unused parameter.
+    for name in ["H0", "H1", "H2", "H3"] {
         tasks[name]["ports"] = json!([scalar("n")]);
     }
     for i in 0..2 {
-        tasks["H2"]["tasks"]["H1"][i]["args"]["n"] =
+        tasks["H4"]["tasks"]["H3"][i]["args"]["n"] =
             json!({"arg": {"width": 32, "value": i}, "cat": "scalar"});
-        tasks["H1"]["tasks"]["H0"][i]["args"]["n"] = arg("n", "scalar");
+        for (parent, child) in [("H3", "H2"), ("H2", "H1"), ("H1", "H0")] {
+            tasks[parent]["tasks"][child][i]["args"]["n"] = arg("n", "scalar");
+        }
     }
     let mut g = graph(tasks);
     g.validate().unwrap();
