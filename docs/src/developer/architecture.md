@@ -293,9 +293,12 @@ A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies
 `in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
 through private wires. A scalar called `in_read` stays independent.
-Peek lookup prefers
-the stream's own name before aliases such as `q_s_peek`, which can
-belong to a stream named `q_s`.
+Two external streams cannot share an HLS FIFO pin or an AXIS group.
+Code generation reports the duplicate HLS pin or the group's `TDATA`
+pin, including when a stream connects to frame storage.
+
+Peek lookup prefers the stream's own name before aliases such as
+`q_s_peek`, which can belong to a stream named `q_s`.
 The peek for `q[0]` and the primary for `q_peek[0]` can both request
 `q_peek_0`. When the RTL supplies both complete groups, the first declaration
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also

@@ -1,6 +1,7 @@
 //! FIFO instantiation and connection.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
@@ -229,6 +230,7 @@ pub(super) fn instantiate_fifos<'a>(
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
     let mut ports = Vec::new();
+    let mut claimed = HashSet::new();
     let crossings = stream_crossings(&streams, aliases.floorplan)?;
     if let Some(plan) = aliases.floorplan {
         plan.check_stream_placements(&modules.graph.tasks[task_name], |name| {
@@ -291,7 +293,7 @@ pub(super) fn instantiate_fifos<'a>(
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
                 &mut wires,
-                &mut ports,
+                (&mut ports, &mut claimed),
                 (name, private),
                 &fifo,
                 local,
@@ -435,10 +437,10 @@ pub(super) fn direct_port(
 
 /// Bind the element side of an external stream to its HLS spelling and,
 /// for a Vitis or SLASH top, to its AXIS adapter.
-fn connect_external(
-    module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
+fn connect_external<'a>(
+    module: Option<(&mut Declarations<'_>, &ModulePorts<'a>)>,
     wires: &mut Vec<(String, u32)>,
-    ports: &mut Vec<Port>,
+    (ports, claimed): (&mut Vec<Port>, &mut HashSet<Cow<'a, str>>),
     (name, private): (&str, Option<&super::PrivateStream>),
     fifo: &FifoBindings<'_>,
     local: bool,
@@ -449,6 +451,12 @@ fn connect_external(
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let Some((mm, source)) = module else {
         return Ok(None);
+    };
+    // Each HLS pin can have its own infix. An AXIS adapter always
+    // claims the complete group, identified by its data pin.
+    let mut claim = |pin| match claimed.replace(pin) {
+        Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
+        None => Ok(()),
     };
     let physical = fifo_base(source, name, fifo.definition);
     let base = private
@@ -462,6 +470,7 @@ fn connect_external(
         let bits = pin.width(width);
         if let Some(port) = source.stream(name, pin.suffix, false) {
             let external = &port.name;
+            claim(Cow::Borrowed(identifier(external)))?;
             ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
             if local && identifier(external) != wire {
                 let (dst, src) = match pin.direction {
@@ -477,7 +486,10 @@ fn connect_external(
     }
     let beat = port.plio_axis_width();
     let adapter = axis
-        .then(|| axis_adapter(mm, (&physical, base), port.width, input, beat))
+        .then(|| {
+            claim(Cow::Owned(format!("{physical}_TDATA")))?;
+            axis_adapter(mm, (&physical, base), port.width, input, beat)
+        })
         .transpose()?;
     if fifo.frame.is_some() {
         let frame = rtl_array_name(private.map_or(name, |p| p.stream.as_str()));

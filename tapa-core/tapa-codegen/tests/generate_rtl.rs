@@ -610,6 +610,42 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
     }
 }
 
+/// A lane and a literal can resolve to one physical output group even
+/// though their internal wires differ. Check both kinds of producer.
+#[test]
+fn external_streams_need_distinct_physical_outputs() {
+    let hls = stream_output("q_0", 32, WritePin::Wire);
+    let axis = "output wire [31:0] q_0_TDATA, output wire q_0_TVALID,
+                input wire q_0_TREADY, output wire q_0_TLAST";
+    for cat in ["ostream", "oframes"] {
+        let output = |name| {
+            let mut p = port(cat, name, "int", 32);
+            if cat == "oframes" {
+                p["frame"] = 4.into();
+            }
+            p
+        };
+        let ports = [
+            lanes(port("ostreams", "q", "int", 32), 1),
+            port("ostream", "q_0", "int", 32),
+        ];
+        let args = [(output("lane"), "q[0]"), (output("literal"), "q_0")];
+        let [mut top, mut writer] = bound_tasks("writer", ports, args, 1);
+        writer.1["synth"] = "ignore".into();
+        for name in ["q[0]", "q_0"] {
+            top.1["fifos"][name] = json!({"produced_by": ["writer", 0]});
+        }
+        for (target, pins, duplicate) in [
+            ("xilinx-hls", hls.as_str(), "q_0_din"),
+            ("xilinx-slash", axis, "q_0_TDATA"),
+        ] {
+            let prog = design("top", target, [top.clone(), writer.clone()]);
+            let state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
+            reject_preserving_modules(state, &["duplicate port name", duplicate]);
+        }
+    }
+}
+
 #[test]
 fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
     let tasks = forwarding_tasks(
