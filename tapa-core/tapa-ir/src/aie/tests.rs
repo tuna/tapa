@@ -178,7 +178,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         calls_mut(&mut g, "H1", "H0")[0].step = step;
         // A detached call at the bottom must not force 2^32 visits.
         if step <= 0 {
-            assert!(expansion(&g).unwrap().live["H32"].empty_inputs.is_some());
+            assert!(expansion(&g).unwrap().live["H32"].body == Body::Empty);
         }
         derive_gmio(&g).map(Option::unwrap)
     };
@@ -196,7 +196,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         serde_json::from_value(json!({"unused": {"depth": 2}})).unwrap();
     unused.validate().unwrap();
     let plan = expansion(&unused).unwrap();
-    assert!(plan.live["H32"].empty_inputs.is_some());
+    assert!(plan.live["H32"].body == Body::Empty);
     assert_eq!(partition_of(&unused), detached);
 
     // Check the projected calls on a short mixed stretch so a regression

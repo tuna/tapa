@@ -609,9 +609,13 @@ these same bindings. A custom RTL shell exposes every declared port.
 Before generating its pins, the compiler checks every invocation for a
 binding to each port and each lane of a stream array.
 
-Flattening follows each binding directly. A kernel argument such as `q[0]`
-keeps its identity when there is a local FIFO called `q`, even if the
-graph omits the argument's depthless FIFO entry.
+Every call to a nested task must bind each name that its body forwards.
+Unused ports and lanes can remain unbound. A local FIFO with storage
+supplies its own stream connections. The hierarchy walk checks this
+before flattening, so a missing argument cannot capture a same-named
+kernel port. A kernel argument such as `q[0]` keeps its identity beside
+a local FIFO called `q`, even if the graph omits the argument's depthless
+FIFO entry.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
@@ -1206,9 +1210,8 @@ requests follow the original stream bindings. If no crossing enters a
 subtree, the compiler visits it only to lift internal FIFOs. A retained
 AI Engine scope emits no net for a FIFO with neither endpoint. Inlining
 a mixed PL scope lifts even unused local FIFOs and checks their names.
-For an empty AI Engine body, the compiler lists the distinct argument
-names used by child calls. It checks that the caller binds each name
-before skipping the body.
+The same hierarchy check covers empty AI Engine bodies, so the compiler
+can skip their expansion once it has resolved the call arguments.
 
 Analysis, cycle detection and tile placement share a checked traversal
 of stream references in kernel, port and lane order. In Rust,

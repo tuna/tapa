@@ -1366,15 +1366,22 @@ enum ScopeKind {
     HostOnly,
 }
 
+/// A body without work may still pass a named argument across fabrics.
+#[derive(Default, PartialEq, Eq)]
+enum Body {
+    #[default]
+    Active,
+    Forwarding,
+    Empty,
+}
+
 #[derive(Default)]
-struct Leaves<'g> {
+struct Leaves {
     pl: bool,
     aie: bool,
     memory: bool,
     kind: ScopeKind,
-    // A body with no kernels or nets may still forward these names.
-    // This is independent of whether the host inlines its calls.
-    empty_inputs: Option<Box<[&'g str]>>,
+    body: Body,
     // Independent counts per invocation. One retained host call can
     // represent many kernels. Saturation exceeds any allocatable vector.
     slots: Saturating<u64>,
@@ -1382,7 +1389,7 @@ struct Leaves<'g> {
     host_entries: Saturating<usize>,
 }
 
-impl Leaves<'_> {
+impl Leaves {
     fn inlined(&self) -> bool {
         matches!(self.kind, ScopeKind::Mixed { .. })
     }
@@ -1390,18 +1397,11 @@ impl Leaves<'_> {
     fn lifts_fifos(&self) -> bool {
         matches!(self.kind, ScopeKind::Mixed { lifts_fifos: true })
     }
-
-    /// Unresolved names need a visit to diagnose the bad binding.
-    fn skips_body(&self, call: &TaskInstance) -> bool {
-        self.empty_inputs
-            .as_ref()
-            .is_some_and(|inputs| inputs.iter().all(|&p| call.args.contains_key(p)))
-    }
 }
 
 #[derive(Default)]
 struct Expansion<'g> {
-    live: BTreeMap<&'g str, Leaves<'g>>,
+    live: BTreeMap<&'g str, Leaves>,
     rewrite: bool,
     run_forever: bool,
 }
@@ -1415,7 +1415,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
-            |name, task, descendants: &BTreeMap<_, Leaves<'_>>| {
+            |name, task, descendants: &BTreeMap<_, Leaves>| {
                 movers.extend(graph.movers(task).map(|(name, _)| name));
                 let aie = task.synth == SynthTarget::Aie;
                 let upper = task.level == TaskLevel::Upper;
@@ -1448,7 +1448,9 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         // Only a call reaching the array affects its lifetime.
                         expanded.run_forever |=
                             child.aie && calls.iter().any(TaskInstance::is_autorun);
-                        empty = empty && calls.iter().all(|c| c.step <= 0 && child.skips_body(c));
+                        empty = empty
+                            && child.body != Body::Active
+                            && calls.iter().all(|c| c.step <= 0);
                         below.pl |= child.pl;
                         below.aie |= child.aie;
                         below.memory |= child.memory;
@@ -1470,11 +1472,11 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     below.pl = !aie;
                 }
                 if empty && !below.pl {
-                    let names = task.arguments().filter_map(|(_, _, arg)| arg.name());
-                    let mut inputs = Vec::from_iter(names);
-                    inputs.sort_unstable();
-                    inputs.dedup();
-                    below.empty_inputs = Some(inputs.into_boxed_slice());
+                    below.body = if task.arguments().any(|(_, _, arg)| arg.name().is_some()) {
+                        Body::Forwarding
+                    } else {
+                        Body::Empty
+                    };
                 }
                 let mixed = (aie && below.pl) || (!aie && below.aie);
                 if name != graph.top && mixed {
@@ -1540,12 +1542,12 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
         let mut pending = BTreeSet::from_iter(owner.children().filter_map(selected));
         if !pending.is_empty() {
             while let Some(child) = pending.pop_first() {
-                // A forwarded name can still create a crossing. Omit
-                // empty bodies only when all arguments are literals.
-                let def = match live[child].empty_inputs.as_deref() {
-                    Some([]) => None,
-                    _ if path.expanded(child) => Some(&tasks[child]),
-                    _ => Some(&graph.tasks[child]),
+                let def = if live[child].body == Body::Empty {
+                    None
+                } else if path.expanded(child) {
+                    Some(&tasks[child])
+                } else {
+                    Some(&graph.tasks[child])
                 };
                 if let Some(def) = def {
                     pending.extend(def.children().filter_map(selected));
@@ -1712,7 +1714,7 @@ struct Builder<'g> {
     graph: &'g TaskGraph,
     top: &'g Task,
     declarations: PortDeclarations<'g>,
-    expanded: &'g BTreeMap<&'g str, Leaves<'g>>,
+    expanded: &'g BTreeMap<&'g str, Leaves>,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
     // prefix ends, so even a deep hierarchy needs one copy of its names.
@@ -1957,7 +1959,7 @@ impl<'g> Builder<'g> {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
         let def = task(self.graph, child)?;
-        if def.level == TaskLevel::Upper && self.expanded[child].skips_body(instance) {
+        if def.level == TaskLevel::Upper && self.expanded[child].body != Body::Active {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);

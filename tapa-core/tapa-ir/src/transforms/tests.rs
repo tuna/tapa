@@ -180,18 +180,18 @@ fn flatten_preserves_top_metadata() {
 /// `Name` of the middle task's port — a wire that exists nowhere.
 #[test]
 fn flatten_propagates_constants_through_upper_tasks() {
-    let g = parse(&hls(
+    let mut input = hls(
         "Top",
         json!({
-            "Top": {"level": "upper", "tasks": {"Mid": [{"args": {
+            "Top": {"level": "upper", "ports": [scalar("n")], "tasks": {"Mid": [{"args": {
                 "n": {"arg": {"width": 64, "value": 16}, "cat": "scalar"}
             }}]}},
             "Mid": {"level": "upper", "ports": [scalar("n")],
                 "tasks": {"Leaf": [{"args": {"n": arg("n", "scalar")}}]}},
             "Leaf": {"level": "lower", "ports": [scalar("n")]}
         }),
-    ));
-    let out = flatten(&g).expect("flatten ok");
+    );
+    let out = flatten(&parse(&input)).expect("flatten ok");
     let top = out.tasks.get("Top").expect("top survives");
     let leaf = &top.tasks["Leaf"][0];
     assert_eq!(
@@ -202,6 +202,13 @@ fn flatten_propagates_constants_through_upper_tasks() {
         }),
         "the invoke-site constant must reach the leaf, not dangle as a port name"
     );
+
+    // A missing argument must never capture the unrelated Top.n.
+    input["tasks"]["Top"]["tasks"]["Mid"][0]["args"] = json!({});
+    let g: TaskGraph = serde_json::from_value(input).unwrap();
+    let error = g.validate().unwrap_err().to_string();
+    assert!(error.contains("tasks.Top.tasks.Mid[0].args.n"));
+    assert_eq!(flatten(&g).unwrap_err().to_string(), error);
 }
 
 /// Even an empty nested upper task must flatten without an error.

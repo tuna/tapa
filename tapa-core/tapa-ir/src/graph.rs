@@ -569,8 +569,8 @@ impl TaskGraph {
     ///
     /// # Errors
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
-    /// invoking a child, an invalid stream array binding or a binding
-    /// without its internal FIFO reference.
+    /// invoking a child, an invalid stream array binding, a missing forwarded
+    /// argument or a binding without its internal FIFO reference.
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
@@ -636,6 +636,36 @@ impl TaskGraph {
         })
     }
 
+    fn validate_forwarding(
+        &self,
+        owner: &str,
+        caller: &Task,
+        inputs: &BTreeMap<&str, Vec<Forwarding<'_>>>,
+    ) -> Result<(), ParseError> {
+        for (child, calls) in caller.call_groups() {
+            let Some(task) = self.tasks.get(child).filter(|t| !t.tasks.is_empty()) else {
+                continue;
+            };
+            for (i, call) in calls.iter().enumerate() {
+                let missing = |(n, ..): &Forwarding| !call.args.contains_key(*n);
+                let source = match inputs.get(child.as_str()) {
+                    Some(ports) => ports.iter().copied().find(missing),
+                    None => task.forwarded_names().find(missing),
+                };
+                if let Some((port, target, dest)) = source {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{owner}.tasks.{child}[{i}].args.{port}"),
+                        message: format!(
+                            "`{port}` bound to `{target}.{dest}` in `{child}` \
+                             has no incoming binding"
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn walk_hierarchy<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
@@ -643,6 +673,7 @@ impl TaskGraph {
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
+        let mut inputs = BTreeMap::new();
         let mut roots = roots.into_iter();
         let mut active = BTreeMap::new();
         let mut path: Vec<(&str, &Task, I)> = Vec::new();
@@ -651,6 +682,7 @@ impl TaskGraph {
                 let Some(child) = children.next() else {
                     let result = summarize(parent, task, &complete)?;
                     task.validate_internal_endpoints(parent)?;
+                    self.validate_forwarding(parent, task, &inputs)?;
                     complete.insert(*parent, result);
                     active.remove(*parent);
                     path.pop();
@@ -662,13 +694,28 @@ impl TaskGraph {
             } else {
                 return Ok(complete);
             };
-            if complete.contains_key(name) {
-                continue;
-            }
             // Invocation validation diagnoses missing definitions.
             let Some(task) = self.tasks.get(name) else {
                 continue;
             };
+            let done = complete.contains_key(name);
+            // Only repeated calls need an index. Mark them while visiting
+            // each edge. Check their bindings after checking the caller.
+            if !task.tasks.is_empty()
+                && path
+                    .last()
+                    .is_some_and(|(_, caller, ..)| done || caller.tasks[name].len() > 1)
+            {
+                inputs.entry(name).or_insert_with(|| {
+                    let mut seen = BTreeSet::new();
+                    task.forwarded_names()
+                        .filter(|(n, ..)| seen.insert(*n))
+                        .collect::<Vec<_>>()
+                });
+            }
+            if done {
+                continue;
+            }
             if let Some(start) = active.insert(name, path.len()) {
                 let parent = path.last().expect("an active task has a path").0;
                 let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
@@ -695,6 +742,7 @@ impl TaskGraph {
     }
 }
 
+type Forwarding<'g> = (&'g str, &'g str, &'g str);
 type ForwardedPort<'g> = (&'g str, usize, (&'g str, &'g str));
 
 // A ring with no declared frame needs a binding for every lane. When
@@ -898,6 +946,17 @@ impl Task {
         links.sort_unstable();
         links.dedup_by(|(s, _, (c, _)), (t, _, (d, _))| s == t && c == d);
         links
+    }
+
+    /// A nested call must supply every name its body forwards. A local
+    /// queue owns its stream bindings, and unused lanes need no binding.
+    fn forwarded_names(&self) -> impl Iterator<Item = Forwarding<'_>> {
+        self.arguments().filter_map(|((child, ..), port, arg)| {
+            let name = arg.name()?;
+            let local =
+                arg.cat.is_stream() && self.fifos.get(name).is_some_and(|f| f.depth.is_some());
+            (!local).then_some((name, child, port))
+        })
     }
 
     /// Check that each child binding to an internal FIFO has a reference.
