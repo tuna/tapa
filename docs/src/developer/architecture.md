@@ -507,10 +507,11 @@ RTL bounds and parameter defaults use the same Verilog tokens as the
 simulator. `Expression::from` stores the source once, including spaces
 that separate operators or end escaped identifiers. `Expression::as_str`
 borrows this spelling. Each `Parameter` retains the whole declared type
-in `data_type`, including signedness and all packed dimensions. A decimal
-default can establish a numeric RTL width only when the literal and its
-declared storage preserve the value. For example, `parameter [3:0] W=17`
-stores 1. Its spelling cannot establish a width of 17.
+in `data_type`, including signedness and all packed dimensions. Defaults
+supply widths only when storage preserves their value. For example,
+`parameter [3:0] W=17` stores 1. Neither the compiler nor the simulator
+can use 17. A bare `signed` parameter that inherits the width of a named
+operand can change its sign. The reader leaves that default unresolved.
 
 `Width::as_str` gives all packed ranges in declaration order. The compiler
 and simulators use `tapa_protocol::verilog::packed_width` to multiply the
@@ -1043,8 +1044,8 @@ including continued lines and register comments inside them. It does
 not expand macro calls. It borrows the top module's declarations and
 resolves ranges after collecting module-level parameter defaults.
 A shadow in a task, function or generate block cannot set a port width.
-Stream and control pins can use a decimal default even when its declared
-storage width is symbolic.
+The simulator resolves a default and its storage range against earlier
+parameters in the module. This applies to stream, control and AXI pins.
 The renderer releases the RTL source before expanding the template.
 XSim resolves the master wire ranges with `$bits` on the DUT pins.
 The memory interface takes separate read and write ID parameters from
@@ -1144,12 +1145,10 @@ addresses. All selected maps must agree, even within one file.
 A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional
 generate or a procedural block has its own scope. The reader checks the
-whole initializer and its storage. It accepts decimal defaults and
-hexadecimal literals, including a single hexadecimal literal plus or
-minus a decimal displacement within the nonnegative signed 32-bit
-range. For example, `8'h1_c` and `8'h10 + 1_2` both select byte 28.
-A displacement such as `_12` names an identifier and leaves the
-address unresolved.
+whole initializer and its storage. It accepts decimal arithmetic with
+at most one hexadecimal literal. For example, `8'h1_c`, `8'h10 + 1_2`
+and `8'h10 + 3 * 4` select byte 28. A displacement such as `_12` names
+an identifier and leaves the address unresolved.
 
 A selected slave with an unresolved or conflicting low word fails
 before HLS alias recovery. The address is unresolved if a new declaration
@@ -1171,13 +1170,17 @@ Packages with `kernel.xml` use the bus width in that file. A port's
 `dataWidth` takes precedence over the argument width. Both simulators
 reject a resolved data width of zero for a memory or stream argument.
 
-Each range bound can be a decimal number or a parameter with a decimal
-default, optionally followed by `- 1`. For a data pin the default must
-provably fit its declared storage without truncation or a sign change.
-For example, HLS can transfer a 96-bit record on a 128-bit bus. With
-`parameter DATA_BITS = 128`, the compiler and simulators recognize
-`[127:0]`, `[(1_28 - 1):0]`, `[DATA_BITS - 1:0]` and `[1:0][63:0]` as
-the same width. They multiply packed dimensions of bit elements. A typedef
+For bounds, defaults and addresses, the reader evaluates parentheses,
+unary plus, products, integer divisions, sums and differences. Arithmetic
+operands and intermediate results must fit the nonnegative range of a
+signed 32-bit integer. Each bound can use one parameter or hexadecimal
+literal. The other operands are unsized decimal numbers, so each binary
+operation has at least 32 bits.
+
+HLS can transfer a 96-bit record on a 128-bit bus. With
+`parameter DATA_BITS = 64 + 64`, the compiler and simulators recognize
+`[127:0]`, `[2*64-1:0]`, `[DATA_BITS-1:0]` and `[1:0][63:0]` as the
+same width. They multiply packed dimensions of bit elements. A typedef
 with an unknown element width, an unpacked array or a conditionally
 declared data port cannot establish a single bus width.
 

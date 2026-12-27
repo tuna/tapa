@@ -654,7 +654,9 @@ fn control_registers_follow_the_simulated_module() {
 
     // A prefix, comment or the N_OFFSET alias would all give 0x10.
     let group = "localparam [7:0] ADDR_A_DATA_0=8'h24, ADDR_N_DATA_0=8'h10 + 12;";
-    assert_eq!(load(top, other, group).unwrap(), 0x1c);
+    for rhs in ["12", "3 * 4", "(7 - 1) * 4 / 2"] {
+        assert_eq!(load(top, other, &group.replace("12", rhs)).unwrap(), 0x1c);
+    }
     for declaration in [
         "localparam _4 = 12, ADDR_N_0 = 8'h10 + _4;",
         "localparam [3:0] ADDR_N_0 = 8'h1c;",

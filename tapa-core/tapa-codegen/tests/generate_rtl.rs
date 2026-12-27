@@ -1706,7 +1706,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     for child in [
         reader.replace("[127:0]", "[128 - 1:0]"),
         reader.replace("[127:0]", "[(1_28 /* bus */ - 1):0]"),
-        reader.replace("[127:0] m_axi_data_RDATA", "[2*64-1:0] m_axi_data_RDATA"),
+        reader.replace("[127:0]", "[2*64-1:0]"),
         reader,
     ] {
         let state = direct_axi_state_with(96, &child);

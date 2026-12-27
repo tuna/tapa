@@ -1,6 +1,6 @@
 //! Port types for Verilog module interfaces.
 
-use tapa_protocol::verilog::{declaration_words, packed_width, ParameterDefault};
+use tapa_protocol::verilog::{declaration_words, packed_width, parameter_value};
 use tapa_protocol::PortDir;
 
 use crate::expression::Expression;
@@ -69,7 +69,7 @@ impl Width {
         let ranges = width.map_or("", Self::as_str);
         let parameter = |name: &str| {
             let param = parameters.iter().find(|p| identifier(&p.name) == name)?;
-            ParameterDefault::parse(param.data_type.as_str(), param.default.as_str())?.checked()
+            parameter_value(param.data_type.as_str(), param.default.as_str(), |_| None)
         };
         packed_width(declaration_words(ranges), parameter)
     }
@@ -100,10 +100,8 @@ impl Port {
         self.bit_width_with_parameters(&[])
     }
 
-    /// Resolve decimal literals and literal parameter defaults at either
-    /// end of each range. Both allow a trailing `- 1`.
-    /// Unknown storage, truncation, sign changes, other symbolic expressions
-    /// and unrepresentable spans return `None`.
+    /// Measure constant bounds using literal parameter defaults. Unknown
+    /// storage, truncation, sign changes and oversized spans return `None`.
     #[must_use]
     pub fn bit_width_with_parameters(&self, parameters: &[Parameter]) -> Option<u32> {
         u32::try_from(Width::resolve(self.width.as_ref(), parameters)?).ok()

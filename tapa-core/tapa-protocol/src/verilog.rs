@@ -1,6 +1,7 @@
 //! Verilog port and register declarations shared by RTL generation and simulation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::iter::Peekable;
 
 /// Pair each token with the unconsumed suffix. Keep strings, comments
 /// and escaped identifiers intact. A numeric base stays with its digits
@@ -63,41 +64,84 @@ pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Read one packed range endpoint. HLS uses a decimal literal or a
-/// parameter, optionally minus one. Leave the delimiter for the caller
-/// to check so a prefix of an opaque expression cannot supply a width.
-fn bound<'a>(
-    words: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
-    parameter: impl FnOnce(&str) -> Option<u32>,
+/// At most one operand may be a named bound or a sized literal. Every
+/// binary operation thus includes an unsized decimal, at least 32 bits
+/// wide. Refuse overflow or negative intermediates at that width.
+fn expression<'a>(
+    words: &mut Peekable<impl Iterator<Item = &'a str>>,
+    parameter: impl Fn(&str) -> Option<u32>,
+    storage: Option<&[&str]>,
 ) -> Option<u64> {
-    let mut open = 0usize;
-    while words.next_if_eq(&"(").is_some() {
-        open += 1;
-    }
-    let _ = words.next_if_eq(&"+");
-    let word = words.next()?;
-    let mut value = if word.as_bytes().first()?.is_ascii_digit() {
-        digits(word).parse().ok()?
-    } else {
-        u64::from(parameter(
-            word.strip_prefix('\\').map_or(word, str::trim_ascii_end),
-        )?)
-    };
-    let mut adjusted = false;
-    loop {
-        if !adjusted && words.next_if_eq(&"-").is_some() {
-            if words.next()? != "1" {
-                return None;
+    type Op = fn(i32, i32) -> Option<i32>;
+    const LEVELS: [[(&str, Op); 2]; 2] = [
+        [("*", i32::checked_mul), ("/", i32::checked_div)],
+        [("+", i32::checked_add), ("-", i32::checked_sub)],
+    ];
+    let mut special = Some(parameter);
+    let mut groups = Vec::new();
+    let mut pending: [Option<(i32, Op)>; 2] = [None; 2];
+    'atom: loop {
+        let _ = words.next_if_eq(&"+");
+        if words.next_if_eq(&"(").is_some() {
+            groups.push(pending);
+            pending = [None; 2];
+            continue;
+        }
+        let word = words.next()?;
+        let mut value = if word.as_bytes().first()?.is_ascii_digit()
+            && !word.contains('\'')
+            && !words.peek().is_some_and(|w| w.starts_with('\''))
+        {
+            let number = digits(word).parse().ok()?;
+            if storage.is_some() {
+                i32::try_from(number).ok()?;
             }
-            value = value.checked_sub(1)?;
-            adjusted = true;
-        } else if open != 0 {
-            words.next_if_eq(&")")?;
-            open -= 1;
+            number
         } else {
-            return Some(value);
+            let lookup = special.take()?;
+            // A bare signed declaration inherits the operand's width.
+            // We know a referenced value but not its sign bit position.
+            let signed = storage == Some(&["signed"]);
+            u64::from(if let Some(name) = identifier(word) {
+                if signed {
+                    return None;
+                }
+                lookup(name)?
+            } else {
+                hexadecimal(word, words, signed)?
+            })
+        };
+        loop {
+            // Fold products before sums. Save the pending operations only
+            // for parentheses, keeping flat ranges allocation-free.
+            for (slot, level) in pending.iter_mut().zip(LEVELS) {
+                if let Some((lhs, op)) = slot.take() {
+                    value = u64::try_from(op(lhs, i32::try_from(value).ok()?)?).ok()?;
+                }
+                if let Some((_, op)) = level
+                    .into_iter()
+                    .find(|(symbol, _)| words.next_if_eq(symbol).is_some())
+                {
+                    *slot = Some((i32::try_from(value).ok()?, op));
+                    continue 'atom;
+                }
+            }
+            let Some(outer) = groups.pop() else {
+                return Some(value);
+            };
+            words.next_if_eq(&")")?;
+            pending = outer;
         }
     }
+}
+
+fn identifier(word: &str) -> Option<&str> {
+    word.strip_prefix('\\')
+        .map(str::trim_ascii_end)
+        .or_else(|| {
+            word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                .then_some(word)
+        })
 }
 
 /// Separate the shared type from the complete list of packed dimensions.
@@ -114,9 +158,9 @@ pub fn packed_width<'a>(
     let mut words = tokens.peekable();
     let mut product = 1u64;
     while words.next_if_eq(&"[").is_some() {
-        let msb = bound(&mut words, &parameter)?;
+        let msb = expression(&mut words, &parameter, None)?;
         words.next_if_eq(&":")?;
-        let lsb = bound(&mut words, &parameter)?;
+        let lsb = expression(&mut words, &parameter, None)?;
         words.next_if_eq(&"]")?;
         product = product.checked_mul(msb.abs_diff(lsb).checked_add(1)?)?;
     }
@@ -177,7 +221,7 @@ fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
                     next,
                     "," | ";" | ")" | "`else" | "`endif" | "`elsif" | "=" | "["
                 )
-                && word.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '\\'))
+                && identifier(word).is_some()
         }
     }
     false
@@ -186,19 +230,19 @@ fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
 /// A bare `generate` region shares the enclosing scope. A conditional
 /// generate can own just one declaration without a `begin` block, so
 /// admit a declaration only at a module item or parameter-list boundary.
-fn parameters<'src, T>(
+fn declarations<'src, E>(
     tokens: impl Iterator<Item = (&'src str, &'src str)>,
-    value: impl Fn(&'src str, &str, &[&str], &[&str]) -> Option<T>,
+    mut parameter: impl FnMut(&'src str, &str, &[&str], &[&str]) -> Result<(), E>,
     mut conditional_name: impl FnMut(&'src str),
     mut port: impl FnMut(&'src str, &str, Option<&[&'src str]>),
-) -> impl Iterator<Item = (&'src str, T)> {
+) -> Result<(), E> {
     let mut tokens = tokens.peekable();
     let (mut depth, mut conditional, mut nested) = (0usize, 0usize, 0usize);
     let (mut start, mut header, mut kind) = (true, true, "");
     let mut guard = "";
     let mut field = Vec::<&str>::new();
     let (mut declarator, mut assigned) = (None, false);
-    std::iter::from_fn(move || loop {
+    loop {
         // A new declaration or EOF can interrupt a field. Consume its name
         // before clearing the tokens, without trusting a partial initializer.
         let (word, _) = tokens.next().unwrap_or_default();
@@ -209,21 +253,19 @@ fn parameters<'src, T>(
             // A leading packed dimension applies to every name in
             // the group. A trailing array dimension belongs to one
             // name and has no scalar initializer to bind.
-            let result = declarator.take().and_then(|index: usize| {
+            if let Some(index) = declarator.take() {
                 let (ty, rest) = field.split_at(index);
-                let (&name, rhs) = rest.split_first()?;
+                let (name, rhs) = rest.split_first().expect("declarator in field");
                 let name = name.strip_prefix('\\').unwrap_or(name);
-                let result = if PARAMETER_KINDS.contains(&kind) {
+                if PARAMETER_KINDS.contains(&kind) {
                     let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
-                    value(name, kind, ty, if complete { expr } else { &[] }).map(|v| (name, v))
+                    parameter(name, kind, ty, if complete { expr } else { &[] })?;
                 } else {
                     let scalar = complete && !rhs.starts_with(&["["]);
                     port(name, kind, scalar.then_some(ty));
-                    None
-                };
+                }
                 field.truncate(index);
-                result
-            });
+            }
             assigned = false;
             start = word == ";" || header && word == ",";
             header &= word != ";";
@@ -231,8 +273,8 @@ fn parameters<'src, T>(
                 kind = if complete { "" } else { word };
                 field.clear();
             }
-            if word.is_empty() || result.is_some() {
-                return result;
+            if word.is_empty() {
+                return Ok(());
             }
             continue;
         }
@@ -295,7 +337,7 @@ fn parameters<'src, T>(
                 field.push(word);
             }
         }
-    })
+    }
 }
 
 // A mathematically positive value can truncate or become negative when
@@ -304,7 +346,7 @@ fn fits(value: u32, width: u64, signed: bool) -> Option<u32> {
     (width > 0 && u64::from(value.bit_width() + u32::from(signed)) <= width).then_some(value)
 }
 
-fn stored(ty: &[&str], value: u32) -> Option<u32> {
+fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> Option<u32> {
     let (base, dimensions) = split_type(ty);
     let (base, sign) = match base {
         [base @ .., "signed"] => (base, Some(true)),
@@ -324,39 +366,20 @@ fn stored(ty: &[&str], value: u32) -> Option<u32> {
     let width = if dimensions.is_empty() {
         bits
     } else {
-        packed_width(dimensions.iter().copied(), |_| None)?
+        packed_width(dimensions.iter().copied(), parameter)?
     };
     fits(value, width, sign.unwrap_or(signed))
 }
 
-fn decimal<'a>(ty: &[&str], expr: impl Iterator<Item = &'a str>) -> Option<ParameterDefault> {
-    let mut words = expr.peekable();
-    let value = u32::try_from(bound(&mut words, |_| None)?).ok()?;
-    if words.next().is_some() {
-        return None;
-    }
-    let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
-    Some(ParameterDefault { value, fits })
-}
-
-/// An address can be hexadecimal with an optional decimal displacement.
-/// Limit arithmetic to nonnegative operands and results that fit in a
-/// signed 32-bit word regardless of context sizing.
-fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
-    if kind != "localparam" {
-        return None;
-    }
-    if !expr.iter().any(|word| word.contains('\'')) {
-        return decimal(ty, expr.iter().copied())?.checked();
-    }
-    while let ["(", inner @ .., ")"] = expr {
-        expr = inner;
-    }
-    let mut span = expr.iter();
-    let word = *span.next()?;
+/// HLS may split a hexadecimal literal across several tokens.
+fn hexadecimal<'a>(
+    word: &str,
+    rest: &mut impl Iterator<Item = &'a str>,
+    signed: bool,
+) -> Option<u32> {
     let (size, base) = match word.split_once('\'') {
         Some(pair) => pair,
-        None => (word, span.next()?.strip_prefix('\'')?),
+        None => (word, rest.next()?.strip_prefix('\'')?),
     };
     let width = if size.is_empty() {
         32
@@ -365,24 +388,22 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
     };
     let unsigned = base.strip_prefix(['s', 'S']).unwrap_or(base);
     let hex = unsigned.strip_prefix(['h', 'H'])?;
-    let hex = if hex.is_empty() { *span.next()? } else { hex };
+    let hex = if hex.is_empty() { rest.next()? } else { hex };
     let value = u32::from_str_radix(&digits(hex), 16).ok()?;
-    fits(value, width, unsigned != base || ty == ["signed"])?;
-    let value = match span.as_slice() {
-        [] => value,
-        [op, rhs] if rhs.as_bytes().first()?.is_ascii_digit() => {
-            let left = i32::try_from(value).ok()?;
-            let right = digits(rhs).parse::<i32>().ok()?;
-            let sum = match *op {
-                "+" => left.checked_add(right)?,
-                "-" => left.checked_sub(right)?,
-                _ => return None,
-            };
-            u32::try_from(sum).ok()?
-        }
-        _ => return None,
-    };
-    stored(ty, value)
+    fits(value, width, unsigned != base || signed)
+}
+
+fn constant<'a>(
+    ty: &[&str],
+    expr: impl Iterator<Item = &'a str>,
+    parameter: impl Fn(&str) -> Option<u32>,
+) -> Option<u32> {
+    let mut words = expr.peekable();
+    let value = u32::try_from(expression(&mut words, &parameter, Some(ty))?).ok()?;
+    if words.next().is_some() {
+        return None;
+    }
+    stored(ty, value, parameter)
 }
 
 fn register_name(word: &str) -> Option<&str> {
@@ -405,24 +426,29 @@ pub(crate) fn declared_registers<'src>(
     let mut map = BTreeMap::new();
     let mut conditional = Vec::new();
     let mut declared = BTreeSet::new();
-    let registers = parameters(
+    declarations(
         declaration_tokens(text, comment),
-        |word, kind, ty, expr| Some((register_name(word)?, address(kind, ty, expr))),
+        |word, kind, ty, expr| {
+            let Some(name) = register_name(word) else {
+                return Ok(());
+            };
+            if kind != "localparam" {
+                return Err(unresolved(word));
+            }
+            let offset =
+                constant(ty, expr.iter().copied(), |_| None).ok_or_else(|| unresolved(word))?;
+            declared.insert(word);
+            if let Some(prev) = map
+                .insert(name.to_lowercase(), offset)
+                .filter(|&prev| prev != offset)
+            {
+                return Err(format!("conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"));
+            }
+            Ok(())
+        },
         |name| conditional.push(name),
         |_, _, _| {},
-    );
-    for (word, (name, value)) in registers {
-        let offset = value.ok_or_else(|| unresolved(word))?;
-        declared.insert(word);
-        if let Some(prev) = map
-            .insert(name.to_lowercase(), offset)
-            .filter(|&prev| prev != offset)
-        {
-            return Err(format!(
-                "conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"
-            ));
-        }
-    }
+    )?;
     // Fold case and the DATA suffix only for binding. Another spelling
     // can be enabled independently, even when the folded names agree.
     for word in conditional {
@@ -433,29 +459,17 @@ pub(crate) fn declared_registers<'src>(
     Ok(map)
 }
 
-/// The decimal spelling of an interface parameter and whether it fits
-/// the declaration's storage without truncation or a sign change.
-pub struct ParameterDefault {
-    value: u32,
-    fits: bool,
-}
-
-impl ParameterDefault {
-    /// Read a parameter from its separately parsed type and default expression.
-    pub fn parse(data_type: &str, expression: &str) -> Option<Self> {
-        let ty: Vec<_> = declaration_words(data_type).collect();
-        decimal(&ty, declaration_words(expression))
-    }
-
-    /// Value of the decimal expression before storage conversion.
-    pub fn value(&self) -> u32 {
-        self.value
-    }
-
-    /// Return the value only if the literal and its declared type preserve it.
-    pub fn checked(&self) -> Option<u32> {
-        self.fits.then_some(self.value)
-    }
+/// Evaluate a default using only earlier parameters in the same module.
+pub fn parameter_value(
+    ty: &str,
+    value: &str,
+    parameter: impl Fn(&str) -> Option<u32>,
+) -> Option<u32> {
+    constant(
+        &declaration_words(ty).collect::<Vec<_>>(),
+        declaration_words(value),
+        parameter,
+    )
 }
 
 /// The packed dimensions of a module port, if known. Conditional ports
@@ -490,10 +504,17 @@ impl<'src> PinWidth<'src> {
 pub fn module_interface<'src>(
     text: &'src str,
     mut port: impl FnMut(&'src str, PinWidth<'src>, Option<crate::PortDir>),
-) -> HashMap<&'src str, ParameterDefault> {
-    parameters(
+) -> HashMap<&'src str, u32> {
+    let mut values = HashMap::new();
+    let Ok(()) = declarations(
         declaration_tokens(text, |_| {}),
-        |_, _, ty, expr| decimal(ty, expr.iter().copied()),
+        |name, _, ty, expr| {
+            if let Some(value) = constant(ty, expr.iter().copied(), |key| values.get(key).copied())
+            {
+                values.insert(name, value);
+            }
+            Ok::<_, std::convert::Infallible>(())
+        },
         |_| {},
         |name, kind, ty| {
             let width = PinWidth(ty.and_then(|ty| PinWidth::dimensions(text, ty)));
@@ -504,6 +525,6 @@ pub fn module_interface<'src>(
             };
             port(name, width, dir);
         },
-    )
-    .collect()
+    );
+    values
 }

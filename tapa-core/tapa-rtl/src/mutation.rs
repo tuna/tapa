@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn generated_wiring_preserves_compatible_hls_ranges_and_rejects_truncation() {
         let source = r"module Top #(parameter W=32)(input [0:0] \flag , output [W-1:0] data);
-                      wire [W-1:0] addr; wire [2*W-1:0] opaque; reg busy; endmodule";
+                      wire [W-1:0] addr; wire [(W << 1)-1:0] opaque; reg busy; endmodule";
         let mut mm = mutable(source);
         let before = mm.emit().unwrap();
         let mut pins = mm.declarations();

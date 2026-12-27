@@ -890,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn m_axi_projection_uses_one_known_width_across_data_channels() {
+    fn m_axi_projection_checks_each_declared_data_channel() {
         let path = Path::new("Top.v");
         let source = "module Top #(parameter BUS = 128) (\
             input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
@@ -900,7 +900,7 @@ mod tests {
         let bases = master_widths(&module, path, []).unwrap();
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
-        assert_eq!(bases["c"], None);
+        assert_eq!(bases["c"], Some(128));
 
         let bad =
             VerilogModule::parse(&source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();

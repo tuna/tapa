@@ -70,7 +70,7 @@ fn register_lookup(map: &BTreeMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Op
 #[derive(Default)]
 struct Dut<'src> {
     ports: IndexMap<&'src str, (tapa_protocol::verilog::PinWidth<'src>, Option<PortDir>)>,
-    parameters: HashMap<&'src str, tapa_protocol::verilog::ParameterDefault>,
+    parameters: HashMap<&'src str, u32>,
 }
 
 fn comment_or_string(word: &str) -> bool {
@@ -129,7 +129,7 @@ impl<'src> Dut<'src> {
     }
 
     fn parameter(&self, name: &str) -> Option<u32> {
-        Some(self.parameters.get(name)?.value())
+        self.parameters.get(name).copied()
     }
 
     fn pin_width(&self, name: &str) -> Option<tapa_protocol::verilog::PinWidth<'src>> {
@@ -152,7 +152,7 @@ impl<'src> Dut<'src> {
                 continue;
             };
             let bits = pin
-                .bits(|key| self.parameters.get(key)?.checked())
+                .bits(|key| self.parameter(key))
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| n.is_multiple_of(8))
                 .ok_or_else(|| {
@@ -825,9 +825,7 @@ fn mmap_buses<'a>(
             }
         }
         let id = |suffix: &str| match backend {
-            Backend::Xsim => dut
-                .pin_width(&[port.axi.as_ref(), suffix].concat())?
-                .bits(|key| dut.parameters.get(key)?.checked()),
+            Backend::Xsim => dut.width(&[port.axi.as_ref(), suffix].concat()),
             Backend::Verilator(_) => None,
         };
         buses.push(MmapBus {
@@ -1009,7 +1007,7 @@ mod tests {
 
     /// HLS 2025.2 transfers a three-word record on a four-word bus.
     /// Generated upper tasks declare the width directly and leaves use
-    /// an HLS parameter. A nonliteral default gives no usable width.
+    /// a parameter. Resolve each present data pin before sizing the bus.
     #[test]
     fn hls_mmap_lanes_follow_the_master_width() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "src", 96)]);
@@ -1027,6 +1025,9 @@ mod tests {
             (Mode::Hls, "(BUS)-1:0", 16),
             (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1:0", 16),
             (Mode::Hls, "DATA_BITS-1:0", 16),
+            (Mode::Hls, "CUSTOM_WIDTH - 1:0", 16),
+            (Mode::Hls, "8'h10*8 - 1:0", 16),
+            (Mode::Hls, r"\8'h10 - 1:0", 8),
             (Mode::Hls, r"BASE:\127 ", 16),
             (Mode::Hls, "0:1][63:0", 16),
             (Mode::Vitis, "127:0", 12),
@@ -1041,7 +1042,7 @@ mod tests {
                  input [63:0] src_r;
                  input [{range}] m_axi_src_RDATA;
                  output [{range}] m_axi_src_WDATA;
-                 parameter DATA_BITS = 128, BASE = 4, \127 = 131;
+                 parameter DATA_BITS = 128, BASE = 4, \127 = 131, \8'h10 = 64;
                  generate if (1) begin : inner
                      localparam CUSTOM_WIDTH = 256;
                  end endgenerate"
@@ -1062,7 +1063,7 @@ mod tests {
         assert_eq!(lanes("output [1:0][63:0] m_axi_src_WDATA;").unwrap(), 16);
         for (pins, needle) in [
             (
-                "parameter BUS=64+64; input [BUS-1:0] m_axi_src_RDATA; output [127:0] m_axi_src_WDATA;",
+                "parameter BUS=$clog2(256)*16; input [BUS-1:0] m_axi_src_RDATA; output [127:0] m_axi_src_WDATA;",
                 "m_axi_src_RDATA",
             ),
             (
@@ -1213,11 +1214,15 @@ mod tests {
         let dut = Dut::parse(
             "if (1) begin : hidden localparam PAYLOAD=17, ID=3, CTRL=5; end
             parameter W=8; parameter [W-1:0] PAYLOAD=33, ID=7, CTRL=9;
-            input [PAYLOAD-1:0] q_dout; output [ID-1:0] m_axi_mem_ARID;",
+            parameter [2:0] N=4, BAD=12; parameter signed FLIP=N;
+            input [PAYLOAD-1:0] q_dout; output [ID-1:0] m_axi_mem_ARID;
+            input [BAD-1:0] clipped; input [FLIP+2:0] negative;",
         );
         assert_eq!(dut.width("q_dout"), Some(33));
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(7));
         assert_eq!(dut.parameter("CTRL"), Some(9));
+        assert_eq!(dut.width("clipped"), None); // BAD stores 4.
+        assert_eq!(dut.width("negative"), None); // FLIP stores -4.
     }
 
     #[test]

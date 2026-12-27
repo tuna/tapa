@@ -649,7 +649,7 @@ mod tests {
             parse_module(
                 "module producer #(parameter WIDTH = 17) (\
                  output wire [WIDTH - 1:0] narrow_s_din, \
-                 output wire [2 * WIDTH - 1:0] wide_0_s_din, \
+                 output wire [(1 << $clog2(WIDTH)):0] wide_0_s_din, \
                  input wire [5:0] wide_0_s_dout); endmodule",
             )
             .into(),
