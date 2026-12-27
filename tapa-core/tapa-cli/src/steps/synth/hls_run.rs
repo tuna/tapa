@@ -87,6 +87,8 @@ pub fn run_hls_for_tasks(
 
     // Resolve all cache and preflight checks before launching any workers.
     // Only a complete batch returns the measured design for code generation.
+    // The preflight scans the common source tree once, only for a cache hit.
+    let newest = std::cell::LazyCell::new(|| sources.newest_dependency());
     let mut inputs = TaskHdlInputs::new();
     let mut pending = Vec::new();
     let mut rtl = TopologyWithRtl::from(design);
@@ -133,8 +135,11 @@ pub fn run_hls_for_tasks(
         };
         if cached {
             let hdl_files = list_hdl_files(&job.hdl_out_dir)?;
+            let oldest = hdl_files.iter().map(optional_mtime).min().flatten();
             if hdl_files.iter().any(|path| path.extension() == Some("v"))
-                && hdl_files_are_newer_than(&hdl_files, sources)
+                && oldest
+                    .zip(*newest)
+                    .is_some_and(|(out, src)| out > src.max(std::time::UNIX_EPOCH))
             {
                 match cached_report(&job).and_then(|report| load(task, &report, hdl_files)) {
                     Ok(input) => {
@@ -243,14 +248,6 @@ fn task_cflags(user: &[String], tree: &Utf8Path, task: &Task, tail: &[String]) -
     }
     flags.extend_from_slice(tail);
     flags
-}
-
-fn hdl_files_are_newer_than(hdl_files: &[Utf8PathBuf], sources: &TaskSources) -> bool {
-    // None sorts first, so a missing output invalidates the entire set.
-    let oldest = hdl_files.iter().map(optional_mtime).min().flatten();
-    oldest.is_some_and(|output| {
-        output > std::time::SystemTime::UNIX_EPOCH && sources.dependencies_match(|dep| dep < output)
-    })
 }
 
 pub fn list_hdl_files(dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {

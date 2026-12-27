@@ -38,20 +38,17 @@ impl TaskSources {
         task.srcs.iter().map(|src| self.tree.join(src)).collect()
     }
 
-    /// Preserve the producer's order and include the manifest itself so
-    /// file removals also invalidate cached output.
-    fn dependencies(&self) -> impl Iterator<Item = &str> {
-        self.manifest[TREE_MANIFEST_HEADER.len()..]
-            .split_terminator('\n')
-            .chain([TREE_MANIFEST_NAME])
-    }
-
-    pub fn dependencies_match(&self, check: impl Fn(SystemTime) -> bool) -> bool {
+    /// Missing files disable reuse. Include the manifest itself to account
+    /// for removed dependencies.
+    pub fn newest_dependency(&self) -> Option<SystemTime> {
         let mut buf = PathBuf::new();
-        self.dependencies().all(|key| {
-            let path = source_path(self.tree.as_std_path(), key, &mut buf);
-            optional_mtime(path).is_some_and(&check)
-        })
+        let mut modified =
+            |key: &str| optional_mtime(source_path(self.tree.as_std_path(), key, &mut buf));
+        let mut newest = modified(TREE_MANIFEST_NAME)?;
+        for key in self.manifest[TREE_MANIFEST_HEADER.len()..].split_terminator('\n') {
+            newest = newest.max(modified(key)?);
+        }
+        Some(newest)
     }
 }
 
@@ -195,7 +192,7 @@ fn check_reserved_port_names(design: &Design) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steps::synth::fixtures::{design, staged, write_manifest, write_sources};
+    use crate::steps::synth::fixtures::{design, set_mtime, staged, write_manifest, write_sources};
     use crate::testutil::task;
     use tapa_ir::port::ArgCategory;
 
@@ -214,10 +211,13 @@ mod tests {
         write_manifest(work, &["Add.h", "Add.cpp"]);
         let sources = staged(work, &design);
         assert_eq!(sources.srcs(add), cpp);
-        assert_eq!(
-            sources.dependencies().collect::<Vec<_>>(),
-            ["Add.h", "Add.cpp", TREE_MANIFEST_NAME]
-        );
+        for key in ["Add.cpp", "Add.h", TREE_MANIFEST_NAME] {
+            let time = sources.newest_dependency().unwrap() + std::time::Duration::from_secs(1);
+            set_mtime(tree.join(key), time);
+            assert_eq!(sources.newest_dependency(), optional_mtime(tree.join(key)));
+        }
+        fs::remove_file(tree.join("Add.h")).unwrap();
+        assert_eq!(sources.newest_dependency(), None);
     }
 
     #[test]

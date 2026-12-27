@@ -105,7 +105,9 @@ fn measure_module(
     let reusable = fs::read_to_string(&settings_path).ok().filter(|saved| {
         saved.len() > settings.len()
             && saved.starts_with(&settings)
-            && prev_mtime.is_some_and(|report| sources.dependencies_match(|dep| dep <= report))
+            && prev_mtime
+                .zip(sources.newest_dependency())
+                .is_some_and(|(report, input)| report >= input)
     });
     if let Some(saved) = reusable {
         let result = read_report(&rpt_path, &settings);
