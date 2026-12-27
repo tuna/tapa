@@ -154,29 +154,20 @@ fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{hmap_port, ignored, lanes, port, typed_mmap_port};
+    use serde_json::Value;
 
-    /// A synthetic leaf task. The module name is passed separately to
-    /// `task_shell`, so `readable_name` is inert here.
-    fn task(ports: &serde_json::Value) -> Task {
-        serde_json::from_value(serde_json::json!({
-            "level": "lower",
-            "srcs": ["Task.cpp"], "include_dirs": [], "defines": [],
-            "synth": "ignore",
-            "readable_name": "Task",
-            "ports": ports,
-            "tasks": {},
-            "fifos": {}
-        }))
-        .unwrap()
+    fn task(ports: impl IntoIterator<Item = Value>) -> Task {
+        serde_json::from_value(ignored("Task", ports).1).unwrap()
     }
 
     #[test]
     fn generated_ports_cannot_shadow_one_another_or_disappear() {
         for scalar in ["ap_start", "mem_offset", "m_axi_mem_RDATA", "input"] {
-            let task = task(&serde_json::json!([
-                {"cat": "mmap", "name": "mem", "type": "int*", "width": 32},
-                {"cat": "scalar", "name": scalar, "type": "int", "width": 32}
-            ]));
+            let task = task([
+                typed_mmap_port("mem", "int*", 32),
+                port("scalar", scalar, "int", 32),
+            ]);
             let error = task_shell("Custom", &task).err().expect("invalid shell");
             let message = error.to_string();
             assert!(message.contains("Custom"), "{message}");
@@ -188,11 +179,11 @@ mod tests {
 
     #[test]
     fn stream_template_matches_hls_port_shape() {
-        let task = task(&serde_json::json!([
-            {"cat": "istream", "name": "a", "type": "float", "width": 32},
-            {"cat": "ostream", "name": "c", "type": "float", "width": 32},
-            {"cat": "scalar", "name": "n", "type": "uint64_t", "width": 64}
-        ]));
+        let task = task([
+            port("istream", "a", "float", 32),
+            port("ostream", "c", "float", 32),
+            port("scalar", "n", "uint64_t", 64),
+        ]);
         let template = task_shell("Add_Upper", &task).unwrap().emit().unwrap();
         assert!(template.contains("module Add_Upper"));
         assert!(template.contains("input wire [32:0] a_s_dout"));
@@ -204,10 +195,7 @@ mod tests {
 
     #[test]
     fn single_channel_hmap_template_remains_indexed() {
-        let task = task(&serde_json::json!([
-            {"cat": "mmap", "name": "mem", "type": "float*", "width": 32,
-             "chan_count": 1, "chan_size": 1024}
-        ]));
+        let task = task([hmap_port("mem", 1)]);
         let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("input wire [63:0] mem_0_offset"));
         assert!(template.contains("output wire [63:0] m_axi_mem_0_ARADDR"));
@@ -216,12 +204,10 @@ mod tests {
 
     #[test]
     fn single_channel_stream_bundle_uses_hls_base_name() {
-        let task = task(&serde_json::json!([
-            {"cat": "istreams", "name": "in", "type": "float", "width": 32,
-             "chan_count": 1},
-            {"cat": "ostreams", "name": "out", "type": "float", "width": 32,
-             "chan_count": 1}
-        ]));
+        let task = task([
+            lanes(port("istreams", "in", "float", 32), 1),
+            lanes(port("ostreams", "out", "float", 32), 1),
+        ]);
         let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("input wire [32:0] in_s_dout"));
         assert!(template.contains("output wire [32:0] out_s_din"));
@@ -231,9 +217,7 @@ mod tests {
 
     #[test]
     fn async_mmap_template_uses_fifo_channels() {
-        let task = task(&serde_json::json!([
-            {"cat": "async_mmap", "name": "mem", "type": "float*", "width": 32}
-        ]));
+        let task = task([port("async_mmap", "mem", "float*", 32)]);
         let template = task_shell("Custom", &task).unwrap().emit().unwrap();
         assert!(template.contains("output wire [63:0] mem_read_addr_s_din"));
         assert!(template.contains("input wire [63:0] mem_read_addr_offset"));

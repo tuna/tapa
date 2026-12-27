@@ -3,9 +3,9 @@
 mod common;
 
 use common::graph::{
-    axi_range, bound_tasks, channelized, compact_axi_declarations, design, hls, hmap_port, leaf,
-    memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port, nested_shared_mmap, plain, port,
-    task, typed_mmap_port,
+    axi_range, bound_tasks, channelized, compact_axi_declarations, connect_stream, design, hls,
+    hmap_port, ignored, lanes, leaf, memory_parent, memory_tasks, mmap_arg, mmap_leaf, mmap_port,
+    nested_shared_mmap, plain, port, task, typed_mmap_port,
 };
 use common::run_manifest::{
     generate_manifest, prepare, reject_preserving_modules, rtl_file, run_manifest,
@@ -343,13 +343,6 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         .assert_excludes(&["output reg out_q_write"]);
 }
 
-/// An ignored leaf contributes its interface through the RTL template.
-fn ignored(name: &str, ports: impl IntoIterator<Item = Value>) -> (String, Value) {
-    let mut shell = leaf(name, ports);
-    shell.1["synth"] = "ignore".into();
-    shell
-}
-
 #[test]
 fn test_generate_rtl_template_task() {
     let shell = ignored("shell", [int_scalar("n")]);
@@ -381,47 +374,19 @@ fn test_generate_rtl_template_task() {
     );
 }
 
-/// The two child arguments and parent FIFO describe the same link.
-/// A feedback loop uses both ports of one invocation.
-fn connect_stream(
-    top: &mut Value,
-    fifo: &str,
-    depth: u32,
-    (writer, output): (&str, &str),
-    (reader, input): (&str, &str),
-) {
-    for child in [writer, reader] {
-        let calls = &mut top["tasks"][child];
-        if calls.is_null() {
-            *calls = json!([{"args": {}}]);
-        }
-    }
-    top["tasks"][reader][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
-    top["tasks"][writer][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
-    top["fifos"][fifo] = json!({
-        "depth": depth, "produced_by": [writer, 0], "consumed_by": [reader, 0]
-    });
-}
-
 /// A custom-RTL task's template declares the peek ports of each channel of
 /// a stream array where its parent binds them, as Vitis HLS spells them:
 /// a peeking implementation would otherwise read unconnected inputs.
 #[test]
 fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
-    let stream_shell = |name: &str, cat: &str, port: &str| {
-        ignored(
-            name,
-            [json!({"cat": cat, "name": port, "type": "int", "width": 32, "chan_count": 2})],
-        )
-    };
     let top = task("top", "upper", |t| {
         connect_stream(t, "q[0]", 2, ("prod", "o[0]"), ("cons", "i[0]"));
         connect_stream(t, "q[1]", 2, ("prod", "o[1]"), ("cons", "i[1]"));
     });
     let prog = hls([
         top,
-        stream_shell("prod", "ostreams", "o"),
-        stream_shell("cons", "istreams", "i"),
+        ignored("prod", [lanes(port("ostreams", "o", "int", 32), 2)]),
+        ignored("cons", [lanes(port("istreams", "i", "int", 32), 2)]),
     ]);
 
     let manifest = run_manifest(prog, &[&module_src("top", &[HANDSHAKE])]);
@@ -447,8 +412,8 @@ fn mixed_frame_array() -> tapa_ir::Design {
     let source = ignored("source", [port("ostream", "out_data", "int", 32)]);
     let relay = task("relay", "upper", |t| {
         t["ports"] = json!([
-            {"cat": "istreams", "name": "i", "type": "int", "width": 32, "chan_count": 2},
-            {"cat": "ostreams", "name": "i_1_release", "type": "int", "width": 32, "chan_count": 1}
+            lanes(port("istreams", "i", "int", 32), 2),
+            lanes(port("ostreams", "i_1_release", "int", 32), 1)
         ]);
         t["tasks"] = json!({"leaf": [{"args": {
             "items": {"arg": "i[0]", "cat": "istream"},
@@ -2408,7 +2373,7 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
     ] {
         let ports = vec![
             port("istream", "q_0", "int", 32),
-            json!({"cat":"istreams","name":"q","type":"int","width":32,"chan_count":count}),
+            lanes(port("istreams", "q", "int", 32), count),
             port("istream", "q_0_s", "int", 32),
         ];
         let mut args = json!({});
@@ -2460,9 +2425,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
         output q_0_read, q_peek_0_read, {alias}_read
     "
         );
-        let ports = order.map(
-            |name| json!({"cat":"istreams","name":name,"type":"int","width":32,"chan_count":2}),
-        );
+        let ports = order.map(|name| lanes(port("istreams", name, "int", 32), 2));
         let files = reader_manifest(ports.into(), &args, json!({}), &pins);
         rtl_file(&files, "top.v")
             .assert_contains(&[

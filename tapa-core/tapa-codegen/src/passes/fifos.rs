@@ -493,7 +493,7 @@ fn connect_external(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{design, task};
+    use crate::fixture::{connect_stream, hls, leaf, mmap_leaf, port, task};
     use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::BuilderError;
@@ -632,36 +632,30 @@ mod tests {
     #[test]
     fn fifo_width_topology_fallback_uses_bound_wire_width() {
         let top = task("top", "upper", |t| {
-            t["tasks"] = json!({
-                "consumer": [{"args": {
-                    "narrow_in": {"arg": "narrow_fifo", "cat": "istream"},
-                    "wide_in[0]": {"arg": "wide_fifo", "cat": "istream"}
-                }}],
-                "producer": [{"args": {
-                    "narrow": {"arg": "narrow_fifo", "cat": "ostream"},
-                    "wide[0]": {"arg": "wide_fifo", "cat": "ostream"}
-                }}]
-            });
-            for name in ["narrow_fifo", "wide_fifo"] {
-                t["fifos"][name] = json!({
-                    "depth": 2, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
-                });
+            for (fifo, output, input) in [
+                ("narrow_fifo", "narrow", "narrow_in"),
+                ("wide_fifo", "wide[0]", "wide_in[0]"),
+            ] {
+                connect_stream(t, fifo, 2, ("producer", output), ("consumer", input));
             }
         });
-        let consumer = task("consumer", "lower", |t| {
-            t["ports"] = json!([
-                {"cat": "istream", "name": "narrow_in", "type": "uint8_t", "width": 8},
-                {"cat": "istreams", "name": "wide_in", "type": "uint32_t", "width": 32}
-            ]);
-        });
-        let producer = task("producer", "lower", |t| {
-            t["ports"] = json!([
-                {"cat": "ostream", "name": "narrow", "type": "uint8_t", "width": 8},
-                {"cat": "ostreams", "name": "wide", "type": "uint64_t", "width": 64},
-                {"cat": "ostream", "name": "wide[0]", "type": "uint32_t", "width": 32}
-            ]);
-        });
-        let program = design("top", "xilinx-hls", [top, consumer, producer]);
+        // Test the bound literal port wide[0] alongside an array named wide.
+        let consumer = leaf(
+            "consumer",
+            [
+                port("istream", "narrow_in", "uint8_t", 8),
+                port("istreams", "wide_in", "uint32_t", 32),
+            ],
+        );
+        let producer = leaf(
+            "producer",
+            [
+                port("ostream", "narrow", "uint8_t", 8),
+                port("ostreams", "wide", "uint64_t", 64),
+                port("ostream", "wide[0]", "uint32_t", 32),
+            ],
+        );
+        let program = hls([top, consumer, producer]);
         let mut state = TopologyWithRtl::new(program);
 
         let design = &state.design;
@@ -726,10 +720,7 @@ mod tests {
                 "depth": 2, "produced_by": ["producer", 0], "consumed_by": ["consumer", 0]
             });
         });
-        let producer = task("producer", "lower", |t| {
-            t["ports"] = json!([{"cat": "mmap", "name": "mem", "type": "float*", "width": 32}]);
-        });
-        let program = design("top", "xilinx-hls", [top, producer]);
+        let program = hls([top, mmap_leaf("producer", "mem")]);
         let state = TopologyWithRtl::new(program);
         let top = &state.design.tasks["top"];
         let producer = state

@@ -43,6 +43,35 @@ pub fn leaf(name: &str, ports: impl IntoIterator<Item = Value>) -> (String, Valu
     task(name, "lower", |t| t["ports"] = ports.into_iter().collect())
 }
 
+/// An ignored leaf contributes its interface through the RTL template.
+pub fn ignored(name: &str, ports: impl IntoIterator<Item = Value>) -> (String, Value) {
+    let mut shell = leaf(name, ports);
+    shell.1["synth"] = "ignore".into();
+    shell
+}
+
+/// The two child arguments and parent FIFO describe the same link.
+/// A feedback loop uses both ports of one invocation.
+pub fn connect_stream(
+    top: &mut Value,
+    fifo: &str,
+    depth: u32,
+    (writer, output): (&str, &str),
+    (reader, input): (&str, &str),
+) {
+    for child in [writer, reader] {
+        let calls = &mut top["tasks"][child];
+        if calls.is_null() {
+            *calls = json!([{"args": {}}]);
+        }
+    }
+    top["tasks"][reader][0]["args"][input] = json!({"arg": fifo, "cat": "istream"});
+    top["tasks"][writer][0]["args"][output] = json!({"arg": fifo, "cat": "ostream"});
+    top["fifos"][fifo] = json!({
+        "depth": depth, "produced_by": [writer, 0], "consumed_by": [reader, 0]
+    });
+}
+
 pub fn port(category: &str, name: &str, ty: &str, width: u32) -> Value {
     json!({"cat": category, "name": name, "type": ty, "width": width})
 }
@@ -56,8 +85,13 @@ pub fn mmap_port(name: &str) -> Value {
     typed_mmap_port(name, "float*", 32)
 }
 
-pub fn channelized(mut port: Value, channels: u32, elements: u32) -> Value {
+pub fn lanes(mut port: Value, channels: u32) -> Value {
     port["chan_count"] = channels.into();
+    port
+}
+
+pub fn channelized(port: Value, channels: u32, elements: u32) -> Value {
+    let mut port = lanes(port, channels);
     port["chan_size"] = elements.into();
     port
 }

@@ -113,16 +113,14 @@ pub(crate) fn routing_id_bits(n: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{design, task};
+    use crate::fixture::{design, leaf, port, task};
     use serde_json::json;
 
     fn sample_program() -> Design {
         let top = task("top_task", "upper", |t| {
             t["tasks"]["child_a"] = json!([{"args": {"data": {"arg": "data", "cat": "istream"}}}]);
         });
-        let child = task("child_a", "lower", |t| {
-            t["ports"] = json!([{"cat": "istream", "name": "data", "type": "float", "width": 32}]);
-        });
+        let child = leaf("child_a", [port("istream", "data", "float", 32)]);
         design("top_task", "xilinx-hls", [top, child])
     }
 
