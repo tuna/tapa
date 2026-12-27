@@ -52,18 +52,8 @@ fn products(files: &mut LinkFiles, output: &Utf8Path) -> Result<Utf8PathBuf> {
 
 /// Choose a work directory before extracting a graph and argument list.
 /// Neither extraction nor the subsequent link may replace the source ZIP.
-pub fn archive_work_dir(
-    archive: &std::path::Path,
-    work: &Utf8Path,
-    output: &Utf8Path,
-    entries: [&str; 2],
-) -> Result<Utf8PathBuf> {
-    archive_work_dir_with_inputs(archive, [], work, output, entries)
-}
-
-/// Preserve existing input files even when the graph-only link has no
-/// PL kernel to which it could apply their settings.
-pub fn archive_work_dir_with_inputs<'a>(
+/// Preserve existing PL inputs even though this link ignores their settings.
+pub fn archive_work_dir<'a>(
     archive: &std::path::Path,
     inputs: impl IntoIterator<Item = &'a std::path::Path>,
     work: &Utf8Path,

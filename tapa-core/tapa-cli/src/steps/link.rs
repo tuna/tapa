@@ -354,7 +354,7 @@ fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) ->
     let platform = vitis_platform(state)?;
     let vpp = args.programs.vitis()?;
     let output = crate::util::utf8(&args.output);
-    let work = tapa_xilinx::tools::aie::link::archive_work_dir_with_inputs(
+    let work = tapa_xilinx::tools::aie::link::archive_work_dir(
         &args.package,
         [args.connectivity.as_deref(), args.floorplan_xdc.as_deref()]
             .into_iter()
