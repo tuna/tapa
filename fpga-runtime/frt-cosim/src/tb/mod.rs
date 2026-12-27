@@ -457,7 +457,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
 
 #[derive(Default)]
 struct Arguments<'a> {
-    highest_register: u32,
+    required_control_width: u32,
     mmaps: Vec<MmapArg<'a>>,
     scalars: Vec<ScalarArg>,
     inputs: Vec<StreamArg<'a>>,
@@ -511,7 +511,8 @@ fn classify_args<'a>(
     // A missing register would overwrite Vitis control state. Direct HLS
     // pins need no map. Size the address port as we validate each span.
     let default_offset = hls.then_some(0);
-    let mut required = |arg: &ArgSpec| -> Result<_> {
+    let mut registers = Vec::new();
+    let mut required = |arg: &'a ArgSpec| -> Result<_> {
         let offset = arg.decoded_offset().or(default_offset).ok_or_else(|| {
             CosimError::Metadata(format!(
                 "no control register offset for arg {:?}: the s_axi control register map is \
@@ -521,7 +522,13 @@ fn classify_args<'a>(
             ))
         })?;
         let span = arg.register_span(offset)?;
-        args.highest_register = args.highest_register.max(*span.end());
+        if !hls {
+            registers.push((
+                arg.name.as_str(),
+                u64::from(offset),
+                u64::from(*span.end() - offset) + 4,
+            ));
+        }
         Ok(span)
     };
     // Distinct host names can escape to the same local variable. State
@@ -648,6 +655,10 @@ fn classify_args<'a>(
             }
         }
     }
+    args.required_control_width = tapa_protocol::control_register_end(registers)
+        .map_err(CosimError::Metadata)?
+        .unwrap_or(0xf)
+        .bit_width();
     Ok(args)
 }
 
@@ -702,7 +713,7 @@ impl Backend<'_> {
                 }
             };
             args = classify_args(spec, ctx, &dut, self)?;
-            let required_control_width = args.highest_register.max(0x0c).bit_width();
+            let required_control_width = args.required_control_width;
             let width = control_width.unwrap_or_else(|| required_control_width.max(8));
             if width < required_control_width {
                 let message = format!(

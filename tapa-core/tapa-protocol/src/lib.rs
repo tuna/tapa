@@ -398,6 +398,39 @@ fn hls_alias(expected: &str, physical: &str) -> bool {
         })
 }
 
+/// Highest occupied byte of the AXI-Lite arguments, excluding padding.
+/// Each tuple gives a name, byte offset and size in bytes. A single span
+/// covers every word of a wide scalar or a memory base address.
+///
+/// # Errors
+/// Host writes use all four strobes. Each argument needs aligned, distinct
+/// words above the control, global interrupt, enable and status registers.
+pub fn control_register_end(mut registers: Vec<(&str, u64, u64)>) -> Result<Option<u64>, String> {
+    registers.sort_unstable_by_key(|&(_, offset, _)| offset);
+    let mut previous = "AXI-Lite control and interrupt registers";
+    let mut end = 0xf;
+    for (name, offset, size) in registers {
+        if !offset.is_multiple_of(4) {
+            return Err(format!(
+                "control register `{name}` at {offset:#x} is not word-aligned"
+            ));
+        }
+        if offset <= end {
+            return Err(format!(
+                "control register `{name}` at {offset:#x} overlaps {previous} ending at {end:#x}"
+            ));
+        }
+        if size == 0 {
+            return Err(format!("control register `{name}` has zero size"));
+        }
+        end = offset.checked_add(size - 1).ok_or_else(|| {
+            format!("control register `{name}` at {offset:#x} ({size} bytes) exceeds u64")
+        })?;
+        previous = name;
+    }
+    Ok((end >= 0x10).then_some(end))
+}
+
 /// Read low-word addresses from HLS `ADDR_<NAME>_DATA_0` or `ADDR_<NAME>_0`
 /// localparams. Without declarations, use the register comments.
 ///

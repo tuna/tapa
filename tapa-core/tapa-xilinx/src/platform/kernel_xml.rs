@@ -190,12 +190,6 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
             PortCategory::Register { offset } => {
                 let host_size = width / 8;
                 let size = host_size.max(4);
-                if offset.checked_add(size - 1).is_none() {
-                    return Err(XilinxError::KernelXml(format!(
-                        "control register `{}` at {offset:#x} ({size} bytes) exceeds u64",
-                        source.name
-                    )));
-                }
                 (size, host_size, offset, None)
             }
             PortCategory::IStream | PortCategory::OStream => {
@@ -217,14 +211,16 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
             host_size_bytes,
         });
     }
-    // An explicit register can end at u64::MAX. Its byte count and
-    // reserved word still have to fit in the XML range.
-    let control_range = args
+    // An explicit register can end at u64::MAX. Include its last byte
+    // and HLS's final reserved word when projecting the XML range.
+    let registers = args
         .iter()
         .filter(|arg| arg.stream_mode().is_none())
-        .map(|arg| u128::from(arg.offset_bytes) + u128::from(register_span(arg.size_bytes)))
-        .max()
-        .map(|bytes| bytes.max(0x1000));
+        .map(|arg| (arg.source.name.as_str(), arg.offset_bytes, arg.size_bytes))
+        .collect();
+    let control_range = tapa_protocol::control_register_end(registers)
+        .map_err(XilinxError::KernelXml)?
+        .map(|end| (u128::from(end) + 1 + 4).max(0x1000));
     // XML and Vivado declare each physical bus at its first argument.
     // Shared masters have separate address registers, but two streams
     // cannot share a single ready/valid handshake.
@@ -645,6 +641,12 @@ mod tests {
     #[test]
     fn control_registers_must_fit_at_their_explicit_offset() {
         let mut args = slash_test_args();
+        // The mmap at 0x10 occupies two words even on a wider bus.
+        for (offset, reason) in [(0xc, "interrupt"), (0x14, "overlaps a"), (0x1e, "aligned")] {
+            args.ports[1].category = PortCategory::Register { offset };
+            let error = emit_kernel_xml(&args).unwrap_err().to_string();
+            assert!(error.contains("`n`") && error.contains(reason), "{error}");
+        }
         args.ports[1].category = PortCategory::Register { offset: 0xff8 };
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("mode=\"slave\" range=\"0x1004\""));

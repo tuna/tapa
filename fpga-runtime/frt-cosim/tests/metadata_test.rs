@@ -652,7 +652,7 @@ fn kernel_xml_offsets_must_match_the_control_slave() {
     const SLAVE: &str = "localparam\n    ADDR_A_OFFSET_DATA_0 = 6'h10,\n    \
                          ADDR_A_DATA_0 = 6'h1c,\n    ADDR_B_DATA_0 = 6'h2c;\n";
     let dir = tempfile::tempdir().expect("tempdir");
-    let package = |b_offset: &str| {
+    let package = |b_offset: &str, slave: &str| {
         let path = dir.path().join(format!("Top-{b_offset}.xo"));
         let xml = format!(
             r#"<?xml version="1.0"?>
@@ -670,14 +670,29 @@ fn kernel_xml_offsets_must_match_the_control_slave() {
             &path,
             &[
                 ("kernel.xml", &xml),
-                ("ip/hdl/verilog/Top_control_s_axi.v", SLAVE),
+                ("ip/hdl/verilog/Top_control_s_axi.v", slave),
             ],
         );
         path
     };
 
-    metadata::load_spec(&package("0x2c")).expect("offsets agree");
-    let error = metadata::load_spec(&package("0x30"))
+    // Agreement with XML alone cannot make a write to interrupt state,
+    // the mmap's high word or the last word of the 80-bit scalar safe.
+    for offset in [0x08, 0x14, 0x24, 0x2d] {
+        let slave = SLAVE.replace("6'h2c", &format!("6'h{offset:x}"));
+        let (spec, _work) = metadata::load_spec(&package(&format!("{offset:#x}"), &slave)).unwrap();
+        for render in [verilator::render_tb, xsim::render_tb] {
+            let error = render(&spec, &CosimContext::default())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("`b`") && error.contains(&format!("{offset:#x}")),
+                "{error}"
+            );
+        }
+    }
+    metadata::load_spec(&package("0x2c", SLAVE)).expect("offsets agree");
+    let error = metadata::load_spec(&package("0x30", SLAVE))
         .expect_err("a kernel.xml offset the slave does not decode must be rejected");
     let message = error.to_string();
     for part in ["\"b\"", "0x30", "0x2c"] {
