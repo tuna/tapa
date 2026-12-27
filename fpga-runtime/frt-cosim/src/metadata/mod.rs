@@ -52,6 +52,14 @@ pub enum ArgKind {
     },
 }
 
+/// Only the selected AXI-Lite slave can establish a simulation address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Register {
+    Missing,
+    Declared(u32),
+    Decoded(u32),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgSpec {
     pub name: String,
@@ -62,8 +70,7 @@ pub struct ArgSpec {
     pub port: Option<String>,
     /// C type from kernel.xml, used by XRT to pass a scalar by value.
     pub host_type: String,
-    /// Control register as declared by kernel.xml, when present.
-    pub offset: Option<u32>,
+    pub register: Register,
 }
 
 impl ArgSpec {
@@ -75,7 +82,14 @@ impl ArgSpec {
             kind,
             port: None,
             host_type: String::new(),
-            offset: None,
+            register: Register::Missing,
+        }
+    }
+
+    pub fn decoded_offset(&self) -> Option<u32> {
+        match self.register {
+            Register::Decoded(offset) => Some(offset),
+            Register::Missing | Register::Declared(_) => None,
         }
     }
 
@@ -180,7 +194,6 @@ pub struct KernelSpec {
     pub verilog_files: Vec<PathBuf>,
     pub tcl_files: Vec<PathBuf>,
     pub xci_files: Vec<PathBuf>,
-    pub scalar_register_map: HashMap<String, u32>,
     /// Source-order execution ownership compiled by TAPA for hybrid runs.
     pub host_tasks: Vec<tapa_ir::HostTask>,
     /// The top's frame rings in device memory, in kernel argument ID order.
@@ -189,7 +202,7 @@ pub struct KernelSpec {
 
 impl KernelSpec {
     /// A kernel interface from arguments in ID order. Use [`load_spec`] for
-    /// a packaged kernel with its RTL, control register map and host plan.
+    /// a packaged kernel with its RTL, bound registers and host plan.
     pub fn new(top_name: String, mode: Mode, args: Vec<ArgSpec>) -> Self {
         Self {
             top_name,
@@ -199,7 +212,6 @@ impl KernelSpec {
             verilog_files: Vec::new(),
             tcl_files: Vec::new(),
             xci_files: Vec::new(),
-            scalar_register_map: HashMap::new(),
             host_tasks: Vec::new(),
             rings: Vec::new(),
         }

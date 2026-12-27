@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use frt_cosim::context::CosimContext;
 use frt_cosim::control::Control;
-use frt_cosim::metadata::KernelSpec;
+use frt_cosim::metadata::{ArgSpec, KernelSpec};
 
 use crate::error::{FrtError, Result};
 use crate::ring::{Ring, RingAccess, RingLayout, RingMapping};
@@ -65,16 +65,13 @@ impl CosimRing {
                 let [host, kernel, _] = registers
                     .get(id)
                     .ok_or_else(|| missing(&ring.port, "appended control registers"))?;
-                let offset = |name: &str| {
-                    spec.scalar_register_map
-                        .get(name)
-                        .or_else(|| spec.scalar_register_map.get(&name.to_lowercase()))
-                        .copied()
-                        .ok_or_else(|| missing(name, "control register"))
+                let offset = |arg: &ArgSpec| {
+                    arg.decoded_offset()
+                        .ok_or_else(|| missing(&arg.name, "control register"))
                 };
                 Ok(Self {
                     name: arg.name.clone(),
-                    layout: RingLayout::new(arg, ring, offset(&host.name)?, offset(&kernel.name)?)?,
+                    layout: RingLayout::new(arg, ring, offset(host)?, offset(kernel)?)?,
                     path: None,
                 })
             })

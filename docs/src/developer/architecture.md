@@ -959,8 +959,13 @@ EoT bit or the AXIS `TLAST` value.
 
 For each AXI-Lite control write, both testbenches hold the address, data
 and response channels until their individual rising-edge handshakes.
-Packaging and cosimulation read the same control register offsets. When
-several modules share a file, packaging reads the ring counters from
+Packaging and cosimulation read the same control register offsets.
+Each simulated argument carries its decoded address. A value from
+`kernel.xml` alone does not establish a simulation address. The selected slave must
+decode the same address when the XML supplies one. Both drivers and
+the ring pump use that binding.
+
+When several modules share a file, packaging reads the ring counters from
 `<top>_control_s_axi` and cosimulation uses the unique module instantiated
 by the top. A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional

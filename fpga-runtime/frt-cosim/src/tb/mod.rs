@@ -6,7 +6,7 @@ use askama::Template;
 use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
@@ -16,7 +16,7 @@ use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::{
     memory_groups, normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode,
-    StreamDir,
+    Register, StreamDir,
 };
 
 /// AXI-Lite channels as (testbench output, DUT acceptance).
@@ -45,7 +45,7 @@ fn unique_aliases<K: Eq + std::hash::Hash, V: Copy + Eq>(
 
 /// Exact registers take priority. A handwritten slave may use another
 /// case or swap the address suffix. Index only on a miss.
-fn register_lookup(map: &HashMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Option<u32> + '_ {
+fn register_lookup(map: &BTreeMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Option<u32> + '_ {
     let index =
         LazyCell::new(|| unique_aliases(map.iter().map(|(k, &v)| (k.to_ascii_lowercase(), v))));
     move |arg, key| {
@@ -248,10 +248,9 @@ impl<'src> Dut<'src> {
     fn pins<'a>(
         &'a self,
         fifos: &tapa_ir::port::HlsFifos,
-        mode: &Mode,
         controls: &'a [(&ArgSpec, Cow<'_, str>)],
     ) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
-        if *mode == Mode::Vitis {
+        if controls.is_empty() {
             return Default::default();
         }
         let streams: HashMap<_, _> = controls
@@ -322,7 +321,7 @@ impl<'src> Dut<'src> {
 /// A package can contain unrelated control slaves. Prefer the module
 /// instantiated in the top, then its conventional filename. Archive order
 /// cannot determine which of two conflicting register maps is authoritative.
-fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32>> {
+fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
     let candidates: Vec<_> = spec
         .verilog_files
         .iter()
@@ -349,11 +348,14 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         names
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
-    let (args, logical): (Vec<_>, Vec<_>) = spec
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let logical: Vec<_> = spec
         .control_args()
         .filter(|(arg, _)| !matches!(arg.kind, ArgKind::Stream { .. }))
-        .map(|(arg, pin)| (arg, pin.into_owned()))
-        .unzip();
+        .map(|(_, pin)| pin.into_owned())
+        .collect();
     let mut maps = Vec::new();
     for &(path, file) in &candidates {
         let text = std::fs::read_to_string(path)?;
@@ -375,9 +377,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         maps.push((rank, file, bindings));
     }
     maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));
-    let Some((rank, file, registers)) = maps.pop() else {
-        return Ok(HashMap::new());
-    };
+    let (rank, file, registers) = maps.pop().expect("at least one control candidate");
     if let Some((_, other, map)) = maps
         .iter()
         .find(|(priority, _, map)| *priority == rank && *map != registers)
@@ -393,34 +393,31 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
         )));
     }
 
-    // On a card XRT writes each argument at the offset `kernel.xml` gives it,
-    // while the testbench writes it where the control slave decodes it, so a
-    // package whose two disagree would pass cosimulation and fail on hardware.
-    // Only what both state is compared: a stream has no register, a foreign
-    // `kernel.xml` may give no offsets, and a hand-written slave may not name
-    // every argument.
-    let registers = registers
-        .map_err(CosimError::Metadata)?
-        .into_iter()
-        .collect();
-    {
-        let lookup = register_lookup(&registers);
-        for (arg, control) in args.into_iter().zip(logical) {
-            let Some(declared) = arg.offset else { continue };
-            let Some(decoded) = lookup(arg, &control) else {
-                continue;
-            };
+    // A simulation using the slave's address can succeed even when XRT
+    // would program a different register from kernel.xml.
+    let registers = registers.map_err(CosimError::Metadata)?;
+    let lookup = register_lookup(&registers);
+    let args = spec
+        .args
+        .iter_mut()
+        .filter(|arg| !matches!(arg.kind, ArgKind::Stream { .. }));
+    for (arg, control) in args.zip(logical) {
+        let Some(decoded) = lookup(arg, &control) else {
+            continue;
+        };
+        if let Register::Declared(declared) = arg.register {
             if declared != decoded {
                 return Err(CosimError::Metadata(format!(
                     "kernel.xml places arg {:?} at register offset {declared:#x}, but the control \
                      slave decodes it at {decoded:#x}: on hardware XRT would write it to the wrong \
-                     register",
+                 register",
                     arg.name
                 )));
             }
         }
+        arg.register = Register::Decoded(decoded);
     }
-    Ok(registers)
+    Ok(())
 }
 
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
@@ -428,7 +425,7 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
 /// Exact spellings win. Only a unique match can establish different case.
 pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
     let top = Dut::read(spec);
-    spec.scalar_register_map = control_registers(spec, &top)?;
+    bind_registers(spec, &top)?;
     let dut = Dut::parse(&top);
     let aliases = unique_aliases(dut.ports.keys().filter_map(|pin| {
         let (base, suffix) = pin.rsplit_once('_')?;
@@ -501,18 +498,21 @@ fn classify_args<'a>(
     dut: &Dut,
     backend: Backend,
 ) -> Result<Arguments<'a>> {
-    let controls: Vec<_> = spec.control_args().collect();
+    let hls = spec.mode == Mode::Hls;
+    let controls: Vec<_> = if hls {
+        spec.control_args().collect()
+    } else {
+        Vec::new()
+    };
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
-    let (pins, primaries) = dut.pins(&fifos, &spec.mode, &controls);
+    let (pins, primaries) = dut.pins(&fifos, &controls);
     let mut alias = dut.fifo_aliases(&pins, primaries);
     let mut args = Arguments::default();
-    let hls = spec.mode == Mode::Hls;
     // A missing register would overwrite Vitis control state. Direct HLS
     // pins need no map. Size the address port as we validate each span.
-    let lookup = register_lookup(&spec.scalar_register_map);
     let default_offset = hls.then_some(0);
-    let mut required = |arg: &ArgSpec, control: &str| -> Result<_> {
-        let offset = lookup(arg, control).or(default_offset).ok_or_else(|| {
+    let mut required = |arg: &ArgSpec| -> Result<_> {
+        let offset = arg.decoded_offset().or(default_offset).ok_or_else(|| {
             CosimError::Metadata(format!(
                 "no control register offset for arg {:?}: the s_axi control register map is \
                  missing or incomplete (the map is read from packaged Verilog named \
@@ -536,17 +536,17 @@ fn classify_args<'a>(
         }
     };
 
-    for (arg, control) in &controls {
+    for (i, arg) in spec.args.iter().enumerate() {
         match &arg.kind {
             ArgKind::Mmap {
                 data_width,
                 addr_width,
             } => {
-                let registers = required(arg, control)?;
+                let registers = required(arg)?;
                 let memory = pins.memory(&arg.name);
                 let axi = arg.memory_port(memory);
                 let (offset_port, data_width) = if hls {
-                    let control = control.as_ref();
+                    let control = controls[i].1.as_ref();
                     let offset = if arg.port.is_some() {
                         let pin = pins
                             .scalar(control)
@@ -577,7 +577,7 @@ fn classify_args<'a>(
                 });
             }
             ArgKind::Scalar { width } => {
-                let registers = required(arg, control)?;
+                let registers = required(arg)?;
                 args.scalars.push(ScalarArg {
                     port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
                     registers,
@@ -900,10 +900,11 @@ mod tests {
 
     #[test]
     fn register_aliases_must_agree_unless_the_exact_pin_matches() {
-        let mut spec = scalar_spec(Mode::Vitis);
+        let spec = scalar_spec(Mode::Vitis);
+        let mut registers = std::collections::BTreeMap::new();
         let mut bind = |pin: &str, offset| {
-            spec.scalar_register_map.insert(pin.to_owned(), offset);
-            scalar_offset(&spec).ok()
+            registers.insert(pin.to_owned(), offset);
+            super::register_lookup(&registers)(&spec.args[0], "n")
         };
         assert_eq!(bind("N_Offset", 0x1c), Some(0x1c));
         assert_eq!(bind("N_OFFSET", 0x1c), Some(0x1c));
@@ -937,7 +938,7 @@ mod tests {
         .unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
         super::resolve_interfaces(&mut spec).unwrap();
-        spec.scalar_register_map.insert("data".into(), 0x10);
+        spec.args[0].register = crate::metadata::Register::Decoded(0x10);
         let pins = HashMap::new();
         for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins, None)] {
             let args = classify_args(&spec, &CosimContext::default(), &Dut::default(), backend)
@@ -994,7 +995,7 @@ mod tests {
     #[test]
     fn hls_mmap_lanes_follow_the_master_width() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Hls, vec![mmap(0, "src", 96)]);
-        spec.scalar_register_map.insert("src".into(), 0x10);
+        spec.args[0].register = crate::metadata::Register::Decoded(0x10);
         for (mode, range, bytes) in [
             (Mode::Hls, "127:0", 16),
             (Mode::Hls, "128 - 1:0", 16),

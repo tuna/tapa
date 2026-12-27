@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn splits_mmap_base_address_into_low_and_high_words() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![mmap(0, "buf", 32)]);
-        spec.scalar_register_map.insert("buf".into(), 0x10);
+        spec.args[0].register = crate::metadata::Register::Decoded(0x10);
         let mut ctx = CosimContext::default();
         ctx.base_addresses
             .insert("buf".into(), 0xdead_beef_1234_5678);
@@ -205,7 +205,7 @@ mod tests {
         .unwrap();
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 64)]);
         spec.verilog_files.push(rtl.path().to_owned());
-        spec.scalar_register_map.insert("value".into(), 0x100);
+        spec.args[0].register = crate::metadata::Register::Decoded(0x100);
         let mut ctx = CosimContext::default();
         ctx.scalars.insert(0, vec![0; 8]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");

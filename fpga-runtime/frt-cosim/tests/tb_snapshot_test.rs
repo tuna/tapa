@@ -4,18 +4,17 @@ mod fixtures;
 use fixtures::{mmap, scalar, stream32};
 use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{
-    ArgKind, ArgSpec, KernelSpec, Mode,
+    ArgKind, ArgSpec, KernelSpec, Mode, Register,
     StreamDir::{In, Out},
 };
 use frt_cosim::tb::xsim::XsimOptions;
 use frt_cosim::tb::{verilator, xsim};
-use std::collections::HashMap;
 use std::path::Path;
 
 const DPI_LIB: &str = "/path/to/frt_dpi_xsim.so";
 const PART: &str = "xc7a100tcsg324-1";
 
-fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec {
+fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(usize, u32)]) -> KernelSpec {
     let mut spec = KernelSpec::new("vadd".into(), mode, args);
     match spec.mode {
         Mode::Hls => spec
@@ -23,10 +22,9 @@ fn vadd(mode: Mode, args: Vec<ArgSpec>, registers: &[(&str, u32)]) -> KernelSpec
             .push(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vadd.v")),
         Mode::Vitis => spec.part_num = Some(PART.into()),
     }
-    spec.scalar_register_map = registers
-        .iter()
-        .map(|&(name, offset)| (name.into(), offset))
-        .collect();
+    for &(i, offset) in registers {
+        spec.args[i].register = Register::Decoded(offset);
+    }
     spec
 }
 
@@ -35,7 +33,7 @@ fn hls_spec() -> KernelSpec {
     vadd(
         Mode::Hls,
         vec![mmap(0, "a", 512), scalar(1, "n", 32), input],
-        &[("n", 0x18)],
+        &[],
     )
 }
 
@@ -44,39 +42,32 @@ fn vitis_spec() -> KernelSpec {
     vadd(
         Mode::Vitis,
         vec![mmap(0, "a", 32), input, scalar(2, "n", 32)],
-        &[("a", 0x10), ("n", 0x1c)],
+        &[(0, 0x10), (2, 0x1c)],
     )
 }
 
 fn banked_hls_spec() -> KernelSpec {
-    let mut spec = vadd(
+    KernelSpec::new(
+        "Bandwidth".into(),
         Mode::Hls,
         vec![mmap(0, "chan[0]", 512), scalar(1, "n", 32)],
-        &[("n", 0x18)],
-    );
-    spec.top_name = "Bandwidth".into();
-    spec.verilog_files.clear();
-    spec
+    )
 }
 
 fn vitis_stream_out_spec() -> KernelSpec {
     let output = stream32(1, "s_out", Out, 8);
-    vadd(
-        Mode::Vitis,
-        vec![scalar(0, "n", 32), output],
-        &[("n", 0x10)],
-    )
+    vadd(Mode::Vitis, vec![scalar(0, "n", 32), output], &[(0, 0x10)])
 }
 
 fn hls_stream_out_spec() -> KernelSpec {
     let output = stream32(1, "s_out", Out, 16);
-    vadd(Mode::Hls, vec![scalar(0, "n", 32), output], &[("n", 0x18)])
+    vadd(Mode::Hls, vec![scalar(0, "n", 32), output], &[])
 }
 
 fn two_stream_out_spec(mode: Mode) -> KernelSpec {
     let s = stream32(1, "s_out", Out, 8);
     let t = stream32(2, "t_out", Out, 8);
-    let mut spec = vadd(mode, vec![scalar(0, "n", 32), s, t], &[("n", 0x10)]);
+    let mut spec = vadd(mode, vec![scalar(0, "n", 32), s, t], &[(0, 0x10)]);
     spec.part_num = Some(PART.into());
     spec
 }
@@ -301,7 +292,8 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
         </kernel>"#,
     )
     .unwrap();
-    spec.scalar_register_map = HashMap::from([("a".into(), 0x10), ("result".into(), 0x1c)]);
+    spec.args[0].register = Register::Decoded(0x10);
+    spec.args[1].register = Register::Decoded(0x1c);
     let mut ctx = CosimContext::default();
     ctx.base_addresses
         .extend([("a".into(), 0x2000), ("result".into(), 0x1000)]);

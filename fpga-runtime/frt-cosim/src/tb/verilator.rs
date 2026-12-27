@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn control_write_address_does_not_truncate_large_offsets() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 32)]);
-        spec.scalar_register_map.insert("value".into(), 0x100);
+        spec.args[0].register = crate::metadata::Register::Decoded(0x100);
         let mut ctx = CosimContext::default();
         ctx.scalars.insert(0, vec![0; 4]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");

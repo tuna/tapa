@@ -988,9 +988,10 @@ mod tests {
             .zip([16, 20, 24])
         {
             let name = format!("{}{suffix}", reg.name);
-            spec.scalar_register_map.insert(name.clone(), offset);
             let id = u32::try_from(spec.args.len()).unwrap();
-            spec.args.push(scalar(id, name, reg.bits));
+            let mut arg = scalar(id, name, reg.bits);
+            arg.register = frt_cosim::metadata::Register::Decoded(offset);
+            spec.args.push(arg);
         }
     }
 
@@ -1005,7 +1006,9 @@ mod tests {
         assert!(ring_args(&spec.args).is_empty());
         assert!(CosimRing::of(spec).is_err());
 
-        spec.scalar_register_map.clear();
+        for arg in &mut spec.args {
+            arg.register = frt_cosim::metadata::Register::Missing;
+        }
         append_controls(spec, "_tapa");
         let registers = ring_args(&spec.args);
         assert_eq!(registers[&0].map(|arg| arg.id), [4, 5, 6]);

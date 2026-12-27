@@ -43,8 +43,8 @@ fn zero_width_ports_are_rejected_by_both_testbenches() {
             &format!(r#"<port name="{port}" dataWidth="0"/><args>"#),
         );
         let mut spec = metadata::xo::parse_kernel_xml(&xml).unwrap();
-        spec.scalar_register_map
-            .extend([("a".into(), 0x10), ("n".into(), 0x1c)]);
+        spec.args[0].register = metadata::Register::Decoded(0x10);
+        spec.args[1].register = metadata::Register::Decoded(0x1c);
         for render in [verilator::render_tb, xsim::render_tb] {
             let error = render(&spec, &CosimContext::default()).expect_err("zero data width");
             assert!(
@@ -553,7 +553,7 @@ fn control_registers_follow_the_simulated_module() {
                 ),
             ],
         );
-        metadata::load_spec(&path).map(|(spec, _)| spec.scalar_register_map["n"])
+        metadata::load_spec(&path).map(|(spec, _)| spec.args[1].decoded_offset().unwrap())
     };
     let top = "module Child; Helper h(); endmodule
              module vadd; /* Helper h(); */ Actual #(.W(8)) u(); endmodule";

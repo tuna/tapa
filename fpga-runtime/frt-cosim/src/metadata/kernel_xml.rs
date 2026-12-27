@@ -5,7 +5,7 @@
 //! `.xclbin`. Both runtimes read it through this module; the fields each
 //! one ignores are simply the fields it does not need.
 
-use super::{ArgKind, ArgSpec, StreamDir};
+use super::{ArgKind, ArgSpec, Register, StreamDir};
 use crate::error::{CosimError, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -332,9 +332,9 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
         kind,
         port: (!arg.port.is_empty()).then_some(arg.port),
         host_type: arg.c_type,
-        offset: arg.offset,
+        register: arg.offset.map_or(Register::Missing, Register::Declared),
     };
-    if let Some(offset) = arg.offset {
+    if let Register::Declared(offset) = arg.register {
         arg.register_span(offset)?;
     }
     Ok(arg)
