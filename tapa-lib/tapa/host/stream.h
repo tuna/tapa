@@ -328,6 +328,24 @@ void check_bulk_count(int n) {
       << " values with " << kValues << " per element";
 }
 
+// Specialize by storage kind, sharing one constructor across finite depths.
+// A finite stream is a shared-memory queue that copies each element byte for
+// byte, so an element that owns resources, such as a std::string, would be
+// freed under the copy; only an infinite one keeps elements as objects.
+template <typename T, bool Infinite>
+struct queue_depth {
+  static_assert(Infinite || std::is_trivially_destructible_v<T>,
+                "a finite tapa::stream copies its elements byte for byte in "
+                "software simulation, so its element type must be trivially "
+                "destructible: no std::string, std::vector or smart pointer "
+                "(tapa::hls::stream takes any type)");
+  uint64_t value;
+};
+
+template <typename T, uint64_t Depth>
+inline constexpr queue_depth<T, Depth == kStreamInfiniteDepth> simulation{
+    Depth};
+
 template <typename T>
 class basic_stream {
  public:
@@ -335,16 +353,18 @@ class basic_stream {
   void set_name(const std::string& name) { get_queue().set_name(name); }
 
   basic_stream() = default;
-  basic_stream(const std::string& name, uint64_t depth)
+  template <bool Infinite>
+  basic_stream(const std::string& name, queue_depth<T, Infinite> depth)
       : basic_stream(name, depth, name) {}
-  basic_stream(const std::string& name, uint64_t depth,
+  template <bool Infinite>
+  basic_stream(const std::string& name, queue_depth<T, Infinite> depth,
                const std::string& log_name) {
-    if (depth == kStreamInfiniteDepth) {
+    if constexpr (Infinite) {
       VLOG(1) << "channel '" << name << "' created as a locked queue";
       queue = std::make_shared<locked_queue<T>>(name, log_name);
     } else {
       VLOG(1) << "channel '" << name << "' created as a lock-free queue";
-      queue = std::make_shared<frt_queue<T>>(depth, name, log_name);
+      queue = std::make_shared<frt_queue<T>>(depth.value, name, log_name);
     }
   }
 
@@ -399,8 +419,9 @@ template <typename T>
 class basic_streams {
  protected:
   basic_streams() = default;
-  basic_streams(uint64_t size, uint64_t depth, const char* name = nullptr,
-                const char* function = nullptr)
+  template <bool Infinite>
+  basic_streams(uint64_t size, queue_depth<T, Infinite> depth,
+                const char* name = nullptr, const char* function = nullptr)
       : channels_(std::make_shared<channels>(size, depth, name, function)),
         size_(size) {}
   basic_streams(const basic_streams&) = default;
@@ -438,7 +459,8 @@ class basic_streams {
   }
 
   struct channels {
-    channels(uint64_t size, uint64_t depth, const char* base,
+    template <bool Infinite>
+    channels(uint64_t size, queue_depth<T, Infinite> depth, const char* base,
              const char* function)
         : name(base ? base : "") {
       refs.reserve(size);
@@ -728,48 +750,29 @@ using iframes = internal::frame_port<T, N, false>;
 template <typename T, uint64_t N>
 using oframes = internal::frame_port<T, N, true>;
 
-namespace internal {
-struct stream_factory;
-
-// A finite stream is a shared-memory queue that copies each element byte for
-// byte, so an element that owns resources, such as a std::string, would be
-// freed under the copy; only an infinite one keeps elements as objects.
-template <typename T, uint64_t SimulationDepth>
-struct simulated_element {
-  static_assert(SimulationDepth == kStreamInfiniteDepth ||
-                    std::is_trivially_destructible<T>::value,
-                "a finite tapa::stream copies its elements byte for byte in "
-                "software simulation, so its element type must be trivially "
-                "destructible: no std::string, std::vector or smart pointer "
-                "(tapa::hls::stream takes any type)");
-  static constexpr bool checked = true;
-};
-}  // namespace internal
-
 /// Communication channel between two task instances.
 template <typename T, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
 class stream : public istream<T>, public ostream<T> {
-  static_assert(internal::simulated_element<T, SimulationDepth>::checked);
+  static constexpr auto kSimulation = internal::simulation<T, SimulationDepth>;
 
  public:
   constexpr static uint64_t depth = N;
 
-  stream() : internal::basic_stream<T>("", SimulationDepth) {}
+  stream() : internal::basic_stream<T>("", kSimulation) {}
 
   /// Constructs with @p name for debugging. @p function, the body declaring
   /// the stream, places its log (see `internal::instance_path`).
   template <size_t S>
   stream(const char (&name)[S], const char* function = __builtin_FUNCTION())
       : internal::basic_stream<T>(
-            name, SimulationDepth,
+            name, kSimulation,
             *name ? internal::join_path(internal::instance_path(function), name)
                   : "") {}
 
  private:
   template <typename, uint64_t, uint64_t, uint64_t>
   friend class streams;
-  friend struct internal::stream_factory;
 
   stream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
@@ -812,20 +815,20 @@ using ostreams = internal::stream_array<T, S, false>;
 template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
           uint64_t SimulationDepth = N>
 class streams : public istreams<T, S>, public ostreams<T, S> {
-  static_assert(internal::simulated_element<T, SimulationDepth>::checked);
+  static constexpr auto kSimulation = internal::simulation<T, SimulationDepth>;
 
  public:
   constexpr static uint64_t length = S;
   constexpr static uint64_t depth = N;
 
-  streams() : internal::basic_streams<T>(S, SimulationDepth) {}
+  streams() : internal::basic_streams<T>(S, kSimulation) {}
 
   /// Constructs with @p name as base name; each element is named @c name[i].
   /// @p function, the body declaring them, places their logs.
   template <size_t name_length>
   streams(const char (&name)[name_length],
           const char* function = __builtin_FUNCTION())
-      : internal::basic_streams<T>(S, SimulationDepth, name, function) {}
+      : internal::basic_streams<T>(S, kSimulation, name, function) {}
 
   stream<T, N> operator[](int pos) const {
     return internal::basic_streams<T>::operator[](pos);
@@ -969,15 +972,6 @@ template <typename T, uint64_t N, uint64_t SimulationDepth>
 struct is_tapa_stream<stream<T, N, SimulationDepth>> : std::true_type {};
 template <typename T, uint64_t S, uint64_t N, uint64_t SimulationDepth>
 struct is_tapa_stream<streams<T, S, N, SimulationDepth>> : std::true_type {};
-
-struct stream_factory {
-  // A stream logged as `log_name` (see `type_erased_queue`).
-  template <typename T, uint64_t N>
-  static stream<T, N> logged(const std::string& name,
-                             const std::string& log_name) {
-    return stream<T, N>(basic_stream<T>(name, N, log_name));
-  }
-};
 
 // Select the formal port exactly once. The device and simulator both
 // consume that selection in declaration order, including an array slice.
