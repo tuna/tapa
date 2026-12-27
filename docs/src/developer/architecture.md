@@ -1239,6 +1239,8 @@ An input pump fills its next frame before waiting for a free slot. An
 output pump drains the synchronized slot directly. The kernel can reuse
 that slot only after the pump advances the host counter.
 XRT retains pumps across launches and restores each host counter on close.
+Rebind an XRT ring only between runs. The queue stays bound even after
+PL completion while the pump drains its final output frame.
 An input pump can keep a partial frame between launches. Explicitly
 rebinding its stream starts a new transmission, even at the same queue
 path. The pump discards any partial input frame and retains completed

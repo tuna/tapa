@@ -231,19 +231,25 @@ mod tests {
         }
     }
 
-    fn open(fake: &'static Fake, api: &'static Api) -> Result<XrtRing> {
-        let name = "out";
-        let arg = mmap(0, name, 8);
-        let mut index = 0;
-        let regs = tapa_ir::ring_registers(name).map(|reg| {
-            index += 1;
-            scalar(index, reg.name, reg.bits)
-        });
-        // The fake assigns one register pair per argument starting at 0x10.
-        fake.set_register(0x28, 2);
-        fake.set_register(0x2c, 2);
-        let (kernel, run) = api.kernel_run(&fake.device(), &[0; 16], "test", true)?;
-        XrtRing::open(&Arc::new(kernel), &run, &arg, regs.each_ref())
+    impl Fake {
+        pub(in crate::xrt) fn output_ring(&'static self, api: &'static Api) -> Result<XrtRing> {
+            let name = "out";
+            let arg = mmap(0, name, 8);
+            let mut index = 0;
+            let regs = tapa_ir::ring_registers(name).map(|reg| {
+                index += 1;
+                scalar(index, reg.name, reg.bits)
+            });
+            // The fake assigns one register pair per argument starting at 0x10.
+            self.set_register(0x28, 2);
+            self.set_register(0x2c, 2);
+            let (kernel, run) = api.kernel_run(&self.device(), &[0; 16], "test", true)?;
+            let ring = XrtRing::open(&Arc::new(kernel), &run, &arg, regs.each_ref())?;
+            let (base, address) = (ring.pump.access.base, ring.pump.access.address);
+            self.set_register(base, address as u32);
+            self.set_register(base + 4, (address >> 32) as u32);
+            Ok(ring)
+        }
     }
 
     #[test]
@@ -268,7 +274,7 @@ mod tests {
         };
         for (api, allocations) in [(&COUNT_FAILURE, 0), (&MAPPING_FAILURE, 1)] {
             let fake = Fake::leak();
-            assert!(matches!(open(fake, api), Err(FrtError::Xrt(_))));
+            assert!(matches!(fake.output_ring(api), Err(FrtError::Xrt(_))));
             assert_eq!(fake.count("run_set_arg"), 0);
             assert_eq!(fake.count("bo_alloc"), allocations);
             assert_eq!(fake.count("bo_free"), allocations);
@@ -288,10 +294,7 @@ mod tests {
             ..API
         };
         let fake = Fake::leak();
-        let mut ring = open(fake, &API).expect("open");
-        let (base, address) = (ring.pump.access.base, ring.pump.access.address);
-        fake.set_register(base, address as u32);
-        fake.set_register(base + 4, (address >> 32) as u32);
+        let mut ring = fake.output_ring(&API).expect("open");
         // The kernel wrote a frame, which the host stream is too narrow for.
         fake.set_register(ring.pump.layout.kernel_frames, 1);
         let queue = SharedMemoryQueue::create("xrt_ring_narrow", 4, 1).expect("queue");

@@ -440,6 +440,9 @@ impl Device for XrtDevice {
                 "XRT requires a top-level frame ring for stream argument {index}"
             ))
         })?;
+        // The pump can be partway through draining a frame to this queue.
+        self.execution_state
+            .ensure_not_running("change a stream binding", "XRT")?;
         ring.bind(shm_path);
         Ok(())
     }
@@ -604,6 +607,30 @@ mod tests {
             rings: Vec::new(),
             execution_state: ExecutionState::Idle,
         }
+    }
+
+    #[test]
+    fn a_live_ring_keeps_its_queue_until_the_last_frame_is_delivered() {
+        let fake = Fake::leak();
+        let mut device = fake_device(fake, vec![mmap(0, "out", 8)]);
+        let ring = fake.output_ring(&API).expect("open");
+        fake.set_register(ring.pump.layout.kernel_frames, 1);
+        device.rings.push(ring);
+        // The kernel is done, but the host queue holds only half its frame.
+        let queue = frt_shm::SharedMemoryQueue::create("xrt_bound", 1, 2).expect("queue");
+        device
+            .set_stream_arg(0, &queue.path().to_string_lossy())
+            .expect("bind");
+        device.exec().expect("launch");
+        assert!(!device.is_finished().expect("pending output"));
+        device.set_stream_arg(0, "next").expect_err("live stream");
+        let start = std::time::Instant::now();
+        while !device.is_finished().expect("original queue still bound") {
+            queue.pop_into(&mut [0; 2]);
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(crate::host_frames::POLL);
+        }
+        device.set_stream_arg(0, "next").expect("rebind after poll");
     }
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument
