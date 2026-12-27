@@ -22,10 +22,6 @@ impl core::marker::Unpin for tapa_rtl::builder::BinOperator
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::BinOperator
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::BinOperator
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::BinOperator
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::BinOperator where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::BinOperator::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::BinOperator where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::BinOperator::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::BinOperator where U: core::convert::From<T>
 pub fn tapa_rtl::builder::BinOperator::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::BinOperator where U: core::convert::Into<T>
@@ -96,10 +92,6 @@ impl core::marker::Unpin for tapa_rtl::builder::Expr
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::Expr
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::Expr
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::Expr
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::Expr where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::Expr::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::Expr where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::Expr::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::Expr where U: core::convert::From<T>
 pub fn tapa_rtl::builder::Expr::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::Expr where U: core::convert::Into<T>
@@ -151,10 +143,6 @@ impl core::marker::Unpin for tapa_rtl::builder::Statement
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::Statement
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::Statement
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::Statement
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::Statement where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::Statement::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::Statement where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::Statement::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::Statement where U: core::convert::From<T>
 pub fn tapa_rtl::builder::Statement::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::Statement where U: core::convert::Into<T>
@@ -199,10 +187,6 @@ impl core::marker::Unpin for tapa_rtl::builder::AlwaysBlock
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::AlwaysBlock
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::AlwaysBlock
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::AlwaysBlock
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::AlwaysBlock where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::AlwaysBlock::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::AlwaysBlock where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::AlwaysBlock::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::AlwaysBlock where U: core::convert::From<T>
 pub fn tapa_rtl::builder::AlwaysBlock::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::AlwaysBlock where U: core::convert::Into<T>
@@ -247,10 +231,6 @@ impl core::marker::Unpin for tapa_rtl::builder::CaseItem
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::CaseItem
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::CaseItem
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::CaseItem
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::CaseItem where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::CaseItem::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::CaseItem where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::CaseItem::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::CaseItem where U: core::convert::From<T>
 pub fn tapa_rtl::builder::CaseItem::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::CaseItem where U: core::convert::Into<T>
@@ -295,10 +275,6 @@ impl core::marker::Unpin for tapa_rtl::builder::ContinuousAssign
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::ContinuousAssign
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::ContinuousAssign
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::ContinuousAssign
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::ContinuousAssign where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ContinuousAssign::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::ContinuousAssign where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ContinuousAssign::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::ContinuousAssign where U: core::convert::From<T>
 pub fn tapa_rtl::builder::ContinuousAssign::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::ContinuousAssign where U: core::convert::Into<T>
@@ -349,10 +325,6 @@ impl core::marker::Unpin for tapa_rtl::builder::ModuleInstance
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::ModuleInstance
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::ModuleInstance
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::ModuleInstance
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::ModuleInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ModuleInstance::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::ModuleInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ModuleInstance::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::ModuleInstance where U: core::convert::From<T>
 pub fn tapa_rtl::builder::ModuleInstance::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::ModuleInstance where U: core::convert::Into<T>
@@ -400,10 +372,6 @@ impl core::marker::Unpin for tapa_rtl::builder::ParamArg
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::ParamArg
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::ParamArg
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::ParamArg
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::ParamArg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::ParamArg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::ParamArg where U: core::convert::From<T>
 pub fn tapa_rtl::builder::ParamArg::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::ParamArg where U: core::convert::Into<T>
@@ -451,10 +419,6 @@ impl core::marker::Unpin for tapa_rtl::builder::PortArg
 impl core::marker::UnsafeUnpin for tapa_rtl::builder::PortArg
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::PortArg
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::PortArg
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::builder::PortArg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::builder::PortArg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::builder::PortArg where U: core::convert::From<T>
 pub fn tapa_rtl::builder::PortArg::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::PortArg where U: core::convert::Into<T>
@@ -500,10 +464,6 @@ impl core::marker::Unpin for tapa_rtl::expression::Expression
 impl core::marker::UnsafeUnpin for tapa_rtl::expression::Expression
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::expression::Expression
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::expression::Expression
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::expression::Expression where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::expression::Expression::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::expression::Expression where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::expression::Expression::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::expression::Expression where U: core::convert::From<T>
 pub fn tapa_rtl::expression::Expression::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::expression::Expression where U: core::convert::Into<T>
@@ -561,10 +521,6 @@ impl core::marker::Unpin for tapa_rtl::module::VerilogModule
 impl core::marker::UnsafeUnpin for tapa_rtl::module::VerilogModule
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::module::VerilogModule
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::module::VerilogModule
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::module::VerilogModule where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::module::VerilogModule::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::module::VerilogModule where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::module::VerilogModule::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::module::VerilogModule where U: core::convert::From<T>
 pub fn tapa_rtl::module::VerilogModule::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::module::VerilogModule where U: core::convert::Into<T>
@@ -697,10 +653,6 @@ impl core::marker::Unpin for tapa_rtl::param::Parameter
 impl core::marker::UnsafeUnpin for tapa_rtl::param::Parameter
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::param::Parameter
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::param::Parameter
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::param::Parameter where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::param::Parameter::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::param::Parameter where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::param::Parameter::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::param::Parameter where U: core::convert::From<T>
 pub fn tapa_rtl::param::Parameter::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::param::Parameter where U: core::convert::Into<T>
@@ -748,10 +700,6 @@ impl core::marker::Unpin for tapa_rtl::port::Direction
 impl core::marker::UnsafeUnpin for tapa_rtl::port::Direction
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Direction
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::port::Direction
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::port::Direction where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Direction::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::port::Direction where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Direction::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::port::Direction where U: core::convert::From<T>
 pub fn tapa_rtl::port::Direction::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::port::Direction where U: core::convert::Into<T>
@@ -801,10 +749,6 @@ impl core::marker::Unpin for tapa_rtl::port::Port
 impl core::marker::UnsafeUnpin for tapa_rtl::port::Port
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Port
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::port::Port
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Port::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Port::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::port::Port where U: core::convert::From<T>
 pub fn tapa_rtl::port::Port::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::port::Port where U: core::convert::Into<T>
@@ -852,10 +796,6 @@ impl core::marker::Unpin for tapa_rtl::port::Width
 impl core::marker::UnsafeUnpin for tapa_rtl::port::Width
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Width
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::port::Width
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::port::Width where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Width::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::port::Width where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::port::Width::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::port::Width where U: core::convert::From<T>
 pub fn tapa_rtl::port::Width::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::port::Width where U: core::convert::Into<T>
@@ -902,10 +842,6 @@ impl core::marker::Unpin for tapa_rtl::signal::SignalKind
 impl core::marker::UnsafeUnpin for tapa_rtl::signal::SignalKind
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::signal::SignalKind
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::signal::SignalKind
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::signal::SignalKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::signal::SignalKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::signal::SignalKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::signal::SignalKind::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::signal::SignalKind where U: core::convert::From<T>
 pub fn tapa_rtl::signal::SignalKind::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::signal::SignalKind where U: core::convert::Into<T>
@@ -954,10 +890,6 @@ impl core::marker::Unpin for tapa_rtl::signal::Signal
 impl core::marker::UnsafeUnpin for tapa_rtl::signal::Signal
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::signal::Signal
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::signal::Signal
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::signal::Signal where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::signal::Signal::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::signal::Signal where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::signal::Signal::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::signal::Signal where U: core::convert::From<T>
 pub fn tapa_rtl::signal::Signal::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::signal::Signal where U: core::convert::Into<T>
@@ -1096,10 +1028,6 @@ impl core::marker::Unpin for tapa_rtl::module::VerilogModule
 impl core::marker::UnsafeUnpin for tapa_rtl::module::VerilogModule
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::module::VerilogModule
 impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::module::VerilogModule
-impl<Q, K> equivalent::Equivalent<K> for tapa_rtl::module::VerilogModule where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::module::VerilogModule::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_rtl::module::VerilogModule where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_rtl::module::VerilogModule::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_rtl::module::VerilogModule where U: core::convert::From<T>
 pub fn tapa_rtl::module::VerilogModule::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_rtl::module::VerilogModule where U: core::convert::Into<T>

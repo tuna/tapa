@@ -21,7 +21,8 @@ frt-shm = { workspace = true }
 libc = { workspace = true }
 quick-xml = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# XRT processes RTPs and drain aliases in the order stored in AIE_METADATA.
+serde_json = { workspace = true, features = ["preserve_order"] }
 tapa-ir = { workspace = true }
 tar = { version = "0.4", default-features = false }
 tempfile = { workspace = true }

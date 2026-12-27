@@ -24,10 +24,6 @@ impl core::marker::Unpin for tapa_ir::aie::package::AieSimulation
 impl core::marker::UnsafeUnpin for tapa_ir::aie::package::AieSimulation
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::AieSimulation
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::AieSimulation
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::package::AieSimulation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::package::AieSimulation::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::package::AieSimulation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::package::AieSimulation::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::AieSimulation where U: core::convert::From<T>
 pub fn tapa_ir::aie::package::AieSimulation::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::AieSimulation where U: core::convert::Into<T>
@@ -80,12 +76,6 @@ impl core::marker::Unpin for tapa_ir::aie::package::AieTile
 impl core::marker::UnsafeUnpin for tapa_ir::aie::package::AieTile
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::package::AieTile
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::package::AieTile
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::package::AieTile::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::package::AieTile::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::package::AieTile where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::package::AieTile::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::package::AieTile where U: core::convert::From<T>
 pub fn tapa_ir::aie::package::AieTile::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::package::AieTile where U: core::convert::Into<T>
@@ -291,10 +281,6 @@ impl core::marker::Unpin for tapa_ir::aie::AiePortKind
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AiePortKind
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AiePortKind
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AiePortKind
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AiePortKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePortKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AiePortKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePortKind::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AiePortKind where U: core::convert::From<T>
 pub fn tapa_ir::aie::AiePortKind::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AiePortKind where U: core::convert::Into<T>
@@ -341,10 +327,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieStreamKind
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieStreamKind
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieStreamKind
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieStreamKind
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieStreamKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStreamKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieStreamKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStreamKind::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieStreamKind where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieStreamKind::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieStreamKind where U: core::convert::Into<T>
@@ -395,10 +377,6 @@ impl core::marker::Unpin for tapa_ir::aie::HostTask
 impl core::marker::UnsafeUnpin for tapa_ir::aie::HostTask
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::HostTask
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::HostTask
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::HostTask where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::HostTask::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::HostTask where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::HostTask::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::HostTask where U: core::convert::From<T>
 pub fn tapa_ir::aie::HostTask::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::HostTask where U: core::convert::Into<T>
@@ -441,10 +419,6 @@ impl core::marker::Unpin for tapa_ir::aie::RingPlio
 impl core::marker::UnsafeUnpin for tapa_ir::aie::RingPlio
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::RingPlio
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::RingPlio
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::RingPlio where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::RingPlio::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::RingPlio where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::RingPlio::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::RingPlio where U: core::convert::From<T>
 pub fn tapa_ir::aie::RingPlio::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::RingPlio where U: core::convert::Into<T>
@@ -486,10 +460,6 @@ impl core::marker::Unpin for tapa_ir::aie::TopFrames
 impl core::marker::UnsafeUnpin for tapa_ir::aie::TopFrames
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::TopFrames
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::TopFrames
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::TopFrames where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::TopFrames::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::TopFrames where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::TopFrames::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::TopFrames where U: core::convert::From<T>
 pub fn tapa_ir::aie::TopFrames::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::TopFrames where U: core::convert::Into<T>
@@ -531,10 +501,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieError
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieError
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieError
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieError
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieError::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieError::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieError where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieError::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieError where U: core::convert::Into<T>
@@ -582,10 +548,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieKernel
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieKernel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieKernel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieKernel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieKernel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieKernel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieKernel where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieKernel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieKernel where U: core::convert::Into<T>
@@ -628,10 +590,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieKernelPort
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieKernelPort
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieKernelPort
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieKernelPort
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieKernelPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernelPort::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieKernelPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernelPort::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieKernelPort where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieKernelPort::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieKernelPort where U: core::convert::Into<T>
@@ -675,10 +633,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryPort
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryPort
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryPort
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryPort
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryPort::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryPort::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryPort where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryPort::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryPort where U: core::convert::Into<T>
@@ -720,10 +674,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryReads
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryReads
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryReads
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryReads
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryReads where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryReads where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryReads::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::Into<T>
@@ -765,10 +715,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryWrites
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryWrites
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryWrites
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryWrites where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryWrites where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryWrites::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::Into<T>
@@ -820,10 +766,6 @@ impl core::marker::Unpin for tapa_ir::aie::AiePartition
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AiePartition
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AiePartition
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AiePartition
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AiePartition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePartition::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AiePartition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePartition::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AiePartition where U: core::convert::From<T>
 pub fn tapa_ir::aie::AiePartition::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AiePartition where U: core::convert::Into<T>
@@ -873,10 +815,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieStream
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieStream
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieStream
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieStream
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieStream where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStream::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieStream where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStream::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieStream where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieStream::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieStream where U: core::convert::Into<T>
@@ -924,10 +862,6 @@ impl core::marker::Unpin for tapa_ir::aie::MemoryCrossing
 impl core::marker::UnsafeUnpin for tapa_ir::aie::MemoryCrossing
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::MemoryCrossing
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::MemoryCrossing
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::MemoryCrossing where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::MemoryCrossing::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::MemoryCrossing where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::MemoryCrossing::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::MemoryCrossing where U: core::convert::From<T>
 pub fn tapa_ir::aie::MemoryCrossing::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::MemoryCrossing where U: core::convert::Into<T>
@@ -1101,10 +1035,6 @@ impl core::marker::Unpin for tapa_ir::clock::ClockPeriodError
 impl core::marker::UnsafeUnpin for tapa_ir::clock::ClockPeriodError
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::clock::ClockPeriodError
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::clock::ClockPeriodError
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::clock::ClockPeriodError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriodError::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::clock::ClockPeriodError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriodError::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::clock::ClockPeriodError where U: core::convert::From<T>
 pub fn tapa_ir::clock::ClockPeriodError::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::clock::ClockPeriodError where U: core::convert::Into<T>
@@ -1167,12 +1097,6 @@ impl core::marker::Unpin for tapa_ir::clock::ClockPeriod
 impl core::marker::UnsafeUnpin for tapa_ir::clock::ClockPeriod
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::clock::ClockPeriod
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::clock::ClockPeriod
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::clock::ClockPeriod where U: core::convert::From<T>
 pub fn tapa_ir::clock::ClockPeriod::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::clock::ClockPeriod where U: core::convert::Into<T>
@@ -1236,12 +1160,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBank
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBank
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBank
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBank
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBank::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::Into<T>
@@ -1289,10 +1207,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::Into<T>
@@ -1336,10 +1250,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBankParseError
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBankParseError
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBankParseError
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBankParseError
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBankParseError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBankParseError::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBankParseError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBankParseError::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBankParseError where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBankParseError::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBankParseError where U: core::convert::Into<T>
@@ -1386,10 +1296,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBinding
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBinding
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBinding
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBinding
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBinding::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBinding::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBinding where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBinding::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBinding where U: core::convert::Into<T>
@@ -1441,10 +1347,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBindings
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBindings
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBindings
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBindings
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBindings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBindings::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBindings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBindings::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBindings where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBindings::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBindings where U: core::convert::Into<T>
@@ -1498,12 +1400,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryEndpoint
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryEndpoint where U: core::convert::Into<T>
@@ -1566,12 +1462,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannel
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannel where U: core::convert::Into<T>
@@ -1629,12 +1519,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::ControlChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::ControlChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::ControlChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::ControlChannel
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::ControlChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::ControlChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::ControlChannel where U: core::convert::Into<T>
@@ -1682,10 +1566,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::PipelineScheme
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::PipelineScheme
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::PipelineScheme
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::PipelineScheme
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::PipelineScheme where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineScheme::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::PipelineScheme where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineScheme::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::PipelineScheme where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::PipelineScheme::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::PipelineScheme where U: core::convert::Into<T>
@@ -1742,12 +1622,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Resource
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Resource
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Resource
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Resource
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Resource where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Resource::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Resource where U: core::convert::Into<T>
@@ -1799,10 +1673,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::RoutedChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::RoutedChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::RoutedChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::RoutedChannel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::RoutedChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::RoutedChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::RoutedChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::RoutedChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::RoutedChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::RoutedChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::RoutedChannel where U: core::convert::Into<T>
@@ -1860,10 +1730,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Area
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Area
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Area
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Area
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Area where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Area::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Area where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Area::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Area where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Area::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Area where U: core::convert::Into<T>
@@ -1913,10 +1779,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiChannelWidths
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannelWidths
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannelWidths
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiChannelWidths where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiChannelWidths where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiChannelWidths::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::Into<T>
@@ -1968,12 +1830,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiEndpoint
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiEndpoint where U: core::convert::Into<T>
@@ -2046,12 +1902,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Coor
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Coor
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Coor
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Coor
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Coor where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Coor::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Coor where U: core::convert::Into<T>
@@ -2104,10 +1954,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::FloorplanResult
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::FloorplanResult
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::FloorplanResult
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::FloorplanResult
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::FloorplanResult where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::FloorplanResult::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::FloorplanResult where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::FloorplanResult::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::FloorplanResult where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::FloorplanResult::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::FloorplanResult where U: core::convert::Into<T>
@@ -2157,10 +2003,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::PipelineRoute
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::PipelineRoute
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::PipelineRoute
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::PipelineRoute
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::PipelineRoute where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineRoute::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::PipelineRoute where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineRoute::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::PipelineRoute where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::PipelineRoute::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::PipelineRoute where U: core::convert::Into<T>
@@ -2219,10 +2061,6 @@ impl core::marker::Unpin for tapa_ir::graph::FrameChannel
 impl core::marker::UnsafeUnpin for tapa_ir::graph::FrameChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::FrameChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::FrameChannel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::FrameChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::FrameChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::FrameChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::FrameChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::FrameChannel where U: core::convert::From<T>
 pub fn tapa_ir::graph::FrameChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::FrameChannel where U: core::convert::Into<T>
@@ -2267,10 +2105,6 @@ impl core::marker::Unpin for tapa_ir::graph::Ring
 impl core::marker::UnsafeUnpin for tapa_ir::graph::Ring
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::Ring
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::Ring
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::Ring where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::Ring::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::Ring where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::Ring::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::Ring where U: core::convert::From<T>
 pub fn tapa_ir::graph::Ring::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::Ring where U: core::convert::Into<T>
@@ -2312,10 +2146,6 @@ impl core::marker::Unpin for tapa_ir::graph::RingRegister
 impl core::marker::UnsafeUnpin for tapa_ir::graph::RingRegister
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::RingRegister
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::RingRegister
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::RingRegister where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::RingRegister::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::RingRegister where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::RingRegister::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::RingRegister where U: core::convert::From<T>
 pub fn tapa_ir::graph::RingRegister::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::RingRegister where U: core::convert::Into<T>
@@ -2370,10 +2200,6 @@ impl core::marker::Unpin for tapa_ir::graph::TaskGraph
 impl core::marker::UnsafeUnpin for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::TaskGraph
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::TaskGraph where U: core::convert::From<T>
 pub fn tapa_ir::graph::TaskGraph::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::TaskGraph where U: core::convert::Into<T>
@@ -2428,10 +2254,6 @@ impl core::marker::Unpin for tapa_ir::instance::ArgSource
 impl core::marker::UnsafeUnpin for tapa_ir::instance::ArgSource
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::ArgSource
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::ArgSource
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::ArgSource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::ArgSource::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::ArgSource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::ArgSource::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::ArgSource where U: core::convert::From<T>
 pub fn tapa_ir::instance::ArgSource::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::ArgSource where U: core::convert::Into<T>
@@ -2480,10 +2302,6 @@ impl core::marker::Unpin for tapa_ir::instance::Arg
 impl core::marker::UnsafeUnpin for tapa_ir::instance::Arg
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::Arg
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::Arg
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::Arg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::Arg::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::Arg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::Arg::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::Arg where U: core::convert::From<T>
 pub fn tapa_ir::instance::Arg::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::Arg where U: core::convert::Into<T>
@@ -2536,10 +2354,6 @@ impl core::marker::Unpin for tapa_ir::instance::TaskInstance
 impl core::marker::UnsafeUnpin for tapa_ir::instance::TaskInstance
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::TaskInstance
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::TaskInstance
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::TaskInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::TaskInstance::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::TaskInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::TaskInstance::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::TaskInstance where U: core::convert::From<T>
 pub fn tapa_ir::instance::TaskInstance::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::TaskInstance where U: core::convert::Into<T>
@@ -2590,10 +2404,6 @@ impl core::marker::Unpin for tapa_ir::instance::WireValue
 impl core::marker::UnsafeUnpin for tapa_ir::instance::WireValue
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::WireValue
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::WireValue
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::WireValue where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::WireValue::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::WireValue where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::WireValue::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::WireValue where U: core::convert::From<T>
 pub fn tapa_ir::instance::WireValue::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::WireValue where U: core::convert::Into<T>
@@ -2639,10 +2449,6 @@ impl core::marker::Unpin for tapa_ir::interconnect::EndpointRole
 impl core::marker::UnsafeUnpin for tapa_ir::interconnect::EndpointRole
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::EndpointRole
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::EndpointRole
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::EndpointRole where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRole::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::EndpointRole where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRole::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::EndpointRole where U: core::convert::From<T>
 pub fn tapa_ir::interconnect::EndpointRole::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::EndpointRole where U: core::convert::Into<T>
@@ -2687,10 +2493,6 @@ impl core::marker::Unpin for tapa_ir::interconnect::EndpointRef
 impl core::marker::UnsafeUnpin for tapa_ir::interconnect::EndpointRef
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::EndpointRef
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::EndpointRef
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::EndpointRef where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRef::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::EndpointRef where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRef::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::EndpointRef where U: core::convert::From<T>
 pub fn tapa_ir::interconnect::EndpointRef::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::EndpointRef where U: core::convert::Into<T>
@@ -2737,10 +2539,6 @@ impl core::marker::Unpin for tapa_ir::interconnect::InterconnectDefinition
 impl core::marker::UnsafeUnpin for tapa_ir::interconnect::InterconnectDefinition
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::InterconnectDefinition
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::InterconnectDefinition
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::InterconnectDefinition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::InterconnectDefinition::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::InterconnectDefinition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::InterconnectDefinition::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::InterconnectDefinition where U: core::convert::From<T>
 pub fn tapa_ir::interconnect::InterconnectDefinition::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::InterconnectDefinition where U: core::convert::Into<T>
@@ -2789,10 +2587,6 @@ impl core::marker::Unpin for tapa_ir::memory::MemoryGeometry
 impl core::marker::UnsafeUnpin for tapa_ir::memory::MemoryGeometry
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::memory::MemoryGeometry
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::memory::MemoryGeometry
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::memory::MemoryGeometry where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::memory::MemoryGeometry::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::memory::MemoryGeometry where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::memory::MemoryGeometry::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::memory::MemoryGeometry where U: core::convert::From<T>
 pub fn tapa_ir::memory::MemoryGeometry::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::memory::MemoryGeometry where U: core::convert::Into<T>
@@ -2898,10 +2692,6 @@ impl core::marker::Unpin for tapa_ir::port::ArgCategory
 impl core::marker::UnsafeUnpin for tapa_ir::port::ArgCategory
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::ArgCategory
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::ArgCategory
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::ArgCategory where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::ArgCategory::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::ArgCategory where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::ArgCategory::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::ArgCategory where U: core::convert::From<T>
 pub fn tapa_ir::port::ArgCategory::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::ArgCategory where U: core::convert::Into<T>
@@ -2949,10 +2739,6 @@ impl core::marker::Unpin for tapa_ir::port::AieMovers
 impl core::marker::UnsafeUnpin for tapa_ir::port::AieMovers
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::AieMovers
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::AieMovers
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::AieMovers where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::AieMovers::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::AieMovers where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::AieMovers::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::AieMovers where U: core::convert::From<T>
 pub fn tapa_ir::port::AieMovers::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::AieMovers where U: core::convert::Into<T>
@@ -3034,10 +2820,6 @@ impl core::marker::Unpin for tapa_ir::port::HlsFifo
 impl core::marker::UnsafeUnpin for tapa_ir::port::HlsFifo
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::HlsFifo
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::HlsFifo
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::HlsFifo where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::HlsFifo::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::HlsFifo where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::HlsFifo::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::HlsFifo where U: core::convert::From<T>
 pub fn tapa_ir::port::HlsFifo::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::HlsFifo where U: core::convert::Into<T>
@@ -3080,10 +2862,6 @@ impl core::marker::Unpin for tapa_ir::port::HlsLeafPorts
 impl core::marker::UnsafeUnpin for tapa_ir::port::HlsLeafPorts
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::HlsLeafPorts
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::HlsLeafPorts
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::HlsLeafPorts where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::HlsLeafPorts::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::HlsLeafPorts where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::HlsLeafPorts::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::HlsLeafPorts where U: core::convert::From<T>
 pub fn tapa_ir::port::HlsLeafPorts::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::HlsLeafPorts where U: core::convert::Into<T>
@@ -3139,10 +2917,6 @@ impl core::marker::Unpin for tapa_ir::port::Port
 impl core::marker::UnsafeUnpin for tapa_ir::port::Port
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::Port
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::Port
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::Port::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::Port::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::Port where U: core::convert::From<T>
 pub fn tapa_ir::port::Port::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::Port where U: core::convert::Into<T>
@@ -3213,10 +2987,6 @@ impl core::marker::Unpin for tapa_ir::synth_target::SynthTarget
 impl core::marker::UnsafeUnpin for tapa_ir::synth_target::SynthTarget
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::synth_target::SynthTarget
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::synth_target::SynthTarget
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::synth_target::SynthTarget where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::synth_target::SynthTarget::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::synth_target::SynthTarget where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::synth_target::SynthTarget::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::synth_target::SynthTarget where U: core::convert::From<T>
 pub fn tapa_ir::synth_target::SynthTarget::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::synth_target::SynthTarget where U: core::convert::Into<T>
@@ -3281,10 +3051,6 @@ impl core::marker::Unpin for tapa_ir::target::Target
 impl core::marker::UnsafeUnpin for tapa_ir::target::Target
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::target::Target
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::target::Target
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::target::Target where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::target::Target::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::target::Target where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::target::Target::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::target::Target where U: core::convert::From<T>
 pub fn tapa_ir::target::Target::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::target::Target where U: core::convert::Into<T>
@@ -3332,10 +3098,6 @@ impl core::marker::Unpin for tapa_ir::task::TaskLevel
 impl core::marker::UnsafeUnpin for tapa_ir::task::TaskLevel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::TaskLevel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::task::TaskLevel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::task::TaskLevel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::TaskLevel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::task::TaskLevel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::TaskLevel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::task::TaskLevel where U: core::convert::From<T>
 pub fn tapa_ir::task::TaskLevel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::TaskLevel where U: core::convert::Into<T>
@@ -3383,10 +3145,6 @@ impl core::marker::Unpin for tapa_ir::task::AieLocation
 impl core::marker::UnsafeUnpin for tapa_ir::task::AieLocation
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::AieLocation
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::task::AieLocation
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::task::AieLocation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::AieLocation::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::task::AieLocation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::AieLocation::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::task::AieLocation where U: core::convert::From<T>
 pub fn tapa_ir::task::AieLocation::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::AieLocation where U: core::convert::Into<T>
@@ -3493,10 +3251,6 @@ impl core::marker::Unpin for tapa_ir::task::Task
 impl core::marker::UnsafeUnpin for tapa_ir::task::Task
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::Task
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::task::Task
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::task::Task where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::Task::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::task::Task where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::Task::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::task::Task where U: core::convert::From<T>
 pub fn tapa_ir::task::Task::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::Task where U: core::convert::Into<T>
@@ -3583,10 +3337,6 @@ impl core::marker::Unpin for tapa_ir::transforms::FlatProjection
 impl core::marker::UnsafeUnpin for tapa_ir::transforms::FlatProjection
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::transforms::FlatProjection
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::transforms::FlatProjection
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::transforms::FlatProjection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::FlatProjection::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::transforms::FlatProjection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::FlatProjection::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::transforms::FlatProjection where U: core::convert::From<T>
 pub fn tapa_ir::transforms::FlatProjection::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::transforms::FlatProjection where U: core::convert::Into<T>
@@ -3632,12 +3382,6 @@ impl core::marker::Unpin for tapa_ir::transforms::OccurrenceId
 impl core::marker::UnsafeUnpin for tapa_ir::transforms::OccurrenceId
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::transforms::OccurrenceId
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::transforms::OccurrenceId
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::transforms::OccurrenceId where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::OccurrenceId::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::transforms::OccurrenceId where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::OccurrenceId::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::transforms::OccurrenceId where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::OccurrenceId::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::transforms::OccurrenceId where U: core::convert::From<T>
 pub fn tapa_ir::transforms::OccurrenceId::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::transforms::OccurrenceId where U: core::convert::Into<T>
@@ -3681,10 +3425,6 @@ impl core::marker::Unpin for tapa_ir::transforms::TaskOccurrence
 impl core::marker::UnsafeUnpin for tapa_ir::transforms::TaskOccurrence
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::transforms::TaskOccurrence
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::transforms::TaskOccurrence
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::transforms::TaskOccurrence where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::TaskOccurrence::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::transforms::TaskOccurrence where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::transforms::TaskOccurrence::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::transforms::TaskOccurrence where U: core::convert::From<T>
 pub fn tapa_ir::transforms::TaskOccurrence::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::transforms::TaskOccurrence where U: core::convert::Into<T>
@@ -3739,10 +3479,6 @@ impl core::marker::Unpin for tapa_ir::work_state::FlowSettings
 impl core::marker::UnsafeUnpin for tapa_ir::work_state::FlowSettings
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::work_state::FlowSettings
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::work_state::FlowSettings
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::work_state::FlowSettings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::FlowSettings::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::work_state::FlowSettings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::FlowSettings::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::work_state::FlowSettings where U: core::convert::From<T>
 pub fn tapa_ir::work_state::FlowSettings::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::work_state::FlowSettings where U: core::convert::Into<T>
@@ -3796,10 +3532,6 @@ impl core::marker::Unpin for tapa_ir::work_state::WorkState
 impl core::marker::UnsafeUnpin for tapa_ir::work_state::WorkState
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::work_state::WorkState
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::work_state::WorkState
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::work_state::WorkState where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::WorkState::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::work_state::WorkState where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::WorkState::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::work_state::WorkState where U: core::convert::From<T>
 pub fn tapa_ir::work_state::WorkState::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::work_state::WorkState where U: core::convert::Into<T>
@@ -3855,10 +3587,6 @@ impl core::marker::Unpin for tapa_ir::aie::AiePortKind
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AiePortKind
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AiePortKind
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AiePortKind
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AiePortKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePortKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AiePortKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePortKind::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AiePortKind where U: core::convert::From<T>
 pub fn tapa_ir::aie::AiePortKind::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AiePortKind where U: core::convert::Into<T>
@@ -3905,10 +3633,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieStreamKind
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieStreamKind
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieStreamKind
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieStreamKind
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieStreamKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStreamKind::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieStreamKind where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStreamKind::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieStreamKind where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieStreamKind::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieStreamKind where U: core::convert::Into<T>
@@ -3982,10 +3706,6 @@ impl core::marker::Unpin for tapa_ir::port::ArgCategory
 impl core::marker::UnsafeUnpin for tapa_ir::port::ArgCategory
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::ArgCategory
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::ArgCategory
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::ArgCategory where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::ArgCategory::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::ArgCategory where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::ArgCategory::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::ArgCategory where U: core::convert::From<T>
 pub fn tapa_ir::port::ArgCategory::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::ArgCategory where U: core::convert::Into<T>
@@ -4033,10 +3753,6 @@ impl core::marker::Unpin for tapa_ir::instance::ArgSource
 impl core::marker::UnsafeUnpin for tapa_ir::instance::ArgSource
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::ArgSource
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::ArgSource
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::ArgSource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::ArgSource::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::ArgSource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::ArgSource::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::ArgSource where U: core::convert::From<T>
 pub fn tapa_ir::instance::ArgSource::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::ArgSource where U: core::convert::Into<T>
@@ -4096,12 +3812,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannel
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannel where U: core::convert::Into<T>
@@ -4159,12 +3869,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::ControlChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::ControlChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::ControlChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::ControlChannel
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::ControlChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::ControlChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::ControlChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::ControlChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::ControlChannel where U: core::convert::Into<T>
@@ -4216,10 +3920,6 @@ impl core::marker::Unpin for tapa_ir::aie::HostTask
 impl core::marker::UnsafeUnpin for tapa_ir::aie::HostTask
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::HostTask
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::HostTask
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::HostTask where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::HostTask::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::HostTask where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::HostTask::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::HostTask where U: core::convert::From<T>
 pub fn tapa_ir::aie::HostTask::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::HostTask where U: core::convert::Into<T>
@@ -4280,12 +3980,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBank
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBank
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBank
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBank
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBank where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBank::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBank::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBank where U: core::convert::Into<T>
@@ -4392,10 +4086,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::PipelineScheme
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::PipelineScheme
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::PipelineScheme
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::PipelineScheme
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::PipelineScheme where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineScheme::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::PipelineScheme where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineScheme::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::PipelineScheme where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::PipelineScheme::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::PipelineScheme where U: core::convert::Into<T>
@@ -4452,12 +4142,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Resource
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Resource
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Resource
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Resource
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Resource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Resource::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Resource where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Resource::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Resource where U: core::convert::Into<T>
@@ -4499,10 +4183,6 @@ impl core::marker::Unpin for tapa_ir::aie::RingPlio
 impl core::marker::UnsafeUnpin for tapa_ir::aie::RingPlio
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::RingPlio
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::RingPlio
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::RingPlio where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::RingPlio::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::RingPlio where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::RingPlio::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::RingPlio where U: core::convert::From<T>
 pub fn tapa_ir::aie::RingPlio::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::RingPlio where U: core::convert::Into<T>
@@ -4554,10 +4234,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::RoutedChannel
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::RoutedChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::RoutedChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::RoutedChannel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::RoutedChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::RoutedChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::RoutedChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::RoutedChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::RoutedChannel where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::RoutedChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::RoutedChannel where U: core::convert::Into<T>
@@ -4615,10 +4291,6 @@ impl core::marker::Unpin for tapa_ir::synth_target::SynthTarget
 impl core::marker::UnsafeUnpin for tapa_ir::synth_target::SynthTarget
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::synth_target::SynthTarget
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::synth_target::SynthTarget
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::synth_target::SynthTarget where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::synth_target::SynthTarget::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::synth_target::SynthTarget where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::synth_target::SynthTarget::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::synth_target::SynthTarget where U: core::convert::From<T>
 pub fn tapa_ir::synth_target::SynthTarget::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::synth_target::SynthTarget where U: core::convert::Into<T>
@@ -4682,10 +4354,6 @@ impl core::marker::Unpin for tapa_ir::target::Target
 impl core::marker::UnsafeUnpin for tapa_ir::target::Target
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::target::Target
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::target::Target
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::target::Target where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::target::Target::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::target::Target where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::target::Target::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::target::Target where U: core::convert::From<T>
 pub fn tapa_ir::target::Target::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::target::Target where U: core::convert::Into<T>
@@ -4732,10 +4400,6 @@ impl core::marker::Unpin for tapa_ir::task::TaskLevel
 impl core::marker::UnsafeUnpin for tapa_ir::task::TaskLevel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::TaskLevel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::task::TaskLevel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::task::TaskLevel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::TaskLevel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::task::TaskLevel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::TaskLevel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::task::TaskLevel where U: core::convert::From<T>
 pub fn tapa_ir::task::TaskLevel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::TaskLevel where U: core::convert::Into<T>
@@ -4778,10 +4442,6 @@ impl core::marker::Unpin for tapa_ir::aie::TopFrames
 impl core::marker::UnsafeUnpin for tapa_ir::aie::TopFrames
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::TopFrames
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::TopFrames
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::TopFrames where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::TopFrames::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::TopFrames where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::TopFrames::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::TopFrames where U: core::convert::From<T>
 pub fn tapa_ir::aie::TopFrames::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::TopFrames where U: core::convert::Into<T>
@@ -4862,10 +4522,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieError
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieError
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieError
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieError
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieError::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieError::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieError where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieError::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieError where U: core::convert::Into<T>
@@ -4913,10 +4569,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieKernel
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieKernel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieKernel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieKernel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieKernel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieKernel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieKernel where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieKernel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieKernel where U: core::convert::Into<T>
@@ -4959,10 +4611,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieKernelPort
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieKernelPort
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieKernelPort
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieKernelPort
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieKernelPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernelPort::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieKernelPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieKernelPort::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieKernelPort where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieKernelPort::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieKernelPort where U: core::convert::Into<T>
@@ -5006,10 +4654,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryPort
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryPort
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryPort
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryPort
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryPort::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryPort where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryPort::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryPort where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryPort::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryPort where U: core::convert::Into<T>
@@ -5051,10 +4695,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryReads
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryReads
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryReads
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryReads
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryReads where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryReads where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryReads::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::Into<T>
@@ -5096,10 +4736,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieMemoryWrites
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryWrites
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryWrites
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieMemoryWrites where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieMemoryWrites where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieMemoryWrites::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::Into<T>
@@ -5146,10 +4782,6 @@ impl core::marker::Unpin for tapa_ir::port::AieMovers
 impl core::marker::UnsafeUnpin for tapa_ir::port::AieMovers
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::AieMovers
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::AieMovers
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::AieMovers where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::AieMovers::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::AieMovers where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::AieMovers::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::AieMovers where U: core::convert::From<T>
 pub fn tapa_ir::port::AieMovers::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::AieMovers where U: core::convert::Into<T>
@@ -5202,10 +4834,6 @@ impl core::marker::Unpin for tapa_ir::aie::AiePartition
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AiePartition
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AiePartition
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AiePartition
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AiePartition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePartition::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AiePartition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AiePartition::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AiePartition where U: core::convert::From<T>
 pub fn tapa_ir::aie::AiePartition::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AiePartition where U: core::convert::Into<T>
@@ -5255,10 +4883,6 @@ impl core::marker::Unpin for tapa_ir::aie::AieStream
 impl core::marker::UnsafeUnpin for tapa_ir::aie::AieStream
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieStream
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieStream
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::AieStream where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStream::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::AieStream where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::AieStream::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieStream where U: core::convert::From<T>
 pub fn tapa_ir::aie::AieStream::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieStream where U: core::convert::Into<T>
@@ -5315,10 +4939,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Area
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Area
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Area
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Area
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Area where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Area::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Area where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Area::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Area where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Area::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Area where U: core::convert::Into<T>
@@ -5367,10 +4987,6 @@ impl core::marker::Unpin for tapa_ir::instance::Arg
 impl core::marker::UnsafeUnpin for tapa_ir::instance::Arg
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::Arg
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::Arg
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::Arg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::Arg::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::Arg where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::Arg::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::Arg where U: core::convert::From<T>
 pub fn tapa_ir::instance::Arg::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::Arg where U: core::convert::Into<T>
@@ -5420,10 +5036,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiChannelWidths
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannelWidths
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannelWidths
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiChannelWidths where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiChannelWidths where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiChannelWidths::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::Into<T>
@@ -5475,12 +5087,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::AxiEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiEndpoint
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::AxiEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::AxiEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiEndpoint where U: core::convert::Into<T>
@@ -5542,12 +5148,6 @@ impl core::marker::Unpin for tapa_ir::clock::ClockPeriod
 impl core::marker::UnsafeUnpin for tapa_ir::clock::ClockPeriod
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::clock::ClockPeriod
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::clock::ClockPeriod
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::clock::ClockPeriod where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::clock::ClockPeriod::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::clock::ClockPeriod where U: core::convert::From<T>
 pub fn tapa_ir::clock::ClockPeriod::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::clock::ClockPeriod where U: core::convert::Into<T>
@@ -5622,12 +5222,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::Coor
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::Coor
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::Coor
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::Coor
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::Coor where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::Coor::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::Coor where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::Coor::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::Coor where U: core::convert::Into<T>
@@ -5685,10 +5279,6 @@ impl core::marker::Unpin for tapa_ir::graph::TaskGraph
 impl core::marker::UnsafeUnpin for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::TaskGraph
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::TaskGraph where U: core::convert::From<T>
 pub fn tapa_ir::graph::TaskGraph::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::TaskGraph where U: core::convert::Into<T>
@@ -5734,10 +5324,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::DuplicateMemoryEndpoint
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::DuplicateMemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::DuplicateMemoryEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::DuplicateMemoryEndpoint where U: core::convert::Into<T>
@@ -5784,10 +5370,6 @@ impl core::marker::Unpin for tapa_ir::interconnect::EndpointRef
 impl core::marker::UnsafeUnpin for tapa_ir::interconnect::EndpointRef
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::EndpointRef
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::EndpointRef
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::EndpointRef where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRef::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::EndpointRef where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::EndpointRef::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::EndpointRef where U: core::convert::From<T>
 pub fn tapa_ir::interconnect::EndpointRef::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::EndpointRef where U: core::convert::Into<T>
@@ -5920,10 +5502,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::FloorplanResult
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::FloorplanResult
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::FloorplanResult
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::FloorplanResult
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::FloorplanResult where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::FloorplanResult::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::FloorplanResult where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::FloorplanResult::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::FloorplanResult where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::FloorplanResult::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::FloorplanResult where U: core::convert::Into<T>
@@ -5976,10 +5554,6 @@ impl core::marker::Unpin for tapa_ir::work_state::FlowSettings
 impl core::marker::UnsafeUnpin for tapa_ir::work_state::FlowSettings
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::work_state::FlowSettings
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::work_state::FlowSettings
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::work_state::FlowSettings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::FlowSettings::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::work_state::FlowSettings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::FlowSettings::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::work_state::FlowSettings where U: core::convert::From<T>
 pub fn tapa_ir::work_state::FlowSettings::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::work_state::FlowSettings where U: core::convert::Into<T>
@@ -6026,10 +5600,6 @@ impl core::marker::Unpin for tapa_ir::graph::FrameChannel
 impl core::marker::UnsafeUnpin for tapa_ir::graph::FrameChannel
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::FrameChannel
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::FrameChannel
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::FrameChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::FrameChannel::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::FrameChannel where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::FrameChannel::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::FrameChannel where U: core::convert::From<T>
 pub fn tapa_ir::graph::FrameChannel::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::FrameChannel where U: core::convert::Into<T>
@@ -6084,10 +5654,6 @@ impl core::marker::Unpin for tapa_ir::graph::TaskGraph
 impl core::marker::UnsafeUnpin for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::TaskGraph
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::TaskGraph where U: core::convert::From<T>
 pub fn tapa_ir::graph::TaskGraph::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::TaskGraph where U: core::convert::Into<T>
@@ -6134,10 +5700,6 @@ impl core::marker::Unpin for tapa_ir::interconnect::InterconnectDefinition
 impl core::marker::UnsafeUnpin for tapa_ir::interconnect::InterconnectDefinition
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::interconnect::InterconnectDefinition
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::interconnect::InterconnectDefinition
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::interconnect::InterconnectDefinition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::InterconnectDefinition::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::interconnect::InterconnectDefinition where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::interconnect::InterconnectDefinition::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::interconnect::InterconnectDefinition where U: core::convert::From<T>
 pub fn tapa_ir::interconnect::InterconnectDefinition::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::interconnect::InterconnectDefinition where U: core::convert::Into<T>
@@ -6183,10 +5745,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBinding
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBinding
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBinding
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBinding
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBinding::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBinding::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBinding where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBinding::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBinding where U: core::convert::Into<T>
@@ -6238,10 +5796,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryBindings
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryBindings
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryBindings
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryBindings
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryBindings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBindings::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryBindings where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryBindings::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryBindings where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryBindings::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryBindings where U: core::convert::Into<T>
@@ -6290,10 +5844,6 @@ impl core::marker::Unpin for tapa_ir::aie::MemoryCrossing
 impl core::marker::UnsafeUnpin for tapa_ir::aie::MemoryCrossing
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::MemoryCrossing
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::MemoryCrossing
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::MemoryCrossing where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::MemoryCrossing::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::MemoryCrossing where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::MemoryCrossing::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::aie::MemoryCrossing where U: core::convert::From<T>
 pub fn tapa_ir::aie::MemoryCrossing::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::MemoryCrossing where U: core::convert::Into<T>
@@ -6347,12 +5897,6 @@ impl core::marker::Unpin for tapa_ir::connectivity::MemoryEndpoint
 impl core::marker::UnsafeUnpin for tapa_ir::connectivity::MemoryEndpoint
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::MemoryEndpoint
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::MemoryEndpoint
-impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::compare(&self, &K) -> core::cmp::Ordering
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::MemoryEndpoint where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::connectivity::MemoryEndpoint::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::MemoryEndpoint where U: core::convert::From<T>
 pub fn tapa_ir::connectivity::MemoryEndpoint::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::MemoryEndpoint where U: core::convert::Into<T>
@@ -6402,10 +5946,6 @@ impl core::marker::Unpin for tapa_ir::memory::MemoryGeometry
 impl core::marker::UnsafeUnpin for tapa_ir::memory::MemoryGeometry
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::memory::MemoryGeometry
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::memory::MemoryGeometry
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::memory::MemoryGeometry where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::memory::MemoryGeometry::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::memory::MemoryGeometry where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::memory::MemoryGeometry::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::memory::MemoryGeometry where U: core::convert::From<T>
 pub fn tapa_ir::memory::MemoryGeometry::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::memory::MemoryGeometry where U: core::convert::Into<T>
@@ -6454,10 +5994,6 @@ impl core::marker::Unpin for tapa_ir::floorplan::PipelineRoute
 impl core::marker::UnsafeUnpin for tapa_ir::floorplan::PipelineRoute
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::PipelineRoute
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::PipelineRoute
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::floorplan::PipelineRoute where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineRoute::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::floorplan::PipelineRoute where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::floorplan::PipelineRoute::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::PipelineRoute where U: core::convert::From<T>
 pub fn tapa_ir::floorplan::PipelineRoute::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::PipelineRoute where U: core::convert::Into<T>
@@ -6520,10 +6056,6 @@ impl core::marker::Unpin for tapa_ir::port::Port
 impl core::marker::UnsafeUnpin for tapa_ir::port::Port
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::port::Port
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::port::Port
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::Port::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::port::Port where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::port::Port::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::port::Port where U: core::convert::From<T>
 pub fn tapa_ir::port::Port::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::port::Port where U: core::convert::Into<T>
@@ -6611,10 +6143,6 @@ impl core::marker::Unpin for tapa_ir::graph::Ring
 impl core::marker::UnsafeUnpin for tapa_ir::graph::Ring
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::Ring
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::Ring
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::Ring where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::Ring::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::Ring where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::Ring::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::Ring where U: core::convert::From<T>
 pub fn tapa_ir::graph::Ring::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::Ring where U: core::convert::Into<T>
@@ -6656,10 +6184,6 @@ impl core::marker::Unpin for tapa_ir::graph::RingRegister
 impl core::marker::UnsafeUnpin for tapa_ir::graph::RingRegister
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::RingRegister
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::RingRegister
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::RingRegister where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::RingRegister::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::RingRegister where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::RingRegister::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::RingRegister where U: core::convert::From<T>
 pub fn tapa_ir::graph::RingRegister::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::RingRegister where U: core::convert::Into<T>
@@ -6730,10 +6254,6 @@ impl core::marker::Unpin for tapa_ir::task::Task
 impl core::marker::UnsafeUnpin for tapa_ir::task::Task
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::task::Task
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::task::Task
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::task::Task where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::Task::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::task::Task where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::task::Task::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::task::Task where U: core::convert::From<T>
 pub fn tapa_ir::task::Task::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::task::Task where U: core::convert::Into<T>
@@ -6789,10 +6309,6 @@ impl core::marker::Unpin for tapa_ir::graph::TaskGraph
 impl core::marker::UnsafeUnpin for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::TaskGraph
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::TaskGraph
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::graph::TaskGraph where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::graph::TaskGraph::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::graph::TaskGraph where U: core::convert::From<T>
 pub fn tapa_ir::graph::TaskGraph::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::TaskGraph where U: core::convert::Into<T>
@@ -6845,10 +6361,6 @@ impl core::marker::Unpin for tapa_ir::instance::TaskInstance
 impl core::marker::UnsafeUnpin for tapa_ir::instance::TaskInstance
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::TaskInstance
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::TaskInstance
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::TaskInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::TaskInstance::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::TaskInstance where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::TaskInstance::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::TaskInstance where U: core::convert::From<T>
 pub fn tapa_ir::instance::TaskInstance::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::TaskInstance where U: core::convert::Into<T>
@@ -6899,10 +6411,6 @@ impl core::marker::Unpin for tapa_ir::instance::WireValue
 impl core::marker::UnsafeUnpin for tapa_ir::instance::WireValue
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::instance::WireValue
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::instance::WireValue
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::instance::WireValue where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::WireValue::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::instance::WireValue where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::instance::WireValue::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::instance::WireValue where U: core::convert::From<T>
 pub fn tapa_ir::instance::WireValue::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::instance::WireValue where U: core::convert::Into<T>
@@ -6958,10 +6466,6 @@ impl core::marker::Unpin for tapa_ir::work_state::WorkState
 impl core::marker::UnsafeUnpin for tapa_ir::work_state::WorkState
 impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::work_state::WorkState
 impl core::panic::unwind_safe::UnwindSafe for tapa_ir::work_state::WorkState
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::work_state::WorkState where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::WorkState::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::work_state::WorkState where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::work_state::WorkState::equivalent(&self, &K) -> bool
 impl<T, U> core::convert::Into<U> for tapa_ir::work_state::WorkState where U: core::convert::From<T>
 pub fn tapa_ir::work_state::WorkState::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for tapa_ir::work_state::WorkState where U: core::convert::Into<T>
