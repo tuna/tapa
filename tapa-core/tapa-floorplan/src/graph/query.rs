@@ -1,4 +1,4 @@
-//! Placement graph accessors, region materialization and constructors.
+//! Placement region materialization and test constructors.
 
 use std::collections::BTreeMap;
 
@@ -9,45 +9,9 @@ use tapa_ir::TaskGraph;
 
 #[cfg(test)]
 use super::{ControlInterface, MemoryInterface};
-use crate::graph::floor_graph::{DirectedNet, FloorGraph, GraphError, PlacementEdge, Vertex};
+use crate::graph::floor_graph::{FloorGraph, GraphError};
 
 impl FloorGraph {
-    /// All placeable task-rooted clusters, in creation order.
-    #[must_use]
-    pub fn vertices(&self) -> &[Vertex] {
-        &self.vertices
-    }
-
-    /// Width-summed, unordered vertex pairs used by placement.
-    #[must_use]
-    pub fn placement_edges(&self) -> &[PlacementEdge] {
-        &self.placement_edges
-    }
-
-    /// Directed nets in routing order. Internal FIFOs precede enabled fabric AXI
-    /// channels, followed by distributed control channels in child order.
-    #[must_use]
-    pub fn nets(&self) -> &[DirectedNet] {
-        &self.nets
-    }
-
-    /// The vertex at `index`.
-    #[must_use]
-    pub fn vertex(&self, index: usize) -> &Vertex {
-        &self.vertices[index]
-    }
-
-    /// Find a placement vertex by name with a linear scan. The planner
-    /// uses vertex indices directly throughout placement and routing.
-    ///
-    /// Co-located FIFO aliases are deliberately absent: placement constraints
-    /// target their host task rather than creating a second placement degree
-    /// of freedom.
-    #[must_use]
-    pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.vertices.iter().position(|v| v.name == name)
-    }
-
     /// Publish only real RTL instances. Co-located aliases use the host's
     /// solved slot directly and carry no additional resource charge.
     pub(crate) fn materialize_regions(
@@ -83,6 +47,12 @@ impl FloorGraph {
             }
         }
         Ok(regions)
+    }
+
+    /// Lookup by canonical vertex name, excluding co-located aliases.
+    #[cfg(test)]
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.vertices.iter().position(|v| v.name == name)
     }
 
     /// Build the placement graph from an already-*flattened* graph (every leaf
@@ -134,7 +104,7 @@ mod tests {
     use super::*;
     use crate::graph::fixtures::*;
     use crate::graph::floor_graph::CONTROL_S_AXI_INSTANCE;
-    use crate::graph::NetKind;
+    use crate::graph::{NetKind, PlacementEdge};
     use tapa_ir::{
         global_controller_instance_name, local_controller_instance_name, Area, AxiChannel,
         ControlChannel,
@@ -158,14 +128,14 @@ mod tests {
         let global = graph
             .index_of(global_controller_instance_name())
             .expect("global controller");
-        assert_eq!(graph.vertex(global).area, Area::default());
+        assert_eq!(graph.vertices[global].area, Area::default());
         assert_eq!(
-            graph.vertex(global).required_tag.as_deref(),
+            graph.vertices[global].required_tag.as_deref(),
             Some("S_AXI_CONTROL")
         );
         let worker = graph.index_of("worker#0").expect("worker");
         let ticker = graph.index_of("ticker[1]").expect("ticker");
-        let (fifo, rest) = graph.nets().split_first().expect("internal FIFO");
+        let (fifo, rest) = graph.nets.split_first().expect("internal FIFO");
         assert!(matches!(fifo.kind, NetKind::Stream { .. }));
         let (memory, control) = rest.split_at(5);
         assert!(memory
@@ -191,7 +161,7 @@ mod tests {
             ]
         );
 
-        let mut slots = vec![(0, 0); graph.vertices().len()];
+        let mut slots = vec![(0, 0); graph.vertices.len()];
         slots[global] = (1, 1);
         slots[worker] = (0, 0);
         slots[ticker] = (0, 1);
@@ -200,7 +170,7 @@ mod tests {
             .expect("materialize controllers");
         assert_eq!(
             regions[CONTROL_S_AXI_INSTANCE],
-            regions[&graph.vertex(global).name]
+            regions[&graph.vertices[global].name]
         );
         assert_eq!(
             regions[&local_controller_instance_name("worker#0")],
@@ -212,13 +182,13 @@ mod tests {
         );
 
         let worker_edge = graph
-            .placement_edges()
+            .placement_edges
             .iter()
             .find(|edge| (edge.src, edge.dst) == (global.min(worker), global.max(worker)))
             .expect("worker control edge");
         assert_eq!(worker_edge.width, 100, "98 launch + reset + completion");
         let ticker_edge = graph
-            .placement_edges()
+            .placement_edges
             .iter()
             .find(|edge| (edge.src, edge.dst) == (global.min(ticker), global.max(ticker)))
             .expect("ticker control edge");
@@ -233,8 +203,8 @@ mod tests {
             .expect("explicit disabled graph");
         assert_eq!(baseline.vertices, explicit.vertices);
         assert_eq!(baseline.placement_edges, explicit.placement_edges);
-        assert_eq!(baseline.nets(), explicit.nets());
-        assert_eq!(stream_nets(&baseline).count(), baseline.nets().len());
+        assert_eq!(baseline.nets, explicit.nets);
+        assert_eq!(stream_nets(&baseline).count(), baseline.nets.len());
     }
 
     #[test]
@@ -250,8 +220,8 @@ mod tests {
             Some("S_AXI_CONTROL"),
         )
         .expect("empty control topology");
-        assert!(graph.vertices().is_empty());
-        assert!(graph.nets().is_empty());
+        assert!(graph.vertices.is_empty());
+        assert!(graph.nets.is_empty());
         assert!(graph.index_of(global_controller_instance_name()).is_none());
     }
 
@@ -262,19 +232,19 @@ mod tests {
 
         // FIFO storage is part of the destination cluster, not an independently
         // placeable waypoint.
-        assert_eq!(graph.vertices().len(), 2, "only A and B are placeable");
+        assert_eq!(graph.vertices.len(), 2, "only A and B are placeable");
         let a = graph.index_of("A_0").expect("A_0 vertex");
         let b = graph.index_of("B_0").expect("B_0 vertex");
         assert!(graph.index_of("fifo_VecAdd").is_none());
 
-        assert_eq!(graph.vertex(a).area, expected_area([100, 200, 0, 0, 0]));
+        assert_eq!(graph.vertices[a].area, expected_area([100, 200, 0, 0, 0]));
         // 50/60 task area + 66/13 for registered-ready storage.
-        assert_eq!(graph.vertex(b).area, expected_area([116, 73, 0, 0, 0]));
+        assert_eq!(graph.vertices[b].area, expected_area([116, 73, 0, 0, 0]));
 
         // Placement sees one physical stream bundle: 32 payload, eot,
         // write/valid, and full_n/ready. Routing retains its FIFO name and
         // direction.
-        let placement_edges = graph.placement_edges();
+        let placement_edges = &graph.placement_edges;
         assert_eq!(placement_edges.len(), 1);
         assert_eq!(
             (
@@ -317,7 +287,7 @@ mod tests {
             |(link, _, net)| link == "reply_Top" && (net.src, net.dst, net.width) == (b, a, 11)
         ));
         assert_eq!(
-            graph.placement_edges(),
+            graph.placement_edges,
             [PlacementEdge {
                 src: a.min(b),
                 dst: a.max(b),
@@ -337,9 +307,9 @@ mod tests {
         let task = graph.index_of("Reader_0").expect("reader");
         let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
-        assert_eq!(graph.vertices().len(), 2, "one task plus one terminal");
-        assert_eq!(graph.nets().len(), 5);
-        for net in graph.nets() {
+        assert_eq!(graph.vertices.len(), 2, "one task plus one terminal");
+        assert_eq!(graph.nets.len(), 5);
+        for net in &graph.nets {
             let NetKind::Axi {
                 channel,
                 payload_width,
@@ -359,7 +329,7 @@ mod tests {
             assert_eq!(payload_width + 2, net.width);
         }
         assert_eq!(
-            graph.placement_edges(),
+            graph.placement_edges,
             [PlacementEdge {
                 src: task.min(bank),
                 dst: task.max(bank),
@@ -392,9 +362,9 @@ mod tests {
             let task = graph.index_of("Reader_0").expect("reader");
             let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
-            assert_eq!(graph.nets().len(), expected_channels);
-            assert_eq!(graph.placement_edges()[0].width, expected_width);
-            for net in graph.nets() {
+            assert_eq!(graph.nets.len(), expected_channels);
+            assert_eq!(graph.placement_edges[0].width, expected_width);
+            for net in &graph.nets {
                 let NetKind::Axi { channel, .. } = net.kind else {
                     panic!("expected memory channel");
                 };
@@ -423,10 +393,10 @@ mod tests {
             FloorGraph::build_with_memory(&flat, &[async_mmap_interface("Reader_0", false, false)])
                 .expect("unused async mmap remains legal");
 
-        assert_eq!(graph.vertices().len(), 1);
+        assert_eq!(graph.vertices.len(), 1);
         assert!(graph.index_of("__tapa_bank_hbm_0").is_none());
-        assert!(graph.nets().is_empty());
-        assert!(graph.placement_edges().is_empty());
+        assert!(graph.nets.is_empty());
+        assert!(graph.placement_edges.is_empty());
         let regions = graph
             .materialize_regions(&[(1, 1)])
             .expect("materialize unused bridge");

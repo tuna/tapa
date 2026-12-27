@@ -108,100 +108,24 @@ impl DirectedNet {
 
 /// Launch and Reset share only the path. Each remains an independent
 /// channel for publication and resource accounting.
-type Crossing<'g> = (&'g DirectedNet, Option<&'g DirectedNet>);
-
 fn cross_slot_nets<'g>(
     graph: &'g FloorGraph,
     regions: &[Cell],
-) -> (Vec<RouteNet>, Vec<Crossing<'g>>) {
+) -> (Vec<RouteNet>, Vec<&'g [DirectedNet]>) {
     graph
-        .nets()
+        .nets
         .chunk_by(|a, b| {
             a.is_control(ControlChannel::Launch)
                 && b.is_control(ControlChannel::Reset)
                 && (a.src, a.dst) == (b.src, b.dst)
         })
         .filter_map(|group| {
-            let edge = &group[0];
-            let reset = group.get(1);
-            let mut net = edge.route_net(regions);
-            if let Some(reset) = reset {
-                // Placement already checked the total for this vertex pair.
-                net.width += reset.width;
-            }
-            (net.src != net.dst).then_some((net, (edge, reset)))
+            let mut net = group[0].route_net(regions);
+            // Placement already checked the total for this vertex pair.
+            net.width = group.iter().map(|edge| edge.width).sum();
+            (net.src != net.dst).then_some((net, group))
         })
         .unzip()
-}
-
-/// Plan every cross-slot stream, AXI and control route for a placed design.
-///
-/// `baseline` is the placed-but-unrouted per-slot usage and `logic_capacity_limit`
-/// the derating it was placed under; together they give the router the
-/// flip-flops each slot can still spend on Body registers.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "routing needs the placement, the device, the scheme, and the resource envelope it must route inside"
-)]
-pub fn plan_routes(
-    graph: &FloorGraph,
-    regions: &[Cell],
-    baseline: &BTreeMap<Cell, Area>,
-    device: &Device,
-    scheme: PipelineScheme,
-    logic_capacity_limit: f64,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<Vec<PipelineRoute>, PipelineError> {
-    let available = register_budgets(baseline, device, logic_capacity_limit);
-    Ok(
-        routed(graph, regions, device, scheme, available, solver, opts)?
-            .map(|(_, route)| route)
-            .collect(),
-    )
-}
-
-fn routed<'g>(
-    graph: &'g FloorGraph,
-    regions: &[Cell],
-    device: &Device,
-    scheme: PipelineScheme,
-    available: BTreeMap<Cell, u64>,
-    solver: &dyn Solver,
-    opts: &SolveOpts,
-) -> Result<impl Iterator<Item = (&'g DirectedNet, PipelineRoute)> + 'g, PipelineError> {
-    if regions.len() != graph.vertices().len() {
-        return Err(accounting_error(
-            "placement",
-            "every graph vertex needs exactly one slot",
-        ));
-    }
-    let (nets, crossings) = cross_slot_nets(graph, regions);
-    let bodies = move |path: &[Cell]| pipeline_reg_cells(path, scheme);
-    let budget = RegisterBudget {
-        bodies: &bodies,
-        available,
-    };
-    let routes = route_nets(&nets, device, Some(&budget), solver, opts)?;
-    Ok(crossings
-        .into_iter()
-        .zip(routes)
-        .flat_map(move |((edge, reset), route)| {
-            let publish = |edge: &'g DirectedNet, route, reg_regions| {
-                (
-                    edge,
-                    PipelineRoute {
-                        channel: edge.routed(),
-                        route,
-                        scheme,
-                        reg_regions,
-                    },
-                )
-            };
-            let registers = bodies(&route);
-            let reset = reset.map(|r| publish(r, route.clone(), registers.clone()));
-            std::iter::once(publish(edge, route, registers)).chain(reset)
-        }))
 }
 
 /// The flip-flops each slot may still spend on routed Body registers.
@@ -245,11 +169,41 @@ pub(crate) fn route_assignment(
     let logic = caps.logic_utilization_cap;
     let regions = &assignment.regions;
     let usage = &mut assignment.slot_usage;
-    let available = register_budgets(usage, device, logic);
-    let mut routes = Vec::new();
-    for (edge, route) in routed(graph, regions, device, scheme, available, solver, opts)? {
+    if regions.len() != graph.vertices.len() {
+        return Err(accounting_error(
+            "placement",
+            "every graph vertex needs exactly one slot",
+        ));
+    }
+    let bodies = |path: &[Cell]| pipeline_reg_cells(path, scheme);
+    let (crossings, paths) = {
+        let (nets, crossings) = cross_slot_nets(graph, regions);
+        let budget = RegisterBudget {
+            bodies: &bodies,
+            available: register_budgets(usage, device, logic),
+        };
+        let paths = route_nets(&nets, device, Some(&budget), solver, opts)?;
+        (crossings, paths)
+    };
+    let mut routes = Vec::with_capacity(crossings.iter().map(|edges| edges.len()).sum());
+    let mut publish = |edge: &DirectedNet, route, reg_regions| {
+        let route = PipelineRoute {
+            channel: edge.routed(),
+            route,
+            scheme,
+            reg_regions,
+        };
         edge.account(usage, regions, &route)?;
         routes.push(route);
+        Ok::<_, PipelineError>(())
+    };
+    for (group, path) in crossings.into_iter().zip(paths) {
+        let registers = bodies(&path);
+        let (last, others) = group.split_last().expect("nonempty crossing");
+        for edge in others {
+            publish(edge, path.clone(), registers.clone())?;
+        }
+        publish(last, path, registers)?;
     }
     validate_realized_usage(usage, device, logic, caps.effective_block_utilization_cap)?;
     Ok(routes)
@@ -409,7 +363,7 @@ mod tests {
 
     /// Name each endpoint independently of graph insertion order.
     fn placed_regions(graph: &FloorGraph, first: (&str, Cell), second: (&str, Cell)) -> [Cell; 2] {
-        assert_eq!(graph.vertices().len(), 2);
+        assert_eq!(graph.vertices.len(), 2);
         let mut slots = [(0, 0); 2];
         for (name, cell) in [first, second] {
             slots[graph.index_of(name).expect(name)] = cell;
@@ -463,13 +417,17 @@ mod tests {
     ) -> Vec<PipelineRoute> {
         use crate::solver::{CbcSolver, SolverError};
 
-        match plan_routes(
+        let mut slot_usage = baseline_usage(graph, regions);
+        slot_usage.extend(baseline);
+        match route_assignment(
             graph,
-            regions,
-            baseline,
+            &mut crate::partition::Assignment {
+                regions: regions.to_vec(),
+                slot_usage,
+            },
             &select_device("u280").expect("u280"),
             PipelineScheme::Single,
-            MAX_USAGE_LIMIT,
+            crate::ExactDseResourceCaps::uniform(MAX_USAGE_LIMIT),
             &CbcSolver::new(),
             &SolveOpts {
                 threads: Some(1),
@@ -486,7 +444,7 @@ mod tests {
 
     fn baseline_usage(graph: &FloorGraph, regions: &[Cell]) -> BTreeMap<Cell, Area> {
         let mut usage: BTreeMap<Cell, Area> = BTreeMap::new();
-        for (vertex, &region) in graph.vertices().iter().zip(regions) {
+        for (vertex, &region) in graph.vertices.iter().zip(regions) {
             let entry = usage.entry(region).or_default();
             *entry = entry.checked_add(vertex.area).expect("test area fits");
         }
@@ -505,7 +463,8 @@ mod tests {
         for route in routes {
             crossings
                 .iter()
-                .flat_map(|&(edge, reset)| std::iter::once(edge).chain(reset))
+                .copied()
+                .flatten()
                 .find(|edge| edge.routed() == route.channel)
                 .expect("test route must name a crossing")
                 .account(&mut usage, regions, route)?;
@@ -559,8 +518,8 @@ mod tests {
 
         assert_eq!(published["q32_Top"], published["Consumer_0"]);
         assert_eq!(published["q64_Top"], published["Consumer_0"]);
-        assert_eq!(graph.placement_edges().len(), 1);
-        assert_eq!(graph.placement_edges()[0].width, 35 + 67);
+        assert_eq!(graph.placement_edges.len(), 1);
+        assert_eq!(graph.placement_edges[0].width, 35 + 67);
         let (nets, streams) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 2);
         assert!(nets
@@ -572,7 +531,7 @@ mod tests {
                 streams
                     .iter()
                     .zip(&nets)
-                    .any(|((stream, _), net)| stream.routed() == expected && net.width == width),
+                    .any(|(group, net)| group[0].routed() == expected && net.width == width),
                 "{fifo}"
             );
         }
@@ -583,8 +542,8 @@ mod tests {
         let (graph, regions) = one_mmap_graph();
         let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 5);
-        for (net, (crossing, _)) in nets.iter().zip(crossings) {
-            let RoutedChannel::Axi { channel, .. } = crossing.routed() else {
+        for (net, group) in nets.iter().zip(crossings) {
+            let RoutedChannel::Axi { channel, .. } = group[0].routed() else {
                 panic!("expected AXI net")
             };
             match channel {
@@ -627,7 +586,9 @@ mod tests {
         let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 2, "one forward bundle and one completion");
         assert_eq!(nets[0].width, 35, "34-bit launch plus one reset bit");
-        let (launch, reset) = crossings[0];
+        let [launch, reset] = crossings[0] else {
+            panic!("expected two outward control channels")
+        };
         assert_eq!(
             launch.routed(),
             RoutedChannel::Control {
@@ -636,11 +597,11 @@ mod tests {
             }
         );
         assert_eq!(
-            reset.map(DirectedNet::routed),
-            Some(RoutedChannel::Control {
+            reset.routed(),
+            RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: ControlChannel::Reset,
-            })
+            }
         );
         assert_eq!((nets[0].src, nets[0].dst), ((0, 0), (0, 2)));
         assert_eq!((nets[1].src, nets[1].dst), ((0, 2), (0, 0)));

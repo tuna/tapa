@@ -182,7 +182,7 @@ pub(crate) enum Utilization {
 fn check_nmu_supply(graph: &FloorGraph, device: &Device) -> Result<(), IlpError> {
     let slots = || device.slots.iter().filter(|slot| slot.has_fabric());
     let most = slots().map(|slot| slot.nmus).max().unwrap_or(0);
-    if let Some(vertex) = graph.vertices().iter().find(|vertex| vertex.nmus > most) {
+    if let Some(vertex) = graph.vertices.iter().find(|vertex| vertex.nmus > most) {
         return Err(IlpError::TaskExceedsSlotNmus {
             vertex: vertex.name.clone(),
             ports: vertex.nmus,
@@ -190,7 +190,7 @@ fn check_nmu_supply(graph: &FloorGraph, device: &Device) -> Result<(), IlpError>
         });
     }
     let ports: u64 = graph
-        .vertices()
+        .vertices
         .iter()
         .map(|vertex| u64::from(vertex.nmus))
         .sum();
@@ -453,7 +453,7 @@ fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets)
     let mut worst: Option<(Resource, u64, u64)> = None;
     for resource in device.placement_resources() {
         let demand: u64 = graph
-            .vertices()
+            .vertices
             .iter()
             .map(|vertex| resource.amount(&vertex.area))
             .sum();
@@ -491,8 +491,8 @@ fn candidate_domains(
     budgets: &RegionBudgets,
     parents: Option<&[Coor]>,
 ) -> Result<Vec<Vec<Coor>>, IlpError> {
-    let mut domains = Vec::with_capacity(graph.vertices().len());
-    for (index, vertex) in graph.vertices().iter().enumerate() {
+    let mut domains = Vec::with_capacity(graph.vertices.len());
+    for (index, vertex) in graph.vertices.iter().enumerate() {
         let parent = parents.map(|assignments| &assignments[index]);
         let fits = |region: &Coor, budget: &RegionBudget| {
             parent.is_none_or(|parent| region.is_inside(parent)) && budget.fits(vertex)
@@ -569,13 +569,13 @@ pub(crate) fn scaled_amount(amount: u64, limit: f64) -> u64 {
 
 fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assignment, IlpError> {
     debug_assert_eq!(
-        graph.vertices().len(),
+        graph.vertices.len(),
         placements.len(),
         "readback assigns every graph vertex"
     );
     let mut regions = Vec::with_capacity(placements.len());
     let mut slot_usage: BTreeMap<Cell, Area> = BTreeMap::new();
-    for (vertex, slot) in graph.vertices().iter().zip(placements) {
+    for (vertex, slot) in graph.vertices.iter().zip(placements) {
         let Some(cell) = slot.atomic_slot() else {
             return Err(IlpError::InvalidSolution(format!(
                 "vertex `{}` remained in non-atomic region `{slot}`",
@@ -613,7 +613,7 @@ impl FloorplanModel {
         cuts: &[Cut],
     ) -> Result<Self, IlpError> {
         debug_assert_eq!(
-            graph.vertices().len(),
+            graph.vertices.len(),
             domains.len(),
             "every graph vertex needs one sparse candidate row"
         );
@@ -623,7 +623,7 @@ impl FloorplanModel {
         let mut wires: Vec<_> = cuts.iter().map(|cut| (cut, LinExpr::new())).collect();
 
         // Each vertex chooses one region from its domain.
-        for (vertex, regions) in graph.vertices().iter().zip(&domains) {
+        for (vertex, regions) in graph.vertices.iter().zip(&domains) {
             let labels = regions
                 .iter()
                 .map(|region| std::fmt::from_fn(move |f| write!(f, "x_{}_{region}", vertex.name)));
@@ -646,7 +646,7 @@ impl FloorplanModel {
         // Each source-major y[e][i][j] contributes to the objective and,
         // for a crossing, to the Head registers and cut loads.
         let mut objective = LinExpr::new().plus_constant(1.0);
-        let edges = graph.placement_edges();
+        let edges = &graph.placement_edges;
         let mut y = Vec::with_capacity(edges.len());
         for (ei, edge) in edges.iter().enumerate() {
             let src = &domains[edge.src];
@@ -693,9 +693,9 @@ impl FloorplanModel {
     }
 
     fn read_back(&self, graph: &FloorGraph, solution: &LpSolution) -> Result<Vec<Coor>, IlpError> {
-        let mut assignments = Vec::with_capacity(graph.vertices().len());
+        let mut assignments = Vec::with_capacity(graph.vertices.len());
 
-        for (vi, vertex) in graph.vertices().iter().enumerate() {
+        for (vi, vertex) in graph.vertices.iter().enumerate() {
             let row = self.x[vi];
             let selected = row.read(solution).map_err(|error| {
                 // Print only the prefix checked before the failure.

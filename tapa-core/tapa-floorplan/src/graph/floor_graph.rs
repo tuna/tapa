@@ -121,8 +121,10 @@ pub(crate) struct CoLocatedInstance {
 /// The transient graph shared by placement and routing.
 #[derive(Debug, Clone)]
 pub struct FloorGraph {
+    /// All placeable clusters in creation order.
     pub(crate) vertices: Vec<Vertex>,
     pub(crate) placement_edges: Vec<PlacementEdge>,
+    /// Routing order is internal FIFOs, fabric AXI, then child control.
     pub(crate) nets: Box<[DirectedNet]>,
     pub(crate) co_located: Vec<CoLocatedInstance>,
 }

@@ -227,7 +227,7 @@ const VADD_CHOICES: [&str; 4] = [
 fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
     let bottom = Coor::slot(0, 0);
     let top = Coor::slot(0, 1);
-    let domains = vec![vec![bottom, top]; graph.vertices().len()];
+    let domains = vec![vec![bottom, top]; graph.vertices.len()];
     let cut = Cut {
         name: "y=0".to_string(),
         lhs: vec![bottom],
@@ -337,7 +337,7 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     // The bank tag pins the terminal to the top slot; every other vertex
     // keeps both slots as candidates.
     let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");
-    let mut domains = vec![vec![bottom, top]; graph.vertices().len()];
+    let mut domains = vec![vec![bottom, top]; graph.vertices.len()];
     domains[terminal] = vec![top];
 
     let model = model_for_domains(&graph, &device, domains, &[]);
@@ -386,8 +386,8 @@ fn parallel_streams_share_one_placement_edge_plane() {
     let lp = two_slot_model(&graph, 70.0, 21_000.0);
 
     assert_eq!(stream_nets(&graph).count(), 2);
-    assert_eq!(graph.placement_edges().len(), 1);
-    assert_eq!(graph.placement_edges()[0].width, 70);
+    assert_eq!(graph.placement_edges.len(), 1);
+    assert_eq!(graph.placement_edges[0].width, 70);
     assert_eq!(
         count_vars(&lp, "y_"),
         4,
@@ -455,7 +455,7 @@ fn sparse_domains_encode_exact_terminals() {
     let stream_graph = vadd_floor_graph();
     let a = stream_graph.index_of("A_0").expect("A");
     let b = stream_graph.index_of("B_0").expect("B");
-    let mut sparse_domains = vec![Vec::new(); stream_graph.vertices().len()];
+    let mut sparse_domains = vec![Vec::new(); stream_graph.vertices.len()];
     sparse_domains[a] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
     sparse_domains[b] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
     let sparse_model = model_for_domains(&stream_graph, &device, sparse_domains, &[]);
@@ -557,7 +557,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
-    let domains = vec![regions.to_vec(); graph.vertices().len()];
+    let domains = vec![regions.to_vec(); graph.vertices.len()];
     let model = model_for_domains(&graph, &device, domains, &[]);
 
     let fractional = model.x.iter().flat_map(|row| row.vars().map(|x| (x, 0.5)));
@@ -580,7 +580,7 @@ fn resource_overrides_use_total_region_capacity() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     let region = Coor::slot(0, 0);
-    let domains = vec![vec![region]; graph.vertices().len()];
+    let domains = vec![vec![region]; graph.vertices.len()];
     let mut budgets = region_capacities(&device, &[region]).expect("capacities");
     derate(&mut budgets, |slot, resource| {
         if slot == region && resource == Resource::Lut {
@@ -724,7 +724,7 @@ fn auto_strategy_counts_unique_endpoint_pairs() {
     let device = select_device("u280").expect("u280");
 
     assert_eq!(stream_nets(&graph).count(), 300);
-    assert_eq!(graph.placement_edges().len(), 1);
+    assert_eq!(graph.placement_edges.len(), 1);
     let options = crate::PlanOptions {
         partition_strategy: Auto,
         ..crate::PlanOptions::default()
@@ -741,7 +741,7 @@ fn flat_floorplan_assigns_every_vertex_without_cbc() {
     let graph = vadd_floor_graph();
     let device = select_device("u280").expect("u280");
     let result = place(&graph, &device, Flat, ORDINARY, &first()).expect("placement");
-    assert_eq!(result.regions.len(), graph.vertices().len());
+    assert_eq!(result.regions.len(), graph.vertices.len());
 }
 
 /// The first LUT row reveals which utilization limit is being tried.

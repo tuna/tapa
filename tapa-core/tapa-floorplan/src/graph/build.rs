@@ -538,7 +538,7 @@ mod tests {
         );
         let flat = tapa_ir::flatten(&design).expect("flatten");
         let graph = FloorGraph::build(&flat).expect("a frame channel is placed");
-        let area = |name: &str| graph.vertex(graph.index_of(name).expect(name)).area;
+        let area = |name: &str| graph.vertices[graph.index_of(name).expect(name)].area;
         let copy = fifo_area(
             33,
             floorplanned_fifo_storage_depth(tapa_ir::FrameChannel::COPY_DEPTH),
@@ -555,7 +555,7 @@ mod tests {
                 .co_located
                 .iter()
                 .find(|alias| alias.name == name)
-                .map(|alias| graph.vertex(alias.host).name.clone())
+                .map(|alias| graph.vertices[alias.host].name.clone())
         };
         assert_eq!(host("q_Top").as_deref(), Some("B_0"));
         assert_eq!(host("q_Top_send").as_deref(), Some("A_0"));

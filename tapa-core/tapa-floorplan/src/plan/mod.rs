@@ -90,7 +90,7 @@ pub struct PreparedPlan<'d> {
 impl<'d> PreparedPlan<'d> {
     pub fn new(device: &'d Device, graph: FloorGraph, mut options: PlanOptions) -> Self {
         if options.partition_strategy == PartitionStrategy::Auto {
-            options.partition_strategy = select_strategy(device, graph.placement_edges().len());
+            options.partition_strategy = select_strategy(device, graph.placement_edges.len());
         }
         let solve_opts = SolveOpts {
             time_limit: Some(Duration::from_secs(options.max_seconds)),
@@ -123,7 +123,7 @@ impl<'d> PreparedPlan<'d> {
             .unwrap_or_else(|| base.max(MAX_USAGE_LIMIT));
         log::info!(
             "floorplanning {} vertices on {} with usage limit {base:.2} (ceiling {ceiling:.2}), strategy {:?}",
-            self.graph.vertices().len(), self.device.key, self.strategy(),
+            self.graph.vertices.len(), self.device.key, self.strategy(),
         );
         // The time limit applies to each invocation, including retries.
         let result = self.place_and_route(Utilization::Retry { base, ceiling }, placement, routing);
@@ -143,7 +143,7 @@ impl<'d> PreparedPlan<'d> {
     ) -> Result<FloorplanResult, PlanError> {
         log::info!(
             "floorplanning {} vertices on {} at exact usage limit {:.2} (block cap {:.2}), strategy {:?}",
-            self.graph.vertices().len(), self.device.key, caps.logic_utilization_cap,
+            self.graph.vertices.len(), self.device.key, caps.logic_utilization_cap,
             caps.effective_block_utilization_cap, self.strategy(),
         );
         self.place_and_route(Utilization::Exact(caps), solver, solver)
@@ -553,11 +553,11 @@ mod tests {
         .expect("empty scoped control graph")
         .graph;
         assert_eq!(
-            graph.vertices().len(),
+            graph.vertices.len(),
             1,
             "scope controllers add no placement vertices"
         );
-        assert!(graph.nets().is_empty(), "there are no leaf routes");
+        assert!(graph.nets.is_empty(), "there are no leaf routes");
         let global = tapa_ir::global_controller_instance_name();
         let region = tapa_ir::Coor::slot(0, 0);
         let regions = graph
