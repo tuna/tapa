@@ -12,7 +12,7 @@ use tapa_rtl::port::Direction;
 
 use crate::error::CodegenError;
 use crate::passes::async_mmap::{Bridge, EnabledAxiDirections, MmapPins};
-use crate::state::mmap::{MMapConnection, MMapSlave};
+use crate::state::mmap::{Connections, MMapConnection};
 
 /// One child M-AXI interface connected directly to a top-level mmap port.
 ///
@@ -56,7 +56,7 @@ impl crate::state::Interfaces<'_> {
     pub(crate) fn catalog_direct_interfaces(
         &self,
         task_name: &str,
-        connections: &std::collections::BTreeMap<String, MMapConnection>,
+        connections: &Connections<'_>,
     ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
         connections
             .values()
@@ -77,14 +77,17 @@ impl crate::state::Interfaces<'_> {
         task_name: &str,
         connection: &MMapConnection,
     ) -> Result<DirectMmapInterface, String> {
-        let top_port = &connection.arg_name;
-        let slave = direct_slave(self, task_name, connection)?;
+        let top_port = connection.arg_name.as_ref();
+        let slave = direct_slave(self, connection)?;
+        let (child, index, call) = slave.invocation;
+        let port = slave.port_name;
+        let category = slave.argument.cat;
         let ports = self
-            .get(&slave.task)
-            .ok_or_else(|| format!("has no RTL module attached for child task `{}`", slave.task))?;
+            .get(child)
+            .ok_or_else(|| format!("has no RTL module attached for child task `{child}`"))?;
         let data_width = connection.bus_width;
-        let child_port = ports.controls.memory(&slave.port);
-        let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, slave.category);
+        let child_port = ports.controls.memory(port);
+        let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, category);
         let (id_width, enabled, bridge_instance) = match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => (
                 validate_compact_m_axi_ports(ports, child_port, data_width)?,
@@ -97,8 +100,7 @@ impl crate::state::Interfaces<'_> {
             MmapPins::Fifo => {
                 let bridge = Bridge::from_fifo(ports, child_port, data_width, |_, _| {})
                     .ok_or_else(|| format!(
-                        "has async mmap child `{}.{}` with neither FIFO-style async ports nor a compact M-AXI interface",
-                        slave.task, slave.port
+                        "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
                     ))?;
                 (
                     AXI_ID_WIDTH,
@@ -123,9 +125,9 @@ impl crate::state::Interfaces<'_> {
         };
         Ok(DirectMmapInterface {
             endpoint: AxiEndpoint {
-                instance: slave.instance.clone(),
-                port: slave.port.clone(),
-                top_port: top_port.clone(),
+                instance: call.canonical_name(child, index).into_owned(),
+                port: port.to_owned(),
+                top_port: top_port.to_owned(),
             },
             data_width,
             addr_width: AXI_ADDR_WIDTH,
@@ -144,17 +146,18 @@ impl crate::state::Interfaces<'_> {
 
 /// Aggregation has resolved each memory binding to its invocation. Direct
 /// routing additionally requires a plain parent port and one leaf interface.
-fn direct_slave<'a>(
+fn direct_slave<'g>(
     interfaces: &crate::state::Interfaces<'_>,
-    task_name: &str,
-    connection: &'a MMapConnection,
-) -> Result<&'a MMapSlave, String> {
+    connection: &MMapConnection<'g>,
+) -> Result<tapa_ir::PortBinding<'g>, String> {
     if connection.geometry.is_hmap() {
         return Err("is an hmap; channelized memory interfaces are not supported".into());
     }
-    let parent = interfaces
-        .declarations
-        .exact(task_name, &connection.arg_name)
+    let parent = connection
+        .ports
+        .first()
+        .and_then(|slave| slave.binding.parent_port)
+        .filter(|port| port.name == connection.arg_name)
         .ok_or("has no corresponding parent task port")?;
     if parent.cat == ArgCategory::AsyncMmap {
         return Err(
@@ -171,36 +174,31 @@ fn direct_slave<'a>(
     let [slave] = connection.ports.as_slice() else {
         return Err(format!(
             "is shared by {} child ports; shared memory interfaces are not supported",
-            connection.slave_count()
+            connection.slave_count
         ));
     };
-    let child = interfaces
+    let slave = slave.binding;
+    let (child, port) = (slave.invocation.0, slave.port_name);
+    let task = interfaces
         .graph
         .tasks
-        .get(&slave.task)
-        .ok_or_else(|| format!("references missing child task definition `{}`", slave.task))?;
-    if child.level != TaskLevel::Lower {
+        .get(child)
+        .ok_or_else(|| format!("references missing child task definition `{child}`"))?;
+    if task.level != TaskLevel::Lower {
         return Err(format!(
-            "reaches upper-level child task `{}`; catalog a flattened design",
-            slave.task
+            "reaches upper-level child task `{child}`; catalog a flattened design"
         ));
     }
-    let port = interfaces
-        .declarations
-        .exact(&slave.task, &slave.port)
-        .ok_or_else(|| {
-            format!(
-                "has no child port metadata for `{}.{}`",
-                slave.task, slave.port
-            )
-        })?;
-    if port.cat != slave.category {
+    let declared = slave
+        .port
+        .filter(|p| p.name == port)
+        .ok_or_else(|| format!("has no child port metadata for `{child}.{port}`"))?;
+    let category = slave.argument.cat;
+    if declared.cat != category {
         return Err(format!(
-            "has category `{}` at binding child port `{}.{}` but `{}` in child port metadata",
-            slave.category.as_str(),
-            slave.task,
-            slave.port,
-            port.cat.as_str()
+            "has category `{}` at binding child port `{child}.{port}` but `{}` in child port metadata",
+            category.as_str(),
+            declared.cat.as_str()
         ));
     }
     Ok(slave)

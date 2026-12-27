@@ -1,7 +1,6 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt;
 
 use tapa_ir::port::rtl_array_name;
@@ -17,7 +16,7 @@ use tapa_rtl::{BuilderError, VerilogModule};
 
 use super::{child_memory_interface, ModulePorts, WireNames};
 use crate::error::CodegenError;
-use crate::rtl_state::MMapConnection;
+use crate::rtl_state::{Connections, MMapConnection};
 
 /// Keep the address attributes in the order emitted on the crossbar.
 /// The external master drives these same suffixes with HLS defaults.
@@ -114,14 +113,14 @@ pub(crate) fn wire_prefix(name: &str) -> String {
 }
 
 impl WireNames<'_> {
-    pub(super) fn slave(&self, arg: &str, idx: usize) -> String {
+    pub(super) fn slave(&self, arg: &str, idx: u32) -> String {
         format!("{}bus_slave_{}_s{idx}", self.prefix, rtl_array_name(arg))
     }
 }
 
 /// A plain mmap has one unindexed master. Hmaps index every channel,
 /// including the single-channel case.
-fn master_ports(conn: &MMapConnection) -> Vec<Cow<'_, str>> {
+fn master_ports<'a>(conn: &'a MMapConnection<'_>) -> Vec<Cow<'a, str>> {
     let count = conn.geometry.channels().map(|(count, _)| count);
     crate::rtl_state::child_memory_channels(count)
         .map(|channel| child_memory_interface(None, &conn.arg_name, channel))
@@ -147,7 +146,7 @@ fn replicate(count: impl fmt::Display, value: impl fmt::Display) -> Expr {
 
 /// The core consumes 32-bit counts and full-width base addresses.
 fn crossbar_parameters(conn: &MMapConnection) -> Vec<ParamArg> {
-    let (slaves, channels) = (conn.slave_count(), conn.channel_count());
+    let (slaves, channels) = (conn.slave_count, conn.geometry.channel_count());
     let width = conn.geometry.channel_addr_width().unwrap_or(AXI_ADDR_WIDTH);
     let threads = conn
         .slaves()
@@ -161,8 +160,8 @@ fn crossbar_parameters(conn: &MMapConnection) -> Vec<ParamArg> {
         ParamArg::int("M_COUNT", channels),
         ParamArg::int("DATA_WIDTH", conn.bus_width),
         ParamArg::int("ADDR_WIDTH", AXI_ADDR_WIDTH),
-        ParamArg::int("S_ID_WIDTH", conn.slave_id_width()),
-        ParamArg::int("M_ID_WIDTH", conn.id_width()),
+        ParamArg::int("S_ID_WIDTH", conn.slave_id_width),
+        ParamArg::int("M_ID_WIDTH", conn.id_width),
         ParamArg::new("S_THREADS", packed(threads)),
         ParamArg::new("S_ACCEPT", replicate(slaves, outstanding)),
         ParamArg::int("M_REGIONS", 1u32),
@@ -209,16 +208,14 @@ fn add_crossbar(
         );
         Ok(raw)
     })?;
-    let slaves = conn
-        .slaves()
-        .enumerate()
-        .map(|(i, _)| wires.slave(&conn.arg_name, i))
+    let slaves = (0..conn.slave_count)
+        .map(|i| wires.slave(&conn.arg_name, i))
         .collect::<Vec<_>>();
     crossbar_side(&mut core, &slaves, false, |prefix, port| {
         let wire = [prefix, port.suffix].concat();
         module.require_wire(
             &wire,
-            port.width(conn.bus_width, AXI_ADDR_WIDTH, conn.slave_id_width()),
+            port.width(conn.bus_width, AXI_ADDR_WIDTH, conn.slave_id_width),
         )?;
         Ok(wire)
     })?;
@@ -330,14 +327,14 @@ pub(super) fn pad_slave_ids(
 /// Add each parent port and connect shared memories to the crossbar core.
 pub(super) fn add_m_axi_and_crossbars(
     module: &mut Declarations<'_>,
-    mmap_conns: &BTreeMap<String, MMapConnection>,
+    mmap_conns: &Connections<'_>,
     controls: Option<&ModulePorts<'_>>,
     wires: &WireNames,
 ) -> Result<(), BuilderError> {
     for conn in mmap_conns.values() {
         let masters = master_ports(conn);
         for port in &masters {
-            for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width()) {
+            for pin in build_m_axi_ports(port, conn.bus_width, AXI_ADDR_WIDTH, conn.id_width) {
                 module.require_port(pin)?;
             }
             // Optional outputs are absent from the compact child interface.
@@ -359,23 +356,32 @@ mod tests {
     use crate::rtl_state::MMapSlave;
     use tapa_protocol::AXI_ID_WIDTH;
 
-    fn connection(
-        name: &str,
+    fn connection<'a>(
+        name: &'a str,
         width: u32,
         channels: Option<u32>,
         threads_and_ids: &[(u32, u32)],
-    ) -> Result<MMapConnection, CodegenError> {
+    ) -> Result<MMapConnection<'a>, CodegenError> {
+        static CALL: std::sync::LazyLock<tapa_ir::TaskInstance> = std::sync::LazyLock::new(|| {
+            serde_json::from_value(
+                serde_json::json!({"args":{"data":crate::fixture::mmap_arg("mem")}}),
+            )
+            .unwrap()
+        });
         let geometry =
             tapa_ir::MemoryGeometry::new(width, channels, channels.map(|_| 1024)).unwrap();
         let slaves = threads_and_ids
             .iter()
             .enumerate()
             .map(|(inst_idx, &(threads, id_width))| MMapSlave {
-                task: "child".into(),
-                instance: format!("child_{inst_idx}"),
-                category: tapa_ir::ArgCategory::Mmap,
-                port: "data".into(),
-                channels: None,
+                first: 0,
+                binding: tapa_ir::PortBinding {
+                    invocation: ("child", inst_idx, &CALL),
+                    argument: &CALL.args["data"],
+                    port_name: "data",
+                    port: None,
+                    parent_port: None,
+                },
                 threads,
                 id_width,
             })

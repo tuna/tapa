@@ -8,10 +8,11 @@
 
 pub mod direct;
 
+use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort, PortBinding};
+use tapa_ir::task::{Invocation, TaskLevel};
+use tapa_ir::{MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::error::CodegenError;
@@ -67,18 +68,11 @@ pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<
 
 /// A child port bound to an mmap argument. An upper child's hmap
 /// presents one crossbar slave per channel.
-#[derive(Debug, Clone)]
-pub struct MMapSlave {
-    /// Child task name.
-    pub task: String,
-    /// Canonical name of the invocation owning this binding.
-    pub instance: String,
-    /// Binding kind determines whether FIFO-style async pins are allowed.
-    pub category: ArgCategory,
-    /// Child-side port name.
-    pub port: String,
-    /// A plain child mmap addresses the entire memory through one port.
-    pub channels: Option<u32>,
+#[derive(Debug, Clone, Copy)]
+pub struct MMapSlave<'g> {
+    pub binding: PortBinding<'g>,
+    /// First physical crossbar lane, assigned when sizing the parent.
+    pub first: u32,
     /// The 32-bit `S*_THREADS` parameter for this port. A leaf presents
     /// one thread, an upper child presents the aggregate of its slaves.
     pub threads: u32,
@@ -87,23 +81,37 @@ pub struct MMapSlave {
     pub id_width: u32,
 }
 
+impl MMapSlave<'_> {
+    /// A plain mmap uses one unindexed interface spanning the whole memory.
+    pub fn channels(&self) -> Option<u32> {
+        self.binding.port.and_then(|port| port.chan_count)
+    }
+}
+
+/// Direct routing uses logical names. Only emission selects physical bus aliases.
+pub type Connections<'g> = BTreeMap<&'g str, MMapConnection<'g>>;
+
 /// Aggregated M-AXI memory-mapped connection info for a single argument.
 #[derive(Debug, Clone)]
-pub struct MMapConnection {
-    /// Argument name.
-    pub arg_name: String,
+pub struct MMapConnection<'g> {
+    /// Logical argument until emission selects its physical bus base.
+    pub arg_name: Cow<'g, str>,
     /// Host element width and optional hmap channel shape.
     pub geometry: MemoryGeometry,
     /// Physical M-AXI data width. HLS may move several elements per beat.
     pub bus_width: u32,
-    ports: Vec<MMapSlave>,
-    slave_count: u32,
-    slave_id_width: u32,
-    id_width: u32,
-    total_threads: u64,
+    ports: Vec<MMapSlave<'g>>,
+    /// Physical lanes, including each channel of an upper child's hmap.
+    pub slave_count: u32,
+    /// Width shared by all slave wires.
+    pub slave_id_width: u32,
+    /// Parent-facing ID width, including routing bits.
+    pub id_width: u32,
+    /// Sum of the per-slave thread parameters across all lanes.
+    pub total_threads: u64,
 }
 
-impl MMapConnection {
+impl<'g> MMapConnection<'g> {
     /// Physical crossbar regions and logical hmap offsets share the same bus.
     /// The channel selector followed by its byte offset must fit without aliasing.
     pub(crate) fn axi_geometry(
@@ -127,10 +135,10 @@ impl MMapConnection {
 
     /// Size the crossbar once, before any enclosing task consumes its IDs.
     pub(crate) fn new(
-        arg_name: &str,
+        arg_name: &'g str,
         geometry: MemoryGeometry,
         bus_width: u32,
-        ports: Vec<MMapSlave>,
+        mut ports: Vec<MMapSlave<'g>>,
     ) -> Result<Self, CodegenError> {
         let invalid = |reason: &str| {
             CodegenError::InvalidMmapConnection(format!("{reason} for argument `{arg_name}`"))
@@ -143,11 +151,12 @@ impl MMapConnection {
         let mut slave_count = 0_u32;
         let mut slave_id_width = 1;
         let mut total_threads = 0;
-        for slave in &ports {
+        for slave in &mut ports {
+            slave.first = slave_count;
             if slave.threads == 0 {
                 return Err(invalid("M-AXI slave thread count is 0"));
             }
-            let count = lane_count(slave.channels);
+            let count = lane_count(slave.channels());
             slave_count = slave_count
                 .checked_add(count)
                 .ok_or_else(|| invalid("M-AXI slave count exceeds u32"))?;
@@ -166,13 +175,13 @@ impl MMapConnection {
                 "hmap argument `{arg_name}` is driven only by `{}.{}`, which \
                  internally shares the mmap ({total_threads} threads); \
                  this combination is not supported",
-                slave.task, slave.port
+                slave.binding.invocation.0, slave.binding.port_name
             )));
         }
         let id_width = id_width_for_slaves(slave_id_width, slave_count)
             .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
         Ok(Self {
-            arg_name: arg_name.to_owned(),
+            arg_name: Cow::Borrowed(arg_name),
             geometry,
             bus_width,
             ports,
@@ -188,88 +197,60 @@ impl MMapConnection {
         self.slave_count > 1 || self.geometry.is_hmap()
     }
 
-    /// Locate a child binding and its first physical lane in crossbar order.
-    /// Keep hmap channels lazy, even for large channel counts.
-    pub(crate) fn slave_bindings(
-        &self,
-    ) -> impl Iterator<Item = ((&str, &str), (&Self, &MMapSlave, usize))> {
-        let mut first = 0;
-        self.ports.iter().map(move |slave| {
-            let binding = (self, slave, first);
-            first += lane_count(slave.channels) as usize;
-            ((slave.instance.as_str(), slave.port.as_str()), binding)
-        })
+    /// Grouping `Task::arguments` by parent keeps the task, invocation
+    /// and port order within each bus, independently of emission order.
+    pub(crate) fn slave(&self, call: Invocation<'_>, port: &str) -> &MMapSlave<'g> {
+        let index = self
+            .ports
+            .binary_search_by_key(&(call.0, call.1, port), |slave| {
+                let (child, index, _) = slave.binding.invocation;
+                (child, index, slave.binding.port_name)
+            })
+            .expect("every memory argument has a planned slave");
+        &self.ports[index]
     }
 
     /// Expand hmap channels only when emitting wires, in child port order.
-    pub fn slaves(&self) -> impl Iterator<Item = (&MMapSlave, Option<u32>)> {
+    pub fn slaves(&self) -> impl Iterator<Item = (&MMapSlave<'g>, Option<u32>)> {
         self.ports.iter().flat_map(|slave| {
-            child_memory_channels(slave.channels).map(move |channel| (slave, channel))
+            child_memory_channels(slave.channels()).map(move |channel| (slave, channel))
         })
     }
 
     /// One bit per master/slave pair in each `M_CONNECT` mask.
     pub(crate) fn connect_bits(&self) -> u64 {
-        u64::from(self.slave_count) * u64::from(self.channel_count())
-    }
-
-    /// Parent-facing AXI ID width, including the routing bits.
-    #[must_use]
-    pub fn id_width(&self) -> u32 {
-        self.id_width
-    }
-
-    /// All slave wires carry the widest child ID.
-    pub fn slave_id_width(&self) -> u32 {
-        self.slave_id_width
-    }
-
-    /// Crossbar slave count, independent of each slave's thread count.
-    #[must_use]
-    pub fn slave_count(&self) -> u32 {
-        self.slave_count
-    }
-
-    /// Upstream channel count; a plain mmap behaves as one channel.
-    #[must_use]
-    pub fn channel_count(&self) -> u32 {
-        self.geometry.channel_count()
-    }
-
-    /// Sum of the per-slave thread parameters, before packing this
-    /// interface into one lane of its parent's crossbar.
-    #[must_use]
-    pub fn total_threads(&self) -> u64 {
-        self.total_threads
+        u64::from(self.slave_count) * u64::from(self.geometry.channel_count())
     }
 
     /// `axi_crossbar_{rd,wr}.v` slices 32 bits per slave. Larger counts
     /// have the same effect as the largest encodable one because
     /// `axi_crossbar_addr.v` limits active threads to `S_ACCEPT`.
     fn parent_threads(&self) -> u32 {
-        u32::try_from(self.total_threads()).unwrap_or(u32::MAX)
+        u32::try_from(self.total_threads).unwrap_or(u32::MAX)
     }
 }
 
-type MmapPlans<'g> = BTreeMap<&'g str, BTreeMap<String, MMapConnection>>;
+type MmapPlans<'g> = BTreeMap<&'g str, Connections<'g>>;
 /// Parent-facing ID width, outstanding threads and physical data width.
 type MmapSummary = (u32, u32, Option<u32>);
 
-impl crate::state::Interfaces<'_> {
+impl<'g> crate::state::Interfaces<'g> {
     /// Collect each upper task's child memory arguments by parent argument.
-    pub fn connections(
-        &self,
-        task_name: &str,
-    ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
-        self.plan_mmaps([task_name])?
+    pub fn connections(&self, task_name: &str) -> Result<Connections<'g>, CodegenError> {
+        let root = self
+            .graph
+            .tasks
+            .get_key_value(task_name)
+            .map(|(name, _)| name.as_str());
+        self.plan_mmaps(root)?
             .remove(task_name)
             .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))
     }
 
     /// Aggregate each task once from the original HLS interfaces, before
     /// generation replaces any of the upper modules.
-    pub(crate) fn plan_mmaps<'g>(
-        &'g self,
+    pub(crate) fn plan_mmaps(
+        &self,
         roots: impl IntoIterator<Item = &'g str>,
     ) -> Result<MmapPlans<'g>, CodegenError> {
         // A child's physical port and nested fanout are the same for
@@ -281,13 +262,13 @@ impl crate::state::Interfaces<'_> {
             })
     }
 
-    fn task_mmaps<'g>(
-        &'g self,
+    fn task_mmaps(
+        &self,
         task_name: &str,
         task: &'g tapa_ir::Task,
         done: &MmapPlans<'_>,
         summaries: &mut BTreeMap<(&'g str, &'g str), MmapSummary>,
-    ) -> Result<BTreeMap<String, MMapConnection>, CodegenError> {
+    ) -> Result<Connections<'g>, CodegenError> {
         let mut groups = BTreeMap::new();
 
         for raw @ (invocation, child_port_name, arg) in task.arguments() {
@@ -295,7 +276,7 @@ impl crate::state::Interfaces<'_> {
                 continue;
             };
             let binding = self.declarations.binding(task_name, raw);
-            let (child_task_name, index, instance) = invocation;
+            let child_task_name = invocation.0;
             let key = (child_task_name, child_port_name);
             let (child_id_width, child_threads, child_bus_width) = match summaries.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -315,11 +296,8 @@ impl crate::state::Interfaces<'_> {
                 )));
             }
             slaves.push(MMapSlave {
-                task: child_task_name.to_owned(),
-                instance: instance.canonical_name(child_task_name, index).into_owned(),
-                category: arg.cat,
-                port: child_port_name.to_owned(),
-                channels: binding.port.and_then(|port| port.chan_count),
+                binding,
+                first: 0,
                 threads: child_threads,
                 id_width: child_id_width,
             });
@@ -329,7 +307,7 @@ impl crate::state::Interfaces<'_> {
             .into_iter()
             .map(|(name, (geometry, width, slaves))| {
                 let conn = MMapConnection::new(name, geometry, width, slaves)?;
-                Ok((name.to_owned(), conn))
+                Ok((name, conn))
             })
             .collect()
     }
@@ -351,7 +329,7 @@ impl crate::state::Interfaces<'_> {
         let (nested_id_width, threads, mut bus_width) = upper
             .and_then(|connections| connections.get(child_port_name))
             .map_or((1, 1, None), |conn| {
-                (conn.id_width(), conn.parent_threads(), Some(conn.bus_width))
+                (conn.id_width, conn.parent_threads(), Some(conn.bus_width))
             });
         let Some(pins) = self.get(child_task_name) else {
             return Ok((nested_id_width, threads, bus_width));
@@ -442,18 +420,19 @@ mod tests {
         let port = hmap_port("elems", u32::MAX);
         let plan = |children: &[(&str, Value)]| {
             TopologyWithRtl::from(mmap_design(std::slice::from_ref(&port), children))
-                .interfaces()
-                .connections("top")
         };
-        let conns = plan(&[("wide", port.clone())]).unwrap();
+        let top = plan(&[("wide", port.clone())]);
+        let conns = top.interfaces().connections("top").unwrap();
         let conn = &conns["elems"];
-        assert_eq!(conn.slave_count(), u32::MAX);
-        assert_eq!(conn.total_threads(), u64::from(u32::MAX));
+        assert_eq!(conn.slave_count, u32::MAX);
+        assert_eq!(conn.total_threads, u64::from(u32::MAX));
         assert_eq!(conn.connect_bits(), u64::from(u32::MAX).pow(2));
         assert_eq!(conn.slaves().nth(1).unwrap().1, Some(1));
 
         check_mmap_error(
-            plan(&[("wide", port.clone()), ("other", mmap_port("data"))]),
+            plan(&[("wide", port.clone()), ("other", mmap_port("data"))])
+                .interfaces()
+                .connections("top"),
             &["slave count exceeds u32"],
         );
     }
@@ -466,6 +445,7 @@ mod tests {
             TopologyWithRtl::from(mmap_design(&[port], &[("leaf", mmap_port("data"))]))
                 .interfaces()
                 .connections("top")
+                .map(drop)
         };
         plan(1 << 31).unwrap();
         check_mmap_error(plan((1 << 31) + 1), &["65 address bits"]);
@@ -509,8 +489,7 @@ mod tests {
 
         let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
-            conns["elems"].id_width(),
-            2,
+            conns["elems"].id_width, 2,
             "parent-facing ID width must be at least as wide as the child AXI port"
         );
     }
@@ -533,7 +512,7 @@ mod tests {
     fn deeply_forwarded_memory_keeps_its_leaf_threads() {
         let state = nested_mmap(4096, 1);
         let connections = state.interfaces().connections(&state.design.top).unwrap();
-        assert_eq!(connections["elems"].total_threads(), 1);
+        assert_eq!(connections["elems"].total_threads, 1);
     }
 
     #[test]
@@ -541,11 +520,11 @@ mod tests {
         // The sum reaches 2^32 with only 32 distinct upper tasks.
         let state = nested_mmap(33, 2);
         let inner = state.interfaces().connections("layer32").unwrap();
-        assert_eq!(inner["elems"].total_threads(), 1_u64 << 32);
+        assert_eq!(inner["elems"].total_threads, 1_u64 << 32);
         assert_eq!(inner["elems"].ports[0].threads, 1_u32 << 31);
         let outer = state.interfaces().connections("layer33").unwrap();
         assert_eq!(outer["elems"].ports[0].threads, u32::MAX);
-        assert_eq!(outer["elems"].id_width(), 34);
+        assert_eq!(outer["elems"].id_width, 34);
     }
 
     #[test]
@@ -559,7 +538,7 @@ mod tests {
 
         let top_conns = state.interfaces().connections("top").unwrap();
         let conn = &top_conns["elems"];
-        assert_eq!(conn.slave_count(), 2, "two slave ports at top level");
+        assert_eq!(conn.slave_count, 2, "two slave ports at top level");
         // Task iteration is alphabetical: `leaf` (1 thread) then `mid`
         // (2 aggregated threads).
         let threads: Vec<u32> = conn.ports.iter().map(|s| s.threads).collect();
@@ -649,8 +628,7 @@ mod tests {
 
         let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
-            conns["elems"].id_width(),
-            2,
+            conns["elems"].id_width, 2,
             "parent-facing ID width should preserve nested child crossbar routing bits"
         );
     }
@@ -662,8 +640,7 @@ mod tests {
 
         let conns = state.interfaces().connections("top").unwrap();
         assert_eq!(
-            conns["elems"].id_width(),
-            3,
+            conns["elems"].id_width, 3,
             "parent crossbar should append routing bits to the widest child AXI ID"
         );
     }

@@ -154,6 +154,10 @@ Each call to `tapa_codegen::render_rtl` resolves physical pins once per
 original module. Temporary custom RTL shells take part in that render and
 leave the prepared HLS headers untouched. Use the shared
 `Interfaces` index for memory connections and direct AXI interfaces.
+`Interfaces::connections` borrows logical argument names and child port
+bindings from the graph. Each connection exposes `bus_width`, `id_width`,
+`slave_id_width`, `slave_count` and `total_threads`. Its
+`geometry.channel_count()` gives the number of master channels.
 HLS aliases match the Verilog identifier, so an escaped
 pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
@@ -407,9 +411,12 @@ the flattened top's FIFO declarations to constrain `q_0_Top` and
 `q_0_Top_fifo` separately. A saved floorplan alone identifies routed
 streams but lacks that distinction for co-located storage.
 
-Each parent memory lists its child ports in graph argument order.
-Wiring follows that order and checks each instance and port against
-the plan. An `hmap` port consumes consecutive crossbar lanes.
+Each parent memory assigns lanes in graph argument order while checking
+the crossbar size. An `hmap` port consumes consecutive lanes. Child wiring
+looks up the first lane by task definition, invocation index and formal
+port. Physical bus aliases and the order of RTL emission leave this
+assignment unchanged.
+
 Each crossbar slave, pipeline and raw `hmap` address has a private name.
 For example, a scalar `m_axi_mem_0_ARADDR_raw` cannot drive the crossbar's
 address before the base offset is added. An implicit master introduced

@@ -6,7 +6,9 @@
 use std::borrow::Borrow;
 
 pub use crate::state::mmap::direct::DirectMmapInterface;
-pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection, MMapSlave};
+#[cfg(test)]
+pub(crate) use crate::state::mmap::MMapSlave;
+pub(crate) use crate::state::mmap::{child_memory_channels, Connections, MMapConnection};
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::transforms::FlatProjection;

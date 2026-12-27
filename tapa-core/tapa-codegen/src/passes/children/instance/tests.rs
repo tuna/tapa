@@ -16,10 +16,12 @@ fn check_instance(
     required: &[&str],
     forbidden: &[&str],
 ) {
-    let args: BTreeMap<_, _> = bindings
+    use crate::fixture::{bound_tasks, hls, port};
+    let args = bindings
         .iter()
-        .map(|&(port, category, source)| (port.to_owned(), Arg::named(source.to_owned(), category)))
-        .collect();
+        .map(|&(name, category, source)| (port(category.as_str(), name, "data", 64), source));
+    let state = crate::rtl_state::TopologyWithRtl::from(hls(bound_tasks(child_name, [], args, 1)));
+    let connections = state.interfaces().connections("top").unwrap();
     let name = format!("{child_name}_0");
     let sig = InstanceSignals::new(&name, false);
     let parse = |text: &str| VerilogModule::parse(text).unwrap();
@@ -41,29 +43,17 @@ fn check_instance(
         ..WireNames::default()
     };
     let text = ChildInstance {
-        child_name,
+        call: state.design.tasks["top"].invocations().next().unwrap(),
         ports: ports.as_ref(),
+        parent: parent.as_ref(),
         sig: &sig,
-        args: &args,
+        wires: &wires,
+        connections: &connections,
+        pipelines: &HashMap::new(),
     }
     .build(
         &mut tapa_rtl::mutation::MutableModule::from_interface(parse("module parent(); endmodule"))
             .declarations(),
-        |port, parent| {
-            [ChildMmap {
-                parent,
-                wires: &wires,
-                interface: child_memory_interface(None, port, None),
-                prefix: m_axi::wire_prefix(parent),
-                data_width: 64,
-                shared_ids: None,
-            }]
-        },
-        |name| {
-            parent
-                .as_ref()
-                .map_or_else(|| StreamSource::Fifo(name), StreamSource::Forwarded)
-        },
         |_| false,
         (
             Expr::ident(HANDSHAKE_RST_N),

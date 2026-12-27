@@ -1,6 +1,6 @@
 //! Child instance connections and local control wiring.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, PortArg};
@@ -9,40 +9,39 @@ use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
 use tapa_rtl::signal::SignalKind::{Reg, Wire};
 
-use super::instance::{child_memory_lanes, ChildInstance, StreamSource};
+use super::instance::ChildInstance;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::{
     add_wire, controllers::GlobalController, passthrough, AxiPipeline, ControlSource, LocalControl,
     TaskControl, WireNames,
 };
-use crate::rtl_state::MMapConnection;
+use crate::rtl_state::Connections;
 use crate::state::Interfaces;
 
 /// Wire the child instances and finish the local FSM when present.
 pub fn connect(
     interfaces: &Interfaces<'_>,
     (task_name, wires): (&str, &WireNames),
-    connections: &BTreeMap<String, MMapConnection>,
+    connections: &Connections<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     mut control: TaskControl<'_>,
     pipelines: &[AxiPipeline<'_>],
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let ports = interfaces.get(task_name);
-    let source = ControlSource::Parent(ports);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
-    let memories: HashMap<_, _> = connections
-        .values()
-        .flat_map(MMapConnection::slave_bindings)
-        .collect();
-    for (ordinal, ((child_name, _, instance), name)) in wires.children.iter().enumerate() {
+    for (ordinal, (call, name)) in wires.children.iter().enumerate() {
+        let (child_name, _, instance) = *call;
         let local;
         let bind = |sig| ChildInstance {
-            child_name,
+            call: *call,
+            parent: ports,
             ports: interfaces.get(child_name),
             sig,
-            args: &instance.args,
+            wires,
+            connections,
+            pipelines: &pipelines,
         };
         let (inst, routed_reset) = match &mut control {
             TaskControl::Distributed(plan) => {
@@ -52,31 +51,13 @@ pub fn connect(
             TaskControl::Local(controller) => {
                 local = InstanceSignals::for_invocation(name, instance, (&wires.prefix, ordinal));
                 let inst = bind(&local);
-                controller.wire_child(parent.as_deref_mut(), &inst, source, interfaces)?;
+                controller.wire_child(parent.as_deref_mut(), &inst, interfaces)?;
                 (inst, None)
             }
         };
-        if let Some((parent, ports)) = parent.as_deref_mut().zip(ports) {
-            let source = |name: &str| {
-                if let Some(channel) = wires.streams.get(name) {
-                    StreamSource::Fifo(&channel.stream)
-                } else if wires.top {
-                    StreamSource::Kernel(ports)
-                } else {
-                    StreamSource::Forwarded(ports)
-                }
-            };
+        if let Some(parent) = parent.as_deref_mut() {
             let child = inst.build(
                 parent,
-                |port, wire| {
-                    child_memory_lanes(
-                        memories[&(name.as_ref(), port)],
-                        pipelines.get(wire).copied(),
-                        wires,
-                        inst.ports,
-                    )
-                },
-                source,
                 |port| views(child_name, port).is_some(),
                 instance_reset_exprs(routed_reset),
             )?;
@@ -109,7 +90,6 @@ impl LocalControl<'_> {
         &mut self,
         mut parent: Option<&mut Declarations<'_>>,
         inst: &ChildInstance<'_, '_>,
-        source: ControlSource<'_, '_>,
         interfaces: &Interfaces<'_>,
     ) -> Result<(), CodegenError> {
         let sig = inst.sig;
@@ -128,7 +108,8 @@ impl LocalControl<'_> {
         self.completions.extend(completion);
         // The output port carries the same range as its parent wire.
         // An unbounded reg marks that port as the one-cycle storage.
-        source.drive(interfaces, inst.child_name, sig, |output, driver, width| {
+        let source = ControlSource::Parent(inst.parent);
+        source.drive(interfaces, inst.call.0, sig, |output, driver, width| {
             let width = width.local();
             if let Some(module) = parent.as_deref_mut() {
                 module.add_signal(Signal::new(&output, Wire, width.clone()))?;

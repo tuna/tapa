@@ -32,7 +32,7 @@ use self::axi_pipeline::AxiPipeline;
 use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
-use crate::rtl_state::MMapConnection;
+use crate::rtl_state::{Connections, MMapConnection};
 use crate::state::{Interfaces, ModulePorts};
 
 type StreamBindings<'a> = BTreeMap<&'a str, FifoBindings<'a>>;
@@ -248,11 +248,11 @@ struct LocalControl<'a> {
 
 /// Instrument one upper task in emission order. Distributed control owns
 /// the handshake in place of a per-task FSM.
-pub fn instrument_task(
-    interfaces: &Interfaces<'_>,
+pub fn instrument_task<'g>(
+    interfaces: &'g Interfaces<'_>,
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
-    mut connections: BTreeMap<String, MMapConnection>,
+    mut connections: Connections<'g>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
@@ -273,11 +273,8 @@ pub fn instrument_task(
     let mut parent = None;
     let mut pins = if let Some(source) = source {
         // Only the physical bus base changes. Connections stay keyed by graph argument.
-        for conn in connections.values_mut() {
-            let bus = source.controls.memory(&conn.arg_name);
-            if bus != conn.arg_name {
-                conn.arg_name = bus.into_owned();
-            }
+        for (&name, conn) in &mut connections {
+            conn.arg_name = source.controls.memory(name);
         }
         let module = parent.insert(MutableModule::from_interface(source.module.clone()));
         let reset_n = distributed
