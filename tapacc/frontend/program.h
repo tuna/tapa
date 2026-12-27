@@ -14,6 +14,7 @@
 
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
+#include "llvm/ADT/STLExtras.h"
 
 #include "classify.h"
 #include "codegen/conventions.h"
@@ -117,18 +118,17 @@ struct NamedArg {
     return base;
   }
 };
-struct Arg {
-  const Port& formal;
-  std::variant<NamedArg, ConstantArg> source;
-};
+// An invalid operand leaves its slot empty in a partial graph.
+using Arg = std::variant<std::monostate, NamedArg, ConstantArg>;
 
-// Each replica keeps only its lane, global position and bindings.
-// The indexed invoke owns the common step and unexpanded name.
+// All replicas share the child's ordered formal ports. Both the lane
+// and the global position fit the checked 32-bit invocation space.
 struct Instance {
   const InvokeArguments& invoke;
-  int64_t lane;
-  uint32_t position;  // Ordinal in the parent, counting every replica.
+  const std::vector<Port>& ports;
+  uint32_t lane, position;
   std::vector<Arg> args;
+  auto Bindings() const { return llvm::zip(ports, args); }
   int64_t Step() const;  // join=0, detach=-1, sequential>=1
   std::optional<std::string> Name() const;
 };

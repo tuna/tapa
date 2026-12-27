@@ -588,10 +588,10 @@ void WarnHandleQuery(const clang::ASTContext& ctx, const clang::Expr* arg,
 
 // Bind a scalar after resolving its name or value. invoke takes Args&&...,
 // so Clang has not inserted a conversion to the child port's type.
-void BindScalar(const clang::ASTContext& ctx, Instance& instance,
-                const Port& param, clang::QualType type, const clang::Expr* arg,
-                const InvokeArguments::Binding& binding, NamedArg source,
-                bool parent_param) {
+Arg BindScalar(const clang::ASTContext& ctx, uint32_t lane, const Port& param,
+               clang::QualType type, const clang::Expr* arg,
+               const InvokeArguments::Binding& binding, NamedArg source,
+               bool parent_param) {
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   if (const auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
@@ -601,16 +601,16 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
               "port '%1' does not fit the task graph's "
               "64-bit constant form")
           << value->width << port;
-      return;
+      return {};
     }
     auto bits = value->bits;
     for (const auto& seq : value->sequences) {
-      const auto position = seq.first + instance.lane * seq.stride;
+      const auto position = seq.first + int64_t{lane} * seq.stride;
       if (position >= std::numeric_limits<int32_t>::max()) {
         ErrorAt(ctx, loc,
                 "tapa::seq overflows after task port '%0' in replica %1")
-            << port << instance.lane;
-        return;
+            << port << lane;
+        return {};
       }
       const auto next = ScalarType(ctx, type).Convert(
           llvm::APSInt::get(position), arg->getType());
@@ -618,8 +618,8 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
         ErrorAt(ctx, loc,
                 "shared invoke supplies different sequence values "
                 "for task port '%0' in replica %1")
-            << port << instance.lane;
-        return;
+            << port << lane;
+        return {};
       }
       bits = next;
     }
@@ -629,11 +629,10 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
               "for task port '%1'; pass a matching parent parameter "
               "or convert inside a leaf task")
           << type << port;
-      return;
+      return {};
     }
-    if (instance.lane == 0) WarnHandleQuery(ctx, arg, port);
-    instance.args.push_back(
-        {param, ConstantArg{*bits, static_cast<uint32_t>(value->width)}});
+    if (lane == 0) WarnHandleQuery(ctx, arg, port);
+    return ConstantArg{*bits, static_cast<uint32_t>(value->width)};
   } else if (arg->getType()->isFloatingType() && !parent_param) {
     ErrorAt(ctx, loc,
             "floating-point argument '%0' for task port '%1' must name "
@@ -651,21 +650,23 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
             "runtime scalar argument '%0' for task port '%1' must name "
             "a parent task parameter")
         << source.NameAt() << port;
-  } else {
-    instance.args.push_back({param, source});
-  }
+  } else
+    return source;
+  return {};
 }
 
 using Copies = llvm::SmallDenseMap<const InvokeArguments::Named*, uint64_t>;
-void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
-              clang::QualType type, const clang::Expr* arg, Copies& copies) {
+Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
+             clang::QualType type, const clang::Expr* arg, Copies& copies) {
   const auto& binding = instance.invoke.ports.at(endpoint.port.first);
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
   if (const auto* failure =
-          std::get_if<const InvokeArguments::Error*>(&binding))
-    return (*failure)->Report(uc.ctx, arg);
+          std::get_if<const InvokeArguments::Error*>(&binding)) {
+    (*failure)->Report(uc.ctx, arg);
+    return {};
+  }
   const auto* named = std::get_if<InvokeArguments::Named>(&binding);
   const auto* parent = named ? named->parameter() : nullptr;
   const auto kind = param.kind;
@@ -681,11 +682,11 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     ErrorAt(uc.ctx, loc,
             "empty channel array '%0' has no element for task port '%1'")
         << base << port;
-    return;
+    return {};
   }
   const bool direct = parent && !indexed;
   if (!stream && !IsMmapInterface(kind))
-    return BindScalar(uc.ctx, instance, param, type, arg, binding, bound,
+    return BindScalar(uc.ctx, instance.lane, param, type, arg, binding, bound,
                       direct);
   if (!stream && (!direct || (whole && !named->compatible))) {
     ErrorAt(uc.ctx, loc,
@@ -697,7 +698,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
                             uc.ctx.getPrintingPolicy()) +
                         "'"
                   : "");
-    return;
+    return {};
   }
   if (!named->compatible) {
     ErrorAt(uc.ctx, loc,
@@ -705,7 +706,7 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
             "'%3' of type %4")
         << (stream ? "stream" : "memory") << bound.NameAt() << arg->getType()
         << port << type;
-    return;
+    return {};
   }
   if (!stream) uc.MarkHandedOn(*parent, loc);
 
@@ -722,10 +723,10 @@ void BindPort(UpperTaskContext& uc, Instance& instance, Endpoint endpoint,
     for (uint32_t channel = 0; channel < param.channels; ++channel) {
       if (IsStreamArrayPort(kind)) endpoint.port.second = channel;
       uc.MarkEndpoint(bound, parent, endpoint, loc);
-      if (uc.HasFatalError()) return;
+      if (uc.HasFatalError()) return {};
     }
   }
-  instance.args.push_back({param, bound});
+  return bound;
 }
 
 // The owner has already checked the call against its indexed edge.
@@ -770,13 +771,15 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   auto& instances = uc.body.instances[&child];
   for (int64_t lane = 0; lane < count; ++lane) {
     const auto index = static_cast<uint32_t>(instances.size());
-    Instance& instance =
-        instances.emplace_back(Instance{args, lane, uc.position++, {}});
+    Instance& instance = instances.emplace_back(Instance{
+        args, child.ports, static_cast<uint32_t>(lane), uc.position++, {}});
     instance.args.reserve(args.ports.size());
     for (unsigned i = 0; i < args.ports.size(); ++i) {
-      BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), operands[i], copies);
+      auto value =
+          BindPort(uc, instance, {&child, index, {i, std::nullopt}},
+                   task_fn->getParamDecl(i)->getType(), operands[i], copies);
       if (uc.HasFatalError()) return;
+      instance.args.push_back(value);
     }
   }
 }

@@ -1053,16 +1053,16 @@ static void to_json(json& j, const Instance& inst) {
   j["position"] = inst.position;
   if (auto name = inst.Name()) j["name"] = std::move(*name);
   auto& args = j["args"] = json::object();
-  for (const auto& binding : inst.args) {
-    const auto& formal = binding.formal;
+  for (const auto& [formal, source] : inst.Bindings()) {
+    if (std::holds_alternative<std::monostate>(source)) continue;
     const auto* category = TapaKindCat(ChannelKind(formal.kind));
     for (uint32_t lane = 0; lane < formal.ArgumentCount(); ++lane) {
       auto& arg = args[formal.NameAt(lane)];
       arg["cat"] = category;
-      if (const auto* bits = std::get_if<ConstantArg>(&binding.source))
+      if (const auto* bits = std::get_if<ConstantArg>(&source))
         arg["arg"] = *bits;
       else
-        arg["arg"] = std::get<NamedArg>(binding.source).NameAt(lane);
+        arg["arg"] = std::get<NamedArg>(source).NameAt(lane);
     }
   }
 }
