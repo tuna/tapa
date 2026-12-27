@@ -266,6 +266,7 @@ impl AieSimDevice {
                 } else {
                     relay_output(&file, &queue, &port, &exited, stop)
                 }
+                .inspect_err(|_| stop.store(true, Ordering::Release))
             })?;
         }
         Ok(run)
@@ -300,7 +301,8 @@ impl AieSimDevice {
         loop {
             if let (false, State::Running(run)) = (wait, &mut self.state) {
                 let Some(status) = run.child.try_wait()? else {
-                    return Ok(false);
+                    // A failed relay can leave the simulator waiting for the host.
+                    return Ok(run.relays.stop.load(Ordering::Acquire));
                 };
                 run.exited.store(true, Ordering::Release);
                 // A consumer can share this coroutine worker. Let it drain
@@ -321,10 +323,20 @@ impl AieSimDevice {
     }
 
     fn reap(&mut self, mut run: Run) -> Result<()> {
+        let mut interrupted = false;
+        while !run.relays.threads.is_empty() && run.child.try_wait()?.is_none() {
+            if run.relays.stop.load(Ordering::Acquire) {
+                crate::terminate_simulator(&mut run.child, libc::SIGTERM)?;
+                interrupted = true;
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
         let status = run.child.wait()?;
         run.exited.store(true, Ordering::Release);
         self.state = State::Finished(crate::elapsed_ns(run.started));
-        let mut failure = (!status.success()).then(|| {
+        // Preserve the relay error when it caused the interruption.
+        let mut failure = (!interrupted && !status.success()).then(|| {
             run.relays.stop.store(true, Ordering::Release);
             FrtError::SimFailed(status)
         });

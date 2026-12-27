@@ -156,6 +156,22 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
     }
     device.finish().expect("finish drained launch");
 
+    // A bad output can prevent the software task from sending the next
+    // input. Report the relay error even while the simulator waits for it.
+    let broken = SIMULATOR.replace("seq 1 100", "echo 4294967296");
+    std::fs::write(&simulator, format!("{broken}exec sleep 60\n")).expect("bad word");
+    device.exec().expect("start");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !device.is_finished().expect("poll broken relay") {
+        assert!(
+            Instant::now() < deadline,
+            "still waiting for a failed relay"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let error = device.finish().expect_err("broken relay");
+    assert!(error.to_string().contains("4294967296"), "{error}");
+
     // This time interrupt an active simulator with its relay blocked.
     std::fs::write(&simulator, format!("{SIMULATOR}exec sleep 60\n")).expect("hold simulator");
     let pid = start(&mut *device);
