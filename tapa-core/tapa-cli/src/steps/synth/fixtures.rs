@@ -150,22 +150,22 @@ pub fn stub_module(name: &str) -> String {
     )
 }
 
-/// A per-task HLS report, optionally including FF and BRAM counts.
-pub fn csynth_xml(top: &str, estimate: &str, counts: Option<(u32, u32)>) -> String {
-    let area = counts.map_or_else(String::new, |(ff, bram)| {
-        format!(
-            "<AreaEstimates><Resources>\
-             <BRAM_18K>{bram}</BRAM_18K><FF>{ff}</FF><LUT>0</LUT>\
-             </Resources></AreaEstimates>\n"
-        )
-    });
+pub fn csynth_xml(
+    top: &str,
+    part: &str,
+    target: &str,
+    estimate: &str,
+    (ff, bram): (u32, u32),
+) -> String {
     format!(
         "<?xml version=\"1.0\"?>\n<profile>\n\
          <UserAssignments><TopModelName>{top}</TopModelName>\
-         <Part>xcvu37p</Part><TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments>\n\
+         <Part>{part}</Part><TargetClockPeriod>{target}</TargetClockPeriod></UserAssignments>\n\
          <PerformanceEstimates><SummaryOfTimingAnalysis>\
          <EstimatedClockPeriod>{estimate}</EstimatedClockPeriod>\
          </SummaryOfTimingAnalysis></PerformanceEstimates>\n\
-         {area}</profile>\n"
+         <AreaEstimates><Resources>\
+         <BRAM_18K>{bram}</BRAM_18K><FF>{ff}</FF><LUT>0</LUT>\
+         </Resources></AreaEstimates>\n</profile>\n"
     )
 }

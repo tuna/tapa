@@ -250,58 +250,18 @@ pub fn list_hdl_files(dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
 }
 
 fn apply_cached_report(task: &mut Task, job: &HlsJob) -> Result<()> {
-    let csynth = find_and_parse_csynth(&job.reports_out_dir, &job.top_name)?;
-    if csynth.part != job.target_part
-        || !report_clock_matches(&csynth.target_clock_period_ns, job.clock_period)
-    {
-        return Err(CliError::Codegen(format!(
-            "cached HLS report for `{}` does not match requested part {} and clock {} ns",
-            job.top_name, job.target_part, job.clock_period,
-        )));
-    }
+    let xml = tapa_xilinx::csynth_report_path(&job.reports_out_dir, &job.top_name);
+    let bytes = fs::read(&xml).map_err(|error| {
+        CliError::Codegen(format!("cannot read cached csynth report `{xml}`: {error}"))
+    })?;
+    let csynth = job.parse_report(&bytes).map_err(|error| {
+        CliError::Codegen(format!(
+            "cannot parse cached csynth report `{xml}`: {error}"
+        ))
+    })?;
     // As for live results, reject an unreadable report tree.
     list_hdl_files(&job.reports_out_dir)?;
     apply_hls_report(task, &job.top_name, &csynth)
-}
-
-/// Whether a csynth report's `TargetClockPeriod` records the requested
-/// period. Vitis HLS writes it rounded to two decimals (a 3.333 ns request
-/// reads back as `3.33`, 3.336 ns as `3.34`), so the two agree when they are
-/// within half a unit of the report's last written digit.
-fn report_clock_matches(reported: &str, requested: ClockPeriod) -> bool {
-    let reported = reported.trim();
-    let Ok(period) = ClockPeriod::from_nanoseconds_str(reported) else {
-        return false;
-    };
-    let decimals = reported
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    let tolerance_ps = match decimals {
-        0 => 500,
-        1 => 50,
-        2 => 5,
-        _ => 0,
-    };
-    period.picoseconds().abs_diff(requested.picoseconds()) <= tolerance_ps
-}
-
-/// Reload and parse the task's top-level csynth report on an mtime-skip
-/// cache hit — the exact file the live HLS harvest parses, resolved by
-/// [`tapa_xilinx::csynth_report_path`].
-fn find_and_parse_csynth(reports_dir: &Utf8Path, task_name: &str) -> Result<CsynthReport> {
-    let report_xml = tapa_xilinx::csynth_report_path(reports_dir, task_name);
-    let bytes = fs::read(&report_xml).map_err(|e| {
-        CliError::Codegen(format!(
-            "cannot read cached csynth report `{}`: {e}",
-            report_xml.as_str(),
-        ))
-    })?;
-    tapa_xilinx::parse_csynth_xml(&bytes).map_err(|e| {
-        CliError::Codegen(format!(
-            "cannot parse cached csynth report `{}`: {e}",
-            report_xml.as_str()
-        ))
-    })
 }
 
 #[cfg(test)]
@@ -313,10 +273,14 @@ mod tests {
     use tapa_xilinx::{MockToolRunner, ToolOutput};
 
     use crate::steps::synth::device_resolve::resolve_device_info;
-    use crate::steps::synth::fixtures::{self, csynth_xml, parse_synth, set_mtime};
+    use crate::steps::synth::fixtures::{self, parse_synth, set_mtime};
 
     const SKIP: &str = "--skip-hls-based-on-mtime";
     const REQUIRE: &str = "--require-hls-cache";
+
+    fn csynth_xml(top: &str, estimate: &str, counts: (u32, u32)) -> String {
+        fixtures::csynth_xml(top, "xcvu37p", "3.33", estimate, counts)
+    }
 
     fn rewritten_leaf() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -334,19 +298,22 @@ mod tests {
         (args, device)
     }
 
-    fn run_leaf(work: &Path, runner: &MockToolRunner, flags: &[&str]) -> Result<TaskHdlInputs> {
+    fn run_leaf(
+        work: &Path,
+        runner: &MockToolRunner,
+        flags: &[&str],
+    ) -> Result<(Design, TaskHdlInputs)> {
         let (args, device) = leaf_options(flags);
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         run_hls_for_tasks(runner, work, design, &sources, &args, &device, &[])
-            .map(|(_, inputs)| inputs)
     }
 
     /// A cache lookup must not invoke the tools, even on a strict miss.
     #[track_caller]
     fn cache_only(work: &Path, flags: &[&str]) -> Result<TaskHdlInputs> {
         let runner = MockToolRunner::new();
-        let result = run_leaf(work, &runner, flags);
+        let result = run_leaf(work, &runner, flags).map(|(_, inputs)| inputs);
         assert!(
             runner.calls().is_empty(),
             "unexpected HLS run for {flags:?}"
@@ -377,7 +344,7 @@ mod tests {
     /// Seed a real cache entry through the same HLS harvest as a fresh run.
     fn seed_cache(work: &Path, clock: &str) {
         let runner = MockToolRunner::new();
-        queue_hls(work, &runner, csynth_xml("Add", "2.431", Some((1, 0))));
+        queue_hls(work, &runner, csynth_xml("Add", "2.431", (1, 0)));
         run_leaf(
             work,
             &runner,
@@ -589,7 +556,7 @@ mod tests {
         let design = leaf_design();
         let sources = fixtures::staged(work, &design);
         let runner = MockToolRunner::new();
-        let report = |estimate: &str| csynth_xml("Add", estimate, Some((1, 0)));
+        let report = |estimate: &str| csynth_xml("Add", estimate, (1, 0));
         let queue = |estimate| queue_hls(work, &runner, report(estimate));
         let options = |flags: &[&str]| {
             let (mut args, device) = leaf_options(flags);
@@ -724,34 +691,24 @@ mod tests {
         expect_rebuild(work);
     }
 
-    /// The mtime-skip reload must read the task's own `<task>_csynth.xml`,
-    /// not a sibling `<task>_Pipeline_*_csynth.xml` sub-module report that
-    /// also ends in `_csynth.xml` but reports only the sub-loop's area.
-    /// Picking the wrong one made the skip path disagree with a full HLS
-    /// run and broke `.xo` reproducibility.
     #[test]
-    fn reload_prefers_task_report_over_submodule_report() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let reports = crate::util::utf8(tmp.path().join("report"));
-        fs::create_dir_all(&reports).unwrap();
-        // The smaller submodule area must never replace the task's own.
-        for (name, area) in [
-            ("Mmap2Stream_Pipeline_VITIS_LOOP_27_1", (102, 0)),
-            ("Mmap2Stream", (843, 1)),
-        ] {
-            fs::write(
-                reports.join(format!("{name}_csynth.xml")),
-                csynth_xml(name, "2.431", Some(area)),
-            )
-            .unwrap();
-        }
+    fn reload_requires_the_task_report_even_with_submodule_reports() {
+        let tmp = rewritten_leaf();
+        let work = tmp.path();
+        seed_cache(work, "3.33");
+        let reports = work.join("hls/Add/report");
+        let primary = reports.join("Add_csynth.xml");
+        let name = "Add_Pipeline_VITIS_LOOP_27_1";
+        let nested = reports.join(format!("{name}_csynth.xml"));
+        fs::write(&primary, csynth_xml("Add", "2.431", (843, 1))).unwrap();
+        fs::write(&nested, csynth_xml(name, "2.431", (102, 0))).unwrap();
 
-        let report = find_and_parse_csynth(&reports, "Mmap2Stream").expect("reload task report");
-        assert_eq!(report.top, "Mmap2Stream", "must load the task top report");
-        assert_eq!(
-            report.area.ff, 843,
-            "must read the task's own area, not the sub-loop's",
-        );
-        assert_eq!(report.area.bram_18k, 1);
+        let (design, _) = run_leaf(work, &MockToolRunner::new(), &[SKIP, REQUIRE]).unwrap();
+        let area = design.tasks["Add"].self_area.unwrap();
+        assert_eq!((area.ff, area.bram_18k), (843, 1));
+
+        fs::copy(nested, primary).unwrap();
+        let error = cache_only(work, &[SKIP, REQUIRE]).expect_err("wrong top under the right name");
+        assert!(error.to_string().contains(name), "{error}");
     }
 }

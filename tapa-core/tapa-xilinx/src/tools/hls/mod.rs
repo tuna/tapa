@@ -43,7 +43,43 @@ pub struct HlsJob {
     pub other_configs: String,
 }
 
+// Vitis rounds the target to two decimal places (3.333 ns becomes
+// 3.33 ns). Allow half a unit at the precision the report actually uses.
+fn report_clock_matches(reported: &str, requested: ClockPeriod) -> bool {
+    let Ok(period) = ClockPeriod::from_nanoseconds_str(reported) else {
+        return false;
+    };
+    let (digits, exponent) = reported.split_once(['e', 'E']).unwrap_or((reported, "0"));
+    let decimals = digits
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+        .saturating_sub_signed(exponent.parse().unwrap_or_default());
+    let tolerance_ps = [500, 50, 5].get(decimals).copied().unwrap_or_default();
+    period.picoseconds().abs_diff(requested.picoseconds()) <= tolerance_ps
+}
+
 impl HlsJob {
+    /// Read the metrics only from the requested synthesis. A matching
+    /// filename alone cannot distinguish a misfiled submodule report.
+    pub fn parse_report(&self, bytes: &[u8]) -> Result<CsynthReport> {
+        let report = parse_csynth_xml(bytes)?;
+        if report.top != self.top_name {
+            return Err(XilinxError::HlsReportParse(format!(
+                "reported top `{}` does not match requested task `{}`",
+                report.top, self.top_name
+            )));
+        }
+        if !report.part.eq_ignore_ascii_case(&self.target_part)
+            || !report_clock_matches(&report.target_clock_period_ns, self.clock_period)
+        {
+            return Err(XilinxError::HlsReportParse(format!(
+                "HLS report for `{}` does not match requested part {} and clock {} ns (found {} and {} ns)",
+                self.top_name, self.target_part, self.clock_period, report.part, report.target_clock_period_ns
+            )));
+        }
+        Ok(report)
+    }
+
     /// Exact synthesis inputs other than source contents (checked by mtime).
     /// Include the rendered script so changes to built-in Tcl also invalidate
     /// cached output. Debug escaping keeps paths and flag boundaries distinct.
@@ -157,7 +193,7 @@ fn harvest_and_stage(
     let xml = csynth_report_path(&reports, &job.top_name);
     let bytes = fs_err::read(&xml)
         .map_err(|_| XilinxError::HlsReportParse(format!("missing csynth.xml at {xml}")))?;
-    let csynth = parse_csynth_xml(&bytes)?;
+    let csynth = job.parse_report(&bytes)?;
     drop(bytes);
     if !has_verilog(&hdl)? {
         return Err(XilinxError::ToolFailure {
@@ -374,7 +410,7 @@ mod tests {
         fs_err::create_dir_all(syn.join("verilog")).unwrap();
         fs_err::write(syn.join("verilog/k.v"), "module k; endmodule\n").unwrap();
         let xml = format!(
-            "<profile><UserAssignments><TopModelName>k</TopModelName><Part>xcu250</Part>\
+            "<profile><UserAssignments><TopModelName>k</TopModelName><Part>xcu250-figd2104-2L-e</Part>\
              <TargetClockPeriod>3.33</TargetClockPeriod></UserAssignments>\
              <PerformanceEstimates><SummaryOfTimingAnalysis>\
              <EstimatedClockPeriod>2.0</EstimatedClockPeriod></SummaryOfTimingAnalysis>\
@@ -446,6 +482,15 @@ mod tests {
         assert!(!job.hdl_out_dir.join("obsolete.v").exists());
         assert!(!job.reports_out_dir.join("obsolete.rpt").exists());
 
+        let original = fs_err::read_to_string(&report).unwrap();
+        for (from, to) in [("xcu250", "xcu280"), ("3.33", "330e-2")] {
+            fs_err::write(&report, original.replace(from, to)).unwrap();
+            harvest_and_stage(&job, &stage, ToolOutput::default()).expect_err("foreign report");
+            assert_eq!(
+                fs_err::read_to_string(&output.report_paths[0]).unwrap(),
+                original
+            );
+        }
         fs_err::remove_file(&report).unwrap();
         harvest_and_stage(&job, &stage, ToolOutput::default())
             .expect_err("the previous report must not certify a new incomplete project");

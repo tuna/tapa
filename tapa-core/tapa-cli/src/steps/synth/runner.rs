@@ -277,7 +277,6 @@ mod tests {
     use super::*;
 
     use std::path::Path;
-    use std::sync::Mutex;
 
     use clap::Parser;
 
@@ -555,9 +554,8 @@ mod tests {
             "--skip-aie",
             "--keep-hls-work-dir",
         ]);
-        let runner = StubHls(Mutex::new(vec!["Top"]));
         let ctx = ctx_at(work);
-        let prior = run_native(&rings, &ctx, &runner, state).expect("ring synthesis");
+        let prior = run_native(&rings, &ctx, &StubHls, state).expect("ring synthesis");
         assert!(prior.graph.tasks["Top"].clock_period.is_some());
 
         // A template from an older analysis may still be in the work directory.
@@ -717,36 +715,29 @@ mod tests {
         }
     }
 
-    /// `ToolRunner` stub that pre-stages a well-formed
-    /// `project/<top>/syn/{report,verilog}` tree under `cwd` so
-    /// `tapa_xilinx::run_hls`'s harvester succeeds.
-    struct StubHls(Mutex<Vec<&'static str>>);
+    struct StubHls;
 
     impl ToolRunner for StubHls {
         fn run(&self, inv: &ToolInvocation) -> tapa_xilinx::Result<ToolOutput> {
             let cwd = inv.cwd.as_ref().expect("HLS sets cwd");
-            // Jobs can arrive in either order. Match each source basename
-            // to a queued top, falling back to queue order without a source.
-            let top = {
-                let mut queued = self.0.lock().expect("poisoned");
-                let source = inv.env.get("TAPA_KERNEL_PATH_0").map(ToString::to_string);
-                let name = source
-                    .as_deref()
-                    .and_then(|path| camino::Utf8Path::new(path).file_stem());
-                let index = name.map_or(0, |name| {
-                    queued.iter().position(|&top| top == name).unwrap_or_else(|| {
-                        panic!("StubHls: no response queued for inferred top `{name}`; queued tops: {queued:?}")
-                    })
-                });
-                assert!(!queued.is_empty(), "StubHls: no response queued");
-                queued.remove(index)
+            let tcl = fs_err::read_to_string(&inv.local_args()[1])?;
+            let value = |prefix| {
+                tcl.lines()
+                    .find_map(|line| line.strip_prefix(prefix))
+                    .and_then(|tail| tail.split_whitespace().next())
+                    .expect("HLS setting")
             };
+            let top = value("set_top ");
+            let source = inv.env["TAPA_KERNEL_PATH_0"].to_string();
+            assert_eq!(camino::Utf8Path::new(&source).file_stem(), Some(top));
+            let part = value("set_part ");
+            let target = value("create_clock -period ");
             let syn = cwd.join("project").join(top).join("syn");
             fs_err::create_dir_all(syn.join("report")).expect("mkdir report");
             fs_err::create_dir_all(syn.join("verilog")).expect("mkdir verilog");
             fs_err::write(
                 syn.join("report").join(format!("{top}_csynth.xml")),
-                fixtures::csynth_xml(top, "1.0", Some((7, 1))),
+                fixtures::csynth_xml(top, part, target, "1.0", (7, 1)),
             )
             .expect("csynth.xml");
             fs_err::write(
@@ -756,26 +747,6 @@ mod tests {
             .expect("write v");
             Ok(ToolOutput::default())
         }
-    }
-
-    /// Parallel HLS dispatch routes each invocation by the cpp basename in
-    /// `TAPA_KERNEL_PATH_0`; an inferred top with no queued response is a
-    /// stub-authoring bug and must panic loudly, naming both the inferred
-    /// top and the queued tops.
-    #[test]
-    #[should_panic(
-        expected = "StubHls: no response queued for inferred top `Mul`; queued tops: [\"Add\"]"
-    )]
-    fn stub_hls_panics_when_inferred_top_has_no_queued_response() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runner = StubHls(Mutex::new(vec!["Add"]));
-        let mut inv = ToolInvocation::new("vitis_hls");
-        inv.cwd = Some(
-            camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8 work dir"),
-        );
-        inv.env
-            .insert("TAPA_KERNEL_PATH_0".into(), "/kernels/Mul.cpp".into());
-        drop(runner.run(&inv));
     }
 
     #[test]
@@ -824,16 +795,14 @@ mod tests {
         let platform = versal_platform(work, "shell");
         let mut graph = fixtures::vadd_design();
         graph.target = Target::XilinxVitis;
-        let names = vec!["Add", "VecAdd"];
-        fixtures::write_sources(work, &names);
-        let runner = StubHls(Mutex::new(names));
+        fixtures::write_sources(work, &["Add", "VecAdd"]);
         let args = parse_synth(&[
             "--platform",
             platform.to_str().unwrap(),
             "--part-num",
             "xcvu37p",
         ]);
-        let state = run_native(&args, &ctx_at(work), &runner, WorkState::new(graph)).unwrap();
+        let state = run_native(&args, &ctx_at(work), &StubHls, WorkState::new(graph)).unwrap();
         assert_eq!(state.flow.part_num.as_deref(), Some("xcvu37p"));
         assert_eq!(work_io::load(work).unwrap().flow.versal, Some(true));
     }
@@ -853,9 +822,7 @@ mod tests {
         });
         work_io::store(work, &state).expect("store state");
 
-        let names = vec!["Add", "VecAdd"];
-        fixtures::write_sources(work, &names);
-        let runner = StubHls(Mutex::new(names));
+        fixtures::write_sources(work, &["Add", "VecAdd"]);
         let ctx = ctx_at(work);
         let args = parse_synth(&[
             "--part-num",
@@ -863,7 +830,7 @@ mod tests {
             "--clock-period",
             "3.33",
         ]);
-        synthesize(&args, &ctx, &runner).expect("native synth must succeed end-to-end");
+        synthesize(&args, &ctx, &StubHls).expect("native synth must succeed end-to-end");
 
         for path in [
             "tapa.json",

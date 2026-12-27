@@ -164,11 +164,16 @@ This stage can run on a remote host via `--remote-host`.
 | `-j N` / `--jobs N` | Number of parallel HLS and post-synthesis jobs (default: the host's available parallelism). |
 | `--enable-synth-util` | Measure area with out-of-context Vivado synthesis once per distinct child task of the emitted top. With `--flatten-hierarchy`, this uses the flattened hierarchy. TAPA reuses a task's report under `report/` only when the part, generated RTL and sources are unchanged and the report matches its recorded digest. If the report cannot be parsed, synthesis fails and the next run rebuilds that report. |
 | `--keep-hls-work-dir` | Keep each task's Vitis HLS project under `hls/<task>/project` for debugging. Retries share this directory. A fresh HLS run clears it first and stops if cleanup fails. |
-| `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. A cached report with an invalid achieved clock period triggers a new HLS run. Output from versions without recorded settings must be regenerated. |
+| `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. A cached report with an invalid achieved clock period or a mismatched task, part or target clock triggers a new HLS run. Output from versions without recorded settings must be regenerated. |
 | `--require-hls-cache` | With `--skip-hls-based-on-mtime`, fail on a cache miss or an unusable or incompatible cached csynth report instead of running HLS. |
-| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output and reports matching the requested part and clock; fails rather than running HLS. Clears prior HLS cache settings for each fixture so normal cache reuse requires fresh synthesis. Conflicts with `--skip-hls-based-on-mtime`. |
+| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output and reports matching the requested task, part and clock; fails rather than running HLS. Clears prior HLS cache settings for each fixture so normal cache reuse requires fresh synthesis. Conflicts with `--skip-hls-based-on-mtime`. |
 | `--other-hls-configs TCL` | Extra Tcl appended verbatim to every generated HLS script. |
 | `--override-report-schema-version VERSION` | Stamp `report.json` and `report.yaml` with this schema version instead of the built-in one. For testing report consumers. |
+
+TAPA checks each fresh or cached HLS report against the requested task,
+part and clock period before using its metrics. Part names are compared
+case-insensitively. The target period may be rounded to the precision
+shown in the report.
 
 A successful synthesis replaces the generated `rtl/` and `template/` trees
 and each regenerated task's HLS reports and Verilog. Outputs from removed
