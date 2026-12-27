@@ -309,20 +309,29 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
         &json!({"out_q": {"arg": "out_q", "cat": "ostream"}}),
         json!({}),
     );
-    let prog = hls(tasks);
     let top = module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)])
         .replace("endmodule", r"reg \ap_idle ; endmodule");
-    let manifest = run_manifest(
-        prog,
-        &[
-            &top,
-            &module_src("child", &[&stream_output("out_q", 31, WritePin::Wire)]),
-        ],
-    );
+    let child = module_src("child", &[&stream_output("out_q", 31, WritePin::Wire)]);
+    let modules = [top.as_str(), child.as_str()];
+    let manifest = run_manifest(hls(tasks.clone()), &modules);
 
     rtl_file(&manifest, "top.v")
         .assert_contains(&["output wire out_q_write", r"wire \ap_idle ;"])
         .assert_excludes(&["output reg out_q_write"]);
+
+    // Either declaration is enough to disprove a reversed binding, even
+    // when the other endpoint relies on the RTL header.
+    for missing in 0..tasks.len() {
+        let mut partial = tasks.clone();
+        partial[missing].1["ports"] = json!([]);
+        run_manifest(hls(partial.clone()), &modules);
+        partial[0].1["tasks"]["child"][0]["args"]["out_q"]["cat"] = "istream".into();
+        reject(
+            &prepare(hls(partial), &modules),
+            None,
+            &["`istream` argument cannot bind the `ostream`", "out_q"],
+        );
+    }
 }
 
 #[test]
@@ -1445,7 +1454,7 @@ fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     let (valid, plan) = distributed_control_state();
     let mut stream = valid.clone();
     stream.design.tasks.get_mut("worker").unwrap().ports[0].cat = tapa_ir::ArgCategory::Istream;
-    let mismatch = "a scalar argument cannot bind the `istream` port `worker.count`";
+    let mismatch = "a `scalar` argument cannot bind the `istream` port `worker.count`";
     reject(&stream, Some(&plan), &[mismatch]);
     reject(&stream, None, &[mismatch]);
 

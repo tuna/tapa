@@ -628,7 +628,7 @@ impl TaskGraph {
                 };
                 if ports.is_array(child, formal, binding.port) || arg.name().is_some_and(forwarded)
                 {
-                    binding.validate(name, fifo, &ports)?;
+                    binding.validate(name, fifo, &ports, true)?;
                 }
                 Ok(None)
             })?;
@@ -765,7 +765,20 @@ fn bound_lanes(port: &Port, edges: &[ForwardedPort<'_>]) -> Option<Vec<u32>> {
     Some(used)
 }
 
-impl PortDeclarations<'_> {
+impl<'g> PortDeclarations<'g> {
+    /// Check the logical declarations available before connecting RTL pins.
+    /// A partial graph can leave a port to be inferred from its module.
+    ///
+    /// # Errors
+    /// Reports a binding that conflicts with a declared interface.
+    pub fn check_connections(&self, owner: &str, task: &'g Task) -> Result<(), ParseError> {
+        for binding in self.bindings(owner, task) {
+            let fifo = binding.argument.name().and_then(|key| task.fifos.get(key));
+            binding.validate(owner, fifo, self, false)?;
+        }
+        Ok(())
+    }
+
     /// A failed lookup can still designate an array lane outside its bounds.
     /// Exact declarations, including names with brackets, take precedence.
     fn is_array(&self, task: &str, name: &str, resolved: Option<&Port>) -> bool {
@@ -810,14 +823,15 @@ impl Port {
 }
 
 impl<'g> PortBinding<'g> {
-    /// Return the checked child declaration and any FIFO in the parent.
-    /// A forwarded port and its FIFO can both carry information.
-    pub(crate) fn validate(
+    /// Check both ends of a binding. Only a partial RTL graph can omit
+    /// declarations. A forwarded port and its FIFO can both carry information.
+    fn validate(
         self,
         owner: &str,
         fifo: Option<&InterconnectDefinition>,
         ports: &PortDeclarations<'g>,
-    ) -> Result<&'g Port, ParseError> {
+        require_ports: bool,
+    ) -> Result<(), ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
             path: format!("tasks.{owner}.tasks.{child}.args.{name}"),
@@ -825,48 +839,55 @@ impl<'g> PortBinding<'g> {
         };
         let bound = match &arg.arg {
             ArgSource::Name(name) => name,
-            ArgSource::Literal(value) => return self.constant_port(value).map_err(schema),
+            ArgSource::Literal(value) => {
+                return self.constant_port(value, require_ports).map_err(schema)
+            }
         };
         let error = |problem| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
-        let port = self
-            .port
-            .ok_or_else(|| error(format!("`{child}` declares no port `{name}`")))?;
         let kind = arg.cat.as_str();
-        let hmap = port.cat == ArgCategory::Mmap && port.chan_count.is_some();
         let shape = |p: &Port| (p.width, p.chan_count, p.chan_size);
-        let problem = match (self.parent_port, fifo) {
-            _ if port.stream_channels().is_some() && port.name == name => {
+        let problem = match (self.port, self.parent_port, fifo) {
+            (None, ..) if require_ports => format!("`{child}` declares no port `{name}`"),
+            (Some(port), ..) if port.stream_channels().is_some() && port.name == name => {
                 format!("stream array `{child}.{name}` requires an explicit lane index")
             }
-            (Some(parent), _)
+            (_, Some(parent), _)
                 if parent.stream_channels().is_some()
                     && parent.name == *bound
                     && fifo.is_none_or(|f| f.depth.is_none()) =>
             {
                 format!("stream array `{owner}.{bound}` requires an explicit lane index")
             }
-            _ if !arg.cat.matches_child_port(port.cat) => format!(
+            (Some(port), ..) if !arg.cat.matches_child_port(port.cat) => format!(
                 "a `{kind}` argument cannot bind the `{}` port `{child}.{}`",
                 port.cat.as_str(),
                 port.name
             ),
-            (Some(parent), _) if !arg.cat.matches_parent_port(parent.cat) => format!(
+            (_, Some(parent), _) if !arg.cat.matches_parent_port(parent.cat) => format!(
                 "a `{kind}` argument cannot bind the `{}` parent port `{owner}.{bound}`",
                 parent.cat.as_str()
             ),
             // A named scalar forwards its bits. Only literals are converted
             // to the child's width by the frontend.
-            (Some(parent), _) if port.cat.is_scalar() && port.width != parent.width => format!(
-                "the scalar port `{child}.{name}` is {} bits wide, \
-                 but the parent scalar port `{owner}.{bound}` is {} bits wide",
-                port.width, parent.width
-            ),
-            (Some(parent), _) if hmap && shape(parent) != shape(port) => format!(
-                "the hmap port `{child}.{}` takes an hmap of its own \
-                 shape, which `{owner}.{bound}` is not",
-                port.name
-            ),
-            (Some(parent), _) if port.width != parent.width => {
+            (Some(port), Some(parent), _) if port.cat.is_scalar() && port.width != parent.width => {
+                format!(
+                    "the scalar port `{child}.{name}` is {} bits wide, \
+                     but the parent scalar port `{owner}.{bound}` is {} bits wide",
+                    port.width, parent.width
+                )
+            }
+            (Some(port), Some(parent), _)
+                if port.cat == ArgCategory::Mmap
+                    && port.chan_count.is_some()
+                    && shape(parent) != shape(port) =>
+            {
+                format!(
+                    "the hmap port `{child}.{}` takes an hmap of its own \
+                     shape, which `{owner}.{bound}` is not",
+                    port.name
+                )
+            }
+            (Some(port), Some(parent), _) if port.width != parent.width => {
                 let kind = if port.cat.is_stream() {
                     "stream"
                 } else {
@@ -878,11 +899,13 @@ impl<'g> PortBinding<'g> {
                     port.width, parent.width
                 )
             }
-            (None, None) => format!("`{owner}` declares no port or FIFO `{bound}`"),
-            (None, _) if !arg.cat.is_stream() => {
+            (_, None, None) if require_ports => {
+                format!("`{owner}` declares no port or FIFO `{bound}`")
+            }
+            (_, None, Some(_)) if !arg.cat.is_stream() => {
                 format!("a `{kind}` argument cannot bind the FIFO `{owner}.{bound}`")
             }
-            (None, Some(fifo)) if arg.cat.is_frames() && fifo.depth.is_none() => {
+            (_, None, Some(fifo)) if arg.cat.is_frames() && fifo.depth.is_none() => {
                 return Err(ParseError::FrameChannel {
                     task: owner.to_owned(),
                     stream: bound.to_owned(),
@@ -892,16 +915,16 @@ impl<'g> PortBinding<'g> {
                     ),
                 });
             }
-            (None, Some(fifo)) if fifo.depth.is_none() && ports.is_array(owner, bound, None) => {
+            (_, None, Some(fifo)) if fifo.depth.is_none() && ports.is_array(owner, bound, None) => {
                 format!("`{owner}` declares no stream lane `{bound}`")
             }
-            _ => return Ok(port),
+            _ => return Ok(()),
         };
         Err(error(problem))
     }
 
     // A constant always names a scalar declaration exactly.
-    fn constant_port(self, value: &WireValue) -> Result<&'g Port, String> {
+    fn constant_port(self, value: &WireValue, require_ports: bool) -> Result<(), String> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let kind = arg.cat.as_str();
         let problem = match self.port.filter(|p| p.name == name) {
@@ -911,6 +934,7 @@ impl<'g> PortBinding<'g> {
             _ if !arg.cat.is_scalar() => format!(
                 "constant {value} bound to a `{kind}` port; only scalar ports take constants"
             ),
+            None if !require_ports && self.port.is_none() => return Ok(()),
             None => format!("constant {value} has no declared child port `{child}.{name}`"),
             Some(port) if !port.cat.is_scalar() => format!(
                 "constant {value} bound to a declared `{}` port; only scalar \
@@ -922,7 +946,7 @@ impl<'g> PortBinding<'g> {
                  `{child}.{name}` is {} bits wide",
                 value.width, port.width
             ),
-            Some(port) => return Ok(port),
+            Some(_) => return Ok(()),
         };
         Err(problem)
     }
@@ -980,8 +1004,8 @@ impl Task {
                 Some(_) => child_frames(child)?.get(name).copied(),
                 None => None,
             };
-            let port = binding.validate(task, fifo, ports)?;
-            let Some(stream) = source else {
+            binding.validate(task, fifo, ports, true)?;
+            let (Some(stream), Some(port)) = (source, binding.port) else {
                 return Ok(None);
             };
             let depth = fifo.and_then(|f| f.depth);

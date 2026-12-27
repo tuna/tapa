@@ -69,24 +69,7 @@ fn plan_children<'a>(
         }
     }
 
-    // A local controller can use the RTL header when declarations are
-    // absent. A present declaration must agree before any module is edited.
-    for ((child, _, _), name, _) in task.arguments().filter(|(_, _, arg)| arg.cat.is_scalar()) {
-        if let Some(port) = interfaces
-            .declarations
-            .port(child, name)
-            .filter(|p| !p.cat.is_scalar())
-        {
-            return Err(tapa_ir::ParseError::Schema {
-                path: format!("tasks.{task_name}.tasks.{child}.args.{name}"),
-                message: format!(
-                    "a scalar argument cannot bind the `{}` port `{child}.{name}`",
-                    port.cat.as_str()
-                ),
-            }
-            .into());
-        }
-    }
+    interfaces.declarations.check_connections(task_name, task)?;
 
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in projection.occurrences.iter().skip(1) {
