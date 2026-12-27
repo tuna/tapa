@@ -190,24 +190,6 @@ pub struct CsynthReport {
     pub area: Area,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UtilizationReport {
-    pub device: String,
-    pub instance: String,
-    pub metrics: HashMap<String, String>,
-    pub children: Vec<Self>,
-}
-
-impl Drop for UtilizationReport {
-    fn drop(&mut self) {
-        // Deep designs must also fit the thread stack when releasing the report.
-        let mut pending = std::mem::take(&mut self.children);
-        while let Some(mut node) = pending.pop() {
-            pending.append(&mut node.children);
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct CsynthXml {
@@ -346,19 +328,61 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
     })
 }
 
-/// Parse a Vivado hierarchical utilization `.rpt`.
-pub fn parse_utilization_rpt(text: &str) -> Result<UtilizationReport> {
-    parse_utilization(text, true)
+/// One instance in Vivado's hierarchy. Its parent is the nearest preceding
+/// instance with a smaller indentation depth.
+#[derive(Clone, Copy, Debug)]
+pub struct UtilizationRow<'a> {
+    pub device: &'a str,
+    pub depth: usize,
+    header: &'a str,
+    cells: &'a str,
 }
 
-/// Validate the full report and return only the top instance and its totals.
-pub fn parse_utilization_root(text: &str) -> Result<UtilizationReport> {
-    parse_utilization(text, false)
+impl<'a> UtilizationRow<'a> {
+    pub fn instance(&self) -> &'a str {
+        self.cells.split('|').next().unwrap_or_default().trim()
+    }
+
+    /// Repeated metrics use the last cell.
+    pub fn metrics(&self) -> HashMap<&'a str, &'a str> {
+        self.header
+            .split('|')
+            .zip(self.cells.split('|'))
+            .skip(1)
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .collect()
+    }
+
+    /// Vivado reports BRAM in two sizes. Keep signed arithmetic through
+    /// the conversion to 18K blocks. Missing or non-integer cells count as zero.
+    pub fn area(&self) -> Area {
+        let metrics = self.metrics();
+        let metric = |key: &str| {
+            metrics
+                .get(key)
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        Area {
+            lut: metric("Total LUTs").unsigned_abs(),
+            ff: metric("FFs").unsigned_abs(),
+            bram_18k: metric("RAMB36")
+                .saturating_mul(2)
+                .saturating_add(metric("RAMB18"))
+                .unsigned_abs(),
+            dsp: metric("DSP Blocks").unsigned_abs(),
+            uram: metric("URAM").unsigned_abs(),
+        }
+    }
 }
 
-fn parse_utilization(text: &str, hierarchy: bool) -> Result<UtilizationReport> {
+/// Validate the full Vivado utilization table. Return the final top instance
+/// and its descendants in source order, without building a recursive tree.
+pub fn parse_utilization_rpt(
+    text: &str,
+) -> Result<(UtilizationRow<'_>, impl Iterator<Item = UtilizationRow<'_>>)> {
     let mut device = "";
-    let mut lines = text.lines().map(str::trim).filter_map(|line| {
+    let mut lines = text.lines().map(str::trim).filter_map(move |line| {
         let mut words = line.split_whitespace();
         if words.by_ref().take(3).eq(["|", "Device", ":"]) {
             if let (Some(name), None) = (words.next(), words.next()) {
@@ -378,56 +402,34 @@ fn parse_utilization(text: &str, hierarchy: bool) -> Result<UtilizationReport> {
         .take_while(is_row)
         .last()
         .map_or("", |(_, line)| line.trim_matches('|'));
-    let schema: Vec<_> = header.split('|').skip(1).map(str::trim).collect();
-    let mut stack = Vec::new();
-    for (device, line) in lines.take_while(is_row) {
-        // The first cell names the instance. Each interior separator
-        // introduces one metric, including on rows we do not store.
-        let row = line.trim_matches('|');
-        if row.bytes().filter(|&b| b == b'|').count() != schema.len() {
+    let columns = |line: &str| line.bytes().filter(|&b| b == b'|').count();
+    let width = columns(header);
+    let mut rows = lines.take_while(is_row).map(move |(device, line)| {
+        let cells = line.trim_matches('|');
+        let depth = (cells.len() - cells.trim_start_matches(' ').len()) / 2;
+        UtilizationRow {
+            device,
+            depth,
+            header,
+            cells,
+        }
+    });
+    let mut root_depth = usize::MAX;
+    let mut report = None;
+    while let Some(row) = rows.next() {
+        if columns(row.cells) != width {
             return Err(XilinxError::HlsReportParse(
                 "utilization.rpt: column count mismatch".into(),
             ));
         }
-        let mut cells = row.split('|');
-        let instance = cells.next().unwrap_or_default();
-        let depth = (instance.len() - instance.trim_start_matches(' ').len()) / 2;
-        finish_rows(&mut stack, depth);
-        if !hierarchy && !stack.is_empty() {
-            continue;
+        // Keep the cursor immediately after the last root. Only clients
+        // requesting descendants revisit those rows or read their metrics.
+        if row.depth <= root_depth {
+            root_depth = row.depth;
+            report = Some((row, rows.clone()));
         }
-        let mut metrics = HashMap::with_capacity(schema.len());
-        for (&column, value) in schema.iter().zip(cells) {
-            metrics.insert(column.to_owned(), value.trim().to_owned());
-        }
-        stack.push((
-            depth,
-            UtilizationReport {
-                device: device.to_owned(),
-                instance: instance.trim().to_owned(),
-                metrics,
-                children: Vec::new(),
-            },
-        ));
     }
-
-    finish_rows(&mut stack, 0)
-        .ok_or_else(|| XilinxError::HlsReportParse("utilization.rpt: no rows parsed".into()))
-}
-
-/// Attach each completed subtree to its nearest parent in source order.
-/// A new root supersedes the previous tree. Only the last root is returned.
-fn finish_rows(
-    stack: &mut Vec<(usize, UtilizationReport)>,
-    depth: usize,
-) -> Option<UtilizationReport> {
-    while let Some((_, node)) = stack.pop_if(|(d, _)| *d >= depth) {
-        let Some((_, parent)) = stack.last_mut() else {
-            return Some(node);
-        };
-        parent.children.push(node);
-    }
-    None
+    report.ok_or_else(|| XilinxError::HlsReportParse("utilization.rpt: no rows parsed".into()))
 }
 
 fn is_ascii_table_rule(line: &str) -> bool {
@@ -546,25 +548,27 @@ mod tests {
 +----------+-------+------+\n\
 | Instance | LUT   | REG  |\n\
 +----------+-------+------+\n\
+| older    | 12    | 34   |\n\
 | top      | 100   | 200  |\n\
 |   sub    | 30    | 40   |\n\
 +----------+-------+------+\n";
 
     #[test]
     fn parses_hierarchical_utilization() {
-        let r = parse_utilization_rpt(RPT).unwrap();
-        assert_eq!(r.device, "xcu250");
-        assert_eq!(r.instance, "top");
-        assert_eq!(r.metrics.get("LUT").unwrap(), "100");
-        assert_eq!(r.children.len(), 1);
-        assert_eq!(r.children[0].instance, "sub");
-        assert_eq!(r.children[0].metrics.get("REG").unwrap(), "40");
+        let (root, mut descendants) = parse_utilization_rpt(RPT).unwrap();
+        assert_eq!(root.device, "xcu250");
+        assert_eq!(root.instance(), "top");
+        assert_eq!(root.metrics()["LUT"], "100");
+        let sub = descendants.next().unwrap();
+        assert_eq!((sub.depth, sub.instance()), (root.depth + 1, "sub"));
+        assert_eq!(sub.metrics()["REG"], "40");
+        assert!(descendants.next().is_none());
 
-        let root = parse_utilization_root(RPT).unwrap();
-        assert!(root.children.is_empty());
-        assert_eq!(root.metrics, r.metrics);
         let truncated = RPT.replace("30    | 40", "30");
-        parse_utilization_root(&truncated).expect_err("validate omitted children too");
+        assert!(matches!(
+            parse_utilization_rpt(&truncated),
+            Err(XilinxError::HlsReportParse(detail)) if detail == "utilization.rpt: column count mismatch"
+        ));
     }
 
     #[test]
@@ -579,10 +583,16 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
-                let root = parse_utilization_rpt(&text).unwrap();
-                assert_eq!(root.children[1].instance, "sibling");
-                let leaf = (1..1024).fold(&root, |node, _| &node.children[0]);
-                assert_eq!(leaf.instance, "sub1023");
+                let (root, mut descendants) = parse_utilization_rpt(&text).unwrap();
+                assert_eq!((root.depth, root.instance()), (0, "sub0"));
+                for depth in 1..1024 {
+                    let row = descendants.next().unwrap();
+                    assert_eq!(row.depth, depth);
+                    assert_eq!(row.instance(), format!("sub{depth}"));
+                }
+                let sibling = descendants.next().unwrap();
+                assert_eq!((sibling.depth, sibling.instance()), (1, "sibling"));
+                assert!(descendants.next().is_none());
             })
             .unwrap()
             .join()
@@ -608,12 +618,13 @@ Utilization Design Information\n\
 |   child  |    Add |          5 |   6 |    0 |      0 |      0 |          0 |\n\
 +----------+--------+------------+-----+------+--------+--------+------+\n";
 
-        let r = parse_utilization_rpt(RPT).unwrap();
-        assert_eq!(r.device, "xcv80-lsva4737-2MHP-e-S");
-        assert_eq!(r.instance, "Add");
-        assert_eq!(r.metrics.get("Total LUTs").unwrap(), "107");
-        assert_eq!(r.metrics.get("FFs").unwrap(), "140");
-        assert_eq!(r.metrics.get("DSP Blocks").unwrap(), "1");
-        assert_eq!(r.children[0].instance, "child");
+        let (root, mut descendants) = parse_utilization_rpt(RPT).unwrap();
+        assert_eq!(root.device, "xcv80-lsva4737-2MHP-e-S");
+        assert_eq!(root.instance(), "Add");
+        let metrics = root.metrics();
+        assert_eq!(metrics["Total LUTs"], "107");
+        assert_eq!(metrics["FFs"], "140");
+        assert_eq!(metrics["DSP Blocks"], "1");
+        assert_eq!(descendants.next().unwrap().instance(), "child");
     }
 }

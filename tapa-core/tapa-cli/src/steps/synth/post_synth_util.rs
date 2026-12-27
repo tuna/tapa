@@ -7,8 +7,8 @@
 //! module. The report digest must also match the recorded value.
 //!
 //! A fresh [`run_vivado`] call must advance the report timestamp. A successful
-//! [`parse_utilization_root`] supplies the task's `total_area` and certifies the
-//! cache. [`total_area`] counts a RAMB36 as two 18K blocks.
+//! [`parse_utilization_rpt`] supplies the task's `total_area` and certifies the
+//! cache.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{Area, Design};
-use tapa_xilinx::{parse_utilization_root, run_vivado, ToolRunner, UtilizationReport, VivadoJob};
+use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, VivadoJob};
 
 use crate::error::{CliError, Result};
 
@@ -136,9 +136,9 @@ fn measure_module(
 /// cache miss even if its timestamp and displayed top both look right.
 fn read_report(path: &Path, settings: &str) -> Result<(String, Area)> {
     let text = fs::read_to_string(path)?;
-    let report = parse_utilization_root(&text)?;
-    let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(text)));
-    Ok((stamp, total_area(&report)))
+    let (root, _) = parse_utilization_rpt(&text)?;
+    let stamp = format!("{settings}{}\n", hex::encode(Sha256::digest(&text)));
+    Ok((stamp, root.area()))
 }
 
 /// Measure only the emitted top's direct children. Release the parsed
@@ -202,27 +202,6 @@ fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String
     job.downloads.push(report);
     run_vivado(runner, &job)?;
     Ok(())
-}
-
-/// Vivado reports BRAM in two sizes. Keep signed arithmetic through
-/// the conversion to 18K blocks. Missing or non-integer cells count as zero.
-fn total_area(util: &UtilizationReport) -> Area {
-    let metric = |key: &str| {
-        util.metrics
-            .get(key)
-            .and_then(|value| value.trim().parse::<i64>().ok())
-            .unwrap_or(0)
-    };
-    Area {
-        lut: metric("Total LUTs").unsigned_abs(),
-        ff: metric("FFs").unsigned_abs(),
-        bram_18k: metric("RAMB36")
-            .saturating_mul(2)
-            .saturating_add(metric("RAMB18"))
-            .unsigned_abs(),
-        dsp: metric("DSP Blocks").unsigned_abs(),
-        uram: metric("URAM").unsigned_abs(),
-    }
 }
 
 #[cfg(test)]

@@ -51,9 +51,9 @@ fn fixture_csynth_parses() {
 #[test]
 fn fixture_utilization_parses() {
     let text = std::fs::read_to_string(testdata("sample.utilization.rpt")).unwrap();
-    let r = parse_utilization_rpt(&text).unwrap();
+    let (r, _) = parse_utilization_rpt(&text).unwrap();
     assert_eq!(r.device, "xcu250");
-    assert_eq!(r.instance, "top");
+    assert_eq!(r.instance(), "top");
 }
 
 #[test]
