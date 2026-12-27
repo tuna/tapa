@@ -45,10 +45,12 @@ struct Graph {
     drains: std::result::Result<Vec<CString>, NulError>,
 }
 
-/// One GMIO and the host queue bound to it for the current run.
+/// One GMIO frame per transfer. The host queue owns the stream name.
 struct Pump {
-    gmio: HostStream,
-    name: CString,
+    index: u32,
+    frame_bytes: usize,
+    input: bool,
+    port: CString,
     frames: FrameQueue,
     /// Output frames delivered during this invocation.
     delivered: AtomicU64,
@@ -106,20 +108,21 @@ impl XrtAieTopDevice {
         };
         let mut pumps = Vec::with_capacity(gmios.len());
         for gmio in gmios {
-            let name = CString::new(gmio.name.as_str())
+            let port = CString::new(gmio.name.as_str())
                 .map_err(|e| FrtError::Xrt(format!("GMIO name: {e}")))?;
-            let frames = FrameQueue::new(gmio.name.clone(), gmio.element_words.get() as usize * 4);
+            let frames = FrameQueue::new(gmio.name, gmio.element_words.get() as usize * 4);
             let pump = Arc::new(Pump {
-                gmio,
-                name,
+                index: gmio.index,
+                frame_bytes: gmio.transfer_words.get() as usize * 4,
+                input: gmio.input,
+                port,
                 frames,
                 delivered: AtomicU64::new(0),
                 drain: AtomicBool::new(false),
                 idle: AtomicBool::new(true),
             });
-            if !pump.gmio.input {
-                // Both names have already passed the C-string check.
-                let alias = format!("{graph_name}.frames_{}", pump.gmio.name);
+            if !pump.input {
+                let alias = format!("{graph_name}.frames_{}", pump.frames.name);
                 let alias = CString::new(alias)
                     .map_err(|e| FrtError::Xrt(format!("frame count name: {e}")))?;
                 graph.outputs.push((Arc::clone(&pump), alias));
@@ -142,20 +145,18 @@ impl XrtAieTopDevice {
         // A failed spawn leaves earlier pumps running. Retry only the
         // remaining GMIOs so each host queue has exactly one worker.
         let pending = &self.pumps[self.threads.len()..];
-        for pump in pending {
-            if !pump.frames.is_bound() {
-                return Err(FrtError::Xrt(format!(
-                    "the stream argument {} (`{}`) was never bound",
-                    pump.gmio.index, pump.gmio.name
-                )));
-            }
+        if let Some(pump) = pending.iter().find(|pump| !pump.frames.is_bound()) {
+            return Err(FrtError::Xrt(format!(
+                "the stream argument {} (`{}`) was never bound",
+                pump.index, pump.frames.name
+            )));
         }
         for pump in pending {
             let native = &self.graph.native;
             let (api, gmio, device) = (native.api(), self.gmio, Arc::clone(native.device()));
             let pump = Arc::clone(pump);
             let thread = std::thread::Builder::new()
-                .name(format!("gmio-{}", pump.gmio.name))
+                .name(format!("gmio-{}", pump.frames.name))
                 .spawn(move || run_pump(api, gmio, &device, &pump))?;
             self.threads.push(thread);
         }
@@ -203,15 +204,11 @@ impl Device for XrtAieTopDevice {
     }
 
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()> {
-        let pump = self
-            .pumps
-            .iter()
-            .find(|pump| pump.gmio.index == index)
-            .ok_or_else(|| {
-                FrtError::Xrt(format!(
-                    "argument {index} of a top on the AI Engine is not a stream"
-                ))
-            })?;
+        let Some(pump) = self.pumps.iter().find(|pump| pump.index == index) else {
+            return Err(FrtError::Xrt(format!(
+                "argument {index} of a top on the AI Engine is not a stream"
+            )));
+        };
         pump.frames.bind(shm_path);
         Ok(())
     }
@@ -258,7 +255,7 @@ impl Device for XrtAieTopDevice {
                         frames.len(),
                     )
                 };
-                let name = &pump.gmio.name;
+                let name = &pump.frames.name;
                 check(rc, format_args!("read the frame count of `{name}`"))?;
                 let frames = u64::from(u32::from_le_bytes(frames));
                 pump.frames
@@ -362,38 +359,26 @@ impl Graph {
 
 /// Moves one GMIO's frames until the device stops it.
 fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()> {
-    let name = &pump.gmio.name;
-    let bytes = pump.gmio.transfer_words.get() as usize * 4;
-    let (bo, map) = api.mapped_buffer(
-        device,
-        bytes,
-        0,
-        format_args!("the buffer of GMIO `{name}`"),
-    )?;
+    let name = &pump.frames.name;
+    let bytes = pump.frame_bytes;
+    let buffer = format_args!("the buffer of GMIO `{name}`");
+    let (bo, map) = api.mapped_buffer(device, bytes, 0, buffer)?;
+    let port = pump.port.as_ptr();
     let transfer = |direction| -> Result<()> {
-        // SAFETY: live device and buffer; a valid C string.
-        let rc = unsafe {
-            (gmio.sync_bo_nb)(
-                device.raw(),
-                bo.raw(),
-                pump.name.as_ptr(),
-                direction,
-                bytes,
-                0,
-            )
-        };
+        // SAFETY: live device, mapped buffer and GMIO name.
+        let rc = unsafe { (gmio.sync_bo_nb)(device.raw(), bo.raw(), port, direction, bytes, 0) };
         check(rc, format_args!("post a transfer on GMIO `{name}`"))?;
-        // SAFETY: live device; a valid C string.
-        let rc = unsafe { (gmio.wait)(device.raw(), pump.name.as_ptr()) };
+        // SAFETY: the device and GMIO name remain live.
+        let rc = unsafe { (gmio.wait)(device.raw(), port) };
         check(rc, format_args!("wait for GMIO `{name}`"))
     };
     let sync = |direction| {
         // SAFETY: live buffer handle; the range is the whole buffer.
         let rc = unsafe { (api.bo_sync)(bo.raw(), direction, bytes, 0) };
-        check(rc, format_args!("sync the buffer of GMIO `{name}`"))
+        check(rc, format_args!("sync {buffer}"))
     };
     // The host owns the mapping only between completed transfers.
-    if pump.gmio.input {
+    if pump.input {
         // SAFETY: XRT mapped this entire buffer for the pump. Initialize
         // it before the first mutable slice, even if the host stops early.
         unsafe { map.write_bytes(0, bytes) };
