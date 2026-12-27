@@ -3,13 +3,20 @@
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 // The host and parser must accept the same memory handles, including a
-// writable view passed to a read-only helper. HLS uses a plain pointer.
+// writable view passed to a read-only helper. Analysis also folds constants
+// such as sizeof(mmaps<T, S>) in child task arguments.
 namespace tapa {
 
 template <typename T, int N>
 struct vec_t;
+
+namespace internal {
+template <typename, typename, typename>
+struct accessor;
+}  // namespace internal
 
 /// Defines a view of a piece of consecutive memory with synchronous random
 /// accesses.
@@ -68,6 +75,76 @@ class mmap {
  protected:
   T* ptr_;
   uint64_t size_;
+};
+
+/// An array of @c tapa::mmap.
+template <typename T, uint64_t S>
+class mmaps {
+ protected:
+  std::vector<mmap<T>> mmaps_;
+
+ public:
+  template <typename PtrContainer, typename SizeContainer>
+  mmaps(const PtrContainer& pointers, const SizeContainer& sizes) : mmaps() {
+    for (uint64_t i = 0; i < S; ++i) {
+      mmaps_.emplace_back(pointers[i], sizes[i]);
+    }
+  }
+
+  template <typename Container>
+  explicit mmaps(Container& container) : mmaps() {
+    for (uint64_t i = 0; i < S; ++i) {
+      mmaps_.emplace_back(container[i]);
+    }
+  }
+
+  mmap<T>& operator[](uint64_t idx) { return mmaps_[idx]; }
+  const mmap<T>& operator[](uint64_t idx) const { return mmaps_[idx]; }
+
+  template <uint64_t offset, uint64_t length>
+  mmaps<T, length> slice() const {
+    static_assert(offset <= S && length <= S - offset, "invalid slice");
+    mmaps<T, length> result;
+    const auto first = mmaps_.begin() + offset;
+    result.mmaps_.assign(first, first + length);
+    return result;
+  }
+
+  /// Reinterprets each element as @c vec_t<T,N>. Each size must be a multiple
+  /// of @c N.
+  template <uint64_t N>
+  mmaps<vec_t<T, N>, S> vectorized() const {
+    return reinterpret<vec_t<T, N>>();
+  }
+
+  /// Reinterprets each element type as @c U.
+  template <typename U>
+  mmaps<U, S> reinterpret() const {
+    mmaps<U, S> result;
+    for (const auto& region : mmaps_) {
+      result.mmaps_.push_back(region.template reinterpret<U>());
+    }
+    return result;
+  }
+
+ private:
+  // Views build their destination directly, with a fresh invocation cursor.
+  template <typename U, uint64_t N>
+  friend class mmaps;
+  mmaps() { mmaps_.reserve(S); }
+
+  template <typename, typename, typename>
+  friend struct internal::accessor;
+
+  uint64_t access_pos_ = 0;
+
+  mmap<T> access();
+};
+
+template <typename T, int chan_count, int64_t chan_size>
+class hmap : public mmap<T> {
+ public:
+  hmap(const mmap<T>& mem);
 };
 
 }  // namespace tapa

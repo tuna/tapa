@@ -437,6 +437,10 @@ Array of `N` `tapa::mmap<T>` regions. Passed by value as a single argument
 and unpacked by the framework one region per child invocation. Only an upper
 task takes one. `tapa synth` rejects a leaf task's `mmaps` parameter.
 
+For an array `mem`, `sizeof(mem)` in a child task argument measures the
+handle, including its list of regions and its position in the list. Use
+`mem[i].size()` in host code to get the element count of region `i`.
+
 An upper task may hand its whole array to another upper task's
 `mmaps<T, N>` parameter of the same type, which hands its regions out
 afresh from the first. `tapa analyze` rejects any other array. A top-level

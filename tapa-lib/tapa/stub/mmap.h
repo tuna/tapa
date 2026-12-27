@@ -47,32 +47,4 @@ struct async_mmap {
   explicit async_mmap(const mmap<T>& mem);
 };
 
-template <typename T, uint64_t S>
-class mmaps {
- public:
-  template <typename PtrContainer, typename SizeContainer>
-  mmaps(const PtrContainer& pointers, const SizeContainer& sizes);
-
-  template <typename Container>
-  explicit mmaps(Container& container);
-
-  mmap<T>& operator[](uint64_t idx);
-  const mmap<T>& operator[](uint64_t idx) const;
-
-  template <uint64_t offset, uint64_t length>
-  mmaps<T, length> slice() const;
-
-  template <uint64_t N>
-  mmaps<vec_t<T, N>, S> vectorized() const;
-
-  template <typename U>
-  mmaps<U, S> reinterpret() const;
-};
-
-template <typename T, int chan_count, int64_t chan_size>
-class hmap : public mmap<T> {
- public:
-  hmap(const mmap<T>& mem);
-};
-
 }  // namespace tapa

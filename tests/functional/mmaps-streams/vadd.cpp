@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #include <tapa.h>
 
@@ -47,13 +48,17 @@ void VecAdd(tapa::mmaps<float, M> a, tapa::mmaps<float, M> b,
   tapa::streams<float, M> b_q("b");
   tapa::streams<float, M> c_q("c");
 
-  // Analysis and host compilation must deduce the same type even at
-  // the largest hardware FIFO depth.
+  // tapacc folds sizeof(a) when passed to an invoked task.
+  static_assert(
+      sizeof(a) >= sizeof(std::vector<tapa::mmap<float>>) + sizeof(uint64_t),
+      "mmaps must include its region list and cursor");
+
   static_assert(
       std::max({uint64_t{0}, tapa::stream<float, UINT32_MAX, 2>::depth,
                 decltype(a_q)::depth, decltype(a_q)::length,
                 tapa::istreams<float, M>::length,
-                tapa::ostreams<float, M>::length}) == UINT32_MAX);
+                tapa::ostreams<float, M>::length}) == UINT32_MAX,
+      "stream counts and depths must preserve the largest hardware depth");
 
   tapa::task()
       // Test 3: Invoking multiple task instances with one invoke
