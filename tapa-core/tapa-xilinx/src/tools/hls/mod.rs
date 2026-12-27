@@ -84,12 +84,23 @@ impl HlsJob {
     /// Include the rendered script so changes to built-in Tcl also invalidate
     /// cached output. Debug escaping keeps paths and flag boundaries distinct.
     pub fn cache_key(&self) -> Result<String> {
-        Ok(format!(
+        use std::fmt::Write as _;
+        let mut key = format!(
             "tapa-hls-cache-v1\n{}\n{:?}\n{:?}\n",
             self.tcl()?,
             self.srcs,
             self.cflags,
-        ))
+        );
+        // A relative path is resolved from the caller's directory at launch.
+        let includes = ToolValue::kernel_parts(&self.cflags)
+            .filter_map(|(_, path)| path)
+            .map(camino::Utf8Path::new);
+        for path in self.srcs.iter().map(Utf8PathBuf::as_path).chain(includes) {
+            if path.is_relative() {
+                let _ = writeln!(key, "{:?}", crate::util::absolutize(path));
+            }
+        }
+        Ok(key)
     }
 
     /// The cache and the tool use the same validated script. The top
@@ -411,7 +422,9 @@ mod tests {
         assert_eq!(uploads.len(), 6);
         assert_eq!(uploads[0], root);
         assert_eq!(uploads[1..5], vec![existing; 4]);
-        assert_eq!(uploads[5], crate::util::absolutize("."));
+        let relative = crate::util::absolutize(".");
+        assert_eq!(uploads[5], relative);
+        assert!(job.cache_key().unwrap().contains(&format!("{relative:?}")));
     }
 
     fn write_synthesis(stage: &camino::Utf8Path, metadata: &str) -> Utf8PathBuf {

@@ -21,22 +21,13 @@ impl ToolValue {
     /// Vitis reads one Tcl string. Keep every literal byte and mark just
     /// the include path in each fused or split `-I` / `-isystem` argument.
     pub fn kernel_flags(cflags: &[String]) -> Self {
-        let mut split = false;
         let mut parts = Vec::new();
         let mut literal = String::new();
-        for (index, text) in cflags.iter().enumerate() {
+        for (index, (text, path)) in Self::kernel_parts(cflags).enumerate() {
             if index != 0 {
                 literal.push(' ');
             }
-            let flag = text.trim();
-            let include = if std::mem::take(&mut split) {
-                Some(flag)
-            } else {
-                flag.strip_prefix("-I")
-                    .or_else(|| flag.strip_prefix("-isystem"))
-                    .inspect(|v| split = v.is_empty())
-            };
-            if let Some(path) = include.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(path) = path {
                 let end = text.trim_end().len();
                 literal.push_str(&text[..end - path.len()]);
                 parts.push(Part::Literal(std::mem::take(&mut literal)));
@@ -50,6 +41,25 @@ impl ToolValue {
             parts.push(Part::Literal(literal));
         }
         Self(parts.into())
+    }
+
+    /// Each original flag and the include path within it, if any.
+    pub(crate) fn kernel_parts(cflags: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
+        let mut split = false;
+        cflags.iter().map(move |text| {
+            let flag = text.trim();
+            let include = if std::mem::take(&mut split) {
+                Some(flag)
+            } else {
+                flag.strip_prefix("-I")
+                    .or_else(|| flag.strip_prefix("-isystem"))
+                    .inspect(|v| split = v.is_empty())
+            };
+            (
+                text.as_str(),
+                include.map(str::trim).filter(|s| !s.is_empty()),
+            )
+        })
     }
 
     pub fn path(path: impl Into<Utf8PathBuf>) -> Self {
