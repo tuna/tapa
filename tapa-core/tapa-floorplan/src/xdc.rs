@@ -17,6 +17,7 @@ use tapa_ir::{
 };
 
 use crate::device::model::{pblock_operation, Coor, Device, PlacementStyle};
+use crate::pipeline::plan::channel_label;
 
 const BATCHED_CELL_MATCH_THRESHOLD: usize = 16;
 
@@ -116,21 +117,7 @@ impl CellMatch<'_> {
             Self::Body(route, _, index) => (&route.channel, format_args!("Body {}", *index)),
             Self::Tail(channel, _) => (*channel, format_args!("Tail")),
         };
-        let label = match channel {
-            RoutedChannel::Stream { fifo } => format!("{fifo} {stage}"),
-            RoutedChannel::Axi {
-                endpoint, channel, ..
-            } => format!(
-                "{}.{} {} {stage}",
-                endpoint.instance,
-                endpoint.port,
-                channel.rtl_name()
-            ),
-            RoutedChannel::Control { instance, channel } => {
-                format!("{instance} {} {stage}", channel.rtl_name())
-            }
-        };
-        tcl_double_quote_escape(&label)
+        tcl_double_quote_escape(&format!("{} {stage}", channel_label(channel)))
     }
 }
 

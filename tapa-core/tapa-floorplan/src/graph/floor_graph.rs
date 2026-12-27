@@ -65,13 +65,12 @@ pub struct PlacementEdge {
     pub dst: usize,
     /// Sum of the physical widths of all channels between the endpoints.
     pub width: u32,
-    /// The part of [`width`](Self::width) flowing `src` → `dst`.
+    /// The part of [`width`](Self::width) flowing `src` → `dst`. The
+    /// remaining wires run `dst` → `src`.
     ///
     /// A channel's generated Head registers live in its *source* slot, so the
     /// two directions are charged to different regions when the edge crosses.
     pub forward_width: u32,
-    /// The part of [`width`](Self::width) flowing `dst` → `src`.
-    pub reverse_width: u32,
 }
 
 /// One independent physical channel, in routing order.
@@ -90,18 +89,16 @@ pub struct DirectedNet {
 /// Identity and storage metadata for a [`DirectedNet`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetKind {
-    /// Internal FIFO name and depth before in-flight capacity is added.
-    Stream { link: Box<str>, depth: u32 },
-    /// One memory channel, with its concatenated payload width.
+    /// Co-located FIFO index and depth before in-flight capacity is added.
+    Stream { storage: usize, depth: u32 },
+    /// AXI channels of one interface share its endpoint and bank.
     Axi {
-        endpoint: Arc<AxiEndpoint>,
-        bank: MemoryBank,
+        bus: Arc<(AxiEndpoint, MemoryBank)>,
         channel: AxiChannel,
-        payload_width: u32,
     },
-    /// One control bundle on a flattened child instance.
+    /// One control bundle. The child vertex owns the instance name.
     Control {
-        instance: Arc<str>,
+        child: usize,
         channel: ControlChannel,
     },
 }

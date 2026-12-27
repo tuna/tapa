@@ -216,6 +216,7 @@ impl FloorGraphBuilder<'_> {
             if let Some(depth) = depth {
                 self.charge(host, stream_storage_area(data_width, depth), fifo_name)?;
             }
+            let storage = self.co_located.len();
             self.co_located.push(CoLocatedInstance {
                 name: aliases
                     .get(fifo_name)
@@ -226,10 +227,11 @@ impl FloorGraphBuilder<'_> {
 
             if let (Some(src), Some(dst), Some(depth)) = (src, dst, depth) {
                 if src != dst {
-                    let kind = NetKind::Stream {
-                        link: fifo_name.into(),
-                        depth,
-                    };
+                    debug_assert_eq!(
+                        self.co_located[storage].name, fifo_name,
+                        "only external frame views can rename their storage"
+                    );
+                    let kind = NetKind::Stream { storage, depth };
                     self.add_net(src, dst, physical_width, kind)
                         .ok_or_else(|| GraphError::PlacementWidthOverflow(fifo_name.to_owned()))?;
                 }
@@ -264,7 +266,7 @@ impl FloorGraphBuilder<'_> {
                 self.vertices[task_vertex].nmus += 1;
                 continue;
             };
-            let mut shared_endpoint = None;
+            let mut bus = None;
             for (channel, width) in interface.channel_widths.enabled_channels() {
                 let terminal = *terminal.get_or_insert_with(|| {
                     let id = self.vertices.len();
@@ -280,26 +282,23 @@ impl FloorGraphBuilder<'_> {
                     });
                     id
                 });
-                let Some(payload_width) = handshake_payload_width(width) else {
+                if handshake_payload_width(width).is_none() {
                     return Err(GraphError::InvalidAxiWidth {
                         instance: endpoint.instance.clone(),
                         port: endpoint.port.clone(),
                         channel,
                         width,
                     });
-                };
+                }
                 let (src, dst) = if channel.flows_to_memory() {
                     (task_vertex, terminal)
                 } else {
                     (terminal, task_vertex)
                 };
+                let bus = bus.get_or_insert_with(|| Arc::new((endpoint.clone(), interface.bank)));
                 let kind = NetKind::Axi {
-                    endpoint: shared_endpoint
-                        .get_or_insert_with(|| Arc::new(endpoint.clone()))
-                        .clone(),
-                    bank: interface.bank,
+                    bus: Arc::clone(bus),
                     channel,
-                    payload_width,
                 };
                 self.add_net(src, dst, width, kind).ok_or_else(|| {
                     GraphError::PlacementWidthOverflow(format!(
@@ -334,16 +333,12 @@ impl FloorGraphBuilder<'_> {
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
             let canonical = &self.vertices[child].name;
             let launch_width = self.control_launch_width(definition, instance, canonical)?;
-            let name: Arc<str> = canonical.as_str().into();
             for channel in instance.control_channels() {
                 let (src, dst, width) = channel.connection(global, child, launch_width);
-                let kind = NetKind::Control {
-                    instance: name.clone(),
-                    channel,
-                };
+                let kind = NetKind::Control { child, channel };
                 self.add_net(src, dst, width, kind).ok_or_else(|| {
                     GraphError::ControlWidthOverflow {
-                        instance: name.to_string(),
+                        instance: self.vertices[child].name.clone(),
                         channel,
                     }
                 })?;
@@ -360,14 +355,11 @@ impl FloorGraphBuilder<'_> {
             dst: key.1,
             width: 0,
             forward_width: 0,
-            reverse_width: 0,
         });
         // Each direction is bounded by the checked total.
         edge.width = edge.width.checked_add(width)?;
         if src < dst {
             edge.forward_width += width;
-        } else {
-            edge.reverse_width += width;
         }
         self.nets.push(DirectedNet {
             src,

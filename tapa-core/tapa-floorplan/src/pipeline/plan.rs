@@ -83,23 +83,18 @@ impl DirectedNet {
         matches!(self.kind, NetKind::Control { channel, .. } if channel == expected)
     }
 
-    fn routed(&self) -> RoutedChannel {
+    fn routed(&self, graph: &FloorGraph) -> RoutedChannel {
         match &self.kind {
-            NetKind::Stream { link, .. } => RoutedChannel::Stream {
-                fifo: link.to_string(),
+            NetKind::Stream { storage, .. } => RoutedChannel::Stream {
+                fifo: graph.co_located[*storage].name.clone(),
             },
-            NetKind::Axi {
-                endpoint,
-                bank,
-                channel,
-                ..
-            } => RoutedChannel::Axi {
-                endpoint: endpoint.as_ref().clone(),
-                bank: *bank,
+            NetKind::Axi { bus, channel } => RoutedChannel::Axi {
+                endpoint: bus.0.clone(),
+                bank: bus.1,
                 channel: *channel,
             },
-            NetKind::Control { instance, channel } => RoutedChannel::Control {
-                instance: instance.to_string(),
+            NetKind::Control { child, channel } => RoutedChannel::Control {
+                instance: graph.vertices[*child].name.clone(),
                 channel: *channel,
             },
         }
@@ -188,7 +183,7 @@ pub(crate) fn route_assignment(
     let mut routes = Vec::with_capacity(crossings.iter().map(|edges| edges.len()).sum());
     let mut publish = |edge: &DirectedNet, route, reg_regions| {
         let route = PipelineRoute {
-            channel: edge.routed(),
+            channel: edge.routed(graph),
             route,
             scheme,
             reg_regions,
@@ -209,73 +204,71 @@ pub(crate) fn route_assignment(
     Ok(routes)
 }
 
-impl DirectedNet {
-    fn error(&self, detail: &str) -> PipelineError {
-        let link = match &self.kind {
-            NetKind::Stream { link, .. } => link.to_string(),
-            NetKind::Axi {
-                endpoint, channel, ..
-            } => format!("{}.{} {channel:?}", endpoint.instance, endpoint.port),
-            NetKind::Control { instance, channel } => {
-                format!("{} {}", instance, channel.rtl_name())
-            }
-        };
-        accounting_error(link, detail)
-    }
-
-    fn checked_net(
-        &self,
-        regions: &[Cell],
-        route: &PipelineRoute,
-    ) -> Result<RouteNet, PipelineError> {
-        let net = self.route_net(regions);
-        for (endpoint, actual, placed) in [
-            ("Head", route.route.first(), net.src),
-            ("Tail", route.route.last(), net.dst),
-        ] {
-            let &actual =
-                actual.ok_or_else(|| self.error(&format!("route has no {endpoint} region")))?;
-            if actual != placed {
-                return Err(self.error(&format!(
-                    "{endpoint} route region `{actual:?}` differs from `{placed:?}`"
-                )));
-            }
+/// Use the same channel identity in resource diagnostics and XDC stage checks.
+pub(crate) fn channel_label(channel: &RoutedChannel) -> impl std::fmt::Display + '_ {
+    std::fmt::from_fn(move |f| match channel {
+        RoutedChannel::Stream { fifo } => f.write_str(fifo),
+        RoutedChannel::Axi {
+            endpoint, channel, ..
+        } => {
+            let tapa_ir::AxiEndpoint { instance, port, .. } = endpoint;
+            write!(f, "{instance}.{port} {}", channel.rtl_name())
         }
+        RoutedChannel::Control { instance, channel } => {
+            write!(f, "{instance} {}", channel.rtl_name())
+        }
+    })
+}
 
-        Ok(net)
-    }
-
+impl DirectedNet {
     fn account(
         &self,
         usage: &mut BTreeMap<Cell, Area>,
         regions: &[Cell],
         route: &PipelineRoute,
     ) -> Result<(), PipelineError> {
-        let RouteNet { src, dst, width } = self.checked_net(regions, route)?;
+        let error = |detail: &str| accounting_error(channel_label(&route.channel), detail);
+        let RouteNet { src, dst, width } = self.route_net(regions);
+        for (endpoint, actual, placed) in [
+            ("Head", route.route.first(), src),
+            ("Tail", route.route.last(), dst),
+        ] {
+            let &actual =
+                actual.ok_or_else(|| error(&format!("route has no {endpoint} region")))?;
+            if actual != placed {
+                return Err(error(&format!(
+                    "{endpoint} route region `{actual:?}` differs from `{placed:?}`"
+                )));
+            }
+        }
+
+        let payload = || {
+            handshake_payload_width(width)
+                .ok_or_else(|| error("inconsistent handshake width metadata"))
+        };
         // Only a stream has storage already charged to its destination.
         let storage = match self.kind {
             NetKind::Stream { depth, .. } => {
-                let payload = handshake_payload_width(width)
-                    .ok_or_else(|| self.error("inconsistent stream width metadata"))?;
+                let payload = payload()?;
                 let original = stream_storage_area(payload, depth);
                 let current = usage
                     .get_mut(&dst)
-                    .ok_or_else(|| self.error(&format!("missing baseline usage for `{dst:?}`")))?;
+                    .ok_or_else(|| error(&format!("missing baseline usage for `{dst:?}`")))?;
                 *current = current.checked_sub(original).ok_or_else(|| {
-                    self.error(&format!(
+                    error(&format!(
                         "baseline usage in `{dst:?}` does not contain its FIFO estimate"
                     ))
                 })?;
                 Some((payload, depth))
             }
-            NetKind::Axi { payload_width, .. } => Some((payload_width, AXI_PIPELINE_DEPTH)),
+            NetKind::Axi { .. } => Some((payload()?, AXI_PIPELINE_DEPTH)),
             NetKind::Control { .. } => None,
         };
         let mut add = |region, area| {
             let current = usage.entry(region).or_default();
             *current = current
                 .checked_add(area)
-                .ok_or_else(|| self.error(&format!("resource count overflows in `{region:?}`")))?;
+                .ok_or_else(|| error(&format!("resource count overflows in `{region:?}`")))?;
             Ok::<_, PipelineError>(())
         };
 
@@ -284,9 +277,9 @@ impl DirectedNet {
         if let Some((payload, depth)) = storage {
             let level = route
                 .body_level()
-                .ok_or_else(|| self.error("Body level exceeds u32"))?;
+                .ok_or_else(|| error("Body level exceeds u32"))?;
             let real_depth = handshake_tail_depth(depth, level)
-                .ok_or_else(|| self.error("Tail depth overflows u32"))?;
+                .ok_or_else(|| error("Tail depth overflows u32"))?;
             add(dst, fifo_area(payload, real_depth))?;
         }
         let registers = Area {
@@ -310,9 +303,9 @@ impl DirectedNet {
     }
 }
 
-fn accounting_error(link: impl Into<String>, detail: &str) -> PipelineError {
+fn accounting_error(link: impl std::fmt::Display, detail: &str) -> PipelineError {
     PipelineError::Accounting {
-        link: link.into(),
+        link: link.to_string(),
         detail: detail.to_string(),
     }
 }
@@ -465,7 +458,7 @@ mod tests {
                 .iter()
                 .copied()
                 .flatten()
-                .find(|edge| edge.routed() == route.channel)
+                .find(|edge| edge.routed(graph) == route.channel)
                 .expect("test route must name a crossing")
                 .account(&mut usage, regions, route)?;
         }
@@ -531,7 +524,7 @@ mod tests {
                 streams
                     .iter()
                     .zip(&nets)
-                    .any(|(group, net)| group[0].routed() == expected && net.width == width),
+                    .any(|(group, net)| group[0].routed(&graph) == expected && net.width == width),
                 "{fifo}"
             );
         }
@@ -543,7 +536,7 @@ mod tests {
         let (nets, crossings) = cross_slot_nets(&graph, &regions);
         assert_eq!(nets.len(), 5);
         for (net, group) in nets.iter().zip(crossings) {
-            let RoutedChannel::Axi { channel, .. } = group[0].routed() else {
+            let RoutedChannel::Axi { channel, .. } = group[0].routed(&graph) else {
                 panic!("expected AXI net")
             };
             match channel {
@@ -590,14 +583,14 @@ mod tests {
             panic!("expected two outward control channels")
         };
         assert_eq!(
-            launch.routed(),
+            launch.routed(&graph),
             RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: ControlChannel::Launch,
             }
         );
         assert_eq!(
-            reset.routed(),
+            reset.routed(&graph),
             RoutedChannel::Control {
                 instance: "worker#0".to_string(),
                 channel: ControlChannel::Reset,

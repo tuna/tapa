@@ -668,7 +668,7 @@ impl FloorplanModel {
                         anchors[index].unwrap_or(budget.centroid)
                     };
                     let from = endpoint(edge.src, a, edge.forward_width);
-                    let to = endpoint(edge.dst, b, edge.reverse_width);
+                    let to = endpoint(edge.dst, b, edge.width - edge.forward_width);
                     if a != b {
                         for (cut, row) in &mut wires {
                             if cut.lhs.contains(a) != cut.lhs.contains(b) {

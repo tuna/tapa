@@ -269,8 +269,10 @@ pub fn stream_graph(
 
 /// Recover names and unpipelined depths for stream-only assertions.
 pub fn stream_nets(graph: &FloorGraph) -> impl Iterator<Item = (&str, u32, &DirectedNet)> {
-    graph.nets.iter().filter_map(|net| match &net.kind {
-        NetKind::Stream { link, depth } => Some((link.as_ref(), *depth, net)),
+    graph.nets.iter().filter_map(|net| match net.kind {
+        NetKind::Stream { storage, depth } => {
+            Some((graph.co_located[storage].name.as_str(), depth, net))
+        }
         NetKind::Axi { .. } | NetKind::Control { .. } => None,
     })
 }

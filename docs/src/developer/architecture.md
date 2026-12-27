@@ -150,9 +150,14 @@ In `FloorGraph`, the `nets` field lists directed connections in routing
 order. Streams come first, followed by enabled fabric AXI channels and
 then distributed control channels in child order. Each `DirectedNet`
 records the source and destination vertex indices and physical width.
-Its `NetKind` identifies the FIFO and depth, the AXI endpoint and bank,
-or the child and control channel. The `placement_edges` field sums widths
-by unordered vertex pair and tracks both directions for register costs.
+Its `NetKind` points to the co-located FIFO and records its depth, shares
+an AXI endpoint and bank across channels, or identifies a control channel
+by its child vertex. Internal FIFO storage uses the FIFO key. External
+frame views can use a separate storage alias. Stream and AXI payloads
+exclude the two handshake wires. Each unordered vertex pair in
+`placement_edges` has a total width and a forward width. The reverse
+width is the difference. Each direction charges Head registers at its
+source.
 
 The planner resolves the partition strategy and whole-channel boundary
 budgets once per sweep. In multilevel placement, column refinement and

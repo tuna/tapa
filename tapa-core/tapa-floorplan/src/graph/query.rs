@@ -144,10 +144,11 @@ mod tests {
         let channels = control
             .iter()
             .map(|net| {
-                let NetKind::Control { instance, channel } = &net.kind else {
+                let NetKind::Control { child, channel } = net.kind else {
                     panic!("expected a control channel");
                 };
-                (instance.as_ref(), *channel, net.src, net.dst, net.width)
+                let instance = graph.vertices[child].name.as_str();
+                (instance, channel, net.src, net.dst, net.width)
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -295,7 +296,6 @@ mod tests {
                 // A and B are indices 0 and 1, so A -> B is the forward
                 // direction and the 8-bit reply comes back.
                 forward_width: 35 + 67,
-                reverse_width: 11,
             }]
         );
     }
@@ -303,19 +303,16 @@ mod tests {
     #[test]
     fn exact_memory_terminal_adds_five_directed_channels_but_is_not_published() {
         let flat = tapa_ir::flatten(&mmap_graph()).expect("flatten mmap graph");
-        let graph = FloorGraph::build_with_memory(&flat, &[mmap_interface()]).expect("build");
+        let bus = mmap_interface();
+        let graph =
+            FloorGraph::build_with_memory(&flat, std::slice::from_ref(&bus)).expect("build");
         let task = graph.index_of("Reader_0").expect("reader");
         let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
         assert_eq!(graph.vertices.len(), 2, "one task plus one terminal");
         assert_eq!(graph.nets.len(), 5);
         for net in &graph.nets {
-            let NetKind::Axi {
-                channel,
-                payload_width,
-                ..
-            } = net.kind
-            else {
+            let NetKind::Axi { channel, .. } = net.kind else {
                 panic!("expected memory channel");
             };
             match channel {
@@ -326,7 +323,7 @@ mod tests {
                     assert_eq!((net.src, net.dst), (bank, task));
                 }
             }
-            assert_eq!(payload_width + 2, net.width);
+            assert_eq!(net.width, bus.channel_widths.physical_width(channel));
         }
         assert_eq!(
             graph.placement_edges,
@@ -337,7 +334,6 @@ mod tests {
                 // The task is index 0 and the bank terminal index 1: address
                 // and write data run out, read data and the response come back.
                 forward_width: 80 + 80 + 39,
-                reverse_width: 38 + 5,
             }]
         );
 
