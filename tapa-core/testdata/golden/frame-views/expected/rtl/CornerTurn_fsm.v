@@ -11,40 +11,34 @@ module CornerTurn_fsm (
   input wire __tapa_i0_ap_idle,
   output wire __tapa_i0_is_done,
   input wire [63:0] __tapa_i0_dst_offset_in,
-  output wire [63:0] __tapa_i0_dst_offset,
+  output reg [63:0] __tapa_i0_dst_offset,
   input wire [31:0] __tapa_i0_n_arg_in,
-  output wire [31:0] __tapa_i0_n_arg,
+  output reg [31:0] __tapa_i0_n_arg,
   output wire __tapa_i1_ap_start,
   input wire __tapa_i1_ap_ready,
   input wire __tapa_i1_ap_done,
   input wire __tapa_i1_ap_idle,
   output wire __tapa_i1_is_done,
   input wire [31:0] __tapa_i1_n_arg_in,
-  output wire [31:0] __tapa_i1_n_arg,
+  output reg [31:0] __tapa_i1_n_arg,
   output wire __tapa_i2_ap_start,
   input wire __tapa_i2_ap_ready,
   input wire __tapa_i2_ap_done,
   input wire __tapa_i2_ap_idle,
   output wire __tapa_i2_is_done,
   input wire [31:0] __tapa_i2_n_arg_in,
-  output wire [31:0] __tapa_i2_n_arg,
+  output reg [31:0] __tapa_i2_n_arg,
   input wire [63:0] __tapa_i2_src_offset_in,
-  output wire [63:0] __tapa_i2_src_offset,
+  output reg [63:0] __tapa_i2_src_offset,
   output wire __tapa_i3_ap_start,
   input wire __tapa_i3_ap_ready,
   input wire __tapa_i3_ap_done,
   input wire __tapa_i3_ap_idle,
   output wire __tapa_i3_is_done,
   input wire [31:0] __tapa_i3_n_arg_in,
-  output wire [31:0] __tapa_i3_n_arg
+  output reg [31:0] __tapa_i3_n_arg
 );
 
-reg [63:0] __tapa_i0_dst_offset_reg;
-reg [31:0] __tapa_i0_n_arg_reg;
-reg [31:0] __tapa_i1_n_arg_reg;
-reg [31:0] __tapa_i2_n_arg_reg;
-reg [63:0] __tapa_i2_src_offset_reg;
-reg [31:0] __tapa_i3_n_arg_reg;
 wire __tapa_start_q;
 wire __tapa_done_q;
 
@@ -124,34 +118,28 @@ wire __tapa_done_q;
   .ap_idle(ap_idle)
 );
 
-assign __tapa_i0_dst_offset = __tapa_i0_dst_offset_reg;
-assign __tapa_i0_n_arg = __tapa_i0_n_arg_reg;
-assign __tapa_i1_n_arg = __tapa_i1_n_arg_reg;
-assign __tapa_i2_n_arg = __tapa_i2_n_arg_reg;
-assign __tapa_i2_src_offset = __tapa_i2_src_offset_reg;
-assign __tapa_i3_n_arg = __tapa_i3_n_arg_reg;
 always @(posedge ap_clk) begin
-  __tapa_i0_dst_offset_reg <= __tapa_i0_dst_offset_in;
+  __tapa_i0_dst_offset <= __tapa_i0_dst_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i0_n_arg_reg <= __tapa_i0_n_arg_in;
+  __tapa_i0_n_arg <= __tapa_i0_n_arg_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i1_n_arg_reg <= __tapa_i1_n_arg_in;
+  __tapa_i1_n_arg <= __tapa_i1_n_arg_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i2_n_arg_reg <= __tapa_i2_n_arg_in;
+  __tapa_i2_n_arg <= __tapa_i2_n_arg_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i2_src_offset_reg <= __tapa_i2_src_offset_in;
+  __tapa_i2_src_offset <= __tapa_i2_src_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i3_n_arg_reg <= __tapa_i3_n_arg_in;
+  __tapa_i3_n_arg <= __tapa_i3_n_arg_in;
 end
 
 endmodule //CornerTurn_fsm

@@ -126,21 +126,20 @@ impl LocalControl<'_> {
         self.fsm
             .add_instance(sig.controller(None, HANDSHAKE_RST_N, completion.as_deref()));
         self.completions.extend(completion);
-        // Use the same range in the parent and the one-cycle FSM stage.
+        // The output port carries the same range as its parent wire.
+        // An unbounded reg marks that port as the one-cycle storage.
         source.drive(interfaces, inst.child_name, sig, |output, driver, width| {
             let width = width.local();
             if let Some(module) = parent.as_deref_mut() {
                 module.add_signal(Signal::new(&output, Wire, width.clone()))?;
             }
             let input = [output.as_str(), "_in"].concat();
-            let storage = [output.as_str(), "_reg"].concat();
             self.fsm
                 .add_port(Port::new(&input, Direction::Input, width.clone()))?;
             self.instance.ports.push(PortArg::new(&input, driver));
-            self.forward(Port::new(&output, Direction::Output, width.clone()))?;
-            self.fsm.add_signal(Signal::new(&storage, Reg, width))?;
-            self.fsm.add_always(register(&storage, Expr::ident(input)));
-            self.fsm.drive(output, Expr::ident(storage));
+            self.forward(Port::new(&output, Direction::Output, width))?;
+            self.fsm.add_signal(Signal::new(&output, Reg, None))?;
+            self.fsm.add_always(register(&output, Expr::ident(input)));
             Ok(())
         })
     }

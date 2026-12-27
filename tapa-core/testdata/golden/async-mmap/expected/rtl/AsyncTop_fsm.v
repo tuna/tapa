@@ -11,13 +11,11 @@ module AsyncTop_fsm (
   input wire __tapa_i0_ap_idle,
   output wire __tapa_i0_is_done,
   input wire [63:0] __tapa_i0_mem_offset_in,
-  output wire [63:0] __tapa_i0_mem_offset,
+  output reg [63:0] __tapa_i0_mem_offset,
   input wire [63:0] __tapa_i0_n_arg_in,
-  output wire [63:0] __tapa_i0_n_arg
+  output reg [63:0] __tapa_i0_n_arg
 );
 
-reg [63:0] __tapa_i0_mem_offset_reg;
-reg [63:0] __tapa_i0_n_arg_reg;
 wire __tapa_start_q;
 wire __tapa_done_q;
 
@@ -52,14 +50,12 @@ wire __tapa_done_q;
   .ap_idle(ap_idle)
 );
 
-assign __tapa_i0_mem_offset = __tapa_i0_mem_offset_reg;
-assign __tapa_i0_n_arg = __tapa_i0_n_arg_reg;
 always @(posedge ap_clk) begin
-  __tapa_i0_mem_offset_reg <= __tapa_i0_mem_offset_in;
+  __tapa_i0_mem_offset <= __tapa_i0_mem_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i0_n_arg_reg <= __tapa_i0_n_arg_in;
+  __tapa_i0_n_arg <= __tapa_i0_n_arg_in;
 end
 
 endmodule //AsyncTop_fsm

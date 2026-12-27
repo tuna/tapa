@@ -11,10 +11,9 @@ module Emit_fsm (
   input wire __tapa_i0_ap_idle,
   output wire __tapa_i0_is_done,
   input wire [31:0] __tapa_i0_n_arg_in,
-  output wire [31:0] __tapa_i0_n_arg
+  output reg [31:0] __tapa_i0_n_arg
 );
 
-reg [31:0] __tapa_i0_n_arg_reg;
 wire __tapa_start_q;
 wire __tapa_done_q;
 
@@ -49,9 +48,8 @@ wire __tapa_done_q;
   .ap_idle(ap_idle)
 );
 
-assign __tapa_i0_n_arg = __tapa_i0_n_arg_reg;
 always @(posedge ap_clk) begin
-  __tapa_i0_n_arg_reg <= __tapa_i0_n_arg_in;
+  __tapa_i0_n_arg <= __tapa_i0_n_arg_in;
 end
 
 endmodule //Emit_fsm

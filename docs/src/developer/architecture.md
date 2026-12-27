@@ -495,10 +495,11 @@ or register initializers from the original body.
 Local FSMs and distributed controllers take their scalars and base
 addresses from the original invocation, even after datapath flattening.
 Distributed control requires a positive declared scalar width that
-agrees with any resolved RTL width. A local FSM and its parent preserve
-self-contained ranges. For a range that refers to a child's parameters or
-constant functions, both use the resolved pin width or fall back to the
-graph width.
+agrees with any resolved RTL width. A local FSM forwards each scalar and
+base address through a one-cycle output register. The port and its parent
+wire preserve self-contained ranges. For a range that refers to a child's
+parameters or constant functions, both use the resolved pin width or fall
+back to the graph width.
 
 Local and floorplanned control use the same two modules from
 `tapa_control.v`. Compile each generated `<task>_fsm.v` with the support

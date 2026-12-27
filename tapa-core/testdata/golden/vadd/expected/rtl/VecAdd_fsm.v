@@ -11,34 +11,30 @@ module VecAdd_fsm (
   input wire __tapa_i0_ap_idle,
   output wire __tapa_i0_is_done,
   input wire [63:0] __tapa_i0_n_arg_in,
-  output wire [63:0] __tapa_i0_n_arg,
+  output reg [63:0] __tapa_i0_n_arg,
   output wire __tapa_i1_ap_start,
   input wire __tapa_i1_ap_ready,
   input wire __tapa_i1_ap_done,
   input wire __tapa_i1_ap_idle,
   output wire __tapa_i1_is_done,
   input wire [63:0] __tapa_i1_mmap_port_offset_in,
-  output wire [63:0] __tapa_i1_mmap_port_offset,
+  output reg [63:0] __tapa_i1_mmap_port_offset,
   output wire __tapa_i2_ap_start,
   input wire __tapa_i2_ap_ready,
   input wire __tapa_i2_ap_done,
   input wire __tapa_i2_ap_idle,
   output wire __tapa_i2_is_done,
   input wire [63:0] __tapa_i2_mmap_port_offset_in,
-  output wire [63:0] __tapa_i2_mmap_port_offset,
+  output reg [63:0] __tapa_i2_mmap_port_offset,
   output wire __tapa_i3_ap_start,
   input wire __tapa_i3_ap_ready,
   input wire __tapa_i3_ap_done,
   input wire __tapa_i3_ap_idle,
   output wire __tapa_i3_is_done,
   input wire [63:0] __tapa_i3_mmap_port_offset_in,
-  output wire [63:0] __tapa_i3_mmap_port_offset
+  output reg [63:0] __tapa_i3_mmap_port_offset
 );
 
-reg [63:0] __tapa_i0_n_arg_reg;
-reg [63:0] __tapa_i1_mmap_port_offset_reg;
-reg [63:0] __tapa_i2_mmap_port_offset_reg;
-reg [63:0] __tapa_i3_mmap_port_offset_reg;
 wire __tapa_start_q;
 wire __tapa_done_q;
 
@@ -118,24 +114,20 @@ wire __tapa_done_q;
   .ap_idle(ap_idle)
 );
 
-assign __tapa_i0_n_arg = __tapa_i0_n_arg_reg;
-assign __tapa_i1_mmap_port_offset = __tapa_i1_mmap_port_offset_reg;
-assign __tapa_i2_mmap_port_offset = __tapa_i2_mmap_port_offset_reg;
-assign __tapa_i3_mmap_port_offset = __tapa_i3_mmap_port_offset_reg;
 always @(posedge ap_clk) begin
-  __tapa_i0_n_arg_reg <= __tapa_i0_n_arg_in;
+  __tapa_i0_n_arg <= __tapa_i0_n_arg_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i1_mmap_port_offset_reg <= __tapa_i1_mmap_port_offset_in;
+  __tapa_i1_mmap_port_offset <= __tapa_i1_mmap_port_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i2_mmap_port_offset_reg <= __tapa_i2_mmap_port_offset_in;
+  __tapa_i2_mmap_port_offset <= __tapa_i2_mmap_port_offset_in;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i3_mmap_port_offset_reg <= __tapa_i3_mmap_port_offset_in;
+  __tapa_i3_mmap_port_offset <= __tapa_i3_mmap_port_offset_in;
 end
 
 endmodule //VecAdd_fsm

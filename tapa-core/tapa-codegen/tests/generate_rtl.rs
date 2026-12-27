@@ -209,8 +209,8 @@ fn int_scalar(name: &str) -> Value {
     port("scalar", name, "int", 32)
 }
 
-/// The first scalar's output and second scalar's register both default
-/// to `worker___x_reg`. A shared wire would have two drivers.
+/// A trailing underscore in a child's name and a scalar ending in `_reg`
+/// must not make two invocations share one register.
 #[test]
 fn overlapping_child_names_keep_separate_scalar_registers() {
     let call = |name: &str, port: &str, value: u32| {
@@ -230,8 +230,10 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
     );
     rtl_file(&manifest, "top.v").assert_contains(&["first worker (", "second worker_ ("]);
     let fsm = rtl_file(&manifest, "top_fsm.v");
-    assert_eq!(fsm.matches("output wire [31:0]").count(), 2, "{fsm}");
-    assert_eq!(fsm.matches("reg [31:0]").count(), 2, "{fsm}");
+    fsm.assert_contains(&[
+        "__tapa_i0__x_reg_arg <= __tapa_i0__x_reg_arg_in;",
+        "__tapa_i1_x_arg <= __tapa_i1_x_arg_in;",
+    ]);
 }
 
 fn pe_design(arg: Value) -> tapa_ir::Design {
@@ -254,8 +256,7 @@ fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
         top_v.assert_contains(&["wire [31:0] __tapa_i0_pe_id_arg;"]);
         fsm_v.assert_contains(&[
             "input wire [31:0] __tapa_i0_pe_id_arg_in",
-            "output wire [31:0] __tapa_i0_pe_id_arg",
-            "reg [31:0] __tapa_i0_pe_id_arg_reg;",
+            "output reg [31:0] __tapa_i0_pe_id_arg",
         ]);
     }
 }
