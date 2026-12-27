@@ -850,9 +850,10 @@ mod tests {
             if task.synth != tapa_ir::SynthTarget::Hls {
                 continue;
             }
+            // A 32-bit payload and its end-of-transmission flag share one FIFO word.
             let pins = match name.as_str() {
-                "A" => ", output wire [31:0] out_din, output wire out_write, input wire out_full_n",
-                "B" => ", input wire [31:0] in_dout, input wire in_empty_n, output wire in_read",
+                "A" => ", output wire [32:0] out_din, output wire out_write, input wire out_full_n",
+                "B" => ", input wire [32:0] in_dout, input wire in_empty_n, output wire in_read",
                 _ => "",
             };
             write_hls_module(
