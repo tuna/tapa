@@ -213,7 +213,8 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     block.require("stream_out_full_n_``ARG <= tb_vadd_frame#(N)::push(");
     block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG,");
-    block.require(r#"`TAPA_COSIM_PUSH(s_out, 4, "s_out", 32, stream_out_eos_s_out)"#);
+    block.require("stream_out_eos_``ARG, stream_out_bytes_``ARG);");
+    block.require(r#"`TAPA_COSIM_PUSH(s_out, 4, "s_out", 32)"#);
 }
 
 #[test]
@@ -352,7 +353,8 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // released ones whenever the queue changes fullness mid-transfer.
     tb.require("stream_out_ready_``ARG <= tb_vadd_frame#(N)::push(");
     tb.require("PORT, stream_out_ready_``ARG && stream_out_valid_``ARG,");
-    tb.require(r#"`TAPA_COSIM_PUSH(s_out, 4, "s_out", 32, stream_out_tlast_s_out)"#);
+    tb.require("stream_out_tlast_``ARG, stream_out_bytes_``ARG);");
+    tb.require(r#"`TAPA_COSIM_PUSH(s_out, 4, "s_out", 32)"#);
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
     let consume = tb.require("if (!tapa_stream_try_write(port, frame))");
     let refresh = tb.rfind("return tapa_stream_can_write(port);").unwrap();
