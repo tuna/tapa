@@ -1059,7 +1059,7 @@ TEST(InvokeParser, AStreamAliasRetainsItsEndpointAndArrayPosition) {
           .invoke(Read, inputs)
           .invoke(Read, true ? last : inputs[0])
           .invoke(Send, decltype(q){q}[0])
-          .invoke(Read, local);
+          .invoke(Read, static_cast<tapa::istream<int>&&>(local));
     }
   )cpp");
   const auto& top = parsed.Upper("Top");

@@ -37,11 +37,12 @@ int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {
 
 namespace {
 
-// An explicit cast can expose another materialized temporary.
+// An xvalue can cast directly to a base view. Keep unwrapping through
+// reference casts, including those exposing a materialized temporary.
 const clang::Expr* IgnoreReferenceCasts(const clang::Expr* expr,
                                         const clang::ASTContext& ctx) {
   return clang::IgnoreExprNodes(
-      expr, clang::IgnoreImplicitSingleStep,
+      expr, clang::IgnoreImplicitSingleStep, clang::IgnoreBaseCastsSingleStep,
       [&](clang::Expr* e) { return e->IgnoreParenNoopCasts(ctx); });
 }
 
