@@ -4,116 +4,36 @@
 
 #pragma once
 
-#include "tapa/base/stream.h"
+#include <string>
 
-#include <cstddef>
-#include <cstdint>
+#include "tapa/base/stream.h"
+#include "tapa/stub/logging.h"
 
 namespace tapa {
+namespace internal {
 
+std::string instance_path(const char*);
+std::string join_path(const std::string&, const std::string&);
+extern thread_local bool task_cancelled;
+
+// Only the simulation queue is absent in analysis.
 template <typename T>
-class istream {
-  // As on every target, a stream needs its element type complete, so tapacc
-  // sees it complete even where a task only moves it in bulk.
-  static_assert(sizeof(T) > 0, "a stream element must be a complete type");
-
+class base_queue {
  public:
-  bool empty() const;
-  bool try_eot(bool& is_eot) const;
-  bool eot(bool& is_success) const;
-  bool try_peek(T& value) const;
-  T peek(bool& is_success) const;
-  T peek(std::nullptr_t) const;
-  T peek(bool& is_success, bool& is_eot) const;
-  bool try_read(T& value);
-  T read();
-  istream& operator>>(T& value);
-  T read(bool& is_success);
-  T read(std::nullptr_t);
-  template <typename U>
-  void read(U* dst, int n);
-  bool try_open();
-  void open();
-};
-
-template <typename T>
-class ostream {
-  // As on every target, a stream needs its element type complete, so tapacc
-  // sees it complete even where a task only moves it in bulk.
-  static_assert(sizeof(T) > 0, "a stream element must be a complete type");
-
- public:
-  bool full() const;
-  bool try_write(const T& value);
-  void write(const T& value);
-  ostream& operator<<(const T& value);
-  template <typename U>
-  void write(const U* src, int n);
-  bool try_close();
+  bool poll_blocked(bool) const;
+  void check_wait(bool) const;
+  void wait_for_space() const;
+  elem_t<T> front() const;
+  elem_t<T> pop();
+  void push(const elem_t<T>&);
   void close();
+  const std::string& get_name() const;
+  void set_name(const std::string&);
+  void acquire_frame(bool);
+  void release_frame(bool);
 };
 
-template <typename T, uint64_t N>
-class iframes {
-  static_assert(sizeof(T) > 0, "a stream element must be a complete type");
-
- public:
-  class view {
-   public:
-    view(view&&) noexcept;
-    ~view();
-    T operator[](int i) const;
-    void release();
-
-   protected:
-    using address = T*;
-    address locate(int i) const;
-    static void store(address at, const T& value);
-  };
-  view acquire();
-};
-
-template <typename T, uint64_t N>
-class oframes {
- public:
-  using view = internal::frame_output<T, typename iframes<T, N>::view, oframes>;
-  view acquire();
-};
-
-template <typename T, uint64_t N = kStreamDefaultDepth,
-          uint64_t SimulationDepth = N>
-class stream : public istream<T>, public ostream<T> {
- public:
-  constexpr static uint64_t depth = N;
-  stream();
-  template <size_t S>
-  stream(const char (&name)[S]);
-};
-
-template <typename T, uint64_t S>
-class istreams {
- public:
-  constexpr static uint64_t length = S;
-  istream<T> operator[](int pos) const;
-};
-
-template <typename T, uint64_t S>
-class ostreams {
- public:
-  constexpr static uint64_t length = S;
-  ostream<T> operator[](int pos) const;
-};
-
-template <typename T, uint64_t S, uint64_t N = kStreamDefaultDepth,
-          uint64_t SimulationDepth = N>
-class streams : public istreams<T, S>, public ostreams<T, S> {
- public:
-  constexpr static uint64_t length = S;
-  constexpr static uint64_t depth = N;
-  streams();
-  template <size_t name_length>
-  streams(const char (&name)[name_length]);
-  stream<T, N, SimulationDepth> operator[](int pos) const;
-};
-
+}  // namespace internal
 }  // namespace tapa
+
+#include "tapa/base/stream_view.h"

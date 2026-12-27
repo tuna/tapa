@@ -47,6 +47,7 @@ _PUBLIC_HEADERS = _NUMERIC_HEADERS + [
     "tapa/base/ostream.inc",
     "tapa/base/request.inc",
     "tapa/base/stream.h",
+    "tapa/base/stream_view.h",
     "tapa/base/tapa.h",
     "tapa/base/task.h",
     "tapa/base/util.h",

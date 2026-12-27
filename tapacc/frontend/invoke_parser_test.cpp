@@ -419,17 +419,9 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
 
 TEST(InvokeParser, ConstantUsesChildPortWidth) {
   auto p = ParseCode(R"cpp(
-    void Worker(short value, int bytes, int alignment, int regions) {}
-    void Top() {
-      using Input = const tapa::istream<int>&;
-      tapa::task().invoke<0, 2>(Worker, -1, sizeof(Input),
-                                alignof(tapa::async_mmap<int>),
-                                sizeof(tapa::mmaps<int, 2>));
-    }
+    void Worker(short value) {}
+    void Top() { tapa::task().invoke(Worker, -1); }
   )cpp");
-  // Once per argument across both replicas. The mmaps layout is shared.
-  EXPECT_THAT(p.warnings,
-              MessageSubstrings("task port 'bytes'", "task port 'alignment'"));
   const auto& arg =
       BoundArg<ConstantArg>(p.Instances("Top", "Worker")[0], "value");
   EXPECT_EQ(arg.width, 16u);

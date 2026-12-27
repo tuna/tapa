@@ -48,10 +48,18 @@ void VecAdd(tapa::mmaps<float, M> a, tapa::mmaps<float, M> b,
   tapa::streams<float, M> b_q("b");
   tapa::streams<float, M> c_q("c");
 
-  // tapacc folds sizeof(a) when passed to an invoked task.
+  // Analysis folds these handle sizes in child task arguments.
   static_assert(
       sizeof(a) >= sizeof(std::vector<tapa::mmap<float>>) + sizeof(uint64_t),
       "mmaps must include its region list and cursor");
+  using Port = tapa::istream<float>;
+  static_assert(
+      sizeof(a_q) >= sizeof(tapa::istreams<float, M>) + sizeof(uint64_t),
+      "stream arrays need an independent cursor in each direction");
+  static_assert(sizeof(Port) > sizeof(void*) &&
+                    sizeof(tapa::async_mmap<float>) >=
+                        sizeof(tapa::mmap<float>) + 5 * sizeof(Port),
+                "async memory must retain its buffer and five owning channels");
 
   static_assert(
       std::max({uint64_t{0}, tapa::stream<float, UINT32_MAX, 2>::depth,

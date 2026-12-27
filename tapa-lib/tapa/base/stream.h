@@ -133,10 +133,10 @@ struct StreamLayout {
 };
 #endif
 
-// The device consumes a packed FIFO word. Host queues keep T aligned
-// even in an array of tokens. StreamCodec packs the transport bytes.
+// HLS consumes a packed FIFO word. Host and analysis queues keep T
+// aligned even in an array of tokens. StreamCodec packs transport bytes.
 template <typename T>
-#if defined(TAPA_TARGET_DEVICE_)
+#if defined(TAPA_TARGET_DEVICE_) && !defined(TAPA_TARGET_STUB_)
 struct [[gnu::packed]] elem_t {
 #else
 struct elem_t {

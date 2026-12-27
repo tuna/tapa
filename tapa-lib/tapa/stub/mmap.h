@@ -16,11 +16,11 @@ namespace tapa {
 namespace internal {
 
 // An address channel of an async_mmap: an element index or a burst.
-class request_ostream {
+class request_ostream : public ostream<burst> {
   using index_arg = int64_t;
 
  public:
-  bool full() const;
+  explicit request_ostream(const ostream<burst>&);
   bool try_write(const burst& value);
   void write(const burst& value);
 
@@ -30,7 +30,10 @@ class request_ostream {
 }  // namespace internal
 
 template <typename T>
-struct async_mmap {
+class async_mmap {
+  mmap<T> buffer_;
+
+ public:
   using addr_t = int64_t;
   using resp_t = uint8_t;
 
