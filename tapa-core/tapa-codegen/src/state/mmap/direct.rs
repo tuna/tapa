@@ -317,7 +317,7 @@ mod tests {
     ) -> Result<DirectMmapInterface, CodegenError> {
         let design = direct_mmap_program(name, 1, category, false);
         let mut state = TopologyWithRtl::from(design);
-        state.attach_module("leaf", module).unwrap();
+        state.attach_module(module).unwrap();
         let mut interfaces = state.interfaces().direct_mmap_interfaces("top")?;
         assert_eq!(interfaces.len(), 1);
         Ok(interfaces.pop().unwrap())

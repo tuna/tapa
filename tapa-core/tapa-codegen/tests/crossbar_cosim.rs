@@ -353,7 +353,7 @@ fn shared_memory_state(
             chans,
             chan_bytes,
         );
-        state.attach_module(name, parse_module(&source)).unwrap();
+        state.attach_module(parse_module(&source)).unwrap();
         sources.push((format!("{name}.v"), source));
     }
     (state, sources)

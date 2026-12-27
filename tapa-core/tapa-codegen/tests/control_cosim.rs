@@ -4,25 +4,22 @@ mod common;
 
 use common::control_floorplan;
 use common::graph::{bound_tasks, design, hls, plain, port, task};
-use common::run_manifest::{generate_manifest, prepare, reject, rtl_file};
+use common::run_manifest::{flattened, prepare, reject, rtl_file};
 use common::verilator::run_cosim;
 use serde_json::{json, Value};
 use tapa_codegen::rtl_state::TopologyWithRtl;
-use tapa_ir::{Coor, PipelineScheme};
-
-fn control_state(graph: tapa_ir::Design, flattened: bool, modules: &[&str]) -> TopologyWithRtl {
-    let mut state = prepare(graph, modules);
-    if flattened {
-        state.flat_projection =
-            Some(tapa_ir::transforms::flatten_with_origins(&state.design).unwrap());
-    }
-    state
-}
+use tapa_ir::{Coor, FloorplanResult, PipelineScheme};
 
 /// Use the generated task hierarchy for this layout, including each FSM
 /// that survives flattening or distributed control.
-fn run_control(state: &TopologyWithRtl, harness: &str, extra: &[(&str, &str)], testbench: &str) {
-    let manifest = generate_manifest(state);
+fn run_control(
+    state: &TopologyWithRtl,
+    plan: Option<&FloorplanResult>,
+    harness: &str,
+    extra: &[(&str, &str)],
+    testbench: &str,
+) {
+    let manifest = tapa_codegen::render_rtl(state, plan).unwrap();
     // Also check the top when Verilator is unavailable.
     rtl_file(&manifest, &format!("{}.v", state.design.top));
     let mut sources: Vec<_> = manifest
@@ -402,12 +399,14 @@ fn flattened_detached_scope_preserves_its_joined_children() {
     let finite = SCOPE_FINISH.replace("module Finish", "module Never");
     for (step, sibling) in [(-1, SCOPE_NEVER), (0, finite.as_str())] {
         let graph = scope_design(step, &json!({"captured":{"cat":"scalar", "arg":"value"}}));
-        for floorplanned in [false, true] {
+        let state = scope_state(graph, sibling);
+        for plan in [None, Some(background_plan())] {
             let testbench = SCOPE_TESTBENCH
-                .replace("FORWARDING_CYCLES", if floorplanned { "4" } else { "1" })
+                .replace("FORWARDING_CYCLES", if plan.is_some() { "4" } else { "1" })
                 .replace("BLOCKED", &(step == -1).to_string());
             run_control(
-                &scope_state(graph.clone(), sibling, floorplanned),
+                &state,
+                plan.as_ref(),
                 "scope_harness",
                 &[
                     ("Once.v", SCOPE_ONCE),
@@ -423,17 +422,15 @@ fn flattened_detached_scope_preserves_its_joined_children() {
 
 #[test]
 fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
-    let graph = scope_design(-1, &json!({}));
-    for floorplanned in [false, true] {
-        let state = scope_state(graph.clone(), SCOPE_NEVER, floorplanned);
-        reject(&state, &["captured", "scalar"]);
+    let state = scope_state(scope_design(-1, &json!({})), SCOPE_NEVER);
+    for plan in [None, Some(background_plan())] {
+        reject(&state, plan.as_ref(), &["captured", "scalar"]);
     }
 }
 
-fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> TopologyWithRtl {
-    let mut state = control_state(
+fn scope_state(graph: tapa_ir::Design, sibling: &str) -> TopologyWithRtl {
+    flattened(prepare(
         graph,
-        true,
         &[
             SCOPE_TOP,
             SCOPE_BACKGROUND,
@@ -441,18 +438,18 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str, floorplanned: bool) -> Top
             sibling,
             SCOPE_FINISH,
         ],
-    );
-    if floorplanned {
-        state.floorplan = Some(scope_floorplan(
-            "bg_Top",
-            &[
-                ("once_bg_Top", true),
-                ("never_bg_Top", true),
-                ("finish", true),
-            ],
-        ));
-    }
-    state
+    ))
+}
+
+fn background_plan() -> FloorplanResult {
+    scope_floorplan(
+        "bg_Top",
+        &[
+            ("once_bg_Top", true),
+            ("never_bg_Top", true),
+            ("finish", true),
+        ],
+    )
 }
 
 /// The enclosing task captures its parent's scalar at each launch.
@@ -636,22 +633,15 @@ int main() {
 /// finish.
 #[test]
 fn a_finite_detached_task_runs_once_per_parent_invocation() {
-    for (flattened, floorplanned) in [(false, false), (true, false), (true, true)] {
-        let mut state = control_state(
-            detached_design(),
-            flattened,
-            &[SCOPE_TOP, DETACHED_GROUP, DETACHED_WORKER, SCOPE_FINISH],
-        );
-        if floorplanned {
-            state.floorplan = Some(scope_floorplan(
-                "g_Top",
-                &[("w", false), ("inner_g_Top", true), ("f", true)],
-            ));
-        }
-        let inner = if flattened { "inner_g_Top" } else { "g.inner" };
+    let state = prepare(
+        detached_design(),
+        &[SCOPE_TOP, DETACHED_GROUP, DETACHED_WORKER, SCOPE_FINISH],
+    );
+    let run = |state: &TopologyWithRtl, inner: &str, plan| {
         let harness = DETACHED_HARNESS.replace("INNER", inner);
         run_control(
-            &state,
+            state,
+            plan,
             "detached_harness",
             &[
                 ("Worker.v", DETACHED_WORKER),
@@ -660,6 +650,12 @@ fn a_finite_detached_task_runs_once_per_parent_invocation() {
             ],
             DETACHED_TESTBENCH,
         );
+    };
+    run(&state, "g.inner", None);
+    let flat = flattened(state);
+    let plan = scope_floorplan("g_Top", &[("w", false), ("inner_g_Top", true), ("f", true)]);
+    for layout in [None, Some(&plan)] {
+        run(&flat, "inner_g_Top", layout);
     }
 }
 
@@ -818,10 +814,10 @@ fn worker_floorplan() -> tapa_ir::FloorplanResult {
 /// Exercise the same worker with the per-task FSM, a distributed
 /// controller and a flattened top. A harness can expose internal pins.
 fn run_worker(
-    graph: &tapa_ir::Design,
+    graph: tapa_ir::Design,
     inputs: &str,
     worker: &str,
-    plan: tapa_ir::FloorplanResult,
+    plan: &FloorplanResult,
     harness: Option<(&str, &str)>,
     testbench: &str,
 ) {
@@ -837,11 +833,11 @@ fn run_worker(
     } else {
         "top"
     };
-    for (flattened, floorplan) in [(false, None), (false, Some(plan)), (true, None)] {
-        let mut state = control_state(graph.clone(), flattened, &[&header, worker]);
-        state.floorplan = floorplan;
-        run_control(&state, target, &extra, testbench);
+    let state = prepare(graph, &[&header, worker]);
+    for layout in [None, Some(plan)] {
+        run_control(&state, layout, target, &extra, testbench);
     }
+    run_control(&flattened(state), None, target, &extra, testbench);
 }
 
 /// The worker writes one frame of four elements per run.
@@ -871,10 +867,10 @@ fn an_output_ring_holds_done_until_its_frames_are_in_memory() {
     let mut plan = worker_floorplan();
     plan.regions.insert("out".into(), Coor::slot(1, 0));
     run_worker(
-        &design("top", "xilinx-vitis", [top, worker]),
+        design("top", "xilinx-vitis", [top, worker]),
         "input wire [31:0] n, input wire out_write, input wire out_drained",
         RING_WORKER,
-        plan,
+        &plan,
         None,
         RING_TESTBENCH,
     );
@@ -975,10 +971,10 @@ fn every_control_delivers_scalars_at_the_ports_width() {
     let [mut top, worker] = bound_tasks("worker", ports, args, 1);
     top.1["tasks"]["worker"][0]["name"] = "worker#0".into();
     run_worker(
-        &hls([top, worker]),
+        hls([top, worker]),
         "input wire [63:0] worker_0__state, input wire worker_0__ap_start",
         SCALAR_WORKER,
-        worker_floorplan(),
+        &worker_floorplan(),
         Some(("scalar_harness", SCALAR_HARNESS)),
         SCALAR_TESTBENCH,
     );

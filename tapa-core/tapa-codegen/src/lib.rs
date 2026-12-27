@@ -32,7 +32,7 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 
 /// Render an ordered RTL tree from the original HLS interfaces.
 ///
-/// A candidate floorplan overrides the prepared placement for this call.
+/// A supplied floorplan selects the pipelined implementation for this render.
 /// Custom shells participate in wiring just like HLS modules and ship as
 /// both templates and placeholders. Each render owns its temporary headers,
 /// so a parent always sees the same interface, independent of task order.

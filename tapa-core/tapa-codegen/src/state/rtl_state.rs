@@ -10,7 +10,7 @@ pub(crate) use crate::state::mmap::{child_memory_channels, MMapConnection, MMapS
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{Design, FloorplanResult};
+use tapa_ir::Design;
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
@@ -22,10 +22,6 @@ pub struct TopologyWithRtl<D = Design> {
     pub design: D,
     /// Transient physical graph with references to the original control scopes.
     pub flat_projection: Option<FlatProjection>,
-    /// The floorplan, when the design has been floorplanned. Its presence
-    /// switches codegen onto the pipelined path (Head/Body/Tail cells on
-    /// cross-slot streams and matching region constraints).
-    pub floorplan: Option<FloorplanResult>,
     /// Source interfaces for HLS tasks and port-only shells, keyed by task name.
     pub module_map: super::ModuleTable,
 }
@@ -35,7 +31,6 @@ impl<D: Borrow<Design>> From<D> for TopologyWithRtl<D> {
         Self {
             design,
             flat_projection: None,
-            floorplan: None,
             module_map: super::ModuleTable::new(),
         }
     }
@@ -80,21 +75,16 @@ impl<D: Borrow<Design>> TopologyWithRtl<D> {
             .is_some_and(|(task, module)| module.has_control_s_axi(Some(task)))
     }
 
-    /// Attach a parsed HLS Verilog module to a task.
-    ///
-    /// Rejects nonexistent task names and duplicate attachments.
-    pub fn attach_module(
-        &mut self,
-        task_name: &str,
-        module: VerilogModule,
-    ) -> Result<(), CodegenError> {
-        if !self.design.borrow().tasks.contains_key(task_name) {
-            return Err(CodegenError::TaskNotFound(task_name.to_owned()));
+    /// Attach a parsed HLS module to the task it declares.
+    pub fn attach_module(&mut self, module: VerilogModule) -> Result<(), CodegenError> {
+        let name = &module.name;
+        if !self.design.borrow().tasks.contains_key(name) {
+            return Err(CodegenError::TaskNotFound(module.name));
         }
-        if self.module_map.contains_key(task_name) {
-            return Err(CodegenError::ModuleAlreadyAttached(task_name.to_owned()));
+        if self.module_map.contains_key(name) {
+            return Err(CodegenError::ModuleAlreadyAttached(module.name));
         }
-        self.module_map.insert(task_name.to_owned(), module.into());
+        self.module_map.insert(name.clone(), module.into());
         Ok(())
     }
 }
@@ -118,27 +108,19 @@ mod tests {
     }
 
     #[test]
-    fn attach_module_rejects_unknown_task() {
+    fn attached_modules_must_name_a_unique_task() {
         let mut state = TopologyWithRtl::from(sample_program());
-        let module = VerilogModule::parse("module unknown(); endmodule").unwrap();
-        let result = state.attach_module("nonexistent", module);
-        assert!(
-            matches!(result, Err(CodegenError::TaskNotFound(_))),
-            "got: {result:?}"
-        );
-    }
-
-    #[test]
-    fn attach_module_rejects_duplicate() {
-        let mut state = TopologyWithRtl::from(sample_program());
-        let module1 = VerilogModule::parse("module child_a(); endmodule").unwrap();
-        let module2 = VerilogModule::parse("module child_a(); endmodule").unwrap();
-        state.attach_module("child_a", module1).unwrap();
-        let result = state.attach_module("child_a", module2);
-        assert!(
-            matches!(result, Err(CodegenError::ModuleAlreadyAttached(_))),
-            "got: {result:?}"
-        );
+        let mut attach = |rtl| state.attach_module(crate::rtl_fixture::parse_module(rtl));
+        assert!(matches!(
+            attach("module unknown(); endmodule"),
+            Err(CodegenError::TaskNotFound(_))
+        ));
+        attach("module child_a(input x); endmodule").unwrap();
+        assert!(matches!(
+            attach("module child_a(); endmodule"),
+            Err(CodegenError::ModuleAlreadyAttached(_))
+        ));
+        assert!(state.module_map["child_a"].find_port("x").is_some());
     }
 
     #[test]

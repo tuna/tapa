@@ -63,7 +63,7 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
     pub(crate) fn with_inputs<'a>(
         &'a self,
         graph: &'a Design,
-        candidate: Option<&'a tapa_ir::FloorplanResult>,
+        floorplan: Option<&'a tapa_ir::FloorplanResult>,
         inputs: impl Fn(&str) -> Option<&'a [(String, u32)]>,
     ) -> Interfaces<'a> {
         let design = self.design.borrow();
@@ -73,7 +73,7 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
             projection: self.flat_projection.as_ref(),
             distributed_control: self.supports_distributed_control(),
             control_s_axi: self.top_instantiates_control_s_axi(),
-            floorplan: candidate.or(self.floorplan.as_ref()),
+            floorplan,
             declarations: Arc::new(PortDeclarations::of_tasks(&design.tasks)),
             modules: BTreeMap::new(),
         };

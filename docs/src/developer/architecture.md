@@ -120,15 +120,20 @@ their parent and child declarations. Frame forwarding uses the index
 only for the parent port of a stream passed through the task. Exact
 declarations take precedence over indexed stream channels.
 
-Synthesis owns its design in `TopologyWithRtl`. Floorplanning
+Synthesis owns its design in `TopologyWithRtl`. Its `attach_module` method
+uses the declared Verilog module name as the task name. Floorplanning
 borrows the checkpoint graph or the PL part of a mixed design and shares
 one flat projection and one set of parsed HLS modules across candidates.
+Pass the placement directly to `render_rtl` for each candidate. Passing
+`None` always renders without placement.
+
 Staging checks each task's Verilog against the source used to resolve its
 pins. A change to a leaf or upper module during a sweep fails staging
 before the compiler replaces the published RTL.
-A SLASH sweep stamps the cosimulation
-ports once. Each candidate borrows this checkpoint and its own placement
-to write the ZIP's `tapa.json` with the same serializer as the work directory.
+
+A SLASH sweep stamps the cosimulation ports once. Each candidate borrows
+this checkpoint and its own placement to write the ZIP's `tapa.json`
+with the same serializer as the work directory.
 The RTL manifest owns the generated files for one candidate. All candidates
 share one table of Verilog sources embedded from `assets/verilog/` at build time.
 Packaging borrows both sets in relative path order.

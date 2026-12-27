@@ -38,48 +38,38 @@ impl GoldenCase {
         };
         let design = tapa_ir::Design::from_json(&read("design.json"))
             .unwrap_or_else(|e| panic!("[{name}] design.json does not parse: {e}"));
-        let mut state = if self.dir.join("floorplan.json").is_file() {
+        let (design, plan) = if self.dir.join("floorplan.json").is_file() {
             let flat = tapa_ir::flatten(&design)
                 .unwrap_or_else(|e| panic!("[{name}] flatten failed: {e}"));
-            let mut state = TopologyWithRtl::from(flat);
-            state.floorplan = Some(
-                serde_json::from_str(&read("floorplan.json"))
-                    .unwrap_or_else(|e| panic!("[{name}] floorplan.json does not parse: {e}")),
-            );
-            state
+            let plan = serde_json::from_str(&read("floorplan.json"))
+                .unwrap_or_else(|e| panic!("[{name}] floorplan.json does not parse: {e}"));
+            (flat, Some(plan))
         } else {
-            TopologyWithRtl::from(design)
+            (design, None)
         };
-        let tasks: Vec<_> = state
-            .design
-            .tasks
-            .iter()
-            .filter(|(_, task)| task.synth == tapa_ir::SynthTarget::Hls)
-            .map(|(name, _)| name.clone())
-            .collect();
-        for task in tasks {
+        let mut state = TopologyWithRtl::from(&design);
+        for (task, definition) in &design.tasks {
+            if definition.synth != tapa_ir::SynthTarget::Hls {
+                continue;
+            }
             let path = self.dir.join("inputs").join(format!("{task}.v"));
-            assert!(
-                path.is_file(),
-                "[{name}] missing HLS input fixture {} for HLS task `{task}`",
-                path.display()
-            );
             let source = fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("[{name}] cannot read {}: {e}", path.display()));
             let module = tapa_rtl::VerilogModule::parse(&source)
                 .unwrap_or_else(|e| panic!("[{name}] cannot parse {}: {e}", path.display()));
             assert_eq!(
-                module.name,
+                &module.name,
                 task,
                 "[{name}] {} declares module `{}` instead of `{task}`",
                 path.display(),
                 module.name
             );
             state
-                .attach_module(&task, module)
+                .attach_module(module)
                 .unwrap_or_else(|e| panic!("[{name}] cannot attach {task}: {e}"));
         }
-        render_rtl(&state, None).unwrap_or_else(|e| panic!("[{name}] render_rtl failed: {e}"))
+        render_rtl(&state, plan.as_ref())
+            .unwrap_or_else(|e| panic!("[{name}] render_rtl failed: {e}"))
     }
 
     fn read_blessed(&self, expected: &Path) -> BTreeMap<String, String> {

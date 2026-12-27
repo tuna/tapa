@@ -480,7 +480,7 @@ mod tests {
         let mut state = TopologyWithRtl::from(design);
         let rtl = "module wide(output wire [4294967294:0] m_axi_data_ARID); endmodule";
         state
-            .attach_module("wide", VerilogModule::parse(rtl).unwrap())
+            .attach_module(VerilogModule::parse(rtl).unwrap())
             .unwrap();
         check_mmap_error(
             state.interfaces().connections("top"),
@@ -495,7 +495,6 @@ mod tests {
         let mut state = TopologyWithRtl::from(program);
         state
             .attach_module(
-                "mid",
                 VerilogModule::parse(
                     "module mid(\n\
                      output wire [1:0] m_axi_data_ARID,\n\
