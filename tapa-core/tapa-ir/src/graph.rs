@@ -239,7 +239,7 @@ impl TaskGraph {
     /// argument bound to a port its child lacks or to an incompatible parent port/FIFO,
     /// a missing internal endpoint reference, a stream with duplicate
     /// readers or writers, contradictory endpoint references or mismatched
-    /// element widths, a runtime scalar forwarded at a different width,
+    /// element widths, a scalar or memory element forwarded at a different width,
     /// an AI Engine stream or asynchronous memory port
     /// that cannot carry whole 32-bit words, an invalid PLIO setting, a kernel
     /// argument ID that exceeds 32 bits, a zero-width port, a stream array
@@ -798,16 +798,23 @@ impl<'g> PortBinding<'g> {
                  but the parent scalar port `{owner}.{bound}` is {} bits wide",
                 port.width, parent.width
             ),
-            (Some(parent), _) if port.cat.is_stream() && port.width != parent.width => format!(
-                "the stream port `{child}.{name}` has {}-bit elements, \
-                 but the parent stream port `{owner}.{bound}` has {}-bit elements",
-                port.width, parent.width
-            ),
             (Some(parent), _) if hmap && shape(parent) != shape(port) => format!(
                 "the hmap port `{child}.{}` takes an hmap of its own \
                  shape, which `{owner}.{bound}` is not",
                 port.name
             ),
+            (Some(parent), _) if port.width != parent.width => {
+                let kind = if port.cat.is_stream() {
+                    "stream"
+                } else {
+                    "memory"
+                };
+                format!(
+                    "the {kind} port `{child}.{name}` has {}-bit elements, \
+                     but the parent {kind} port `{owner}.{bound}` has {}-bit elements",
+                    port.width, parent.width
+                )
+            }
             (None, None) => format!("`{owner}` declares no port or FIFO `{bound}`"),
             (None, _) if !arg.cat.is_stream() => {
                 format!("a `{kind}` argument cannot bind the FIFO `{owner}.{bound}`")
@@ -1485,6 +1492,17 @@ mod tests {
             )
         };
         parse(&graph("h", 1024)).expect("an mmaps and an hmap of its shape");
+        let mut mismatch = graph("h", 1024);
+        mismatch["tasks"]["T"]["ports"][0]["width"] = json!(64);
+        for cat in ["mmap", "async_mmap"] {
+            mismatch["tasks"]["Mid"]["ports"][0]["cat"] = json!(cat);
+            mismatch["tasks"]["T"]["tasks"]["Mid"][0]["args"]["m[0]"]["cat"] = json!(cat);
+            reject(
+                &mismatch,
+                "tasks.T.tasks.Mid.args.m[0]",
+                "parent memory port `T.a[0]` has 64-bit elements",
+            );
+        }
         for (bound, chan_size) in [("h", 2048), ("a[0]", 1024)] {
             let message = parse(&graph(bound, chan_size))
                 .expect_err(bound)
