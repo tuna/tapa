@@ -211,8 +211,9 @@ on a flat retry.
 
 Upper ports, child connections and FIFO storage share each resolved
 frame path, including when several parents invoke the same task.
-Frame lookup borrows the original connections and indexes the lanes
-that appear in calls. A large channel count alone allocates no edges.
+Frame lookup follows one binding per lane and caches the answer along
+the path. An ambiguous or cyclic path in an unchecked graph gives no frame.
+A large channel count alone allocates no edges.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.

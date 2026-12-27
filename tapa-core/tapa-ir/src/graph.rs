@@ -9,7 +9,7 @@
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -414,7 +414,8 @@ impl TaskGraph {
     /// frames by view: a leaf's `iframes` / `oframes`, or an upper task's
     /// stream port bound to one below it, which then carries the view's
     /// signals through the upper task. A stream array forwards each
-    /// channel independently under its indexed name.
+    /// channel independently under its indexed name. Before validation,
+    /// a missing, ambiguous or cyclic link gives no frame.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
         self.frame_lookup()(task, port, None)
@@ -443,74 +444,67 @@ impl TaskGraph {
         // like its forwarding edges. A cached miss is distinct from unvisited.
         let mut resolved = Vec::new();
         let mut path = Vec::new();
-        let mut pending = Vec::new();
         move |task, port, mut declaration, bound| {
-            let mut next = Some((task, port));
-            let mut frame = None;
-            let mut linear = true;
-            pending.clear();
-            while let Some((task, port)) = next.take().or_else(|| pending.pop()) {
-                let Some((key, def)) = self.tasks.get_key_value(task) else {
-                    continue;
-                };
-                // A single visit to a definition needs no declaration index.
+            path.clear();
+            let mut next = (task, port);
+            let frame = loop {
+                let (task, port) = next;
+                let (key, def) = self.tasks.get_key_value(task)?;
                 let hint = declaration.take();
-                let mut own = hint;
-                let (ports, links) = indexes.entry(key).or_insert_with(|| {
-                    own = own.or_else(|| def.port(port));
-                    (None, None)
-                });
-                let Some(own) =
-                    own.or_else(|| ports.get_or_insert_with(|| def.indexed_ports())(port))
-                else {
-                    continue;
-                };
+                // Only repeated lookups across declarations benefit from an index.
+                let entry = indexes.entry(key);
+                let scan = def.ports.len() <= 1 || matches!(entry, Entry::Vacant(_));
+                let (ports, links) = entry.or_insert((None, None));
+                let own = hint.or_else(|| {
+                    if scan {
+                        def.port(port)
+                    } else {
+                        ports.get_or_insert_with(|| def.indexed_ports())(port)
+                    }
+                })?;
                 let leaf = def.level == TaskLevel::Lower;
                 if own.cat.is_frames() || (ring && leaf) {
-                    frame = own.frame;
-                } else if !leaf && own.cat.is_stream() {
-                    let (base, edges) = links.get_or_insert_with(|| {
-                        let base = resolved.len();
-                        let edges = def.forwarded_ports();
-                        resolved.resize(base + edges.len(), None);
-                        (base, edges)
-                    });
-                    if ring && hint.is_some() && bound.is_none() {
-                        *bound = bound_lanes(own, edges);
-                    }
-                    let start = edges.partition_point(|(source, ..)| *source < port);
-                    let mut hits = edges[start..]
-                        .iter()
-                        .take_while(|(s, ..)| *s == port)
-                        .map(|(_, _, link)| link);
-                    let Some(link) = hits.next() else {
-                        continue;
+                    break own.frame?;
+                }
+                if leaf || !own.cat.is_stream() {
+                    return None;
+                }
+                let (base, edges) = links.get_or_insert_with(|| {
+                    let base = resolved.len();
+                    let named = || {
+                        def.arguments()
+                            .filter_map(|((child, ..), pin, arg)| Some((arg.name()?, child, pin)))
                     };
-                    let index = *base + start;
-                    if let Some(known) = resolved[index] {
-                        frame = known;
-                    } else {
-                        // Avoid following a cycle back through an active port.
-                        resolved[index] = Some(None);
-                        path.push(index);
-                        next = Some(*link);
-                        // Pop siblings in declaration order, before older branches.
-                        let first = pending.len();
-                        pending.extend(hits.copied());
-                        linear &= pending.len() == first;
-                        pending[first..].reverse();
-                    }
+                    let mut edges = Vec::with_capacity(named().count());
+                    edges.extend(named());
+                    edges.sort_unstable_by_key(|e| e.0);
+                    resolved.resize(base + edges.len(), None);
+                    (base, edges)
+                });
+                if ring && hint.is_some() && bound.is_none() {
+                    *bound = bound_lanes(own, edges);
                 }
-                if frame.is_some() {
-                    break;
+                let i = edges.partition_point(|e| e.0 < port);
+                // A stream has one endpoint in this direction. Before
+                // validation, an ambiguous binding cannot establish a frame.
+                let &(source, child, pin) = edges.get(i)?;
+                if source != port || edges.get(i + 1).is_some_and(|e| e.0 == port) {
+                    return None;
                 }
+                let id = *base + i;
+                // A miss is final unless we reach a frame. This also
+                // terminates a cycle in an unchecked graph.
+                if let Some(known) = resolved[id] {
+                    break known?;
+                }
+                resolved[id] = Some(None);
+                path.push(id);
+                next = (child, pin);
+            };
+            for &id in &path {
+                resolved[id] = Some(Some(frame));
             }
-            // The first reachable frame on a malformed branch can depend on
-            // where the search started. Only a single chain shares one result.
-            while let Some(index) = path.pop() {
-                resolved[index] = linear.then_some(frame);
-            }
-            frame
+            Some(frame)
         }
     }
 
@@ -742,12 +736,11 @@ impl TaskGraph {
 }
 
 type Forwarding<'g> = (&'g str, &'g str, &'g str);
-type ForwardedPort<'g> = (&'g str, usize, (&'g str, &'g str));
 
 // A ring with no declared frame needs a binding for every lane. When
 // there are fewer edges than lanes, an unchecked array can have enormous
 // gaps. The first query handles lane zero. Stack the rest in numeric order.
-fn bound_lanes(port: &Port, edges: &[ForwardedPort<'_>]) -> Option<Vec<u32>> {
+fn bound_lanes(port: &Port, edges: &[Forwarding<'_>]) -> Option<Vec<u32>> {
     let n = port.stream_channels()?;
     if port.frame.is_some() || n as usize <= edges.len() {
         return None;
@@ -957,21 +950,6 @@ impl<'g> PortBinding<'g> {
 }
 
 impl Task {
-    /// Before validation keep the first binding per child in definition order.
-    fn forwarded_ports(&self) -> Vec<ForwardedPort<'_>> {
-        let named = || {
-            self.arguments()
-                .filter_map(|((child, ..), port, arg)| Some((arg.name()?, child, port)))
-        };
-        let mut links = Vec::with_capacity(named().count());
-        for (index, (source, child, port)) in named().enumerate() {
-            links.push((source, index, (child, port)));
-        }
-        links.sort_unstable();
-        links.dedup_by(|(s, _, (c, _)), (t, _, (d, _))| s == t && c == d);
-        links
-    }
-
     /// A nested call must supply every name its body forwards. A local
     /// queue owns its stream bindings, and unused lanes need no binding.
     fn forwarded_names(&self) -> impl Iterator<Item = Forwarding<'_>> {
@@ -1371,16 +1349,16 @@ mod tests {
     }
 
     #[test]
-    fn indexed_frame_queries_preserve_branch_order_before_validation() {
-        // Ring checks can visit a cycle before hierarchy validation. The
-        // first frame reached depends on which task the query starts at.
+    fn frame_queries_do_not_choose_between_conflicting_bindings() {
+        // Each stream appears to reach both leaf frames. Choosing the first
+        // reachable frame would depend on the starting point of the query.
         let upper = |other: &str, leaf: &str| {
             json!({"level": "upper", "ports": [port("q", "istream")], "tasks": {
                 (other): [{"args": {"q": arg("q", "istream")}}],
                 (leaf): [{"args": {"q": arg("q", "iframes")}}]
             }})
         };
-        let graph: TaskGraph = serde_json::from_value(hls(
+        let mut graph: TaskGraph = serde_json::from_value(hls(
             "A",
             json!({
                 "A": upper("B", "X"), "B": upper("A", "Y"),
@@ -1389,10 +1367,14 @@ mod tests {
             }),
         ))
         .unwrap();
+        assert_eq!(graph.view_frame("A", "q"), None);
+        // A single remaining path may still lead back to its origin.
+        graph.tasks.get_mut("A").unwrap().tasks.remove("X");
+        graph.tasks.get_mut("B").unwrap().tasks.remove("Y");
         let mut frame = graph.indexed_view_frames();
-        assert_eq!(frame("A", "q"), Some(8));
-        assert_eq!(frame("A", "missing"), None);
-        assert_eq!(frame("B", "q"), Some(4));
+        assert_eq!(frame("B", "q"), None);
+        assert_eq!(frame("A", "q"), None);
+        assert_eq!(frame("X", "q"), Some(4));
     }
 
     #[test]
