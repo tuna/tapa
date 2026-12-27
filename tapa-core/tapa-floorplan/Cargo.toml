@@ -10,8 +10,7 @@ edition = "2021"
 # binary via std::process; anything needing Vivado (OOC area, run_impl) is
 # driven by the CLI floorplan step, which owns the tapa-xilinx runner.
 #
-# Device tables are embedded with `include_str!` (a fixed, curated set), not
-# rust-embed, so selection never reads the source tree at runtime.
+# The fixed device tables are embedded at compile time with `include_str!`.
 [dependencies]
 log = { workspace = true }
 serde = { workspace = true }

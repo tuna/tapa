@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rust-embed = { workspace = true }
+include_dir.workspace = true
 thiserror.workspace = true
 tapa-ir.workspace = true
 tapa-protocol.workspace = true

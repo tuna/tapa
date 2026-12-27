@@ -42,14 +42,17 @@ pub fn source_path<'a>(tree: &Path, key: &str, path: &'a mut PathBuf) -> &'a Pat
 }
 
 /// Write a generated source tree in manifest order.
-pub fn write_sources(dir: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()> {
+pub fn write_sources(
+    dir: &Path,
+    files: &BTreeMap<impl AsRef<str>, impl AsRef<str>>,
+) -> std::io::Result<()> {
     let mut buf = PathBuf::new();
     for (name, text) in files {
-        let path = source_path(dir, name, &mut buf);
+        let path = source_path(dir, name.as_ref(), &mut buf);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, text)?;
+        std::fs::write(path, text.as_ref())?;
     }
     Ok(())
 }

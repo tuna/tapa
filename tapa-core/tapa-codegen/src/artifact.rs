@@ -1,82 +1,63 @@
-//! The [`ArtifactManifest`]: `generate_rtl`'s complete output type.
+//! Design-specific files and the shared support library.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::error::CodegenError;
-use crate::support_assets::VerilogAssets;
+use crate::{error::CodegenError, support_assets::FILES};
 
-/// The complete file set `generate_rtl` produces, keyed by the relative
-/// path the caller writes each file to.
-///
-/// This is the codegen charter's output type
-/// (`docs/src/developer/architecture.md`): generated RTL and FSM files
-/// under `rtl/<name>.v`, custom-RTL template shells under
-/// `template/<name>.v`, and the embedded Verilog support assets under
-/// `rtl/<asset>.v`. Packaging is then a copy operation: iterate
-/// [`files`](Self::files) and write each entry.
+/// The complete RTL tree. Each render owns only the generated design.
 #[derive(Debug)]
 pub struct ArtifactManifest {
-    /// Relative path (`rtl/…`, `template/…`) → file content.
-    files: BTreeMap<String, String>,
-    /// The subset of `files` keys holding the embedded support assets
-    /// (case-invariant; everything else is design-specific).
-    support_asset_paths: BTreeSet<String>,
+    design: BTreeMap<String, String>,
 }
 
 impl ArtifactManifest {
     pub(crate) fn new() -> Self {
-        let mut files = BTreeMap::new();
-        for name in VerilogAssets::iter() {
-            let asset = VerilogAssets::get(&name).expect("iterated asset exists");
-            let text =
-                String::from_utf8(asset.data.into_owned()).expect("assets are UTF-8 Verilog");
-            files.insert(format!("rtl/{name}"), text);
-        }
         Self {
-            support_asset_paths: files.keys().cloned().collect(),
-            files,
+            design: BTreeMap::new(),
         }
     }
 
     /// Distinct modules cannot occupy the same file, including a support asset.
     pub(crate) fn add_rtl(&mut self, name: &str, rtl: String) -> Result<(), CodegenError> {
-        match self.files.entry(format!("rtl/{name}.v")) {
-            Entry::Vacant(file) => {
-                file.insert(rtl);
+        let path = format!("rtl/{name}.v");
+        match self.get(&path) {
+            Some(previous) if previous != rtl => Err(CodegenError::ConflictingArtifact(path)),
+            Some(_) => Ok(()),
+            None => {
+                self.design.insert(path, rtl);
+                Ok(())
             }
-            Entry::Occupied(file) if file.get() != &rtl => {
-                return Err(CodegenError::ConflictingArtifact(file.key().clone()));
-            }
-            Entry::Occupied(_) => {}
         }
-        Ok(())
     }
 
     /// The authoring template and its placeholder share the same shell.
     pub(crate) fn add_template(&mut self, name: &str, rtl: String) -> Result<(), CodegenError> {
-        self.files.insert(format!("template/{name}.v"), rtl.clone());
+        self.design
+            .insert(format!("template/{name}.v"), rtl.clone());
         self.add_rtl(name, rtl)
     }
 
-    /// Every shipped file: relative path → content.
+    /// Look up a generated file or shared support source by its output path.
     #[must_use]
-    pub fn files(&self) -> &BTreeMap<String, String> {
-        &self.files
+    pub fn get(&self, path: &str) -> Option<&str> {
+        self.design
+            .get(path)
+            .map(String::as_str)
+            .or_else(|| FILES.get(path).copied())
     }
 
-    /// The embedded support-asset entries, `(relative path, content)`.
-    /// Case-invariant; consumers pinning outputs can dedup them across
-    /// designs through this slice.
-    pub fn support_asset_files(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.files
-            .iter()
-            .filter(|(path, _)| self.support_asset_paths.contains(*path))
+    /// All shipped files in relative path order.
+    #[must_use]
+    pub fn files(&self) -> BTreeMap<&str, &str> {
+        let mut files: BTreeMap<_, _> = crate::support_assets::files().collect();
+        files.extend(self.design_files());
+        files
     }
 
-    /// The design-specific entries: everything except the support assets.
-    pub fn design_files(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.files
+    /// Generated RTL, FSMs and custom templates, without the shared support files.
+    pub fn design_files(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.design
             .iter()
-            .filter(|(path, _)| !self.support_asset_paths.contains(*path))
+            .map(|(path, text)| (path.as_str(), text.as_str()))
     }
 }

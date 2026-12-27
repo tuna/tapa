@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::verilator::{asset_source, run_fifo_cosim};
+use common::verilator::run_fifo_cosim;
 
 /// C++ driver: write as fast as `full_n` allows, read one cycle in three (so
 /// the buffer fills and the grace period is exercised), and assert every
@@ -79,7 +79,7 @@ const SCENARIO: &str = r#"
 
 #[test]
 fn srl_tail_address_is_retimed_and_fanout_limited() {
-    let source = String::from_utf8(asset_source("fifo_srl.v")).expect("SRL RTL is UTF-8");
+    let source = tapa_codegen::support_assets::FILES["rtl/fifo_srl.v"];
     assert!(source.contains("(* max_fanout = 128 *) reg [REAL_ADDR_WIDTH - 1:0] shiftReg_addr;"));
     assert!(source.contains("shiftReg_addr <= mOutPtrMinusOne[REAL_ADDR_WIDTH]"));
     assert!(source.contains("shiftReg_addr <= mOutPtrPlusOne[REAL_ADDR_WIDTH]"));

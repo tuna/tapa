@@ -33,9 +33,8 @@ fn stream_wire_width(name: &str, width: u32) -> Result<u32, CodegenError> {
 /// Run the full RTL codegen pipeline and return
 /// the complete [`ArtifactManifest`].
 ///
-/// The returned manifest owns all generated files, including custom RTL
-/// templates and embedded support assets. Packaging copies each entry to
-/// its relative path. A conflicting filename fails generation.
+/// The manifest owns generated RTL and custom templates and shares the
+/// embedded support files. A conflicting filename fails generation.
 ///
 /// Port-only shells are staged alongside the original HLS interfaces.
 /// Each parent reads the same source headers independently of task order,

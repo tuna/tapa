@@ -158,7 +158,7 @@ pub fn stage_rtl_tree<'a>(
         ))
     })?;
 
-    crate::util::write_sources(staged.path(), manifest.files())?;
+    crate::util::write_sources(staged.path(), &manifest.files())?;
     drop(manifest);
     if let Some(top) = state
         .module_map

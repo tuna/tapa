@@ -54,9 +54,9 @@ pub fn reject_preserving_modules(mut state: TopologyWithRtl, expected: &[&str]) 
 }
 
 /// Read `rtl/<name>`, listing the design files in the failure message.
-pub fn rtl_file<'m>(manifest: &'m ArtifactManifest, name: &str) -> &'m String {
+pub fn rtl_file<'m>(manifest: &'m ArtifactManifest, name: &str) -> &'m str {
     let path = format!("rtl/{name}");
-    manifest.files().get(&path).unwrap_or_else(|| {
+    manifest.get(&path).unwrap_or_else(|| {
         panic!(
             "missing generated file {path}, got design files: {:?}",
             manifest

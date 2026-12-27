@@ -1186,7 +1186,7 @@ fn generate_floorplanned_stream_pipeline(
         manifest.files(),
         "the borrowed placement must drive the same FIFO routing"
     );
-    manifest.files()["rtl/top.v"].clone()
+    manifest.files()["rtl/top.v"].to_owned()
 }
 
 fn floorplanned_stream_state(
@@ -1266,9 +1266,9 @@ fn lint_distributed_top(state: &TopologyWithRtl, top: &str) {
         "-Wno-UNUSEDSIGNAL",
         "-Wno-fatal",
     ]);
-    let control = common::verilator::asset_source("tapa_control.v");
+    let control = tapa_codegen::support_assets::FILES["rtl/tapa_control.v"];
     for (file, source) in [
-        ("tapa_control.v", control.as_slice()),
+        ("tapa_control.v", control.as_bytes()),
         ("worker.v", state.module_map["worker"].source().as_bytes()),
         ("daemon.v", state.module_map["daemon"].source().as_bytes()),
         ("top.v", top.as_bytes()),
@@ -1823,9 +1823,7 @@ fn test_generate_rtl_multithread_mmap() {
         ".M_COUNT(1)",
         ".s_axi_araddr({__tapa_bus_slave_mem_s1_ARADDR, __tapa_bus_slave_mem_s0_ARADDR})",
     ]);
-    assert!(manifest
-        .support_asset_files()
-        .any(|(path, _)| path == "rtl/axi_crossbar.v"));
+    assert!(manifest.files().contains_key("rtl/axi_crossbar.v"));
     assert!(!manifest
         .design_files()
         .any(|(path, _)| path == "rtl/axi_crossbar_2x1.v"));

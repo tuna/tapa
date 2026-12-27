@@ -112,7 +112,7 @@ impl GoldenCase {
     fn compare<'a>(
         &self,
         expected: &Path,
-        files: impl Iterator<Item = (&'a String, &'a String)>,
+        files: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> String {
         if !expected.is_dir() {
             return format!(
@@ -157,7 +157,7 @@ impl GoldenCase {
 
     fn check<'a>(
         &self,
-        files: impl Iterator<Item = (&'a String, &'a String)>,
+        files: impl Iterator<Item = (&'a str, &'a str)>,
         bless: bool,
         failures: &mut String,
     ) {
@@ -227,7 +227,7 @@ fn golden_rtl_matches_blessed() {
         case.check(manifest.design_files(), bless, &mut failures);
     }
     if assets.is_dir() {
-        GoldenCase::new(assets).check(manifests[0].support_asset_files(), bless, &mut failures);
+        GoldenCase::new(assets).check(tapa_codegen::support_assets::files(), bless, &mut failures);
     }
     if bless {
         println!(

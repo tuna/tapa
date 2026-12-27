@@ -575,8 +575,8 @@ mod tests {
         );
         let other = connection("other", 128, None, &[(2, 3), (1, 2)]).unwrap();
         assert_ne!(crossbar_parameters(&conn), crossbar_parameters(&other));
-        let asset = crate::support_assets::VerilogAssets::get("axi_crossbar.v").unwrap();
-        let core = VerilogModule::parse(std::str::from_utf8(&asset.data).unwrap()).unwrap();
+        let core =
+            VerilogModule::parse(crate::support_assets::FILES["rtl/axi_crossbar.v"]).unwrap();
         for pin in core.ports {
             let name = pin.name;
             assert_eq!(rtl.matches(&format!(".{name}(")).count(), 1, "{name}");

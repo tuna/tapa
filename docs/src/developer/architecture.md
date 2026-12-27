@@ -126,6 +126,10 @@ one flat projection and one set of parsed HLS modules across candidates.
 A SLASH sweep stamps the cosimulation
 ports once. Each candidate borrows this checkpoint and its own placement
 to write the ZIP's `tapa.json` with the same serializer as the work directory.
+The RTL manifest owns the generated files for one candidate. All candidates
+share one table of Verilog sources embedded from `assets/verilog/` at build time.
+Packaging borrows both sets in relative path order.
+
 Each call to `tapa_codegen::render_rtl` resolves physical pins once per
 original module. HLS aliases match the Verilog identifier, so an escaped
 pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.

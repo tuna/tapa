@@ -102,7 +102,7 @@ path-slash = "0.2"
 quick-xml = { version = "0.42", features = ["serialize"] }
 const-str = "1"
 hex = "0.4"
-rust-embed = "8"
+include_dir = { version = "0.7", features = ["glob"] }
 rayon = "1"
 regex = "1"
 semver = "1"

@@ -27,7 +27,7 @@ fn run_control(mut state: TopologyWithRtl, harness: &str, extra: &[(&str, &str)]
     rtl_file(&manifest, &format!("{}.v", state.design.top));
     let mut sources: Vec<_> = manifest
         .design_files()
-        .map(|(path, rtl)| (path.trim_start_matches("rtl/"), rtl.as_str()))
+        .map(|(path, rtl)| (path.trim_start_matches("rtl/"), rtl))
         .collect();
     sources.extend_from_slice(extra);
     run_cosim(harness, &[], &sources, testbench);

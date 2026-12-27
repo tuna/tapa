@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::process::Command;
-use tapa_codegen::support_assets::VerilogAssets;
+use tapa_codegen::support_assets::FILES;
 
 /// Verilator executable: `VERILATOR_BIN` when set (the Bazel-managed
 /// hermetic binary staged in runfiles), else `verilator` from `PATH`.
@@ -64,22 +64,16 @@ pub fn available() -> bool {
     ok
 }
 
-/// Embedded Verilog asset source by file name.
-pub fn asset_source(name: &str) -> Vec<u8> {
-    VerilogAssets::get(name)
-        .unwrap_or_else(|| panic!("{name} is an embedded asset"))
-        .data
-        .into_owned()
-}
-
 /// Stage the complete support library for a simulator.
 pub fn stage_assets(root: &std::path::Path) -> Vec<String> {
-    let mut sources: Vec<String> = Vec::new();
-    for name in VerilogAssets::iter() {
-        std::fs::write(root.join(name.as_ref()), asset_source(&name)).expect("write embedded RTL");
-        sources.push(name.into_owned());
-    }
-    sources
+    FILES
+        .iter()
+        .map(|(path, source)| {
+            let name = path.strip_prefix("rtl/").unwrap();
+            std::fs::write(root.join(name), source).expect("write embedded RTL");
+            name.to_owned()
+        })
+        .collect()
 }
 
 /// Build the `top` module against the same support library shipped with
