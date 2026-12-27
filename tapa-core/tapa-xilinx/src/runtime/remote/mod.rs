@@ -358,13 +358,7 @@ mod tests {
             .arg("-DROOT=/opt/a/b")
             .env(
                 "TAPA_CFLAGS",
-                ToolValue::join(
-                    [
-                        ToolValue::prefixed_path("-I", "/opt/a"),
-                        "-DROOT=/opt/a".into(),
-                    ],
-                    " ",
-                ),
+                ToolValue::kernel_flags(&["-I/opt/a".into(), "-DROOT=/opt/a".into()]),
             );
         inv.cwd = Some("/opt/a".into());
         let script = prepare_remote(&inv, "/tmp/tapa-remote/tapa-9-9-9", None).script;

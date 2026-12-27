@@ -11,11 +11,11 @@ use camino::{Utf8Path, Utf8PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolValue(Arc<[Part]>);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Part {
     Literal(String),
     Path(Utf8PathBuf),
-    Member(Arc<DirectoryMember>),
+    Member(Box<DirectoryMember>),
 }
 
 /// A relative file symlink can resolve outside the selected directory locally.
@@ -29,12 +29,13 @@ struct DirectoryMember {
 impl ToolValue {
     /// Vitis reads one Tcl string. Keep every literal byte and mark just
     /// the include path in each fused or split `-I` / `-isystem` argument.
-    pub(crate) fn kernel_flags(cflags: &[String]) -> Self {
+    pub fn kernel_flags(cflags: &[String]) -> Self {
         let mut split = false;
-        let mut parts = Vec::with_capacity(2 * cflags.len());
-        for text in cflags {
-            if !parts.is_empty() {
-                parts.push(Part::Literal(" ".into()));
+        let mut parts = Vec::new();
+        let mut literal = String::new();
+        for (index, text) in cflags.iter().enumerate() {
+            if index != 0 {
+                literal.push(' ');
             }
             let flag = text.trim();
             let include = if std::mem::take(&mut split) {
@@ -46,14 +47,16 @@ impl ToolValue {
             };
             if let Some(path) = include.map(str::trim).filter(|s| !s.is_empty()) {
                 let end = text.trim_end().len();
-                parts.push(Part::Literal(text[..end - path.len()].into()));
+                literal.push_str(&text[..end - path.len()]);
+                parts.push(Part::Literal(std::mem::take(&mut literal)));
                 parts.push(Part::Path(path.into()));
-                // Match the empty separator in join([prefixed_path, suffix], "").
-                parts.push(Part::Literal(String::new()));
-                parts.push(Part::Literal(text[end..].into()));
+                literal.push_str(&text[end..]);
             } else {
-                parts.push(Part::Literal(text.clone()));
+                literal.push_str(text);
             }
+        }
+        if !literal.is_empty() {
+            parts.push(Part::Literal(literal));
         }
         Self(parts.into())
     }
@@ -73,23 +76,11 @@ impl ToolValue {
     pub(crate) fn prefixed_member(prefix: &str, dir: Utf8PathBuf, file: &Utf8Path) -> Self {
         Self(Arc::new([
             Part::Literal(prefix.into()),
-            Part::Member(Arc::new(DirectoryMember {
+            Part::Member(Box::new(DirectoryMember {
                 file: file.to_owned(),
                 dir,
             })),
         ]))
-    }
-
-    /// Join values verbatim, for tool formats such as Vitis's CFLAGS string.
-    pub fn join(values: impl IntoIterator<Item = Self>, separator: &str) -> Self {
-        let mut parts = Vec::new();
-        for (index, value) in values.into_iter().enumerate() {
-            if index != 0 {
-                parts.push(Part::Literal(separator.to_string()));
-            }
-            parts.extend_from_slice(&value.0);
-        }
-        Self(parts.into())
     }
 
     /// Local paths in argument order, excluding literal fragments.
