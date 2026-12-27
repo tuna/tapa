@@ -24,6 +24,9 @@ pub enum BuilderError {
     #[error("duplicate port name: `{0}`")]
     DuplicatePort(String),
 
+    #[error("module `{module}` has no matching port for `{name}`")]
+    MissingPort { module: String, name: String },
+
     #[error("duplicate signal name: `{0}`")]
     DuplicateSignal(String),
 

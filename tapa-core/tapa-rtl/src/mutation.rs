@@ -312,7 +312,14 @@ impl MutableModule {
         if !body.is_empty() {
             let _ = writeln!(out, "{body}\n");
         }
+        let mut ports = HashSet::new();
         for inst in &self.added_instances {
+            ports.clear();
+            for pin in &inst.ports {
+                if !ports.insert(identifier(&pin.port_name)) {
+                    return Err(BuilderError::DuplicatePort(pin.port_name.clone()));
+                }
+            }
             if let Some(attribute) = attribute {
                 let _ = write!(out, "(* {attribute} *) ");
             }
@@ -415,6 +422,12 @@ mod tests {
         ));
         pins.require_port(port("flag")).unwrap();
         pins.require_wire("flag", 1).unwrap_err();
+
+        pins.add_instance(ModuleInstance::new("Child", "child").with_ports(vec![
+            PortArg::signal("enable", "flag"),
+            PortArg::signal(r"\enable ", "ap_clk"),
+        ]));
+        assert!(matches!(mm.emit(), Err(DuplicatePort(_))));
     }
 
     #[test]

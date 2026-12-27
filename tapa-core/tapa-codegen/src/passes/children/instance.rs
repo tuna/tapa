@@ -55,7 +55,7 @@ impl ChildInstance<'_, '_> {
                 } else {
                     // Upper streams may forward frame views.
                     let frame = arg.cat.is_frames() || view_frame(port);
-                    self.connect_stream(&mut ports, port, wire, arg.cat, frame);
+                    self.connect_stream(&mut ports, port, wire, arg.cat, frame)?;
                 }
             }
         }
@@ -69,7 +69,7 @@ impl ChildInstance<'_, '_> {
         parent: &str,
         cat: ArgCategory,
         frames: bool,
-    ) {
+    ) -> Result<(), tapa_rtl::BuilderError> {
         let output = cat.is_output_stream();
         let fifo = self.wires.streams.get(parent);
         let source = self.parent.filter(|_| fifo.is_none());
@@ -88,17 +88,17 @@ impl ChildInstance<'_, '_> {
                     [base.as_str(), suffix].concat(),
                 ));
             }
-            return;
+            return Ok(());
         }
 
         for pin in stream_ports(output) {
             let suffix = pin.suffix;
             let signal = match source {
                 None => format!("{}{suffix}", rtl_array_name(parent)),
-                Some(module) => stream_signal(Some(module), parent, suffix),
+                Some(module) => stream_signal(Some(module), parent, pin)?,
             };
             port_args.push(PortArg::signal(
-                stream_signal(self.ports, child, suffix),
+                stream_signal(self.ports, child, pin)?,
                 &signal,
             ));
             if !output && pin.direction == PortDir::Input {
@@ -118,6 +118,7 @@ impl ChildInstance<'_, '_> {
                 port_args.push(unused_peek(module, pin));
             }
         }
+        Ok(())
     }
 
     /// A direct bridge retains its public bus for idle channels even
@@ -197,15 +198,22 @@ impl ChildInstance<'_, '_> {
     }
 }
 
-/// Resolve a stream port against the parsed module, falling back to the
-/// scalar-stream spelling when the module is unavailable or has no such port.
-fn stream_signal(ports: Option<&ModulePorts<'_>>, name: &str, suffix: &str) -> String {
-    ports
-        .and_then(|p| p.stream(name, suffix, false))
-        .map_or_else(
-            || stream_port_name(&rtl_array_name(name), suffix),
-            |p| p.name.clone(),
-        )
+/// Only synthesize a name if the module is unavailable.
+fn stream_signal(
+    ports: Option<&ModulePorts<'_>>,
+    name: &str,
+    pin: &tapa_protocol::StreamPort,
+) -> Result<String, tapa_rtl::BuilderError> {
+    let Some(module) = ports else {
+        return Ok(stream_port_name(&rtl_array_name(name), pin.suffix));
+    };
+    match module.stream(name, pin.suffix, false) {
+        Some(p) if p.direction == pin.direction.into() => Ok(p.name.clone()),
+        _ => Err(tapa_rtl::BuilderError::MissingPort {
+            module: module.module.name.clone(),
+            name: format!("{name}{}", pin.suffix),
+        }),
+    }
 }
 
 #[cfg(test)]

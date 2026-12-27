@@ -349,6 +349,11 @@ A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies
 `in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
 through private wires. A scalar called `in_read` stays independent.
+When a module header is present, each primary FIFO connection must have
+a matching pin in the expected direction. The HLS report takes precedence.
+For a single stream, try its conventional `_s` spelling before other HLS
+infixes. A bare primary such as `q_peek` belongs to its own stream when
+needed there. No instance can connect the same named pin twice.
 An upper Vitis shell passes each AXIS lane as a separate byte-aligned
 stream. For example, `q[0]` binds to `q_0` even when it is the only lane.
 If a parameter already uses that name, append `_tapa` until the name is

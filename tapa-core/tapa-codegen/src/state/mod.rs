@@ -221,15 +221,49 @@ impl<'a> ModulePorts<'a> {
     }
 
     pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
+        // Match the conventional host port before trying other HLS infixes.
+        fn resolve<'p>(
+            name: &str,
+            peek: bool,
+            find: impl Fn(&str) -> Option<&'p Port>,
+        ) -> Option<&'p Port> {
+            if !peek && tapa_ir::port::array_parts(name).is_none() {
+                if let Some(pin) = find(&tapa_protocol::stream_port_name(name, "")) {
+                    return Some(pin);
+                }
+            }
+            tapa_rtl::module::resolve_stream_port(name, peek, find)
+        }
+
         if let Some(names) = self.module.fifos.get(name) {
             let base = if peek { &names.peek } else { &names.primary };
             return self.pin(&[base.as_str(), suffix].concat());
         }
-        let find = |base: &str| self.pin(&self.pins.fifo_candidate(base, suffix, peek)?);
+        let candidate = |base: &str, peek| self.pin(&self.pins.fifo_candidate(base, suffix, peek)?);
         self.singleton(name)
             .into_iter()
             .chain([name])
-            .find_map(|name| tapa_rtl::module::resolve_stream_port(name, peek, find))
+            .find_map(|lane| {
+                let stem = tapa_ir::port::rtl_array_name(lane);
+                resolve(lane, peek, |base| {
+                    let pin = candidate(base, peek)?;
+                    // A bare primary can look like another lane's infix or peek.
+                    if base != stem
+                        && !self.module.fifos.contains_key(base)
+                        && self.declaration(base).is_some_and(|p| {
+                            p.cat.is_stream()
+                                && tapa_protocol::stream_ports(p.cat.is_output_stream())
+                                    .iter()
+                                    .any(|pin| pin.suffix == suffix)
+                        })
+                        && resolve(base, false, |other| candidate(other, false))
+                            .is_some_and(|other| other.name == pin.name)
+                    {
+                        return None;
+                    }
+                    Some(pin)
+                })
+            })
     }
 
     /// A prefix alone cannot distinguish an async mmap member from an

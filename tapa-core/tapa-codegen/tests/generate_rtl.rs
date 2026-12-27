@@ -617,6 +617,44 @@ fn mixed_hls_stream_pins_cannot_short_a_scalar_to_the_read_strobe() {
     }
 }
 
+/// A queue can have the exact spelling of another queue's optional peek.
+#[test]
+fn primary_streams_keep_their_pins_before_peeks() {
+    let ports = ["q", "q_peek"].map(|name| port("istream", name, "int", 32));
+    let tasks = forwarding_tasks(
+        "reader",
+        ports.into(),
+        &json!({
+            "q":{"arg":"q","cat":"istream"},
+            "q_peek":{"arg":"q_peek","cat":"istream"}
+        }),
+        json!({"q":{},"q_peek":{}}),
+    );
+    let q = stream_input("q_s", 32);
+    let other = stream_input("q_peek", 32);
+    let top = module_src("top", &[&q, &other]);
+    let render = |child: &str| prepare(hls(tasks.clone()), &[&top, child]);
+    let state = render(&module_src("reader", &[&q, &other]));
+    rtl_file(&generate_manifest(&state), "top.v")
+        .assert_contains(&[".q_peek_dout(q_peek_dout)", ".q_peek_read(q_peek_read)"]);
+    let state = render(&module_src(
+        "reader",
+        &[
+            &q,
+            &other,
+            &stream_input("q_peek_s", 32),
+            &stream_input("q_peek_r", 32),
+        ],
+    ));
+    let rtl = generate_manifest(&state);
+    rtl_file(&rtl, "top.v").assert_contains(&[
+        ".q_peek_s_dout(q_peek_dout)",
+        ".q_peek_dout(__tapa_q0_dout)",
+    ]);
+    let incomplete = module_src("reader", &[&other]);
+    reject(&render(&incomplete), None, &["reader", "q_dout"]);
+}
+
 #[test]
 fn stream_wire_widths_must_fit_before_rtl_mutation() {
     for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
@@ -1157,8 +1195,15 @@ fn test_generate_rtl_adjacent_single_crossing_keeps_head_and_tail() {
 fn floorplanned_stream_checks_routes_and_tail_capacity() {
     let state = stream_state(16);
     let crossing = stream_plan(PipelineScheme::Single, Vec::new());
-    let mut no_fifo = stream_state(16);
-    no_fifo.design.tasks.get_mut("top").unwrap().fifos.clear();
+    let mut unknown = crossing.clone();
+    unknown.routes[0].channel = RoutedChannel::Stream {
+        fifo: "missing".into(),
+    };
+    reject(
+        &state,
+        Some(&unknown),
+        &["unknown internal FIFO", "missing"],
+    );
     let mut duplicate = crossing.clone();
     duplicate.routes.push(duplicate.routes[0].clone());
     let mut outside = crossing.clone();
@@ -1185,7 +1230,6 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
     for (invalid, plan, reason) in [
         (&overflow, &crossing, "Tail depth overflows u32"),
         (&state, &duplicate, "more than one route"),
-        (&no_fifo, &crossing, "unknown internal FIFO"),
         (
             &state,
             &outside,
@@ -2749,7 +2793,11 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
         (output, stream),
     ];
     let tasks = bound_tasks("copy", ports, args, 1);
-    let state = async_mmap_state(tasks, &rtl);
+    let top = module_src(
+        "top",
+        &[HANDSHAKE, &stream_output(stream, 32, WritePin::Wire)],
+    );
+    let state = prepare(hls(tasks), &[&top, &rtl]);
     let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
     assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));

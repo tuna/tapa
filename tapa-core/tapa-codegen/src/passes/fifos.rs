@@ -476,6 +476,12 @@ fn connect_external<'a>(
                 };
                 mm.drive(dst, Expr::ident(src));
             }
+        } else if !axis {
+            return Err(tapa_rtl::BuilderError::MissingPort {
+                module: source.module.name.clone(),
+                name: format!("{name}{}", pin.suffix),
+            }
+            .into());
         }
         if local || mm.has_port(&wire) {
             wires.push((wire, bits));
