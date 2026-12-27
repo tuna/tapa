@@ -47,8 +47,6 @@ pub const HLS_CE_REG: &str = "ap_ce_reg";
 pub const HLS_FSM_CS: &str = "ap_CS_fsm";
 /// FSM next-state register.
 pub const HLS_FSM_NS: &str = "ap_NS_fsm";
-/// FSM per-state parameter/signal name prefix (`ap_ST_fsm_state<N>`).
-pub const HLS_FSM_STATE_PREFIX: &str = "ap_ST_fsm_state";
 
 // ── Stream port suffixes ────────────────────────────────────────────
 
@@ -248,16 +246,6 @@ pub fn fifo_is_peek(
                     .is_some_and(|base| indexed((base, index)))
             })))
     .then_some(true)
-}
-
-/// Port-name suffix → wire direction.
-#[must_use]
-pub fn stream_port_direction(suffix: &str) -> Option<PortDir> {
-    ISTREAM_PORTS
-        .iter()
-        .chain(OSTREAM_PORTS)
-        .find(|port| port.suffix == suffix)
-        .map(|port| port.direction)
 }
 
 // ── Frame ports ─────────────────────────────────────────────────────
@@ -1077,14 +1065,6 @@ pub const AXI_ID_WIDTH: u32 = 1;
 /// The value matches the `S_ACCEPT` default in `axi_crossbar.v`.
 pub const M_AXI_MAX_OUTSTANDING: u32 = 16;
 
-/// Resolve a sub-port width from the emitted catalog; unknown names use one bit.
-#[must_use]
-pub fn axi_subport_width(subport: &str, data_width: u32, addr_width: u32, id_width: u32) -> u32 {
-    m_axi_ports()
-        .find(|port| port.name == subport)
-        .map_or(1, |port| port.width(data_width, addr_width, id_width))
-}
-
 /// Extract the sub-port name from an M-AXI signal suffix:
 /// `_ARADDR` → `ADDR`, `_RDATA` → `DATA`, `_BRESP` → `RESP`.
 /// Unknown suffixes are returned with channel prefixes and leading
@@ -1119,7 +1099,6 @@ pub enum AxiWidth {
 /// An emitted M-AXI port, including its width and compact-fabric membership.
 #[derive(Debug, Clone, Copy)]
 pub struct AxiPort {
-    name: &'static str,
     pub suffix: &'static str,
     pub direction: PortDir,
     pub is_compact: bool,
@@ -1170,10 +1149,6 @@ impl AxiChannelInfo {
             sum.checked_add(port.width(data_width, addr_width, id_width))
         })
     }
-
-    pub fn compact_suffixes(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.compact_ports().map(|port| port.suffix)
-    }
 }
 
 macro_rules! channel {
@@ -1185,7 +1160,6 @@ macro_rules! channel {
             valid: concat!("_", $channel, "VALID"),
             ready: concat!("_", $channel, "READY"),
             ports: &[$(AxiPort {
-                name: stringify!($name),
                 suffix: concat!("_", $channel, stringify!($name)),
                 direction: PortDir::$direction,
                 width: $width,
@@ -1270,25 +1244,11 @@ pub fn m_axi_compact_ports() -> impl Iterator<Item = &'static AxiPort> {
     m_axi_ports().filter(|port| port.is_compact)
 }
 
-/// Compact fabric suffixes in emission order, excluding optional attributes.
-pub fn m_axi_compact_suffixes() -> impl Iterator<Item = &'static str> {
-    m_axi_compact_ports().map(|port| port.suffix)
-}
-
 /// Full recognition vocabulary, including attributes the fabric never emits.
 pub fn m_axi_suffixes() -> impl Iterator<Item = &'static str> {
     m_axi_ports()
         .map(|port| port.suffix)
         .chain(M_AXI_RECOGNITION_ONLY_SUFFIXES.iter().copied())
-}
-
-/// Master-side direction of an emitted suffix; unknown and recognition-only
-/// suffixes have no direction because the fabric must not emit them.
-#[must_use]
-pub fn m_axi_port_direction(suffix: &str) -> Option<PortDir> {
-    m_axi_ports()
-        .find(|port| port.suffix == suffix)
-        .map(|port| port.direction)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────
@@ -1388,12 +1348,8 @@ mod tests {
     #[test]
     fn stream_ports_match_each_side_of_the_fifo() {
         use PortDir::{Input, Output};
-        let pins = |writes| {
-            stream_ports(writes).map(|pin| {
-                assert_eq!(stream_port_direction(pin.suffix), Some(pin.direction));
-                (pin.suffix, pin.direction, pin.width(33))
-            })
-        };
+        let pins =
+            |writes| stream_ports(writes).map(|pin| (pin.suffix, pin.direction, pin.width(33)));
         let read = [
             ("_dout", Input, 33),
             ("_empty_n", Input, 1),
@@ -1406,36 +1362,23 @@ mod tests {
         ];
         assert_eq!(pins(false), read);
         assert_eq!(pins(true), write);
-        assert_eq!(stream_port_direction("_peek"), None);
     }
 
-    /// The suffix lookup is table-driven and rejects unknown shapes.
+    /// READY travels against the payload. REGION is recognized only
+    /// on incoming RTL and must never enter the generated fabric.
     #[test]
-    fn m_axi_suffix_lookups_track_the_channel_tables() {
-        // Every emitted suffix resolves; the recognition-only pair is
-        // deliberately absent from the direction tables — nothing may
-        // emit (and so need to direct) a REGION port.
-        for suffix in m_axi_suffixes() {
-            let direction = m_axi_port_direction(suffix);
-            if M_AXI_RECOGNITION_ONLY_SUFFIXES.contains(&suffix) {
-                assert!(direction.is_none(), "{suffix} must stay emission-free");
-            } else {
-                assert!(direction.is_some(), "{suffix}");
+    fn m_axi_pin_directions_follow_the_channel() {
+        for channel in M_AXI_CHANNELS {
+            let forward = matches!(channel.name, "AR" | "AW" | "W");
+            for pin in channel.ports {
+                assert!(!M_AXI_RECOGNITION_ONLY_SUFFIXES.contains(&pin.suffix));
+                assert_eq!(
+                    pin.direction == PortDir::Output,
+                    forward != (pin.suffix == channel.ready),
+                    "{}",
+                    pin.suffix
+                );
             }
         }
-
-        // Master-side directions straight from the channel tables.
-        assert_eq!(m_axi_port_direction("_ARADDR"), Some(PortDir::Output));
-        assert_eq!(m_axi_port_direction("_ARREADY"), Some(PortDir::Input));
-        assert_eq!(m_axi_port_direction("_BREADY"), Some(PortDir::Output));
-        assert_eq!(m_axi_port_direction("_BVALID"), Some(PortDir::Input));
-        assert_eq!(m_axi_port_direction("_RREADY"), Some(PortDir::Output));
-        assert_eq!(m_axi_port_direction("_RDATA"), Some(PortDir::Input));
-        assert_eq!(m_axi_port_direction("_WREADY"), Some(PortDir::Input));
-        assert_eq!(m_axi_port_direction("_WSTRB"), Some(PortDir::Output));
-
-        // Unknown shapes are rejected.
-        assert_eq!(m_axi_port_direction("_FOO"), None);
-        assert_eq!(m_axi_port_direction("ARADDR"), None);
     }
 }
