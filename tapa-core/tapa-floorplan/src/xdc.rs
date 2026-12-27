@@ -62,6 +62,9 @@ pub enum XdcError {
         /// The routed channel, for diagnostics.
         channel: String,
     },
+    /// The directions or terminals of persisted direct memory routes conflict.
+    #[error("invalid AXI route: {0}")]
+    InvalidAxiRoute(String),
     /// One region key is another key plus the `_fifo` suffix, so the first
     /// key's cell pattern would also claim the second key's hierarchy.
     #[error("region keys `{first}` and `{second}` collide under the optional `_fifo` cell-pattern suffix")]
@@ -319,6 +322,18 @@ fn validate_result<'a>(
                     detail: format!("slot is outside device `{}`", device.key),
                 });
             }
+        }
+    }
+    let axi = result.axi_routes().map_err(XdcError::InvalidAxiRoute)?;
+    for (bank, slot) in axi.terminals {
+        if !device
+            .slots_with_tag(&bank.to_string())
+            .any(|s| (s.x, s.y) == slot)
+        {
+            return Err(XdcError::InvalidRegion {
+                region: slot_tag(slot),
+                detail: format!("no fabric terminal for {bank} on `{}`", device.key),
+            });
         }
     }
     Ok(routed_streams)
@@ -1262,8 +1277,9 @@ if {[llength $tapa_reset_nets]} {
             endpoint.port,
             AxiChannel::ReadData.rtl_name(),
         );
-        let xdc = render(
-            "u280",
+        let device = select_device("u280", None).unwrap();
+        let mut plan = placement(
+            device,
             &[(instance, Coor::slot(1, 0)), (&bridge, Coor::slot(1, 0))],
             vec![PipelineRoute {
                 channel: RoutedChannel::Axi {
@@ -1278,6 +1294,7 @@ if {[llength $tapa_reset_nets]} {
             }],
         );
 
+        let xdc = emit_xdc(&plan, device, None).unwrap();
         assert_pipeline(
             &xdc,
             pipeline,
@@ -1287,6 +1304,12 @@ if {[llength $tapa_reset_nets]} {
         let child = slot_section(&xdc, (1, 0));
         assert!(child.contains(&cell_name_regex(&bridge)), "{child}");
         assert_missing_cell_is_fatal(&xdc, &bridge);
+
+        // The route still reaches its child, but HBM[0] is not in X1Y1.
+        plan.routes[0].route[0] = (1, 1);
+        plan.routes[0].reg_regions[0] = (1, 1);
+        let error = emit_xdc(&plan, device, None).unwrap_err().to_string();
+        assert!(error.contains("no fabric terminal for HBM[0]"), "{error}");
     }
 
     #[test]

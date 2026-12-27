@@ -1,16 +1,13 @@
 //! Direct M-AXI channel pipeline validation and RTL generation.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
 use tapa_ir::port::rtl_identifier;
-use tapa_ir::{AxiChannel, AxiEndpoint, FloorplanResult, MemoryBank, RoutedChannel};
+use tapa_ir::{AxiChannel, FloorplanResult};
 use tapa_rtl::builder::{Expr, PortArg};
 
-use super::{add_wire, invalid_floorplan, route_endpoints, Slot};
+use super::{add_wire, invalid_floorplan};
 use crate::error::CodegenError;
 use crate::rtl_state::DirectMmapInterface;
-use tapa_ir::floorplan::{slot_tag, AXI_PIPELINE_DEPTH};
+use tapa_ir::floorplan::AXI_PIPELINE_DEPTH;
 use tapa_rtl::mutation::Declarations;
 
 /// One direct M-AXI crossing. A co-located endpoint needs no pipeline.
@@ -31,67 +28,58 @@ impl<'a> AxiPipeline<'a> {
         wire_prefix: &str,
         source: Option<&'a super::ModulePorts<'_>>,
     ) -> Result<Vec<Self>, CodegenError> {
-        // Each catalog entry owns a distinct top-level memory port.
-        let mut expected = BTreeMap::new();
+        let mut routes = floorplan.axi_routes().map_err(invalid_floorplan)?.buses;
+        let mut crossings = Vec::new();
         for interface in interfaces {
-            expected.insert(&interface.endpoint, (interface, None));
-        }
-
-        for route in &floorplan.routes {
-            let RoutedChannel::Axi {
-                endpoint,
-                bank,
-                channel,
-            } = &route.channel
-            else {
-                continue;
-            };
-            let name = display_endpoint(endpoint);
-            let Some((interface, routes)) = expected.get_mut(endpoint) else {
-                return Err(invalid_floorplan(format!("AXI route names unknown {name}")));
-            };
-            if interface.channel_widths.physical_width(*channel) == 0 {
+            let endpoint = &interface.endpoint;
+            let Some(region) = floorplan.regions.get(&endpoint.instance) else {
                 return Err(invalid_floorplan(format!(
-                    "{name} has a route for disabled {channel:?} channel"
+                    "{endpoint} has no instance placement"
+                )));
+            };
+            if region.atomic_slot().is_none() {
+                return Err(invalid_floorplan(format!(
+                    "{endpoint} has non-atomic instance placement `{region}`"
                 )));
             }
-            let slots = routes.get_or_insert_with(|| Box::new([None; 5]));
-            if slots[*channel as usize].replace((*bank, route)).is_some() {
-                return Err(invalid_floorplan(format!(
-                    "{name} has more than one {channel:?} route"
-                )));
+            if let Some((_, paths)) = routes.remove(endpoint) {
+                crossings.push((interface, paths));
             }
         }
-
-        // Preserve endpoint order for emission and channel order within each endpoint.
-        let mut pipelines = Vec::new();
-        for (endpoint, (interface, routes)) in expected {
-            let child = endpoint_slot(endpoint, floorplan)?;
-            let Some(routes) = routes else {
-                continue;
-            };
-            let enabled = || interface.channel_widths.enabled_channels();
-            let missing = enabled()
-                .filter(|(channel, _)| routes[*channel as usize].is_none())
-                .map(|(channel, _)| format!("{channel:?}"))
-                .collect::<Vec<_>>();
+        if let Some((endpoint, _)) = routes.first_key_value() {
+            return Err(invalid_floorplan(format!(
+                "AXI route names unknown {endpoint}"
+            )));
+        }
+        // Hardware follows endpoint order, independent of persisted route order.
+        crossings.sort_unstable_by_key(|(interface, _)| &interface.endpoint);
+        let mut pipelines = Vec::with_capacity(crossings.len());
+        for (interface, paths) in crossings {
+            let endpoint = &interface.endpoint;
+            let mut missing = Vec::new();
+            let mut body_levels = [0; 5];
+            for (channel, width) in interface.channel_widths.channels() {
+                let i = channel as usize;
+                match (width, paths[i]) {
+                    (0, None) => {}
+                    (0, Some(_)) => {
+                        return Err(invalid_floorplan(format!(
+                            "{endpoint} has a route for disabled {channel:?} channel"
+                        )))
+                    }
+                    (_, None) => missing.push(format!("{channel:?}")),
+                    (_, Some(route)) => {
+                        body_levels[i] = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
+                            format!("{endpoint} {channel:?}")
+                        })?;
+                    }
+                }
+            }
             if !missing.is_empty() {
                 let missing = missing.join(", ");
                 return Err(invalid_floorplan(format!(
-                    "{} has a partial AXI route set; missing {missing}",
-                    display_endpoint(endpoint),
+                    "{endpoint} has a partial AXI route set; missing {missing}"
                 )));
-            }
-
-            let mut common = None;
-            let mut body_levels = [0; 5];
-            for (channel, _) in enabled() {
-                let slot = channel as usize;
-                let (bank, route) = routes[slot].expect("checked all enabled channels");
-                validate_channel_route(endpoint, channel, bank, &route.route, child, &mut common)?;
-                body_levels[slot] = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
-                    format!("{} {channel:?}", display_endpoint(endpoint))
-                })?;
             }
             let bus = super::ModulePorts::memory(source, &endpoint.top_port);
             pipelines.push(Self {
@@ -165,154 +153,5 @@ impl<'a> AxiPipeline<'a> {
         ]);
         module.add_instance(pipeline);
         Ok(())
-    }
-}
-
-fn endpoint_slot(
-    endpoint: &AxiEndpoint,
-    floorplan: &FloorplanResult,
-) -> Result<Slot, CodegenError> {
-    let name = display_endpoint(endpoint);
-    let child_region = floorplan
-        .regions
-        .get(&endpoint.instance)
-        .ok_or_else(|| invalid_floorplan(format!("{name} has no instance placement")))?;
-    child_region.atomic_slot().ok_or_else(|| {
-        invalid_floorplan(format!(
-            "{name} has non-atomic instance placement `{child_region}`"
-        ))
-    })
-}
-
-fn validate_channel_route(
-    endpoint: &AxiEndpoint,
-    channel: AxiChannel,
-    bank: MemoryBank,
-    path: &[Slot],
-    child_slot: Slot,
-    common_bank: &mut Option<(MemoryBank, Slot)>,
-) -> Result<(), CodegenError> {
-    let name = display_endpoint(endpoint);
-    let describe = || format!("{name} {channel:?}");
-    let (source, destination) = route_endpoints(path, describe)?;
-    let (child_end, bank_slot, position) = if channel.flows_to_memory() {
-        (source, destination, "start")
-    } else {
-        (destination, source, "end")
-    };
-    if child_end != child_slot {
-        return Err(invalid_floorplan(format!(
-            "{} route must {position} at child slot {}, got {}",
-            describe(),
-            slot_tag(child_slot),
-            slot_tag(child_end),
-        )));
-    }
-    if bank_slot == child_slot {
-        return Err(invalid_floorplan(format!(
-            "{} has a route even though both endpoints are in {}",
-            describe(),
-            slot_tag(child_slot),
-        )));
-    }
-
-    let (expected, expected_slot) = *common_bank.get_or_insert((bank, bank_slot));
-    if expected != bank {
-        return Err(invalid_floorplan(format!(
-            "{name} routes channels to both {expected} and {bank}"
-        )));
-    }
-    if expected_slot != bank_slot {
-        return Err(invalid_floorplan(format!(
-            "{name} routes channels to different bank-side slots ({}, {})",
-            slot_tag(expected_slot),
-            slot_tag(bank_slot),
-        )));
-    }
-    Ok(())
-}
-
-fn display_endpoint(endpoint: &AxiEndpoint) -> impl fmt::Display + '_ {
-    fmt::from_fn(move |f| {
-        write!(
-            f,
-            "direct M-AXI endpoint `{}.{}` (top port `{}`)",
-            endpoint.instance, endpoint.port, endpoint.top_port,
-        )
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use AxiChannel::{ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
-
-    const CHILD: Slot = (1, 0);
-    const BANK_SIDE: Slot = (0, 0);
-    const BANK: MemoryBank = MemoryBank::Hbm { index: 0 };
-
-    fn check(
-        channel: AxiChannel,
-        bank: MemoryBank,
-        path: &[Slot],
-        common: &mut Option<(MemoryBank, Slot)>,
-    ) -> Result<(), CodegenError> {
-        let endpoint = AxiEndpoint {
-            instance: "worker_0".to_owned(),
-            port: "mem".to_owned(),
-            top_port: "m_axi_mem".to_owned(),
-        };
-        validate_channel_route(&endpoint, channel, bank, path, CHILD, common)
-    }
-
-    #[test]
-    fn channels_reach_one_bank_in_their_protocol_direction() {
-        // Keep the expected directions independent of flows_to_memory().
-        let mut common = None;
-        for (channel, from, to, position) in [
-            (ReadAddress, CHILD, BANK_SIDE, "must start at child slot"),
-            (WriteAddress, CHILD, BANK_SIDE, "must start at child slot"),
-            (WriteData, CHILD, BANK_SIDE, "must start at child slot"),
-            (ReadData, BANK_SIDE, CHILD, "must end at child slot"),
-            (WriteResponse, BANK_SIDE, CHILD, "must end at child slot"),
-        ] {
-            check(channel, BANK, &[from, to], &mut None).unwrap();
-            check(channel, BANK, &[from, to], &mut common).unwrap();
-            let error = check(channel, BANK, &[to, from], &mut None).expect_err("mirrored route");
-            assert!(error.to_string().contains(position), "{channel:?}: {error}");
-        }
-        assert_eq!(common, Some((BANK, BANK_SIDE)));
-    }
-
-    #[test]
-    fn co_located_endpoints_have_no_route() {
-        for (path, reason) in [
-            (&[CHILD][..], "must cross at least two slots"),
-            (&[CHILD, CHILD], "both endpoints are in"),
-        ] {
-            let error = check(ReadAddress, BANK, path, &mut None).unwrap_err();
-            assert!(error.to_string().contains(reason), "{path:?}: {error}");
-        }
-    }
-
-    #[test]
-    fn channels_must_agree_on_both_bank_and_slot() {
-        for (bank, slot, reason) in [
-            (
-                MemoryBank::Hbm { index: 1 },
-                BANK_SIDE,
-                "routes channels to both",
-            ),
-            (BANK, (2, 2), "different bank-side slots"),
-        ] {
-            let mut common = None;
-            check(ReadAddress, BANK, &[CHILD, BANK_SIDE], &mut common).unwrap();
-            let error = check(ReadData, bank, &[slot, CHILD], &mut common).unwrap_err();
-            assert!(
-                error.to_string().contains(reason),
-                "{bank} {slot:?}: {error}"
-            );
-        }
     }
 }

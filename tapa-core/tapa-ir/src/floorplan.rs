@@ -340,6 +340,16 @@ pub struct AxiEndpoint {
     pub top_port: String,
 }
 
+impl fmt::Display for AxiEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "direct M-AXI endpoint `{}.{}` (top port `{}`)",
+            self.instance, self.port, self.top_port
+        )
+    }
+}
+
 /// One independently pipelined AXI protocol channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -694,7 +704,79 @@ pub struct FloorplanResult {
     pub slot_usage: BTreeMap<Slot, Area>,
 }
 
+/// Direct memory crossings in a saved plan.
+#[derive(Debug)]
+pub struct AxiRoutes<'a> {
+    /// The fabric bank and channel paths indexed by [`AxiChannel`].
+    pub buses: BTreeMap<&'a AxiEndpoint, (MemoryBank, [Option<&'a PipelineRoute>; 5])>,
+    /// One slot per routed fabric bank across all interfaces.
+    pub terminals: BTreeMap<MemoryBank, Slot>,
+}
+
 impl FloorplanResult {
+    /// Each direct interface reaches one fabric bank. Its channels meet
+    /// the same terminal as every other interface using that bank.
+    /// Only codegen has the RTL to check which channels are enabled.
+    pub fn axi_routes(&self) -> Result<AxiRoutes<'_>, String> {
+        let mut buses = BTreeMap::new();
+        let mut terminals = BTreeMap::new();
+        for route in &self.routes {
+            let RoutedChannel::Axi {
+                endpoint,
+                bank,
+                channel,
+            } = &route.channel
+            else {
+                continue;
+            };
+            let (expected, paths) = buses.entry(endpoint).or_insert((*bank, [None; 5]));
+            if paths[*channel as usize].replace(route).is_some() {
+                return Err(format!("{endpoint} has more than one {channel:?} route"));
+            }
+            if expected != bank {
+                return Err(format!(
+                    "{endpoint} routes channels to both {expected} and {bank}"
+                ));
+            }
+            let [source, .., destination] = route.route.as_slice() else {
+                return Err(format!(
+                    "{endpoint} {channel:?} route must cross at least two slots"
+                ));
+            };
+            let (child, terminal, position) = if channel.flows_to_memory() {
+                (*source, *destination, "start")
+            } else {
+                (*destination, *source, "end")
+            };
+            if let Some(region) = self.regions.get(&endpoint.instance) {
+                if !Coor::slot(child.0, child.1).is_inside(region) {
+                    let slot = region
+                        .atomic_slot()
+                        .map_or_else(|| region.to_string(), slot_tag);
+                    return Err(format!(
+                        "{endpoint} {channel:?} route must {position} at child slot {slot}, got {}",
+                        SlotTag(child)
+                    ));
+                }
+            }
+            if child == terminal {
+                return Err(format!(
+                    "{endpoint} {channel:?} has a route even though both endpoints are in {}",
+                    SlotTag(child)
+                ));
+            }
+            let expected = *terminals.entry(*bank).or_insert(terminal);
+            if expected != terminal {
+                return Err(format!(
+                    "{endpoint} and other routes to {bank} use different bank-side slots ({}, {})",
+                    SlotTag(expected),
+                    SlotTag(terminal)
+                ));
+            }
+        }
+        Ok(AxiRoutes { buses, terminals })
+    }
+
     /// Check directed stream routes against known placements of the flattened
     /// PL top. `routed` tests the caller's index of nonempty stream paths.
     /// A failure names the conflicting slot or placement and the stream.
@@ -939,6 +1021,79 @@ mod tests {
             area(7, 0),
             "an unannotated resource occupies nothing"
         );
+    }
+
+    #[test]
+    fn axi_channels_reach_one_terminal_in_their_protocol_direction() {
+        use AxiChannel::{ReadAddress, ReadData, WriteAddress, WriteData, WriteResponse};
+        const CHILD: Slot = (0, 0);
+        const TERMINAL: Slot = (1, 0);
+        const BANK: MemoryBank = MemoryBank::Hbm { index: 0 };
+        let mut plan = sample_result();
+        plan.routes.clear();
+        let endpoint = AxiEndpoint {
+            instance: "Top/a".into(),
+            port: "mem".into(),
+            top_port: "data".into(),
+        };
+        // Keep the expected directions independent of flows_to_memory().
+        for (channel, from, to, reason) in [
+            (ReadAddress, CHILD, TERMINAL, "must start at child slot"),
+            (WriteAddress, CHILD, TERMINAL, "must start at child slot"),
+            (WriteData, CHILD, TERMINAL, "must start at child slot"),
+            (ReadData, TERMINAL, CHILD, "must end at child slot"),
+            (WriteResponse, TERMINAL, CHILD, "must end at child slot"),
+        ] {
+            plan.routes.push(PipelineRoute {
+                channel: RoutedChannel::Axi {
+                    endpoint: endpoint.clone(),
+                    bank: BANK,
+                    channel,
+                },
+                route: vec![to, from],
+                scheme: PipelineScheme::Single,
+                reg_regions: vec![],
+            });
+            let error = plan.axi_routes().unwrap_err();
+            assert!(error.contains(reason), "{channel:?}: {error}");
+            plan.routes.last_mut().unwrap().route.reverse();
+            assert_eq!(plan.axi_routes().unwrap().terminals[&BANK], TERMINAL);
+        }
+        for (path, bank, reason) in [
+            (vec![CHILD], BANK, "must cross at least two slots"),
+            (vec![CHILD, CHILD], BANK, "both endpoints are in"),
+            (
+                vec![CHILD, TERMINAL],
+                MemoryBank::Hbm { index: 1 },
+                "routes channels to both",
+            ),
+            (vec![CHILD, (0, 1)], BANK, "different bank-side slots"),
+        ] {
+            let mut bad = plan.clone();
+            bad.routes[0].route = path;
+            bad.routes[0].channel = RoutedChannel::Axi {
+                endpoint: endpoint.clone(),
+                bank,
+                channel: ReadAddress,
+            };
+            let error = bad.axi_routes().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        let mut second = plan.routes[0].clone();
+        second.channel = RoutedChannel::Axi {
+            endpoint: AxiEndpoint {
+                port: "other".into(),
+                top_port: "other_mem".into(),
+                ..endpoint
+            },
+            bank: BANK,
+            channel: ReadAddress,
+        };
+        plan.routes.push(second);
+        assert_eq!(plan.axi_routes().unwrap().buses.len(), 2);
+        plan.routes.last_mut().unwrap().route[1] = (0, 1);
+        let error = plan.axi_routes().unwrap_err();
+        assert!(error.contains("different bank-side slots"), "{error}");
     }
 
     fn sample_result() -> FloorplanResult {

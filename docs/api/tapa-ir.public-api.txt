@@ -1776,6 +1776,8 @@ impl core::cmp::PartialOrd for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::partial_cmp(&self, &tapa_ir::floorplan::AxiEndpoint) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::floorplan::AxiEndpoint
+pub fn tapa_ir::floorplan::AxiEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiEndpoint
@@ -1802,6 +1804,8 @@ impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiEndpoint where T: core
 pub type tapa_ir::floorplan::AxiEndpoint::Owned = T
 pub fn tapa_ir::floorplan::AxiEndpoint::clone_into(&self, &mut T)
 pub fn tapa_ir::floorplan::AxiEndpoint::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::floorplan::AxiEndpoint where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiEndpoint::to_string(&self) -> alloc::string::String
 impl<T> core::any::Any for tapa_ir::floorplan::AxiEndpoint where T: 'static + ?core::marker::Sized
 pub fn tapa_ir::floorplan::AxiEndpoint::type_id(&self) -> core::any::TypeId
 impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiEndpoint where T: ?core::marker::Sized
@@ -1813,6 +1817,34 @@ pub unsafe fn tapa_ir::floorplan::AxiEndpoint::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::AxiEndpoint where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::floorplan::AxiRoutes<'a>
+pub tapa_ir::floorplan::AxiRoutes::buses: alloc::collections::btree::map::BTreeMap<&'a tapa_ir::floorplan::AxiEndpoint, (tapa_ir::connectivity::MemoryBank, [core::option::Option<&'a tapa_ir::floorplan::PipelineRoute>; 5])>
+pub tapa_ir::floorplan::AxiRoutes::terminals: alloc::collections::btree::map::BTreeMap<tapa_ir::connectivity::MemoryBank, tapa_ir::floorplan::Slot>
+impl<'a> core::fmt::Debug for tapa_ir::floorplan::AxiRoutes<'a>
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Freeze for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::marker::Send for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::marker::Sync for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::marker::Unpin for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiRoutes<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiRoutes<'a>
+impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiRoutes<'a> where U: core::convert::From<T>
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiRoutes<'a> where U: core::convert::Into<T>
+pub type tapa_ir::floorplan::AxiRoutes<'a>::Error = core::convert::Infallible
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiRoutes<'a> where U: core::convert::TryFrom<T>
+pub type tapa_ir::floorplan::AxiRoutes<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::floorplan::AxiRoutes<'a> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiRoutes<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiRoutes<'a> where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiRoutes<'a>
+pub fn tapa_ir::floorplan::AxiRoutes<'a>::from(T) -> T
 pub struct tapa_ir::floorplan::Coor
 pub tapa_ir::floorplan::Coor::dl_x: u32
 pub tapa_ir::floorplan::Coor::dl_y: u32
@@ -1894,6 +1926,7 @@ pub tapa_ir::floorplan::FloorplanResult::regions: alloc::collections::btree::map
 pub tapa_ir::floorplan::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::axi_routes(&self) -> core::result::Result<tapa_ir::floorplan::AxiRoutes<'_>, alloc::string::String>
 pub fn tapa_ir::floorplan::FloorplanResult::check_stream_placements(&self, &tapa_ir::task::Task, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<(), (tapa_ir::floorplan::Coor, alloc::string::String)>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
@@ -5038,6 +5071,8 @@ impl core::cmp::PartialOrd for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::partial_cmp(&self, &tapa_ir::floorplan::AxiEndpoint) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::floorplan::AxiEndpoint
+pub fn tapa_ir::floorplan::AxiEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for tapa_ir::floorplan::AxiEndpoint
 pub fn tapa_ir::floorplan::AxiEndpoint::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiEndpoint
@@ -5064,6 +5099,8 @@ impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiEndpoint where T: core
 pub type tapa_ir::floorplan::AxiEndpoint::Owned = T
 pub fn tapa_ir::floorplan::AxiEndpoint::clone_into(&self, &mut T)
 pub fn tapa_ir::floorplan::AxiEndpoint::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::floorplan::AxiEndpoint where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiEndpoint::to_string(&self) -> alloc::string::String
 impl<T> core::any::Any for tapa_ir::floorplan::AxiEndpoint where T: 'static + ?core::marker::Sized
 pub fn tapa_ir::floorplan::AxiEndpoint::type_id(&self) -> core::any::TypeId
 impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiEndpoint where T: ?core::marker::Sized
@@ -5409,6 +5446,7 @@ pub tapa_ir::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<
 pub tapa_ir::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::axi_routes(&self) -> core::result::Result<tapa_ir::floorplan::AxiRoutes<'_>, alloc::string::String>
 pub fn tapa_ir::floorplan::FloorplanResult::check_stream_placements(&self, &tapa_ir::task::Task, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<(), (tapa_ir::floorplan::Coor, alloc::string::String)>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
