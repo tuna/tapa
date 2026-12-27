@@ -8,7 +8,7 @@ use crate::rtl_state::routing_id_bits;
 #[cfg(test)]
 use crate::rtl_state::TopologyWithRtl;
 use crate::state::{Interfaces, ModulePorts};
-use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings, FloorplanResult, RoutedChannel};
+use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings};
 
 use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join_streams};
 use super::rings::{RingChannel, RING_FIFO_DEPTH};
@@ -23,42 +23,6 @@ use tapa_rtl::port::{
     Direction::{Input, Output},
     Port, Width,
 };
-
-/// Check the physical top's routes against its resolved stream bindings.
-/// A split frame channel pipelines its copy stream between the two halves.
-fn stream_crossings<'a>(
-    streams: &super::StreamBindings<'_>,
-    floorplan: Option<&'a FloorplanResult>,
-) -> Result<BTreeMap<&'a str, u32>, CodegenError> {
-    let mut levels = BTreeMap::new();
-    for route in floorplan.into_iter().flat_map(|f| &f.routes) {
-        let RoutedChannel::Stream { fifo } = &route.channel else {
-            continue;
-        };
-        let depth = streams
-            .get(fifo.as_str())
-            .and_then(FifoBindings::stream_depth)
-            .ok_or_else(|| {
-                super::invalid_floorplan(format!(
-                    "stream route names unknown internal FIFO `{fifo}`"
-                ))
-            })?;
-        let describe = || format!("stream `{fifo}`");
-        let (source, destination) = super::route_endpoints(&route.route, describe)?;
-        if source == destination {
-            return Err(super::invalid_floorplan(format!(
-                "stream `{fifo}` has a route despite co-located endpoints"
-            )));
-        }
-        let level = super::handshake_level(route, depth, describe)?;
-        if levels.insert(fifo.as_str(), level).is_some() {
-            return Err(super::invalid_floorplan(format!(
-                "stream `{fifo}` has more than one route"
-            )));
-        }
-    }
-    Ok(levels)
-}
 
 /// A missing endpoint drives zero and leaves its peer's outputs open.
 pub(super) fn idle_stream_pin(pin: StreamPort, driver: PortDir, width: u32) -> Expr {
@@ -250,11 +214,8 @@ pub(super) fn instantiate_fifos<'a>(
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let mut claimed = HashSet::new();
-    let crossings = stream_crossings(&streams, aliases.floorplan)?;
-    let placed = if let Some(plan) = aliases.floorplan {
+    let placed = if let Some(plan) = &aliases.floorplan {
         let task = &modules.graph.tasks[task_name];
-        plan.check_stream_placements(task, |name| crossings.contains_key(name))
-            .map_err(|(_, reason)| super::invalid_floorplan(reason))?;
         let mut banks = task.frame_storage_aliases(&streams);
         // A sparse floorplan only fixes the banks it names.
         banks.retain(|_, base| plan.regions.contains_key(&format!("{base}_fifo")));
@@ -273,7 +234,10 @@ pub(super) fn instantiate_fifos<'a>(
             // The original element pins have been replaced by the view.
             continue;
         }
-        let level = crossings.get(name).copied();
+        let level = aliases
+            .floorplan
+            .as_ref()
+            .and_then(|plan| plan.streams.get(name)?.body_level());
         let ring = fifo.port.filter(|p| aliases.top && p.ring.is_some());
         let frame = frame_channel(modules, name, &fifo)?;
         let storage = if let Some(channel) = &frame {
@@ -680,16 +644,13 @@ mod tests {
     #[test]
     fn crossing_body_count_comes_from_xdc_region_list() {
         let route = tapa_ir::PipelineRoute {
-            channel: RoutedChannel::Stream {
+            channel: tapa_ir::RoutedChannel::Stream {
                 fifo: "data_q".to_string(),
             },
             route: vec![(0, 0), (0, 1)],
             scheme: tapa_ir::PipelineScheme::Double,
             reg_regions: vec![(0, 0), (0, 1)],
         };
-        assert_eq!(
-            super::super::handshake_level(&route, 16, || "data_q".into()).unwrap(),
-            2
-        );
+        assert_eq!(super::super::handshake_level(&route, 16).unwrap(), 2);
     }
 }

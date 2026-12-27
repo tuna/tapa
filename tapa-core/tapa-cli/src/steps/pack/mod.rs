@@ -117,7 +117,7 @@ pub(crate) fn run_from(
             path: work_io::path_in(&ctx.work_dir),
         });
     }
-    if let Some(plan) = &state.floorplan {
+    if state.floorplan.is_some() {
         // An overlay could change the cell names the placement constrains.
         if !args.custom_rtl.is_empty() {
             return Err(CliError::InvalidArg(
@@ -131,7 +131,6 @@ pub(crate) fn run_from(
             &path,
             "published floorplan constraints (rerun `tapa floorplan`)",
         )?;
-        plan.axi_routes().map_err(CliError::Floorplan)?;
     }
     match state.graph.target {
         Target::XilinxVitis | Target::XilinxSlash => vitis_packaging::pack(args, ctx, state),
@@ -239,42 +238,35 @@ fn add_dir_to_zip(z: &mut PackageZip, dir: &Path, prefix: &str, destination: &Pa
 }
 
 /// A saved plan uses flattened PL invocation names, even in mixed designs.
-fn check_streams(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>) -> Result<()> {
-    let Some(plan) = plan.filter(|plan| !plan.regions.is_empty()) else {
+fn check_routes(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>) -> Result<()> {
+    let Some(plan) = plan else {
         return Ok(());
     };
-    if design.tasks[&design.top].level == tapa_ir::TaskLevel::Lower
-        || !design
+    // A published RTL package need not have a flattenable source graph.
+    // Check all path shapes even when task endpoints cannot be inferred.
+    let known = !plan.regions.is_empty()
+        && design.tasks[&design.top].level != tapa_ir::TaskLevel::Lower
+        && design
             .tasks
             .values()
-            .any(|t| t.fifos.values().any(|f| f.depth.is_some()))
-    {
-        return Ok(());
-    }
-    // Packing published RTL does not require a flattenable source graph.
-    // Without that projection the saved endpoint names cannot be inferred.
-    let flat = match tapa_ir::transforms::flatten(design) {
-        Ok(flat) => flat,
-        Err(error) => {
-            log::debug!("cannot check saved stream placements: {error}");
-            return Ok(());
-        }
+            .any(|t| t.fifos.values().any(|f| f.depth.is_some()));
+    let flat = if known {
+        tapa_ir::transforms::flatten(design)
+            .inspect_err(|error| log::debug!("cannot check saved stream placements: {error}"))
+            .ok()
+    } else {
+        None
     };
-    let mut routed = std::collections::BTreeSet::new();
-    for route in plan.routes.iter().filter(|r| !r.route.is_empty()) {
-        if let tapa_ir::RoutedChannel::Stream { fifo } = &route.channel {
-            routed.insert(fifo.as_str());
-        }
-    }
-    plan.check_stream_placements(&flat.tasks[&flat.top], |name| routed.contains(name))
-        .map_err(|(_, reason)| CliError::Floorplan(reason))
+    plan.routed(flat.as_ref().map(|g| &g.tasks[&g.top]))
+        .map_err(CliError::Floorplan)?;
+    Ok(())
 }
 
 /// Bundle the RTL tree, cosim inputs and timestamp-redacted HLS reports.
 fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<()> {
     let work_dir = ctx.work_dir.as_path();
     let rtl_dir = work_dir.join("rtl");
-    check_streams(&state.graph, state.floorplan.as_ref())?;
+    check_routes(&state.graph, state.floorplan.as_ref())?;
     require_rtl(&rtl_dir, state.graph.target)?;
     apply_pack_overlays(work_dir, &rtl_dir, &args.custom_rtl)?;
     let output_path = args.output_path("zip");
@@ -541,6 +533,13 @@ mod tests {
             );
             assert!(matches!(pack(&[]), CliError::Floorplan(message)
                 if message.contains("reader") && message.contains("ReadData")));
+            // Read data now travels in the right direction but its Body is off the path.
+            let route = &mut state.floorplan.as_mut().unwrap().routes[0];
+            route.route.reverse();
+            route.reg_regions.push((1, 1));
+            work_io::store(work, &state).unwrap();
+            assert!(matches!(pack(&[]), CliError::Floorplan(message)
+                if message.contains("ReadData") && message.contains("SLOT_X1Y1")));
         }
     }
 }

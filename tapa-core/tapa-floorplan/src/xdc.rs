@@ -5,7 +5,7 @@
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write};
 use std::rc::Rc;
 
@@ -62,9 +62,9 @@ pub enum XdcError {
         /// The routed channel, for diagnostics.
         channel: String,
     },
-    /// The directions or terminals of persisted direct memory routes conflict.
-    #[error("invalid AXI route: {0}")]
-    InvalidAxiRoute(String),
+    /// A persisted route conflicts with the physical plan.
+    #[error("invalid pipeline route: {0}")]
+    InvalidRoute(String),
     /// One region key is another key plus the `_fifo` suffix, so the first
     /// key's cell pattern would also claim the second key's hierarchy.
     #[error("region keys `{first}` and `{second}` collide under the optional `_fifo` cell-pattern suffix")]
@@ -126,14 +126,15 @@ impl CellMatch<'_> {
 
 fn region_matches<'a>(
     result: &'a FloorplanResult,
+    device: &Device,
     flat_top: Option<&tapa_ir::Task>,
-    routed_streams: &BTreeSet<&str>,
 ) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
+    let routed_streams = validate_result(result, device, flat_top)?;
     // A task and a FIFO can share a sanitized stem, e.g. q_0_Top and
     // q[0]_Top. Only the FIFO owns the suffixed hierarchy. Routes identify
     // split FIFOs even when rendering a persisted result without the graph.
     let is_fifo = |key: &str| {
-        routed_streams.contains(key) || flat_top.is_some_and(|top| top.fifos.contains_key(key))
+        routed_streams.contains_key(key) || flat_top.is_some_and(|top| top.fifos.contains_key(key))
     };
     // Keep stems in placement order. The collision index borrows those same names.
     let names = result.regions.keys().map(String::as_str);
@@ -165,7 +166,7 @@ fn region_matches<'a>(
     let mut by_region: BTreeMap<Coor, Vec<_>> = BTreeMap::new();
     let mut add = |region, cell| by_region.entry(region).or_default().push(cell);
     for ((instance, region), stem) in result.regions.iter().zip(stems) {
-        if routed_streams.contains(instance.as_str()) {
+        if routed_streams.contains_key(instance.as_str()) {
             continue;
         }
         add(
@@ -218,23 +219,14 @@ fn region_matches<'a>(
 /// Pass the flattened top as for [`crate::render_xdc`] to check stream
 /// endpoints and disambiguate hierarchy names. In either mode the result
 /// must match `device`, every region and stage must lie within the grid,
-/// routes must have slots, and no two region keys may collide under the
-/// optional `_fifo` cell-pattern suffix.
+/// crossing registers must lie on their paths, and no two region keys may
+/// collide under the optional `_fifo` cell-pattern suffix.
 pub fn emit_xdc(
     result: &FloorplanResult,
     device: &Device,
     flat_top: Option<&tapa_ir::Task>,
 ) -> Result<String, XdcError> {
-    let routed_streams = validate_result(result, device)?;
-    let regions = region_matches(result, flat_top, &routed_streams)?;
-    if let Some(top) = flat_top {
-        result
-            .check_stream_placements(top, |name| routed_streams.contains(name))
-            .map_err(|(region, detail)| XdcError::InvalidRegion {
-                region: region.to_string(),
-                detail,
-            })?;
-    }
+    let regions = region_matches(result, device, flat_top)?;
 
     let mut xdc = String::new();
     let nests_in_platform =
@@ -289,7 +281,8 @@ if {[llength $tapa_reset_nets]} {
 fn validate_result<'a>(
     result: &'a FloorplanResult,
     device: &Device,
-) -> Result<BTreeSet<&'a str>, XdcError> {
+    flat_top: Option<&tapa_ir::Task>,
+) -> Result<BTreeMap<&'a str, &'a PipelineRoute>, XdcError> {
     if result.device != device.key {
         return Err(XdcError::DeviceMismatch {
             result: result.device.clone(),
@@ -305,11 +298,7 @@ fn validate_result<'a>(
     for &region in result.regions.values() {
         validate_placement(device, region)?;
     }
-    let mut routed_streams = BTreeSet::new();
     for route in &result.routes {
-        if let RoutedChannel::Stream { fifo } = &route.channel {
-            routed_streams.insert(fifo.as_str());
-        }
         if route.route.is_empty() {
             return Err(XdcError::EmptyRoute {
                 channel: format!("{:?}", route.channel),
@@ -324,8 +313,8 @@ fn validate_result<'a>(
             }
         }
     }
-    let axi = result.axi_routes().map_err(XdcError::InvalidAxiRoute)?;
-    for (bank, slot) in axi.terminals {
+    let routes = result.routed(flat_top).map_err(XdcError::InvalidRoute)?;
+    for (bank, &slot) in &routes.terminals {
         if !device
             .slots_with_tag(&bank.to_string())
             .any(|s| (s.x, s.y) == slot)
@@ -336,7 +325,7 @@ fn validate_result<'a>(
             });
         }
     }
-    Ok(routed_streams)
+    Ok(routes.streams)
 }
 
 /// Validate the whole rectangle before applying the device's placement rule.
@@ -1442,6 +1431,12 @@ if {[llength $tapa_reset_nets]} {
             emit_xdc(&routed, device, None),
             Err(XdcError::InvalidRegion { .. })
         ));
+
+        // A real slot is still invalid for a Body outside this FIFO's path.
+        routed.routes[0].reg_regions[0] = (1, 0);
+        let error = emit_xdc(&routed, device, None).unwrap_err();
+        assert!(matches!(error, XdcError::InvalidRoute(detail)
+            if detail.contains("fifo_0") && detail.contains("SLOT_X1Y0")));
 
         let ambiguous = placement(device, &[("foo", slot), ("foo_fifo", slot)], Vec::new());
         assert!(matches!(

@@ -363,11 +363,13 @@ target part and a positive clock period in `tapa.json`. SLASH reports
 missing settings and zero clock periods before checking overlay files or
 the synthesis report. Rerun `tapa synth` to restore the device settings.
 
-With an active floorplan, `pack` checks the saved stream routes in
-`tapa.json` against known task placements when it can reconstruct the
-flattened PL graph. If a route conflicts with its endpoints or a crossing
-lacks a route, rerun `tapa floorplan` with your placement options and then
-`tapa pack`.
+With an active floorplan, `pack` checks the saved stream, AXI and control
+routes in `tapa.json`. Each channel can have one crossing path, with
+different start and end slots and every Body register on that path.
+The check uses known endpoint placements and shared memory terminals.
+It also checks for missing stream crossings when it can reconstruct the
+flattened PL graph. To replace a conflicting plan, rerun `tapa floorplan`
+with your placement options and then `tapa pack`.
 
 For XO outputs, the Vitis packer replaces invalid UTF-8 sequences in the path
 with U+FFFD. It writes or clears the listed AI Engine sidecars beside the

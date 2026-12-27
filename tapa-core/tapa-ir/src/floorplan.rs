@@ -639,14 +639,6 @@ pub struct PipelineRoute {
     pub reg_regions: Vec<Slot>,
 }
 
-impl PipelineRoute {
-    /// XDC assigns one register region to each emitted Body cell.
-    #[must_use]
-    pub fn body_level(&self) -> Option<u32> {
-        u32::try_from(self.reg_regions.len()).ok()
-    }
-}
-
 /// Logical FIFO depth of every routed AXI channel. Both the resource
 /// estimate and the generated handshake pipeline use this depth.
 pub const AXI_PIPELINE_DEPTH: u32 = 2;
@@ -704,59 +696,252 @@ pub struct FloorplanResult {
     pub slot_usage: BTreeMap<Slot, Area>,
 }
 
-/// Direct memory crossings in a saved plan.
+/// Checked paths grouped by stream, control endpoint and memory interface.
 #[derive(Debug)]
-pub struct AxiRoutes<'a> {
+pub struct RoutedFloorplan<'a> {
+    /// Known placements of instances and FIFO Tails.
+    pub regions: &'a BTreeMap<String, Coor>,
+    /// One path per crossing FIFO.
+    pub streams: BTreeMap<&'a str, &'a PipelineRoute>,
+    /// Longest reset plus completion or data path, in cycles.
+    pub flush_cycles: u32,
+    /// Paths indexed by child and [`ControlChannel`].
+    pub controls: BTreeMap<&'a str, [Option<&'a PipelineRoute>; ControlChannel::ALL.len()]>,
     /// The fabric bank and channel paths indexed by [`AxiChannel`].
     pub buses: BTreeMap<&'a AxiEndpoint, (MemoryBank, [Option<&'a PipelineRoute>; 5])>,
     /// One slot per routed fabric bank across all interfaces.
     pub terminals: BTreeMap<MemoryBank, Slot>,
 }
 
-impl FloorplanResult {
-    /// Each direct interface reaches one fabric bank. Its channels meet
-    /// the same terminal as every other interface using that bank.
-    /// Only codegen has the RTL to check which channels are enabled.
-    pub fn axi_routes(&self) -> Result<AxiRoutes<'_>, String> {
-        let mut buses = BTreeMap::new();
-        let mut terminals = BTreeMap::new();
-        for route in &self.routes {
-            let RoutedChannel::Axi {
-                endpoint,
-                bank,
-                channel,
-            } = &route.channel
-            else {
-                continue;
-            };
-            let (expected, paths) = buses.entry(endpoint).or_insert((*bank, [None; 5]));
-            if paths[*channel as usize].replace(route).is_some() {
-                return Err(format!("{endpoint} has more than one {channel:?} route"));
-            }
-            if expected != bank {
-                return Err(format!(
-                    "{endpoint} routes channels to both {expected} and {bank}"
-                ));
+impl fmt::Display for RoutedChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stream { fifo } => write!(f, "stream `{fifo}`"),
+            Self::Axi {
+                endpoint, channel, ..
+            } => write!(f, "{endpoint} {channel:?}"),
+            Self::Control { instance, channel } => write!(f, "child `{instance}` {channel:?}"),
+        }
+    }
+}
+
+impl PipelineRoute {
+    /// XDC assigns one register region to each emitted Body cell.
+    #[must_use]
+    pub fn body_level(&self) -> Option<u32> {
+        u32::try_from(self.reg_regions.len()).ok()
+    }
+
+    /// A missing or ambiguous endpoint places no constraint on the path.
+    fn check_ends(&self, ends: [(&str, Option<&Coor>); 2]) -> Result<(), String> {
+        for ((role, region), slot) in ends
+            .into_iter()
+            .zip([self.route.first(), self.route.last()])
+        {
+            if let Some((r, &(x, y))) = region.zip(slot) {
+                if !Coor::slot(x, y).is_inside(r) {
+                    return Err(format!(
+                        "{} route conflicts with {role} placement `{r}` (inconsistent direction or slot `{}`)",
+                        self.channel, SlotTag((x, y))
+                    ));
+                }
             }
         }
+        Ok(())
+    }
+
+    /// A crossing adds a Head and Tail even when it has no Body cells.
+    /// The planner lists Body slots in path order, including repetitions.
+    /// Other saved plans require membership only.
+    fn checked_latency(&self) -> Result<u32, String> {
+        let name = &self.channel;
+        let [source, .., destination] = self.route.as_slice() else {
+            return Err(format!("{name} route must cross at least two slots"));
+        };
+        if source == destination {
+            return Err(format!(
+                "{name} has a route despite co-located endpoints (both endpoints are in {})",
+                SlotTag(*source)
+            ));
+        }
+        let latency = self
+            .body_level()
+            .and_then(|body| body.checked_add(2))
+            .ok_or_else(|| format!("{name} pipeline latency exceeds u32"))?;
+        let mut pending = self.reg_regions.iter().peekable();
+        for slot in &self.route {
+            while pending.next_if_eq(&slot).is_some() {}
+            if pending.peek().is_none() {
+                return Ok(latency);
+            }
+        }
+        let slots: std::collections::HashSet<_> = self.route.iter().collect();
+        if let Some(&region) = pending.find(|region| !slots.contains(region)) {
+            return Err(format!(
+                "{name} Body region `{}` is not on its route",
+                SlotTag(region)
+            ));
+        }
+        Ok(latency)
+    }
+}
+
+impl FloorplanResult {
+    /// Index unambiguous instance placements only. A FIFO key identifies its Tail.
+    fn endpoint_slots<'a>(
+        &'a self,
+        top: Option<&'a crate::Task>,
+    ) -> impl Fn(&crate::InterconnectDefinition) -> [Option<&'a Coor>; 2] + 'a {
+        let mut placements = BTreeMap::new();
+        if let Some(top) = top {
+            for (task, index, call) in top.invocations() {
+                let name = call.canonical_name(task, index);
+                if let Some((name, slot)) = self.regions.get_key_value(name.as_ref()) {
+                    if !top.fifos.contains_key(name) {
+                        placements
+                            .entry(name.as_str())
+                            .and_modify(|r| *r = None)
+                            .or_insert(Some(slot));
+                    }
+                }
+            }
+        }
+        move |fifo| {
+            [&fifo.produced_by, &fifo.consumed_by].map(|endpoint| {
+                let (task, index, call) = top?.invocation(endpoint.as_ref()?)?;
+                *placements.get(call.canonical_name(task, index).as_ref())?
+            })
+        }
+    }
+
+    /// Check the saved paths and index them by logical channel.
+    ///
+    /// Supply the flattened PL top when available to check FIFO endpoints.
+    /// Missing or ambiguous placements leave that endpoint unchecked. Codegen also
+    /// checks which channels the actual children and their RTL require.
+    pub fn routed(&self, top: Option<&crate::Task>) -> Result<RoutedFloorplan<'_>, String> {
+        let top = top.filter(|top| !self.regions.is_empty() && !top.fifos.is_empty());
+        let endpoints = self.endpoint_slots(top);
+        let mut checked = RoutedFloorplan {
+            regions: &self.regions,
+            streams: BTreeMap::new(),
+            controls: BTreeMap::new(),
+            buses: BTreeMap::new(),
+            terminals: BTreeMap::new(),
+            flush_cycles: 0,
+        };
+        for route in &self.routes {
+            let latency = route.checked_latency()?;
+            match &route.channel {
+                RoutedChannel::Control { instance, channel } => {
+                    let paths = checked
+                        .controls
+                        .entry(instance.as_str())
+                        .or_insert([None; ControlChannel::ALL.len()]);
+                    if paths[*channel as usize].replace(route).is_some() {
+                        return Err(format!(
+                            "child `{instance}` has more than one {channel:?} route"
+                        ));
+                    }
+                    continue;
+                }
+                RoutedChannel::Stream { fifo } => {
+                    if let Some(stream) = top
+                        .and_then(|t| t.fifos.get(fifo))
+                        .filter(|f| f.depth.is_some())
+                    {
+                        let [producer, consumer] = endpoints(stream);
+                        route.check_ends([("producer", producer), ("consumer", consumer)])?;
+                    }
+                    if checked.streams.insert(fifo.as_str(), route).is_some() {
+                        return Err(format!("stream `{fifo}` has more than one route"));
+                    }
+                }
+                RoutedChannel::Axi {
+                    endpoint,
+                    bank,
+                    channel,
+                } => {
+                    let (expected, paths) =
+                        checked.buses.entry(endpoint).or_insert((*bank, [None; 5]));
+                    if paths[*channel as usize].replace(route).is_some() {
+                        return Err(format!("{endpoint} has more than one {channel:?} route"));
+                    }
+                    if expected != bank {
+                        return Err(format!(
+                            "{endpoint} routes channels to both {expected} and {bank}"
+                        ));
+                    }
+                }
+            }
+            checked.flush_cycles = checked.flush_cycles.max(latency);
+        }
+        // A FIFO can stay local anywhere its known endpoint rectangles overlap.
+        for (name, fifo) in top.into_iter().flat_map(|t| &t.fifos) {
+            if fifo.depth.is_none() || checked.streams.contains_key(name.as_str()) {
+                continue;
+            }
+            if let [Some(a), Some(b)] = endpoints(fifo) {
+                if a.ur_x < b.dl_x || b.ur_x < a.dl_x || a.ur_y < b.dl_y || b.ur_y < a.dl_y {
+                    return Err(format!("cross-slot stream `{name}` is missing its route"));
+                }
+            }
+        }
+        checked.resolve_banks()?;
+        checked.resolve_controls()?;
+        Ok(checked)
+    }
+}
+
+impl RoutedFloorplan<'_> {
+    fn resolve_controls(&mut self) -> Result<(), String> {
+        let data_latency = self.flush_cycles;
+        let global = self.regions.get(global_controller_instance_name());
+        for (&instance, paths) in &self.controls {
+            let child = self.regions.get(instance);
+            for (channel, path) in ControlChannel::ALL.into_iter().zip(paths) {
+                if let Some(path) = path {
+                    let (src, dst, _) =
+                        channel.connection(("global controller", global), ("child", child), 0);
+                    path.check_ends([src, dst])?;
+                }
+            }
+            let [launch, reset, completion] = *paths;
+            if let Some((a, b)) = launch.zip(reset) {
+                if a.route != b.route || a.scheme != b.scheme || a.reg_regions != b.reg_regions {
+                    return Err(format!(
+                        "child `{instance}` Launch and Reset routes must be identical"
+                    ));
+                }
+            }
+            // A reset must flush both the completion path and the longest data path.
+            let latency = |r: Option<&PipelineRoute>| {
+                r.map_or(0, |p| p.body_level().expect("checked path") + 2)
+            };
+            let flush = latency(reset)
+                .checked_add(latency(completion).max(data_latency))
+                .ok_or_else(|| format!("child `{instance}` reset flush latency exceeds u32"))?;
+            self.flush_cycles = self.flush_cycles.max(flush);
+        }
+        Ok(())
+    }
+
+    fn resolve_banks(&mut self) -> Result<(), String> {
         // Resolve child and bank placements once per bus. Channels follow
         // protocol order even when a saved plan interleaves several buses.
-        for (endpoint, (bank, paths)) in &buses {
+        for (endpoint, (bank, paths)) in &self.buses {
             let region = self.regions.get(&endpoint.instance);
             let mut common = None;
             for route in paths.iter().flatten() {
                 let RoutedChannel::Axi { channel, .. } = route.channel else {
                     unreachable!("indexed only AXI routes")
                 };
-                let [source, .., destination] = route.route.as_slice() else {
-                    return Err(format!(
-                        "{endpoint} {channel:?} route must cross at least two slots"
-                    ));
-                };
+                let source = route.route[0];
+                let destination = *route.route.last().expect("checked path");
                 let (child, terminal, position) = if channel.flows_to_memory() {
-                    (*source, *destination, "start")
+                    (source, destination, "start")
                 } else {
-                    (*destination, *source, "end")
+                    (destination, source, "end")
                 };
                 if let Some(region) = region.filter(|r| !Coor::slot(child.0, child.1).is_inside(r))
                 {
@@ -768,103 +953,13 @@ impl FloorplanResult {
                         SlotTag(child)
                     ));
                 }
-                if child == terminal {
-                    return Err(format!(
-                        "{endpoint} {channel:?} has a route even though both endpoints are in {}",
-                        SlotTag(child)
-                    ));
-                }
                 let expected =
-                    *common.get_or_insert_with(|| *terminals.entry(*bank).or_insert(terminal));
+                    *common.get_or_insert_with(|| *self.terminals.entry(*bank).or_insert(terminal));
                 if expected != terminal {
                     return Err(format!(
                         "{endpoint} and other routes to {bank} use different bank-side slots ({}, {})",
                         SlotTag(expected),
                         SlotTag(terminal)
-                    ));
-                }
-            }
-        }
-        Ok(AxiRoutes { buses, terminals })
-    }
-
-    /// Check directed stream routes against known placements of the flattened
-    /// PL top. `routed` tests the caller's index of nonempty stream paths.
-    /// A failure names the conflicting slot or placement and the stream.
-    pub fn check_stream_placements(
-        &self,
-        top: &crate::Task,
-        routed: impl Fn(&str) -> bool,
-    ) -> Result<(), (Coor, String)> {
-        if self.regions.is_empty() {
-            return Ok(());
-        }
-        // A FIFO alias marks Tail storage. Neither it nor an ambiguous
-        // instance key proves the location of an individual task.
-        let mut placements = BTreeMap::new();
-        for (task, index, call) in top.invocations() {
-            let key = call.canonical_name(task, index);
-            if let Some((name, slot)) = self.regions.get_key_value(key.as_ref()) {
-                if !top.fifos.contains_key(name) {
-                    placements
-                        .entry(name.as_str())
-                        .and_modify(|r| *r = None)
-                        .or_insert(Some(slot));
-                }
-            }
-        }
-        let region = |endpoint: &crate::EndpointRef| {
-            let (task, index, call) = top.invocation(endpoint)?;
-            *placements.get(call.canonical_name(task, index).as_ref())?
-        };
-
-        // Check every occurrence in route order, even for a repeated name.
-        for route in &self.routes {
-            let RoutedChannel::Stream { fifo } = &route.channel else {
-                continue;
-            };
-            let Some(stream) = top.fifos.get(fifo).filter(|s| s.depth.is_some()) else {
-                continue;
-            };
-            let producer = stream.produced_by.as_ref().and_then(region);
-            let consumer = stream.consumed_by.as_ref().and_then(region);
-            for (role, placement, slot) in [
-                ("producer", producer, route.route.first()),
-                ("consumer", consumer, route.route.last()),
-            ] {
-                let Some((r, &(x, y))) = placement.zip(slot) else {
-                    continue;
-                };
-                let slot = Coor::slot(x, y);
-                if !slot.is_inside(r) {
-                    return Err((
-                        slot,
-                        format!("stream `{fifo}` route conflicts with {role} placement `{r}`"),
-                    ));
-                }
-            }
-            if let (Some(a), Some(b)) = (producer, consumer) {
-                if a == b && a.atomic_slot().is_some() {
-                    return Err((
-                        *a,
-                        format!("stream `{fifo}` has a route despite co-located endpoints"),
-                    ));
-                }
-            }
-        }
-
-        // An unrouted FIFO can be local anywhere the rectangles overlap.
-        for (name, fifo) in &top.fifos {
-            if fifo.depth.is_none() || routed(name) {
-                continue;
-            }
-            let src = fifo.produced_by.as_ref().and_then(region);
-            let dst = fifo.consumed_by.as_ref().and_then(region);
-            if let (Some(a), Some(b)) = (src, dst) {
-                if a.ur_x < b.dl_x || b.ur_x < a.dl_x || a.ur_y < b.dl_y || b.ur_y < a.dl_y {
-                    return Err((
-                        *a,
-                        format!("cross-slot stream `{name}` is missing its route"),
                     ));
                 }
             }
@@ -1065,10 +1160,10 @@ mod tests {
                 scheme: PipelineScheme::Single,
                 reg_regions: vec![],
             });
-            let error = plan.axi_routes().unwrap_err();
+            let error = plan.routed(None).unwrap_err();
             assert!(error.contains(reason), "{channel:?}: {error}");
             plan.routes.last_mut().unwrap().route.reverse();
-            assert_eq!(plan.axi_routes().unwrap().terminals[&BANK], TERMINAL);
+            assert_eq!(plan.routed(None).unwrap().terminals[&BANK], TERMINAL);
         }
         for (path, bank, reason) in [
             (vec![CHILD], BANK, "must cross at least two slots"),
@@ -1087,7 +1182,7 @@ mod tests {
                 bank,
                 channel: ReadAddress,
             };
-            let error = bad.axi_routes().unwrap_err();
+            let error = bad.routed(None).unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
         let mut second = plan.routes[0].clone();
@@ -1101,9 +1196,9 @@ mod tests {
             channel: ReadAddress,
         };
         plan.routes.push(second);
-        assert_eq!(plan.axi_routes().unwrap().buses.len(), 2);
+        assert_eq!(plan.routed(None).unwrap().buses.len(), 2);
         plan.routes.last_mut().unwrap().route[1] = (0, 1);
-        let error = plan.axi_routes().unwrap_err();
+        let error = plan.routed(None).unwrap_err();
         assert!(error.contains("different bank-side slots"), "{error}");
     }
 

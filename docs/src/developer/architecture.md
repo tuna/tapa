@@ -113,7 +113,7 @@ The planner resolves each bank once. Each port on the hard NoC takes a
 local NoC master unit, including bridges with no enabled channels. A
 fabric bank gets one shared placement vertex at its first enabled AXI
 channel. RTL generation, XDC rendering and packaging call
-`FloorplanResult::axi_routes` to check AXI directions against known child
+`FloorplanResult::routed` to check AXI directions against known child
 placements. All routed ports for one bank must agree on its terminal
 slot. XDC also checks the slot against the device table's fabric bank
 tags. Only codegen can check the channels enabled by the attached RTL.
@@ -693,13 +693,21 @@ route stages are individual `Slot` coordinates. The state file encodes them
 as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
-RTL generation, graph-aware XDC rendering and packaging check stream routes
-against the flattened PL top. Each known producer region must contain the
-first slot and each known consumer region the last. Disjoint placements
-require a route. Two endpoints assigned to the same single slot cannot
-have one. A FIFO's own region identifies its storage. Missing or ambiguous
-task placements stay unknown. Loading a checkpoint leaves the plan intact
-so `tapa floorplan` can replace it.
+RTL generation, XDC rendering and packaging share a `RoutedFloorplan`
+index. Each channel has at most one path. A crossing has distinct endpoint
+slots, and each Body register must sit on the path. Saved plans can repeat
+slots and list registers in any order. Control paths follow their known
+controller and child placements. When both Launch and Reset are present,
+their paths, schemes and register placements must agree. The reset guard
+covers each child's reset latency plus the longer of its completion
+latency and the longest stream or AXI latency.
+
+With the flattened PL top, these checks also resolve stream endpoints. Each
+known producer region must contain the first slot and each known consumer
+region the last. Disjoint placements require a route. Two endpoints assigned
+to the same single slot cannot have one. A FIFO's own region identifies its
+storage. Missing or ambiguous task placements stay unknown. Loading a
+checkpoint leaves the plan intact so `tapa floorplan` can replace it.
 
 Ordinary FIFOs and pipeline tails share the storage selection in `fifo.v`.
 A one-entry ordinary FIFO uses a forwarding register. Deeper FIFOs use

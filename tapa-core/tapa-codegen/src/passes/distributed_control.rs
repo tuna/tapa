@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tapa_ir::floorplan::FloorplanResult;
+use tapa_ir::floorplan::{FloorplanResult, RoutedFloorplan};
 use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
     local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineRoute,
-    RoutedChannel, TaskInstance,
+    TaskInstance,
 };
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
@@ -18,7 +18,7 @@ use tapa_rtl::signal::SignalKind::{Reg, Wire};
 use tapa_rtl::signal::{Signal, SignalKind};
 
 use super::controllers::GlobalController;
-use super::{add_wire, invalid_floorplan, route_endpoints, ControlSource, Slot, WireNames};
+use super::{add_wire, invalid_floorplan, ControlSource, Slot, WireNames};
 use crate::error::CodegenError;
 use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::state::Interfaces;
@@ -38,7 +38,7 @@ struct ChildControlPlan<'a> {
     payload: Vec<PayloadField>,
     // A routed channel has a Head and Tail even with no Body cells.
     // Absence means a direct connection.
-    routes: [Option<&'a PipelineRoute>; ControlChannel::ALL.len()],
+    routes: &'a [Option<&'a PipelineRoute>; ControlChannel::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -66,7 +66,7 @@ impl<'a> DistributedControlPlan<'a> {
         interfaces: &'a Interfaces<'_>,
         wires: &'a WireNames<'a>,
     ) -> Result<Option<Self>, CodegenError> {
-        let Some(floorplan) = wires.floorplan else {
+        let Some(floorplan) = &wires.floorplan else {
             return if wires.top && interfaces.projection.is_some() {
                 Self::from_topology(interfaces, wires).map(Some)
             } else {
@@ -79,11 +79,7 @@ impl<'a> DistributedControlPlan<'a> {
                     "scoped flat control is missing global controller placement",
                 ));
             }
-            if floorplan
-                .routes
-                .iter()
-                .any(|route| matches!(route.channel, RoutedChannel::Control { .. }))
-            {
+            if !floorplan.controls.is_empty() {
                 return Err(invalid_floorplan(
                     "control routes are present without a global controller placement",
                 ));
@@ -105,7 +101,8 @@ impl<'a> DistributedControlPlan<'a> {
         })?;
 
         let mut plan = Self::from_topology(interfaces, wires)?;
-        plan.flush_cycles = route_children(&mut plan.children, floorplan, global_slot)?;
+        route_children(&mut plan.children, floorplan, global_slot)?;
+        plan.flush_cycles = floorplan.flush_cycles;
         Ok(Some(plan))
     }
 
@@ -351,7 +348,7 @@ impl<'a> DistributedControlPlan<'a> {
 /// in the global controller region.
 fn validate_control_axi_placement(
     control_s_axi: bool,
-    floorplan: &FloorplanResult,
+    floorplan: &RoutedFloorplan,
     global_region: &tapa_ir::Coor,
 ) -> Result<(), CodegenError> {
     match (
@@ -373,89 +370,43 @@ fn validate_control_axi_placement(
     }
 }
 
-/// A direct connection takes no cycles. A routed connection adds a Head
-/// and Tail even if it crosses no intermediate Body cells.
-fn pipeline_latency(route: Option<&PipelineRoute>) -> Result<u32, CodegenError> {
-    let Some(route) = route else {
-        return Ok(0);
-    };
-    route
-        .body_level()
-        .ok_or_else(|| invalid_floorplan("pipeline Body level exceeds u32"))?
-        .checked_add(2)
-        .ok_or_else(|| invalid_floorplan("pipeline latency exceeds u32"))
-}
-
-/// Bind the physical leaf routes and return the longest reset + completion
-/// or reset + data path needed to flush the fabric.
+/// Bind control paths and verify the channels required by each invocation.
 fn route_children<'a>(
     children: &mut BTreeMap<&'a str, ChildControlPlan<'a>>,
-    floorplan: &'a FloorplanResult,
+    routes: &'a RoutedFloorplan<'a>,
     global_slot: Slot,
-) -> Result<u32, CodegenError> {
-    use ControlChannel::{Completion, Launch, Reset};
-
-    let mut max_data_latency = 0;
-    for route in &floorplan.routes {
-        let RoutedChannel::Control { instance, channel } = &route.channel else {
-            max_data_latency = max_data_latency.max(pipeline_latency(Some(route))?);
-            continue;
-        };
-        let child = children.get_mut(instance.as_str()).ok_or_else(|| {
+) -> Result<(), CodegenError> {
+    for (&instance, paths) in &routes.controls {
+        let child = children.get_mut(instance).ok_or_else(|| {
             invalid_floorplan(format!(
-                "control route names unknown child instance `{instance}`",
+                "control route names unknown child instance `{instance}`"
             ))
         })?;
-        if child.routes[*channel as usize].replace(route).is_some() {
-            return Err(invalid_floorplan(format!(
-                "child `{instance}` has more than one {channel:?} route",
-            )));
-        }
+        child.routes = paths;
     }
 
-    let path = |route: &'a PipelineRoute| (&route.route, route.scheme, &route.reg_regions);
-    let mut flush_cycles = 0;
-    let mut max_reset_latency = 0;
     for (instance, child) in children {
-        let child_slot = child_placement_slot(floorplan, instance)?;
+        let cross = global_slot != child_placement_slot(routes, instance)?;
         let invocation = child.signals.invocation;
-        let route = |channel: ControlChannel| child.routes[channel as usize];
         for channel in invocation.control_channels() {
-            let (src, dst, _) = channel.connection(global_slot, child_slot, child.launch_width);
-            validate_control_route(instance, channel, route(channel), (src, dst))?;
+            if cross && child.routes[channel as usize].is_none() {
+                return Err(invalid_floorplan(format!(
+                    "cross-slot child `{instance}` is missing its {channel:?} route"
+                )));
+            }
         }
-        if invocation.is_autorun() && route(Completion).is_some() {
+        if invocation.is_autorun() && child.routes[ControlChannel::Completion as usize].is_some() {
             return Err(invalid_floorplan(format!(
-                "autorun child `{instance}` must not have a Completion route",
+                "autorun child `{instance}` must not have a Completion route"
             )));
         }
-        if route(Launch).map(path) != route(Reset).map(path) {
-            return Err(invalid_floorplan(format!(
-                "child `{instance}` Launch and Reset routes must be identical",
-            )));
-        }
-
-        let reset_latency = pipeline_latency(route(Reset))?;
-        let completion_latency = pipeline_latency(route(Completion))?;
-        max_reset_latency = max_reset_latency.max(reset_latency);
-        flush_cycles = flush_cycles.max(reset_latency.checked_add(completion_latency).ok_or_else(
-            || {
-                invalid_floorplan(format!(
-                    "child `{instance}` reset flush latency exceeds u32",
-                ))
-            },
-        )?);
     }
-    Ok(flush_cycles.max(
-        max_reset_latency
-            .checked_add(max_data_latency)
-            .ok_or_else(|| invalid_floorplan("data-fabric reset latency exceeds u32"))?,
-    ))
+    Ok(())
 }
 
 /// The child's placement slot, checked to be atomic and co-located with its
 /// local controller.
-fn child_placement_slot(floorplan: &FloorplanResult, instance: &str) -> Result<Slot, CodegenError> {
+fn child_placement_slot(floorplan: &RoutedFloorplan, instance: &str) -> Result<Slot, CodegenError> {
     let child_region = floorplan.regions.get(instance).ok_or_else(|| {
         invalid_floorplan(format!("child `{instance}` has no instance placement"))
     })?;
@@ -506,34 +457,6 @@ fn validate_scope_inventory(
         }
     }
     Ok(())
-}
-
-fn validate_control_route(
-    instance: &str,
-    channel: ControlChannel,
-    route: Option<&PipelineRoute>,
-    expected: (Slot, Slot),
-) -> Result<(), CodegenError> {
-    match (expected.0 != expected.1, route) {
-        (false, None) => Ok(()),
-        (false, Some(_)) => Err(invalid_floorplan(format!(
-            "child `{instance}` has a {channel:?} route despite co-located endpoints",
-        ))),
-        (true, None) => Err(invalid_floorplan(format!(
-            "cross-slot child `{instance}` is missing its {channel:?} route",
-        ))),
-        (true, Some(route)) => {
-            let describe = || format!("child `{instance}` {channel:?}");
-            if route_endpoints(&route.route, describe)? != expected {
-                return Err(invalid_floorplan(format!(
-                    "{} route has inconsistent direction",
-                    describe()
-                )));
-            }
-            super::validate_body_regions(&route.route, &route.reg_regions, describe)?;
-            Ok(())
-        }
-    }
 }
 
 fn validate_scalar_arguments(
@@ -590,7 +513,7 @@ fn build_child_plan<'a>(
         signals,
         launch_width,
         payload: fields,
-        routes: Default::default(),
+        routes: &[None; ControlChannel::ALL.len()],
     })
 }
 

@@ -15,7 +15,7 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::sanitize_array_name;
@@ -81,14 +81,29 @@ fn plan_children<'a>(
     let source = interfaces.get(task_name);
     let mut wires = WireNames {
         top,
-        floorplan: interfaces.floorplan.filter(|_| top),
+        floorplan: interfaces
+            .floorplan
+            .filter(|_| top)
+            .map(|plan| plan.routed(Some(task)))
+            .transpose()
+            .map_err(invalid_floorplan)?,
         axis: crate::task_target(graph, task_name) != tapa_ir::Target::XilinxHls,
         ..WireNames::default()
     };
     assign_wires(&mut wires, interfaces, task, source, &instances, &bindings)?;
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
-    if wires.floorplan.is_none() {
+    if let Some(plan) = &wires.floorplan {
+        for (&fifo, route) in &plan.streams {
+            let depth = bindings
+                .get(fifo)
+                .and_then(FifoBindings::stream_depth)
+                .ok_or_else(|| {
+                    invalid_floorplan(format!("stream route names unknown internal FIFO `{fifo}`"))
+                })?;
+            handshake_level(route, depth)?;
+        }
+    } else {
         for (_, name) in task.fifo_conflicts() {
             if let Some(bundle) = wires.streams.get_mut(name) {
                 bundle.rename_storage = true;
@@ -104,7 +119,7 @@ fn plan_children<'a>(
 #[derive(Default)]
 struct WireNames<'a> {
     children: Vec<(Invocation<'a>, Cow<'a, str>)>,
-    floorplan: Option<&'a tapa_ir::FloorplanResult>,
+    floorplan: Option<tapa_ir::floorplan::RoutedFloorplan<'a>>,
     top: bool,
     axis: bool,
     prefix: String,
@@ -160,6 +175,7 @@ fn assign_wires<'a>(
             || fifo.frame.is_some() && is_ring(fifo)
             || wires
                 .floorplan
+                .as_ref()
                 .is_some_and(|plan| plan.regions.contains_key(name))
     };
     // Fixed declarations have first claim. Preserve the ring's usual
@@ -247,16 +263,16 @@ pub fn instrument_task<'g>(
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
-    let (wires, streams) = plan_children(interfaces, name, views)?;
+    let (mut wires, streams) = plan_children(interfaces, name, views)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
     let source = interfaces.get(name);
     let catalog;
-    let pipelines = match wires.floorplan {
+    let pipelines = match &mut wires.floorplan {
         Some(floorplan) => {
             catalog = interfaces.catalog_direct_interfaces(name, &connections)?;
-            AxiPipeline::plan(&catalog, floorplan, &wires.prefix, source)?
+            AxiPipeline::take_routes(&catalog, floorplan, &wires.prefix, source)?
         }
         None => Vec::new(),
     };
@@ -371,60 +387,12 @@ fn add_wire(
     module.add_signal(Signal::new(name, Wire, Width::bits(bits)))
 }
 
-/// Check the physical FIFO capacity before emitting a handshake pipeline.
-fn handshake_level(
-    route: &tapa_ir::PipelineRoute,
-    depth: u32,
-    describe: impl Fn() -> String,
-) -> Result<u32, CodegenError> {
-    validate_body_regions(&route.route, &route.reg_regions, &describe)?;
-    let level = route
-        .body_level()
-        .ok_or_else(|| invalid_floorplan(format!("{} Body level exceeds u32", describe())))?;
+/// A crossing must fit the physical FIFO capacity including ready feedback.
+fn handshake_level(route: &tapa_ir::PipelineRoute, depth: u32) -> Result<u32, CodegenError> {
+    let level = route.body_level().expect("checked path");
     tapa_ir::floorplan::handshake_tail_depth(depth, level)
-        .ok_or_else(|| invalid_floorplan(format!("{} Tail depth overflows u32", describe())))?;
+        .ok_or_else(|| invalid_floorplan(format!("{} Tail depth overflows u32", route.channel)))?;
     Ok(level)
-}
-
-/// A Body cell must be assigned to a slot on its own path.
-fn validate_body_regions(
-    path: &[Slot],
-    regions: &[Slot],
-    describe: impl Fn() -> String,
-) -> Result<(), CodegenError> {
-    // The planner lists registers in path order, including repeated
-    // slots. Saved plans require membership only, so index the whole
-    // path if the remaining registers are out of order.
-    let mut pending = regions.iter().peekable();
-    for slot in path {
-        while pending.next_if_eq(&slot).is_some() {}
-        if pending.peek().is_none() {
-            return Ok(());
-        }
-    }
-    let slots: HashSet<_> = path.iter().collect();
-    if let Some(&region) = pending.find(|region| !slots.contains(region)) {
-        return Err(invalid_floorplan(format!(
-            "{} Body region `{}` is not on its route",
-            describe(),
-            tapa_ir::floorplan::slot_tag(region),
-        )));
-    }
-    Ok(())
-}
-
-/// Routed channels must span at least one hop.
-fn route_endpoints(
-    path: &[Slot],
-    describe: impl Fn() -> String,
-) -> Result<(Slot, Slot), CodegenError> {
-    match path {
-        [source, .., destination] => Ok((*source, *destination)),
-        _ => Err(invalid_floorplan(format!(
-            "{} route must cross at least two slots",
-            describe()
-        ))),
-    }
 }
 
 /// A floorplan-consistency failure, shared by the placement-reading passes.

@@ -1,7 +1,7 @@
 //! Direct M-AXI channel pipeline validation and RTL generation.
 
 use tapa_ir::port::rtl_identifier;
-use tapa_ir::{AxiChannel, FloorplanResult};
+use tapa_ir::AxiChannel;
 use tapa_rtl::builder::{Expr, PortArg};
 
 use super::{add_wire, invalid_floorplan};
@@ -22,16 +22,19 @@ pub(super) struct AxiPipeline<'a> {
 }
 
 impl<'a> AxiPipeline<'a> {
-    pub(super) fn plan(
+    pub(super) fn take_routes(
         interfaces: &'a [DirectMmapInterface],
-        floorplan: &FloorplanResult,
+        plan: &mut tapa_ir::floorplan::RoutedFloorplan,
         wire_prefix: &str,
         source: Option<&'a super::ModulePorts<'_>>,
     ) -> Result<Vec<Self>, CodegenError> {
-        let routes = floorplan.axi_routes().map_err(invalid_floorplan)?.buses;
+        // Release the bank and route indexes as the RTL takes ownership.
+        plan.terminals.clear();
+        let routes = std::mem::take(&mut plan.buses);
+
         for interface in interfaces {
             let endpoint = &interface.endpoint;
-            let Some(region) = floorplan.regions.get(&endpoint.instance) else {
+            let Some(region) = plan.regions.get(&endpoint.instance) else {
                 return Err(invalid_floorplan(format!(
                     "{endpoint} has no instance placement"
                 )));
@@ -72,9 +75,7 @@ impl<'a> AxiPipeline<'a> {
                     }
                     (_, None) => missing.push(format!("{channel:?}")),
                     (_, Some(route)) => {
-                        body_levels[i] = super::handshake_level(route, AXI_PIPELINE_DEPTH, || {
-                            format!("{endpoint} {channel:?}")
-                        })?;
+                        body_levels[i] = super::handshake_level(route, AXI_PIPELINE_DEPTH)?;
                     }
                 }
             }

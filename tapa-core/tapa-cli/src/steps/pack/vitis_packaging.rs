@@ -28,10 +28,13 @@ pub(super) fn pack(args: &PackArgs, ctx: &CliContext, mut state: WorkState) -> R
     }
     let (partition, projected) = crate::aie::split(&state)?;
     if let (Target::XilinxVitis, Some(graph), None) = (state.graph.target, &partition, &projected) {
+        if let Some(plan) = &state.floorplan {
+            plan.routed(None).map_err(CliError::Floorplan)?;
+        }
         return pack_aie_zip(args, ctx, &state, graph);
     }
     let design = projected.as_ref().unwrap_or(&state.graph);
-    super::check_streams(design, state.floorplan.as_ref())?;
+    super::check_routes(design, state.floorplan.as_ref())?;
     let package = PlPackage {
         work_dir: &ctx.work_dir,
         state: &state,
