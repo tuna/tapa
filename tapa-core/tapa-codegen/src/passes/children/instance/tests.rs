@@ -18,7 +18,8 @@ fn check_instance(
         .iter()
         .map(|&(port, category, source)| (port.to_owned(), Arg::named(source.to_owned(), category)))
         .collect();
-    let sig = InstanceSignals::new(&format!("{child_name}_0"), false);
+    let name = format!("{child_name}_0");
+    let sig = InstanceSignals::new(&name, false);
     let parse = |text: &str| VerilogModule::parse(text).unwrap();
     let child_rtl = child_pins.map(|pins| {
         let pins = pins.join(",\n");

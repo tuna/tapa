@@ -26,7 +26,7 @@ use crate::state::ModulePorts;
 /// validated M-AXI connection. Only shared buses need ID adaptation.
 pub(super) struct ChildMmap<'a> {
     parent: &'a str,
-    wires: &'a WireNames,
+    wires: &'a WireNames<'a>,
     interface: Cow<'a, str>,
     prefix: String,
     data_width: u32,
@@ -36,7 +36,7 @@ pub(super) struct ChildMmap<'a> {
 pub(super) fn child_memory_lanes<'a, 'rtl>(
     (conn, slave, first): (&'a MMapConnection, &'a MMapSlave, usize),
     direct: Option<&'a str>,
-    wires: &'a WireNames,
+    wires: &'a WireNames<'a>,
     child: Option<&'a ModulePorts<'rtl>>,
 ) -> impl Iterator<Item = ChildMmap<'a>> + use<'a, 'rtl> {
     let parent = conn.arg_name.as_str();

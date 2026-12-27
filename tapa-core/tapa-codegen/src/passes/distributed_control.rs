@@ -1,6 +1,5 @@
 //! Validation and RTL wiring for floorplanned distributed control.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::FloorplanResult;
@@ -57,7 +56,7 @@ struct ScopeControlPlan<'a> {
 #[derive(Debug)]
 pub struct DistributedControlPlan<'a> {
     prefix: String,
-    children: BTreeMap<Cow<'a, str>, ChildControlPlan<'a>>,
+    children: BTreeMap<&'a str, ChildControlPlan<'a>>,
     scopes: BTreeMap<OccurrenceId, ScopeControlPlan<'a>>,
     root_completion_signals: Vec<String>,
     pub(super) flush_cycles: u32,
@@ -65,11 +64,11 @@ pub struct DistributedControlPlan<'a> {
 
 impl<'a> DistributedControlPlan<'a> {
     pub(super) fn from_floorplan(
-        interfaces: &Interfaces<'a>,
-        wires: &WireNames,
+        interfaces: &'a Interfaces<'_>,
+        wires: &'a WireNames<'a>,
     ) -> Result<Option<Self>, CodegenError> {
-        let Some(floorplan) = interfaces.floorplan else {
-            return if interfaces.projection.is_some() {
+        let Some(floorplan) = wires.floorplan else {
+            return if wires.top && interfaces.projection.is_some() {
                 Self::from_topology(interfaces, wires).map(Some)
             } else {
                 Ok(None)
@@ -113,7 +112,10 @@ impl<'a> DistributedControlPlan<'a> {
 
     /// Build each child's payload from its original invocation exactly once.
     /// Physical routes supply only the pipeline depths.
-    fn from_topology(interfaces: &Interfaces<'a>, wires: &WireNames) -> Result<Self, CodegenError> {
+    fn from_topology(
+        interfaces: &'a Interfaces<'_>,
+        wires: &'a WireNames<'a>,
+    ) -> Result<Self, CodegenError> {
         let mut plan = Self {
             prefix: format!("{}ctl_", wires.prefix),
             children: BTreeMap::new(),
@@ -126,14 +128,13 @@ impl<'a> DistributedControlPlan<'a> {
         if let Some(projection) = interfaces.projection {
             plan.retain_scopes(interfaces, projection, source, &wires.prefix)?;
         } else {
-            for (ordinal, (definition, index, invocation)) in
-                graph.tasks[&graph.top].invocations().enumerate()
+            for (ordinal, ((definition, _, invocation), instance)) in
+                wires.children.iter().enumerate()
             {
-                let instance = invocation.canonical_name(definition, index);
                 let child = build_child_plan(
                     interfaces,
                     definition,
-                    &instance,
+                    instance,
                     invocation,
                     source,
                     (&wires.prefix, ordinal),
@@ -149,7 +150,7 @@ impl<'a> DistributedControlPlan<'a> {
     /// Keep original invocation boundaries while the datapath uses flat leaves.
     fn retain_scopes(
         &mut self,
-        interfaces: &Interfaces<'a>,
+        interfaces: &'a Interfaces<'_>,
         projection: &'a FlatProjection,
         root_source: ControlSource<'_, '_>,
         wire_prefix: &str,
@@ -212,7 +213,7 @@ impl<'a> DistributedControlPlan<'a> {
                     },
                 );
             } else {
-                self.children.insert(Cow::Borrowed(instance), child);
+                self.children.insert(instance, child);
             }
         }
         Ok(())
@@ -387,7 +388,7 @@ fn pipeline_latency(route: Option<&PipelineRoute>) -> Result<u32, CodegenError> 
 /// Bind the physical leaf routes and return the longest reset + completion
 /// or reset + data path needed to flush the fabric.
 fn route_children<'a>(
-    children: &mut BTreeMap<Cow<'a, str>, ChildControlPlan<'a>>,
+    children: &mut BTreeMap<&'a str, ChildControlPlan<'a>>,
     floorplan: &'a FloorplanResult,
     global_slot: Slot,
 ) -> Result<u32, CodegenError> {
@@ -560,7 +561,7 @@ fn validate_scalar_arguments(
 fn build_child_plan<'a>(
     interfaces: &Interfaces<'_>,
     child_name: &str,
-    instance: &str,
+    instance: &'a str,
     invocation: &'a TaskInstance,
     source: ControlSource<'_, '_>,
     wire_prefix: (&str, usize),

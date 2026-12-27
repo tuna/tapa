@@ -110,7 +110,7 @@ pub(super) fn instantiate_rings(
         } else {
             wires
                 .streams
-                .get(&ring.port)
+                .get(ring.port.as_str())
                 .map_or(&*name, |p| p.stream.as_str())
         };
         let ports = &mut mover.ports;

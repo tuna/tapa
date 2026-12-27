@@ -112,7 +112,7 @@ pub(crate) fn wire_prefix(name: &str) -> String {
     master_pin(&rtl_array_name(name), "")
 }
 
-impl WireNames {
+impl WireNames<'_> {
     pub(super) fn slave(&self, arg: &str, idx: usize) -> String {
         format!("{}bus_slave_{}_s{idx}", self.prefix, rtl_array_name(arg))
     }

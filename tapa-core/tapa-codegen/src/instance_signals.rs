@@ -1,5 +1,7 @@
 //! Handshake and control signals for task instances.
 
+use std::borrow::Cow;
+
 use tapa_ir::TaskInstance;
 use tapa_protocol::{HANDSHAKE, HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_START};
 use tapa_rtl::builder::{Expr, PortArg};
@@ -14,18 +16,18 @@ pub const CONTROLLER_HANDSHAKE: [&str; 4] = {
 /// Handshake signals for a single task instance.
 #[derive(Debug)]
 pub struct InstanceSignals<'a> {
-    instance_name: String,
+    instance_name: Cow<'a, str>,
     wire_base: String,
     pub invocation: &'a TaskInstance,
 }
 
 impl<'a> InstanceSignals<'a> {
     pub fn for_invocation(
-        logical_name: &str,
+        logical_name: &'a str,
         invocation: &'a TaskInstance,
         (prefix, ordinal): (&str, usize),
     ) -> Self {
-        let instance_name = tapa_ir::port::sanitize_identifier_name(logical_name);
+        let instance_name = tapa_ir::port::rtl_identifier(logical_name);
         assert!(!instance_name.is_empty(), "instance name must not be empty");
         // Ordinals separate instances. The final suffix distinguishes
         // handshake signals, scalar values, addresses and FSM stages.
@@ -96,8 +98,8 @@ impl<'a> InstanceSignals<'a> {
 mod tests {
     use super::*;
 
-    impl InstanceSignals<'static> {
-        pub fn new(logical_name: &str, is_autorun: bool) -> Self {
+    impl<'a> InstanceSignals<'a> {
+        pub fn new(logical_name: &'a str, is_autorun: bool) -> Self {
             const fn call(step: i64) -> TaskInstance {
                 TaskInstance {
                     name: None,

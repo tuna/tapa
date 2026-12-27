@@ -29,8 +29,6 @@ pub fn connect(
     pipelines: &[AxiPipeline<'_>],
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
-    let graph = interfaces.graph;
-    let task = &graph.tasks[task_name];
     let ports = interfaces.get(task_name);
     let source = ControlSource::Parent(ports);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
@@ -38,8 +36,7 @@ pub fn connect(
         .values()
         .flat_map(MMapConnection::slave_bindings)
         .collect();
-    for (ordinal, (child_name, idx, instance)) in task.invocations().enumerate() {
-        let name = instance.canonical_name(child_name, idx);
+    for (ordinal, ((child_name, _, instance), name)) in wires.children.iter().enumerate() {
         let local;
         let bind = |sig| ChildInstance {
             child_name,
@@ -49,11 +46,11 @@ pub fn connect(
         };
         let (inst, routed_reset) = match &mut control {
             TaskControl::Distributed(plan) => {
-                let (signals, reset_n) = plan.instantiate_child(parent.as_deref_mut(), &name)?;
+                let (signals, reset_n) = plan.instantiate_child(parent.as_deref_mut(), name)?;
                 (bind(signals), reset_n)
             }
             TaskControl::Local(controller) => {
-                local = InstanceSignals::for_invocation(&name, instance, (&wires.prefix, ordinal));
+                local = InstanceSignals::for_invocation(name, instance, (&wires.prefix, ordinal));
                 let inst = bind(&local);
                 controller.wire_child(parent.as_deref_mut(), &inst, source, interfaces)?;
                 (inst, None)
@@ -63,7 +60,7 @@ pub fn connect(
             let source = |name: &str| {
                 if let Some(channel) = wires.streams.get(name) {
                     StreamSource::Fifo(&channel.stream)
-                } else if task_name == graph.top {
+                } else if wires.top {
                     StreamSource::Kernel(ports)
                 } else {
                     StreamSource::Forwarded(ports)

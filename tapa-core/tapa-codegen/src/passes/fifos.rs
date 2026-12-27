@@ -25,8 +25,8 @@ use tapa_rtl::port::{
 
 /// Check the physical top's routes against its resolved stream bindings.
 /// A split frame channel pipelines its copy stream between the two halves.
-pub(super) fn stream_crossings<'a>(
-    streams: &BTreeMap<&str, FifoBindings<'_>>,
+fn stream_crossings<'a>(
+    streams: &super::StreamBindings<'_>,
     floorplan: Option<&'a FloorplanResult>,
 ) -> Result<BTreeMap<&'a str, u32>, CodegenError> {
     let mut levels = BTreeMap::new();
@@ -221,7 +221,7 @@ pub(super) fn instantiate_fifos<'a>(
     modules: &'a Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     (task_name, aliases): (&str, &super::WireNames),
-    streams: super::Streams<'a>,
+    streams: super::StreamBindings<'a>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let floorplanned = modules.floorplan.is_some();
@@ -229,21 +229,21 @@ pub(super) fn instantiate_fifos<'a>(
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
     let mut ports = Vec::new();
-    let crossings = streams.crossings?;
-    if let Some(plan) = streams.floorplan {
+    let crossings = stream_crossings(&streams, aliases.floorplan)?;
+    if let Some(plan) = aliases.floorplan {
         plan.check_stream_placements(&modules.graph.tasks[task_name], |name| {
             crossings.contains_key(name)
         })
         .map_err(|(_, reason)| super::invalid_floorplan(reason))?;
     }
-    for (name, fifo) in streams.bindings {
+    for (name, fifo) in streams {
         let local = modules.owns_fifo(task_name, fifo.definition);
         if !local && views(task_name, name).is_some() {
             // The original element pins have been replaced by the view.
             continue;
         }
         let level = crossings.get(name).copied();
-        let ring = fifo.port.filter(|p| streams.top && p.ring.is_some());
+        let ring = fifo.port.filter(|p| aliases.top && p.ring.is_some());
         let frame = frame_channel(modules, name, &fifo)?;
         let storage = if let Some(channel) = &frame {
             if ring.is_some() {
@@ -295,7 +295,7 @@ pub(super) fn instantiate_fifos<'a>(
                 (name, private),
                 &fifo,
                 local,
-                streams.axis,
+                aliases.axis,
             )?);
         }
     }

@@ -18,10 +18,11 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
-use tapa_ir::port::rtl_array_name;
+use tapa_ir::port::{rtl_array_name, rtl_identifier};
+use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task};
 use tapa_rtl::builder::{AlwaysBlock, Expr, ModuleInstance, ParamArg, PortArg, Statement};
-use tapa_rtl::module::{sanitize_array_name, sanitize_identifier_name};
+use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::signal::{Signal, SignalKind::Wire};
@@ -34,23 +35,14 @@ use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::MMapConnection;
 use crate::state::{Interfaces, ModulePorts};
 
-/// Share the port projections and crossing levels between name selection
-/// and storage. Propagate any routing error at the storage pass, after
-/// checking child connections.
-struct Streams<'a> {
-    bindings: BTreeMap<&'a str, FifoBindings<'a>>,
-    crossings: Result<BTreeMap<&'a str, u32>, CodegenError>,
-    floorplan: Option<&'a tapa_ir::FloorplanResult>,
-    top: bool,
-    axis: bool,
-}
+type StreamBindings<'a> = BTreeMap<&'a str, FifoBindings<'a>>;
 
 /// Bind children and their streams before choosing private wires.
 fn plan_children<'a>(
     interfaces: &'a Interfaces<'_>,
     task_name: &str,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
-) -> Result<(WireNames, Streams<'a>), CodegenError> {
+) -> Result<(WireNames<'a>, StreamBindings<'a>), CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
@@ -59,31 +51,24 @@ fn plan_children<'a>(
         .fifo_bindings_with_views(graph, task_name, task, |b| {
             views(b.invocation.0, b.port_name)
         });
-    let floorplan = interfaces.floorplan.filter(|_| top);
-    let streams = Streams {
-        floorplan,
-        top,
-        axis: crate::uses_axis(graph, task_name),
-        crossings: fifos::stream_crossings(&bindings, floorplan),
-        bindings,
-    };
-    let mut instance_names = BTreeMap::new();
-    for (child_name, index, instance) in task.invocations() {
-        let logical = instance.canonical_name(child_name, index);
+    // Keep canonical names in invocation order for both controller paths.
+    let mut children = Vec::with_capacity(task.tasks.values().map(Vec::len).sum());
+    for call @ (definition, i, instance) in task.invocations() {
+        children.push((call, instance.canonical_name(definition, i)));
+    }
+    let mut instances = HashMap::with_capacity(children.len());
+    for ((child_name, index, _), logical) in &children {
         if logical.is_empty() {
             return Err(CodegenError::InvalidChildInstanceNames(format!(
                 "task `{task_name}`: `{child_name}` instance {index} has an empty RTL name"
             )));
         }
-        let entry = instance_names.entry(sanitize_identifier_name(&logical));
-        if let std::collections::btree_map::Entry::Occupied(previous) = entry {
+        if let Some(previous) = instances.insert(rtl_identifier(logical), logical.as_ref()) {
             return Err(CodegenError::InvalidChildInstanceNames(format!(
-                "task `{task_name}`: `{}` and `{logical}` both produce RTL identifier `{}`",
-                previous.get(),
-                previous.key()
+                "task `{task_name}`: `{previous}` and `{logical}` both produce RTL identifier `{}`",
+                rtl_identifier(logical)
             )));
         }
-        entry.or_insert(logical);
     }
 
     // A local controller can use the RTL header when declarations are
@@ -105,35 +90,45 @@ fn plan_children<'a>(
         }
     }
 
-    let mut instances: Vec<_> = instance_names.into_keys().collect();
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in projection.occurrences.iter().skip(1) {
             if scope.flat_index.is_none() {
-                instances.push(sanitize_identifier_name(&scope.global_name));
+                instances.insert(rtl_identifier(&scope.global_name), &scope.global_name);
             }
         }
     }
     let source = interfaces.get(task_name);
     let rings = if top { graph.rings() } else { Vec::new() };
-    let mut wires = wire_names(task, source, &instances, &streams, rings);
+    let mut wires = WireNames {
+        top,
+        floorplan: interfaces.floorplan.filter(|_| top),
+        axis: crate::uses_axis(graph, task_name),
+        ..WireNames::default()
+    };
+    assign_wire_names(&mut wires, task, source, &instances, &bindings, rings);
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
-    if streams.floorplan.is_none() {
+    if wires.floorplan.is_none() {
         for (_, name) in task.fifo_conflicts() {
             if let Some(bundle) = wires.streams.get_mut(name) {
                 bundle.rename_storage = true;
             }
         }
     }
-    Ok((wires, streams))
+    wires.children = children;
+    Ok((wires, bindings))
 }
 
 /// Private nets can move. Task ports, retained declarations and physical
 /// instance names must keep their spelling for RTL users and the floorplan.
 #[derive(Default)]
-struct WireNames {
+struct WireNames<'a> {
+    children: Vec<(Invocation<'a>, Cow<'a, str>)>,
+    floorplan: Option<&'a tapa_ir::FloorplanResult>,
+    top: bool,
+    axis: bool,
     prefix: String,
-    streams: BTreeMap<String, PrivateStream>,
+    streams: BTreeMap<&'a str, PrivateStream>,
     rings: Vec<rings::RingPins>,
 }
 
@@ -146,13 +141,14 @@ struct PrivateStream {
 /// Children and queues have independent, deterministic ordinals within
 /// the private namespace. Neither depends on the length or spelling of
 /// identifiers in the source.
-fn wire_names(
-    task: &Task,
+fn assign_wire_names<'a>(
+    wires: &mut WireNames<'a>,
+    task: &'a Task,
     source: Option<&ModulePorts<'_>>,
-    instances: &[String],
-    streams: &Streams<'_>,
+    instances: &HashMap<Cow<'_, str>, &str>,
+    bindings: &StreamBindings<'a>,
     rings: Vec<tapa_ir::Ring>,
-) -> WireNames {
+) {
     let declared = task
         .ports
         .iter()
@@ -166,21 +162,17 @@ fn wire_names(
             .map(|s| s.module)
             .into_iter()
             .flat_map(VerilogModule::declared_names)
-            .chain(instances.iter().map(String::as_str))
+            .chain(instances.keys().map(AsRef::as_ref))
     };
-    let prefix =
+    wires.prefix =
         tapa_ir::port::private_prefix("__tapa_", declared.chain(fixed().map(Cow::Borrowed)));
-    let mut wires = WireNames {
-        prefix,
-        ..WireNames::default()
-    };
     // Placed queues and frame views keep their storage names in either
     // declaration order. A ring's element buffer has no placement key.
     let is_ring = |fifo: &FifoBindings<'_>| fifo.port.is_some_and(|p| p.ring.is_some());
     let fixed_storage = |name: &str, fifo: &FifoBindings<'_>| {
         fifo.definition.depth.is_some()
             || fifo.frame.is_some() && is_ring(fifo)
-            || streams
+            || wires
                 .floorplan
                 .is_some_and(|plan| plan.regions.contains_key(name))
     };
@@ -190,7 +182,7 @@ fn wire_names(
         let mut owners: HashMap<_, _> = fixed()
             .filter_map(|n| Some((Cow::Borrowed(n.strip_suffix("_fifo")?), None)))
             .collect();
-        for (&name, fifo) in &streams.bindings {
+        for (&name, fifo) in bindings {
             if fixed_storage(name, fifo) {
                 owners.insert(rtl_array_name(name), None);
             } else if is_ring(fifo) {
@@ -199,14 +191,14 @@ fn wire_names(
         }
         owners
     });
-    let mut add = |name: &str, movable: bool, direct_port: bool| {
+    let mut add = |name: &'a str, movable: bool, direct_port: bool| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
         let rename_storage = movable
             && storage
                 .get(rtl_array_name(name).as_ref())
                 .is_some_and(|&owner| owner != Some(name));
         wires.streams.insert(
-            name.to_owned(),
+            name,
             PrivateStream {
                 stream,
                 rename_storage,
@@ -214,12 +206,12 @@ fn wire_names(
             },
         );
     };
-    for (&name, fifo) in &streams.bindings {
+    for (&name, fifo) in bindings {
         if fifo.definition.depth.is_some() {
             add(name, false, false);
-        } else if streams.top {
+        } else if wires.top {
             let ring = is_ring(fifo);
-            let direct = !streams.axis
+            let direct = !wires.axis
                 && !ring
                 && source.is_some_and(|s| fifos::direct_port(s, name, fifo.definition));
             let buffered = fifo.frame.is_some() || ring;
@@ -231,7 +223,7 @@ fn wire_names(
     if !rings.is_empty() {
         // AI Engine rings have PLIO adapters without corresponding FIFOs.
         for port in &task.ports {
-            if port.aie_plio.is_some() && !streams.bindings.contains_key(port.name.as_str()) {
+            if port.aie_plio.is_some() && !bindings.contains_key(port.name.as_str()) {
                 add(&port.name, false, false);
             }
         }
@@ -241,7 +233,6 @@ fn wire_names(
             .then(|| format!("{}drained_{}", wires.prefix, rtl_array_name(&ring.port)));
         wires.rings.push(rings::RingPins { ring, drained });
     }
-    wires
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
@@ -265,27 +256,21 @@ pub fn instrument_task(
     mut connections: BTreeMap<String, MMapConnection>,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
-    let graph = interfaces.graph;
-    let task = &graph.tasks[name];
-    let top = name == graph.top;
+    let task = &interfaces.graph.tasks[name];
     let (wires, streams) = plan_children(interfaces, name, views)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
     let source = interfaces.get(name);
     let catalog;
-    let pipelines = match interfaces.floorplan {
-        Some(floorplan) if top => {
+    let pipelines = match wires.floorplan {
+        Some(floorplan) => {
             catalog = interfaces.catalog_direct_interfaces(name, &connections)?;
             AxiPipeline::plan(&catalog, floorplan, &wires.prefix, source)?
         }
-        _ => Vec::new(),
+        None => Vec::new(),
     };
-    let distributed = if top {
-        DistributedControlPlan::from_floorplan(interfaces, &wires)?
-    } else {
-        None
-    };
+    let distributed = DistributedControlPlan::from_floorplan(interfaces, &wires)?;
     let mut parent = None;
     let mut pins = if let Some(source) = source {
         // Only the physical bus base changes. Connections stay keyed by graph argument.
@@ -300,7 +285,7 @@ pub fn instrument_task(
             .as_ref()
             .map(DistributedControlPlan::fabric_reset_n);
         cleanup::cleanup_hls_artifacts(module, reset_n)?;
-        Some(if top {
+        Some(if wires.top {
             let find = |key: &str| interfaces.declarations.port(name, key);
             module.inner.ports.retain(|pin| {
                 !tapa_rtl::module::is_input_peek_port_with(find, &pin.name, &source.pins)
@@ -350,10 +335,11 @@ pub fn instrument_task(
         if let Some(plan) = distributed {
             plan.instantiate_global(&mut pins, &wires.rings)?;
         }
-        if let Some(source) = source.filter(|_| top && interfaces.control_s_axi) {
+        if let Some(source) = source.filter(|_| wires.top && interfaces.control_s_axi) {
             s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;
         }
     }
+    drop(wires); // Release the task plan before building the RTL text.
     if let Some(fsm) = fsm {
         // Only routed controllers need a placement boundary. The local
         // controllers in this FSM optimize together, as in flat RTL.
