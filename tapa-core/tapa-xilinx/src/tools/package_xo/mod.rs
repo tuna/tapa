@@ -12,8 +12,8 @@ use typed_builder::TypedBuilder;
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
 use crate::platform::kernel_xml::{project_kernel_xml, BusIfaces, KernelXmlArgs, SlashAbi};
-use crate::runtime::process::ToolRunner;
-use crate::tools::vivado::{run_vivado, VivadoJob};
+use crate::runtime::process::{ToolInvocation, ToolRunner};
+use crate::tools::vivado::run_vivado;
 
 mod redact;
 pub use redact::redact_xo;
@@ -117,17 +117,19 @@ fn run_vivado_packaging(
 
     let run = |target: &Utf8Path| {
         let tmp_path = crate::util::utf8(tmp.path());
-        let mut job = VivadoJob::new(tcl);
-        job.tclargs = [&tmp_path, &inputs.hdl_dir, target, &kernel_xml_path]
-            .map(ToolValue::path)
-            .into();
-        job.work_dir = Some(tmp_path.clone());
-        job.uploads = vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path];
-        job.downloads = vec![match product {
-            Product::Ip => tmp_path,
-            Product::Xo { .. } => target.to_owned(),
-        }];
-        run_vivado(runner, &job)
+        let inv = ToolInvocation {
+            args: [&tmp_path, &inputs.hdl_dir, target, &kernel_xml_path]
+                .map(ToolValue::path)
+                .into(),
+            cwd: Some(tmp_path.clone()),
+            uploads: vec![inputs.hdl_dir.clone(), tmp_path.clone(), kernel_xml_path],
+            downloads: vec![match product {
+                Product::Ip => tmp_path,
+                Product::Xo { .. } => target.to_owned(),
+            }],
+            ..ToolInvocation::new("vivado")
+        };
+        run_vivado(runner, &tcl, inv)
     };
     if let Product::Xo { redact } = product {
         crate::publish_zip(
@@ -203,7 +205,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{kernel, port};
     use crate::platform::kernel_xml::{emit_kernel_xml, KernelXmlPort, PortCategory};
-    use crate::runtime::process::{MockToolRunner, ToolInvocation, ToolOutput};
+    use crate::runtime::process::{MockToolRunner, ToolOutput};
 
     pub(super) const DATED_XO: &[(&str, &str)] = &[
         (

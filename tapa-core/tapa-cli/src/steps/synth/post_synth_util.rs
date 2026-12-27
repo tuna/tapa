@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{Area, Design};
-use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolRunner, VivadoJob};
+use tapa_xilinx::{parse_utilization_rpt, run_vivado, ToolInvocation, ToolRunner, ToolValue};
 
 use crate::error::{CliError, Result};
 
@@ -118,7 +118,7 @@ fn measure_module(
         }
     }
     super::refresh_cache(&settings_path, || {
-        run_one(runner, rtl_dir, &rpt_path, tcl)?;
+        run_one(runner, rtl_dir, &rpt_path, &tcl)?;
         // A missing report sorts before any timestamp, including on a first run.
         if optional_mtime(&rpt_path) <= prev_mtime {
             return Err(CliError::Codegen(format!(
@@ -184,23 +184,19 @@ fn rtl_tree_digest(rtl_dir: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: String) -> Result<()> {
+fn run_one(runner: &dyn ToolRunner, rtl_dir: &Path, rpt_path: &Path, tcl: &str) -> Result<()> {
     // The report lives under the absolute work directory.
     let reports = rpt_path.parent().expect("report path has a parent");
     fs::create_dir_all(reports)?;
     let abs_hdl =
         crate::util::utf8(fs::canonicalize(rtl_dir).unwrap_or_else(|_| rtl_dir.to_path_buf()));
     let report = crate::util::utf8(rpt_path);
-    let mut job = VivadoJob::new(tcl);
-    job.tclargs = vec![
-        tapa_xilinx::ToolValue::path(&abs_hdl),
-        tapa_xilinx::ToolValue::path(&report),
-    ];
-    job.uploads.push(abs_hdl);
     // The remote runner creates the parent of the requested file before
     // Vivado runs. Each worker owns only its own report.
-    job.downloads.push(report);
-    run_vivado(runner, &job)?;
+    let inv = ToolInvocation::new("vivado")
+        .input_arg(ToolValue::path(abs_hdl))
+        .output_arg(ToolValue::path(report));
+    run_vivado(runner, tcl, inv)?;
     Ok(())
 }
 
@@ -211,7 +207,7 @@ mod tests {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
+    use tapa_xilinx::{MockToolRunner, ToolOutput};
 
     use crate::steps::synth::fixtures::{self, design, timed_task};
     use crate::testutil::task;
