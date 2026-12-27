@@ -163,9 +163,14 @@ fake_api! {
             fake(run).log("run_close".into());
             0
         }
-        // XRT reads a different type for each argument. Log only the index.
         run_set_arg(run: Handle, index: c_int, _: ...) -> c_int {
             fake(run).log(format!("run_set_arg {index}"));
+            0
+        }
+        run_set_scalar(run: Handle, index: c_int, value: *const c_void, len: usize) -> c_int {
+            // SAFETY: the caller passes len readable bytes for this call.
+            let bytes = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), len) };
+            fake(run).log(format!("run_set_scalar {index} {bytes:?}"));
             0
         }
         run_start(run: Handle) -> c_int {

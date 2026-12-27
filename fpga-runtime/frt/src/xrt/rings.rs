@@ -19,7 +19,7 @@ use std::sync::Arc;
 use frt_cosim::metadata::ArgSpec;
 
 use super::api::{
-    arg_index, check, Api, Handle, Kernel, Owned, VaArg, RUN_ABORT, RUN_COMPLETED, RUN_ERROR,
+    arg_index, check, Api, Handle, Kernel, Owned, RUN_ABORT, RUN_COMPLETED, RUN_ERROR,
     RUN_NORESPONSE, RUN_SKCRASHED, RUN_SKERROR, RUN_TIMEOUT, SYNC_FROM_DEVICE, SYNC_TO_DEVICE,
 };
 use crate::error::{FrtError, Result};
@@ -130,7 +130,7 @@ impl XrtRing {
         let name = format_args!("the ring of `{}`", arg.name);
         let group = kernel.group(index, format_args!("{name} has no bank"))?;
         let (bo, map) = api.mapped_buffer(kernel.device(), bytes, group, name)?;
-        let rc = kernel.bind(run, index, VaArg::Buffer(&bo));
+        let rc = kernel.bind_buffer(run, index, &bo);
         check(rc, format_args!("bind {name}"))?;
         let access = Access {
             host_arg,
@@ -151,8 +151,8 @@ impl XrtRing {
 /// wrote, which the ring takes for no change.
 pub(super) fn start_run(kernel: &Kernel, run: &Owned, rings: &[XrtRing]) -> Result<()> {
     for ring in rings {
-        let count = VaArg::U32(ring.pump.host_frames());
-        let rc = kernel.bind(run, ring.pump.access.host_arg, count);
+        let count = ring.pump.host_frames().to_le_bytes();
+        let rc = kernel.bind_scalar(run, ring.pump.access.host_arg, &count);
         check(rc, "set a ring's host count")?;
     }
     // SAFETY: live run handle with every argument set.

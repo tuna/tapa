@@ -1,5 +1,5 @@
 use super::api::{
-    api, arg_index, check, Api, Kernel, NativeGraph, Owned, VaArg, RUN_COMPLETED, SYNC_FROM_DEVICE,
+    api, arg_index, check, Api, Kernel, NativeGraph, Owned, RUN_COMPLETED, SYNC_FROM_DEVICE,
     SYNC_TO_DEVICE,
 };
 use super::metadata::{
@@ -282,25 +282,6 @@ impl XrtDevice {
     }
 }
 
-/// A scalar as XRT's variadic `xrtRunSetArg` reads it: by the argument's
-/// type in the xclbin (`int` and `uint` as a 32-bit word, `float` and
-/// `double` as a `double`), else by its size (4 bytes as a 32-bit word,
-/// anything up to 8 bytes as a `size_t`). `int` and `unsigned int` share
-/// one variadic slot, so a 32-bit word passes either.
-fn va_scalar(id: u32, host_type: &str, width: u32, bytes: [u8; 8]) -> Result<VaArg<'static>> {
-    let word = u64::from_le_bytes(bytes);
-    let low = word as u32;
-    match (host_type, width.div_ceil(8)) {
-        ("float", _) => Ok(VaArg::Double(f64::from(f32::from_bits(low)))),
-        ("double", _) => Ok(VaArg::Double(f64::from_bits(word))),
-        ("int" | "uint", _) | (_, 4) => Ok(VaArg::U32(low)),
-        (_, 0..=8) => Ok(VaArg::U64(word)),
-        (_, n) => Err(FrtError::Xrt(format!(
-            "scalar argument {id} is {n} bytes wide; XRT passes scalars of at most 8 bytes"
-        ))),
-    }
-}
-
 /// One-shot process-env bootstrap for XRT emulation.
 ///
 /// XRT configures itself from the process environment
@@ -414,8 +395,7 @@ fn emconfig_ready(dir: &Path, platform: &str) -> bool {
 impl Device for XrtDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
         let width = scalar_width(&self.args, index)?;
-        // Keep only the low word. va_scalar still checks the full declared
-        // size at launch, in argument order.
+        // Check the full width at launch, in argument order.
         let bytes = normalized_scalar_bytes(width.min(u64::BITS), Some(value));
         self.scalars.insert(index, scalar_word(&bytes));
         Ok(())
@@ -447,7 +427,7 @@ impl Device for XrtDevice {
         let bo = unsafe { Owned::new(bo, api.bo_free, action) }?;
         // Bind now rather than in `exec`: XRT derives the buffer's bank from
         // the argument it is bound to, and `write_to_device` runs first.
-        let rc = kernel.bind(&self.run, arg, VaArg::Buffer(&bo));
+        let rc = kernel.bind_buffer(&self.run, arg, &bo);
         check(rc, format_args!("bind argument {index}"))?;
         self.buffers
             .insert(index, BufferBinding { host, bo, staged });
@@ -500,12 +480,17 @@ impl Device for XrtDevice {
         for arg in &self.args {
             match arg.kind {
                 ArgKind::Scalar { width } => {
-                    // Missing scalars default to zero, including on the graph.
-                    let bytes = *self.scalars.entry(arg.id).or_default();
                     let index = arg_index(arg.id)?;
-                    let value = va_scalar(arg.id, &arg.host_type, width, bytes)?;
-                    let rc = self.kernel.bind(&self.run, index, value);
-                    check(rc, format_args!("set scalar argument {}", arg.id))?;
+                    let bytes = self.scalars.entry(arg.id).or_default();
+                    let n = width.div_ceil(8);
+                    if n as usize > bytes.len() {
+                        return Err(FrtError::Xrt(format!(
+                            "scalar argument {index} is {n} bytes wide; XRT passes scalars of at most 8 bytes"
+                        )));
+                    }
+                    // XRT copies up to the register size from the graph's word.
+                    let rc = self.kernel.bind_scalar(&self.run, index, bytes);
+                    check(rc, format_args!("set scalar argument {index}"))?;
                 }
                 ArgKind::Mmap { .. } => {
                     // Already bound by `set_buffer_arg` or `set_stream_arg`;
@@ -599,32 +584,35 @@ fn current_username(uid: libc::uid_t) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{emulation_mode_env_value, va_scalar, VaArg};
+    use super::{emulation_mode_env_value, ArgSpec, Scalars, XrtDevice};
+    use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
+    use crate::fixtures::{mmap, scalar};
+    use crate::xrt::fake::{Fake, API};
     use frt_cosim::metadata::kernel_xml::XclbinTarget;
+
+    fn fake_device(fake: &'static Fake, args: Vec<ArgSpec>) -> XrtDevice {
+        let (kernel, run) = API
+            .kernel_run(&fake.device(), &[0; 16], "test", false)
+            .expect("kernel");
+        XrtDevice {
+            args,
+            kernel: std::sync::Arc::new(kernel),
+            run,
+            graph: None,
+            scalars: Scalars::new(),
+            buffers: std::collections::HashMap::new(),
+            rings: Vec::new(),
+            execution_state: ExecutionState::Idle,
+        }
+    }
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument
     /// gets a placeholder buffer, and nothing moves to or from it.
     #[test]
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
-        use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
-        use crate::fixtures::mmap;
-        use crate::xrt::fake::{Fake, API};
-
         let mut output = 0u8;
         let fake = Fake::leak();
-        let (kernel, run) = API
-            .kernel_run(&fake.device(), &[0; 16], "test", false)
-            .expect("kernel");
-        let mut device = super::XrtDevice {
-            args: vec![mmap(0, "a", 32)],
-            kernel: std::sync::Arc::new(kernel),
-            run,
-            graph: None,
-            scalars: super::Scalars::new(),
-            buffers: std::collections::HashMap::new(),
-            rings: Vec::new(),
-            execution_state: ExecutionState::Idle,
-        };
+        let mut device = fake_device(fake, vec![mmap(0, "a", 32)]);
         // Invalid slots must fail before the first driver call.
         device
             .set_scalar_arg(0, &[1])
@@ -697,32 +685,35 @@ mod tests {
         assert_eq!(emulation_mode_env_value(XclbinTarget::Flat), None);
     }
 
-    /// `xrtRunSetArg` is variadic and reads each scalar by the type the
-    /// xclbin gives it; a value passed as anything else is garbage.
     #[test]
-    fn scalars_take_the_variadic_type_xrt_reads() {
-        let convert = |ty: &str, bytes: &[u8]| {
-            va_scalar(0, ty, bytes.len() as u32 * 8, super::scalar_word(bytes)).unwrap()
-        };
-        assert!(matches!(
-            convert("float", &1.5f32.to_le_bytes()),
-            VaArg::Double(1.5)
-        ));
-        let negative = (-3i32).to_le_bytes();
-        assert!(matches!(convert("int", &negative), VaArg::U32(0xffff_fffd)));
-        assert!(matches!(convert("uint", &[7, 0, 0, 0]), VaArg::U32(7)));
-        assert!(matches!(
-            convert("uint64_t", &5u64.to_le_bytes()),
-            VaArg::U64(5)
-        ));
-        assert!(matches!(
-            convert("unsigned int", &[9, 0, 0, 0]),
-            VaArg::U32(9)
-        ));
-        assert!(matches!(convert("uint16_t", &[1, 2]), VaArg::U64(0x201)));
-        assert!(va_scalar(4, "ap_uint<128>", 128, [0; 8])
+    fn the_kernel_receives_scalar_bits_in_argument_order() {
+        let fake = Fake::leak();
+        let mut sample = scalar(1, "sample", 32);
+        sample.host_type = "float".into();
+        let args = vec![
+            sample,
+            scalar(2, "signed", 12),
+            scalar(3, "zero", 64),
+            scalar(4, "wide", 128),
+        ];
+        let mut device = fake_device(fake, args);
+        // Promoting a float and narrowing it again can quiet a signaling NaN.
+        device
+            .set_scalar_arg(1, &0x7f80_0001u32.to_le_bytes())
+            .unwrap();
+        device.set_scalar_arg(2, &(-5i16).to_le_bytes()).unwrap();
+        assert!(device
+            .exec()
             .unwrap_err()
             .to_string()
             .contains("argument 4 is 16 bytes"));
+        assert_eq!(
+            fake.calls(),
+            [
+                "run_set_scalar 1 [1, 0, 128, 127, 0, 0, 0, 0]",
+                "run_set_scalar 2 [251, 15, 0, 0, 0, 0, 0, 0]",
+                "run_set_scalar 3 [0, 0, 0, 0, 0, 0, 0, 0]",
+            ]
+        );
     }
 }

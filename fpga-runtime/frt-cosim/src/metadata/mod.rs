@@ -68,7 +68,7 @@ pub struct ArgSpec {
     /// Physical interface fixed by kernel.xml, an upper task or custom RTL.
     /// The logical name still identifies the host buffer or stream queue.
     pub port: Option<String>,
-    /// C type from kernel.xml, used by XRT to pass a scalar by value.
+    /// C type from kernel.xml, distinguishing typed user memory from a ring.
     pub host_type: String,
     pub register: Register,
 }

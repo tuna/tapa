@@ -109,9 +109,11 @@ dl_api! {
         bo_address(Handle) -> u64 = c"xrtBOAddress";
         run_open(Handle) -> Handle = c"xrtRunOpen";
         run_close(Handle) -> c_int = c"xrtRunClose";
-        /// Variadic: XRT reads the value by the argument's type in the xclbin
-        /// (see [`super::device`]'s scalar lowering).
+        /// Only buffer objects need the variadic API for bank assignment.
         run_set_arg(Handle, c_int, ...) -> c_int = c"xrtRunSetArg";
+        /// XRT exports the Vitis extension xrtRunSetArgV with C++ linkage.
+        run_set_scalar(Handle, c_int, *const c_void, usize) -> c_int =
+            c"_Z13xrtRunSetArgVPviPKvm";
         run_start(Handle) -> c_int = c"xrtRunStart";
         run_state(Handle) -> c_int = c"xrtRunState";
         run_wait(Handle) -> c_int = c"xrtRunWait";
@@ -177,30 +179,15 @@ impl NativeGraph {
     }
 }
 
-/// XRT reads exactly one variadic argument, chosen from the type in the
-/// loaded xclbin. Buffer arguments borrow their live BO for the call.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum VaArg<'a> {
-    U32(u32),
-    U64(u64),
-    Double(f64),
-    Buffer(&'a Owned),
-}
-
 impl Kernel {
-    pub fn bind(&self, run: &Owned, index: c_int, value: VaArg<'_>) -> c_int {
-        let set = self.api.run_set_arg;
-        let run = run.raw();
-        match value {
-            // SAFETY: live run; the xclbin declares a 32-bit word.
-            VaArg::U32(v) => unsafe { set(run, index, v) },
-            // SAFETY: live run; XRT reads a size_t.
-            VaArg::U64(v) => unsafe { set(run, index, v) },
-            // SAFETY: live run; XRT reads a promoted float or a double.
-            VaArg::Double(v) => unsafe { set(run, index, v) },
-            // SAFETY: live run and buffer handles for an mmap argument.
-            VaArg::Buffer(bo) => unsafe { set(run, index, bo.raw()) },
-        }
+    pub fn bind_buffer(&self, run: &Owned, index: c_int, bo: &Owned) -> c_int {
+        // SAFETY: live run and buffer handles for an mmap argument.
+        unsafe { (self.api.run_set_arg)(run.raw(), index, bo.raw()) }
+    }
+
+    pub fn bind_scalar(&self, run: &Owned, index: c_int, bytes: &[u8]) -> c_int {
+        // SAFETY: XRT copies at most bytes.len() bytes during this call.
+        unsafe { (self.api.run_set_scalar)(run.raw(), index, bytes.as_ptr().cast(), bytes.len()) }
     }
 
     pub fn group(&self, index: c_int, missing: impl std::fmt::Display) -> Result<u32> {

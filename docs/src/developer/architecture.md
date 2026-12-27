@@ -992,6 +992,12 @@ reader uses `hostSize` in bytes, capped by `size` when present. Without
 qualifies the type only as a separate word. An alias such as `constint`
 therefore needs width or size metadata.
 
+XRT passes up to eight bytes per PL scalar in little-endian order through
+the Vitis `xrtRunSetArgV` extension. XRT copies up to the register size,
+so a padded 16-bit argument keeps its two value bytes and gets zero
+padding. The kernel and AI Engine runtime parameters receive the same
+bits, including floating-point NaN payloads.
+
 The XML reader decodes character references before selecting the
 platform, emulation target and kernel, just as it does for arguments.
 When a separate user kernel exists, it treats

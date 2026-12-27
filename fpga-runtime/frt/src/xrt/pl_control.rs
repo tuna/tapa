@@ -3,7 +3,7 @@ use std::sync::Arc;
 use frt_cosim::metadata::scalar_words;
 use tapa_ir::aie::package::{tile_key, MAX_CONTROL_ADDRESS};
 
-use super::api::{check, Api, Kernel, Owned, VaArg, RUN_COMPLETED, SYNC_TO_DEVICE};
+use super::api::{check, Api, Kernel, Owned, RUN_COMPLETED, SYNC_TO_DEVICE};
 use super::metadata::{AieGraph, AieTile, Scalars};
 use crate::error::{FrtError, Result};
 
@@ -29,7 +29,7 @@ impl PlControl {
     /// mid-run, so reset its cores, DMA channels and locks on every start.
     /// A terminating graph restarts on enable.
     pub(super) fn execute(&self, graph: &AieGraph, values: Option<&Scalars>) -> Result<()> {
-        let reset = values.is_some() && graph.run_forever;
+        let reset = u32::from(values.is_some() && graph.run_forever).to_le_bytes();
         let commands = program(graph, values)?;
         let api = self.kernel.api();
         let group = self
@@ -45,9 +45,9 @@ impl PlControl {
         // SAFETY: live BO of `commands.len()` bytes.
         let rc = unsafe { (api.bo_sync)(bo.raw(), SYNC_TO_DEVICE, commands.len(), 0) };
         check(rc, "sync the AIE PL command buffer")?;
-        let rc = self.kernel.bind(&self.run, 1, VaArg::Buffer(&bo));
+        let rc = self.kernel.bind_buffer(&self.run, 1, &bo);
         check(rc, "bind the AIE PL command buffer")?;
-        let rc = self.kernel.bind(&self.run, 2, VaArg::U32(u32::from(reset)));
+        let rc = self.kernel.bind_scalar(&self.run, 2, &reset);
         check(rc, "set the AIE PL control reset")?;
         // SAFETY: live run handle with its argument set.
         let rc = unsafe { (api.run_start)(self.run.raw()) };
