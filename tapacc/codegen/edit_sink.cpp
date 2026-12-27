@@ -12,33 +12,6 @@
 
 namespace tapa::cc {
 
-// Preserve insertions at both edges and consume edits inside a replacement.
-// Return the original span for line bookkeeping.
-static std::optional<unsigned> ReplaceFileRange(clang::Rewriter& rewriter,
-                                                clang::CharSourceRange range,
-                                                llvm::StringRef text) {
-  auto& sm = rewriter.getSourceMgr();
-  const auto begin = range.getBegin();
-  if (begin.isMacroID() || range.getEnd().isMacroID()) return std::nullopt;
-  range = clang::Lexer::getAsCharRange(range, sm, rewriter.getLangOpts());
-  const auto end = range.getEnd();
-  if (range.isInvalid() || !sm.isWrittenInSameFile(begin, end) || end < begin)
-    return std::nullopt;
-  // A zero-length replacement records its delta after the resnap marker.
-  // Use an insertion so the marker follows the new text.
-  if (begin == end) {
-    if (rewriter.InsertTextAfter(begin, text)) return std::nullopt;
-    return 0;
-  }
-  clang::Rewriter::RewriteOptions span;
-  span.IncludeInsertsAtBeginOfRange = false;
-  span.IncludeInsertsAtEndOfRange = false;
-  const int current = rewriter.getRangeSize(range, span);
-  if (current < 0 || rewriter.ReplaceText(begin, current, text))
-    return std::nullopt;
-  return sm.getFileOffset(end) - sm.getFileOffset(begin);
-}
-
 // ── Per-file buffer with #line re-snap ────────────────────────────────────
 
 static std::string FormatLineMarker(unsigned line, llvm::StringRef path,
@@ -85,17 +58,41 @@ std::string TreeFileBuffer::LineMarker(clang::SourceLocation at, bool new_line,
   return FormatLineMarker(line, path, new_line, generated);
 }
 
+// Preserve insertions at both edges and consume edits inside a replacement.
+// Scratch variants have no buffer. The enclosing edit owns their markers.
+// Like clang::Rewriter, return true if the edit fails.
+static bool EditFile(clang::Rewriter& rewriter, TreeFileBuffer* file,
+                     clang::CharSourceRange range, llvm::StringRef text,
+                     bool after = true) {
+  auto& sm = rewriter.getSourceMgr();
+  const auto begin = range.getBegin();
+  if (range.isInvalid() || begin.isMacroID() || range.getEnd().isMacroID())
+    return true;
+  range = clang::Lexer::getAsCharRange(range, sm, rewriter.getLangOpts());
+  const auto end = range.getEnd();
+  if (range.isInvalid() || !sm.isWrittenInSameFile(begin, end) || end < begin)
+    return true;
+  if (begin == end) {
+    // The new text must precede its marker at this offset.
+    if (rewriter.InsertText(begin, text, after)) return true;
+  } else {
+    clang::Rewriter::RewriteOptions span;
+    span.IncludeInsertsAtBeginOfRange = false;
+    span.IncludeInsertsAtEndOfRange = false;
+    const int current = rewriter.getRangeSize(range, span);
+    if (current < 0 || rewriter.ReplaceText(begin, current, text)) return true;
+  }
+  if (file) file->ResnapAfterEdit(begin, end, text);
+  return false;
+}
+
 bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
                                            llvm::StringRef text) {
   const auto begin = range.getBegin();
   if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  std::string generated;
-  if (range.isCharRange() && begin == range.getEnd()) {
-    generated = SyntheticLead(begin, text);
-    text = generated;
-  }
-  const auto length = ReplaceFileRange(rewriter_, range, text);
-  return length && ResnapAfterEdit(begin, *length, text);
+  if (range.isCharRange() && begin == range.getEnd())
+    return !EditFile(rewriter_, this, range, SyntheticLead(begin, text));
+  return !EditFile(rewriter_, this, range, text);
 }
 
 std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
@@ -104,30 +101,28 @@ std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
   return LineMarker(begin, /*new_line=*/true, text);
 }
 
-bool TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
-                                     unsigned length, llvm::StringRef text) {
-  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  const auto file = sm_.getFileID(begin);
-  const llvm::StringRef original = sm_.getBufferData(file);
-  const unsigned begin_offset = sm_.getFileOffset(begin);
-  const unsigned end_offset = begin_offset + length;
+void TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
+                                     clang::SourceLocation end,
+                                     llvm::StringRef text) {
+  const auto [file, begin_offset] = sm_.getDecomposedLoc(begin);
+  const auto original = sm_.getBufferData(file);
+  const auto end_offset = sm_.getFileOffset(end);
   const unsigned old_lines =
-      llvm::count(original.substr(begin_offset, length), '\n');
+      llvm::count(original.slice(begin_offset, end_offset), '\n');
   had_edits_ = true;
   if (files_.size() > 1) edits_.push_back({begin_offset, end_offset, file});
-  if (old_lines == llvm::count(text, '\n')) return true;  // count preserved
+  if (old_lines == llvm::count(text, '\n')) return;  // count preserved
 
   // If the original newline remains, pin the next line from its start.
   // No marker is needed when nothing else follows the edit.
   const unsigned marker =
       end_offset + original.substr(end_offset).starts_with('\n');
-  if (marker >= original.size()) return true;
+  if (marker >= original.size()) return;
   const auto at = sm_.getLocForStartOfFile(file).getLocWithOffset(marker);
   if (files_.size() > 1) edits_.push_back({marker, marker, file});
   // Earlier edits at this offset must precede the marker. They can end
   // mid-line, so keep the directive on its own line.
   rewriter_.InsertTextAfter(at, LineMarker(at, begin_offset != 0));
-  return true;
 }
 
 std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
@@ -347,16 +342,6 @@ TokenView EditSink::TokensAt(clang::SourceLocation loc, bool expanded) {
   return {it->second, sm};
 }
 
-bool EditSink::Finish(clang::SourceLocation begin, unsigned length,
-                      llvm::StringRef text, bool rejected) {
-  if (rejected) return true;
-  auto* buffer = BufferForLocation(begin);
-  if (!buffer || buffer->ResnapAfterEdit(begin, length, text)) return false;
-  ErrorAt(ctx_, begin, "cannot maintain line fidelity while rewriting %0")
-      << construct_;
-  return true;
-}
-
 bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
   const auto begin = range.getBegin();
   auto end = range.getEnd();
@@ -365,14 +350,10 @@ bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
   if (begin.isMacroID() || end.isMacroID())
     return ViaSplice(SpliceEdit::kReplace, {begin, end}, text);
   if (!CanRewrite({begin, end})) return true;
-  const auto length = ReplaceFileRange(rewriter_, range, text);
-  if (!length) {
-    ErrorAt(ctx_, begin,
-            "cannot rewrite %0: expected a range in one source file")
-        << construct_;
-    return true;
-  }
-  return Finish(begin, *length, text, false);
+  if (!EditFile(rewriter_, BufferForLocation(begin), range, text)) return false;
+  ErrorAt(ctx_, begin, "cannot rewrite %0: expected a range in one source file")
+      << construct_;
+  return true;
 }
 
 bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
@@ -383,9 +364,12 @@ bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
     return ViaSplice(SpliceEdit::kBefore, loc, text);
   }
   if (!Mirrored(loc)) return true;
-  const auto* buffer = BufferForLocation(loc);
-  const auto composed = buffer ? buffer->SyntheticLead(loc, text) : text.str();
-  return Finish(loc, 0, composed, rewriter_.InsertText(loc, composed, after));
+  auto* file = BufferForLocation(loc);
+  const auto source = clang::CharSourceRange::getCharRange(loc, loc);
+  if (file && text.contains('\n'))
+    return EditFile(rewriter_, file, source, file->SyntheticLead(loc, text),
+                    after);
+  return EditFile(rewriter_, file, source, text, after);
 }
 
 bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,

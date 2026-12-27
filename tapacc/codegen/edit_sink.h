@@ -39,24 +39,16 @@ class TreeFileBuffer {
 
   const std::set<clang::FileID>& files() const { return files_; }
 
-  // Replaces the character range with `text`. False when the Rewriter
-  // rejects the edit (macro locations are not rewritable).
+  // True if the include, macro expansion or guard was applied to this file.
   bool ReplaceWithLineResnap(clang::CharSourceRange range,
                              llvm::StringRef text);
 
-  // Keep subsequent user text at its original presumed location.
-  bool ResnapAfterEdit(clang::SourceLocation begin, unsigned length,
+  // Record an applied edit using original file locations in this buffer.
+  void ResnapAfterEdit(clang::SourceLocation begin, clang::SourceLocation end,
                        llvm::StringRef text);
 
-  // The composed form of a pure insertion: text TAPA inserts (guards,
-  // interface preambles, stubs, wrappers) carries lines the original file
-  // does not have, so a multi-line insertion is prefixed with a marker
-  // adopting the synthetic identity `tapa:<original path>` at the anchor's
-  // original presumed line. Diagnostics inside the inserted span then name
-  // the file and construct it belongs to while saying the text is TAPA's; the
-  // trailing re-snap restores the original identity for the text that
-  // follows. Insertions without a newline (an attribute prefix decorating
-  // one original line) pass through unchanged.
+  // A generated block uses tapa:<physical path> at its anchor's presumed
+  // line. A trailing line marker restores the user's original identity.
   std::string SyntheticLead(clang::SourceLocation begin,
                             llvm::StringRef text) const;
 
@@ -151,8 +143,6 @@ class EditSink {
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
   bool ViaSplice(SpliceEdit edit, clang::SourceRange range,
                  llvm::StringRef text);
-  bool Finish(clang::SourceLocation begin, unsigned length,
-              llvm::StringRef text, bool rejected);
 
   clang::ASTContext& ctx_;
   clang::Rewriter rewriter_;
