@@ -1,9 +1,9 @@
 use askama::Template;
-use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
+use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::Backend;
@@ -57,9 +57,12 @@ pub(super) fn pin_range(pin: &AxiPort, wires: bool) -> impl fmt::Display {
 #[derive(Template)]
 #[template(path = "run_cosim.tcl.j2", escape = "none")]
 struct TclTemplate<'a> {
-    tb: &'a XsimTbGenerator<'a>,
+    spec: &'a KernelSpec,
     tb_dir: &'a Path,
     tb_sv_file: PathBuf,
+    dpi_lib: &'a Path,
+    part_num: &'a str,
+    options: XsimOptions,
 }
 
 /// How the simulation is run, as opposed to what is simulated.
@@ -73,47 +76,31 @@ pub struct XsimOptions {
     pub start_gui: bool,
 }
 
-pub struct XsimTbGenerator<'a> {
-    spec: &'a KernelSpec,
-    dpi_lib: &'a Path,
-    base_addresses: &'a HashMap<String, u64>,
-    scalar_values: &'a HashMap<u32, Vec<u8>>,
-    part_num: &'a str,
-    options: XsimOptions,
+pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
+    Backend::Xsim.render(spec, ctx)
 }
 
-impl<'a> XsimTbGenerator<'a> {
-    pub fn new(
-        spec: &'a KernelSpec,
-        dpi_lib: &'a Path,
-        base_addresses: &'a HashMap<String, u64>,
-        scalar_values: &'a HashMap<u32, Vec<u8>>,
-        part_num: &'a str,
-        options: XsimOptions,
-    ) -> Self {
-        Self {
-            spec,
-            dpi_lib,
-            base_addresses,
-            scalar_values,
-            part_num,
-            options,
-        }
-    }
+pub(crate) fn tb_path(spec: &KernelSpec, tb_dir: &Path) -> PathBuf {
+    tb_dir.join(format!("tb_{}.sv", spec.top_name))
+}
 
-    pub fn render_tb(&self) -> Result<String> {
-        Backend::Xsim.render(self.spec, self.base_addresses, self.scalar_values)
+pub fn render_tcl(
+    spec: &KernelSpec,
+    tb_dir: &Path,
+    dpi_lib: &Path,
+    part_num: &str,
+    options: XsimOptions,
+) -> Result<String> {
+    TclTemplate {
+        spec,
+        tb_dir,
+        tb_sv_file: tb_path(spec, tb_dir),
+        dpi_lib,
+        part_num,
+        options,
     }
-
-    pub fn render_tcl(&self, tb_dir: &Path) -> Result<String> {
-        TclTemplate {
-            tb: self,
-            tb_dir,
-            tb_sv_file: tb_dir.join(format!("tb_{}.sv", self.spec.top_name)),
-        }
-        .render()
-        .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
-    }
+    .render()
+    .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
 }
 
 /// `path` as one Tcl word, whatever it holds: a work directory may have
@@ -149,15 +136,13 @@ mod tests {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![]);
         spec.verilog_files.push("/x/a b/Top.v".into());
         spec.tcl_files.push("/x/a b/[ip].tcl".into());
-        let tcl = XsimTbGenerator::new(
+        let tcl = render_tcl(
             &spec,
+            Path::new("/work/my run $1;{x}"),
             Path::new("/tmp/libfrt_dpi_xsim.so"),
-            &HashMap::new(),
-            &HashMap::new(),
             "xcu55c-fsvh2892-2L-e",
             XsimOptions::default(),
         )
-        .render_tcl(Path::new("/work/my run $1;{x}"))
         .expect("render Tcl");
         for line in [
             r"create_project -force cosim /work/my\ run\ \$1\;\{x\}/run -part",
@@ -192,17 +177,10 @@ mod tests {
     fn splits_mmap_base_address_into_low_and_high_words() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![mmap(0, "buf", 32)]);
         spec.scalar_register_map.insert("buf".into(), 0x10);
-        let base_addresses = HashMap::from([("buf".to_owned(), 0xdead_beef_1234_5678_u64)]);
-        let tb = XsimTbGenerator::new(
-            &spec,
-            Path::new("/tmp/libfrt_dpi_xsim.so"),
-            &base_addresses,
-            &HashMap::new(),
-            "xcu55c-fsvh2892-2L-e",
-            XsimOptions::default(),
-        )
-        .render_tb()
-        .expect("render testbench");
+        let mut ctx = CosimContext::default();
+        ctx.base_addresses
+            .insert("buf".into(), 0xdead_beef_1234_5678);
+        let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(
             tb.contains("ctrl_write(8'h10, 32'h12345678)"),
@@ -228,18 +206,9 @@ mod tests {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 64)]);
         spec.verilog_files.push(rtl.path().to_owned());
         spec.scalar_register_map.insert("value".into(), 0x100);
-        let base_addresses = HashMap::new();
-        let scalar_values = HashMap::from([(0, vec![0; 8])]);
-        let tb = XsimTbGenerator::new(
-            &spec,
-            Path::new("/tmp/libfrt_dpi_xsim.so"),
-            &base_addresses,
-            &scalar_values,
-            "xcu55c-fsvh2892-2L-e",
-            XsimOptions::default(),
-        )
-        .render_tb()
-        .expect("render testbench");
+        let mut ctx = CosimContext::default();
+        ctx.scalars.insert(0, vec![0; 8]);
+        let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(tb.contains("reg [8:0] s_axi_control_AWADDR"));
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));

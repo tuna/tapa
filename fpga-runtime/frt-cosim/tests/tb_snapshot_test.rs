@@ -2,13 +2,14 @@
 mod fixtures;
 
 use fixtures::{mmap, scalar, stream32};
+use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{
     ArgKind, ArgSpec, KernelSpec, Mode,
     StreamDir::{In, Out},
     StreamProtocol::{ApFifo, Axis},
 };
-use frt_cosim::tb::verilator::VerilatorTbGenerator;
-use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
+use frt_cosim::tb::xsim::XsimOptions;
+use frt_cosim::tb::{verilator, xsim};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -85,48 +86,34 @@ fn two_stream_out_spec(mode: Mode) -> KernelSpec {
     spec
 }
 
-fn bases(spec: &KernelSpec) -> HashMap<String, u64> {
-    spec.args
-        .iter()
-        .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
-        .map(|arg| (arg.name.clone(), 0x1000_0000))
-        .collect()
-}
-
-fn values(spec: &KernelSpec, n: u32) -> HashMap<u32, Vec<u8>> {
+fn context(spec: &KernelSpec, n: u32) -> CosimContext {
+    let mut ctx = CosimContext::default();
+    for arg in &spec.args {
+        if matches!(arg.kind, ArgKind::Mmap { .. }) {
+            ctx.base_addresses.insert(arg.name.clone(), 0x1000_0000);
+        }
+    }
     let scalar = spec.args.iter().find(|arg| arg.name == "n").unwrap();
-    HashMap::from([(scalar.id, n.to_le_bytes().to_vec())])
+    ctx.scalars.insert(scalar.id, n.to_le_bytes().to_vec());
+    ctx
 }
 
 fn verilator(spec: &KernelSpec) -> String {
-    VerilatorTbGenerator::new(spec, &bases(spec), &values(spec, 7))
-        .render_tb()
-        .unwrap()
+    verilator::render_tb(spec, &context(spec, 7)).unwrap()
 }
 
 fn xsim(spec: &KernelSpec, n: u32) -> String {
-    XsimTbGenerator::new(
-        spec,
-        Path::new(DPI_LIB),
-        &bases(spec),
-        &values(spec, n),
-        PART,
-        XsimOptions::default(),
-    )
-    .render_tb()
-    .unwrap()
+    xsim::render_tb(spec, &context(spec, n)).unwrap()
 }
 
 fn tcl(spec: &KernelSpec, options: XsimOptions) -> String {
-    XsimTbGenerator::new(
+    xsim::render_tcl(
         spec,
+        Path::new("/tmp/tb"),
         Path::new(DPI_LIB),
-        &HashMap::new(),
-        &HashMap::new(),
         PART,
         options,
     )
-    .render_tcl(Path::new("/tmp/tb"))
     .unwrap()
 }
 
@@ -312,23 +299,11 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     )
     .unwrap();
     spec.scalar_register_map = HashMap::from([("a".into(), 0x10), ("result".into(), 0x1c)]);
-    let bases = HashMap::from([("a".into(), 0x2000), ("result".into(), 0x1000)]);
-    let values = HashMap::new();
-    let cpp = VerilatorTbGenerator::new(&spec, &bases, &values)
-        .render_tb()
-        .unwrap();
-    let render_sv = |spec: &KernelSpec| {
-        XsimTbGenerator::new(
-            spec,
-            std::path::Path::new("dpi"),
-            &bases,
-            &values,
-            "part",
-            XsimOptions::default(),
-        )
-        .render_tb()
-        .unwrap()
-    };
+    let mut ctx = CosimContext::default();
+    ctx.base_addresses
+        .extend([("a".into(), 0x2000), ("result".into(), 0x1000)]);
+    let cpp = verilator::render_tb(&spec, &ctx).unwrap();
+    let render_sv = |spec: &KernelSpec| xsim::render_tb(spec, &ctx).unwrap();
     let sv = render_sv(&spec);
     assert_eq!(sv.matches("`TAPA_COSIM_CONNECT(m_axi_gmem, a)").count(), 1);
     sv.require(".BUS``_ARADDR(m_axi_``ARG``_ARADDR)");

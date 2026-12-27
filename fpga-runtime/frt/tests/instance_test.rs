@@ -287,19 +287,8 @@ fn libcxx_archive(dist: &Path, name: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> Result<(), String> {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
-
     let dpi_lib = ensure_dpi_lib_built("frt-dpi-xsim");
-    let mut tb = XsimTbGenerator::new(
-        spec,
-        &dpi_lib,
-        &ctx.base_addresses,
-        &ctx.scalars,
-        "",
-        XsimOptions::default(),
-    )
-    .render_tb()
-    .expect("render Xsim testbench");
+    let mut tb = frt_cosim::tb::xsim::render_tb(spec, ctx).expect("render Xsim testbench");
     let end = tb.rfind("endmodule").expect("testbench module end");
     // Ring simulations wait for the host to signal shutdown. Bound those
     // in wall time so host scheduling cannot exhaust a cycle limit.

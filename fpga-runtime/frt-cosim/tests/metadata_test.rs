@@ -1,8 +1,7 @@
-use std::collections::HashMap;
-use std::path::Path;
-
+use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::zip_pkg::spec_from_task_graph;
 use frt_cosim::metadata::{self, ArgKind, KernelSpec, Mode, StreamDir, StreamProtocol};
+use frt_cosim::tb::{verilator, xsim};
 use tapa_ir::port::{ArgCategory, Port};
 use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
@@ -107,14 +106,13 @@ fn project_hls_task_graph() {
 /// a fixed AXI master. Both packages use the same host buffer.
 #[test]
 fn hls_memory_signals_follow_the_top_task_level() {
-    use frt_cosim::tb::verilator::VerilatorTbGenerator;
-
     let mut graph = task_graph(vec![
         port("mem", ArgCategory::Scalar, 32, None),
         port("mem_offset", ArgCategory::Scalar, 32, None),
         port("MEM", ArgCategory::Mmap, 32, None),
     ]);
-    let bases = HashMap::from([("MEM".to_owned(), 0x1234)]);
+    let mut ctx = CosimContext::default();
+    ctx.base_addresses.insert("MEM".into(), 0x1234);
     for (level, bus, pins, address) in [
         (TaskLevel::Lower, "m_axi_MEM_r", "MEM_r_r", "MEM_r_r"),
         // Both direct spellings on a renamed master still use fixture order.
@@ -138,9 +136,7 @@ fn hls_memory_signals_follow_the_top_task_level() {
             "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {pins}; endmodule"
         )).unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
-        let tb = VerilatorTbGenerator::new(&spec, &bases, &HashMap::new())
-            .render_tb()
-            .unwrap();
+        let tb = verilator::render_tb(&spec, &ctx).unwrap();
         assert_eq!(tb.matches(&format!("TAPA_COSIM_PINS({bus})")).count(), 1);
         assert!(tb.contains(&format!("dut->{address} = 0x0000000000001234ULL;")));
         assert!(tb.contains(r#"mem_MEM.attach("MEM")"#));
@@ -376,7 +372,6 @@ fn expanded_stream_channels_use_rtl_names() {
 
 #[test]
 fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
-    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
     use std::fmt::Write;
     use SynthTarget::{Hls, Ignore};
     for (target, order, [first, second, peek]) in [
@@ -415,16 +410,7 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         src.push_str("endmodule");
         std::fs::write(rtl.path(), src).unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
-        let tb = XsimTbGenerator::new(
-            &spec,
-            Path::new("unused"),
-            &HashMap::new(),
-            &HashMap::new(),
-            "xc7a100tcsg324-1",
-            XsimOptions::default(),
-        )
-        .render_tb()
-        .unwrap();
+        let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
         assert!(tb.contains(&format!(".{first}_read(stream_read_q_0)")));
         assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_q_0)")));
         assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_q_peek_0)")));
@@ -578,8 +564,6 @@ fn control_registers_follow_the_simulated_module() {
 /// a register, so the memory address must also skip its spelling.
 #[test]
 fn renamed_control_registers_bind_before_checking_xml_offsets() {
-    use frt_cosim::tb::verilator::VerilatorTbGenerator;
-
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Top.xo");
     let load = |offset: &str, extra: &str| {
@@ -609,11 +593,11 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         metadata::load_spec(&path)
     };
     let (spec, _files) = load("", "").unwrap();
-    let values = HashMap::from([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
-    let addresses = HashMap::from([("mem".into(), 0x1234)]);
-    let tb = VerilatorTbGenerator::new(&spec, &addresses, &values)
-        .render_tb()
-        .unwrap();
+    let mut ctx = CosimContext::default();
+    ctx.scalars
+        .extend([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
+    ctx.base_addresses.insert("mem".into(), 0x1234);
+    let tb = verilator::render_tb(&spec, &ctx).unwrap();
     assert!(tb.contains("ctrl_write(0x10, 0x00000001);"));
     assert!(tb.contains("ctrl_write(0x18, 0x00000002);"));
     assert!(tb.contains("ctrl_write(0x20, 0x00000003);"));

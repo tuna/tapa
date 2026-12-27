@@ -11,6 +11,7 @@ use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::{verilog::modules, HlsPins, PortDir};
 
+use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::{
     memory_groups, normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode,
@@ -498,9 +499,8 @@ impl Arguments<'_> {
 
 fn classify_args<'a>(
     spec: &'a KernelSpec,
-    scalar_values: &HashMap<u32, Vec<u8>>,
+    ctx: &CosimContext,
     dut: &Dut,
-    base_addresses: &HashMap<String, u64>,
     backend: Backend,
 ) -> Result<Arguments<'a>> {
     use crate::metadata::{StreamDir, StreamProtocol};
@@ -576,7 +576,7 @@ fn classify_args<'a>(
                     axi,
                     data_width,
                     addr_width: *addr_width,
-                    base_addr: base_addresses.get(&arg.name).copied().unwrap_or(0),
+                    base_addr: ctx.base_addresses.get(&arg.name).copied().unwrap_or(0),
                     registers,
                 });
             }
@@ -588,7 +588,7 @@ fn classify_args<'a>(
                     width: (*width).max(1),
                     bytes: normalized_scalar_bytes(
                         *width,
-                        scalar_values.get(&arg.id).map(Vec::as_slice),
+                        ctx.scalars.get(&arg.id).map(Vec::as_slice),
                     ),
                 });
             }
@@ -698,12 +698,7 @@ enum Backend<'a> {
 }
 
 impl Backend<'_> {
-    fn render(
-        self,
-        spec: &KernelSpec,
-        base_addresses: &HashMap<String, u64>,
-        scalar_values: &HashMap<u32, Vec<u8>>,
-    ) -> Result<String> {
+    fn render(self, spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
         // Keep only resolved pin widths while rendering the testbench.
         let args;
         let testbench = {
@@ -717,7 +712,7 @@ impl Backend<'_> {
                     (dut, width)
                 }
             };
-            args = classify_args(spec, scalar_values, &dut, base_addresses, self)?;
+            args = classify_args(spec, ctx, &dut, self)?;
             let required_control_width = args.highest_register.max(0x0c).bit_width();
             let width = control_width.unwrap_or_else(|| required_control_width.max(8));
             if width < required_control_width {
@@ -877,7 +872,7 @@ mod direct_offsets;
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_args, Dut, KernelSpec, Mode};
+    use super::{classify_args, CosimContext, Dut, KernelSpec, Mode};
     use crate::fixtures::{mmap, scalar, stream32};
     use std::collections::HashMap;
 
@@ -886,13 +881,7 @@ mod tests {
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
-        classify_args(
-            spec,
-            &HashMap::new(),
-            dut,
-            &HashMap::new(),
-            super::Backend::Xsim,
-        )
+        classify_args(spec, &CosimContext::default(), dut, super::Backend::Xsim)
     }
 
     fn scalar_offset(spec: &KernelSpec) -> crate::error::Result<u32> {
@@ -964,14 +953,8 @@ mod tests {
         spec.scalar_register_map.insert("data".into(), 0x10);
         let pins = HashMap::new();
         for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins, None)] {
-            let args = classify_args(
-                &spec,
-                &HashMap::new(),
-                &Dut::default(),
-                &HashMap::new(),
-                backend,
-            )
-            .expect("arguments");
+            let args = classify_args(&spec, &CosimContext::default(), &Dut::default(), backend)
+                .expect("arguments");
             assert_eq!(args.mmaps[0].name, "data");
             assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
             assert_eq!(args.inputs[0].name, "a.b");

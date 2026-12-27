@@ -2,8 +2,7 @@ use super::{simulator, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::verilator::VerilatorTbGenerator;
-use crate::tb::{rtl_code, rtl_tokens};
+use crate::tb::{rtl_code, rtl_tokens, verilator};
 use askama::Template;
 use regex_lite::Regex;
 use std::borrow::Cow;
@@ -84,8 +83,7 @@ fn verilator_root_from_layout(verilator_bin: &Path) -> Option<PathBuf> {
 
 impl SimRunner for VerilatorRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, &ctx.scalars);
-        std::fs::write(tb_dir.join("tb.cpp"), generator.render_tb()?)?;
+        std::fs::write(tb_dir.join("tb.cpp"), verilator::render_tb(spec, ctx)?)?;
         let rtl_dir = tb_dir.join("rtl");
         std::fs::create_dir_all(&rtl_dir)?;
         for f in spec.verilog_files.iter().chain(spec.tcl_files.iter()) {
@@ -173,8 +171,7 @@ impl SimRunner for VerilatorRunner {
         let output = tb_dir.join("obj_dir");
         let model = format!("V{}", spec.top_name);
         let header = std::fs::read_to_string(output.join(format!("{model}.h")))?;
-        let generator = VerilatorTbGenerator::new(spec, &ctx.base_addresses, &ctx.scalars);
-        if let Some(bound) = generator.bind_header(&header)? {
+        if let Some(bound) = verilator::bind_header(spec, ctx, &header)? {
             std::fs::write(tb_dir.join("tb.cpp"), bound)?;
         }
 

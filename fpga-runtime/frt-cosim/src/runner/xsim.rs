@@ -2,14 +2,13 @@ use super::{simulator, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::xsim::{XsimOptions, XsimTbGenerator};
+use crate::tb::xsim::{self, XsimOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use which::which;
 
 pub struct XsimRunner {
     pub dpi_lib: PathBuf,
-    /// How the simulation is run; passed straight to the testbench generator.
     pub options: XsimOptions,
     pub part_num_override: Option<String>,
 }
@@ -22,18 +21,11 @@ impl SimRunner for XsimRunner {
             .or(spec.part_num.as_deref())
             .unwrap_or("xc7a100tcsg324-1");
         apply_default_nettype_wire(spec)?;
-        let generator = XsimTbGenerator::new(
-            spec,
-            &self.dpi_lib,
-            &ctx.base_addresses,
-            &ctx.scalars,
-            part,
-            self.options,
-        );
-        let tb_file = format!("tb_{}.sv", spec.top_name);
-
-        std::fs::write(tb_dir.join(&tb_file), generator.render_tb()?)?;
-        std::fs::write(tb_dir.join("run_cosim.tcl"), generator.render_tcl(tb_dir)?)?;
+        std::fs::write(xsim::tb_path(spec, tb_dir), xsim::render_tb(spec, ctx)?)?;
+        std::fs::write(
+            tb_dir.join("run_cosim.tcl"),
+            xsim::render_tcl(spec, tb_dir, &self.dpi_lib, part, self.options)?,
+        )?;
         Ok(())
     }
 

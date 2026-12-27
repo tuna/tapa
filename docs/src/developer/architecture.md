@@ -870,6 +870,11 @@ symbolic. Each XSim bus keeps its ID and LOCK widths alongside its address
 and data widths. This lets the renderer release the RTL source before
 expanding the template.
 
+Both runners pass the kernel specification, buffer addresses and scalar
+values to the same testbench renderer. Verilator writes `tb.cpp`.
+XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
+The Tcl script carries the target part, DPI library and XSim options.
+
 XSim uses a literal decimal control address width when available. For
 an expression such as `8 + 1`, it sizes the testbench from the register offsets.
 XSim rejects a literal width too small to address the highest register.

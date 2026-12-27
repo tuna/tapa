@@ -2,74 +2,54 @@ use regex_lite::{Captures, Regex};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::context::CosimContext;
 use crate::error::Result;
 use crate::metadata::KernelSpec;
 use crate::tb::Backend;
 
-pub struct VerilatorTbGenerator<'a> {
-    spec: &'a KernelSpec,
-    base_addresses: &'a HashMap<String, u64>,
-    scalar_values: &'a HashMap<u32, Vec<u8>>,
+pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
+    Backend::Verilator(&HashMap::new(), None).render(spec, ctx)
 }
 
-impl<'a> VerilatorTbGenerator<'a> {
-    pub fn new(
-        spec: &'a KernelSpec,
-        base_addresses: &'a HashMap<String, u64>,
-        scalar_values: &'a HashMap<u32, Vec<u8>>,
-    ) -> Self {
-        Self {
-            spec,
-            base_addresses,
-            scalar_values,
+/// `--cc` emits the top's C++ header. Use the elaborated control
+/// address width and actual member spelling for each renamed pin.
+pub(crate) fn bind_header(
+    spec: &KernelSpec,
+    ctx: &CosimContext,
+    header: &str,
+) -> Result<Option<String>> {
+    static PORT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
+    });
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
+    let mut pins = HashMap::new();
+    let mut width = None;
+    for decl in PORT.captures_iter(header) {
+        let member = decl.get(1).unwrap().as_str();
+        if member == "s_axi_control_AWADDR" {
+            // The first two numbers after the member are its packed bounds.
+            let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
+            let mut index = || bounds.next()?.trim().parse::<i32>().ok();
+            width = index()
+                .zip(index())
+                .and_then(|(a, b)| a.abs_diff(b).checked_add(1));
         }
-    }
-
-    pub fn render_tb(&self) -> Result<String> {
-        self.render(&HashMap::new(), None)
-    }
-
-    fn render(&self, pins: &HashMap<String, &str>, width: Option<u32>) -> Result<String> {
-        Backend::Verilator(pins, width).render(self.spec, self.base_addresses, self.scalar_values)
-    }
-
-    /// `--cc` emits the top's C++ header. Use the elaborated control
-    /// address width and actual member spelling for each renamed pin.
-    pub(crate) fn bind_header(&self, header: &str) -> Result<Option<String>> {
-        static PORT: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
+        if !member.contains("__") {
+            continue;
+        }
+        // Keywords receive __SYM__. Escaped identifier bytes (including
+        // the second underscore of a pair) use __0 followed by two hex digits.
+        let name = member.strip_prefix("__SYM__").unwrap_or(member);
+        let raw = ESCAPE.replace_all(name, |cap: &Captures<'_>| {
+            char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
         });
-        static ESCAPE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
-        let mut pins = HashMap::new();
-        let mut width = None;
-        for decl in PORT.captures_iter(header) {
-            let member = decl.get(1).unwrap().as_str();
-            if member == "s_axi_control_AWADDR" {
-                // The first two numbers after the member are its packed bounds.
-                let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
-                let mut index = || bounds.next()?.trim().parse::<i32>().ok();
-                width = index()
-                    .zip(index())
-                    .and_then(|(a, b)| a.abs_diff(b).checked_add(1));
-            }
-            if !member.contains("__") {
-                continue;
-            }
-            // Keywords receive __SYM__. Escaped identifier bytes (including
-            // the second underscore of a pair) use __0 followed by two hex digits.
-            let name = member.strip_prefix("__SYM__").unwrap_or(member);
-            let raw = ESCAPE.replace_all(name, |cap: &Captures<'_>| {
-                char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
-            });
-            if raw != member {
-                pins.insert(raw.into_owned(), member);
-            }
+        if raw != member {
+            pins.insert(raw.into_owned(), member);
         }
-        (!pins.is_empty() || width.is_some())
-            .then(|| self.render(&pins, width))
-            .transpose()
     }
+    (!pins.is_empty() || width.is_some())
+        .then(|| Backend::Verilator(&pins, width).render(spec, ctx))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -89,17 +69,18 @@ mod tests {
             mmap(4, "a__0", 64),
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
-        let tb = VerilatorTbGenerator::new(&spec, &HashMap::new(), &HashMap::new())
-            .bind_header(
-                "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
+        let tb = bind_header(
+            &spec,
+            &CosimContext::default(),
+            "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
                 VL_IN64(&chan__05b0__05d_offset,63,0);
                 VL_IN(&__SYM__class,31,0);
                 VL_IN(&a__02eb,31,0);
                 VL_IN(&a_b,31,0);
                 VL_IN64(&m_axi_a___05F0_ARADDR,63,0);",
-            )
-            .unwrap()
-            .expect("renamed members");
+        )
+        .unwrap()
+        .expect("renamed members");
         for pin in [
             "m_axi_chan__05b0__05d_ARADDR",
             "chan__05b0__05d_offset",
@@ -117,15 +98,19 @@ mod tests {
     fn control_write_address_does_not_truncate_large_offsets() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 32)]);
         spec.scalar_register_map.insert("value".into(), 0x100);
-        let base_addresses = HashMap::new();
-        let scalar_values = HashMap::from([(0, vec![0; 4])]);
-        let generator = VerilatorTbGenerator::new(&spec, &base_addresses, &scalar_values);
-        let tb = generator.render_tb().expect("render testbench");
+        let mut ctx = CosimContext::default();
+        ctx.scalars.insert(0, vec![0; 4]);
+        let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(tb.contains("static void ctrl_write(uint32_t addr"));
         assert!(tb.contains("ctrl_write(0x100"));
-        let pin =
-            |bounds| generator.bind_header(&format!("VL_IN16(&s_axi_control_AWADDR,{bounds});"));
+        let pin = |bounds| {
+            bind_header(
+                &spec,
+                &ctx,
+                &format!("VL_IN16(&s_axi_control_AWADDR,{bounds});"),
+            )
+        };
         pin("8,0").unwrap();
         pin("0,8").unwrap();
         assert_eq!(pin("7,0").unwrap().as_deref(), Some(tb.as_str()));
