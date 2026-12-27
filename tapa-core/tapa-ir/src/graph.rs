@@ -9,15 +9,15 @@
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
-use crate::instance::{ArgSource, WireValue};
+use crate::instance::{Arg, ArgSource, WireValue};
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
-use crate::task::{PortDeclarations, Task, TaskLevel};
+use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
 use crate::{InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
@@ -604,16 +604,16 @@ impl TaskGraph {
                 }
             }
             let result = summarize(name, task, children)?;
-            if arrays.is_empty() {
+            if arrays.is_empty() && task.fifos.is_empty() {
                 return Ok(result);
             }
-            for raw @ ((child, ..), formal, arg) in task.arguments() {
+            task.check_streams(name, |raw @ ((child, ..), formal, arg), fifo| {
                 if !arrays.contains(&(child, stem(formal)))
                     && !arg
                         .name()
                         .is_some_and(|s| arrays.contains(&(name, stem(s))))
                 {
-                    continue;
+                    return Ok(None);
                 }
                 for key in [name, child].into_iter().filter(|k| indexed.insert(*k)) {
                     if let Some(definition) = self.tasks.get(key) {
@@ -624,14 +624,14 @@ impl TaskGraph {
                 // A local FIFO with storage can own an array-like name.
                 let forwarded = |source: &str| {
                     ports.is_array(name, source, binding.parent_port)
-                        && (binding.parent_port.is_some()
-                            || task.fifos.get(source).is_none_or(|f| f.depth.is_none()))
+                        && (binding.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
                 };
                 if ports.is_array(child, formal, binding.port) || arg.name().is_some_and(forwarded)
                 {
-                    binding.validate(name, task, &ports)?;
+                    binding.validate(name, fifo, &ports)?;
                 }
-            }
+                Ok(None)
+            })?;
             Ok(result)
         })
     }
@@ -681,7 +681,6 @@ impl TaskGraph {
             let name = if let Some((parent, task, children)) = path.last_mut() {
                 let Some(child) = children.next() else {
                     let result = summarize(parent, task, &complete)?;
-                    task.validate_internal_endpoints(parent)?;
                     self.validate_forwarding(parent, task, &inputs)?;
                     complete.insert(*parent, result);
                     active.remove(*parent);
@@ -816,9 +815,9 @@ impl<'g> PortBinding<'g> {
     pub(crate) fn validate(
         self,
         owner: &str,
-        task: &'g Task,
+        fifo: Option<&InterconnectDefinition>,
         ports: &PortDeclarations<'g>,
-    ) -> Result<(&'g Port, Option<&'g InterconnectDefinition>), ParseError> {
+    ) -> Result<&'g Port, ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
             path: format!("tasks.{owner}.tasks.{child}.args.{name}"),
@@ -826,16 +825,13 @@ impl<'g> PortBinding<'g> {
         };
         let bound = match &arg.arg {
             ArgSource::Name(name) => name,
-            ArgSource::Literal(value) => {
-                return Ok((self.constant_port(value).map_err(schema)?, None))
-            }
+            ArgSource::Literal(value) => return self.constant_port(value).map_err(schema),
         };
         let error = |problem| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
         let port = self
             .port
             .ok_or_else(|| error(format!("`{child}` declares no port `{name}`")))?;
         let kind = arg.cat.as_str();
-        let fifo = task.fifos.get(bound);
         let hmap = port.cat == ArgCategory::Mmap && port.chan_count.is_some();
         let shape = |p: &Port| (p.width, p.chan_count, p.chan_size);
         let problem = match (self.parent_port, fifo) {
@@ -899,7 +895,7 @@ impl<'g> PortBinding<'g> {
             (None, Some(fifo)) if fifo.depth.is_none() && ports.is_array(owner, bound, None) => {
                 format!("`{owner}` declares no stream lane `{bound}`")
             }
-            _ => return Ok((port, fifo)),
+            _ => return Ok(port),
         };
         Err(error(problem))
     }
@@ -959,33 +955,6 @@ impl Task {
         })
     }
 
-    /// Check that each child binding to an internal FIFO has a reference.
-    /// Depthless ports and unbound directions need none.
-    fn validate_internal_endpoints(&self, owner: &str) -> Result<(), ParseError> {
-        if !self.fifos.values().any(|fifo| {
-            fifo.depth.is_some() && (fifo.produced_by.is_none() || fifo.consumed_by.is_none())
-        }) {
-            return Ok(());
-        }
-        for (((child, index, _), port, _), (stream, role)) in self.stream_arguments() {
-            if self
-                .fifos
-                .get(stream)
-                .is_some_and(|fifo| fifo.depth.is_some() && fifo.endpoint(role).is_none())
-            {
-                let field = role.select("produced_by", "consumed_by");
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{owner}.fifos.{stream}.{field}"),
-                    message: format!(
-                        "internal stream `{stream}` is bound to `{child}[{index}].{port}` \
-                         but lacks `{field}`"
-                    ),
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Validate every argument once, after its child's frame sizes are
     /// known. Forward the largest frame through each port and check both
     /// ends of each local stream against the actual invocation bindings.
@@ -1002,18 +971,18 @@ impl Task {
                 message: format!("task `{task}` invokes undeclared task `{child}`"),
             })
         };
-        let mut streams = BTreeMap::new();
-        for binding in ports.bindings(task, self) {
-            let (child, index, _) = binding.invocation;
+        self.check_streams(task, |raw, fifo| {
+            let binding = ports.binding(task, raw);
+            let child = binding.invocation.0;
             let name = binding.port_name;
             let source = binding.argument.name();
             let frame = match source {
                 Some(_) => child_frames(child)?.get(name).copied(),
                 None => None,
             };
-            let (port, fifo) = binding.validate(task, self, ports)?;
+            let port = binding.validate(task, fifo, ports)?;
             let Some(stream) = source else {
-                continue;
+                return Ok(None);
             };
             let depth = fifo.and_then(|f| f.depth);
             if let Some(frame) = frame {
@@ -1031,28 +1000,39 @@ impl Task {
                     });
                 }
             }
-            let end = binding.argument.stream_endpoint();
-            if depth.is_none() && end.is_none() {
-                continue;
-            }
-            let (width, producer, consumer) =
-                streams.entry(stream).or_insert((port.width, None, None));
-            if depth.is_some() && *width != port.width {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task}.fifos.{stream}"),
-                    message: format!(
-                        "stream `{stream}` of task `{task}` binds both {width}-bit and \
-                         {}-bit child ports; every endpoint of a stream has one element width",
-                        port.width
-                    ),
-                });
-            }
-            let Some((_, role)) = end else {
+            Ok(Some((port.width, frame)))
+        })?;
+        // Include zero-argument calls and empty instance groups.
+        for child in self.tasks.keys() {
+            child_frames(child)?;
+        }
+        Ok(frames)
+    }
+
+    /// Both graph loading and physical walks check the actual calls against the
+    /// declared ends. Loading also resolves widths and forwarded frame sizes.
+    fn check_streams<'g>(
+        &'g self,
+        task: &str,
+        mut inspect: impl FnMut(
+            (Invocation<'g>, &'g str, &'g Arg),
+            Option<&'g InterconnectDefinition>,
+        ) -> Result<Option<(u32, Option<u32>)>, ParseError>,
+    ) -> Result<(), ParseError> {
+        let mut streams = HashMap::with_capacity(self.fifos.len());
+        let mut missing = None;
+        for raw @ ((child, index, _), name, argument) in self.arguments() {
+            let fifo = argument.name().and_then(|key| self.fifos.get(key));
+            let shape = inspect(raw, fifo)?;
+            let Some((stream, role)) = argument.stream_endpoint() else {
                 continue;
             };
-            // A present endpoint can itself have no frame.
-            let slot = role.select(&mut *producer, &mut *consumer);
-            if slot.replace(frame).is_some() {
+            let (producer, consumer) = streams.entry(stream).or_insert((None, None));
+            if role
+                .select(&mut *producer, &mut *consumer)
+                .replace(shape)
+                .is_some()
+            {
                 let action = role.select("produced", "consumed");
                 return Err(ParseError::Schema {
                     path: format!("tasks.{task}.tasks.{child}[{index}].args.{name}"),
@@ -1061,36 +1041,77 @@ impl Task {
                     ),
                 });
             }
-            // Compare actual bindings even when an endpoint is missing.
-            let reference = fifo.and_then(|f| f.endpoint(role));
-            if let Some(end) = reference.filter(|e| !binding.matches_end(e)) {
-                let field = role.select("produced_by", "consumed_by");
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{task}.fifos.{stream}.{field}"),
-                    message: format!(
-                        "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
-                         to `{child}[{index}].{name}`",
-                        end.0, end.1
-                    ),
-                });
+            if let (Some((p, written)), Some((c, read))) = (producer.flatten(), consumer.flatten())
+            {
+                if p != c && fifo.is_some_and(|f| f.depth.is_some()) {
+                    let (first, second) = role.select((c, p), (p, c));
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task}.fifos.{stream}"),
+                        message: format!(
+                            "stream `{stream}` of task `{task}` binds both {first}-bit and \
+                             {second}-bit child ports; every endpoint of a stream has one element width"
+                        ),
+                    });
+                }
+                if let (Some(a), Some(b)) = (written, read) {
+                    if a != b {
+                        return Err(ParseError::FrameChannel {
+                            task: task.to_owned(),
+                            stream: stream.to_owned(),
+                            problem: format!(
+                                "its producer moves frames of {a} elements and its consumer frames of {b}"
+                            ),
+                        });
+                    }
+                }
             }
-            if let (Some(a), Some(b)) = (producer.flatten(), consumer.flatten()) {
-                if a != b {
-                    return Err(ParseError::FrameChannel {
-                        task: task.to_owned(),
-                        stream: stream.to_owned(),
-                        problem: format!(
-                            "its producer moves frames of {a} elements and its consumer frames of {b}"
+            let Some(fifo) = fifo else { continue };
+            let field = role.select("produced_by", "consumed_by");
+            let error = |message| ParseError::Schema {
+                path: format!("tasks.{task}.fifos.{stream}.{field}"),
+                message,
+            };
+            match fifo.endpoint(role) {
+                Some(end) if !end.matches(child, index) => {
+                    return Err(error(format!(
+                        "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
+                     to `{child}[{index}].{name}`",
+                        end.0, end.1
+                    )))
+                }
+                None if fifo.depth.is_some() => {
+                    // A missing reference cannot hide a disagreement between actual frames.
+                    missing.get_or_insert_with(|| {
+                        error(format!(
+                            "internal stream `{stream}` is bound to `{child}[{index}].{name}` \
+                         but lacks `{field}`"
+                        ))
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(error) = missing {
+            return Err(error);
+        }
+        for (name, fifo) in &self.fifos {
+            let (producer, consumer) = streams.get(name.as_str()).copied().unwrap_or_default();
+            for (field, end, present) in [
+                ("produced_by", &fifo.produced_by, producer),
+                ("consumed_by", &fifo.consumed_by, consumer),
+            ] {
+                if let Some(end) = end.as_ref().filter(|_| present.is_none()) {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{task}.fifos.{name}.{field}"),
+                        message: format!(
+                            "stream `{name}` names `{}[{}]` as `{field}` but has no matching port binding",
+                            end.0, end.1
                         ),
                     });
                 }
             }
         }
-        // Include zero-argument calls and empty instance groups.
-        for child in self.tasks.keys() {
-            child_frames(child)?;
-        }
-        Ok(frames)
+        Ok(())
     }
 }
 
@@ -1493,6 +1514,14 @@ mod tests {
         );
         sparse["tasks"]["Top"]["tasks"]["Producer"] = json!([]);
         parse(&sparse).expect("an external port and an unbound direction need no reference");
+        // A real call to Producer without a binding cannot supply q, either.
+        sparse["tasks"]["Top"]["tasks"]["Producer"] = json!([{"args": {}}]);
+        sparse["tasks"]["Top"]["fifos"]["q"]["produced_by"] = json!(["Producer", 0]);
+        reject(
+            &sparse,
+            "tasks.Top.fifos.q.produced_by",
+            "no matching port binding",
+        );
 
         // A second invoke cannot reuse the same channel, including a
         // stream-array element already bound to a frame view.

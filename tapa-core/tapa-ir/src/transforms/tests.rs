@@ -395,13 +395,11 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
 fn stream_bundle() -> Value {
     let mut args = json!({});
     let mut outer_fifos = json!({});
-    let mut stage_fifos = json!({});
     for (i, channel) in (4..8).enumerate() {
         let lane = format!("in_q[{i}]");
         let fifo = format!("qs[{channel}]");
         args[&lane] = arg(&fifo, "istream");
         outer_fifos[fifo] = json!({"depth": 2, "consumed_by": ["Stage", 0]});
-        stage_fifos[lane] = json!({"consumed_by": ["Leaf", 0]});
     }
     hls(
         "Outer",
@@ -412,7 +410,7 @@ fn stream_bundle() -> Value {
                 "ports": [{"cat": "istreams", "name": "in_q", "type": "uint64_t",
                            "width": 64, "chan_count": 4}],
                 "tasks": {"Leaf": [{"args": {"pkt_in": arg("in_q[3]", "istream")}}]},
-                "fifos": stage_fifos},
+                "fifos": {"in_q[3]": {"consumed_by": ["Leaf", 0]}}},
             "Leaf": {"level": "lower", "ports": [typed_port("istream", "pkt_in", "uint64_t", 64)]}
         }),
     )
@@ -472,6 +470,7 @@ fn sparse_stream_lanes_forward_frames_without_expanding_unused_channels() {
     let outer = &mut tasks["Outer"];
     outer["fifos"]["qs[4]"]["depth"] = json!(4);
     outer["fifos"]["qs[5]"]["depth"] = json!(4);
+    outer["fifos"]["qs[6]"] = json!({"depth": 2});
     outer["tasks"]["Stage"][0]["args"] = json!({
         "in_q[0]": arg("qs[4]", "istream"),
         "in_q[3]": arg("qs[7]", "istream")

@@ -583,13 +583,13 @@ and implementing a Vitis floorplan both require the recorded value,
 including `false`. The field is absent before synthesis, for other
 targets and for builds without a platform.
 
-A FIFO with a depth requires a `produced_by` reference for its writer and
-a `consumed_by` reference for its reader. Validation and wiring match the
-child task name and instance index in each direction. The hierarchy walk
-checks for missing references when reading the graph, before flattening
-or AI Engine partitioning, and on the physical graph used for RTL generation.
-An unbound direction or a depthless external port such as a projected PLIO
-needs no such reference.
+Every `produced_by` or `consumed_by` reference must name a child instance
+that binds the stream in that direction. A stored FIFO needs a reference
+for each bound direction. An unbound direction has none. A depthless
+external port such as a projected PLIO can omit its references.
+The compiler checks both directions on graph loading and before a
+hierarchy transformation can discard a conflicting reference.
+
 A depthless entry on a nested stream port forwards its pins, including
 frame views, just as when the entry is omitted. Only the kernel connects
 external streams to adapters.

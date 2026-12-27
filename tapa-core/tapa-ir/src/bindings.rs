@@ -20,7 +20,7 @@ pub struct PortBinding<'a> {
 
 impl PortBinding<'_> {
     pub(crate) fn matches_end(&self, end: &EndpointRef) -> bool {
-        end.0 == self.invocation.0 && end.1 as usize == self.invocation.1
+        end.matches(self.invocation.0, self.invocation.1)
     }
 
     /// The frame view reached through this child binding. See [`TaskGraph::view_frame`].

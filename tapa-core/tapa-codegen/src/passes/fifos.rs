@@ -501,7 +501,6 @@ mod tests {
     use super::*;
     use crate::fixture::{connect_stream, hls, leaf, port, task};
     use crate::rtl_fixture::{parse_module, RtlAssertions};
-    use serde_json::json;
     use tapa_rtl::mutation::MutableModule;
     use tapa_rtl::BuilderError;
 
@@ -653,6 +652,16 @@ mod tests {
             .into(),
         );
         assert_eq!(widths(&state), [17, 33]);
+
+        // Without a binding, neither the reader nor another output of the
+        // same writer supplies the missing width.
+        let mut orphan = fifos["wide_fifo"];
+        orphan.producer = None;
+        assert!(
+            matches!(state.interfaces().resolve_fifo_width(&orphan, "wide_fifo"),
+                Err(CodegenError::FifoWidthUnresolved(name)) if name == "wide_fifo"
+            )
+        );
     }
 
     #[test]
@@ -669,32 +678,5 @@ mod tests {
             super::super::handshake_level(&route, 16, || "data_q".into()).unwrap(),
             2
         );
-    }
-
-    #[test]
-    fn fifo_width_unresolved_is_an_error() {
-        // The named producer has no argument bound to this queue. Its
-        // other output cannot supply the missing width.
-        let top = task("top", "upper", |t| {
-            connect_stream(
-                t,
-                "orphan_fifo",
-                2,
-                ("producer", "data"),
-                ("consumer", "in_data"),
-            );
-            t["tasks"]["producer"][0]["args"] = json!({});
-        });
-        let producer = leaf("producer", [port("ostream", "other", "char", 8)]);
-        let consumer = leaf("consumer", [port("istream", "in_data", "int", 32)]);
-        let mut state = TopologyWithRtl::from(hls([top, producer, consumer]));
-        state
-            .attach_module(parse_module(
-                "module producer(output wire [8:0] other_din); endmodule",
-            ))
-            .unwrap();
-        assert!(matches!(crate::render_rtl(&state, None),
-            Err(CodegenError::FifoWidthUnresolved(name)) if name == "orphan_fifo"
-        ));
     }
 }

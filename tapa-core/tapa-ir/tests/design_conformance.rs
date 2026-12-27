@@ -57,7 +57,7 @@ fn canonical_design_json() -> &'static str {
         r#""readable_name":"VecAdd","synth":"hls","ports":[],"#,
         r#""tasks":{"Add":[{"args":{"a":{"arg":"a_q","cat":"istream"}},"step":0,"position":0}]},"#,
         r#""fifos":{"a_q":{"depth":2,"consumed_by":["Add",0],"#,
-        r#""produced_by":["Mmap2Stream",0]}}}}}"#,
+        r#""produced_by":null}}}}}"#,
     )
 }
 
@@ -221,11 +221,11 @@ fn readable_name_and_source_manifest_fields_are_required() {
 
 #[test]
 fn consumer_only_fifo() {
-    let mut doc = vadd_document();
-    doc["tasks"]["VecAdd"]["fifos"]["ext"] = json!({"consumed_by": ["X", 0]});
+    let mut doc: Value = serde_json::from_str(canonical_design_json()).unwrap();
+    doc["tasks"]["VecAdd"]["fifos"]["a_q"] = json!({"consumed_by": ["Add", 0]});
     let graph = TaskGraph::from_json(&doc.to_string()).expect("parse consumer-only FIFO");
-    let fifo = &graph.tasks["VecAdd"].fifos["ext"];
-    assert_eq!(fifo.consumed_by.as_ref().expect("consumer").0, "X");
+    let fifo = &graph.tasks["VecAdd"].fifos["a_q"];
+    assert_eq!(fifo.consumed_by.as_ref().expect("consumer").0, "Add");
     assert_eq!(fifo.produced_by, None);
     assert_eq!(fifo.depth, None);
 }

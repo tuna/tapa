@@ -44,6 +44,11 @@ impl Arg {
 pub struct EndpointRef(pub String, pub u32);
 
 impl EndpointRef {
+    /// The instance number is local to the child definition.
+    pub(crate) fn matches(&self, child: &str, index: usize) -> bool {
+        self.0 == child && self.1 as usize == index
+    }
+
     /// Every zero-based index up to and including `u32::MAX` is usable.
     pub(crate) const MAX_INSTANCES: u64 = u32::MAX as u64 + 1;
 
