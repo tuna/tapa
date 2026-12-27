@@ -197,7 +197,7 @@ pub(super) fn ring_register_ports(
         .iter()
         .find(|(name, _)| declared.len() > 1 && *name == slave)
         .map_or(control_s_axi, |(_, body)| *body);
-    let offsets = tapa_protocol::try_control_register_bindings(body, &names)?;
+    let offsets = tapa_protocol::control_register_bindings(body, &names)?;
     let mut out = Vec::new();
     for register in registers {
         let offset = offsets

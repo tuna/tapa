@@ -369,14 +369,9 @@ fn control_registers(spec: &KernelSpec, top: &str) -> Result<HashMap<String, u32
             .filter(|_| shared && matched.next().is_none())
             .map_or(text.as_str(), |(_, body)| *body);
         let rank = (first.is_some(), first.is_none() && file == expected);
-        // A helper's uncertain map is irrelevant when the top selects
-        // a different slave. Direct HLS pins need no register map.
-        let bindings = if spec.mode == Mode::Hls {
-            Ok(tapa_protocol::control_register_bindings(scope, &logical))
-        } else {
-            tapa_protocol::try_control_register_bindings(scope, &logical)
-                .map_err(|message| format!("{file:?}: {message}"))
-        };
+        // Only an error in a selected slave invalidates the package.
+        let bindings = tapa_protocol::control_register_bindings(scope, &logical)
+            .map_err(|message| format!("{file:?}: {message}"));
         maps.push((rank, file, bindings));
     }
     maps.sort_unstable_by_key(|&(rank, file, _)| (rank, file));

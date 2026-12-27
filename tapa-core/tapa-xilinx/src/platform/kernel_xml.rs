@@ -543,7 +543,7 @@ mod tests {
             ],
         );
         let xml_args = project_kernel_xml(&args).expect("project").args;
-        let offsets = tapa_protocol::control_register_offsets(hls);
+        let offsets = tapa_protocol::control_register_bindings(hls, &[]).unwrap();
         for arg in &xml_args {
             let data = if arg.is_mmap() {
                 format!("{}_offset", arg.source.name)

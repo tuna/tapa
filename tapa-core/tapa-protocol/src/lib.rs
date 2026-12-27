@@ -350,20 +350,6 @@ pub fn kernel_port_index<'a, P: Copy + Eq>(
     Ok(ports)
 }
 
-/// The offset of each argument's (low) data word in an HLS control slave.
-///
-/// Keyed by lowercase argument name and read from the slave's address
-/// `localparam`s: Vitis HLS 2021 and later write one `localparam` block with
-/// an `ADDR_<NAME>_DATA_0 = 6'h10,` line per register, Vitis HLS 2020 (and
-/// hand-written slaves) `localparam ADDR_<NAME>_0 = 8'h10;`. A slave with
-/// neither falls back to the `// 0x10 : Data signal of <name>` comments.
-/// An uncertain low word invalidates the map. Use
-/// [`try_control_register_bindings`] to diagnose that register.
-#[must_use]
-pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
-    control_register_bindings(verilog, &[])
-}
-
 fn register_comment(line: &str) -> Option<(&str, u32)> {
     let (_, line) = line.split_once("0x")?;
     let (offset, label) = line.split_once(':')?;
@@ -412,20 +398,16 @@ fn hls_alias(expected: &str, physical: &str) -> bool {
         })
 }
 
-/// Resolve control signals by their physical HLS names.
+/// Read low-word addresses from HLS `ADDR_<NAME>_DATA_0` or `ADDR_<NAME>_0`
+/// localparams. Without declarations, use the register comments.
 ///
-/// Pass scalar names and memory address pins in declaration order. The
-/// result retains lowercase register names for handwritten slaves and
-/// includes the exact logical names for HLS-renamed arguments. An
-/// uncertain map returns no bindings.
-pub fn control_register_bindings(verilog: &str, names: &[String]) -> BTreeMap<String, u32> {
-    try_control_register_bindings(verilog, names).unwrap_or_default()
-}
-
-/// Resolve [`control_register_bindings`] or identify the low-word
-/// declaration whose address is unresolved or conflicts with another
-/// spelling. Partial maps could bind a caller to the wrong HLS alias.
-pub fn try_control_register_bindings(
+/// The map includes lowercase register names and exact logical aliases
+/// for the supplied scalar and memory address pins in declaration order.
+///
+/// # Errors
+/// Identify the register when its address is uncertain. A partial map
+/// could bind a caller to the wrong HLS alias.
+pub fn control_register_bindings(
     verilog: &str,
     names: &[String],
 ) -> Result<BTreeMap<String, u32>, String> {
@@ -1255,14 +1237,14 @@ pub fn m_axi_suffixes() -> impl Iterator<Item = &'static str> {
 
 #[cfg(test)]
 mod control_register_tests {
-    use super::control_register_offsets;
+    use super::control_register_bindings;
 
     #[test]
     fn reads_either_localparam_spelling_and_keeps_the_low_word() {
         let v = "localparam ADDR_A_0 = 8'h10;\nlocalparam ADDR_N_DATA_0 = 6'h20;\n\
                  localparam ADDR_N_DATA_1 = 6'h24;\nlocalparam ADDR_AP_CTRL = 5'h00;\n\
                  localparam ADDR_N_CTRL = 6'h28;\n";
-        let m = control_register_offsets(v);
+        let m = control_register_bindings(v, &[]).unwrap();
         assert_eq!(m.get("a").copied(), Some(0x10));
         assert_eq!(m.get("n").copied(), Some(0x20));
         assert_eq!(m.len(), 2);
@@ -1278,7 +1260,7 @@ mod control_register_tests {
                  ADDR_N_DATA_0        = 6'h34,\n    ADDR_N_CTRL          = 6'h38,\n    \
                  WRIDLE               = 2'd0;\n\
                  always @(posedge ACLK) if (waddr == ADDR_N_DATA_0) int_n <= WDATA;\n";
-        let m = control_register_offsets(v);
+        let m = control_register_bindings(v, &[]).unwrap();
         assert_eq!(m.get("a_offset").copied(), Some(0x10));
         assert_eq!(m.get("n").copied(), Some(0x34));
         assert_eq!(m.len(), 2);
@@ -1289,7 +1271,7 @@ mod control_register_tests {
         for tail in ["", "generate localparam ADDR_B_0 = 1; endgenerate"] {
             let v =
                 format!("// 0x20 : Data signal of A\nlocalparam [7:0] ADDR_A_0 = 8'h10\n{tail}");
-            let error = super::try_control_register_bindings(&v, &[]).unwrap_err();
+            let error = control_register_bindings(&v, &[]).unwrap_err();
             assert!(error.contains("ADDR_A_0"));
         }
     }
@@ -1298,7 +1280,7 @@ mod control_register_tests {
     fn falls_back_to_the_comments() {
         let v = "// 0x10 : Data signal of a\n// 0x14 : Data signal of a\n\
                  // 0x18 : Data signal of b\n";
-        let m = control_register_offsets(v);
+        let m = control_register_bindings(v, &[]).unwrap();
         assert_eq!(m.get("a").copied(), Some(0x10));
         assert_eq!(m.get("b").copied(), Some(0x18));
     }
