@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <deque>
 
@@ -450,10 +451,10 @@ static void drain_output_streams() {
 {% endif %}
 
 {% if hls && !args.scalars.is_empty() -%}
-template <class Pin, size_t N>
-static void set_scalar(Pin& pin, const uint8_t (&bytes)[N]) {
+template <class Pin>
+static void set_scalar(Pin& pin, std::initializer_list<uint8_t> bytes) {
   std::memset(&pin, 0, sizeof(pin));
-  std::memcpy(&pin, bytes, std::min(sizeof(pin), N));
+  std::memcpy(&pin, bytes.begin(), std::min(sizeof(pin), bytes.size()));
 }
 
 {% endif -%}
