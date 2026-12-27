@@ -249,7 +249,7 @@ impl<'a> KernelPorts<'a> {
         } else {
             ("output", Output, &mut self.outputs)
         };
-        let port = Pin::Kernel(kernel, dir, *index);
+        let port = Pin(dir, 'k', &kernel.name, *index);
         *index += 1;
         // PL control restarts a run-forever graph's buffers at each start.
         if graph.options.pl_control
@@ -443,28 +443,14 @@ fn kernel_wrapper<'a>(
     params.finish(kernel, graph, invoke, &reports, &release)
 }
 
-/// Connections, buffer placements and diagnostics name the same ADF port.
+/// ADF direction, member prefix, owner name and array subscript.
+/// Connections, buffer placement and diagnostics reuse this exact address.
 #[derive(Clone, Copy)]
-enum Pin<'s> {
-    Kernel(&'s AieKernel, PortDir, usize),
-    Plio(&'s AieStream, PortDir),
-    Gmio(&'s AieStream, PortDir),
-}
-
-impl<'s> Pin<'s> {
-    /// ADF direction, member prefix and owner, then the array subscript.
-    fn address(self) -> (PortDir, char, &'s str, usize) {
-        match self {
-            Self::Kernel(kernel, dir, index) => (dir, 'k', &kernel.name, index),
-            Self::Plio(stream, dir) => (dir, 'p', &stream.name, 0),
-            Self::Gmio(stream, dir) => (dir, 'g', &stream.name, 0),
-        }
-    }
-}
+struct Pin<'s>(PortDir, char, &'s String, usize);
 
 impl Display for Pin<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (dir, prefix, name, index) = self.address();
+        let Self(dir, prefix, name, index) = *self;
         let end = if dir == Input { "in" } else { "out" };
         write!(f, "{prefix}_{name}.{end}[{index}]")
     }
@@ -485,18 +471,17 @@ struct Connection<'a> {
 impl<'a> Connection<'a> {
     /// A graph input is a producer and exposes its output to the kernel.
     fn interface(&self) -> Option<(&'static str, Pin<'a>)> {
-        let stream = self.stream;
-        Some(match stream.kind {
+        let port = |dir, prefix| Pin(dir, prefix, &self.stream.name, 0);
+        Some(match self.stream.kind {
             AieStreamKind::Net { .. } => return None,
-            AieStreamKind::Plio { input: true, .. } => ("input_plio", Pin::Plio(stream, Output)),
-            AieStreamKind::Plio { input: false, .. } => ("output_plio", Pin::Plio(stream, Input)),
-            AieStreamKind::Gmio { input: true } => ("input_gmio", Pin::Gmio(stream, Output)),
-            AieStreamKind::Gmio { input: false } => ("output_gmio", Pin::Gmio(stream, Input)),
+            AieStreamKind::Plio { input: true, .. } => ("input_plio", port(Output, 'p')),
+            AieStreamKind::Plio { input: false, .. } => ("output_plio", port(Input, 'p')),
+            AieStreamKind::Gmio { input: true } => ("input_gmio", port(Output, 'g')),
+            AieStreamKind::Gmio { input: false } => ("output_gmio", port(Input, 'g')),
         })
     }
 
-    fn bind(&mut self, port: Pin<'a>, frame: bool) -> Result<()> {
-        let (dir, ..) = port.address();
+    fn bind(&mut self, port @ Pin(dir, ..): Pin<'a>, frame: bool) -> Result<()> {
         let (slot, role) = match dir {
             Input => (&mut self.consumer, "consumers"),
             Output => (&mut self.producer, "producers"),

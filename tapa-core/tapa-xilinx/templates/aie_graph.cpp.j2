@@ -26,8 +26,7 @@ class TapaAieGraph : public adf::graph {
 {%- endfor %}
 {%- endif %}
 {%- for channel in connections %}
-{%- if let Some((class, pin)) = channel.interface() %}
-{%- let (_, prefix, name, _) = pin.address() %}
+{%- if let Some((class, self::Pin(_, prefix, name, _))) = channel.interface() %}
   adf::{{ class }} {{ prefix }}_{{ name }};
 {%- endif %}
 {%- endfor %}
@@ -74,8 +73,7 @@ class TapaAieGraph : public adf::graph {
 {%- endfor %}
 {%- endif %}
 {%- for channel in connections %}
-{%- if let Some((class, pin)) = channel.interface() %}
-{%- let (_, prefix, name, _) = pin.address() %}
+{%- if let Some((class, self::Pin(_, prefix, name, _))) = channel.interface() %}
     {{ prefix }}_{{ name }} = adf::{{ class }}::create("{{ name }}",
 {%- if let AieStreamKind::Plio { width, .. } = channel.stream.kind %} adf::plio_{{ width }}_bits, "data/{{ name }}.txt"{{ freq }}
 {%- else if let Some(burst) = channel.gmio_words.map(self::gmio_burst) %} {{ burst }}, {{ self::GMIO_MBPS }}
