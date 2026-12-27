@@ -710,9 +710,9 @@ inline std::pair<int_base<W, S>, int_base<W, S>> divmod(
   return qr;
 }
 
-// Read a sign-extended bit, returning zero below bit zero.
-template <int W, bool S>
-inline bool bit_at(const int_base<W, S>& x, int k) {
+// Use the operand's extension above its width. Bits below zero read as zero.
+template <typename A>
+inline bool bit_at(const A& x, int k) {
   return k >= 0 && ((x.extended_limb(k / 64) >> (k % 64)) & 1);
 }
 
@@ -735,7 +735,7 @@ constexpr radix text_radix(int base) {
 // Group the bits from the top digit down. Integers can need zero padding
 // above their top bit, fractions below their last one.
 template <int W>
-inline void append_digits(std::string& text, const u<W>& bits, int top,
+inline void append_digits(std::string& text, const limbs<W>& bits, int top,
                           int step, bool uppercase) {
   const auto alphabet = uppercase ? "0123456789ABCDEF" : kDigits;
   for (; top >= 0; top -= step) {
@@ -746,43 +746,43 @@ inline void append_digits(std::string& text, const u<W>& bits, int top,
   }
 }
 
-// What the vendor's ap_private::toString prints (Vitis 2025.2), which every
-// text form of its arbitrary-precision integers goes through, quirks and
-// all. A negative value of a signed type prints, when `want_signed`, as '-'
-// and its magnitude. Radixes 2, 8 and 16 carry the prefix 0b, 0o or 0x and
-// skip leading zero digits, except that a positive value whose digits cover
-// fewer than W bits gets one '0' digit back: up to 64 bits only when its top
-// digit has the high bit set, past 64 bits always. Past 64 bits hex digits
-// are uppercase, and zero is "0" with no prefix; up to 64 bits it is
-// "0x0", "0o0" or "0b0". Decimal zero is "0".
-template <int W, bool S>
-inline std::string vendor_text(const int_base<W, S>& x, radix format,
-                               bool want_signed) {
+// Divide a trimmed magnitude by 10^9 in base 2^32. The remainder and
+// next half-limb fit in 64 bits. Stop when one native word remains.
+inline std::string decimal_digits(uint64_t* words, int n) {
+  constexpr uint64_t chunk = 1'000'000'000;
+  std::string tail;
+  for (int i = n - 1; i > 0; --i) {
+    while (words[i]) {
+      uint64_t rem = 0;
+      for (int j = i; j >= 0; --j) {
+        const auto hi = (rem << 32) | (words[j] >> 32);
+        const auto lo = ((hi % chunk) << 32) | uint32_t(words[j]);
+        words[j] = ((hi / chunk) << 32) | (lo / chunk);
+        rem = lo % chunk;
+      }
+      tail.insert(0, std::to_string(chunk + rem), 1);  // Pad to nine digits.
+    }
+  }
+  return std::to_string(words[0]) + tail;
+}
+
+// Vitis 2025.2 uses uppercase hex and a bare zero above 64 bits.
+// If the digits of a positive value span fewer than W bits, it always
+// adds a leading zero above 64 bits. At smaller widths it adds one
+// only when the top digit has its high bit set.
+template <int W>
+inline std::string vendor_text(limbs<W> rest, radix format, bool minus) {
   constexpr bool kWide = W > 64;
   const auto step = format.bits;
-  const bool minus = want_signed && S && x.negative();
-  // The magnitude's bit pattern must print unsigned, or RetType re-sign-
-  // extends its top bit.
-  u<W> rest(minus ? x.magnitude() : x);
+  if (minus) rest.negate();
   const std::string sign = minus ? "-" : "";
   if (!step) {
-    if constexpr (!kWide) return sign + std::to_string(rest.to_uint64());
-    const u<W> chunk(10000000000000000000ULL);  // 10^19 fits one limb.
-    std::string parts;
-    while (rest >= chunk) {
-      const auto qr = divmod(rest, chunk);
-      uint64_t rem = qr.second.to_uint64();
-      rest = qr.first;
-      for (int i = 0; i < 19; ++i) {
-        parts += char('0' + rem % 10);
-        rem /= 10;
-      }
-    }
-    return sign + std::to_string(rest.to_uint64()) +
-           std::string(parts.rbegin(), parts.rend());
+    rest.trim();
+    if constexpr (kWide) return sign + decimal_digits(rest.v, rest.count);
+    return sign + std::to_string(rest[0]);
   }
-  if (x.is_zero()) return kWide ? "0" : std::string(format.prefix) + "0";
-  const int top = rest.raw().bit_width() - 1;
+  const int top = rest.bit_width() - 1;
+  if (top < 0) return kWide ? "0" : std::string(format.prefix) + "0";
   const int width = (top / step + 1) * step;
   std::string text = sign + format.prefix;
   if (!minus && width < W && (kWide || top == width - 1)) text += '0';
@@ -850,10 +850,10 @@ inline std::ostream& operator<<(std::ostream& os, const int_base<W, S>& x) {
 // type's signedness whatever `sign` says.
 template <int W, bool S>
 inline std::string int_base<W, S>::to_string(int base, bool sign) const {
-  if (base == 2) sign = false;
   const auto format = internal::text_radix(base);
   assert(format.base() == base && "to_string base must be 2, 8, 10, or 16");
-  return internal::vendor_text(*this, format, base == 10 ? S : sign);
+  const bool minus = S && negative() && (base == 10 || (base != 2 && sign));
+  return internal::vendor_text(v_, format, minus);
 }
 
 /// Reads one token into @p x: the stream's basefield selects the radix,

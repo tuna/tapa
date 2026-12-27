@@ -472,15 +472,10 @@ TAPA_FIXED_COMPARE(>=)
 #undef TAPA_FIXED_COMPARE
 #undef TAPA_FIXED_BINARY
 
-// The vendor's ap_fixed text (Vitis 2025.2), quirks included.
-//
-// `to_string` prints, for a negative value when `sign`, '-' and then its
-// magnitude, else the bit pattern sign-extended by one bit. The integer
-// part is that of an ap_uint<I + 1> (tapa::u<I + 1>, prefix and leading
-// '0' digit included), or the radix prefix and "0" when I <= 0. A nonzero
-// fraction follows a '.': in decimal its exact digits, else every one of
-// its W - I bits, grouped from the top, the last group padded with zero
-// bits, and hex ending in "p0". Radix 2 is signed like any other.
+// Vitis uses one extra sign bit and formats the whole part as an
+// unsigned integer, even when printing the magnitude of a negative value.
+// Decimal fractions print exactly. Other radixes keep all fractional
+// bits and pad the final digit on the right.
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
                                                            bool sign) const {
@@ -488,14 +483,13 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
   assert(format.base() == radix && "to_string radix must be 2, 8, 10, or 16");
   const bool minus = sign && S && V.get_bit(W - 1);
   i<W + 1> value(V);
-  if (minus) value = i<W + 1>(-value);
-  const u<W + 1> pattern(value);
+  if (minus) value.raw().negate();
   std::string text = minus ? "-" : "";
   // A negative fractional width shifts the W + 1 bits left, discarding
   // any overflow at that width before the whole part widens.
   u<std::max(I, 0) + 1> whole;
-  if constexpr (I > 0) whole = pattern >> (W - I);
-  text += internal::vendor_text(whole, format, false);
+  if constexpr (I > 0) whole = u<W + 1>(value) >> (W - I);
+  text += internal::vendor_text(whole.raw(), format, false);
   constexpr int F = std::max(W - I, 1);
   // Sign-extended: an unsigned fraction of a negative value wraps.
   u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
@@ -510,7 +504,7 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
     } while (!fraction.is_zero());
     return text;
   }
-  internal::append_digits(text, fraction, F - 1, format.bits,
+  internal::append_digits(text, fraction.raw(), F - 1, format.bits,
                           /*uppercase=*/false);
   if (radix == 16) text += "p0";
   return text;
