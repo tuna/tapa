@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::{verilog::modules, HlsPins, PortDir};
@@ -492,6 +493,13 @@ impl Arguments<'_> {
     }
 }
 
+/// Both drivers need at least one byte. `XSim` indexes the last bit and
+/// Verilator uses the bus byte count as a divisor for lane selection.
+fn checked_data_width(name: &str, bits: u32) -> Result<NonZeroU32> {
+    NonZeroU32::new(bits)
+        .ok_or_else(|| CosimError::Metadata(format!("zero data width for argument {name:?}")))
+}
+
 fn classify_args<'a>(
     spec: &'a KernelSpec,
     ctx: &CosimContext,
@@ -567,7 +575,7 @@ fn classify_args<'a>(
                     ident: ident(arg),
                     offset_port,
                     axi,
-                    data_width,
+                    data_width: checked_data_width(&arg.name, data_width)?,
                     addr_width: *addr_width,
                     base_addr: ctx.base_addresses.get(&arg.name).copied().unwrap_or(0),
                     registers,
@@ -619,7 +627,8 @@ fn classify_args<'a>(
                         .or_else(|| alias(&arg.name, writes, true))
                         .map(|peek| ([peek, data].concat(), [peek, valid].concat()))
                 };
-                let width_bytes = (*width as usize).div_ceil(8);
+                let bits = checked_data_width(&arg.name, *width)?;
+                let width_bytes = bits.get().div_ceil(8) as usize;
                 let payload_width_bits = if hls {
                     dut.fifo_payload_bits(&spec.top_name, &primary, peek.as_ref(), width_bytes * 8)?
                 } else {
@@ -755,7 +764,7 @@ struct MmapArg<'a> {
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
     /// inside the escape, while C++ member names share a mangled prefix.
     axi: Cow<'a, str>,
-    data_width: u32,
+    data_width: NonZeroU32,
     addr_width: u32,
     base_addr: u64,
     registers: RangeInclusive<u32>,
@@ -763,7 +772,7 @@ struct MmapArg<'a> {
 
 impl MmapArg<'_> {
     fn data_width_bytes(&self) -> usize {
-        (self.data_width as usize).div_ceil(8)
+        self.data_width.get().div_ceil(8) as usize
     }
 }
 

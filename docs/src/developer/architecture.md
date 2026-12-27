@@ -950,7 +950,9 @@ An HLS ZIP stores each mmap element's width in the graph. Both simulators
 size the byte lanes from the master's `RDATA` and `WDATA` pins. Each
 declared pin must have a known whole-byte width, and both must agree
 when present. The graph supplies the width only when both pins are absent.
-Packages with `kernel.xml` use the bus width in that file.
+Packages with `kernel.xml` use the bus width in that file. A port's
+`dataWidth` takes precedence over the argument width. Both simulators
+reject a resolved data width of zero for a memory or stream argument.
 
 Each range bound can be a decimal number or a parameter with a decimal
 default, optionally followed by `- 1`. For a data pin the default must

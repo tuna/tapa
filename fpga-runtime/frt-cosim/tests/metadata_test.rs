@@ -33,6 +33,30 @@ fn parse_vitis_kernel_xml() {
     assert!(matches!(spec.args[2].kind, ArgKind::Stream { .. }));
 }
 
+/// The port overrides a usable argument width. Check the resolved width
+/// before either template does lane arithmetic.
+#[test]
+fn zero_width_ports_are_rejected_by_both_testbenches() {
+    for (port, arg) in [("m_axi_a", "a"), ("s_axis_s", "s")] {
+        let xml = KERNEL_XML.replace(
+            "<args>",
+            &format!(r#"<port name="{port}" dataWidth="0"/><args>"#),
+        );
+        let mut spec = metadata::xo::parse_kernel_xml(&xml).unwrap();
+        spec.scalar_register_map
+            .extend([("a".into(), 0x10), ("n".into(), 0x1c)]);
+        for render in [verilator::render_tb, xsim::render_tb] {
+            let error = render(&spec, &CosimContext::default()).expect_err("zero data width");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("zero data width for argument {arg:?}")),
+                "{error}"
+            );
+        }
+    }
+}
+
 #[test]
 fn unusable_stream_depth_is_a_parse_error() {
     for depth in ["0", "bogus"] {
