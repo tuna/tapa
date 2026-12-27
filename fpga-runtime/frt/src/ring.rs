@@ -229,11 +229,13 @@ impl<A: RingAccess> RingPump<A> {
             return Ok(());
         }
         let layout = &self.layout;
-        let mut frame = vec![0u8; layout.frame_bytes];
+        let bytes = layout.frame_bytes;
+        // Only inputs prefetch a frame before the kernel grants a slot.
+        let mut input = vec![0; if layout.input { bytes } else { 0 }];
 
         loop {
             let count = self.host_frames();
-            let at = (count % layout.slots) as usize * layout.frame_bytes;
+            let at = (count % layout.slots) as usize * bytes;
             // A free slot (input) or a frame to take (output).
             let ready = || -> Result<bool> {
                 let kernel = access.read_register(layout.kernel_frames)?;
@@ -243,22 +245,23 @@ impl<A: RingAccess> RingPump<A> {
                     kernel != count
                 })
             };
-            if layout.input && !self.frames.fill(&mut frame)? {
+            if layout.input && !self.frames.fill(&mut input)? {
                 return Ok(());
             }
             if !self.frames.until(ready)? {
                 return Ok(());
             }
-            let slot = self.memory.frame(at, frame.len());
+            let slot = self.memory.frame(at, bytes);
             if layout.input {
                 // SAFETY: the pump owns this free slot and a separate scratch frame.
-                unsafe { slot.copy_from_nonoverlapping(frame.as_ptr(), frame.len()) };
+                unsafe { slot.copy_from_nonoverlapping(input.as_ptr(), bytes) };
             }
-            access.sync(at, frame.len(), layout.input)?;
+            access.sync(at, bytes, layout.input)?;
             if !layout.input {
-                // SAFETY: the kernel released this initialized slot to the pump.
-                unsafe { slot.copy_to_nonoverlapping(frame.as_mut_ptr(), frame.len()) };
-                if !self.frames.drain(&frame)? {
+                // SAFETY: the synchronized slot stays initialized and owned
+                // by the pump until it publishes the next host count.
+                let frame = unsafe { std::slice::from_raw_parts(slot, bytes) };
+                if !self.frames.drain(frame)? {
                     return Ok(());
                 }
             }

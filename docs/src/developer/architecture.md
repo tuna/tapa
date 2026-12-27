@@ -1036,6 +1036,9 @@ before changing device state. When opening an XO, fast cosimulation
 resolves each frame ring to its argument ID. The ring pump and the PLIO
 bindings for data and frame counts use that ID throughout the run.
 `frt/src/ring.rs` owns each pump and joins it before releasing the mapping.
+An input pump fills its next frame before waiting for a free slot. An
+output pump drains the synchronized slot directly. The kernel can reuse
+that slot only after the pump advances the host counter.
 XRT retains pumps across launches and restores each host counter on close.
 An input pump can keep a partial frame between launches. Explicitly
 rebinding its stream starts a new transmission, even at the same queue
