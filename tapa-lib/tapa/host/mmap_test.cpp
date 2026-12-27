@@ -124,6 +124,10 @@ struct BufferRecorder {
 };
 
 TEST(MmapAccessorTest, ReadOnlyViewsDoNotRequestReadback) {
+  static_assert(!internal::allows_transfer<const int>(BufferAccess::WriteOnly));
+  static_assert(!internal::allows_transfer<const int>(BufferAccess::ReadWrite));
+  static_assert(internal::buffer_access<const read_write_mmap<int>&> ==
+                BufferAccess::ReadWrite);
   std::array<std::array<int, 4>, 2> buffers{};
   mmap<const int> first(buffers[0]);
   auto last = read_only_mmaps<int, 2>(buffers).slice<1, 1>();

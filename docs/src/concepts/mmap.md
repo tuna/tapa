@@ -67,6 +67,9 @@ For named untagged `mmap` and `mmaps` arguments the runtime transfers data
 both ways for writable elements and only to the device for const elements.
 The element type of the actual buffer determines this default, even when
 the kernel parameter adds `const`.
+If the host buffer itself has `const` elements, only `read_only` and
+`placeholder` wrappers can be passed to `tapa::invoke`. The other
+directions would write results back into read-only storage.
 
 A buffer may be empty, as an empty `std::vector` is for a run over no
 elements. Every flow accepts it: on hardware and in SLASH simulation the

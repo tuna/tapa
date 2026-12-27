@@ -510,6 +510,8 @@ Used in the top-level `tapa::invoke()` call to express direction hints. The kern
 
 Wrappers may be temporary expressions or named mutable or const variables.
 Each form passes the same buffer addresses, element counts, and direction hints.
+The `write_only` and `read_write` wrappers need writable elements for
+readback. A `const` wrapper around writable elements is fine.
 
 | Wrapper | Direction |
 |---------|-----------|

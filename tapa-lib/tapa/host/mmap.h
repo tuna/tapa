@@ -32,6 +32,21 @@ namespace internal {
 
 struct memory_crossing;
 
+// The runtime gets a const void* even for buffers it will write back.
+template <typename T>
+constexpr bool allows_transfer(BufferAccess mode) {
+  return !std::is_const_v<T> || mode == BufferAccess::ReadOnly ||
+         mode == BufferAccess::PlaceHolder;
+}
+
+template <typename T, BufferAccess Mode>
+constexpr BufferAccess checked_transfer() {
+  static_assert(allows_transfer<T>(Mode),
+                "mmap readback requires writable elements, use read_only_mmap "
+                "or placeholder_mmap for const data");
+  return Mode;
+}
+
 // A wrapped byte count would describe a different allocation to the device.
 template <typename T>
 size_t byte_count(uint64_t count) {
@@ -324,7 +339,8 @@ hmap<T, chan_count, chan_size>::hmap(const mmap<T>& mem) : mmap<T>(mem) {
    public:                                                          \
     using mmap<T>::mmap;                                            \
     tag##_mmap(const mmap<T>& base) : mmap<T>(base) {}              \
-    static constexpr auto access_mode = BufferAccess::mode;         \
+    static constexpr BufferAccess access_mode =                     \
+        internal::checked_transfer<T, BufferAccess::mode>();        \
     template <uint64_t N>                                           \
     auto vectorized() const {                                       \
       return reinterpret<internal::mmap_vector<T, N>>();            \
@@ -339,7 +355,8 @@ hmap<T, chan_count, chan_size>::hmap(const mmap<T>& mem) : mmap<T>(mem) {
    public:                                                          \
     using mmaps<T, S>::mmaps;                                       \
     tag##_mmaps(mmaps<T, S> base) : mmaps<T, S>(std::move(base)) {} \
-    static constexpr auto access_mode = BufferAccess::mode;         \
+    static constexpr BufferAccess access_mode =                     \
+        internal::checked_transfer<T, BufferAccess::mode>();        \
     template <uint64_t Offset, uint64_t Count>                      \
     tag##_mmaps<T, Count> slice() const {                           \
       return mmaps<T, S>::template slice<Offset, Count>();          \
