@@ -152,6 +152,24 @@ impl MemoryBindings {
         Ok(Self { bindings })
     }
 
+    /// Preserve input order when the source already indexes unique endpoints.
+    /// Equal positions keep the index order by kernel and port.
+    pub fn from_index<T: Copy + Ord>(entries: BTreeMap<(&str, &str), (T, MemoryBank)>) -> Self {
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        entries.sort_unstable_by_key(|(key, (position, _))| (*position, *key));
+        let bindings = entries
+            .into_iter()
+            .map(|((kernel, port), (_, bank))| MemoryBinding {
+                endpoint: MemoryEndpoint {
+                    kernel: kernel.into(),
+                    port: port.into(),
+                },
+                bank,
+            })
+            .collect();
+        Self { bindings }
+    }
+
     /// Iterate over all bindings in their first-occurrence order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &MemoryBinding> {
         self.bindings.iter()

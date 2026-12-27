@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use tapa_ir::port::is_ascii_identifier;
-use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint};
+use tapa_ir::{MemoryBank, MemoryBindings, MemoryEndpoint};
 
 use crate::SlashPlatform;
 
@@ -101,67 +101,50 @@ pub(crate) fn rewrite_vitis_sp<'a>(
 
 /// Both config formats allow repeated bindings to the same bank. Report
 /// conflicts against the original line, keeping first-occurrence order.
-#[derive(Default)]
-struct ParsedBindings<'a> {
-    bindings: Vec<MemoryBinding>,
-    sources: BTreeMap<(&'a str, &'a str), (usize, MemoryBank)>,
-}
+/// One SLASH source line can list multiple arguments through a shared port.
+type ParsedBindings<'a> = BTreeMap<(&'a str, &'a str), ((usize, usize), MemoryBank)>;
 
-impl<'a> ParsedBindings<'a> {
-    fn add(
-        &mut self,
-        line: usize,
-        kernel: &'a str,
-        port: &'a str,
-        target: &str,
-    ) -> Result<(), ConnectivityParseError> {
-        if target.contains("]:") {
-            return Err(ConnectivityParseError::MalformedBinding {
-                line,
-                value: format!("{kernel}.{port}:{target}"),
-            });
-        }
-        let key = (kernel.trim(), port.trim());
-        if !is_ascii_identifier(key.0) || !is_port_name(key.1) {
-            return Err(ConnectivityParseError::MalformedEndpoint {
-                line,
-                endpoint: format!("{kernel}.{port}").trim().into(),
-            });
-        }
-        let endpoint = || MemoryEndpoint {
-            kernel: key.0.into(),
-            port: key.1.into(),
-        };
-        let target = target.trim();
-        let bank = target
-            .parse()
-            .map_err(|_| ConnectivityParseError::UnknownTarget {
-                line,
-                target: target.into(),
-            })?;
-        let (first_line, first_bank) = *self.sources.entry(key).or_insert_with(|| {
-            self.bindings.push(MemoryBinding {
-                endpoint: endpoint(),
-                bank,
-            });
-            (line, bank)
+fn bind<'a>(
+    bindings: &mut ParsedBindings<'a>,
+    position @ (line, _): (usize, usize),
+    kernel: &'a str,
+    port: &'a str,
+    target: &str,
+) -> Result<(), ConnectivityParseError> {
+    if target.contains("]:") {
+        return Err(ConnectivityParseError::MalformedBinding {
+            line,
+            value: format!("{kernel}.{port}:{target}"),
         });
-        if bank == first_bank {
-            Ok(())
-        } else {
-            Err(ConnectivityParseError::ConflictingBinding {
-                line,
-                endpoint: endpoint(),
-                first_line,
-                first_bank,
-                second_bank: bank,
-            })
-        }
     }
-
-    fn finish(self) -> MemoryBindings {
-        MemoryBindings::try_from_bindings(self.bindings)
-            .expect("parser deduplicates memory endpoints")
+    let key = (kernel.trim(), port.trim());
+    if !is_ascii_identifier(key.0) || !is_port_name(key.1) {
+        return Err(ConnectivityParseError::MalformedEndpoint {
+            line,
+            endpoint: format!("{kernel}.{port}").trim().into(),
+        });
+    }
+    let target = target.trim();
+    let bank = target
+        .parse()
+        .map_err(|_| ConnectivityParseError::UnknownTarget {
+            line,
+            target: target.into(),
+        })?;
+    let ((first_line, _), first_bank) = *bindings.entry(key).or_insert((position, bank));
+    if bank == first_bank {
+        Ok(())
+    } else {
+        Err(ConnectivityParseError::ConflictingBinding {
+            line,
+            endpoint: MemoryEndpoint {
+                kernel: key.0.into(),
+                port: key.1.into(),
+            },
+            first_line,
+            first_bank,
+            second_bank: bank,
+        })
     }
 }
 
@@ -171,10 +154,10 @@ pub fn parse_vitis_config(input: &str) -> Result<MemoryBindings, ConnectivityPar
     let mut in_connectivity = false;
     for (line, _, text) in scan_ini(input) {
         if let Some((kernel, port, target)) = sp_endpoint(text, line, &mut in_connectivity)? {
-            bindings.add(line, kernel, port, target)?;
+            bind(&mut bindings, (line, 0), kernel, port, target)?;
         }
     }
-    Ok(bindings.finish())
+    Ok(MemoryBindings::from_index(bindings))
 }
 
 /// The kernel, port and target of a Vitis `sp` line, before validation.
@@ -333,13 +316,12 @@ fn slash_bindings(
                 Some(format!("{kind}[{index}]"))
             })
             .ok_or_else(|| format!("unsupported SLASH memory `{target}`"))?;
-        for port in logical {
-            bindings
-                .add(line, top, port, &bank)
+        for (argument, port) in logical.iter().enumerate() {
+            bind(&mut bindings, (line, argument), top, port, &bank)
                 .map_err(|error| error.to_string())?;
         }
     }
-    let bindings = bindings.finish();
+    let bindings = MemoryBindings::from_index(bindings);
     for binding in bindings.iter() {
         let available = match binding.bank {
             MemoryBank::Hbm { index } => index < platform.hbm_ports,
@@ -503,14 +485,14 @@ mod tests {
         .expect("valid SLASH config");
         assert!(prepared.ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
         let mut ports = slash_ports();
-        ports.get_mut("m_axi_a").unwrap().push("b".into());
+        ports.get_mut("m_axi_a").unwrap().insert(0, "b".into());
         let (bindings, _) = parse_slash_config(&prepared, "VecAdd", &ports, service(), None)
             .expect("typed port resolves");
-        assert_eq!(bindings.get("VecAdd", "b"), bindings.get("VecAdd", "a"));
-        assert_eq!(
-            bindings.get("VecAdd", "a"),
-            Some(MemoryBank::Hbm { index: 0 })
-        );
+        let bank = MemoryBank::Hbm { index: 0 };
+        assert!(bindings
+            .iter()
+            .map(|b| (b.endpoint.port.as_str(), b.bank))
+            .eq([("b", bank), ("a", bank)]));
     }
 
     #[test]
