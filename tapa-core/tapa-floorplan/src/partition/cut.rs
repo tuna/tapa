@@ -8,17 +8,15 @@
 use crate::device::model::{Boundary, Coor, Device};
 use crate::graph::FloorGraph;
 
-/// A clean bipartition of the current candidate regions.
+/// A clean bipartition of the supplied regions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cut {
     /// Cut label, e.g. `y=0` (row boundary) or `x=1` (column boundary).
     pub name: String,
-    /// Regions on the down/left side.
-    pub lhs: Vec<Coor>,
-    /// Regions on the up/right side.
-    pub rhs: Vec<Coor>,
-    /// Allowed crossing width: the sum of the per-cell-pair
-    /// effective border capacities along the shared border.
+    /// Bottom or left half-plane, unrestricted along the cut. Partition the
+    /// supplied regions by `region.is_inside(&cut.lower)` to recover both sides.
+    pub lower: Coor,
+    /// Total usable wire capacity of the shared borders.
     pub capacity: u64,
 }
 
@@ -97,35 +95,34 @@ fn reachable_loads(limit: usize, widths: impl Iterator<Item = u32>) -> impl Fn(u
 }
 
 pub(super) fn find_cuts(borders: &[Boundary], regions: &[Coor]) -> Vec<Cut> {
-    let contains = |side: &[Coor], (x, y)| {
-        let cell = Coor::slot(x, y);
-        side.iter().any(|region| cell.is_inside(region))
-    };
+    let covered = |(x, y)| regions.iter().any(|r| Coor::slot(x, y).is_inside(r));
     let mut cuts = Vec::new();
-    let mut along = |axis: char, span: fn(&Coor) -> (u32, u32)| {
-        let end = regions.iter().map(|r| span(r).1).max().unwrap_or(0);
-        for line in 0..end {
-            let (lhs, rhs): (Vec<_>, Vec<_>) =
-                regions.iter().copied().partition(|r| span(r).1 <= line);
-            if rhs.iter().any(|r| span(r).0 <= line) {
-                continue;
-            }
-            let capacity = borders
-                .iter()
-                .filter(|b| b.has_fabric && contains(&lhs, b.a) && contains(&rhs, b.b))
-                .try_fold(0_u64, |sum, b| sum.checked_add(b.capacity?));
-            if let Some(capacity) = capacity {
-                cuts.push(Cut {
-                    name: format!("{axis}={line}"),
-                    lhs,
-                    rhs,
-                    capacity,
-                });
-            }
+    let mut add = |axis, line, lower: Coor| {
+        // A clean cut leaves both corners of each region on the same side.
+        let below = |(x, y)| Coor::slot(x, y).is_inside(&lower);
+        let split = |r: &Coor| below((r.dl_x, r.dl_y)) && !r.is_inside(&lower);
+        if regions.iter().any(split) {
+            return;
+        }
+        let capacity = borders
+            .iter()
+            .filter(|b| b.has_fabric && below(b.a) && !below(b.b))
+            .filter(|b| covered(b.a) && covered(b.b))
+            .try_fold(0_u64, |sum, b| sum.checked_add(b.capacity?));
+        if let Some(capacity) = capacity {
+            cuts.push(Cut {
+                name: format!("{axis}={line}"),
+                lower,
+                capacity,
+            });
         }
     };
-    along('y', |r| (r.dl_y, r.ur_y));
-    along('x', |r| (r.dl_x, r.ur_x));
+    for y in 0..regions.iter().map(|r| r.ur_y).max().unwrap_or(0) {
+        add('y', y, Coor::span(0, 0, u32::MAX, y));
+    }
+    for x in 0..regions.iter().map(|r| r.ur_x).max().unwrap_or(0) {
+        add('x', x, Coor::span(0, 0, x, u32::MAX));
+    }
     cuts
 }
 
@@ -164,21 +161,23 @@ mod tests {
     fn u280_has_two_row_cuts_and_one_column_cut() {
         let device = select_device("u280", None).expect("u280");
         let cuts = find_all_slot_cuts(device);
-        let names: Vec<&str> = cuts.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["y=0", "y=1", "x=0"], "u280 grid is 2x3");
-
-        let row = cuts.iter().find(|c| c.name == "y=0").unwrap();
-        assert_eq!(row.capacity, 11758);
-        assert_eq!(row.lhs.len(), 2, "row 0");
-        assert_eq!(row.rhs.len(), 4, "rows 1 and 2");
-
-        let row = cuts.iter().find(|c| c.name == "y=1").unwrap();
-        assert_eq!(row.capacity, 13141);
-
-        let col = cuts.iter().find(|c| c.name == "x=0").unwrap();
-        assert_eq!(col.capacity, 84672);
-        assert_eq!(col.lhs.len(), 3, "column 0");
-        assert_eq!(col.rhs.len(), 3, "column 1");
+        let sides = cuts.iter().map(|cut| {
+            let below = device
+                .slots
+                .iter()
+                .filter(|s| s.coor().is_inside(&cut.lower))
+                .count();
+            let above = device.slots.len() - below;
+            (cut.name.as_str(), cut.capacity, below, above)
+        });
+        assert_eq!(
+            sides.collect::<Vec<_>>(),
+            [
+                ("y=0", 11758, 2, 4),
+                ("y=1", 13141, 4, 2),
+                ("x=0", 84672, 3, 3),
+            ]
+        );
     }
 
     #[test]

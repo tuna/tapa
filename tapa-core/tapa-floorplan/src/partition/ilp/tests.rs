@@ -230,8 +230,7 @@ fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
     let domains = vec![vec![bottom, top]; graph.vertices.len()];
     let cut = Cut {
         name: "y=0".to_string(),
-        lhs: vec![bottom],
-        rhs: vec![top],
+        lower: Coor::span(0, 0, u32::MAX, 0),
         capacity: 34,
     };
     let lp = model_for_domains(graph, &two_slot_golden_device(), domains, &[cut]).lp;

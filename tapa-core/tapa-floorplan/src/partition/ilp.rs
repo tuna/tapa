@@ -650,7 +650,7 @@ impl FloorplanModel {
                     let to = endpoint(edge.dst, b, edge.width - edge.forward_width);
                     if a != b {
                         for (cut, row) in &mut wires {
-                            if cut.lhs.contains(a) != cut.lhs.contains(b) {
+                            if a.is_inside(&cut.lower) != b.is_inside(&cut.lower) {
                                 row.push(f64::from(edge.width), var);
                             }
                         }
