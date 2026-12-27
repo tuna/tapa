@@ -1752,7 +1752,12 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
 /// when its direction and resolved physical width match the leaf bus.
 #[test]
 fn generated_axi_rejects_conflicting_upper_ports() {
-    for declaration in ["input [127:0]", "output [63:0]", "output [4294967295:0]"] {
+    for declaration in [
+        "input [127:0]",
+        "output [63:0]",
+        "output [4294967295:0]",
+        "output [$bits(longint)-1:0]",
+    ] {
         let child = reader_module(128);
         let mut state = direct_axi_state_with(96, &child);
         add_top_pin(&mut state, &format!("{declaration} m_axi_mem_WDATA"));

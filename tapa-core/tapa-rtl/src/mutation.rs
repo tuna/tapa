@@ -80,7 +80,7 @@ impl Declarations<'_> {
         if let Some(i) = position.signal.filter(|_| reuse) {
             let signal = &module.inner.signals[i];
             if (signal.kind == SignalKind::Wire || signal.width.is_some())
-                && module.widths_conflict(port.width.as_ref(), signal.width.as_ref())
+                && module.same_width(port.width.as_ref(), signal.width.as_ref()) != Some(true)
             {
                 return Err(module.conflict(signal, &port));
             }
@@ -94,7 +94,7 @@ impl Declarations<'_> {
             }
             let existing = &module.inner.ports[i];
             if existing.direction != port.direction
-                || module.widths_conflict(existing.width.as_ref(), port.width.as_ref())
+                || module.same_width(existing.width.as_ref(), port.width.as_ref()) != Some(true)
             {
                 return Err(module.conflict(existing, &port));
             }
@@ -127,7 +127,7 @@ impl Declarations<'_> {
         // when emission folds the two declarations into one.
         if let Some(i) = position.port.filter(|_| reuse) {
             let port = &module.inner.ports[i];
-            if module.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
+            if module.same_width(port.width.as_ref(), signal.width.as_ref()) == Some(false) {
                 return Err(module.conflict(port, &signal));
             }
         }
@@ -140,7 +140,7 @@ impl Declarations<'_> {
                 return Err(BuilderError::DuplicateSignal(signal.name));
             }
             if existing.kind != signal.kind
-                || module.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
+                || module.same_width(existing.width.as_ref(), signal.width.as_ref()) == Some(false)
             {
                 return Err(module.conflict(existing, &signal));
             }
@@ -220,13 +220,14 @@ impl MutableModule {
         }
     }
 
-    // Opaque HLS bounds are retained. Only a proven difference is a conflict.
-    fn widths_conflict(&self, left: Option<&Width>, right: Option<&Width>) -> bool {
+    // A generated port must match the retained physical declaration.
+    // Internal wires keep an opaque HLS range unless it provably conflicts.
+    fn same_width(&self, left: Option<&Width>, right: Option<&Width>) -> Option<bool> {
+        if left == right {
+            return Some(true);
+        }
         let widths = crate::port::Widths::new(&self.inner.parameters);
-        widths
-            .resolve(left)
-            .zip(widths.resolve(right))
-            .is_some_and(|(l, r)| l != r)
+        Some(widths.resolve(left)? == widths.resolve(right)?)
     }
 
     fn conflict(&self, existing: &impl ToString, required: &impl ToString) -> BuilderError {

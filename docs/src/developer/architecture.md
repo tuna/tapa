@@ -486,7 +486,10 @@ Child controllers, memory bridges, FIFOs, rings and AXI wiring share one
 declaration index per parent. A separate index covers the local FSM.
 Each records the first port and first storage declaration for a Verilog
 identifier, including escaped spellings. A fresh declaration must be unique
-in its namespace. A request for an existing wire or port checks compatibility.
+in its namespace. To reuse a port, its direction and width must match.
+The range must be identical or resolve to the same bit count. A separate
+wire or explicit storage range must also agree. For internal wires only
+a proven difference in width prevents reuse.
 Use `MutableModule::declarations()` to add ports, signals, instances
 and logic. Its exclusive borrow keeps names stable. `require_wire`
 returns the optional synthesis attribute for editing after the width
