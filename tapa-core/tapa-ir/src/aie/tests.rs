@@ -1014,6 +1014,41 @@ fn mover_channels_match_the_generated_pl_ports() {
 }
 
 #[test]
+fn a_generated_mover_does_not_claim_a_private_pl_fifo() {
+    let local = "Scale_0_mem_read_addr";
+    let mut tasks = memory_tasks();
+    tasks["Push"] = leaf(&[stream("ostream", "out", 32)], "hls");
+    tasks["Pop"] = leaf(&[stream("istream", "in", 32)], "hls");
+    let top = &mut tasks["Top"];
+    top["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(scalar(&format!("tapa_mover_{local}")));
+    top["tasks"]["Push"] = json!([{"position": 1, "args": {"out": arg(local, "ostream")}}]);
+    top["tasks"]["Pop"] = json!([{"position": 2, "args": {"in": arg(local, "istream")}}]);
+    top["fifos"][local] = fifo(2, ("Push", 0), ("Pop", 0));
+    let graph = graph(tasks);
+    graph.validate().expect("independent channels");
+
+    let (partition, projected) = AiePartition::split(&graph, TopFrames::Gmio).unwrap();
+    let plan = partition.unwrap().host_tasks(&graph).unwrap();
+    let [_, HostTask::Aie { memories, .. }, push, pop] = plan.as_slice() else {
+        panic!("unexpected plan: {plan:?}");
+    };
+    let private = HostTask::Pl {
+        streams: vec![None],
+    };
+    assert_eq!([push, pop], [&private; 2]);
+    let name = memories[0].read_requests.as_deref().unwrap();
+    let projected = projected.unwrap();
+    projected.validate().expect("projected graph");
+    let top = &projected.tasks["Top"];
+    assert_eq!(top.fifos[local].depth, Some(2));
+    assert_eq!(top.fifos[name].depth, None);
+    assert_eq!(top.tasks["Reads"][0].args["requests"].name(), Some(name));
+}
+
+#[test]
 fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
     let graph = graph(memory_tasks());
     let mut partition = partition_of(&graph);

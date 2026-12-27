@@ -23,8 +23,8 @@ use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
-    array_channel, rtl_array_name, rtl_identifier, sanitize_identifier_name, ArgCategory,
-    IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
+    array_channel, private_prefix, rtl_array_name, rtl_identifier, sanitize_identifier_name,
+    ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
@@ -480,6 +480,7 @@ impl AiePartition {
             top_frames,
             path: String::new(),
             source: String::new(),
+            mover_conflicts: Vec::new(),
             kernels,
             streams: Vec::new(),
         };
@@ -505,6 +506,21 @@ impl AiePartition {
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
+        // A generated memory PLIO must never claim a private FIFO of the
+        // top. Reserve all source and ADF names before moving those PLIOs.
+        if !builder.mover_conflicts.is_empty() {
+            let reserved = top
+                .fifos
+                .keys()
+                .chain(top.ports.iter().map(|port| &port.name))
+                .chain(partition.streams.iter().map(|s| &s.name));
+            let prefix = private_prefix("tapa_mover_", reserved);
+            for index in builder.mover_conflicts {
+                let stream = &mut partition.streams[index];
+                stream.name.insert_str(0, &prefix);
+                stream.fifo.clone_from(&stream.name);
+            }
+        }
         partition.assign_locations(source)?;
         if check_widths {
             partition.assign_plio_widths(source, &expanded, &builder.declarations)?;
@@ -1700,6 +1716,8 @@ struct Builder<'g> {
     // prefix ends, so even a deep hierarchy needs one copy of its names.
     path: String,
     source: String,
+    // Generated memory channels that would bind an existing local FIFO.
+    mover_conflicts: Vec<usize>,
     kernels: Vec<(AieKernel, Option<String>)>,
     streams: Vec<(AieStream, Option<String>)>,
 }
@@ -1819,6 +1837,11 @@ impl<'g> Builder<'g> {
             let name = [self.path.as_str(), "_", channel].concat();
             let words = pl.width / u32::BITS;
             let kind = AieStreamKind::plio(pl.cat.is_output_stream(), words);
+            if self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
+                && self.declarations.exact(&graph.top, &name).is_none()
+            {
+                self.mover_conflicts.push(self.streams.len());
+            }
             Ok::<_, AieError>(self.push_stream(name.clone(), name, words, None, kind))
         };
         // A `tapa::burst` request is two `int64_t` values. On the shared
