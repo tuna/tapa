@@ -283,8 +283,8 @@ pub fn instrument_task(
         let reset_n = distributed
             .as_ref()
             .map(DistributedControlPlan::fabric_reset_n);
-        cleanup::cleanup_hls_artifacts(module, reset_n)?;
-        Some(if wires.top {
+        cleanup::cleanup_hls_artifacts(module);
+        let mut pins = if wires.top {
             let find = |key: &str| interfaces.declarations.port(name, key);
             module
                 .inner
@@ -293,7 +293,9 @@ pub fn instrument_task(
             module.declarations()
         } else {
             frames::thread_views(interfaces, module, name, source, views)?
-        })
+        };
+        cleanup::drive_reset(&mut pins, reset_n)?;
+        Some(pins)
     } else {
         None
     };

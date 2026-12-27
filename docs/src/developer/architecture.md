@@ -443,8 +443,11 @@ declaration index per parent. A separate index covers the local FSM.
 Each records the first port and first storage declaration for a Verilog
 identifier, including escaped spellings. A fresh declaration must be unique
 in its namespace. A request for an existing wire or port checks compatibility.
-The index lives only for the exclusive borrow of the module. Edits between
-batches are visible immediately. In both ANSI and body port declarations,
+Use `MutableModule::declarations()` to add ports, signals, instances
+and logic. Its exclusive borrow keeps names stable. `require_wire`
+returns the optional synthesis attribute for editing after the width
+and storage checks pass. Rename or remove declarations between batches.
+The next index sees those changes. In both ANSI and body port declarations,
 `MutableModule::from_parsed` retains inline output storage declared with
 `reg`, `logic`, `var logic` or `var` with an implicit type. ANSI inputs
 keep `logic` and `var logic` qualifiers and default values. Separate

@@ -16,17 +16,10 @@ use crate::port::{Direction, Port, Width};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
-/// A mutable view of a `VerilogModule` that tracks additions and
-/// body text modifications.
-///
-/// Ports and signals are mutated in place on `inner` (mirroring how
-/// `cleanup_hls_artifacts`/`demote_*` already operate). Only append-only
-/// fragments with no parsed original — instances, assigns, and always
-/// blocks — are tracked separately.
+/// A parsed interface, editable body and generated logic.
 #[derive(Clone)]
 pub struct MutableModule {
-    /// The parsed module; its `ports`/`signals`/`parameters` are mutated
-    /// in place as the upper-task instrumentation adds/removes them.
+    /// Parsed declarations. Use `declarations` to check and append new ones.
     pub inner: VerilogModule,
     /// Raw body text between port declarations and `endmodule`.
     pub body_text: String,
@@ -66,49 +59,112 @@ impl Declarations<'_> {
         (self.module, self.names.entry(key).or_default())
     }
 
-    /// Declare a fresh port, rejecting duplicate interface entries.
+    /// Add a port, rejecting duplicates.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let (module, pos) = self.entry(&port.name);
-        module.declare_port(port, pos, false)
+        self.declare_port(port, false)
     }
 
-    /// Declare a fresh wire or register, rejecting duplicate storage.
-    pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
-        let (module, pos) = self.entry(&signal.name);
-        module.declare_signal(signal, pos, false).map(drop)
-    }
-
-    /// Require a compatible port in the current interface.
+    /// Reuse an existing port when its direction and known width agree.
     pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let (module, pos) = self.entry(&port.name);
-        module.declare_port(port, pos, true)
+        self.declare_port(port, true)
     }
 
-    /// Require a compatible wire in the current interface.
-    pub fn require_wire(&mut self, name: impl Into<String>, bits: u32) -> Result<(), BuilderError> {
+    fn declare_port(&mut self, port: Port, reuse: bool) -> Result<(), BuilderError> {
+        let (module, position) = self.entry(&port.name);
+        // An unbounded reg can mark an output's storage without specifying
+        // a separate range. A wire or an explicit range fixes a width.
+        if let Some(i) = position.signal.filter(|_| reuse) {
+            let signal = &module.inner.signals[i];
+            if (signal.kind == SignalKind::Wire || signal.width.is_some())
+                && module.widths_conflict(port.width.as_ref(), signal.width.as_ref())
+            {
+                return Err(module.conflict(signal, &port));
+            }
+        }
+        if port.name.is_empty() {
+            return Err(BuilderError::EmptyName);
+        }
+        if let Some(i) = position.port {
+            if !reuse {
+                return Err(BuilderError::DuplicatePort(port.name));
+            }
+            let existing = &module.inner.ports[i];
+            if existing.direction != port.direction
+                || module.widths_conflict(existing.width.as_ref(), port.width.as_ref())
+            {
+                return Err(module.conflict(existing, &port));
+            }
+            return Ok(());
+        }
+        position.port = Some(module.inner.ports.len());
+        module.inner.ports.push(port);
+        Ok(())
+    }
+
+    /// Add a signal, rejecting duplicates.
+    pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
+        self.declare_signal(signal, false).map(drop)
+    }
+
+    /// Declare a compatible wire and borrow its synthesis attribute.
+    /// The name stays fixed until the declaration batch ends.
+    pub fn require_wire(
+        &mut self,
+        name: impl Into<String>,
+        bits: u32,
+    ) -> Result<&mut Option<String>, BuilderError> {
         let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
-        let (module, pos) = self.entry(&signal.name);
-        module.declare_signal(signal, pos, true).map(drop)
+        Ok(&mut self.declare_signal(signal, true)?.attribute)
     }
 
-    /// Drive a net without ending the declaration batch.
-    pub fn drive(&mut self, name: impl Into<String>, value: Expr) {
-        self.module.drive(name, value);
+    fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
+        let (module, position) = self.entry(&signal.name);
+        // A port can provide the net directly. Its width is authoritative
+        // when emission folds the two declarations into one.
+        if let Some(i) = position.port.filter(|_| reuse) {
+            let port = &module.inner.ports[i];
+            if module.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
+                return Err(module.conflict(port, &signal));
+            }
+        }
+        if signal.name.is_empty() {
+            return Err(BuilderError::EmptyName);
+        }
+        if let Some(index) = position.signal {
+            let existing = &module.inner.signals[index];
+            if !reuse {
+                return Err(BuilderError::DuplicateSignal(signal.name));
+            }
+            if existing.kind != signal.kind
+                || module.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
+            {
+                return Err(module.conflict(existing, &signal));
+            }
+            return Ok(&mut module.inner.signals[index]);
+        }
+        module.inner.signal_syntax.remove(identifier(&signal.name));
+        position.signal = Some(module.inner.signals.len());
+        Ok(module.inner.signals.push_mut(signal))
     }
 
-    /// Append an instance without ending the declaration batch.
+    /// Add a module instance to the body.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
-        self.module.add_instance(instance);
+        self.module.added_instances.push(instance);
     }
 
-    /// Append a continuous assignment without ending the declaration batch.
+    /// Add a continuous assign to the body.
     pub fn add_assign(&mut self, assign: ContinuousAssign) {
-        self.module.add_assign(assign);
+        self.module.added_assigns.push(assign);
     }
 
-    /// Append a clocked block without ending the declaration batch.
+    /// Drive a complete named signal with a continuous assignment.
+    pub fn drive(&mut self, name: impl Into<String>, value: Expr) {
+        self.add_assign(ContinuousAssign::new(Expr::ident(name), value));
+    }
+
+    /// Add an always block to the body.
     pub fn add_always(&mut self, always: AlwaysBlock) {
-        self.module.add_always(always);
+        self.module.added_always.push(always);
     }
 }
 
@@ -139,15 +195,6 @@ impl MutableModule {
         }
     }
 
-    fn positions(&self, name: &str) -> Positions {
-        let name = identifier(name);
-        let VerilogModule { ports, signals, .. } = &self.inner;
-        Positions {
-            port: ports.iter().position(|p| identifier(&p.name) == name),
-            signal: signals.iter().position(|s| identifier(&s.name) == name),
-        }
-    }
-
     /// Index the current declarations once for a batch of ports and wires.
     pub fn declarations(&mut self) -> Declarations<'_> {
         let VerilogModule { ports, signals, .. } = &self.inner;
@@ -165,105 +212,6 @@ impl MutableModule {
         }
     }
 
-    /// Add a port, rejecting duplicates.
-    pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let mut pos = self.positions(&port.name);
-        self.declare_port(port, &mut pos, false)
-    }
-
-    /// Reuse an existing port when its direction and known width agree.
-    pub fn require_port(&mut self, port: Port) -> Result<(), BuilderError> {
-        let mut pos = self.positions(&port.name);
-        self.declare_port(port, &mut pos, true)
-    }
-
-    fn declare_port(
-        &mut self,
-        port: Port,
-        position: &mut Positions,
-        reuse: bool,
-    ) -> Result<(), BuilderError> {
-        // An unbounded reg can mark an output's storage without specifying
-        // a separate range. A wire or an explicit range fixes a width.
-        if let Some(i) = position.signal.filter(|_| reuse) {
-            let signal = &self.inner.signals[i];
-            if (signal.kind == SignalKind::Wire || signal.width.is_some())
-                && self.widths_conflict(port.width.as_ref(), signal.width.as_ref())
-            {
-                return Err(self.conflict(signal, &port));
-            }
-        }
-        if port.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
-        if let Some(i) = position.port {
-            if !reuse {
-                return Err(BuilderError::DuplicatePort(port.name));
-            }
-            let existing = &self.inner.ports[i];
-            if existing.direction != port.direction
-                || self.widths_conflict(existing.width.as_ref(), port.width.as_ref())
-            {
-                return Err(self.conflict(existing, &port));
-            }
-            return Ok(());
-        }
-        position.port = Some(self.inner.ports.len());
-        self.inner.ports.push(port);
-        Ok(())
-    }
-
-    /// Add a signal, rejecting duplicates.
-    pub fn add_signal(&mut self, signal: Signal) -> Result<(), BuilderError> {
-        let mut pos = self.positions(&signal.name);
-        self.declare_signal(signal, &mut pos, false).map(drop)
-    }
-
-    /// Reuse a compatible wire and allow the caller to set synthesis attributes.
-    pub fn require_wire(
-        &mut self,
-        name: impl Into<String>,
-        bits: u32,
-    ) -> Result<&mut Signal, BuilderError> {
-        let signal = Signal::new(name, SignalKind::Wire, Width::bits(bits));
-        let mut pos = self.positions(&signal.name);
-        self.declare_signal(signal, &mut pos, true)
-    }
-
-    fn declare_signal(
-        &mut self,
-        signal: Signal,
-        position: &mut Positions,
-        reuse: bool,
-    ) -> Result<&mut Signal, BuilderError> {
-        // A port can provide the net directly. Its width is authoritative
-        // when emission folds the two declarations into one.
-        if let Some(i) = position.port.filter(|_| reuse) {
-            let port = &self.inner.ports[i];
-            if self.widths_conflict(port.width.as_ref(), signal.width.as_ref()) {
-                return Err(self.conflict(port, &signal));
-            }
-        }
-        if signal.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
-        if let Some(index) = position.signal {
-            let existing = &self.inner.signals[index];
-            if !reuse {
-                return Err(BuilderError::DuplicateSignal(signal.name));
-            }
-            if existing.kind != signal.kind
-                || self.widths_conflict(existing.width.as_ref(), signal.width.as_ref())
-            {
-                return Err(self.conflict(existing, &signal));
-            }
-            return Ok(&mut self.inner.signals[index]);
-        }
-        self.inner.signal_syntax.remove(identifier(&signal.name));
-        position.signal = Some(self.inner.signals.len());
-        Ok(self.inner.signals.push_mut(signal))
-    }
-
     // Opaque HLS bounds are retained. Only a proven difference is a conflict.
     fn widths_conflict(&self, left: Option<&Width>, right: Option<&Width>) -> bool {
         let bits = |width| Width::resolve(width, &self.inner.parameters);
@@ -276,26 +224,6 @@ impl MutableModule {
             existing: existing.to_string(),
             required: required.to_string(),
         }
-    }
-
-    /// Add a module instance to the body.
-    pub fn add_instance(&mut self, instance: ModuleInstance) {
-        self.added_instances.push(instance);
-    }
-
-    /// Add a continuous assign to the body.
-    pub fn add_assign(&mut self, assign: ContinuousAssign) {
-        self.added_assigns.push(assign);
-    }
-
-    /// Drive a complete named signal with a continuous assignment.
-    pub fn drive(&mut self, name: impl Into<String>, value: Expr) {
-        self.add_assign(ContinuousAssign::new(Expr::ident(name), value));
-    }
-
-    /// Add an always block to the body.
-    pub fn add_always(&mut self, always: AlwaysBlock) {
-        self.added_always.push(always);
     }
 
     /// Mark a port for removal by name.
@@ -446,29 +374,32 @@ mod tests {
         );
         let port = |name| Port::new(name, Direction::Input, None);
         let reg = |name| Signal::new(name, Reg, None);
-        assert!(matches!(mm.add_port(port("ap_clk")), Err(DuplicatePort(_))));
+        let mut pins = mm.declarations();
         assert!(matches!(
-            mm.add_signal(reg("ap_done")),
-            Err(DuplicateSignal(_))
-        ));
-        assert!(matches!(mm.add_port(port("")), Err(EmptyName)));
-
-        // A fresh port and its storage can coexist. An escaped spelling
-        // of either must still find the first declaration in the batch.
-        let mut batch = mm.declarations();
-        assert!(matches!(batch.add_signal(reg("")), Err(EmptyName)));
-        batch.add_port(port("flag")).unwrap();
-        batch.add_signal(reg(r"\flag ")).unwrap();
-        assert!(matches!(
-            batch.add_port(port(r"\flag")),
+            pins.add_port(port("ap_clk")),
             Err(DuplicatePort(_))
         ));
         assert!(matches!(
-            batch.add_signal(reg("flag")),
+            pins.add_signal(reg("ap_done")),
             Err(DuplicateSignal(_))
         ));
-        batch.require_port(port("flag")).unwrap();
-        batch.require_wire("flag", 1).unwrap_err();
+        assert!(matches!(pins.add_port(port("")), Err(EmptyName)));
+
+        // A fresh port and its storage can coexist. An escaped spelling
+        // of either must still find the first declaration in the batch.
+        assert!(matches!(pins.add_signal(reg("")), Err(EmptyName)));
+        pins.add_port(port("flag")).unwrap();
+        pins.add_signal(reg(r"\flag ")).unwrap();
+        assert!(matches!(
+            pins.add_port(port(r"\flag")),
+            Err(DuplicatePort(_))
+        ));
+        assert!(matches!(
+            pins.add_signal(reg("flag")),
+            Err(DuplicateSignal(_))
+        ));
+        pins.require_port(port("flag")).unwrap();
+        pins.require_wire("flag", 1).unwrap_err();
     }
 
     #[test]
@@ -477,21 +408,22 @@ mod tests {
                       wire [W-1:0] addr; wire [2*W-1:0] opaque; reg busy; endmodule";
         let mut mm = mutable(source);
         let before = mm.emit().unwrap();
-        mm.require_port(Port::new("flag", Direction::Input, None))
+        let mut pins = mm.declarations();
+        pins.require_port(Port::new("flag", Direction::Input, None))
             .unwrap();
-        mm.require_port(Port::new("data", Direction::Output, Width::bits(32)))
+        pins.require_port(Port::new("data", Direction::Output, Width::bits(32)))
             .unwrap();
-        mm.require_wire("addr", 32).unwrap();
-        mm.require_wire("opaque", 64).unwrap();
-        mm.require_port(Port::new(r"\data ", Direction::Output, Width::bits(32)))
+        pins.require_wire("addr", 32).unwrap();
+        pins.require_wire("opaque", 64).unwrap();
+        pins.require_port(Port::new(r"\data ", Direction::Output, Width::bits(32)))
             .unwrap();
-        mm.require_wire(r"\addr", 32).unwrap();
+        pins.require_wire(r"\addr", 32).unwrap();
         for conflict in [
-            mm.require_wire("addr", 64).unwrap_err(),
-            mm.require_wire("busy", 1).unwrap_err(),
-            mm.require_wire("data", 1).unwrap_err(),
-            mm.require_wire(r"\data", 1).unwrap_err(),
-            mm.require_port(Port::new("addr", Direction::Input, None))
+            pins.require_wire("addr", 64).unwrap_err(),
+            pins.require_wire("busy", 1).unwrap_err(),
+            pins.require_wire("data", 1).unwrap_err(),
+            pins.require_wire(r"\data", 1).unwrap_err(),
+            pins.require_port(Port::new("addr", Direction::Input, None))
                 .unwrap_err(),
         ] {
             assert!(matches!(
@@ -506,7 +438,7 @@ mod tests {
         let mut batch = mm.declarations();
         batch.require_wire("fifo", 32).unwrap();
         batch.require_wire("fifo", 32).unwrap();
-        mm.require_wire("fifo", 32).unwrap().name = "old".to_owned();
+        mm.inner.signals.last_mut().unwrap().name = "old".to_owned();
         let mut batch = mm.declarations();
         batch.require_wire("fifo", 16).unwrap();
         let conflict = batch.require_wire("fifo", 32).unwrap_err();
@@ -514,8 +446,9 @@ mod tests {
             conflict,
             BuilderError::ConflictingDeclaration { .. }
         ));
-        single.require_wire("old", 32).unwrap();
-        single.require_wire("fifo", 16).unwrap();
+        let mut pins = single.declarations();
+        pins.require_wire("old", 32).unwrap();
+        pins.require_wire("fifo", 16).unwrap();
         assert_eq!(mm.emit().unwrap(), single.emit().unwrap());
 
         // A failed port or wire does not reserve the next index. A later
@@ -721,7 +654,12 @@ assign o = {sum, mem[0]};
 endmodule"#;
         let module = VerilogModule::parse(source).unwrap();
         let mut edit = MutableModule::from_parsed(module.clone());
-        let lo = edit.require_wire("lo", 4).unwrap();
+        let lo = edit
+            .inner
+            .signals
+            .iter_mut()
+            .find(|s| s.name == "lo")
+            .unwrap();
         lo.width = Width::bits(8);
         lo.attribute = Some("max_fanout = 4".into());
         let rtl = edit.emit().unwrap();
@@ -829,7 +767,8 @@ wire signed [3:0] debug = sum;"#
             format!("module First(input i, output o);\nwire tmp;\n{body}endmodule\n{tail}");
         let mut mm = mutable(&source);
         assert_eq!(mm.body_text, format!("\n{body}"));
-        mm.add_assign(ContinuousAssign::new(Expr::ident("tmp"), Expr::ident("i")));
+        mm.declarations()
+            .add_assign(ContinuousAssign::new(Expr::ident("tmp"), Expr::ident("i")));
         let emitted = mm.emit().unwrap();
 
         let (first, _) = emitted
@@ -856,9 +795,10 @@ wire signed [3:0] debug = sum;"#
     fn emit_folds_added_output_reg_port_declarations() {
         let module = VerilogModule::parse("module Generated();\nendmodule").unwrap();
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_port(Port::new("child_ap_start", Direction::Output, None))
+        let mut pins = mm.declarations();
+        pins.add_port(Port::new("child_ap_start", Direction::Output, None))
             .unwrap();
-        mm.add_signal(Signal::new("child_ap_start", Reg, None))
+        pins.add_signal(Signal::new("child_ap_start", Reg, None))
             .unwrap();
         let emitted = mm.emit().unwrap();
         assert!(
@@ -979,9 +919,10 @@ endmodule
 ";
         let module = VerilogModule::parse(source).expect("parse");
         let mut mm = MutableModule::from_parsed(module);
-        mm.add_signal(Signal::new("\\out.q", Reg, None))
+        let mut pins = mm.declarations();
+        pins.add_signal(Signal::new("\\out.q", Reg, None))
             .expect("port-shadowing reg");
-        mm.add_instance(
+        pins.add_instance(
             ModuleInstance::new("Child", "\\child[0]")
                 .with_ports(vec![PortArg::new("\\in[0]", Expr::ident("\\w[1]"))]),
         );
@@ -1014,12 +955,15 @@ endmodule
         let source =
             "module parent #(parameter COUNT=2) (input clk, output q); wire data; endmodule";
         let mut module = mutable(source);
-        module.add_signal(Signal::new("q", Reg, None)).unwrap();
-        module.add_instance(ModuleInstance::new("Child", "child"));
+        let mut pins = module.declarations();
+        pins.add_signal(Signal::new("q", Reg, None)).unwrap();
+        pins.add_instance(ModuleInstance::new("Child", "child"));
         module.emit().expect("an output can own its backing reg");
         for name in ["clk", "q", "COUNT", "data", "child"] {
             let mut duplicate = module.clone();
-            duplicate.add_instance(ModuleInstance::new("Child", format!("\\{name}")));
+            duplicate
+                .declarations()
+                .add_instance(ModuleInstance::new("Child", format!("\\{name}")));
             let error = duplicate.emit().unwrap_err();
             assert!(
                 matches!(&error, BuilderError::ConflictingInstance { name: found, .. } if found == name),

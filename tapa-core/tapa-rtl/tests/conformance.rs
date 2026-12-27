@@ -84,17 +84,16 @@ fn leaf_edits_survive_emission_with_and_without_hls_cleanup() {
                 .body_text
                 .contains("assign istream_peek_read = 1'b0;"));
         }
-        module
-            .add_port(Port::new("new_port", Direction::Output, None))
+        let mut pins = module.declarations();
+        pins.add_port(Port::new("new_port", Direction::Output, None))
             .unwrap();
-        module
-            .add_signal(Signal::new("new_wire", SignalKind::Wire, None))
+        pins.add_signal(Signal::new("new_wire", SignalKind::Wire, None))
             .unwrap();
-        module.add_instance(
+        pins.add_instance(
             ModuleInstance::new("sub_mod", "sub_inst")
                 .with_ports(vec![PortArg::signal("clk", "ap_clk")]),
         );
-        module.drive("new_wire", Expr::ident("ap_clk"));
+        pins.drive("new_wire", Expr::ident("ap_clk"));
         let edited = round_trip(&module);
         assert!(edited.find_port("new_port").is_some());
         assert!(edited.signals.iter().any(|s| s.name == "new_wire"));
@@ -144,15 +143,14 @@ fn upper_header_declares_parameters_before_their_uses() {
         data_type: "".into(),
     });
     let addr = "s_axi_control_AWADDR";
-    module
-        .add_port(Port::new(
-            addr,
-            Direction::Input,
-            Some(Width::new(&format!("{name}-1"), "0")),
-        ))
-        .unwrap();
-    module
-        .add_port(Port::new("extra_out", Direction::Output, None))
+    let mut pins = module.declarations();
+    pins.add_port(Port::new(
+        addr,
+        Direction::Input,
+        Some(Width::new(&format!("{name}-1"), "0")),
+    ))
+    .unwrap();
+    pins.add_port(Port::new("extra_out", Direction::Output, None))
         .unwrap();
     let edited = round_trip(&module);
     let rtl = edited.source();

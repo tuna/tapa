@@ -71,8 +71,9 @@ pub fn add_m_axi_ports_with_id_width(
     addr_width: u32,
     id_width: u32,
 ) -> Result<(), BuilderError> {
+    let mut pins = module.declarations();
     build_m_axi_ports(name, data_width, addr_width, id_width)
-        .try_for_each(|port| module.require_port(port))
+        .try_for_each(|port| pins.require_port(port))
 }
 
 /// The caller supplies a resolved physical interface, including HLS aliases.

@@ -558,7 +558,7 @@ pub fn tapa_rtl::mutation::Declarations<'_>::add_signal(&mut self, tapa_rtl::sig
 pub fn tapa_rtl::mutation::Declarations<'_>::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::Declarations<'_>::has_port(&self, &str) -> bool
 pub fn tapa_rtl::mutation::Declarations<'_>::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
-pub fn tapa_rtl::mutation::Declarations<'_>::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<(), tapa_rtl::BuilderError>
+pub fn tapa_rtl::mutation::Declarations<'_>::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<&mut core::option::Option<alloc::string::String>, tapa_rtl::BuilderError>
 impl<'a> core::marker::Freeze for tapa_rtl::mutation::Declarations<'a>
 impl<'a> core::marker::Send for tapa_rtl::mutation::Declarations<'a>
 impl<'a> core::marker::Sync for tapa_rtl::mutation::Declarations<'a>
@@ -586,22 +586,14 @@ pub struct tapa_rtl::mutation::MutableModule
 pub tapa_rtl::mutation::MutableModule::body_text: alloc::string::String
 pub tapa_rtl::mutation::MutableModule::inner: tapa_rtl::module::VerilogModule
 impl tapa_rtl::mutation::MutableModule
-pub fn tapa_rtl::mutation::MutableModule::add_always(&mut self, tapa_rtl::builder::AlwaysBlock)
-pub fn tapa_rtl::mutation::MutableModule::add_assign(&mut self, tapa_rtl::builder::ContinuousAssign)
-pub fn tapa_rtl::mutation::MutableModule::add_instance(&mut self, tapa_rtl::builder::ModuleInstance)
-pub fn tapa_rtl::mutation::MutableModule::add_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
-pub fn tapa_rtl::mutation::MutableModule::add_signal(&mut self, tapa_rtl::signal::Signal) -> core::result::Result<(), tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::cleanup_hls_artifacts(&mut self)
 pub fn tapa_rtl::mutation::MutableModule::declarations(&mut self) -> tapa_rtl::mutation::Declarations<'_>
 pub fn tapa_rtl::mutation::MutableModule::demote_output_port_regs_to_wires(&mut self)
-pub fn tapa_rtl::mutation::MutableModule::drive(&mut self, impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr)
 pub fn tapa_rtl::mutation::MutableModule::emit(&self) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::emit_with_instance_attribute(&self, core::option::Option<&str>) -> core::result::Result<alloc::string::String, tapa_rtl::BuilderError>
 pub fn tapa_rtl::mutation::MutableModule::from_interface(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::from_parsed(tapa_rtl::module::VerilogModule) -> Self
 pub fn tapa_rtl::mutation::MutableModule::remove_port(&mut self, &str)
-pub fn tapa_rtl::mutation::MutableModule::require_port(&mut self, tapa_rtl::port::Port) -> core::result::Result<(), tapa_rtl::BuilderError>
-pub fn tapa_rtl::mutation::MutableModule::require_wire(&mut self, impl core::convert::Into<alloc::string::String>, u32) -> core::result::Result<&mut tapa_rtl::signal::Signal, tapa_rtl::BuilderError>
 impl core::clone::Clone for tapa_rtl::mutation::MutableModule
 pub fn tapa_rtl::mutation::MutableModule::clone(&self) -> tapa_rtl::mutation::MutableModule
 impl core::marker::Freeze for tapa_rtl::mutation::MutableModule
