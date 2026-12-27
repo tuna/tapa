@@ -115,8 +115,12 @@ Each replica takes its arguments from left to right, so passing the same
 sequence twice yields pairs (0, 1), (2, 3), and so on. A nonpositive
 repeat count consumes no positions.
 
-In C++17, `tapa::seq{5}` starts at 5. Use a compile-time integer start
-for synthesis. The position must fit in an `int` after each increment.
+In C++17, `tapa::seq{5}` starts at 5. Pass the sequence as an rvalue
+without `const` or `volatile`. For calls with replicas, `tapa analyze`
+rejects a counter it cannot identify or a start it cannot evaluate at
+compile time. The position must fit in an `int` after each increment,
+even when the child port is narrower.
+
 If several translation units define the same upper task, `tapa analyze`
 checks each emitted sequence value after conversion to the child port
 type. A disagreement reports the port and replica.

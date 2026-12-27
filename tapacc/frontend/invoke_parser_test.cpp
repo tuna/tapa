@@ -271,6 +271,26 @@ TEST(InvokeParser, SequencesAdvanceInBindingOrderAcrossInvokes) {
   }
 }
 
+TEST(InvokeParser, SequencesNeedKnownPositionsBeforeNarrowing) {
+  const auto run = Analyze("sequence_bounds", R"cpp(
+    void Work(unsigned char i) {}
+    void Top(int n) {
+      tapa::seq a{4}, b{17};
+      tapa::task()
+          .invoke<0, 0>(Work, tapa::seq{n})
+          .invoke<0, 2>(Work, tapa::seq{2147483646})
+          .invoke(Work, static_cast<tapa::seq&&>(n ? a : b))
+          .invoke(Work, tapa::seq{n})
+          .invoke(Work, a);
+    }
+  )cpp");
+  EXPECT_THAT(run.diags,
+              MessageSubstrings(
+                  "tapa::seq overflows after task port 'i' in replica 1",
+                  "cannot bind this tapa::seq", "cannot bind this tapa::seq",
+                  "cannot bind this tapa::seq"));
+}
+
 TEST(InvokeParser, NameOnlyInvokeNamesOneInstance) {
   // The name-only overload specializes as [Func, name_size] with an empty
   // Args pack; reading template arguments positionally would misread the

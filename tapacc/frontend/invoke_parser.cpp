@@ -84,6 +84,9 @@ constexpr InvokeArguments::Error kNoStream{
 constexpr InvokeArguments::Error kOpaqueStream{
     "cannot determine which stream this handle names; construct a channel "
     "directly in the parent task or select a known stream at compile time"};
+constexpr InvokeArguments::Error kInvalidSequence{
+    "cannot bind this tapa::seq. Use tapa::seq{} or std::move(next) "
+    "with a statically selected local counter and a constant start"};
 constexpr InvokeArguments::Error kUnbound{
     "cannot bind a %0 here; each invoke argument after the task must "
     "be a stream or mmap channel, a scalar naming a parent task "
@@ -91,10 +94,12 @@ constexpr InvokeArguments::Error kUnbound{
     /*show_expr_kind=*/true};
 
 // Passing a seq as an rvalue does not copy it. Follow std::move and local
-// references to the object whose pos the host increments. Preserve the
-// per-invoke zero start when there is no statically known initializer.
-std::pair<const clang::VarDecl*, int64_t> SequenceStart(
+// references to the object whose pos the host increments. A temporary
+// has no declaration. Every used sequence needs a known starting value.
+std::pair<const clang::VarDecl*, std::optional<int64_t>> SequenceStart(
     const clang::Expr* arg, const clang::FunctionDecl* caller) {
+  if (!arg) return {nullptr, 0};  // no replicas
+  if (arg->isLValue() || arg->getType().getCVRQualifiers()) return {};
   auto& ctx = caller->getASTContext();
   const clang::VarDecl* object = nullptr;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> seen;
@@ -241,6 +246,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* callee,
                                  Positions& positions, Names& names,
                                  Operands* operands) {
+  auto& ctx = caller->getASTContext();
   const unsigned arity = invoke->getNumArgs();
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
@@ -271,7 +277,6 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
           .getNonReferenceType()
           ->isArrayType()) {
     const auto* arg = invoke->getArg(first++)->IgnoreParenImpCasts();
-    auto& ctx = caller->getASTContext();
     const auto* array = ctx.getAsConstantArrayType(arg->getType());
     if (array && !arg->isValueDependent() && !arg->HasSideEffects(ctx)) {
       // The host constructs a C string. Model the array decay locally:
@@ -316,14 +321,17 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
       binding = ResolveBinding(arg, stream, caller, type, names);
       if (auto* named = std::get_if<Named>(&binding);
           named && (stream || IsMmapInterface(target)))
-        named->compatible =
-            CanBindChannel(caller->getASTContext(), kind, arg->getType(),
-                           target, type.getNonReferenceType());
+        named->compatible = CanBindChannel(ctx, kind, arg->getType(), target,
+                                           type.getNonReferenceType());
       continue;
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
+    if (!start) {
+      binding = &kInvalidSequence;
+      continue;
+    }
     auto& value = binding.emplace<Constant>(
-        Constant{ScalarType(caller->getASTContext(), type).Width(), {{start}}});
+        Constant{ScalarType(ctx, type).Width(), {{*start}}});
     if (object) uses[object].push_back(&value.sequences.front());
   }
   // Each replica binds ports left to right, so an object consumed by
@@ -511,8 +519,15 @@ void BindScalar(const clang::ASTContext& ctx, Instance& instance,
     }
     auto bits = value->LiteralBits();
     for (const auto& seq : value->sequences) {
-      const auto next = ScalarType(ctx, type).Convert(
-          llvm::APSInt::get(seq.first + instance.lane * seq.stride));
+      const auto position = seq.first + instance.lane * seq.stride;
+      if (position >= std::numeric_limits<int32_t>::max()) {
+        ErrorAt(ctx, loc,
+                "tapa::seq overflows after task port '%0' in replica %1")
+            << port << instance.lane;
+        return;
+      }
+      const auto next =
+          ScalarType(ctx, type).Convert(llvm::APSInt::get(position));
       if (bits && *bits != next) {
         ErrorAt(ctx, loc,
                 "shared invoke supplies different sequence values "
