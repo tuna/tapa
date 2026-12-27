@@ -66,6 +66,9 @@ work.zip
 └── tapa.json                # kernel interface and build metadata
 ```
 
+The ZIP contains regular files from the IP directory. Vivado must save
+`component.xml` as a regular file because the ZIP omits symbolic links.
+
 Each entry in `hls_data.json` identifies an argument by its index and names
 its registers in `impl/ip/component.xml`. If a scalar and a memory channel
 share a flattened name, the scalar gets a distinct label in both files.

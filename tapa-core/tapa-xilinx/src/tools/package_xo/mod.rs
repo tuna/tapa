@@ -156,10 +156,11 @@ fn run_vivado_packaging(
         std::fs::create_dir_all(parent)?;
         run(&output)?;
         let source = tmp.path().join("tmp_ip_dir");
-        if !source.join("component.xml").is_file() {
+        let component = source.join("component.xml");
+        if !component.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(XilinxError::XoRedaction(format!(
-                "pack_ip: Vivado returned success but {} is missing",
-                source.join("component.xml").display()
+                "pack_ip: Vivado returned success but {} is missing or is not a regular file",
+                component.display()
             )));
         }
         if output.exists() {
@@ -415,7 +416,7 @@ mod tests {
 
     #[test]
     fn slash_pack_saves_and_copies_ip_without_packaging_an_xo() {
-        struct SaveCoreRunner;
+        struct SaveCoreRunner(fn(&Utf8Path));
         impl ToolRunner for SaveCoreRunner {
             fn run(&self, inv: &ToolInvocation) -> Result<ToolOutput> {
                 let args = inv.local_args();
@@ -433,7 +434,7 @@ mod tests {
                 assert!(!tcl.contains("package_xo"));
                 let ip = inv.cwd.as_ref().expect("scratch cwd").join("tmp_ip_dir");
                 std::fs::create_dir_all(ip.join("hdl")).expect("IP hdl");
-                std::fs::write(ip.join("component.xml"), "<component/>").expect("component");
+                (self.0)(&ip.join("component.xml"));
                 std::fs::write(ip.join("hdl/k.v"), "module k; endmodule").expect("HDL");
                 Ok(ToolOutput::default())
             }
@@ -450,7 +451,17 @@ mod tests {
         assert!(error.to_string().contains("component.xml"));
         assert!(!output.exists());
 
-        let packaged = pack_ip(&SaveCoreRunner, &inputs).expect("package IP");
+        #[cfg(unix)]
+        {
+            // A symlink resolves here but the archive walk includes only regular files.
+            let linked = SaveCoreRunner(|path| {
+                std::os::unix::fs::symlink("../kernel.xml", path).unwrap();
+            });
+            let error = pack_ip(&linked, &inputs).unwrap_err();
+            assert!(error.to_string().contains("component.xml"));
+        }
+        let runner = SaveCoreRunner(|path| std::fs::write(path, "<component/>").unwrap());
+        let packaged = pack_ip(&runner, &inputs).expect("package IP");
 
         assert_eq!(packaged.path, output);
         assert_eq!(
