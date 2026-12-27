@@ -124,6 +124,15 @@ struct LinkFiles {
     error: fn(String) -> XilinxError,
 }
 
+// Keep the parent resolution used for relative work and download paths,
+// but replace the destination link itself, never the file it points to.
+fn link_destination(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    if path.is_relative() && path.is_symlink() {
+        return entry(&std::path::absolute(path)?).map(crate::util::utf8);
+    }
+    Ok(crate::util::absolutize(path))
+}
+
 fn entry(path: &Path) -> std::io::Result<PathBuf> {
     Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
         .join(path.file_name().unwrap_or_default()))

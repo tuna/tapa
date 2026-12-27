@@ -85,3 +85,6 @@ extern crate self as tapa_xilinx;
 #[cfg(test)]
 #[path = "../tests/common/kernel.rs"]
 mod fixtures;
+#[cfg(all(test, unix))]
+#[path = "../tests/common/relative.rs"]
+mod relative;

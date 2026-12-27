@@ -5,6 +5,9 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Once;
 
+#[path = "common/relative.rs"]
+mod relative;
+
 use camino::Utf8PathBuf;
 use tapa_xilinx::{RemoteConfig, SshSession, ToolInvocation, ToolRunner};
 
@@ -100,14 +103,7 @@ fn aiecompiler_receives_the_selected_platform_directory() {
     std::fs::write(platform.join("hw/board.xsa"), "hardware").unwrap();
     std::fs::write(root.join("platforms/unrelated"), "private").unwrap();
 
-    // Exercise a relative descriptor without changing the other tests' cwd.
-    let back: Utf8PathBuf = std::env::current_dir()
-        .unwrap()
-        .ancestors()
-        .skip(1)
-        .map(|_| "..")
-        .collect();
-    let xpfm = back.join(xpfm.strip_prefix("/").unwrap());
+    let xpfm = relative::from_cwd(&xpfm);
     let job = AieCompileJob::builder()
         .graph_dir(root.join("local work"))
         .target(AieTarget::Hw)

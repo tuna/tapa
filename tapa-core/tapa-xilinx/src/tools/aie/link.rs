@@ -73,7 +73,7 @@ pub fn archive_work_dir<'a>(
     }
     fs_err::create_dir_all(work)?;
     let (dir, staging) = files.scratch(work, &[graph, arguments, PACKAGED_XCLBIN])?;
-    products(&mut files, &crate::util::absolutize(output))?;
+    products(&mut files, &crate::tools::link_destination(output)?)?;
     Ok(staging.map_or(dir, |stage| crate::util::utf8(stage.keep())))
 }
 
@@ -91,7 +91,7 @@ pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     vitis::validate_vpp(&job.vpp, job.vivado_threads)?;
     // The tools run in the work directory, where a relative path would land.
     let work = crate::util::absolutize(&job.work_dir);
-    let output = crate::util::absolutize(&job.output_xclbin);
+    let output = crate::tools::link_destination(&job.output_xclbin)?;
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let libadf = files.input(&job.libadf, "AI Engine graph")?;
     let arguments = files.input(&job.arguments, "argument list")?;
@@ -264,6 +264,13 @@ mod tests {
         symlink(&unrelated, &job.output_xclbin).unwrap();
         link(&tools(None), &job).unwrap();
         assert!(!unrelated.exists());
+
+        fs_err::remove_file(&job.output_xclbin).unwrap();
+        fs_err::write(&unrelated, "previous").unwrap();
+        symlink(&unrelated, &job.output_xclbin).unwrap();
+        job.output_xclbin = crate::relative::from_cwd(&job.output_xclbin);
+        link(&tools(None), &job).unwrap();
+        assert_eq!(fs_err::read_to_string(unrelated).unwrap(), "previous");
         assert_eq!(
             fs_err::read_to_string(job.output_xclbin).unwrap(),
             "xclbinutil"

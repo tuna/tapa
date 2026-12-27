@@ -153,11 +153,11 @@ fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
     }
     validate_vpp(&job.vpp, job.vivado_threads)?;
     let mut job = job.clone();
+    job.output_xclbin = super::link_destination(&job.output_xclbin)?;
     for path in [
         &mut job.xo,
         &mut job.work_dir,
         &mut job.artifacts_dir,
-        &mut job.output_xclbin,
         &mut job.report_dir,
         &mut job.log_dir,
         &mut job.temp_dir,

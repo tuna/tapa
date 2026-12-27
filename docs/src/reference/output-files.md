@@ -154,7 +154,9 @@ work.out/
 ```
 
 Vitis links reject an xclbin or XSA destination that would remove an input
-or a symbolic link used to reach it.
+or a symbolic link used to reach it. If an unrelated symbolic link
+occupies an output path, the link command replaces that directory entry
+and leaves the target file intact. This also applies to relative paths.
 When an input occupies a generated configuration or timing path,
 `tapa link` stages those files separately. It keeps the timing hook,
 kernel clock and timing report together under `link/artifacts/`.
