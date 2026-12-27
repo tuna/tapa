@@ -237,6 +237,10 @@ wider request format, so codegen supplies a count of one for a bare
 address and zero-extends an explicit count. Zero still requests no
 elements. If a width is unresolved, the bridge uses the other FIFO’s
 format or 64 bits if both are unknown.
+The ring mover and bridge share a pin map with opposite directions.
+Each inactive input receives a zero of its physical width. Requests
+include the count field, write responses occupy eight bits and the
+ring's element FIFO adds one end marker bit. Outputs stay open.
 
 The bridge instantiates the same pipeline independently for reads and
 writes. Each side splits requests at 4 KB boundaries and

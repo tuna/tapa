@@ -143,17 +143,14 @@ fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
     [base, "_", channel_info(channel).fifo, "_", suffix].concat()
 }
 
-/// The bridge and its user have opposite FIFO port directions.
-fn fifo_portargs(
-    connect: impl Fn(AxiChannel, StreamPort) -> Expr + Copy,
-) -> impl Iterator<Item = PortArg> {
-    fifo_channels().flat_map(move |channel| {
-        stream_signals(
-            channel_info(channel).fifo,
-            stream_ports(channel.flows_to_memory()),
-        )
-        .map(move |(name, pin)| PortArg::new(name, connect(channel, pin)))
-    })
+/// The request includes any element count. Other payloads exclude
+/// the stream token's padding and end marker.
+pub const fn payload_width(channel: AxiChannel, data: u32, request: u32) -> u32 {
+    match channel {
+        ReadAddress | WriteAddress => request,
+        ReadData | WriteData => data,
+        WriteResponse => u8::BITS,
+    }
 }
 
 /// A routed or shared interface already has a private prefix. On a
@@ -321,14 +318,14 @@ impl Bridge {
         let mut enabled = EnabledAxiDirections::default();
         let mut channels = BTreeMap::new();
         for (channel, active) in present {
+            let payload = payload_width(channel, data_width, request_width);
             let width = match channel {
-                ReadAddress => read.unwrap_or(request_width),
-                WriteAddress => write.unwrap_or(request_width),
-                ReadData => data_width,
-                WriteData => data_width
+                ReadAddress => read.unwrap_or(payload),
+                WriteAddress => write.unwrap_or(payload),
+                WriteData => payload
                     .checked_add(token_padding(measured(channel), data_width))
                     .expect("validated data FIFO width"),
-                WriteResponse => u8::BITS,
+                ReadData | WriteResponse => payload,
             };
             channels.insert(channel, width);
             if READ.contains(&channel) {
@@ -345,24 +342,31 @@ impl Bridge {
         }
     }
 
-    pub(super) fn user_portargs<'a>(&'a self, base: &'a str) -> impl Iterator<Item = PortArg> + 'a {
-        fifo_portargs(move |channel, pin| {
-            if self.channels.contains_key(&channel) {
-                Expr::ident(signal_name(base, channel, pin.suffix))
-            } else if pin.direction == PortDir::Input {
-                Expr::lit("'d0")
-            } else {
-                Expr::lit("")
-            }
+    /// Pin directions are relative to the user. Tie off the user's
+    /// inputs on a ring mover and its outputs on the bridge.
+    pub(super) fn fifo_portargs<'a>(
+        &'a self,
+        base: &'a str,
+        input: PortDir,
+    ) -> impl Iterator<Item = PortArg> + 'a {
+        fifo_channels().flat_map(move |channel| {
+            stream_signals(
+                channel_info(channel).fifo,
+                stream_ports(channel.flows_to_memory()),
+            )
+            .map(move |(name, pin)| PortArg::new(name, self.connection(base, channel, pin, input)))
         })
     }
 
-    fn connection(&self, base: &str, channel: AxiChannel, pin: StreamPort) -> Expr {
+    fn connection(&self, base: &str, channel: AxiChannel, pin: StreamPort, input: PortDir) -> Expr {
         let Some(&width) = self.channels.get(&channel) else {
-            return super::idle_stream_pin(pin, PortDir::Output);
+            let request = self.request_width.max(AXI_ADDR_WIDTH);
+            let payload = payload_width(channel, self.data_width, request);
+            return super::fifos::idle_stream_pin(pin, input, payload);
         };
         let signal = Expr::ident(signal_name(base, channel, pin.suffix));
-        match (channel, pin.is_data) {
+        // Only data entering the bridge needs conversion.
+        match (channel, input == PortDir::Output && pin.is_data) {
             (WriteData, true) => super::bit_range(signal, self.data_width.saturating_sub(1), 0),
             (ReadAddress | WriteAddress, true) if width < self.request_width => {
                 // A bare address requests one element. Zero-extend an
@@ -449,9 +453,7 @@ impl Bridge {
             }
         }
 
-        ports.extend(fifo_portargs(|channel, pin| {
-            self.connection(bridge_base, channel, pin)
-        }));
+        ports.extend(self.fifo_portargs(bridge_base, PortDir::Output));
         module.add_instance(
             ModuleInstance::new("async_mmap", instance_name)
                 .with_params(params)
@@ -603,6 +605,7 @@ mod tests {
             "base",
             WriteData,
             stream_ports(true)[0],
+            PortDir::Output,
         );
         assert_eq!(expr.to_string(), "base_write_data__din[511:0]");
     }
@@ -740,6 +743,8 @@ mod tests {
             "BurstLenWidth(8)",
             "EnableReadChannel(1)",
             "EnableWriteChannel(0)",
+            ".write_addr_din(64'd0)",
+            ".write_data_din(512'd0)",
             "chan__m_axi",
             ".rst(bridge_reset)",
             ".m_axi_ARADDR(__tapa_axi_chan_child_ARADDR)",

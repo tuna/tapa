@@ -573,17 +573,6 @@ fn unused_peek(module: &ModulePorts<'_>, pin: &Port) -> PortArg {
     PortArg::new(&pin.name, Expr::lit(zero))
 }
 
-/// A missing endpoint drives zero and leaves its peer's outputs open.
-fn idle_stream_pin(pin: tapa_protocol::StreamPort, driver: tapa_protocol::PortDir) -> Expr {
-    if pin.direction != driver {
-        Expr::lit("")
-    } else if pin.is_data {
-        Expr::lit("'d0")
-    } else {
-        Expr::lit("1'b0")
-    }
-}
-
 /// The child's M-AXI interface through which its port `port` reaches
 /// memory, or channel `channel` of it for an upper task's hmap port
 /// (`rtl_state::child_memory_channels`): an `mmaps` region's port is an

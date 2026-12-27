@@ -20,7 +20,9 @@ use std::collections::BTreeMap;
 
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::Ring;
-use tapa_protocol::{AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START};
+use tapa_protocol::{
+    PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_IDLE, HANDSHAKE_RST, HANDSHAKE_START,
+};
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 use tapa_rtl::mutation::Declarations;
 
@@ -125,8 +127,10 @@ pub(super) fn instantiate_rings(
             mm.require_wire(&register.name, register.bits)?;
             ports.push(PortArg::signal(port, &register.name));
         }
-        ports.extend(stream_side("out", true, ring.input.then_some(stream)));
-        ports.extend(stream_side("in", false, (!ring.input).then_some(stream)));
+        for (prefix, writes) in [("out", true), ("in", false)] {
+            let active = (ring.input == writes).then_some(stream);
+            ports.extend(stream_side(prefix, writes, active, width + 1));
+        }
         // Only a local output ring counts its producer's releases. A PLIO
         // receives a separate frame count through `add_ring_count`.
         let (released, done) = if let (Some(drained), None) = (drained, &plio) {
@@ -141,7 +145,7 @@ pub(super) fn instantiate_rings(
         };
         ports.push(PortArg::new("released", released));
         ports.push(PortArg::new("drained", done));
-        ports.extend(interface.user_portargs(&bridge));
+        ports.extend(interface.fifo_portargs(&bridge, PortDir::Input));
         mm.add_instance(mover.with_params(ring_params(ring, width, plain)));
         if let (Some(drained), Some(_)) = (drained, &plio) {
             add_ring_count(mm, source, ring, &registers[1].name, drained, wires)?;
@@ -190,7 +194,7 @@ fn add_ring_count(
     ]);
     counter
         .ports
-        .extend(stream_side("count", false, Some(count)));
+        .extend(stream_side("count", false, Some(count), u32::BITS + 1));
     counter.ports.push(PortArg::signal("ended", drained));
     mm.add_instance(counter);
     Ok(())

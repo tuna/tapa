@@ -2750,7 +2750,8 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
         let [mut top, copy] = bound_tasks("copy", ports, args, 1);
         top.1["tasks"]["copy"][0]["name"] = child.into();
         top.1["fifos"]["out"] = json!({"produced_by": ["copy", 0]});
-        let source = module_src("top", &[HANDSHAKE, &format!("input wire [63:0] {pin}")]);
+        let scalars = format!("input wire [63:0] {pin}, out_ring_offset");
+        let source = module_src("top", &[HANDSHAKE, &scalars]);
         let graph = design("top", "xilinx-vitis", [top, copy]);
         let manifest = run_manifest(graph, &[&source, &leaf]);
         let rtl = rtl_file(&manifest, "top.v");
@@ -2766,6 +2767,9 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
             &format!(".read_addr_din({read})"),
             ") out_ring__m_axi (",
             ") out_ring_mmap (",
+            ".read_addr_din(96'd0)",
+            ".read_addr_full_n(1'd0)",
+            ".read_data_dout(32'd0)",
             &format!("copy {child} ("),
             &format!(") {storage} ("),
         ])

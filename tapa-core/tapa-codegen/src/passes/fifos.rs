@@ -60,16 +60,26 @@ fn stream_crossings<'a>(
     Ok(levels)
 }
 
+/// A missing endpoint drives zero and leaves its peer's outputs open.
+pub(super) fn idle_stream_pin(pin: StreamPort, driver: PortDir, width: u32) -> Expr {
+    if pin.direction == driver {
+        Expr::int_const(pin.width(width), 0)
+    } else {
+        Expr::lit("")
+    }
+}
+
 /// Connect a whole FIFO interface. An inactive ring mover ties its
 /// inputs low and leaves its outputs open.
 pub(super) fn stream_side<'a>(
     prefix: &'a str,
     writes: bool,
     stream: Option<&'a str>,
+    width: u32,
 ) -> impl Iterator<Item = PortArg> + 'a {
     stream_signals(prefix, stream_ports(writes)).map(move |(port, pin)| match stream {
         Some(base) => PortArg::signal(port, format!("{base}{}", pin.suffix)),
-        None => PortArg::new(port, super::idle_stream_pin(pin, PortDir::Input)),
+        None => PortArg::new(port, idle_stream_pin(pin, PortDir::Input, width)),
     })
 }
 
@@ -108,7 +118,8 @@ fn build_fifo_instance(
     };
     let stream = private.unwrap_or(&name);
     for (writes, enable) in [(false, "if_read_ce"), (true, "if_write_ce")] {
-        fifo.ports.extend(stream_side("if", writes, Some(stream)));
+        fifo.ports
+            .extend(stream_side("if", writes, Some(stream), width));
         fifo.ports.push(PortArg::new(enable, Expr::lit("1'b1")));
     }
     fifo

@@ -53,11 +53,12 @@ fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     let name = rtl_array_name(name);
     for channel in async_mmap::fifo_channels() {
         let info = crate::m_axi::channel_info(channel);
-        let token = |bits| stream_data_wire_width(bits).expect("checked async mmap port");
+        let bits = async_mmap::payload_width(channel, data_width, AXI_ADDR_WIDTH);
         let width = match channel {
-            AxiChannel::ReadAddress | AxiChannel::WriteAddress => AXI_ADDR_WIDTH,
-            AxiChannel::ReadData | AxiChannel::WriteData => token(data_width),
-            AxiChannel::WriteResponse => token(u8::BITS),
+            AxiChannel::ReadAddress | AxiChannel::WriteAddress => bits,
+            AxiChannel::ReadData | AxiChannel::WriteData | AxiChannel::WriteResponse => {
+                stream_data_wire_width(bits).expect("checked async mmap port")
+            }
         };
         add_stream_ports(
             ports,
