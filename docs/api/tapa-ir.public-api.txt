@@ -265,7 +265,7 @@ pub enum tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AiePortKind::Memory(tapa_ir::aie::AieMemoryPort)
 pub tapa_ir::aie::AiePortKind::Scalar
 pub tapa_ir::aie::AiePortKind::Scalar::ctype: alloc::string::String
-pub tapa_ir::aie::AiePortKind::Scalar::value: tapa_ir::aie::ScalarBinding
+pub tapa_ir::aie::AiePortKind::Scalar::value: tapa_ir::instance::ArgSource
 pub tapa_ir::aie::AiePortKind::Scalar::width: u32
 pub tapa_ir::aie::AiePortKind::Streams
 pub tapa_ir::aie::AiePortKind::Streams::frame: core::option::Option<u32>
@@ -467,50 +467,6 @@ impl<T> core::clone::CloneToUninit for tapa_ir::aie::RingPlio where T: core::clo
 pub unsafe fn tapa_ir::aie::RingPlio::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::RingPlio
 pub fn tapa_ir::aie::RingPlio::from(T) -> T
-pub enum tapa_ir::aie::ScalarBinding
-pub tapa_ir::aie::ScalarBinding::Constant(tapa_ir::instance::WireValue)
-pub tapa_ir::aie::ScalarBinding::Runtime(alloc::string::String)
-impl core::clone::Clone for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::clone(&self) -> tapa_ir::aie::ScalarBinding
-impl core::cmp::Eq for tapa_ir::aie::ScalarBinding
-impl core::cmp::PartialEq for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::eq(&self, &tapa_ir::aie::ScalarBinding) -> bool
-impl core::fmt::Debug for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::ScalarBinding
-impl core::marker::Freeze for tapa_ir::aie::ScalarBinding
-impl core::marker::Send for tapa_ir::aie::ScalarBinding
-impl core::marker::Sync for tapa_ir::aie::ScalarBinding
-impl core::marker::Unpin for tapa_ir::aie::ScalarBinding
-impl core::marker::UnsafeUnpin for tapa_ir::aie::ScalarBinding
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::ScalarBinding
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::ScalarBinding
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::ScalarBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::ScalarBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::ScalarBinding where U: core::convert::From<T>
-pub fn tapa_ir::aie::ScalarBinding::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::ScalarBinding where U: core::convert::Into<T>
-pub type tapa_ir::aie::ScalarBinding::Error = core::convert::Infallible
-pub fn tapa_ir::aie::ScalarBinding::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::ScalarBinding where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::ScalarBinding::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::ScalarBinding::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::ScalarBinding where T: core::clone::Clone
-pub type tapa_ir::aie::ScalarBinding::Owned = T
-pub fn tapa_ir::aie::ScalarBinding::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::ScalarBinding::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::ScalarBinding where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::ScalarBinding where T: ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::ScalarBinding where T: ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::ScalarBinding where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::ScalarBinding::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::from(T) -> T
 pub enum tapa_ir::aie::TopFrames
 pub tapa_ir::aie::TopFrames::Gmio
 pub tapa_ir::aie::TopFrames::Rings
@@ -3874,7 +3830,7 @@ pub enum tapa_ir::AiePortKind
 pub tapa_ir::AiePortKind::Memory(tapa_ir::aie::AieMemoryPort)
 pub tapa_ir::AiePortKind::Scalar
 pub tapa_ir::AiePortKind::Scalar::ctype: alloc::string::String
-pub tapa_ir::AiePortKind::Scalar::value: tapa_ir::aie::ScalarBinding
+pub tapa_ir::AiePortKind::Scalar::value: tapa_ir::instance::ArgSource
 pub tapa_ir::AiePortKind::Scalar::width: u32
 pub tapa_ir::AiePortKind::Streams
 pub tapa_ir::AiePortKind::Streams::frame: core::option::Option<u32>
@@ -4626,50 +4582,6 @@ pub unsafe fn tapa_ir::floorplan::RoutedChannel::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::RoutedChannel
 pub fn tapa_ir::floorplan::RoutedChannel::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::RoutedChannel where T: for<'de> serde_core::de::Deserialize<'de>
-pub enum tapa_ir::ScalarBinding
-pub tapa_ir::ScalarBinding::Constant(tapa_ir::instance::WireValue)
-pub tapa_ir::ScalarBinding::Runtime(alloc::string::String)
-impl core::clone::Clone for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::clone(&self) -> tapa_ir::aie::ScalarBinding
-impl core::cmp::Eq for tapa_ir::aie::ScalarBinding
-impl core::cmp::PartialEq for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::eq(&self, &tapa_ir::aie::ScalarBinding) -> bool
-impl core::fmt::Debug for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::ScalarBinding
-impl core::marker::Freeze for tapa_ir::aie::ScalarBinding
-impl core::marker::Send for tapa_ir::aie::ScalarBinding
-impl core::marker::Sync for tapa_ir::aie::ScalarBinding
-impl core::marker::Unpin for tapa_ir::aie::ScalarBinding
-impl core::marker::UnsafeUnpin for tapa_ir::aie::ScalarBinding
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::ScalarBinding
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::ScalarBinding
-impl<Q, K> equivalent::Equivalent<K> for tapa_ir::aie::ScalarBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::equivalent(&self, &K) -> bool
-impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::aie::ScalarBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::ScalarBinding where U: core::convert::From<T>
-pub fn tapa_ir::aie::ScalarBinding::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::ScalarBinding where U: core::convert::Into<T>
-pub type tapa_ir::aie::ScalarBinding::Error = core::convert::Infallible
-pub fn tapa_ir::aie::ScalarBinding::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::ScalarBinding where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::ScalarBinding::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::ScalarBinding::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::ScalarBinding where T: core::clone::Clone
-pub type tapa_ir::aie::ScalarBinding::Owned = T
-pub fn tapa_ir::aie::ScalarBinding::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::ScalarBinding::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::ScalarBinding where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::ScalarBinding where T: ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::ScalarBinding where T: ?core::marker::Sized
-pub fn tapa_ir::aie::ScalarBinding::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::ScalarBinding where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::ScalarBinding::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::ScalarBinding
-pub fn tapa_ir::aie::ScalarBinding::from(T) -> T
 pub enum tapa_ir::SynthTarget
 pub tapa_ir::SynthTarget::Aie
 pub tapa_ir::SynthTarget::Hls

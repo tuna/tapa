@@ -1015,8 +1015,11 @@ constructors and nets from the same ordered connections. The GMIO burst choice
 and simulator transfers use the same checked frame length.
 For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
-The runtime writes `rtp.txt` in the order the simulator entry point reads
-host arguments.
+The `value` of `AiePortKind::Scalar` keeps the argument resolved through
+the enclosing tasks. `ArgSource::Name` selects a top-level runtime
+parameter. `ArgSource::Literal` supplies the converted bits in the
+generated wrapper. The runtime writes `rtp.txt` in the order the
+simulator entry point reads host arguments.
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
 partition and the physical PL kernel. The compiler checks tile pins and

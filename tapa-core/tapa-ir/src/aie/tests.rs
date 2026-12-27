@@ -1,6 +1,7 @@
 use super::*;
 use crate::fixtures::{self, arg, fifo, ring_shapes, stream, typed_port};
 use crate::ArgCategory::{Istream, Mmap, Ostream, Scalar};
+use crate::WireValue;
 
 use serde_json::{json, Value};
 
@@ -292,7 +293,7 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
         AiePortKind::Scalar {
             ctype: "int".into(),
             width: 32,
-            value: ScalarBinding::Runtime("n".into())
+            value: ArgSource::Name("n".into())
         }
     );
     assert!(!partition.run_forever);
@@ -504,7 +505,7 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
         AiePortKind::Scalar {
             ctype: "int".into(),
             width: 32,
-            value: ScalarBinding::Constant(WireValue {
+            value: ArgSource::Literal(WireValue {
                 width: 32,
                 value: 2
             })

@@ -33,7 +33,7 @@ mod fixtures;
 pub use aie::{
     AieError, AieKernel, AieKernelPort, AieMemoryPort, AieMemoryReads, AieMemoryWrites,
     AiePartition, AiePortKind, AieStream, AieStreamKind, HostTask, MemoryCrossing, RingPlio,
-    ScalarBinding, TopFrames,
+    TopFrames,
 };
 pub use bindings::{FifoBindings, FifoEndpoint, PortBinding};
 pub use clock::ClockPeriod;

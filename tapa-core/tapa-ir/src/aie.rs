@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::Saturating;
 
 use self::package::AieTile;
-use crate::instance::{Arg, ArgSource, TaskInstance, WireValue};
+use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
     array_channel, rtl_array_name, rtl_identifier, sanitize_identifier_name, ArgCategory,
@@ -116,11 +116,11 @@ pub enum AiePortKind {
         /// `[[tapa::frame(N)]]` elements per frame.
         frame: Option<u32>,
     },
-    /// A scalar, read at run time or fixed at the invoke site.
+    /// A top argument supplied at run time or a literal fixed at the invoke site.
     Scalar {
         ctype: String,
         width: u32,
-        value: ScalarBinding,
+        value: ArgSource,
     },
     /// An `async_mmap` port, served from the PL over PLIO.
     Memory(AieMemoryPort),
@@ -252,16 +252,6 @@ impl MoverPort {
         }
         Ok(port)
     }
-}
-
-/// Where a scalar parameter's value comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScalarBinding {
-    /// The top task's scalar argument of this name, written by the host as
-    /// a runtime parameter.
-    Runtime(String),
-    /// An invoke-site constant, compiled into the kernel.
-    Constant(WireValue),
 }
 
 /// A stream between two kernels, or between a kernel and the PL.
@@ -2028,7 +2018,7 @@ impl<'g> Builder<'g> {
                     frame: port.frame,
                 }
             } else if port.cat.is_scalar() {
-                let Some(Binding::Scalar(value)) = bindings.get(port.name.as_str()) else {
+                let Some(&Binding::Scalar(value)) = bindings.get(port.name.as_str()) else {
                     return Err(AieError(format!(
                         "scalar port `{}` of the AI Engine task `{task_name}` is not bound to \
                          a top-task scalar or a constant",
@@ -2038,10 +2028,7 @@ impl<'g> Builder<'g> {
                 AiePortKind::Scalar {
                     ctype: port.ctype.clone(),
                     width: port.width,
-                    value: match value {
-                        ArgSource::Name(name) => ScalarBinding::Runtime(name.clone()),
-                        ArgSource::Literal(value) => ScalarBinding::Constant(*value),
-                    },
+                    value: value.clone(),
                 }
             } else if let (ArgCategory::AsyncMmap, Some(Binding::Memory(memory))) =
                 (port.cat, bindings.get(port.name.as_str()))

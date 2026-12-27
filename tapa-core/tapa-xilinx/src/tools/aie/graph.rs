@@ -16,7 +16,7 @@ use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::port::rtl_identifier;
 use tapa_ir::{
-    AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, RingPlio, ScalarBinding,
+    AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, ArgSource, RingPlio,
 };
 use tapa_protocol::PortDir::{self, Input, Output};
 
@@ -402,12 +402,12 @@ fn kernel_wrapper<'a>(kernel: &'a AieKernel, graph: &mut AdfGraph<'a>) -> Result
                 width,
                 value,
             } => match value {
-                ScalarBinding::Runtime(arg) => {
+                ArgSource::Name(arg) => {
                     let ty = rtp_type(ctype, *width)?;
                     let rtp = graph.scalar_name(&kernel.name, &name, arg)?;
                     invoke.push_str(params.parameter(rtp, Some(ty), &name));
                 }
-                ScalarBinding::Constant(value) => {
+                ArgSource::Literal(value) => {
                     let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
                 }
             },
@@ -719,7 +719,7 @@ mod tests {
                             AiePortKind::Scalar {
                                 ctype: "uint64_t".into(),
                                 width: 64,
-                                value: ScalarBinding::Runtime("n".into()),
+                                value: ArgSource::Name("n".into()),
                             },
                         ),
                         port(
@@ -727,7 +727,7 @@ mod tests {
                             AiePortKind::Scalar {
                                 ctype: "int".into(),
                                 width: 32,
-                                value: ScalarBinding::Constant(WireValue {
+                                value: ArgSource::Literal(WireValue {
                                     width: 32,
                                     value: 3,
                                 }),
@@ -996,7 +996,7 @@ mod tests {
             part.kernels[1].ports[2].kind = AiePortKind::Scalar {
                 ctype: "Gate".into(),
                 width,
-                value: ScalarBinding::Runtime("n".into()),
+                value: ArgSource::Name("n".into()),
             };
             render_with_control(&part, Some(SimMain::default()), false).files
         };
@@ -1200,7 +1200,7 @@ mod tests {
         let runtime = |arg: &str| AiePortKind::Scalar {
             ctype: "int".into(),
             width: 32,
-            value: ScalarBinding::Runtime(arg.into()),
+            value: ArgSource::Name(arg.into()),
         };
         let names = ["in", "out", "a", "a_0", "tapa_drain", "frames_out"];
         let (mut partition, mut options) = frame_pass();
