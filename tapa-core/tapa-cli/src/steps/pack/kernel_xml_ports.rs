@@ -22,11 +22,10 @@ type Bus<'a> = (&'a str, Option<u32>);
 /// an empty map means "take the ports at their declared fan-out".
 pub(super) fn build_kernel_xml_ports(
     target: Target,
-    task: &tapa_ir::Task,
+    ports: &[Port],
+    controls: &ControlNames<'_>,
     m_axi_bases: &BTreeMap<&str, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
-    let ports = &task.ports;
-    let controls = task.control_names();
     // XRT sees the linked XML without the source graph. All three names
     // of a ring can be ordinary arguments, even in the expected order.
     let users = (target == Target::XilinxVitis
@@ -38,7 +37,7 @@ pub(super) fn build_kernel_xml_ports(
             .flat_map(|p| p.kernel_arg_names(target))
             .collect::<BTreeSet<_>>()
     });
-    let (buses, overrides) = hmap_buses(ports, &controls, m_axi_bases);
+    let (buses, overrides) = hmap_buses(ports, controls, m_axi_bases);
     // Count live lanes only. A sparse hmap can declare u32::MAX channels.
     let live = overrides.iter().map(|r| r.len().max(1)).sum::<usize>();
     let mut out = Vec::with_capacity(live.max(ports.len()));
@@ -222,16 +221,14 @@ pub(super) fn ring_register_ports(
 mod tests {
     use super::*;
 
-    use crate::testutil::{port, top_task};
+    use crate::testutil::port;
 
     fn project(
         target: Target,
         ports: &[Port],
         bases: &BTreeMap<&str, Option<u32>>,
     ) -> Vec<KernelXmlPort> {
-        let mut top = top_task(tapa_ir::TaskLevel::Upper);
-        top.ports = ports.to_vec();
-        build_kernel_xml_ports(target, &top, bases)
+        build_kernel_xml_ports(target, ports, &ControlNames::of_ports(ports), bases)
     }
 
     #[test]

@@ -23,6 +23,7 @@ use tapa_xilinx::connectivity::parse_vitis_config;
 use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::{json, work as work_io};
+use crate::steps::pack::vitis_packaging::slash_bindings;
 use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, prepare_rtl_state, stage_rtl_tree};
 
 mod implementation;
@@ -71,34 +72,7 @@ fn read_connectivity(
         CliError::InvalidArg(format!("connectivity file `{file}` is not UTF-8: {error}"))
     })?;
     let bindings = if let Some((platform, work, design)) = slash {
-        let controls = design
-            .tasks
-            .get(top)
-            .map(tapa_ir::Task::control_names)
-            .unwrap_or_default();
-        let mut ports = interfaces
-            .iter()
-            .map(|interface| tapa_xilinx::KernelXmlPort {
-                name: interface.endpoint.top_port.clone(),
-                category: tapa_xilinx::PortCategory::MAxi,
-                width: interface.data_width,
-                port: controls.memory(&interface.endpoint.top_port).into_owned(),
-                ctype: String::new(),
-            })
-            .collect::<Vec<_>>();
-        let parse =
-            |ports: &[_]| tapa_xilinx::connectivity::parse_slash_config(text, top, ports, platform);
-        // Preserve direct names, including jobs without a published RTL tree.
-        // Vivado aliases come from the actual top declarations, never a suffix guess.
-        parse(&ports).or_else(|original| {
-            crate::steps::pack::vitis_packaging::project_master_aliases(
-                &work.join("rtl"),
-                design,
-                &mut ports,
-            )
-            .map_err(|_| original)?;
-            parse(&ports)
-        })
+        slash_bindings(text, platform, work, design, &interfaces)
     } else {
         parse_vitis_config(text).map_err(|error| error.to_string())
     }

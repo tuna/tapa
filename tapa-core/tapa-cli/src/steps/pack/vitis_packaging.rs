@@ -184,7 +184,8 @@ fn prepare_package_inputs(
     reports: Option<(&Path, &WorkState)>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let top_task = resolve_top_task(design)?;
-    let (module, mut kernel_ports) = project_rtl_ports(rtl_dir, design, top_task)?;
+    let (module, mut kernel_ports) =
+        project_rtl_ports(rtl_dir, design, &top_task.ports, &top_task.control_names())?;
     let rings = design.rings();
     if !rings.is_empty() {
         let slave = format!("{}_control_s_axi", design.top);
@@ -222,24 +223,45 @@ fn prepare_package_inputs(
     Ok((inputs, staged))
 }
 
-/// Resolve the packaged spelling of each direct SLASH memory without
-/// losing the logical (possibly indexed) name used by the planner.
-pub fn project_master_aliases(
-    rtl_dir: &Path,
+/// SLASH binds physical M-AXI names. Try the shell's direct names first,
+/// then Vivado's aliases from the published top RTL if available. Preserve
+/// logical names, including array indices, for the planner.
+pub fn slash_bindings(
+    text: &str,
+    platform: &tapa_xilinx::SlashPlatform,
+    work: &Path,
     design: &Design,
-    direct: &mut [KernelXmlPort],
-) -> Result<()> {
-    let top = resolve_top_task(design)?;
-    let (module, mut ports) = project_rtl_ports(rtl_dir, design, top)?;
-    let aliases = assign_master_aliases(&module, &mut ports);
-    let controls = top.control_names();
-    for port in direct {
-        let name = controls.memory(&port.name);
-        if let Some(&alias) = aliases.get(name.as_ref()) {
-            alias.clone_into(&mut port.port);
+    interfaces: &[tapa_codegen::rtl_state::DirectMmapInterface],
+) -> std::result::Result<tapa_ir::MemoryBindings, String> {
+    let top = design.tasks.get(&design.top);
+    let controls = top.map(tapa_ir::Task::control_names).unwrap_or_default();
+    let mut direct = interfaces
+        .iter()
+        .map(|interface| KernelXmlPort {
+            name: interface.endpoint.top_port.clone(),
+            category: PortCategory::MAxi,
+            width: interface.data_width,
+            port: controls.memory(&interface.endpoint.top_port).into_owned(),
+            ctype: String::new(),
+        })
+        .collect::<Vec<_>>();
+    let parse = |ports: &[_]| {
+        tapa_xilinx::connectivity::parse_slash_config(text, &design.top, ports, platform)
+    };
+    parse(&direct).or_else(|original| {
+        let (module, mut ports) = top
+            .and_then(|task| {
+                project_rtl_ports(&work.join("rtl"), design, &task.ports, &controls).ok()
+            })
+            .ok_or(original)?;
+        let aliases = assign_master_aliases(&module, &mut ports);
+        for port in &mut direct {
+            if let Some(&alias) = aliases.get(port.port.as_str()) {
+                alias.clone_into(&mut port.port);
+            }
         }
-    }
-    Ok(())
+        parse(&direct)
+    })
 }
 
 fn assign_master_aliases<'a>(
@@ -374,7 +396,8 @@ pub fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<D
 fn project_rtl_ports(
     rtl_dir: &Path,
     design: &Design,
-    task: &tapa_ir::Task,
+    ports: &[tapa_ir::Port],
+    controls: &tapa_ir::port::ControlNames<'_>,
 ) -> Result<(VerilogModule, Vec<KernelXmlPort>)> {
     let rtl_path = rtl_dir.join(format!("{}.v", design.top));
     let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
@@ -389,13 +412,12 @@ fn project_rtl_ports(
             rtl_path.display(),
         ))
     })?;
-    let streams = task
-        .ports
+    let streams = ports
         .iter()
         .filter(|p| p.ring.is_none() && p.cat.is_stream())
         .flat_map(|p| p.kernel_arg_names(design.target));
     let bases = master_widths(&module, &rtl_path, streams)?;
-    let ports = build_kernel_xml_ports(design.target, task, &bases);
+    let ports = build_kernel_xml_ports(design.target, ports, controls, &bases);
     Ok((module, ports))
 }
 
@@ -839,8 +861,9 @@ mod tests {
             port("m_axi_b", Istream, "int", 32),
         ];
         state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
+        let top = &state.graph.tasks["Top"];
         let (module, mut ports) =
-            project_rtl_ports(dir.path(), &state.graph, &state.graph.tasks["Top"]).unwrap();
+            project_rtl_ports(dir.path(), &state.graph, &top.ports, &top.control_names()).unwrap();
         let bases = master_widths(&module, &path, ["m_axi_b".into()]).unwrap();
         assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),
