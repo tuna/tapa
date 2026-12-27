@@ -230,7 +230,7 @@ pub(super) fn instantiate_fifos<'a>(
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let crossings = streams.crossings?;
-    if let Some(plan) = modules.floorplan.filter(|_| streams.top) {
+    if let Some(plan) = streams.floorplan {
         plan.check_stream_placements(&modules.graph.tasks[task_name], |name| {
             crossings.contains_key(name)
         })

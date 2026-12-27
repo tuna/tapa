@@ -15,7 +15,7 @@ mod s_axi;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tapa_ir::floorplan::Slot;
 use tapa_ir::port::rtl_array_name;
@@ -40,6 +40,7 @@ use crate::state::{Interfaces, ModulePorts};
 struct Streams<'a> {
     bindings: BTreeMap<&'a str, FifoBindings<'a>>,
     crossings: Result<BTreeMap<&'a str, u32>, CodegenError>,
+    floorplan: Option<&'a tapa_ir::FloorplanResult>,
     top: bool,
     axis: bool,
 }
@@ -58,10 +59,12 @@ fn plan_children<'a>(
         .fifo_bindings_with_views(graph, task_name, task, |b| {
             views(b.invocation.0, b.port_name)
         });
+    let floorplan = interfaces.floorplan.filter(|_| top);
     let streams = Streams {
+        floorplan,
         top,
         axis: crate::uses_axis(graph, task_name),
-        crossings: fifos::stream_crossings(&bindings, interfaces.floorplan.filter(|_| top)),
+        crossings: fifos::stream_crossings(&bindings, floorplan),
         bindings,
     };
     let mut instance_names = BTreeMap::new();
@@ -115,7 +118,7 @@ fn plan_children<'a>(
     let mut wires = wire_names(task, source, &instances, &streams, rings);
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
-    if !top || interfaces.floorplan.is_none() {
+    if streams.floorplan.is_none() {
         for (_, name) in task.fifo_conflicts() {
             if let Some(bundle) = wires.streams.get_mut(name) {
                 bundle.rename_storage = true;
@@ -158,35 +161,50 @@ fn wire_names(
         // Child bindings can introduce masters absent from the shell.
         .chain(task.arguments().filter_map(|(_, _, arg)| arg.name()))
         .map(rtl_array_name);
-    let fixed = source
-        .map(|s| s.module)
-        .into_iter()
-        .flat_map(VerilogModule::declared_names)
-        .chain(instances.iter().map(String::as_str));
-    let prefix = tapa_ir::port::private_prefix("__tapa_", declared.chain(fixed.map(Cow::Borrowed)));
+    let fixed = || {
+        source
+            .map(|s| s.module)
+            .into_iter()
+            .flat_map(VerilogModule::declared_names)
+            .chain(instances.iter().map(String::as_str))
+    };
+    let prefix =
+        tapa_ir::port::private_prefix("__tapa_", declared.chain(fixed().map(Cow::Borrowed)));
     let mut wires = WireNames {
         prefix,
         ..WireNames::default()
     };
-    // External frame storage normally keeps the same placement name as
-    // a local queue. Give a local instance priority over that spelling.
-    let local = |fifo: &FifoBindings<'_>| {
+    // Placed queues and frame views keep their storage names in either
+    // declaration order. A ring's element buffer has no placement key.
+    let is_ring = |fifo: &FifoBindings<'_>| fifo.port.is_some_and(|p| p.ring.is_some());
+    let fixed_storage = |name: &str, fifo: &FifoBindings<'_>| {
         fifo.definition.depth.is_some()
-            || streams.top && fifo.port.is_some_and(|p| p.ring.is_some())
+            || fifo.frame.is_some() && is_ring(fifo)
+            || streams
+                .floorplan
+                .is_some_and(|plan| plan.regions.contains_key(name))
     };
+    // Fixed declarations have first claim. Preserve the ring's usual
+    // name ahead of unplaced frame storage, regardless of key order.
     let storage = LazyCell::new(|| {
-        streams
-            .bindings
-            .iter()
-            .filter(|(_, f)| local(f))
-            .map(|(name, _)| format!("{}_fifo", rtl_array_name(name)))
-            .chain(instances.iter().cloned())
-            .collect::<HashSet<_>>()
+        let mut owners: HashMap<_, _> = fixed()
+            .filter_map(|n| Some((Cow::Borrowed(n.strip_suffix("_fifo")?), None)))
+            .collect();
+        for (&name, fifo) in &streams.bindings {
+            if fixed_storage(name, fifo) {
+                owners.insert(rtl_array_name(name), None);
+            } else if is_ring(fifo) {
+                owners.entry(rtl_array_name(name)).or_insert(Some(name));
+            }
+        }
+        owners
     });
-    let mut add = |name: &str, external_frame: bool, direct_port: bool| {
+    let mut add = |name: &str, movable: bool, direct_port: bool| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
-        let rename_storage =
-            external_frame && storage.contains(&format!("{}_fifo", rtl_array_name(name)));
+        let rename_storage = movable
+            && storage
+                .get(rtl_array_name(name).as_ref())
+                .is_some_and(|&owner| owner != Some(name));
         wires.streams.insert(
             name.to_owned(),
             PrivateStream {
@@ -197,13 +215,16 @@ fn wire_names(
         );
     };
     for (&name, fifo) in &streams.bindings {
-        if local(fifo) {
+        if fifo.definition.depth.is_some() {
             add(name, false, false);
         } else if streams.top {
+            let ring = is_ring(fifo);
             let direct = !streams.axis
+                && !ring
                 && source.is_some_and(|s| fifos::direct_port(s, name, fifo.definition));
-            if !direct || fifo.frame.is_some() {
-                add(name, fifo.frame.is_some(), direct);
+            let buffered = fifo.frame.is_some() || ring;
+            if !direct || buffered {
+                add(name, buffered && !fixed_storage(name, fifo), direct);
             }
         }
     }

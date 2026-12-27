@@ -138,6 +138,13 @@ impl<'a> OccupiedNames<'a> {
             let name = &vertex.name;
             declare(name, rtl_identifier(name), NameOwner::Vertex(vertex))?;
         }
+        // Clustering emits a storage alias in FIFO order for every
+        // placed queue or frame view. A plain port has only a logical
+        // key, even if a ring supplies an unplaced element buffer.
+        let mut storage = co_located
+            .iter()
+            .filter(|a| a.apart_from.is_none())
+            .peekable();
         for fifo in top.fifos.keys() {
             // Codegen rewrites only an array index. XDC needs the exact
             // resulting spelling to be a legal Verilog identifier.
@@ -148,8 +155,14 @@ impl<'a> OccupiedNames<'a> {
                     rtl,
                 });
             }
-            declare(fifo, rtl.into(), NameOwner::Stream(fifo))?;
+            let name = if storage.next_if(|a| a.name == *fifo).is_some() {
+                Cow::Owned(rtl)
+            } else {
+                Cow::Borrowed(fifo.as_str())
+            };
+            declare(fifo, name, NameOwner::Stream(fifo))?;
         }
+        debug_assert_eq!(storage.count(), 0, "storage aliases must follow FIFO order");
         for alias in co_located {
             let name = &alias.name;
             // A FIFO's own co-location alias belongs to its stream.
@@ -457,6 +470,37 @@ mod tests {
                 matches!(&error, GraphError::NameConflict { name: key, .. } if key == name),
                 "{error}"
             );
+        }
+    }
+
+    /// A frame view occupies a planned bank beside its producer. A
+    /// plain ring stream leaves the same name available to a child.
+    #[test]
+    fn only_placed_ring_storage_reserves_an_instance() {
+        use crate::graph::fixtures::{arg, task_graph, typed_port};
+        for cat in ["ostream", "oframes"] {
+            let mut ring = typed_port("ostream", "q", "int", 32);
+            ring["ring"] = 4.into();
+            let mut port = typed_port(cat, "out", "int", 32);
+            port["frame"] = 4.into();
+            let graph = task_graph(
+                "Top",
+                tapa_ir::Target::XilinxVitis,
+                serde_json::json!({
+                    "Top": {"level": "upper", "ports": [ring], "tasks": {
+                        "A": [{"name": "q_fifo", "args": {"out": arg("q", cat)}}]
+                    }, "fifos": {"q": {"produced_by": ["A", 0]}}},
+                    "A": {"level": "lower", "ports": [port]}
+                }),
+            );
+            let built = FloorGraph::build(&tapa_ir::flatten(&graph).unwrap());
+            if cat == "ostream" {
+                assert!(built.unwrap().index_of("q_fifo").is_some());
+            } else {
+                assert!(
+                    matches!(built, Err(GraphError::NameConflict { name, .. }) if name == "q_fifo")
+                );
+            }
         }
     }
 
