@@ -656,7 +656,7 @@ fn control_registers_follow_the_simulated_module() {
     let group = "localparam [7:0] ADDR_A_DATA_0=8'h24, ADDR_N_DATA_0=8'h10 + 12;";
     assert_eq!(load(top, other, group).unwrap(), 0x1c);
     for declaration in [
-        "localparam ADDR_N_0 = 8'h10 + displacement;",
+        "localparam _4 = 12, ADDR_N_0 = 8'h10 + _4;",
         "localparam [3:0] ADDR_N_0 = 8'h1c;",
         "localparam logic [7:0] ADDR_N_0 [0:1] = '{8'h1c,8'h20};",
         "localparam ADDR_N_DATA_0 = 8'h10;\n`ifdef ALT\nlocalparam ADDR_N_0 = 8'h1c;\n`endif",

@@ -370,7 +370,7 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
     fits(value, width, unsigned != base || ty == ["signed"])?;
     let value = match span.as_slice() {
         [] => value,
-        [op, rhs] => {
+        [op, rhs] if rhs.as_bytes().first()?.is_ascii_digit() => {
             let left = i32::try_from(value).ok()?;
             let right = digits(rhs).parse::<i32>().ok()?;
             let sum = match *op {

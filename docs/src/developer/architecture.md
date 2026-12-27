@@ -1143,7 +1143,9 @@ generate or a procedural block has its own scope. The reader checks the
 whole initializer and its storage. It accepts decimal defaults and
 hexadecimal literals, including a single hexadecimal literal plus or
 minus a decimal displacement within the nonnegative signed 32-bit
-range. For example, `8'h1_c` and `8'h10 + 12` both select byte 28.
+range. For example, `8'h1_c` and `8'h10 + 1_2` both select byte 28.
+A displacement such as `_12` names an identifier and leaves the
+address unresolved.
 
 A selected slave with an unresolved or conflicting low word fails
 before HLS alias recovery. The address is unresolved if a new declaration
