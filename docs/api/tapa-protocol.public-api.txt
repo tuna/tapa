@@ -66,7 +66,7 @@ pub fn tapa_protocol::verilog::PinWidth<'src>::from(T) -> T
 pub fn tapa_protocol::verilog::declaration_words(&str) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::PinWidth<'src>, core::option::Option<tapa_protocol::PortDir>)) -> std::collections::hash::map::HashMap<&'src str, tapa_protocol::verilog::ParameterDefault>
 pub fn tapa_protocol::verilog::modules(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
-pub fn tapa_protocol::verilog::port_bound(&str, impl core::ops::function::FnOnce(&str) -> core::option::Option<u32>) -> core::option::Option<u32>
+pub fn tapa_protocol::verilog::packed_width<'a>(impl core::iter::traits::iterator::Iterator<Item = &'a str>, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<u64>
 pub fn tapa_protocol::verilog::words(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub enum tapa_protocol::AxiWidth
 pub tapa_protocol::AxiWidth::Address

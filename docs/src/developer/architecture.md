@@ -512,14 +512,22 @@ default can establish a numeric RTL width only when the literal and its
 declared storage preserve the value. For example, `parameter [3:0] W=17`
 stores 1. Its spelling cannot establish a width of 17.
 
-The first packed dimension is editable. Signedness, other dimensions and
-initializers stay with inline net and register ports and standalone
-signals, including names grouped under one type. Standalone signals also
-retain synthesis attributes. For non-ANSI ports, separate nets and
-variables such as `tri`, `logic`, `var logic` and `bit` stay in the body
-with their port declarations. Only standalone `wire` and `reg` declarations
-enter the editable signal list. A port with separate storage supplies
-its own width.
+`Width::as_str` gives all packed ranges in declaration order. The compiler
+and simulators use `tapa_protocol::verilog::packed_width` to multiply the
+ranges of bit vectors. The compiler keeps an integer atom, typedef or
+aggregate as an opaque type. Neither a member range nor a range inside
+`$bits` in an initializer can establish the width of a pin. Alias pins
+and replacement interfaces keep symbolic ranges and opaque types.
+
+A whole-module edit can replace the first range of a bit vector. Signedness,
+other dimensions and initializers stay with inline net and register ports
+and standalone signals, including names grouped under one type.
+Standalone signals also retain synthesis attributes. For non-ANSI ports,
+separate nets and variables such as `tri`, `logic`, `var logic` and `bit`
+stay in the body with their port declarations. Declare variable inputs
+such as `input logic` in an ANSI header. Only standalone `wire` and `reg`
+declarations enter the editable signal list. A port with separate storage
+supplies its own width.
 Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
@@ -1162,8 +1170,8 @@ default, optionally followed by `- 1`. For a data pin the default must
 provably fit its declared storage without truncation or a sign change.
 For example, HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 128`, the compiler and simulators recognize
-`[127:0]`, `[(1_28 - 1):0]` and `[DATA_BITS - 1:0]` as the same width.
-The simulators multiply packed dimensions of bit elements. A typedef
+`[127:0]`, `[(1_28 - 1):0]`, `[DATA_BITS - 1:0]` and `[1:0][63:0]` as
+the same width. They multiply packed dimensions of bit elements. A typedef
 with an unknown element width, an unpacked array or a conditionally
 declared data port cannot establish a single bus width.
 

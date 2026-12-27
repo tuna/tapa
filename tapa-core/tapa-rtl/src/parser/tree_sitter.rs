@@ -88,16 +88,42 @@ pub(super) fn walk<'t>(
     })
 }
 
-fn packed_dimension(node: Node) -> Option<Node> {
-    walk(node, |_| Some(ALL)).find_map(|(_, n)| (n.kind() == "packed_dimension").then_some(n))
+// Only an integer vector type (bit, logic, reg) has one-bit elements.
+// Keep an atom, typedef or aggregate whole, including its packed ranges.
+fn opaque_type(node: Node) -> bool {
+    node.kind() == "data_type"
+        && node
+            .child(0)
+            .is_none_or(|n| n.kind() != "integer_vector_type")
 }
 
-fn dimension_width(dimension: Option<Node>, src: &str) -> Option<Width> {
-    let range = children_of(dimension?).find(|child| child.kind() == "constant_range")?;
-    let mut bounds = children_of(range)
-        .filter(|child| child.kind() == "constant_expression")
-        .map(|child| text_of(child, src));
-    Some(Width::new(bounds.next()?, bounds.next()?))
+// Only the declared type can supply packed ranges and signedness.
+// An initializer, an array index or a $bits argument has its own type.
+fn type_fields(node: Node) -> impl Iterator<Item = Node> {
+    walk(node, |n| match n.kind() {
+        _ if opaque_type(n) => None,
+        "data_declaration"
+        | "net_declaration"
+        | "net_port_type"
+        | "variable_port_type"
+        | "data_type_or_implicit"
+        | "data_type"
+        | "implicit_data_type" => Some(ALL),
+        _ => None,
+    })
+    .map(|(_, n)| n)
+}
+
+fn dimensions<'a>(node: Node<'a>, src: &str) -> Option<(Node<'a>, Width)> {
+    let mut ranges =
+        type_fields(node).filter(|&n| n.kind() == "packed_dimension" || opaque_type(n));
+    let mut first = ranges.next()?;
+    if opaque_type(first) && node.kind().ends_with("_port_type") {
+        first = node;
+    }
+    let end = ranges.last().unwrap_or(first).end_byte();
+    let width = Width::packed(text_of(first, src).into(), &src[first.end_byte()..end]);
+    Some((first, width))
 }
 
 // ── Declaration extraction ─────────────────────────────────────────
@@ -220,10 +246,8 @@ fn signal_syntax(
 fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
     for (direction, ty, _, field) in port_fields(node, src) {
         let name = text_of(field, src);
-        let dimension = ty.and_then(packed_dimension);
-        module
-            .ports
-            .push(Port::new(name, direction, dimension_width(dimension, src)));
+        let (dimension, width) = ty.and_then(|t| dimensions(t, src)).unzip();
+        module.ports.push(Port::new(name, direction, width));
         let storage = ty.map(|node| match first_token(node) {
             // Keep var on implicit and logic types. In particular, input
             // logic defaults to a net. Only inspect direct types here
@@ -360,8 +384,7 @@ fn extract_signals<'a>(
     let Some((_, first)) = names.peek().filter(|_| !node.has_error()) else {
         return Err(malformed_signal(&module.name, node, src));
     };
-    let dimension = packed_dimension(node);
-    let width = dimension_width(dimension, src);
+    let (dimension, width) = dimensions(node, src).unzip();
     // A shared type precedes the first name in a comma-separated list.
     let ty = start..first.start_byte();
     for (name, assignment) in names {
@@ -587,15 +610,7 @@ impl VerilogModule {
         };
         let mut shared = names().all(|name| self.signed_port(name));
         let mut insert = None;
-        // Inspect only the type. Skip dimensions and initializers.
-        for (_, item) in walk(node, |n| match n.kind() {
-            "data_declaration"
-            | "net_declaration"
-            | "data_type_or_implicit"
-            | "data_type"
-            | "implicit_data_type" => Some(ALL),
-            _ => None,
-        }) {
+        for item in type_fields(node) {
             match item.kind() {
                 "signed" => return Ok(None),
                 "unsigned" => shared = false,
@@ -606,12 +621,7 @@ impl VerilogModule {
                 "var" | "net_type" | "drive_strength" | "vectored" | "scalared" => {
                     insert = Some(item.end_byte());
                 }
-                "data_type" => {
-                    let base = item.child(0).map(|node| node.kind());
-                    if base != Some("integer_vector_type") {
-                        return Ok(None);
-                    }
-                }
+                _ if opaque_type(item) => return Ok(None),
                 _ => {}
             }
         }
@@ -723,7 +733,7 @@ impl VerilogModule {
                     continue;
                 };
                 let end = port_suffix(name).last().unwrap_or(name).end_byte();
-                let width = dimension_width(ty.and_then(packed_dimension), src);
+                let width = ty.and_then(|t| dimensions(t, src)).map(|(_, w)| w);
                 let port = Port::new(alias, direction, width);
                 let pin = ident(logical);
                 replace(start..end, &port);

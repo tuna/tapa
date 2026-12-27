@@ -243,11 +243,16 @@ fn pe_design(arg: Value) -> tapa_ir::Design {
 
 #[test]
 fn test_generate_rtl_child_scalar_pipeline_preserves_width() {
-    for msb in ["31", "PE_ID_WIDTH - 1", "(PE_ID_WIDTH / 8) * 8 - 1"] {
+    for range in [
+        "[31:0]",
+        "[PE_ID_WIDTH - 1:0]",
+        "[(PE_ID_WIDTH / 8) * 8 - 1:0]",
+        "[0:0][PE_ID_WIDTH - 1:0]",
+    ] {
         let prog = pe_design(json!("1"));
         let rtl = format!(
             "module child #(parameter PE_ID_WIDTH = 32) (\n\
-             input wire ap_clk, input wire ap_rst_n, input wire [{msb}:0] pe_id\n\
+             input wire ap_clk, input wire ap_rst_n, input wire {range} pe_id\n\
              );\nendmodule"
         );
         let manifest = run_manifest(prog, &[&stub("top"), &rtl]);

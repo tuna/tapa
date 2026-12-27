@@ -66,7 +66,7 @@ pub fn port_declarations(ports: &[Port]) -> impl fmt::Display + '_ {
 
 impl fmt::Display for Width {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "[{}:{}]", self.msb.as_str(), self.lsb.as_str())
+        f.write_str(self.as_str())
     }
 }
 
@@ -77,8 +77,8 @@ fn write_net(
     name: &str,
     original: Option<(&str, &SignalSyntax)>,
 ) -> fmt::Result {
+    let original = original.filter(|(_, raw)| raw.kind.is_none() || raw.kind == kind);
     let (prefix, gap, suffix) = original
-        .filter(|(_, raw)| raw.kind.is_none() || raw.kind == kind)
         .map(|(src, raw)| {
             (
                 &src[raw.prefix.clone()],
@@ -93,7 +93,8 @@ fn write_net(
         write!(f, "{kind}")?;
     }
     if let Some(w) = width {
-        write!(f, " {w}")?;
+        let ranges = original.map_or(w.as_str(), |_| w.first());
+        write!(f, " {ranges}")?;
     }
     f.write_str(gap)?;
     if !gap.ends_with(char::is_whitespace) {
@@ -109,6 +110,13 @@ fn port_declaration<'a>(
 ) -> impl fmt::Display + 'a {
     fmt::from_fn(move |f| {
         write!(f, "{}", port.direction)?;
+        // An opaque port type owns its storage qualifier. In particular
+        // a two-state element cannot acquire an explicit wire qualifier.
+        let kind = kind.filter(|_| {
+            port.width
+                .as_ref()
+                .is_none_or(|w| w.as_str().starts_with('['))
+        });
         if kind.is_some() || original.is_some_and(|(_, raw)| !raw.prefix.is_empty()) {
             f.write_str(" ")?;
         }

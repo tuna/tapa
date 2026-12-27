@@ -522,9 +522,8 @@ pub unsafe fn tapa_rtl::port::Port::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::port::Port
 pub fn tapa_rtl::port::Port::from(T) -> T
 pub struct tapa_rtl::port::Width
-pub tapa_rtl::port::Width::lsb: tapa_rtl::expression::Expression
-pub tapa_rtl::port::Width::msb: tapa_rtl::expression::Expression
 impl tapa_rtl::port::Width
+pub fn tapa_rtl::port::Width::as_str(&self) -> &str
 pub fn tapa_rtl::port::Width::bits(u32) -> core::option::Option<Self>
 pub fn tapa_rtl::port::Width::new(&str, &str) -> Self
 impl core::clone::Clone for tapa_rtl::port::Width

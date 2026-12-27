@@ -105,8 +105,9 @@ fn split_type<'a>(ty: &'a [&'a str]) -> (&'a [&'a str], &'a [&'a str]) {
     ty.split_at(ty.iter().position(|&t| t == "[").unwrap_or(ty.len()))
 }
 
-/// A scalar has zero packed dimensions and occupies one bit.
-fn packed_width<'a>(
+/// Number of bits in a sequence of packed bit-vector ranges. A scalar
+/// has zero ranges and occupies one bit. All bounds must be resolvable.
+pub fn packed_width<'a>(
     tokens: impl Iterator<Item = &'a str>,
     parameter: impl Fn(&str) -> Option<u32>,
 ) -> Option<u64> {
@@ -328,23 +329,14 @@ fn stored(ty: &[&str], value: u32) -> Option<u32> {
     fits(value, width, sign.unwrap_or(signed))
 }
 
-fn single_bound<'a>(
-    tokens: impl Iterator<Item = &'a str>,
-    parameter: impl FnOnce(&str) -> Option<u32>,
-) -> Option<u32> {
-    let mut words = tokens.peekable();
-    let value = u32::try_from(bound(&mut words, parameter)?).ok()?;
-    words.next().is_none().then_some(value)
-}
-
-/// Read a complete range endpoint with a caller-supplied parameter lookup.
-pub fn port_bound(text: &str, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
-    single_bound(declaration_words(text), parameter)
-}
-
-fn decimal(ty: &[&str], expr: &[&str]) -> Option<ParameterDefault> {
-    let value = single_bound(expr.iter().copied(), |_| None)?;
-    Some(ParameterDefault::new(ty, value))
+fn decimal<'a>(ty: &[&str], expr: impl Iterator<Item = &'a str>) -> Option<ParameterDefault> {
+    let mut words = expr.peekable();
+    let value = u32::try_from(bound(&mut words, |_| None)?).ok()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
+    Some(ParameterDefault { value, fits })
 }
 
 /// An address can be hexadecimal with an optional decimal displacement.
@@ -355,7 +347,7 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
         return None;
     }
     if !expr.iter().any(|word| word.contains('\'')) {
-        return decimal(ty, expr)?.checked();
+        return decimal(ty, expr.iter().copied())?.checked();
     }
     while let ["(", inner @ .., ")"] = expr {
         expr = inner;
@@ -449,15 +441,10 @@ pub struct ParameterDefault {
 }
 
 impl ParameterDefault {
-    fn new(ty: &[&str], value: u32) -> Self {
-        let fits = fits(value, 32, true).and_then(|v| stored(ty, v)).is_some();
-        Self { value, fits }
-    }
-
     /// Read a parameter from its separately parsed type and default expression.
     pub fn parse(data_type: &str, expression: &str) -> Option<Self> {
         let ty: Vec<_> = declaration_words(data_type).collect();
-        Some(Self::new(&ty, port_bound(expression, |_| None)?))
+        decimal(&ty, declaration_words(expression))
     }
 
     /// Value of the decimal expression before storage conversion.
@@ -506,7 +493,7 @@ pub fn module_interface<'src>(
 ) -> HashMap<&'src str, ParameterDefault> {
     parameters(
         declaration_tokens(text, |_| {}),
-        |_, _, ty, expr| decimal(ty, expr),
+        |_, _, ty, expr| decimal(ty, expr.iter().copied()),
         |_| {},
         |name, kind, ty| {
             let width = PinWidth(ty.and_then(|ty| PinWidth::dimensions(text, ty)));

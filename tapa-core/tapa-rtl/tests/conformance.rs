@@ -54,8 +54,7 @@ fn hls_headers_preserve_handshakes_streams_and_state_parameters() {
         let input = port("istream_s_dout");
         assert_eq!(input.direction, Direction::Input);
         let width = input.width.as_ref().unwrap();
-        assert_eq!(width.msb.as_str(), "64");
-        assert_eq!(width.lsb.as_str(), "0");
+        assert_eq!(width.as_str(), "[64:0]");
         assert_eq!(port("ostreams_s_din").direction, Direction::Output);
         assert_eq!(port("ostreams_s_din").width, input.width);
         assert!(!module.body_text.is_empty());
@@ -130,6 +129,42 @@ fn grouped_parameters_keep_their_type_and_only_prove_unchanged_values() {
     assert_eq!(bits("a"), Some(7));
     assert_eq!(bits("b"), None); // -8
     assert_eq!(bits("c"), None); // 1
+}
+
+#[test]
+fn packed_ranges_follow_the_declared_type_through_rewrites() {
+    let module = VerilogModule::parse(
+        "module M #(parameter N=64) (
+         input logic [1:0][N-1:0] i,
+         output [0:1][N-1:0] o,
+         input int count, input struct packed { logic [7:0] tag; } meta);
+         wire guard = $bits(logic [7:0]) == 8;
+         assign o = guard ? i : 0;
+         endmodule",
+    )
+    .unwrap();
+    for source in [
+        module
+            .with_port_aliases(|pin| Some(format!("phys_{pin}")))
+            .unwrap(),
+        MutableModule::from_parsed(module.clone()).emit().unwrap(),
+        MutableModule::from_interface(module).emit().unwrap(),
+    ] {
+        let parsed = VerilogModule::parse(&source).unwrap();
+        assert_eq!(parsed.ports.len(), 4);
+        for (port, shape) in parsed.ports.iter().zip(["[1:0][N-1:0]", "[0:1][N-1:0]"]) {
+            assert_eq!(port.width.as_ref().unwrap().as_str(), shape);
+            let bits = port.bit_width_with_parameters(&parsed.parameters);
+            assert_eq!(bits, Some(128), "{source}");
+        }
+        assert_eq!(parsed.ports[2].width.as_ref().unwrap().as_str(), "int");
+        assert!(
+            parsed.ports[2..].iter().all(|p| p.bit_width().is_none()),
+            "{source}"
+        );
+        let guard = parsed.signals.iter().find(|s| s.name == "guard").unwrap();
+        assert!(guard.width.is_none(), "{source}");
+    }
 }
 
 /// Vivado rejects a width parameter declared after a port that uses it.
