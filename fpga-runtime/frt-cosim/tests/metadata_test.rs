@@ -629,7 +629,9 @@ fn control_registers_follow_the_simulated_module() {
         metadata::load_spec(&path).map(|(spec, _)| spec.args[1].decoded_offset().unwrap())
     };
     let top = "module Child; Helper h(); endmodule
-             module vadd; /* Helper h(); */ Actual #(.W(8)) u(); endmodule";
+             module vadd;
+             `define OTHER Helper h();
+             /* Helper h(); */ Actual #(.W(8)) u(); endmodule";
     let other = "vadd_control_s_axi.v";
     let literal = "localparam ADDR_N_0 = 8'h10;";
     assert_eq!(load(top, other, literal).unwrap(), 0x10);

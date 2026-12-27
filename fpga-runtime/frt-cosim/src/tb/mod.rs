@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
-use tapa_protocol::{verilog::modules, AxiPort, HlsPins, PortDir};
+use tapa_protocol::verilog::{declaration_words, modules};
+use tapa_protocol::{AxiPort, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -75,10 +76,6 @@ struct Dut<'src> {
 
 fn comment_or_string(word: &str) -> bool {
     word.len() > 1 && word.starts_with(['/', '"'])
-}
-
-fn code_tokens(src: &str) -> impl Iterator<Item = (&str, &str)> {
-    rtl_tokens(src).filter(|(word, _)| !comment_or_string(word))
 }
 
 /// Hide comments and string literals while keeping byte offsets and line breaks
@@ -352,7 +349,7 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
         // Both Type inst (...) and Type #(...) inst (...) identify Type.
         let mut names = HashSet::new();
         let mut pair = ["", ""];
-        for (word, _) in code_tokens(top) {
+        for word in declaration_words(top) {
             let [module, instance] = pair;
             if word == "("
                 && instance
@@ -1166,6 +1163,7 @@ mod tests {
     #[test]
     fn port_declaration_scopes_widths_to_the_declarator() {
         let verilog = vec![concat!(
+            "`define OTHER \\\n  module Top(input m_axi_mem_ARID); endmodule\n",
             "// output [7:0] m_axi_mem_ARID;\n",
             "/* input [15:0] comment_only; */\n",
             "(* note=\"input [20:0] s_axis_a_TDATA; http://x/*y*/\" *) module \\Top (\n",

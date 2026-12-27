@@ -1327,7 +1327,8 @@ mod control_register_tests {
 
     #[test]
     fn falls_back_to_the_comments() {
-        let v = "// 0x10 : Data signal of a\n// 0x14 : Data signal of a\n\
+        let v = "`define UNUSED // 0x28 : Data signal of a\n\
+                 // 0x10 : Data signal of a\n// 0x14 : Data signal of a\n\
                  // 0x18 : Data signal of b\n";
         let m = control_register_bindings(v, &[]).unwrap();
         assert_eq!(m.get("a").copied(), Some(0x10));

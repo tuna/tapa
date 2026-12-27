@@ -1003,11 +1003,14 @@ reuse the same tile assignment and program the current scalar values.
 
 The DUT port scanner and Verilator's combinational assignment pass share
 Verilog token boundaries. `state$end` is one identifier. Escaped names
-extend to the next whitespace, even across `//` or `/*`. The
-scanner borrows the top module's declarations and resolves ranges after
-collecting module-level parameter defaults. A shadow in a task, function
-or generate block cannot set a port width. Stream and control pins can
-use a decimal default even when its declared storage width is symbolic.
+extend to the next whitespace, even across `//` or `/*`. When matching
+modules, instances and registers, the scanner skips macro definitions,
+including continued lines and register comments inside them. It does
+not expand macro calls. It borrows the top module's declarations and
+resolves ranges after collecting module-level parameter defaults.
+A shadow in a task, function or generate block cannot set a port width.
+Stream and control pins can use a decimal default even when its declared
+storage width is symbolic.
 The renderer releases the RTL source before expanding the template.
 XSim resolves the master wire ranges with `$bits` on the DUT pins.
 The memory interface takes separate read and write ID parameters from

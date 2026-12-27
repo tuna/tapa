@@ -38,14 +38,13 @@ pub fn words(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Each module name and the source between that name and `endmodule`.
-/// Keep comments in the body for HLS register descriptions, but never
-/// interpret a keyword inside a comment, string or escaped identifier.
+/// Keep HLS register comments. Ignore keywords in macro definitions,
+/// comments, strings and escaped names.
 pub fn modules(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut tokens = words(text);
+    let mut tokens = declaration_tokens(text, |_| {});
     std::iter::from_fn(move || {
         tokens.find(|(word, _)| *word == "module")?;
-        let (name, body) = tokens
-            .find(|(word, _)| !word.starts_with('/') && !matches!(*word, "automatic" | "static"))?;
+        let (name, body) = tokens.find(|(word, _)| !matches!(*word, "automatic" | "static"))?;
         let end = tokens
             .find(|(word, _)| *word == "endmodule")
             .map_or(body.len(), |(word, tail)| {
@@ -140,8 +139,8 @@ fn declaration_tokens<'src>(
     let mut limit = text.len();
     words(text).filter(move |&(word, tail)| {
         match word {
-            _ if word.starts_with("//") || word.starts_with("/*") => comment(word),
             _ if tail.len() >= limit => {}
+            _ if word.starts_with("//") || word.starts_with("/*") => comment(word),
             "`define" => limit = after_macro(tail),
             _ => return true,
         }
@@ -149,7 +148,9 @@ fn declaration_tokens<'src>(
     })
 }
 
-fn expression_tokens(text: &str) -> impl Iterator<Item = &str> {
+/// Tokens outside comments and macro definitions. Keep string literals
+/// and escaped names whole. This does not expand macro invocations.
+pub fn declaration_words(text: &str) -> impl Iterator<Item = &str> {
     declaration_tokens(text, |_| {}).map(|(word, _)| word)
 }
 
@@ -338,7 +339,7 @@ fn single_bound<'a>(
 
 /// Read a complete range endpoint with a caller-supplied parameter lookup.
 pub fn port_bound(text: &str, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
-    single_bound(expression_tokens(text), parameter)
+    single_bound(declaration_words(text), parameter)
 }
 
 fn decimal(ty: &[&str], expr: &[&str]) -> Option<ParameterDefault> {
@@ -455,7 +456,7 @@ impl ParameterDefault {
 
     /// Read a parameter from its separately parsed type and default expression.
     pub fn parse(data_type: &str, expression: &str) -> Option<Self> {
-        let ty: Vec<_> = expression_tokens(data_type).collect();
+        let ty: Vec<_> = declaration_words(data_type).collect();
         Some(Self::new(&ty, port_bound(expression, |_| None)?))
     }
 
@@ -492,7 +493,7 @@ impl<'src> PinWidth<'src> {
 
     /// Use module defaults for symbolic bounds. Both endpoints must be known.
     pub fn bits(self, bound: impl Fn(&str) -> Option<u32>) -> Option<usize> {
-        let tokens = expression_tokens(self.0?);
+        let tokens = declaration_words(self.0?);
         usize::try_from(packed_width(tokens, bound)?).ok()
     }
 }

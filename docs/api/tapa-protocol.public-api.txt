@@ -63,6 +63,7 @@ impl<T> core::clone::CloneToUninit for tapa_protocol::verilog::PinWidth<'src> wh
 pub unsafe fn tapa_protocol::verilog::PinWidth<'src>::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_protocol::verilog::PinWidth<'src>
 pub fn tapa_protocol::verilog::PinWidth<'src>::from(T) -> T
+pub fn tapa_protocol::verilog::declaration_words(&str) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::PinWidth<'src>, core::option::Option<tapa_protocol::PortDir>)) -> std::collections::hash::map::HashMap<&'src str, tapa_protocol::verilog::ParameterDefault>
 pub fn tapa_protocol::verilog::modules(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub fn tapa_protocol::verilog::port_bound(&str, impl core::ops::function::FnOnce(&str) -> core::option::Option<u32>) -> core::option::Option<u32>
