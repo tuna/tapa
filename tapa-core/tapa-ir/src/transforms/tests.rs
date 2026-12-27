@@ -175,9 +175,7 @@ fn flatten_preserves_top_metadata() {
     assert_eq!(top.synth, SynthTarget::Hls);
 }
 
-/// A constant bound at an upper-task invoke site must reach the leaves
-/// below it: with name-only bindings the leaf's arg stayed a dangling
-/// `Name` of the middle task's port — a wire that exists nowhere.
+/// The forwarded literal survives a same-named local FIFO.
 #[test]
 fn flatten_propagates_constants_through_upper_tasks() {
     let mut input = hls(
@@ -186,7 +184,7 @@ fn flatten_propagates_constants_through_upper_tasks() {
             "Top": {"level": "upper", "ports": [scalar("n")], "tasks": {"Mid": [{"args": {
                 "n": {"arg": {"width": 64, "value": 16}, "cat": "scalar"}
             }}]}},
-            "Mid": {"level": "upper", "ports": [scalar("n")],
+            "Mid": {"level": "upper", "ports": [scalar("n")], "fifos": {"n": {"depth": 2}},
                 "tasks": {"Leaf": [{"args": {"n": arg("n", "scalar")}}]}},
             "Leaf": {"level": "lower", "ports": [scalar("n")]}
         }),

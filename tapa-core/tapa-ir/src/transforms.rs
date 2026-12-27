@@ -550,9 +550,9 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
 ) -> BTreeMap<K, Arg> {
     let mut args = BTreeMap::new();
     for (port, binding) in &instance.args {
-        let arg = match binding.name() {
-            Some(name) if let Some(local) = global(name) => ArgSource::Name(local),
-            Some(name) if let Some(bound) = bindings.get(name) => bound.arg.clone(),
+        let arg = match (binding.name(), binding.cat.is_stream()) {
+            (Some(name), true) if let Some(local) = global(name) => ArgSource::Name(local),
+            (Some(name), _) if let Some(bound) = bindings.get(name) => bound.arg.clone(),
             _ => binding.arg.clone(),
         };
         args.insert(port.as_str().into(), Arg { arg, ..*binding });

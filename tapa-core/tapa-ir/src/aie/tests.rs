@@ -1110,6 +1110,8 @@ fn an_ai_engine_upper_task_hands_memory_to_its_tasks() {
         typed_port("async_mmap", "mem", "float", 32),
         json!({"Scale": invoke(0)}),
     );
+    // Lifting an unused local FIFO must preserve the async memory binding.
+    tasks["Forward"]["fifos"] = json!({"mem": {"depth": 2}});
     let mut g = graph(tasks);
 
     let tasks = host_tasks(&g).expect("host bindings");
