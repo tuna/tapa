@@ -15,7 +15,7 @@ mod common;
 use common::graph::{channelized, hls, leaf, memory_parent, typed_mmap_port};
 use common::parse_module;
 use common::run_manifest::{generate_manifest, prepare, rtl_file};
-use common::verilator::{run_cosim, run_seeded_cosim};
+use common::verilator::{run_cosim, run_seeded_cosim, AXI_MEMORY};
 
 /// An inner crossbar can see neither a request nor downstream readiness
 /// throughout reset. Use declaration initializers to leave the combinational
@@ -189,25 +189,17 @@ const BURST_WORKER: &str = r#"
 /// and read beats of different IDs out of order, each ID's in order, and
 /// may switch ID after any read beat.
 const TESTBENCH: &str = r#"
-#include <deque>
-#include <map>
-#include <vector>
-
-struct Burst { uint64_t addr; int beats, done; unsigned id; long ready; };
-struct Channel {
+struct Channel : AxiMemory<uint32_t> {
   uint64_t base, bytes;
-  std::map<uint64_t, uint32_t> mem;
-  std::deque<Burst> aw, ar;
-  std::deque<std::pair<uint32_t, int>> w;
-  std::vector<Burst> b;
-  int r = -1, bv = -1, errors = 0;
+  int errors = 0;
+  Channel(uint64_t first, uint64_t size) : base(first), bytes(size) {}
   void check(uint64_t a, int beats) {
     if (a < base || a - base + 4ULL * beats > bytes || (a & 0xfff) + 4ULL * beats > 4096) {
       if (errors++ < 5) std::printf("FAIL: a burst of %d at 0x%llx\n", beats, (unsigned long long)a);
     }
   }
   // The oldest burst of a random ID among those ready.
-  template <typename C> int pick(const C& q, long cycle) {
+  int pick(const std::deque<Burst>& q, long cycle) {
     std::vector<int> ok;
     for (size_t i = 0; i < q.size(); ++i) {
       bool oldest = true;
@@ -225,15 +217,10 @@ struct Channel {
   d->P##BVALID = C.bv >= 0;                                                    \
   d->P##BID = C.bv >= 0 ? C.b[C.bv].id : 0;                                    \
   d->P##BRESP = 0;                                                             \
-  if (C.r < 0 && rnd(100) < p[4]) C.r = C.pick(C.ar, cycle);                   \
+  if (C.r < 0 && rnd(100) < p[4])                                              \
+    C.offer(C.pick(C.ar, cycle), d->P##RDATA, d->P##RLAST);                    \
   d->P##RVALID = C.r >= 0;                                                     \
-  if (C.r >= 0) {                                                              \
-    const Burst& r = C.ar[C.r];                                                \
-    const uint64_t a = r.addr + 4ULL * r.done;                                 \
-    d->P##RDATA = C.mem.count(a) ? C.mem[a] : 0;                               \
-    d->P##RID = r.id;                                                          \
-    d->P##RLAST = r.done == r.beats - 1;                                       \
-  }                                                                            \
+  if (C.r >= 0) d->P##RID = C.ar[C.r].id;                                      \
   d->P##RRESP = 0;
 #define TAKE(P, C)                                                             \
   if (d->P##AWVALID && d->P##AWREADY) {                                        \
@@ -246,26 +233,9 @@ struct Channel {
                     cycle + 2 + rnd(10)});                                     \
   }                                                                            \
   if (d->P##WVALID && d->P##WREADY) C.w.push_back({d->P##WDATA, d->P##WLAST});  \
-  while (!C.aw.empty() && !C.w.empty()) {                                      \
-    Burst& a = C.aw.front();                                                   \
-    C.mem[a.addr + 4ULL * a.done] = C.w.front().first;                         \
-    if (C.w.front().second != (a.done == a.beats - 1) && C.errors++ < 5)       \
-      std::printf("FAIL: WLAST\n");                                            \
-    C.w.pop_front();                                                           \
-    if (++a.done == a.beats) {                                                 \
-      a.ready = cycle + 1 + rnd(10);                                           \
-      C.b.push_back(a);                                                        \
-      C.aw.pop_front();                                                        \
-    }                                                                          \
-  }                                                                            \
-  if (C.bv >= 0 && d->P##BREADY) {                                             \
-    C.b.erase(C.b.begin() + C.bv);                                             \
-    C.bv = -1;                                                                 \
-  }                                                                            \
-  if (C.r >= 0 && d->P##RREADY) {                                              \
-    if (++C.ar[C.r].done == C.ar[C.r].beats) C.ar.erase(C.ar.begin() + C.r);   \
-    C.r = -1;                                                                  \
-  }
+  C.take(d->P##BREADY, d->P##RREADY, cycle, 10, [&] {                          \
+    if (C.errors++ < 5) std::printf("FAIL: WLAST\n");                          \
+  });
 
 bool Trial::run() {
   int p[5];
@@ -383,13 +353,14 @@ fn tasks_sharing_a_memory_through_the_crossbar_read_what_they_wrote() {
                 .iter()
                 .map(|(file, source)| (file.as_str(), source.as_str())),
         );
-        let testbench = if hmap {
-            format!("#define HMAP\n{TESTBENCH}")
+        let config = if hmap {
+            "#define HMAP\n"
         } else if buffered {
-            format!("#define BUFFERED_RESPONSES\n{TESTBENCH}")
+            "#define BUFFERED_RESPONSES\n"
         } else {
-            TESTBENCH.to_owned()
+            ""
         };
+        let testbench = [AXI_MEMORY, config, TESTBENCH].concat();
         run_seeded_cosim("top", &[], &extra, 6, &testbench);
     }
 }

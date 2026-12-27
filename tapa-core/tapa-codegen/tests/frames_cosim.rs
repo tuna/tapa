@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::verilator::{run_cosim, run_seeded_cosim};
+use common::verilator::{run_cosim, run_seeded_cosim, AXI_MEMORY};
 
 const CHANNEL_TESTBENCH: &str = r#"
 #include <vector>
@@ -155,62 +155,37 @@ module ring_top #(
   input wire m_axi_RVALID, output wire m_axi_RREADY, input wire [31:0] m_axi_RDATA,
   input wire m_axi_RLAST
 );
-  wire [95:0] ra_din, wa_din;
-  wire ra_full_n, ra_write, wa_full_n, wa_write, rd_empty_n, rd_read;
-  wire [31:0] rd_dout;
-  wire [32:0] wd_din;
-  wire wd_full_n, wd_write, wr_empty_n, wr_read;
-  wire [7:0] wr_dout;
+  wire [95:0] read_addr_din, write_addr_din;
+  wire read_addr_full_n, read_addr_write, write_addr_full_n, write_addr_write;
+  wire [31:0] read_data_dout;
+  wire read_data_empty_n, read_data_read;
+  wire [32:0] write_data_din;
+  wire write_data_full_n, write_data_write;
+  wire [7:0] write_resp_dout;
+  wire write_resp_empty_n, write_resp_read;
   frame_ring #(
     .DATA_WIDTH(32), .FRAME(FRAME), .SLOTS(SLOTS), .INPUT(INPUT), .ADDR_WIDTH(64),
     .LEN_WIDTH(32), .RELEASED_ELEMENTS(ELEMENTS)
-  ) ring (
-    .clk(clk), .rst(rst), .base(base), .host_frames(host_frames),
-    .kernel_frames(kernel_frames), .shape(),
-    .out_din(out_din), .out_full_n(out_full_n), .out_write(out_write),
-    .in_dout(in_dout), .in_empty_n(in_empty_n), .in_read(in_read),
-    .released(released), .drained(drained),
-    .read_addr_din(ra_din), .read_addr_full_n(ra_full_n), .read_addr_write(ra_write),
-    .read_data_dout(rd_dout), .read_data_empty_n(rd_empty_n), .read_data_read(rd_read),
-    .write_addr_din(wa_din), .write_addr_full_n(wa_full_n), .write_addr_write(wa_write),
-    .write_data_din(wd_din), .write_data_full_n(wd_full_n), .write_data_write(wd_write),
-    .write_resp_dout(wr_dout), .write_resp_empty_n(wr_empty_n), .write_resp_read(wr_read)
-  );
+  ) ring (.shape(), .*);
   async_mmap #(
     .DataWidth(32), .DataWidthBytesLog(2), .AddrWidth(64), .WaitTimeWidth(2),
     .MaxWaitTime(3), .BurstLenWidth(8), .MaxBurstLen(255), .ReqLenWidth(32),
     .EnableReadChannel(INPUT), .EnableWriteChannel(!INPUT)
   ) mmap (
-    .clk(clk), .rst(rst),
-    .m_axi_AWVALID(m_axi_AWVALID), .m_axi_AWREADY(m_axi_AWREADY), .m_axi_AWADDR(m_axi_AWADDR),
-    .m_axi_AWID(), .m_axi_AWLEN(m_axi_AWLEN), .m_axi_AWSIZE(), .m_axi_AWBURST(),
-    .m_axi_AWLOCK(), .m_axi_AWCACHE(), .m_axi_AWPROT(), .m_axi_AWQOS(),
-    .m_axi_WVALID(m_axi_WVALID), .m_axi_WREADY(m_axi_WREADY), .m_axi_WDATA(m_axi_WDATA),
-    .m_axi_WSTRB(), .m_axi_WLAST(m_axi_WLAST),
-    .m_axi_BVALID(m_axi_BVALID), .m_axi_BREADY(m_axi_BREADY), .m_axi_BRESP(2'b0),
-    .m_axi_BID(1'b0),
-    .m_axi_ARVALID(m_axi_ARVALID), .m_axi_ARREADY(m_axi_ARREADY), .m_axi_ARADDR(m_axi_ARADDR),
-    .m_axi_ARID(), .m_axi_ARLEN(m_axi_ARLEN), .m_axi_ARSIZE(), .m_axi_ARBURST(),
-    .m_axi_ARLOCK(), .m_axi_ARCACHE(), .m_axi_ARPROT(), .m_axi_ARQOS(),
-    .m_axi_RVALID(m_axi_RVALID), .m_axi_RREADY(m_axi_RREADY), .m_axi_RDATA(m_axi_RDATA),
-    .m_axi_RLAST(m_axi_RLAST), .m_axi_RID(1'b0), .m_axi_RRESP(2'b0),
-    .read_addr_din(ra_din), .read_addr_write(ra_write), .read_addr_full_n(ra_full_n),
-    .read_data_dout(rd_dout), .read_data_read(rd_read), .read_data_empty_n(rd_empty_n),
-    .write_addr_din(wa_din), .write_addr_write(wa_write), .write_addr_full_n(wa_full_n),
-    .write_data_din(wd_din[31:0]), .write_data_write(wd_write), .write_data_full_n(wd_full_n),
-    .write_resp_dout(wr_dout), .write_resp_read(wr_read), .write_resp_empty_n(wr_empty_n)
+    .write_data_din(write_data_din[31:0]),
+    .m_axi_AWID(), .m_axi_AWSIZE(), .m_axi_AWBURST(), .m_axi_AWLOCK(),
+    .m_axi_AWCACHE(), .m_axi_AWPROT(), .m_axi_AWQOS(), .m_axi_WSTRB(),
+    .m_axi_BRESP(2'b0), .m_axi_BID(1'b0),
+    .m_axi_ARID(), .m_axi_ARSIZE(), .m_axi_ARBURST(), .m_axi_ARLOCK(),
+    .m_axi_ARCACHE(), .m_axi_ARPROT(), .m_axi_ARQOS(),
+    .m_axi_RID(1'b0), .m_axi_RRESP(2'b0), .*
   );
 endmodule
 `default_nettype wire
 ";
 
 const RING_TESTBENCH: &str = r#"
-#include <deque>
-#include <map>
-#include <vector>
-
 static uint32_t value(uint32_t frame, int i) { return frame * 7919 + i * 13 + 1; }
-struct Burst { uint64_t addr; int beats; int done; };
 
 bool Trial::run() {
   const uint32_t frames = 30;
@@ -221,7 +196,8 @@ bool Trial::run() {
   auto slot = [&](uint32_t frame, int i) {
     return base + 4ULL * ((uint64_t)(frame % TB_SLOTS) * TB_FRAME + i);
   };
-  std::map<uint64_t, uint32_t> mem;
+  AxiMemory<uint32_t> memory;
+  auto& mem = memory.mem;
   auto d = std::make_unique<Dut>();
   auto tick = [&]() { d->clk = 1; d->eval(); d->clk = 0; d->eval(); };
   d->base = base; d->host_frames = 0; d->clk = 0; d->rst = 1;
@@ -235,11 +211,6 @@ bool Trial::run() {
   std::deque<uint32_t> channel;  // !TB_INPUT: elements released into the channel
   std::vector<uint32_t> frame_buffer;
   long released = 0;        // frames, or elements with TB_ELEMENTS
-  uint64_t acked = 0;       // beats memory acknowledged
-  std::deque<Burst> aw, ar;
-  std::deque<std::pair<uint32_t, int>> w;
-  std::deque<int> b;
-  bool rvalid = false;
   for (; cycle < 2000000 && (TB_INPUT ? taken : host) < frames; ++cycle) {
     // The host fills a free slot (input) or takes a written frame (output).
     const uint32_t kernel = d->kernel_frames;
@@ -285,38 +256,15 @@ bool Trial::run() {
     d->in_empty_n = !channel.empty();
     d->in_dout = channel.empty() ? 0 : channel.front();
     // Memory.
-    const bool awready = chance(p_aw), wready = chance(p_w);
-    d->m_axi_AWREADY = awready;
-    d->m_axi_WREADY = wready;
+    d->m_axi_AWREADY = chance(p_aw);
+    d->m_axi_WREADY = chance(p_w);
     d->m_axi_ARREADY = chance(p_ar);
-    d->m_axi_BVALID = !b.empty() && chance(p_b);
-    if (!rvalid && !ar.empty() && chance(p_r)) rvalid = true;
-    d->m_axi_RVALID = rvalid;
-    if (rvalid) {
-      const uint64_t a = ar.front().addr + 4ULL * ar.front().done;
-      d->m_axi_RDATA = mem.count(a) ? mem[a] : 0;
-      d->m_axi_RLAST = ar.front().done == ar.front().beats - 1;
-    }
+    memory.drive(*d, !memory.b.empty() && chance(p_b), p_r);
     d->eval();
     // Everything released before this cycle is in memory while drained.
-    if (!TB_INPUT && d->drained && acked != (uint64_t)released_before * (TB_ELEMENTS ? 1 : TB_FRAME))
+    if (!TB_INPUT && d->drained && memory.acked != (uint64_t)released_before * (TB_ELEMENTS ? 1 : TB_FRAME))
       fail("drained before memory took everything released");
-    if (d->m_axi_AWVALID && awready) aw.push_back({d->m_axi_AWADDR, d->m_axi_AWLEN + 1, 0});
-    if (d->m_axi_ARVALID && d->m_axi_ARREADY)
-      ar.push_back({d->m_axi_ARADDR, d->m_axi_ARLEN + 1, 0});
-    if (d->m_axi_WVALID && wready) w.push_back({d->m_axi_WDATA, d->m_axi_WLAST});
-    while (!aw.empty() && !w.empty()) {
-      Burst& burst = aw.front();
-      mem[burst.addr + 4ULL * burst.done] = w.front().first;
-      if (w.front().second != (burst.done == burst.beats - 1)) fail("WLAST does not end the burst");
-      w.pop_front();
-      if (++burst.done == burst.beats) { b.push_back(burst.beats); aw.pop_front(); }
-    }
-    if (d->m_axi_BVALID && d->m_axi_BREADY) { acked += b.front(); b.pop_front(); }
-    if (rvalid && d->m_axi_RREADY) {
-      if (++ar.front().done == ar.front().beats) ar.pop_front();
-      rvalid = false;
-    }
+    memory.sample(*d, *this);
     if (TB_INPUT && d->out_write && d->out_full_n) {
       if (taken >= frames || (uint32_t)d->out_din != value(taken, index))
         fail("the kernel took an element out of place");
@@ -344,9 +292,9 @@ fn a_frame_ring_moves_frames_through_its_slots() {
                 ("INPUT", input),
                 ("ELEMENTS", elements),
             ],
-            &[("ring_top.v", RING_TOP)],
+            &[("ring_top.sv", RING_TOP)],
             8,
-            RING_TESTBENCH,
+            &[AXI_MEMORY, RING_TESTBENCH].concat(),
         );
     }
 }

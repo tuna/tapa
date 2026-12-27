@@ -137,6 +137,87 @@ pub fn run_cosim(top: &str, gparams: &[(&str, u32)], extra: &[(&str, &str)], tes
     );
 }
 
+/// The AXI memory model for randomized async, ring and crossbar tests.
+pub const AXI_MEMORY: &str = r#"
+#include <deque>
+#include <map>
+#include <vector>
+
+// Accept AW and W independently. A burst produces exactly one B response,
+// after all of its beats and the workload's chosen delay. Address checks,
+// stall choices and response arbitration stay in each test.
+template <typename Word> Word zero(uint64_t) { return {}; }
+template <typename Word, int Bytes = 4, Word (*initial)(uint64_t) = zero<Word>>
+struct AxiMemory {
+  struct Burst {
+    uint64_t addr;
+    int beats, done = 0;
+    unsigned id = 0;
+    long ready = 0;
+    uint64_t next() const { return addr + (uint64_t)done * Bytes; }
+    bool last() const { return done + 1 == beats; }
+  };
+  std::map<uint64_t, Word> mem;
+  std::deque<Burst> aw, ar, b;
+  std::deque<std::pair<Word, int>> w;
+  int bv = -1, r = -1;  // selected responses, held until the handshake
+  uint64_t acked = 0;
+
+  // Jitter counts delay choices. Zero skips the random draw, even
+  // though choosing among one delay would also add zero cycles.
+  template <typename Fail>
+  void take(bool bready, bool rready, long cycle, int jitter, Fail bad_last) {
+    while (!aw.empty() && !w.empty()) {
+      Burst& a = aw.front();
+      mem[a.next()] = w.front().first;
+      if (w.front().second != a.last()) bad_last();
+      w.pop_front();
+      if (++a.done == a.beats) {
+        a.ready = cycle + 1 + (jitter ? rnd(jitter) : 0);
+        b.push_back(a);
+        aw.pop_front();
+      }
+    }
+    if (bv >= 0 && bready) {
+      acked += b[bv].beats;
+      b.erase(b.begin() + bv);
+      bv = -1;
+    }
+    if (r >= 0 && rready) {
+      if (++ar[r].done == ar[r].beats) ar.erase(ar.begin() + r);
+      r = -1;
+    }
+  }
+
+  // Drive the selected beat once, even if memory changes during a stall.
+  void offer(int i, Word& data, CData& last) {
+    if (i < 0) return;
+    r = i;
+    const uint64_t addr = ar[r].next();
+    const auto it = mem.find(addr);
+    data = it == mem.end() ? initial(addr) : it->second;
+    last = ar[r].last();
+  }
+
+  // An async bridge issues on one ID and consumes responses in order.
+  template <typename D>
+  void drive(D& d, bool bvalid, int p_r) {
+    if (bvalid) bv = 0;
+    if (r < 0 && !ar.empty() && chance(p_r)) offer(0, d.m_axi_RDATA, d.m_axi_RLAST);
+    d.m_axi_BVALID = bv >= 0;
+    d.m_axi_RVALID = r >= 0;
+  }
+  template <typename D>
+  void sample(D& d, Trial& t, int jitter = 0) {
+    if (d.m_axi_AWVALID && d.m_axi_AWREADY) aw.push_back({d.m_axi_AWADDR, d.m_axi_AWLEN + 1});
+    if (d.m_axi_ARVALID && d.m_axi_ARREADY) ar.push_back({d.m_axi_ARADDR, d.m_axi_ARLEN + 1});
+    if (d.m_axi_WVALID && d.m_axi_WREADY) w.push_back({d.m_axi_WDATA, d.m_axi_WLAST});
+    take(d.m_axi_BREADY, d.m_axi_RREADY, t.cycle, jitter,
+         [&] { t.fail("WLAST does not end the burst"); });
+  }
+};
+"#;
+
 /// Run every seed even after a failure. The scenario defines `Trial::run`
 /// and owns its traffic, handshake checks and expected results.
 pub fn run_seeded_cosim(

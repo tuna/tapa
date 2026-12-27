@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::verilator::{run_cosim, run_seeded_cosim};
+use common::verilator::{run_cosim, run_seeded_cosim, AXI_MEMORY};
 
 /// In these directed runs AW is always ready. Take W beats at the chosen
 /// interval, only after the corresponding burst has reached the slave.
@@ -414,58 +414,36 @@ int main() {
 /// AWLEN/ARLEN, WLAST ends each burst, VALID holds its payload until READY,
 /// and the write responses acknowledge each element once its burst's B is in.
 const STRESS_TESTBENCH: &str = r#"
-#include <deque>
-#include <map>
 #include <type_traits>
-#include <vector>
 
 static const int kBytes = TB_DataWidth / 8;
-static const int kWords = (TB_DataWidth + 31) / 32;
-typedef std::vector<uint32_t> Val;
+// VlWide overloads != for value comparison. Its == would compare pointers.
+using Val = std::remove_reference_t<decltype(Dut::m_axi_WDATA)>;
 
-template <typename T>
-static typename std::enable_if<std::is_integral<T>::value>::type set(T& p, const Val& v) {
-  uint64_t x = v[0];
-  if (v.size() > 1 && sizeof(T) > 4) x |= uint64_t(v[1]) << 32;
-  p = (T)x;
+// Draw one low word per RNG call, even for 64-bit pins.
+template <class T> void fill(T& value, std::mt19937_64& r) {
+  value = (uint32_t)r();
+  if (sizeof(T) == 8) value |= r() << 32;
 }
-template <std::size_t N>
-static void set(VlWide<N>& p, const Val& v) {
-  for (std::size_t i = 0; i < N; ++i) p[i] = i < v.size() ? v[i] : 0;
+template <std::size_t N> void fill(VlWide<N>& value, std::mt19937_64& r) {
+  for (std::size_t i = 0; i < N; ++i) value[i] = (uint32_t)r();
 }
-template <typename T>
-static typename std::enable_if<std::is_integral<T>::value, Val>::type get(const T& p) {
-  Val v(kWords);
-  v[0] = (uint32_t)p;
-  if (kWords > 1) v[1] = (uint32_t)((uint64_t)p >> 32);
+static Val word(std::mt19937_64& r) {
+  Val v;
+  fill(v, r);
   return v;
 }
-template <std::size_t N>
-static Val get(const VlWide<N>& p) {
-  Val v(kWords);
-  for (int i = 0; i < kWords; ++i) v[i] = p[i];
-  return v;
-}
-
-static Val masked(Val v) {
-  if (TB_DataWidth % 32) v[kWords - 1] &= (1u << (TB_DataWidth % 32)) - 1;
-  return v;
-}
-static Val random_val() {
-  Val v(kWords);
-  for (auto& w : v) w = (uint32_t)rng();
-  return masked(v);
-}
-// What memory holds at `addr` before any write.
 static Val initial(uint64_t addr) {
   std::mt19937_64 r(addr);
-  Val v(kWords);
-  for (auto& w : v) w = (uint32_t)r();
-  return masked(v);
+  return word(r);
 }
 
 struct Req { uint64_t addr; uint32_t count; };
-struct Burst { uint64_t addr; int beats; int done; };
+void set(QData& p, Req q) { p = q.addr; }
+template <std::size_t N> void set(VlWide<N>& p, Req q) {
+  p = {};
+  p[0] = (uint32_t)q.addr; p[1] = q.addr >> 32; p[2] = q.count;
+}
 
 // Runs of contiguous requests, requests ending just below a 4 KiB page,
 // and scattered ones, from `base`.
@@ -504,10 +482,11 @@ bool Trial::run() {
   for (const Req& q : rreq)
     for (uint32_t i = 0; i < q.count; ++i) rexpect.push_back(q.addr + (uint64_t)i * kBytes);
   std::vector<std::pair<uint64_t, Val>> wdata;
-  std::map<uint64_t, Val> mem, golden;
+  AxiMemory<Val, kBytes, initial> memory;
+  std::map<uint64_t, Val> golden;
   for (const Req& q : wreq)
     for (uint32_t i = 0; i < q.count; ++i) {
-      wdata.push_back({q.addr + (uint64_t)i * kBytes, random_val()});
+      wdata.push_back({q.addr + (uint64_t)i * kBytes, word(rng)});
       golden[wdata.back().first] = wdata.back().second;
     }
   const size_t nr = rexpect.size(), nw = wdata.size();
@@ -520,8 +499,8 @@ bool Trial::run() {
 
   // Reset as both request FIFOs present their first piece. Neither address
   // nor its write lengths may leak into the transfers checked below.
-  set(dut->read_addr_din, Val{0x1000, 7, 2});
-  set(dut->write_addr_din, Val{0x2000, 7, 2});
+  set(dut->read_addr_din, {0x7'00001000ULL, 2});
+  set(dut->write_addr_din, {0x7'00002000ULL, 2});
   dut->read_addr_write = dut->write_addr_write = 1;
   tick();
   dut->read_addr_write = dut->write_addr_write = 0;
@@ -530,14 +509,11 @@ bool Trial::run() {
   dut->rst = 0;
 
   size_t ri = 0, wi = 0, wdi = 0, rgot = 0;
-  uint64_t acked = 0, b_beats = 0;
-  std::deque<Burst> aw, ar;
-  std::deque<std::pair<Val, int>> w;  // accepted W beats and their WLAST
-  std::deque<std::pair<long, int>> b; // when each B is due, and its beats
-  bool rvalid = false, held_aw = false, held_ar = false, held_w = false;
+  uint64_t acked = 0;
+  bool held_aw = false, held_ar = false, held_w = false;
   uint64_t aw_addr = 0, ar_addr = 0;
   int aw_len = 0, ar_len = 0, w_last = 0;
-  Val w_data;
+  Val w_data{};
   int settle = 0;
   auto check_burst = [&](uint64_t addr, int len, int size, int burst) {
     if (size != __builtin_ctz(kBytes) || burst != 1 || addr % kBytes) fail("bad burst");
@@ -554,40 +530,27 @@ bool Trial::run() {
       push_wa = wi < wreq.size() && chance(p_req);
       push_wd = wdi < nw && chance(p_data);
     }
-    const Req& r = push_ra ? rreq[ri] : Req{0, 0};
-    set(dut->read_addr_din, Val{(uint32_t)r.addr, (uint32_t)(r.addr >> 32), r.count});
+    set(dut->read_addr_din, push_ra ? rreq[ri] : Req{});
     dut->read_addr_write = push_ra;
-    const Req& q = push_wa ? wreq[wi] : Req{0, 0};
-    set(dut->write_addr_din, Val{(uint32_t)q.addr, (uint32_t)(q.addr >> 32), q.count});
+    set(dut->write_addr_din, push_wa ? wreq[wi] : Req{});
     dut->write_addr_write = push_wa;
-    set(dut->write_data_din, push_wd ? wdata[wdi].second : Val(kWords, 0));
+    dut->write_data_din = push_wd ? wdata[wdi].second : Val{};
     dut->write_data_write = push_wd;
     const bool pop = chance(p_pop), ack = chance(p_ack);
     dut->read_data_read = pop;
     dut->write_resp_read = ack;
     // Slave side.
     const bool awready = chance(p_aw), arready = chance(p_ar);
-    const bool wready = (w_before_aw || !aw.empty()) && chance(p_w);
-    const bool bvalid = !b.empty() && b.front().first <= cycle;
-    if (!rvalid && !ar.empty() && chance(p_r)) rvalid = true;
+    const bool wready = (w_before_aw || !memory.aw.empty()) && chance(p_w);
     dut->m_axi_AWREADY = awready;
     dut->m_axi_ARREADY = arready;
     dut->m_axi_WREADY = wready;
-    dut->m_axi_BVALID = bvalid;
-    dut->m_axi_BRESP = 0;
-    dut->m_axi_BID = 0;
-    dut->m_axi_RVALID = rvalid;
-    dut->m_axi_RID = 0;
-    dut->m_axi_RRESP = 0;
-    if (rvalid) {
-      const uint64_t a = ar.front().addr + (uint64_t)ar.front().done * kBytes;
-      set(dut->m_axi_RDATA, mem.count(a) ? mem[a] : initial(a));
-      dut->m_axi_RLAST = ar.front().done == ar.front().beats - 1;
-    }
+    dut->m_axi_BRESP = dut->m_axi_BID = dut->m_axi_RID = dut->m_axi_RRESP = 0;
+    memory.drive(*dut, !memory.b.empty() && memory.b.front().ready <= cycle, p_r);
     dut->eval();
 
     // A VALID not yet taken holds itself and its payload.
-    const Val wd = get(dut->m_axi_WDATA);
+    const Val& wd = dut->m_axi_WDATA;
     if (held_aw && (!dut->m_axi_AWVALID || dut->m_axi_AWADDR != aw_addr || dut->m_axi_AWLEN != aw_len))
       fail("AW changed before AWREADY");
     if (held_ar && (!dut->m_axi_ARVALID || dut->m_axi_ARADDR != ar_addr || dut->m_axi_ARLEN != ar_len))
@@ -601,42 +564,20 @@ bool Trial::run() {
     ar_addr = dut->m_axi_ARADDR; ar_len = dut->m_axi_ARLEN;
     w_data = wd; w_last = dut->m_axi_WLAST;
 
-    if (dut->m_axi_AWVALID && awready) {
+    if (dut->m_axi_AWVALID && awready)
       check_burst(dut->m_axi_AWADDR, dut->m_axi_AWLEN, dut->m_axi_AWSIZE, dut->m_axi_AWBURST);
-      aw.push_back({dut->m_axi_AWADDR, dut->m_axi_AWLEN + 1, 0});
-    }
-    if (dut->m_axi_ARVALID && arready) {
+    if (dut->m_axi_ARVALID && arready)
       check_burst(dut->m_axi_ARADDR, dut->m_axi_ARLEN, dut->m_axi_ARSIZE, dut->m_axi_ARBURST);
-      ar.push_back({dut->m_axi_ARADDR, dut->m_axi_ARLEN + 1, 0});
-    }
-    if (dut->m_axi_WVALID && wready) w.push_back({wd, dut->m_axi_WLAST});
-    while (!aw.empty() && !w.empty()) {
-      Burst& burst = aw.front();
-      mem[burst.addr + (uint64_t)burst.done * kBytes] = w.front().first;
-      if (w.front().second != (burst.done == burst.beats - 1)) fail("WLAST does not end the burst");
-      w.pop_front();
-      if (++burst.done == burst.beats) {
-        b.push_back({cycle + 1 + rnd(b_delay + 1), burst.beats});
-        aw.pop_front();
-      }
-    }
-    if (bvalid && dut->m_axi_BREADY) {
-      b_beats += b.front().second;
-      b.pop_front();
-    }
-    if (rvalid && dut->m_axi_RREADY) {
-      if (++ar.front().done == ar.front().beats) ar.pop_front();
-      rvalid = false;
-    }
+    memory.sample(*dut, *this, b_delay + 1);
     if (dut->read_data_empty_n && pop) {
-      if (rexpect.empty() || get(dut->read_data_dout) != initial(rexpect.front()))
+      if (rexpect.empty() || dut->read_data_dout != initial(rexpect.front()))
         fail("read data out of place");
       if (!rexpect.empty()) rexpect.pop_front();
       ++rgot;
     }
     if (dut->write_resp_empty_n && ack) {
       acked += dut->write_resp_dout + 1;
-      if (acked > b_beats) fail("write acknowledged before its B");
+      if (acked > memory.acked) fail("write acknowledged before its B");
     }
     if (push_ra && dut->read_addr_full_n) ++ri;
     if (coupled) {
@@ -649,9 +590,11 @@ bool Trial::run() {
     if (rgot >= nr && acked >= nw && ri == rreq.size() && wi == wreq.size() && wdi == nw) ++settle;
   }
   if (rgot != nr || acked != nw) fail("requests left unserved");
-  if (mem.size() != golden.size()) fail("a write landed off its request");
-  for (const auto& p : golden)
-    if (mem[p.first] != p.second) { fail("memory differs from the writes"); break; }
+  if (memory.mem.size() != golden.size()) fail("a write landed off its request");
+  for (const auto& p : golden) {
+    auto it = memory.mem.find(p.first);
+    if (it == memory.mem.end() || it->second != p.second) { fail("memory differs from the writes"); break; }
+  }
   return errors == 0;
 }
 "#;
@@ -674,7 +617,7 @@ fn random_requests_and_stalls_keep_axi_rules_and_data() {
             ],
             &[],
             8,
-            STRESS_TESTBENCH,
+            &[AXI_MEMORY, STRESS_TESTBENCH].concat(),
         );
     }
 }
