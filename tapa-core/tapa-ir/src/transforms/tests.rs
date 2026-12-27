@@ -428,6 +428,14 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
     let fifo = top.fifos.get("qs[7]_Outer").expect("fifo renamed");
     assert_eq!(fifo.consumed_by, Some(EndpointRef("Leaf".to_string(), 0)));
 
+    // Direct lowering must not trust a scalar tag on an array lane.
+    let mut wrong = graph.clone();
+    wrong["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q[3]"] =
+        json!({"cat": "scalar", "arg": {"width": 64, "value": 1}});
+    let raw = serde_json::from_value(wrong).unwrap();
+    let error = flatten(&raw).unwrap_err().to_string();
+    assert!(error.contains("in_q[3]") && error.contains("constant"));
+
     // Neither a whole-array argument nor an unindexed parent can
     // identify the channel being forwarded.
     graph["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q"] = arg("qs[4]", "istreams");

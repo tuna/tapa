@@ -601,7 +601,8 @@ each binding explicitly. For example, passing two channels starting at
 `q[4]` to `in` binds `in[0]` to `q[4]` and `in[1]` to `q[5]`. An array name
 by itself cannot stand for a binding on either side. Graph loading and
 direct lowering of a typed graph check the declared channel count and lane
-indices. A depthless FIFO cannot extend an array. Exact port declarations
+indices, even when an argument claims to be a scalar or carries a constant.
+A depthless FIFO cannot extend an array. Exact port declarations
 and local FIFOs with storage keep their own names. Frame and ring
 inference, AI Engine partitioning, host scheduling and RTL generation use
 these same bindings. A custom RTL shell exposes every declared port.

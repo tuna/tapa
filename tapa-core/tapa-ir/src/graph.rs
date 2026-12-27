@@ -9,7 +9,7 @@
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -587,30 +587,49 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        // Lowering can receive a typed graph that bypassed JSON validation.
-        // Resolve array arguments with the same declarations used by validation.
-        let mut lanes = None;
+        // A typed graph may bypass JSON validation or label a lane as a scalar.
+        // Narrow by declaration first. Only index the two ends of a possible
+        // array binding, keeping exact declarations authoritative.
+        fn stem(name: &str) -> &str {
+            name.split_once('[').map_or(name, |(base, _)| base)
+        }
+        let mut arrays = BTreeSet::new();
+        let mut indexed = BTreeSet::new();
+        let mut ports = PortDeclarations::default();
         self.walk_hierarchy(roots, edges, |name, task, children| {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
                 if port.stream_channels().is_some() {
-                    lanes.get_or_insert_with(|| PortDeclarations::of_tasks(&self.tasks));
+                    arrays.insert((name, stem(&port.name)));
                 }
             }
             let result = summarize(name, task, children)?;
-            if let Some(ports) = &lanes {
-                for (arg, (source, _)) in task.stream_arguments() {
-                    let binding = ports.binding(name, arg);
-                    // A local FIFO with storage can own an array-like name.
-                    let forwarded = || {
-                        binding.parent_port.is_some()
-                            || task.fifos.get(source).is_none_or(|f| f.depth.is_none())
-                    };
-                    if ports.is_array(binding.invocation.0, binding.port_name, binding.port)
-                        || ports.is_array(name, source, binding.parent_port) && forwarded()
-                    {
-                        binding.validate(name, task, ports)?;
+            if arrays.is_empty() {
+                return Ok(result);
+            }
+            for raw @ ((child, ..), formal, arg) in task.arguments() {
+                if !arrays.contains(&(child, stem(formal)))
+                    && !arg
+                        .name()
+                        .is_some_and(|s| arrays.contains(&(name, stem(s))))
+                {
+                    continue;
+                }
+                for key in [name, child].into_iter().filter(|k| indexed.insert(*k)) {
+                    if let Some(definition) = self.tasks.get(key) {
+                        ports.add(key, definition);
                     }
+                }
+                let binding = ports.binding(name, raw);
+                // A local FIFO with storage can own an array-like name.
+                let forwarded = |source: &str| {
+                    ports.is_array(name, source, binding.parent_port)
+                        && (binding.parent_port.is_some()
+                            || task.fifos.get(source).is_none_or(|f| f.depth.is_none()))
+                };
+                if ports.is_array(child, formal, binding.port) || arg.name().is_some_and(forwarded)
+                {
+                    binding.validate(name, task, &ports)?;
                 }
             }
             Ok(result)
