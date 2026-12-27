@@ -373,77 +373,18 @@ pub fn kernel_port_index<'a, P: Copy + Eq>(
 /// [`try_control_register_bindings`] to diagnose that register.
 #[must_use]
 pub fn control_register_offsets(verilog: &str) -> BTreeMap<String, u32> {
-    register_offsets(verilog).unwrap_or_default()
+    control_register_bindings(verilog, &[])
 }
 
-fn register_name(word: &str) -> Option<&str> {
-    let (prefix, rest) = word.split_at_checked("addr_".len())?;
-    if !prefix.eq_ignore_ascii_case("addr_") {
-        return None;
-    }
-    let name = rest.strip_suffix("_0")?;
-    Some(match name.rsplit_once('_') {
-        Some((base, tag)) if tag.eq_ignore_ascii_case("data") => base,
-        _ => name,
-    })
-}
-
-fn register_offsets(verilog: &str) -> Result<BTreeMap<String, u32>, String> {
-    let unresolved = |word: &str| format!("cannot resolve address of control register `{word}`");
-    let mut map = BTreeMap::new();
-    let mut conditional = Vec::new();
-    let mut declared = BTreeSet::new();
-    for declaration in verilog::register_values(verilog) {
-        let (word, value) = match declaration {
-            verilog::Parameter::Conditional(word) => {
-                conditional.push(word);
-                continue;
-            }
-            verilog::Parameter::Declared(word, value) => (word, value),
-        };
-        let Some(name) = register_name(word) else {
-            continue;
-        };
-        let offset = value.ok_or_else(|| unresolved(word))?;
-        declared.insert(word);
-        if let Some(prev) = map
-            .insert(name.to_lowercase(), offset)
-            .filter(|&prev| prev != offset)
-        {
-            return Err(format!(
-                "conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"
-            ));
-        }
-    }
-    // Fold case and the DATA suffix only for binding. Another spelling
-    // can be enabled independently, even when the folded names agree.
-    for word in conditional {
-        if register_name(word).is_some() && !declared.contains(word) {
-            return Err(unresolved(word));
-        }
-    }
-    if map.is_empty() {
-        for (name, offset) in register_comments(verilog) {
-            map.entry(name.to_lowercase()).or_insert(offset);
-        }
-    }
-    Ok(map)
-}
-
-fn register_comments(verilog: &str) -> impl Iterator<Item = (&str, u32)> {
-    verilog::words(verilog)
-        .filter(|(word, _)| word.starts_with("//") || word.starts_with("/*"))
-        .flat_map(|(comment, _)| comment.lines())
-        .filter_map(|line| {
-            let (_, line) = line.split_once("0x")?;
-            let (offset, label) = line.split_once(':')?;
-            let name = label
-                .trim()
-                .strip_prefix("Data signal of")?
-                .split_whitespace()
-                .next()?;
-            Some((name, u32::from_str_radix(offset.trim(), 16).ok()?))
-        })
+fn register_comment(line: &str) -> Option<(&str, u32)> {
+    let (_, line) = line.split_once("0x")?;
+    let (offset, label) = line.split_once(':')?;
+    let name = label
+        .trim()
+        .strip_prefix("Data signal of")?
+        .split_whitespace()
+        .next()?;
+    Some((name, u32::from_str_radix(offset.trim(), 16).ok()?))
 }
 
 /// Group possible aliases, including a numbered name like `q_r1`
@@ -500,7 +441,15 @@ pub fn try_control_register_bindings(
     verilog: &str,
     names: &[String],
 ) -> Result<BTreeMap<String, u32>, String> {
-    let mut map = register_offsets(verilog)?;
+    let mut comments = Vec::new();
+    let mut map = verilog::declared_registers(verilog, |comment| {
+        comments.extend(comment.lines().filter_map(register_comment));
+    })?;
+    if map.is_empty() {
+        for &(name, offset) in &comments {
+            map.entry(name.to_lowercase()).or_insert(offset);
+        }
+    }
     if names.is_empty() || map.is_empty() {
         return Ok(map);
     }
@@ -510,7 +459,7 @@ pub fn try_control_register_bindings(
         .map(|(name, &offset)| (offset, name, None))
         .collect();
     physical.sort_unstable();
-    for (pin, offset) in register_comments(verilog) {
+    for (pin, offset) in comments {
         let key = (offset, &pin.to_lowercase());
         if let Ok(i) = physical.binary_search_by_key(&key, |&(addr, name, _)| (addr, name)) {
             physical[i].2.get_or_insert(Cow::Borrowed(pin));

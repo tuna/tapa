@@ -1,4 +1,6 @@
-//! Verilog port declarations shared by RTL generation and simulation.
+//! Verilog port and register declarations shared by RTL generation and simulation.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Pair each token with the unconsumed suffix. Keep strings, comments
 /// and escaped identifiers intact. A numeric base stays with its digits
@@ -121,13 +123,6 @@ fn packed_width<'a>(
     words.next().is_none().then_some(product)
 }
 
-/// Keep possible register names from conditional compilation so an
-/// alias or a stale comment cannot supply a missing address.
-pub(crate) enum Parameter<'a, T> {
-    Declared(&'a str, T),
-    Conditional(&'a str),
-}
-
 fn after_macro(mut line: &str) -> usize {
     while let Some((part, rest)) = line.split_once('\n') {
         if !part.trim_end_matches('\r').ends_with('\\') {
@@ -138,18 +133,24 @@ fn after_macro(mut line: &str) -> usize {
     0
 }
 
-fn declaration_tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
+fn declaration_tokens<'src>(
+    text: &'src str,
+    mut comment: impl FnMut(&'src str),
+) -> impl Iterator<Item = (&'src str, &'src str)> {
     let mut limit = text.len();
     words(text).filter(move |&(word, tail)| {
-        if tail.len() >= limit {
-            return false;
+        match word {
+            _ if word.starts_with("//") || word.starts_with("/*") => comment(word),
+            _ if tail.len() >= limit => {}
+            "`define" => limit = after_macro(tail),
+            _ => return true,
         }
-        if word == "`define" {
-            limit = after_macro(tail);
-            return false;
-        }
-        !word.starts_with("//") && !word.starts_with("/*")
+        false
     })
+}
+
+fn expression_tokens(text: &str) -> impl Iterator<Item = &str> {
+    declaration_tokens(text, |_| {}).map(|(word, _)| word)
 }
 
 // A typedef or a packed aggregate can make each element wider than one bit.
@@ -184,11 +185,12 @@ fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
 /// generate can own just one declaration without a `begin` block, so
 /// admit a declaration only at a module item or parameter-list boundary.
 fn parameters<'src, T>(
-    text: &'src str,
-    value: fn(&str, &[&str], &[&str]) -> T,
+    tokens: impl Iterator<Item = (&'src str, &'src str)>,
+    value: impl Fn(&'src str, &str, &[&str], &[&str]) -> Option<T>,
+    mut conditional_name: impl FnMut(&'src str),
     mut port: impl FnMut(&'src str, &str, Option<&[&'src str]>),
-) -> impl Iterator<Item = Parameter<'src, T>> {
-    let mut tokens = declaration_tokens(text).peekable();
+) -> impl Iterator<Item = (&'src str, T)> {
+    let mut tokens = tokens.peekable();
     let (mut depth, mut conditional, mut nested) = (0usize, 0usize, 0usize);
     let (mut start, mut header, mut kind) = (true, true, "");
     let mut guard = "";
@@ -211,8 +213,7 @@ fn parameters<'src, T>(
                 let name = name.strip_prefix('\\').unwrap_or(name);
                 let result = if PARAMETER_KINDS.contains(&kind) {
                     let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
-                    let value = value(kind, ty, if complete { expr } else { &[] });
-                    Some(Parameter::Declared(name, value))
+                    value(name, kind, ty, if complete { expr } else { &[] }).map(|v| (name, v))
                 } else {
                     let scalar = complete && !rhs.starts_with(&["["]);
                     port(name, kind, scalar.then_some(ty));
@@ -251,7 +252,7 @@ fn parameters<'src, T>(
                     port(name, guard, None);
                 }
                 if next == "[" || next == "=" && !rest.starts_with('=') {
-                    return Some(Parameter::Conditional(name));
+                    conditional_name(name);
                 }
             }
             _ if conditional > 0 => {}
@@ -337,7 +338,7 @@ fn single_bound<'a>(
 
 /// Read a complete range endpoint with a caller-supplied parameter lookup.
 pub fn port_bound(text: &str, parameter: impl FnOnce(&str) -> Option<u32>) -> Option<u32> {
-    single_bound(declaration_tokens(text).map(|(word, _)| word), parameter)
+    single_bound(expression_tokens(text), parameter)
 }
 
 fn decimal(ty: &[&str], expr: &[&str]) -> Option<ParameterDefault> {
@@ -391,8 +392,52 @@ fn address(kind: &str, ty: &[&str], mut expr: &[&str]) -> Option<u32> {
     stored(ty, value)
 }
 
-pub(crate) fn register_values(text: &str) -> impl Iterator<Item = Parameter<'_, Option<u32>>> {
-    parameters(text, address, |_, _, _| {})
+fn register_name(word: &str) -> Option<&str> {
+    let (prefix, rest) = word.split_at_checked("addr_".len())?;
+    if !prefix.eq_ignore_ascii_case("addr_") {
+        return None;
+    }
+    let name = rest.strip_suffix("_0")?;
+    Some(match name.rsplit_once('_') {
+        Some((base, tag)) if tag.eq_ignore_ascii_case("data") => base,
+        _ => name,
+    })
+}
+
+pub(crate) fn declared_registers<'src>(
+    text: &'src str,
+    comment: impl FnMut(&'src str),
+) -> Result<BTreeMap<String, u32>, String> {
+    let unresolved = |word: &str| format!("cannot resolve address of control register `{word}`");
+    let mut map = BTreeMap::new();
+    let mut conditional = Vec::new();
+    let mut declared = BTreeSet::new();
+    let registers = parameters(
+        declaration_tokens(text, comment),
+        |word, kind, ty, expr| Some((register_name(word)?, address(kind, ty, expr))),
+        |name| conditional.push(name),
+        |_, _, _| {},
+    );
+    for (word, (name, value)) in registers {
+        let offset = value.ok_or_else(|| unresolved(word))?;
+        declared.insert(word);
+        if let Some(prev) = map
+            .insert(name.to_lowercase(), offset)
+            .filter(|&prev| prev != offset)
+        {
+            return Err(format!(
+                "conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"
+            ));
+        }
+    }
+    // Fold case and the DATA suffix only for binding. Another spelling
+    // can be enabled independently, even when the folded names agree.
+    for word in conditional {
+        if register_name(word).is_some() && !declared.contains(word) {
+            return Err(unresolved(word));
+        }
+    }
+    Ok(map)
 }
 
 /// The decimal spelling of an interface parameter and whether it fits
@@ -410,9 +455,7 @@ impl ParameterDefault {
 
     /// Read a parameter from its separately parsed type and default expression.
     pub fn parse(data_type: &str, expression: &str) -> Option<Self> {
-        let ty: Vec<_> = declaration_tokens(data_type)
-            .map(|(word, _)| word)
-            .collect();
+        let ty: Vec<_> = expression_tokens(data_type).collect();
         Some(Self::new(&ty, port_bound(expression, |_| None)?))
     }
 
@@ -449,7 +492,7 @@ impl<'src> PinWidth<'src> {
 
     /// Use module defaults for symbolic bounds. Both endpoints must be known.
     pub fn bits(self, bound: impl Fn(&str) -> Option<u32>) -> Option<usize> {
-        let tokens = declaration_tokens(self.0?).map(|(token, _)| token);
+        let tokens = expression_tokens(self.0?);
         usize::try_from(packed_width(tokens, bound)?).ok()
     }
 }
@@ -459,10 +502,11 @@ impl<'src> PinWidth<'src> {
 pub fn module_interface<'src>(
     text: &'src str,
     mut port: impl FnMut(&'src str, PinWidth<'src>, Option<crate::PortDir>),
-) -> std::collections::HashMap<&'src str, ParameterDefault> {
+) -> HashMap<&'src str, ParameterDefault> {
     parameters(
-        text,
-        |_, ty, expr| decimal(ty, expr),
+        declaration_tokens(text, |_| {}),
+        |_, _, ty, expr| decimal(ty, expr),
+        |_| {},
         |name, kind, ty| {
             let width = PinWidth(ty.and_then(|ty| PinWidth::dimensions(text, ty)));
             let dir = match kind {
@@ -473,9 +517,5 @@ pub fn module_interface<'src>(
             port(name, width, dir);
         },
     )
-    .filter_map(|decl| match decl {
-        Parameter::Declared(name, value) => Some((name, value?)),
-        Parameter::Conditional(_) => None,
-    })
     .collect()
 }
