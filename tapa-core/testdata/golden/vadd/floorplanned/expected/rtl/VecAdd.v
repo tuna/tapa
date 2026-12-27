@@ -145,44 +145,34 @@ wire __tapa_i0_ap_done;
 wire __tapa_i0_ap_idle;
 wire __tapa_i0_ap_ready;
 wire __tapa_i0_is_done;
-wire [65:0] __tapa_ctl_Add_0__launch_input;
-wire [65:0] __tapa_ctl_Add_0__launch_output;
-wire __tapa_ctl_Add_0__reset_n;
-wire __tapa_ctl_Add_0__local_completion;
-wire [63:0] __tapa_ctl_Add_0__field0;
 wire [63:0] __tapa_i0_n_arg;
 wire __tapa_i1_ap_start;
 wire __tapa_i1_ap_done;
 wire __tapa_i1_ap_idle;
 wire __tapa_i1_ap_ready;
 wire __tapa_i1_is_done;
-wire [65:0] __tapa_ctl_Mmap2Stream_0__launch_input;
-wire [65:0] __tapa_ctl_Mmap2Stream_0__launch_output;
+wire __tapa_ctl_Mmap2Stream_0__start;
+wire __tapa_ctl_Mmap2Stream_0__release;
 wire __tapa_ctl_Mmap2Stream_0__reset_n;
 wire __tapa_ctl_Mmap2Stream_0__local_completion;
-wire [63:0] __tapa_ctl_Mmap2Stream_0__field0;
 wire [63:0] __tapa_i1_mmap_port_offset;
+wire [63:0] __tapa_ctl_Mmap2Stream_0__field0;
 wire __tapa_i2_ap_start;
 wire __tapa_i2_ap_done;
 wire __tapa_i2_ap_idle;
 wire __tapa_i2_ap_ready;
 wire __tapa_i2_is_done;
-wire [65:0] __tapa_ctl_Mmap2Stream_1__launch_input;
-wire [65:0] __tapa_ctl_Mmap2Stream_1__launch_output;
+wire __tapa_ctl_Mmap2Stream_1__start;
+wire __tapa_ctl_Mmap2Stream_1__release;
 wire __tapa_ctl_Mmap2Stream_1__reset_n;
 wire __tapa_ctl_Mmap2Stream_1__local_completion;
-wire [63:0] __tapa_ctl_Mmap2Stream_1__field0;
 wire [63:0] __tapa_i2_mmap_port_offset;
+wire [63:0] __tapa_ctl_Mmap2Stream_1__field0;
 wire __tapa_i3_ap_start;
 wire __tapa_i3_ap_done;
 wire __tapa_i3_ap_idle;
 wire __tapa_i3_ap_ready;
 wire __tapa_i3_is_done;
-wire [65:0] __tapa_ctl_Stream2Mmap_0__launch_input;
-wire [65:0] __tapa_ctl_Stream2Mmap_0__launch_output;
-wire __tapa_ctl_Stream2Mmap_0__reset_n;
-wire __tapa_ctl_Stream2Mmap_0__local_completion;
-wire [63:0] __tapa_ctl_Stream2Mmap_0__field0;
 wire [63:0] __tapa_i3_mmap_port_offset;
 wire [32:0] __tapa_q0_dout;
 wire __tapa_q0_empty_n;
@@ -204,8 +194,6 @@ wire __tapa_q2_full_n;
 wire __tapa_q2_write;
 wire __tapa_ctl_start;
 wire __tapa_ctl_release;
-wire __tapa_ctl_children_done;
-wire __tapa_ctl_children_clear;
 wire __tapa_ctl_fabric_reset_n;
 wire [63:0] a_offset;
 wire [63:0] b_offset;
@@ -216,19 +204,19 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_Add_0 (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Add_0__reset_n),
-  .launch_start(__tapa_ctl_Add_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Add_0__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_start),
+  .launch_release(__tapa_ctl_release),
   .child_done(__tapa_i0_ap_done),
   .child_ready(__tapa_i0_ap_ready),
   .child_idle(__tapa_i0_ap_idle),
   .child_start(__tapa_i0_ap_start),
-  .completion(__tapa_ctl_Add_0__local_completion)
+  .completion(__tapa_i0_is_done)
 );
 
 Add Add_0 (
   .ap_clk(ap_clk),
-  .ap_rst_n(__tapa_ctl_Add_0__reset_n),
+  .ap_rst_n(ap_rst_n),
   .ap_start(__tapa_i0_ap_start),
   .ap_done(__tapa_i0_ap_done),
   .ap_idle(__tapa_i0_ap_idle),
@@ -250,35 +238,12 @@ Add Add_0 (
 );
 
 tapa_control_pipeline #(
-  .WIDTH(66),
-  .BODY_LEVEL(4)
-) __tapa_control_Mmap2Stream_0_launch (
-  .clk(ap_clk),
-  .in_data(__tapa_ctl_Mmap2Stream_0__launch_input),
-  .out_data(__tapa_ctl_Mmap2Stream_0__launch_output)
-);
-
-tapa_control_pipeline #(
   .WIDTH(1),
   .BODY_LEVEL(4)
 ) __tapa_control_Mmap2Stream_0_reset (
   .clk(ap_clk),
   .in_data(ap_rst_n),
   .out_data(__tapa_ctl_Mmap2Stream_0__reset_n)
-);
-
-tapa_local_controller #(
-  .AUTORUN(0)
-) __tapa_local_controller_Mmap2Stream_0 (
-  .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Mmap2Stream_0__reset_n),
-  .launch_start(__tapa_ctl_Mmap2Stream_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Mmap2Stream_0__launch_output[1]),
-  .child_done(__tapa_i1_ap_done),
-  .child_ready(__tapa_i1_ap_ready),
-  .child_idle(__tapa_i1_ap_idle),
-  .child_start(__tapa_i1_ap_start),
-  .completion(__tapa_ctl_Mmap2Stream_0__local_completion)
 );
 
 tapa_control_pipeline #(
@@ -288,6 +253,29 @@ tapa_control_pipeline #(
   .clk(ap_clk),
   .in_data(__tapa_ctl_Mmap2Stream_0__local_completion),
   .out_data(__tapa_i1_is_done)
+);
+
+tapa_control_pipeline #(
+  .WIDTH(66),
+  .BODY_LEVEL(4)
+) __tapa_control_Mmap2Stream_0_launch (
+  .clk(ap_clk),
+  .in_data({__tapa_ctl_Mmap2Stream_0__field0, __tapa_ctl_release, __tapa_ctl_start}),
+  .out_data({__tapa_i1_mmap_port_offset, __tapa_ctl_Mmap2Stream_0__release, __tapa_ctl_Mmap2Stream_0__start})
+);
+
+tapa_local_controller #(
+  .AUTORUN(0)
+) __tapa_local_controller_Mmap2Stream_0 (
+  .ap_clk(ap_clk),
+  .reset_n(__tapa_ctl_Mmap2Stream_0__reset_n),
+  .launch_start(__tapa_ctl_Mmap2Stream_0__start),
+  .launch_release(__tapa_ctl_Mmap2Stream_0__release),
+  .child_done(__tapa_i1_ap_done),
+  .child_ready(__tapa_i1_ap_ready),
+  .child_idle(__tapa_i1_ap_idle),
+  .child_start(__tapa_i1_ap_start),
+  .completion(__tapa_ctl_Mmap2Stream_0__local_completion)
 );
 
 Mmap2Stream Mmap2Stream_0 (
@@ -333,35 +321,12 @@ Mmap2Stream Mmap2Stream_0 (
 );
 
 tapa_control_pipeline #(
-  .WIDTH(66),
-  .BODY_LEVEL(2)
-) __tapa_control_Mmap2Stream_1_launch (
-  .clk(ap_clk),
-  .in_data(__tapa_ctl_Mmap2Stream_1__launch_input),
-  .out_data(__tapa_ctl_Mmap2Stream_1__launch_output)
-);
-
-tapa_control_pipeline #(
   .WIDTH(1),
   .BODY_LEVEL(2)
 ) __tapa_control_Mmap2Stream_1_reset (
   .clk(ap_clk),
   .in_data(ap_rst_n),
   .out_data(__tapa_ctl_Mmap2Stream_1__reset_n)
-);
-
-tapa_local_controller #(
-  .AUTORUN(0)
-) __tapa_local_controller_Mmap2Stream_1 (
-  .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Mmap2Stream_1__reset_n),
-  .launch_start(__tapa_ctl_Mmap2Stream_1__launch_output[0]),
-  .launch_release(__tapa_ctl_Mmap2Stream_1__launch_output[1]),
-  .child_done(__tapa_i2_ap_done),
-  .child_ready(__tapa_i2_ap_ready),
-  .child_idle(__tapa_i2_ap_idle),
-  .child_start(__tapa_i2_ap_start),
-  .completion(__tapa_ctl_Mmap2Stream_1__local_completion)
 );
 
 tapa_control_pipeline #(
@@ -371,6 +336,29 @@ tapa_control_pipeline #(
   .clk(ap_clk),
   .in_data(__tapa_ctl_Mmap2Stream_1__local_completion),
   .out_data(__tapa_i2_is_done)
+);
+
+tapa_control_pipeline #(
+  .WIDTH(66),
+  .BODY_LEVEL(2)
+) __tapa_control_Mmap2Stream_1_launch (
+  .clk(ap_clk),
+  .in_data({__tapa_ctl_Mmap2Stream_1__field0, __tapa_ctl_release, __tapa_ctl_start}),
+  .out_data({__tapa_i2_mmap_port_offset, __tapa_ctl_Mmap2Stream_1__release, __tapa_ctl_Mmap2Stream_1__start})
+);
+
+tapa_local_controller #(
+  .AUTORUN(0)
+) __tapa_local_controller_Mmap2Stream_1 (
+  .ap_clk(ap_clk),
+  .reset_n(__tapa_ctl_Mmap2Stream_1__reset_n),
+  .launch_start(__tapa_ctl_Mmap2Stream_1__start),
+  .launch_release(__tapa_ctl_Mmap2Stream_1__release),
+  .child_done(__tapa_i2_ap_done),
+  .child_ready(__tapa_i2_ap_ready),
+  .child_idle(__tapa_i2_ap_idle),
+  .child_start(__tapa_i2_ap_start),
+  .completion(__tapa_ctl_Mmap2Stream_1__local_completion)
 );
 
 Mmap2Stream Mmap2Stream_1 (
@@ -419,19 +407,19 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_Stream2Mmap_0 (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Stream2Mmap_0__reset_n),
-  .launch_start(__tapa_ctl_Stream2Mmap_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Stream2Mmap_0__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_start),
+  .launch_release(__tapa_ctl_release),
   .child_done(__tapa_i3_ap_done),
   .child_ready(__tapa_i3_ap_ready),
   .child_idle(__tapa_i3_ap_idle),
   .child_start(__tapa_i3_ap_start),
-  .completion(__tapa_ctl_Stream2Mmap_0__local_completion)
+  .completion(__tapa_i3_is_done)
 );
 
 Stream2Mmap Stream2Mmap_0 (
   .ap_clk(ap_clk),
-  .ap_rst_n(__tapa_ctl_Stream2Mmap_0__reset_n),
+  .ap_rst_n(ap_rst_n),
   .ap_start(__tapa_i3_ap_start),
   .ap_done(__tapa_i3_ap_done),
   .ap_idle(__tapa_i3_ap_idle),
@@ -531,8 +519,8 @@ tapa_global_controller #(
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .ap_start(ap_start),
-  .children_done(__tapa_ctl_children_done),
-  .children_clear(__tapa_ctl_children_clear),
+  .children_done((((__tapa_i0_is_done && __tapa_i1_is_done) && __tapa_i2_is_done) && __tapa_i3_is_done)),
+  .children_clear((((!__tapa_i0_is_done && !__tapa_i1_is_done) && !__tapa_i2_is_done) && !__tapa_i3_is_done)),
   .launch_start(__tapa_ctl_start),
   .launch_release(__tapa_ctl_release),
   .fabric_reset_n(__tapa_ctl_fabric_reset_n),
@@ -577,24 +565,10 @@ VecAdd_control_s_axi #(
 );
 
 assign ap_rst = !__tapa_ctl_fabric_reset_n;
-assign __tapa_ctl_Add_0__field0 = n;
-assign __tapa_ctl_Add_0__launch_input = {__tapa_ctl_Add_0__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_ctl_Add_0__launch_output = __tapa_ctl_Add_0__launch_input;
-assign __tapa_ctl_Add_0__reset_n = ap_rst_n;
-assign __tapa_i0_n_arg = __tapa_ctl_Add_0__launch_output[65:2];
-assign __tapa_i0_is_done = __tapa_ctl_Add_0__local_completion;
+assign __tapa_i0_n_arg = n;
 assign __tapa_ctl_Mmap2Stream_0__field0 = a_offset;
-assign __tapa_ctl_Mmap2Stream_0__launch_input = {__tapa_ctl_Mmap2Stream_0__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_i1_mmap_port_offset = __tapa_ctl_Mmap2Stream_0__launch_output[65:2];
 assign __tapa_ctl_Mmap2Stream_1__field0 = b_offset;
-assign __tapa_ctl_Mmap2Stream_1__launch_input = {__tapa_ctl_Mmap2Stream_1__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_i2_mmap_port_offset = __tapa_ctl_Mmap2Stream_1__launch_output[65:2];
-assign __tapa_ctl_Stream2Mmap_0__field0 = c_offset;
-assign __tapa_ctl_Stream2Mmap_0__launch_input = {__tapa_ctl_Stream2Mmap_0__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_ctl_Stream2Mmap_0__launch_output = __tapa_ctl_Stream2Mmap_0__launch_input;
-assign __tapa_ctl_Stream2Mmap_0__reset_n = ap_rst_n;
-assign __tapa_i3_mmap_port_offset = __tapa_ctl_Stream2Mmap_0__launch_output[65:2];
-assign __tapa_i3_is_done = __tapa_ctl_Stream2Mmap_0__local_completion;
+assign __tapa_i3_mmap_port_offset = c_offset;
 assign m_axi_a_AWLOCK = 1'b0;
 assign m_axi_a_AWCACHE = 4'b0011;
 assign m_axi_a_AWPROT = 3'b000;
@@ -619,6 +593,4 @@ assign m_axi_c_ARLOCK = 1'b0;
 assign m_axi_c_ARCACHE = 4'b0011;
 assign m_axi_c_ARPROT = 3'b000;
 assign m_axi_c_ARQOS = 4'b0000;
-assign __tapa_ctl_children_done = (((__tapa_i0_is_done && __tapa_i1_is_done) && __tapa_i2_is_done) && __tapa_i3_is_done);
-assign __tapa_ctl_children_clear = (((!__tapa_i0_is_done && !__tapa_i1_is_done) && !__tapa_i2_is_done) && !__tapa_i3_is_done);
 endmodule //VecAdd

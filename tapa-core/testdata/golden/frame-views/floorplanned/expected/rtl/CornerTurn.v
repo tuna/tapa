@@ -107,59 +107,44 @@ wire __tapa_i5_ap_done;
 wire __tapa_i5_ap_idle;
 wire __tapa_i5_ap_ready;
 wire __tapa_i5_is_done;
-wire [97:0] __tapa_ctl_Load_0__launch_input;
-wire [97:0] __tapa_ctl_Load_0__launch_output;
+wire __tapa_ctl_Load_0__start;
+wire __tapa_ctl_Load_0__release;
 wire __tapa_ctl_Load_0__reset_n;
 wire __tapa_ctl_Load_0__local_completion;
-wire [63:0] __tapa_ctl_Load_0__field1;
-wire [31:0] __tapa_ctl_Load_0__field0;
 wire [31:0] __tapa_i5_n_arg;
+wire [31:0] __tapa_ctl_Load_0__field0;
 wire [63:0] __tapa_i5_src_offset;
+wire [63:0] __tapa_ctl_Load_0__field1;
 wire __tapa_i1_ap_start;
 wire __tapa_i1_ap_done;
 wire __tapa_i1_ap_idle;
 wire __tapa_i1_ap_ready;
 wire __tapa_i1_is_done;
-wire [97:0] __tapa_ctl_Store_0__launch_input;
-wire [97:0] __tapa_ctl_Store_0__launch_output;
+wire __tapa_ctl_Store_0__start;
+wire __tapa_ctl_Store_0__release;
 wire __tapa_ctl_Store_0__reset_n;
 wire __tapa_ctl_Store_0__local_completion;
-wire [31:0] __tapa_ctl_Store_0__field1;
-wire [63:0] __tapa_ctl_Store_0__field0;
 wire [63:0] __tapa_i1_dst_offset;
+wire [63:0] __tapa_ctl_Store_0__field0;
 wire [31:0] __tapa_i1_n_arg;
+wire [31:0] __tapa_ctl_Store_0__field1;
 wire __tapa_i6_ap_start;
 wire __tapa_i6_ap_done;
 wire __tapa_i6_ap_idle;
 wire __tapa_i6_ap_ready;
 wire __tapa_i6_is_done;
-wire [33:0] __tapa_ctl_Turn_0__launch_input;
-wire [33:0] __tapa_ctl_Turn_0__launch_output;
-wire __tapa_ctl_Turn_0__reset_n;
-wire __tapa_ctl_Turn_0__local_completion;
-wire [31:0] __tapa_ctl_Turn_0__field0;
 wire [31:0] __tapa_i6_n_arg;
 wire __tapa_i2_ap_start;
 wire __tapa_i2_ap_done;
 wire __tapa_i2_ap_idle;
 wire __tapa_i2_ap_ready;
 wire __tapa_i2_is_done;
-wire [33:0] __tapa_ctl_TurnIn_0__launch_input;
-wire [33:0] __tapa_ctl_TurnIn_0__launch_output;
-wire __tapa_ctl_TurnIn_0__reset_n;
-wire __tapa_ctl_TurnIn_0__local_completion;
-wire [31:0] __tapa_ctl_TurnIn_0__field0;
 wire [31:0] __tapa_i2_n_arg;
 wire __tapa_i4_ap_start;
 wire __tapa_i4_ap_done;
 wire __tapa_i4_ap_idle;
 wire __tapa_i4_ap_ready;
 wire __tapa_i4_is_done;
-wire [33:0] __tapa_ctl_TurnOut_0__launch_input;
-wire [33:0] __tapa_ctl_TurnOut_0__launch_output;
-wire __tapa_ctl_TurnOut_0__reset_n;
-wire __tapa_ctl_TurnOut_0__local_completion;
-wire [31:0] __tapa_ctl_TurnOut_0__field0;
 wire [31:0] __tapa_i4_n_arg;
 wire [17:0] __tapa_q0_w_buf_address0;
 wire __tapa_q0_w_buf_ce0;
@@ -228,12 +213,6 @@ wire __tapa_i0_ap_done;
 wire __tapa_i0_ap_ready;
 wire __tapa_i0_ap_idle;
 wire __tapa_i0_is_done;
-wire [97:0] __tapa_ctl_Drain_0_CornerTurn__launch_input;
-wire [97:0] __tapa_ctl_Drain_0_CornerTurn__launch_output;
-wire __tapa_ctl_Drain_0_CornerTurn__reset_n;
-wire __tapa_ctl_Drain_0_CornerTurn__local_completion;
-wire [31:0] __tapa_ctl_Drain_0_CornerTurn__field1;
-wire [63:0] __tapa_ctl_Drain_0_CornerTurn__field0;
 reg [63:0] __tapa_i0_dst_offset;
 reg [31:0] __tapa_i0_n_arg;
 wire __tapa_ctl_Drain_0_CornerTurn__start;
@@ -243,31 +222,15 @@ wire __tapa_i3_ap_done;
 wire __tapa_i3_ap_ready;
 wire __tapa_i3_ap_idle;
 wire __tapa_i3_is_done;
-wire [33:0] __tapa_ctl_Emit_0_CornerTurn__launch_input;
-wire [33:0] __tapa_ctl_Emit_0_CornerTurn__launch_output;
-wire __tapa_ctl_Emit_0_CornerTurn__reset_n;
-wire __tapa_ctl_Emit_0_CornerTurn__local_completion;
-wire [31:0] __tapa_ctl_Emit_0_CornerTurn__field0;
 reg [31:0] __tapa_i3_n_arg;
 wire __tapa_ctl_Emit_0_CornerTurn__start;
 wire __tapa_ctl_Emit_0_CornerTurn__release;
 wire __tapa_ctl_start;
 wire __tapa_ctl_release;
-wire __tapa_ctl_children_done;
-wire __tapa_ctl_children_clear;
 wire __tapa_ctl_fabric_reset_n;
 wire [63:0] src_offset;
 wire [63:0] dst_offset;
 wire [31:0] n;
-
-tapa_control_pipeline #(
-  .WIDTH(98),
-  .BODY_LEVEL(4)
-) __tapa_control_Load_0_launch (
-  .clk(ap_clk),
-  .in_data(__tapa_ctl_Load_0__launch_input),
-  .out_data(__tapa_ctl_Load_0__launch_output)
-);
 
 tapa_control_pipeline #(
   .WIDTH(1),
@@ -278,20 +241,6 @@ tapa_control_pipeline #(
   .out_data(__tapa_ctl_Load_0__reset_n)
 );
 
-tapa_local_controller #(
-  .AUTORUN(0)
-) __tapa_local_controller_Load_0 (
-  .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Load_0__reset_n),
-  .launch_start(__tapa_ctl_Load_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Load_0__launch_output[1]),
-  .child_done(__tapa_i5_ap_done),
-  .child_ready(__tapa_i5_ap_ready),
-  .child_idle(__tapa_i5_ap_idle),
-  .child_start(__tapa_i5_ap_start),
-  .completion(__tapa_ctl_Load_0__local_completion)
-);
-
 tapa_control_pipeline #(
   .WIDTH(1),
   .BODY_LEVEL(4)
@@ -299,6 +248,29 @@ tapa_control_pipeline #(
   .clk(ap_clk),
   .in_data(__tapa_ctl_Load_0__local_completion),
   .out_data(__tapa_i5_is_done)
+);
+
+tapa_control_pipeline #(
+  .WIDTH(98),
+  .BODY_LEVEL(4)
+) __tapa_control_Load_0_launch (
+  .clk(ap_clk),
+  .in_data({__tapa_ctl_Load_0__field1, __tapa_ctl_Load_0__field0, __tapa_ctl_release, __tapa_ctl_start}),
+  .out_data({__tapa_i5_src_offset, __tapa_i5_n_arg, __tapa_ctl_Load_0__release, __tapa_ctl_Load_0__start})
+);
+
+tapa_local_controller #(
+  .AUTORUN(0)
+) __tapa_local_controller_Load_0 (
+  .ap_clk(ap_clk),
+  .reset_n(__tapa_ctl_Load_0__reset_n),
+  .launch_start(__tapa_ctl_Load_0__start),
+  .launch_release(__tapa_ctl_Load_0__release),
+  .child_done(__tapa_i5_ap_done),
+  .child_ready(__tapa_i5_ap_ready),
+  .child_idle(__tapa_i5_ap_idle),
+  .child_start(__tapa_i5_ap_start),
+  .completion(__tapa_ctl_Load_0__local_completion)
 );
 
 Load Load_0 (
@@ -346,35 +318,12 @@ Load Load_0 (
 );
 
 tapa_control_pipeline #(
-  .WIDTH(98),
-  .BODY_LEVEL(6)
-) __tapa_control_Store_0_launch (
-  .clk(ap_clk),
-  .in_data(__tapa_ctl_Store_0__launch_input),
-  .out_data(__tapa_ctl_Store_0__launch_output)
-);
-
-tapa_control_pipeline #(
   .WIDTH(1),
   .BODY_LEVEL(6)
 ) __tapa_control_Store_0_reset (
   .clk(ap_clk),
   .in_data(ap_rst_n),
   .out_data(__tapa_ctl_Store_0__reset_n)
-);
-
-tapa_local_controller #(
-  .AUTORUN(0)
-) __tapa_local_controller_Store_0 (
-  .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Store_0__reset_n),
-  .launch_start(__tapa_ctl_Store_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Store_0__launch_output[1]),
-  .child_done(__tapa_i1_ap_done),
-  .child_ready(__tapa_i1_ap_ready),
-  .child_idle(__tapa_i1_ap_idle),
-  .child_start(__tapa_i1_ap_start),
-  .completion(__tapa_ctl_Store_0__local_completion)
 );
 
 tapa_control_pipeline #(
@@ -384,6 +333,29 @@ tapa_control_pipeline #(
   .clk(ap_clk),
   .in_data(__tapa_ctl_Store_0__local_completion),
   .out_data(__tapa_i1_is_done)
+);
+
+tapa_control_pipeline #(
+  .WIDTH(98),
+  .BODY_LEVEL(6)
+) __tapa_control_Store_0_launch (
+  .clk(ap_clk),
+  .in_data({__tapa_ctl_Store_0__field1, __tapa_ctl_Store_0__field0, __tapa_ctl_Drain_0_CornerTurn__release, __tapa_ctl_Drain_0_CornerTurn__start}),
+  .out_data({__tapa_i1_n_arg, __tapa_i1_dst_offset, __tapa_ctl_Store_0__release, __tapa_ctl_Store_0__start})
+);
+
+tapa_local_controller #(
+  .AUTORUN(0)
+) __tapa_local_controller_Store_0 (
+  .ap_clk(ap_clk),
+  .reset_n(__tapa_ctl_Store_0__reset_n),
+  .launch_start(__tapa_ctl_Store_0__start),
+  .launch_release(__tapa_ctl_Store_0__release),
+  .child_done(__tapa_i1_ap_done),
+  .child_ready(__tapa_i1_ap_ready),
+  .child_idle(__tapa_i1_ap_idle),
+  .child_start(__tapa_i1_ap_start),
+  .completion(__tapa_ctl_Store_0__local_completion)
 );
 
 Store Store_0 (
@@ -435,19 +407,19 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_Turn_0 (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Turn_0__reset_n),
-  .launch_start(__tapa_ctl_Turn_0__launch_output[0]),
-  .launch_release(__tapa_ctl_Turn_0__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_start),
+  .launch_release(__tapa_ctl_release),
   .child_done(__tapa_i6_ap_done),
   .child_ready(__tapa_i6_ap_ready),
   .child_idle(__tapa_i6_ap_idle),
   .child_start(__tapa_i6_ap_start),
-  .completion(__tapa_ctl_Turn_0__local_completion)
+  .completion(__tapa_i6_is_done)
 );
 
 Turn Turn_0 (
   .ap_clk(ap_clk),
-  .ap_rst_n(__tapa_ctl_Turn_0__reset_n),
+  .ap_rst_n(ap_rst_n),
   .ap_start(__tapa_i6_ap_start),
   .ap_done(__tapa_i6_ap_done),
   .ap_idle(__tapa_i6_ap_idle),
@@ -478,19 +450,19 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_TurnIn_0 (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_TurnIn_0__reset_n),
-  .launch_start(__tapa_ctl_TurnIn_0__launch_output[0]),
-  .launch_release(__tapa_ctl_TurnIn_0__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_Drain_0_CornerTurn__start),
+  .launch_release(__tapa_ctl_Drain_0_CornerTurn__release),
   .child_done(__tapa_i2_ap_done),
   .child_ready(__tapa_i2_ap_ready),
   .child_idle(__tapa_i2_ap_idle),
   .child_start(__tapa_i2_ap_start),
-  .completion(__tapa_ctl_TurnIn_0__local_completion)
+  .completion(__tapa_i2_is_done)
 );
 
 TurnIn TurnIn_0 (
   .ap_clk(ap_clk),
-  .ap_rst_n(__tapa_ctl_TurnIn_0__reset_n),
+  .ap_rst_n(ap_rst_n),
   .ap_start(__tapa_i2_ap_start),
   .ap_done(__tapa_i2_ap_done),
   .ap_idle(__tapa_i2_ap_idle),
@@ -517,19 +489,19 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_TurnOut_0 (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_TurnOut_0__reset_n),
-  .launch_start(__tapa_ctl_TurnOut_0__launch_output[0]),
-  .launch_release(__tapa_ctl_TurnOut_0__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_Emit_0_CornerTurn__start),
+  .launch_release(__tapa_ctl_Emit_0_CornerTurn__release),
   .child_done(__tapa_i4_ap_done),
   .child_ready(__tapa_i4_ap_ready),
   .child_idle(__tapa_i4_ap_idle),
   .child_start(__tapa_i4_ap_start),
-  .completion(__tapa_ctl_TurnOut_0__local_completion)
+  .completion(__tapa_i4_is_done)
 );
 
 TurnOut TurnOut_0 (
   .ap_clk(ap_clk),
-  .ap_rst_n(__tapa_ctl_TurnOut_0__reset_n),
+  .ap_rst_n(ap_rst_n),
   .ap_start(__tapa_i4_ap_start),
   .ap_done(__tapa_i4_ap_done),
   .ap_idle(__tapa_i4_ap_idle),
@@ -701,14 +673,14 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_Drain_0_CornerTurn (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Drain_0_CornerTurn__reset_n),
-  .launch_start(__tapa_ctl_Drain_0_CornerTurn__launch_output[0]),
-  .launch_release(__tapa_ctl_Drain_0_CornerTurn__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_start),
+  .launch_release(__tapa_ctl_release),
   .child_done(__tapa_i0_ap_done),
   .child_ready(__tapa_i0_ap_ready),
   .child_idle(__tapa_i0_ap_idle),
   .child_start(__tapa_i0_ap_start),
-  .completion(__tapa_ctl_Drain_0_CornerTurn__local_completion)
+  .completion(__tapa_i0_is_done)
 );
 
 tapa_global_controller __tapa_control_scope_Drain_0_CornerTurn (
@@ -729,14 +701,14 @@ tapa_local_controller #(
   .AUTORUN(0)
 ) __tapa_local_controller_Emit_0_CornerTurn (
   .ap_clk(ap_clk),
-  .reset_n(__tapa_ctl_Emit_0_CornerTurn__reset_n),
-  .launch_start(__tapa_ctl_Emit_0_CornerTurn__launch_output[0]),
-  .launch_release(__tapa_ctl_Emit_0_CornerTurn__launch_output[1]),
+  .reset_n(ap_rst_n),
+  .launch_start(__tapa_ctl_start),
+  .launch_release(__tapa_ctl_release),
   .child_done(__tapa_i3_ap_done),
   .child_ready(__tapa_i3_ap_ready),
   .child_idle(__tapa_i3_ap_idle),
   .child_start(__tapa_i3_ap_start),
-  .completion(__tapa_ctl_Emit_0_CornerTurn__local_completion)
+  .completion(__tapa_i3_is_done)
 );
 
 tapa_global_controller __tapa_control_scope_Emit_0_CornerTurn (
@@ -759,8 +731,8 @@ tapa_global_controller #(
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .ap_start(ap_start),
-  .children_done(__tapa_ctl_children_done),
-  .children_clear(__tapa_ctl_children_clear),
+  .children_done((((__tapa_i0_is_done && __tapa_i3_is_done) && __tapa_i5_is_done) && __tapa_i6_is_done)),
+  .children_clear((((!__tapa_i0_is_done && !__tapa_i3_is_done) && !__tapa_i5_is_done) && !__tapa_i6_is_done)),
   .launch_start(__tapa_ctl_start),
   .launch_release(__tapa_ctl_release),
   .fabric_reset_n(__tapa_ctl_fabric_reset_n),
@@ -804,34 +776,13 @@ CornerTurn_control_s_axi #(
 );
 
 assign ap_rst = !__tapa_ctl_fabric_reset_n;
-assign __tapa_ctl_Load_0__field1 = src_offset;
 assign __tapa_ctl_Load_0__field0 = n;
-assign __tapa_ctl_Load_0__launch_input = {__tapa_ctl_Load_0__field1, __tapa_ctl_Load_0__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_i5_n_arg = __tapa_ctl_Load_0__launch_output[33:2];
-assign __tapa_i5_src_offset = __tapa_ctl_Load_0__launch_output[97:34];
-assign __tapa_ctl_Store_0__field1 = __tapa_i0_n_arg;
+assign __tapa_ctl_Load_0__field1 = src_offset;
 assign __tapa_ctl_Store_0__field0 = __tapa_i0_dst_offset;
-assign __tapa_ctl_Store_0__launch_input = {__tapa_ctl_Store_0__field1, __tapa_ctl_Store_0__field0, __tapa_ctl_Drain_0_CornerTurn__release, __tapa_ctl_Drain_0_CornerTurn__start};
-assign __tapa_i1_dst_offset = __tapa_ctl_Store_0__launch_output[65:2];
-assign __tapa_i1_n_arg = __tapa_ctl_Store_0__launch_output[97:66];
-assign __tapa_ctl_Turn_0__field0 = n;
-assign __tapa_ctl_Turn_0__launch_input = {__tapa_ctl_Turn_0__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_ctl_Turn_0__launch_output = __tapa_ctl_Turn_0__launch_input;
-assign __tapa_ctl_Turn_0__reset_n = ap_rst_n;
-assign __tapa_i6_n_arg = __tapa_ctl_Turn_0__launch_output[33:2];
-assign __tapa_i6_is_done = __tapa_ctl_Turn_0__local_completion;
-assign __tapa_ctl_TurnIn_0__field0 = __tapa_i0_n_arg;
-assign __tapa_ctl_TurnIn_0__launch_input = {__tapa_ctl_TurnIn_0__field0, __tapa_ctl_Drain_0_CornerTurn__release, __tapa_ctl_Drain_0_CornerTurn__start};
-assign __tapa_ctl_TurnIn_0__launch_output = __tapa_ctl_TurnIn_0__launch_input;
-assign __tapa_ctl_TurnIn_0__reset_n = ap_rst_n;
-assign __tapa_i2_n_arg = __tapa_ctl_TurnIn_0__launch_output[33:2];
-assign __tapa_i2_is_done = __tapa_ctl_TurnIn_0__local_completion;
-assign __tapa_ctl_TurnOut_0__field0 = __tapa_i3_n_arg;
-assign __tapa_ctl_TurnOut_0__launch_input = {__tapa_ctl_TurnOut_0__field0, __tapa_ctl_Emit_0_CornerTurn__release, __tapa_ctl_Emit_0_CornerTurn__start};
-assign __tapa_ctl_TurnOut_0__launch_output = __tapa_ctl_TurnOut_0__launch_input;
-assign __tapa_ctl_TurnOut_0__reset_n = ap_rst_n;
-assign __tapa_i4_n_arg = __tapa_ctl_TurnOut_0__launch_output[33:2];
-assign __tapa_i4_is_done = __tapa_ctl_TurnOut_0__local_completion;
+assign __tapa_ctl_Store_0__field1 = __tapa_i0_n_arg;
+assign __tapa_i6_n_arg = n;
+assign __tapa_i2_n_arg = __tapa_i0_n_arg;
+assign __tapa_i4_n_arg = __tapa_i3_n_arg;
 assign __tapa_q0_din = __tapa_q0_send_dout;
 assign __tapa_q0_write = (__tapa_q0_send_empty_n && __tapa_q0_full_n);
 assign __tapa_q0_send_read = (__tapa_q0_send_empty_n && __tapa_q0_full_n);
@@ -854,19 +805,6 @@ assign m_axi_src_ARLOCK = 1'b0;
 assign m_axi_src_ARCACHE = 4'b0011;
 assign m_axi_src_ARPROT = 3'b000;
 assign m_axi_src_ARQOS = 4'b0000;
-assign __tapa_ctl_Drain_0_CornerTurn__field1 = n;
-assign __tapa_ctl_Drain_0_CornerTurn__field0 = dst_offset;
-assign __tapa_ctl_Drain_0_CornerTurn__launch_input = {__tapa_ctl_Drain_0_CornerTurn__field1, __tapa_ctl_Drain_0_CornerTurn__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_ctl_Drain_0_CornerTurn__launch_output = __tapa_ctl_Drain_0_CornerTurn__launch_input;
-assign __tapa_ctl_Drain_0_CornerTurn__reset_n = ap_rst_n;
-assign __tapa_i0_is_done = __tapa_ctl_Drain_0_CornerTurn__local_completion;
-assign __tapa_ctl_Emit_0_CornerTurn__field0 = n;
-assign __tapa_ctl_Emit_0_CornerTurn__launch_input = {__tapa_ctl_Emit_0_CornerTurn__field0, __tapa_ctl_release, __tapa_ctl_start};
-assign __tapa_ctl_Emit_0_CornerTurn__launch_output = __tapa_ctl_Emit_0_CornerTurn__launch_input;
-assign __tapa_ctl_Emit_0_CornerTurn__reset_n = ap_rst_n;
-assign __tapa_i3_is_done = __tapa_ctl_Emit_0_CornerTurn__local_completion;
-assign __tapa_ctl_children_done = (((__tapa_i0_is_done && __tapa_i3_is_done) && __tapa_i5_is_done) && __tapa_i6_is_done);
-assign __tapa_ctl_children_clear = (((!__tapa_i0_is_done && !__tapa_i3_is_done) && !__tapa_i5_is_done) && !__tapa_i6_is_done);
 always @(posedge ap_clk) begin
   __tapa_i0_dst_offset <= dst_offset;
 end

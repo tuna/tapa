@@ -21,7 +21,7 @@ impl InstanceSignals<'_> {
     /// consumes the parent's release and holds its completion until then.
     pub(super) fn controller(
         &self,
-        launch: Option<(&str, u32)>,
+        launch: Option<(String, Option<String>)>,
         reset_n: &str,
         completion: Option<&str>,
     ) -> ModuleInstance {
@@ -35,30 +35,30 @@ impl InstanceSignals<'_> {
             (self.name("state"), vec![mode, local])
         };
         let completion = completion.map_or_else(|| Expr::lit(""), Expr::ident);
-        // Only distributed control packs start and release into Launch.
-        let launch_bit = |index, local| match launch {
-            None => Expr::ident(local),
-            Some((signal, 1)) => Expr::ident(signal),
-            Some((signal, _)) => Expr::index(Expr::ident(signal), Expr::int(index)),
-        };
         // Detached local tasks must see exactly the launch accepted in
         // IDLE. Joined children already gate the parent's return to IDLE.
-        let start = launch_bit(0, if autorun { START_Q } else { HANDSHAKE_START });
-        let [release, done, idle] = if autorun {
-            ["1'b0"; 3].map(Expr::lit)
-        } else {
+        let (start, release) = launch.unwrap_or_else(|| {
+            if autorun {
+                (START_Q.to_owned(), None)
+            } else {
+                (HANDSHAKE_START.to_owned(), Some(DONE_Q.to_owned()))
+            }
+        });
+        let [release, done, idle] = if let Some(pin) = release {
             [
-                launch_bit(1, DONE_Q),
+                Expr::ident(pin),
                 self.expr(HANDSHAKE_DONE),
                 self.expr(HANDSHAKE_IDLE),
             ]
+        } else {
+            ["1'b0"; 3].map(Expr::lit)
         };
         ModuleInstance::new("tapa_local_controller", name)
             .with_params(params)
             .with_ports(vec![
                 passthrough(HANDSHAKE_CLK),
                 PortArg::signal("reset_n", reset_n),
-                PortArg::new("launch_start", start),
+                PortArg::signal("launch_start", start),
                 PortArg::new("launch_release", release),
                 PortArg::new("child_done", done),
                 PortArg::new("child_ready", self.expr(HANDSHAKE_READY)),
@@ -99,9 +99,8 @@ impl GlobalController<'_> {
             add_wire(module, pin, 1)?;
         }
         let joined = || completions.iter().map(Expr::ident);
-        let mut done =
-            Expr::all(joined().chain(super::rings::drained_signals(rings).map(Expr::ident)));
-        let mut clear = if matches!(self, Self::Local) {
+        let done = Expr::all(joined().chain(super::rings::drained_signals(rings).map(Expr::ident)));
+        let clear = if matches!(self, Self::Local) {
             Expr::lit("1'b1")
         } else {
             Expr::all(joined().map(Expr::logical_not))
@@ -117,16 +116,8 @@ impl GlobalController<'_> {
             }
             Self::Root(plan) => {
                 // Only the root drives the fabric reset and owns the flush delay.
-                let done_name = plan.signal(None, "children_done");
-                let clear_name = plan.signal(None, "children_clear");
                 let reset_name = plan.fabric_reset_n();
-                for name in [&done_name, &clear_name, &reset_name] {
-                    add_wire(module, name, 1)?;
-                }
-                module.drive(&done_name, done);
-                module.drive(&clear_name, clear);
-                done = Expr::ident(done_name);
-                clear = Expr::ident(clear_name);
+                add_wire(module, &reset_name, 1)?;
                 reset = Expr::ident(reset_name);
                 make(global_controller_instance_name().into())
                     .with_params(vec![ParamArg::int("FLUSH_CYCLES", plan.flush_cycles)])

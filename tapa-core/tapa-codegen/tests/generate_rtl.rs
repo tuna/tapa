@@ -1297,23 +1297,25 @@ fn test_generate_rtl_distributes_floorplanned_control() {
         ".WIDTH(19)",
         "wire [16:0] __tapa_ctl_worker_0__field0;",
         "assign __tapa_ctl_worker_0__field0 = n;",
-        "assign __tapa_ctl_worker_0__launch_input = {\
-            __tapa_ctl_worker_0__field0, __tapa_ctl_release, \
-            __tapa_ctl_start}",
-        "assign __tapa_i1_count_arg = __tapa_ctl_worker_0__launch_output[18:2]",
+        ".in_data({__tapa_ctl_worker_0__field0, __tapa_ctl_release, __tapa_ctl_start})",
+        ".out_data({__tapa_i1_count_arg, __tapa_ctl_worker_0__release, \
+            __tapa_ctl_worker_0__start})",
         ".FLUSH_CYCLES(7)",
         "assign ap_rst = !__tapa_ctl_fabric_reset_n",
         ".fabric_reset_n(__tapa_ctl_fabric_reset_n)",
         "(* max_fanout = 256 *) wire ap_rst;",
         ".ap_rst_n(__tapa_ctl_worker_0__reset_n)",
-        "assign __tapa_ctl_daemon_0__reset_n = ap_rst_n",
+        ".launch_start(__tapa_ctl_worker_0__start)",
+        ".launch_release(__tapa_ctl_worker_0__release)",
         ".AUTORUN(1)",
-        ".launch_start(__tapa_ctl_daemon_0__launch_output)",
+        ".reset_n(ap_rst_n)",
+        ".launch_start(__tapa_ctl_start)",
         ".child_ready(__tapa_i0_ap_ready)",
         ".ap_ready(__tapa_i0_ap_ready)",
     ])
     .assert_excludes(&[
         "__tapa_control_daemon_0_completion",
+        "__tapa_ctl_daemon_0__",
         ".ap_done(__tapa_i0_ap_done)",
     ]);
     lint_distributed_top(&state, top);
@@ -1335,8 +1337,8 @@ fn add_top_pin(state: &mut TopologyWithRtl, pin: &str) {
 
 #[test]
 fn the_routed_reset_is_derived_from_the_instance_name() {
-    // A retained input owns the usual worker reset spelling. Both children
-    // must keep distinct, private resets and their physical instance names.
+    // A retained input owns the usual worker reset spelling. The routed
+    // reset must stay private. The co-located daemon uses the parent reset.
     let (mut state, plan) = distributed_control_state();
     add_top_pin(&mut state, "input __tapa_ctl_worker_0__reset_n");
     let manifest = render_rtl(&state, Some(&plan)).unwrap();
@@ -1344,7 +1346,7 @@ fn the_routed_reset_is_derived_from_the_instance_name() {
     top.assert_contains(&[
         "input wire __tapa_ctl_worker_0__reset_n",
         ".ap_rst_n(__tapa__ctl_worker_0__reset_n)",
-        ".ap_rst_n(__tapa__ctl_daemon_0__reset_n)",
+        "daemon daemon_0 (\n  .ap_clk(ap_clk),\n  .ap_rst_n(ap_rst_n)",
         "__tapa_control_worker_0_reset (",
     ])
     .assert_excludes(&[".ap_rst_n(__tapa_ctl_worker_0__reset_n)"]);
@@ -1519,10 +1521,9 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     top.assert_contains(&[
         ".WIDTH(66)",
         "assign __tapa_ctl_reader_0__field0 = mem_offset;",
-        "assign __tapa_ctl_reader_0__launch_input = {\
-            __tapa_ctl_reader_0__field0, __tapa_ctl_release, \
-            __tapa_ctl_start}",
-        "assign __tapa_i0_data_offset = __tapa_ctl_reader_0__launch_output[65:2]",
+        ".in_data({__tapa_ctl_reader_0__field0, __tapa_ctl_release, __tapa_ctl_start})",
+        ".out_data({__tapa_i0_data_offset, __tapa_ctl_reader_0__release, \
+            __tapa_ctl_reader_0__start})",
         ".FLUSH_CYCLES(8)",
     ]);
 }
@@ -2037,7 +2038,7 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
             "__tapa_i0_plain_offset <= 64'd0;",
             "__tapa_i1_g_0_offset <= __tapa_i0_s_0_offset;",
             "__tapa_i1_g_1_offset <= __tapa_i0_s_1_offset;",
-            "assign __tapa_ctl_leaf_0__field0 = 64'd0;",
+            "assign __tapa_i2_d_offset = 64'd0;",
         ])
         .assert_excludes(&["__tapa_i1_g_offset"]);
 }

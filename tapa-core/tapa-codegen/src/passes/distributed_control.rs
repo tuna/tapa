@@ -28,7 +28,6 @@ struct PayloadField {
     output: String,
     source: Expr,
     width: u32,
-    lsb: u32,
 }
 
 #[derive(Debug)]
@@ -273,61 +272,63 @@ impl<'a> DistributedControlPlan<'a> {
             add_wire(module, done, 1)?;
         }
 
+        // Placement validation makes all required channels cross or none.
+        // Pack both ends of Launch in lockstep, starting with the low bits.
+        let mut launch = child.routes[Launch as usize].map(|_| {
+            let size = child.payload.len() + signals.invocation.launch_header_width() as usize;
+            std::array::from_fn(|_| Vec::with_capacity(size))
+        });
         let wire = |name: &str| self.signal(Some(instance), name);
-        let launch_input = wire("launch_input");
-        let launch_output = wire("launch_output");
-        let reset_n = wire("reset_n");
-        let local_completion = wire("local_completion");
-
-        for name in [&launch_input, &launch_output] {
-            add_wire(module, name, child.launch_width)?;
-        }
-        add_wire(module, &reset_n, 1)?;
-        add_wire(module, &local_completion, 1)?;
-
-        // Each field enters the bundle at its own width, through a wire of
-        // that width: a parent wire wider or narrower than the child's port
-        // would otherwise shift every field above it.
-        let mut launch_fields = Vec::new();
-        for (index, field) in child.payload.iter().enumerate().rev() {
-            let sized = wire(&format!("field{index}"));
-            add_wire(module, &sized, field.width)?;
-            module.drive(&sized, field.source.clone());
-            launch_fields.push(Expr::ident(sized));
-        }
-        if completion.is_some() {
-            launch_fields.push(Expr::ident(self.signal(owner, "release")));
-        }
-        launch_fields.push(Expr::ident(self.signal(owner, "start")));
-        module.drive(&launch_input, super::concat_or_scalar(launch_fields));
-
-        child.connect(module, Launch, &launch_input, &launch_output);
-        child.connect(module, Reset, HANDSHAKE_RST_N, &reset_n);
-
-        for field in &child.payload {
-            module.add_signal(Signal::new(
-                &field.output,
-                payload_kind,
-                Width::bits(field.width),
-            ))?;
-            if payload_kind == Reg {
-                module.add_always(super::register(&field.output, field.source.clone()));
+        let mut pin = |channel, name, global: String| -> Result<_, CodegenError> {
+            let Some([input, output]) = &mut launch else {
+                return Ok(global);
+            };
+            let local = wire(name);
+            add_wire(module, &local, 1)?;
+            if channel == Launch {
+                input.push(Expr::ident(global));
+                output.push(Expr::ident(&local));
             } else {
-                module.drive(
-                    &field.output,
-                    select_bits(&launch_output, field.lsb, field.width),
-                );
+                child.connect(module, channel, [Expr::ident(global), Expr::ident(&local)]);
+            }
+            Ok(local)
+        };
+        let start = pin(Launch, "start", self.signal(owner, "start"))?;
+        let release = completion
+            .as_ref()
+            .map(|_| pin(Launch, "release", self.signal(owner, "release")))
+            .transpose()?;
+        let reset_n = pin(Reset, "reset_n", HANDSHAKE_RST_N.to_owned())?;
+        let done = completion
+            .map(|done| pin(Completion, "local_completion", done))
+            .transpose()?;
+
+        for (index, field) in child.payload.iter().enumerate() {
+            let name = &field.output;
+            module.add_signal(Signal::new(name, payload_kind, Width::bits(field.width)))?;
+            let source = field.source.clone();
+            if let Some([input, output]) = &mut launch {
+                // Keep both ends at the child's width, even when its
+                // parent supplies a wider or narrower value.
+                let sized = wire(&format!("field{index}"));
+                add_wire(module, &sized, field.width)?;
+                module.drive(&sized, source);
+                input.push(Expr::ident(sized));
+                output.push(Expr::ident(name));
+            } else if payload_kind == Reg {
+                module.add_always(super::register(name, source));
+            } else {
+                module.drive(name, source);
             }
         }
-
-        module.add_instance(signals.controller(
-            Some((&launch_output, child.launch_width)),
-            &reset_n,
-            Some(&local_completion),
-        ));
-        if let Some(done) = completion {
-            child.connect(module, Completion, &done, &local_completion);
+        if let Some(ports) = launch {
+            let pack = |mut fields: Vec<Expr>| {
+                fields.reverse();
+                super::concat_or_scalar(fields)
+            };
+            child.connect(module, Launch, ports.map(pack));
         }
+        module.add_instance(signals.controller(Some((start, release)), &reset_n, done.as_deref()));
         Ok(reset_n)
     }
 
@@ -568,7 +569,7 @@ fn build_child_plan<'a>(
 ) -> Result<ChildControlPlan<'a>, CodegenError> {
     validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
     let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
-    let mut next_lsb = invocation.launch_header_width();
+    let mut launch_width = invocation.launch_header_width();
     let mut fields = Vec::new();
     source.drive(interfaces, child_name, &signals, |output, source, width| {
         let width = width.launch(child_name)?;
@@ -576,9 +577,8 @@ fn build_child_plan<'a>(
             output,
             source,
             width,
-            lsb: next_lsb,
         });
-        next_lsb = next_lsb.checked_add(width).ok_or_else(|| {
+        launch_width = launch_width.checked_add(width).ok_or_else(|| {
             invalid_floorplan(format!(
                 "the Launch width of child `{instance}` exceeds u32::MAX"
             ))
@@ -588,7 +588,7 @@ fn build_child_plan<'a>(
     Ok(ChildControlPlan {
         owner: OccurrenceId(0),
         signals,
-        launch_width: next_lsb,
+        launch_width,
         payload: fields,
         routes: Default::default(),
     })
@@ -615,14 +615,10 @@ impl ChildControlPlan<'_> {
         &self,
         module: &mut Declarations<'_>,
         channel: ControlChannel,
-        global: &str,
-        local: &str,
+        [global, local]: [Expr; 2],
     ) {
         let (input, output, width) = channel.connection(global, local, self.launch_width);
-        let Some(route) = self.routes[channel as usize] else {
-            module.drive(output, Expr::ident(input));
-            return;
-        };
+        let route = self.routes[channel as usize].expect("validated cross-slot channel");
         let level = route.body_level().expect("validated pipeline latency");
         let name = control_pipeline_instance_name(self.signals.instance_name(), channel);
         module.add_instance(
@@ -633,32 +629,9 @@ impl ChildControlPlan<'_> {
                 ])
                 .with_ports(vec![
                     PortArg::signal("clk", HANDSHAKE_CLK),
-                    PortArg::signal("in_data", input),
-                    PortArg::signal("out_data", output),
+                    PortArg::new("in_data", input),
+                    PortArg::new("out_data", output),
                 ]),
         );
-    }
-}
-
-fn select_bits(signal: &str, lsb: u32, width: u32) -> Expr {
-    if width == 1 {
-        Expr::index(Expr::ident(signal), Expr::int(u64::from(lsb)))
-    } else {
-        super::bit_range(Expr::ident(signal), lsb + width - 1, lsb)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_bit_selection_uses_an_index() {
-        assert_eq!(select_bits("bundle", 3, 1).to_string(), "bundle[3]");
-    }
-
-    #[test]
-    fn multi_bit_selection_uses_the_exact_range() {
-        assert_eq!(select_bits("bundle", 2, 64).to_string(), "bundle[65:2]");
     }
 }

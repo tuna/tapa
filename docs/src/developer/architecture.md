@@ -492,12 +492,13 @@ Upper tasks and custom shells use `MutableModule::from_interface`.
 They start with the typed declarations and inherit no wire drivers
 or register initializers from the original body.
 
-Local FSMs and distributed Launch bundles take their scalars and base
+Local FSMs and distributed controllers take their scalars and base
 addresses from the original invocation, even after datapath flattening.
-Launch requires a positive declared scalar width that agrees with any
-resolved RTL width. A local FSM and its parent preserve self-contained
-ranges. For a range that refers to a child's parameters or constant
-functions, both use the resolved pin width or fall back to the graph width.
+Distributed control requires a positive declared scalar width that
+agrees with any resolved RTL width. A local FSM and its parent preserve
+self-contained ranges. For a range that refers to a child's parameters or
+constant functions, both use the resolved pin width or fall back to the
+graph width.
 
 Local and floorplanned control use the same two modules from
 `tapa_control.v`. Compile each generated `<task>_fsm.v` with the support
@@ -516,10 +517,17 @@ It accepts start while idle and releases its joined children on done.
 A floorplanned controller keeps its placement boundary, waits for the
 reset pipeline to clear and can remember one new start during a run.
 It waits for the routed release to clear all completions before
-reporting done. For a child in another slot, Launch and Reset follow
-one route through separate pipeline stages. Only joined children send
-Completion back. In both modes, a detached child can hold a start and
+reporting done. In both modes, a detached child can hold a start and
 queue one more while waiting for ready.
+
+In distributed control, each retained upper scope registers its scalars
+and base addresses for one cycle. A child in the same slot takes these
+values, start and any release directly from its owner. For a child in
+another slot, Launch and Reset follow one route through separate pipeline
+stages. Launch carries start in bit 0, release in bit 1 for joined children,
+then the scalars and base addresses. Each scalar uses the child's declared
+width and each base address occupies 64 bits. Only joined children send
+Completion back.
 
 The external CBC process used by `tapa-floorplan` is intentionally separate
 from the Xilinx tool drivers in `tapa-xilinx`. Likewise, `tapacc` is a frontend
