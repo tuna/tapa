@@ -3,16 +3,16 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a href="/releases/" class="release-link">{{ icon('tag',15) }} {{ latest.tag }} <span></span> Release notes {{ icon('arrow',15) }}</a>
+      <a href="/releases/" class="release-link">{{ icon('tag',15) }} <code>{{ latest.tag }}</code> <span></span> <time datetime="{{ latest.date }}">{{ latest.date.strftime('%b %d, %Y') }}</time> {{ icon('arrow',15) }}</a>
       <h1>Task-parallel C++<br>for <em>FPGAs.</em></h1>
-      <p>TAPA is an open-source compiler that turns C++ dataflow programs into Verilog RTL for AMD Xilinx FPGAs. Simulate on Linux without a board.</p>
+      <p>TAPA is an open-source compiler for AMD Xilinx FPGAs. Simulate a C++ dataflow graph on a Linux CPU, then synthesize it into Verilog RTL.</p>
       <div class="actions">
         <a class="button primary-button" href="{{ doc('start/installation') }}">Get started {{ icon('arrow',19) }}</a>
         <a class="button" href="{{ docs }}">{{ icon('book',18) }} Read the docs</a>
       </div>
       <div class="hero-install">
         {{ command("curl -fsSL https://tapa.sh | sh -s -- -q") }}
-        <div><span>Linux x86-64 · Replaces existing install</span><a href="https://tapa.sh/">View script {{ icon('external',12) }}</a></div>
+        <div><span>Linux x86-64 · Replaces existing install</span><a href="/releases/#verify">Verify files {{ icon('arrow',13) }}</a></div>
       </div>
     </div>
     <div class="hardware" aria-hidden="true">
@@ -23,9 +23,9 @@
 <section class="features" aria-label="Compiler workflow">
   <div class="wrap">
     {% for symbol, title, desc, slug in [
-      ('terminal','Simulate on a CPU','Run concurrent tasks with real FIFO backpressure. Trace streams and step through C++ in GDB.','howto/software-simulation'),
-      ('chip','Compile to RTL','Synthesize tasks with Vitis HLS and test the generated Verilog with xsim or Verilator.','howto/fast-cosim'),
-      ('layers','Close timing','Place tasks across supported multi-die FPGAs and pipeline the connections between regions.','howto/floorplan')
+      ('terminal','Simulate on a CPU','Run concurrent tasks with FIFO backpressure. Trace streams or step through C++ in GDB.','howto/software-simulation'),
+      ('chip','Compile to RTL','Synthesize tasks with Vitis HLS. Inspect the Verilog and package the kernel for your FPGA.','start/full-compilation'),
+      ('layers','Plan placement','Place tasks across a multi-die FPGA and pipeline the connections between regions.','howto/floorplan')
     ] %}
     <a href="{{ doc(slug) }}">
       {{ icon(symbol,24) }}
@@ -40,7 +40,7 @@
     <div>
       <span class="eyebrow">Programming model</span>
       <h2 id="demo-title">One kernel, four tasks.</h2>
-      <p>Each <code>.invoke()</code> launches a concurrent task. Two readers feed the adder through typed streams. A writer stores each sum in memory.</p>
+      <p>In vector addition, two readers feed an adder through typed streams. A writer stores each sum in memory. Each <code>.invoke()</code> launches a concurrent task.</p>
     </div>
     <a href="{{ doc('tutorials/lab-01-vadd') }}" class="text-link">Follow the lab {{ icon('arrow') }}</a>
   </div>
@@ -49,9 +49,10 @@
       <div class="panel-heading">{{ icon('graph') }} Task graph <span>VecAdd</span></div>
       <div class="diagram">
         <svg viewBox="0 0 420 160" preserveAspectRatio="none" aria-hidden="true" fill="none">
-          <g stroke="currentColor" stroke-width="1.7" vector-effect="non-scaling-stroke">
-            <path d="M70 33h63q14 0 14 14v11q0 12 12 12h41M70 127h63q14 0 14-14v-11q0-12 12-12h41M214 80h126"/>
-            <path d="m169 65 6 5-6 5m0 10 6 5-6 5m127-15-6-5m6 5-6 5"/>
+          <g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path class="a" d="M70 33h63q14 0 14 14v11q0 12 12 12h16m-6-5 6 5-6 5"/>
+            <path class="b" d="M70 127h63q14 0 14-14v-11q0-12 12-12h16m-6-5 6 5-6 5"/>
+            <path class="c" d="M242 80h48m-6-5 6 5-6 5"/>
           </g>
         </svg>
         <button type="button" disabled data-task="Mmap2Stream" data-port="a" class="read-a" aria-pressed="false">Read A</button>
@@ -60,20 +61,35 @@
         <button type="button" disabled data-task="Stream2Mmap" class="write" aria-pressed="false">Write C</button>
         <span class="stream-a">a_q</span><span class="stream-b">b_q</span><span class="stream-c">c_q</span>
       </div>
-      <div class="graph-bottom" hidden><span aria-live="polite">Select a task to inspect its code.</span>
+      <div class="graph-bottom" hidden><span aria-live="polite">Select a task to see its C++ function.</span>
         <button type="button" disabled data-task="VecAdd" aria-pressed="true">All tasks</button>
       </div>
     </div>
     <div class="editor" id="source-view">
-      <div class="panel-heading">{{ icon('code') }} vadd.cpp <span>C++</span></div>
-      {% for name, text in sources.items() %}
-      <pre data-function="{{ name }}"{% if name != "VecAdd" %} hidden{% endif %}><code>{{ text|colorize("cpp") }}</code></pre>
-      {% endfor %}
+      <div class="panel-heading">
+        <button data-view="source" type="button" aria-pressed="true" aria-controls="kernel-source" disabled>{{ icon('code') }} vadd.cpp</button>
+        <button data-view="run" type="button" aria-pressed="false" aria-controls="kernel-run" hidden>{{ icon('terminal') }} Run locally</button>
+      </div>
+      <div id="kernel-source">
+        {% for name, sample in sources.items() %}
+        <pre data-function="{{ name }}"{% if name != "VecAdd" %} hidden{% endif %}><code>
+          {%- for line in (sample.text|colorize("cpp")).splitlines() -%}
+            <span class="source-line" data-line="{{ sample.line + loop.index0 }}">{{ line }}</span>{{ "\n" if not loop.last }}
+          {%- endfor -%}
+        </code></pre>
+        {% endfor %}
+      </div>
+      <div id="kernel-run" hidden>
+        <p>With <a href="{{ doc('start/installation') }}">TAPA and g++</a> installed, open a Linux terminal in an empty directory.</p>
+        {{ run_example(vadd) }}
+        <p>The host checks 1,000 sums. Look for <code>PASS!</code> in the output.</p>
+        <a class="text-link" href="{{ doc('start/first-run') }}">Inspect the task graph {{ icon("arrow",16) }}</a>
+      </div>
     </div>
   </div>
   <div class="demo-end">
     <a class="button" href="/examples/vadd.tar.gz" download>{{ icon('download') }} Download example</a>
-    <a class="text-link" href="{{ doc('start/first-run') }}">Run it locally {{ icon('arrow') }}</a>
+    <a class="text-link" href="{{ github }}/blob/{{ revision }}/tests/apps/vadd/vadd.cpp">{{ icon('github') }} View source {{ icon('external',14) }}</a>
   </div>
 </section>
 <section class="bench">
@@ -95,7 +111,7 @@
 </section>
 <section class="wrap section resources">
   <span class="eyebrow">Developer resources</span>
-  <h2>Find your next step.</h2>
+  <h2>Examples and references.</h2>
   <div>
     {% for url, title, text in [
       ('/examples/', 'Example designs', 'Start from working C++ for linear algebra, networking, signal processing and more.'),

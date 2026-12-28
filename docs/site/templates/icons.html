@@ -34,5 +34,6 @@
 {%- endmacro %}
 
 {% macro command(text) -%}
-<div class="command"><span aria-hidden="true">$</span><code>{{ text }}</code>{{ copy() }}</div>
+{% set cmd, pipe, args = text.partition(" | ") %}
+<div class="command"><span aria-hidden="true">$</span><code>{{ cmd }}{{ pipe }}{% if args %}<span>{{ args }}</span>{% endif %}</code>{{ copy() }}</div>
 {%- endmacro %}

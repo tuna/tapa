@@ -88,6 +88,12 @@ p code, li code, td code, th code { font-size: .87em; }
   top: 0;
   z-index: 10;
 }
+@supports (backdrop-filter: blur(12px)) {
+  .header {
+    background: color-mix(in srgb, var(--bg) 93%, transparent);
+    backdrop-filter: blur(12px);
+  }
+}
 .header-row, .brand, .primary, .utilities, .github, .search-launch, .actions,
 .button, .text-link, .icon-button, .command, .search-line { display: flex; align-items: center; }
 .header-row { height: 100%; gap: clamp(38px, 5vw, 76px); }
@@ -141,8 +147,17 @@ kbd { font-size: 11px; padding: 4px; background: var(--bg); border: 1px solid va
   box-shadow: 0 1px 2px #10182009;
 }
 .button:hover { color: var(--ink); background: var(--paper); border-color: var(--muted); }
-.primary-button { background: var(--button); border-color: var(--button); color: white; gap: 18px; }
+.primary-button {
+  background: var(--button);
+  border-color: #a6310b66;
+  color: white;
+  gap: 18px;
+  box-shadow: inset 0 1px 0 #ffffff36, 0 1px 2px #73290e26, 0 4px 12px #b83a0b10;
+}
 .primary-button:hover { color: white; background: #b13208; border-color: #b13208; }
+.button:active { box-shadow: inset 0 2px 3px #0002; }
+.icon-arrow { transition: transform .18s ease; }
+:is(.button, .text-link, .features a, .resources a, .release-link):hover .icon-arrow { transform: translateX(3px); }
 .text-link { gap: 9px; color: var(--accent); }
 .text-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .command {
@@ -157,6 +172,8 @@ kbd { font-size: 11px; padding: 4px; background: var(--bg); border: 1px solid va
   max-width: 100%;
 }
 .command code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.command code span { display: inline-block; max-width: 100%; }
+.command:focus-within, .command:has(.copy:hover) { border-color: var(--muted); }
 .command > span { color: var(--accent); font-weight: 600; }
 .command .copy { margin-left: auto; }
 .copy .icon-check, .copy.done .icon-copy { display: none; }
@@ -325,6 +342,7 @@ pre .c, pre .c1, pre .cm { color: var(--comment, var(--muted)); font-style: ital
   .button { min-height: 45px; font-size: .88rem; padding: 0 15px; gap: 9px; }
   .command { font-size: clamp(11px, 2.9vw, 13.5px); gap: 6px; padding: 6px 5px 6px 11px; }
   .command .copy { min-width: 30px; }
+  .command > span { padding-top: .52em; align-self: start; }
   dialog[open] { margin: 5dvh auto; max-height: 90dvh; }
 }
 @media (prefers-reduced-motion: reduce) {

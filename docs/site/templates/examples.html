@@ -3,8 +3,8 @@
 <div class="wrap subpage">
   <header class="intro">
     <span class="eyebrow">Example designs</span>
-    <h1>Run a TAPA kernel.</h1>
-    <p>Each download includes the C++ kernel, host, headers and any input data. Start with <a href="{{ doc('start/installation') }}">TAPA and g++</a> on Linux. No FPGA required.</p>
+    <h1>Run a kernel on your CPU.</h1>
+    <p>Each download includes the C++ kernel, host, headers and any input data. Start with <a href="{{ doc('start/installation') }}">TAPA and g++</a> on Linux. You can run every example here without an FPGA.</p>
   </header>
   <div class="filter" hidden>
     <label>{{ icon("search") }}<input type="search" aria-label="Filter examples" placeholder="Filter by design or feature…" autocomplete="off"></label>
@@ -23,11 +23,7 @@
           <a href="/examples/{{ design.name }}.tar.gz" download>{{ icon('download') }} Download .tar.gz</a>
           <a href="{{ github }}/tree/{{ revision }}/tests/apps/{{ design.name }}">{{ icon('github') }} Source {{ icon('external',13) }}</a>
         </div>
-        <pre><code>curl -fsSLO https://tapa.build/examples/{{ design.name }}.tar.gz
-tar -xzf {{ design.name }}.tar.gz
-cd {{ design.name }}
-tapa g++ -- {{ design.name }}.cpp {{ design.name }}-host.cpp -o {{ design.name }}
-{{ design.run }}</code></pre>
+        {{ run_example(design) }}
         <p>Look for <code>PASS!</code> in the host output.
         {% if design.name == 'vadd' %}<a href="{{ doc('tutorials/lab-01-vadd') }}">Walk through the code {{ icon('arrow',14) }}</a>
         {% elif design.name == 'bandwidth' %}<a href="{{ doc('tutorials/lab-02-async-mmap') }}">Trace memory requests {{ icon('arrow',14) }}</a>

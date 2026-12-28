@@ -85,17 +85,41 @@ if (explorer) {
   const instructions = one(".graph-bottom span", explorer);
   const overview = instructions.textContent;
   one(".graph-bottom", explorer).hidden = false;
+  const views = all("[data-view]", explorer);
+  function showView(view) {
+    for (const button of views) {
+      const active = button.dataset.view === view;
+      button.setAttribute("aria-pressed", String(active));
+      document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+    }
+  }
+  for (const button of views) {
+    button.hidden = false;
+    button.disabled = false;
+    button.addEventListener("click", () => showView(button.dataset.view));
+  }
+  const lines = [...all('[data-function="VecAdd"] .source-line', explorer)];
   for (const task of all("[data-task]", explorer)) {
     task.disabled = false;
     task.setAttribute("aria-controls", "source-view");
+    const { task: name, port } = task.dataset;
+    const call = ".invoke(" + name + (port ? ", " + port : "") + ",";
+    const line = lines.find(item => item.textContent.includes(call));
+    if (line) {
+      for (const event of ["pointerenter", "pointerleave", "focus", "blur"]) {
+        task.addEventListener(event, () => {
+          line.classList.toggle("highlight", task.matches(":hover, :focus-visible"));
+        });
+      }
+    }
     task.addEventListener("click", () => {
-      const name = task.dataset.task;
+      showView("source");
       for (const button of all("[data-task]", explorer)) {
         button.setAttribute("aria-pressed", String(button === task));
       }
       for (const pre of all("[data-function]", explorer)) pre.hidden = pre.dataset.function !== name;
       instructions.textContent = {
-        Mmap2Stream: "Read " + task.dataset.port + "[i] into " + task.dataset.port + "_q.",
+        Mmap2Stream: "Read " + port + "[i] into " + port + "_q.",
         Add: "Read one value from each input. Write their sum to c_q.",
         Stream2Mmap: "Write each sum from c_q to c[i].",
         VecAdd: overview,

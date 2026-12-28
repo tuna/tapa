@@ -83,7 +83,10 @@ The first table in `docs/src/tutorials/examples-catalog.md` supplies the
 small design names, descriptions and commands. The public build includes
 each kernel, host, header, license and the extra files listed in
 `examples()`. Update that list when adding a helper header or data file.
-The interactive graph shows functions extracted from the vector adder.
+The interactive graph shows functions and source line numbers extracted
+from the vector adder. Check that each task highlights the matching
+`.invoke()` and that **Run locally** agrees with the examples page. Git
+builds link downloads to the source revision used to produce them.
 
 The release page publishes `releases/SHA256SUMS` for the latest
 `tapa.tar.gz` and current `install.sh`. Check both files with
