@@ -161,7 +161,7 @@ kbd { font-size: 11px; padding: 4px; background: var(--bg); border: 1px solid va
 .command .copy { margin-left: auto; }
 .copy .icon-check, .copy.done .icon-copy { display: none; }
 .copy.done .icon-check { display: block; color: #19855b; }
-.toast {
+div.toast {
   position: fixed;
   bottom: 22px;
   left: 50%;
@@ -173,7 +173,7 @@ kbd { font-size: 11px; padding: 4px; background: var(--bg); border: 1px solid va
   text-align: center;
   z-index: 15;
 }
-.toast:not(:empty) { padding: 10px 16px; }
+div.toast:not(:empty) { padding: 10px 16px; }
 body:has(dialog[open]) { overflow: hidden; }
 dialog {
   margin: min(12vh, 120px) auto;

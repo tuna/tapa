@@ -104,5 +104,10 @@
 </dialog>
 <template id="copy-template">{{ copy('Copy code') }}</template>
 <div class="toast" role="status"></div>
+{% if rtd %}
+<aside aria-label="Read the Docs">
+  <readthedocs-flyout position="bottom-right"></readthedocs-flyout>
+</aside>
+{% endif %}
 </body>
 </html>

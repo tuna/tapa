@@ -140,6 +140,12 @@ with `install.sh` even if only the main site changed. Test the
 [first run](https://tapa.build/docs/start/first-run/) with a fresh user
 directory.
 
+On Read the Docs, open the [version menu](https://docs.readthedocs.com/platform/stable/flyout-menu.html)
+on a chapter and check both tracking versions. The host loads this menu
+only on the published pages. Its header belongs inside the **Read the
+Docs** landmark so screen readers find one page banner. Check that
+copying code shows TAPA's confirmation independently of host notifications.
+
 ### Roll back
 
 Use **Workers & Pages → Worker → Deployments** to restore the last

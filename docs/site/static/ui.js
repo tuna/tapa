@@ -54,7 +54,7 @@ for (const button of all(".copy")) {
   button.hidden = false;
   button.addEventListener("click", async () => {
     const code = one("code", button.parentElement);
-    const toast = one(".toast");
+    const toast = one("div.toast");
     try {
       await navigator.clipboard.writeText(code.textContent.trimEnd());
       button.classList.add("done");
