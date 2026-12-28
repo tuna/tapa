@@ -87,6 +87,9 @@
     </div>
     <div class="colophon">
       <span>© TAPA community maintainers and contributors</span>
+      {% if revision is defined %}
+      <a class="revision" href="{{ github }}/tree/{{ revision }}/docs/site">Website source <code>{{ revision[:8] }}</code> {{ icon('external',12) }}</a>
+      {% endif %}
       <a href="{{ github }}/blob/main/LICENSE">MIT license</a>
     </div>
   </div>

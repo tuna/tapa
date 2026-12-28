@@ -85,6 +85,12 @@ each kernel, host, header, license and the extra files listed in
 `examples()`. Update that list when adding a helper header or data file.
 The interactive graph shows functions extracted from the vector adder.
 
+The release page publishes `releases/SHA256SUMS` for the latest
+`tapa.tar.gz` and current `install.sh`. Check both files with
+`sha256sum -c SHA256SUMS`. The browser verification control uses Web
+Crypto on HTTPS and localhost. Test a matching file and an altered copy.
+The browser should make no requests when a file is selected.
+
 ## Publish
 
 [Publish Website](https://github.com/tuna/tapa/actions/workflows/publish-website.yml)
@@ -139,8 +145,8 @@ node_modules/.bin/cf deploy ../../build/installer --mode installer --dry-run
 ### Verify the public routes
 
 From the repository root, use the same checks as the workflow. These
-compare the live installer and its headers, homepage, releases, manual,
-search index and vector addition archive with the local build.
+compare the live installer and its headers, homepage, releases, checksum
+file, manual, search index and vector addition archive with the local build.
 
 ```bash
 build/site-env/bin/python docs/site/verify.py installer

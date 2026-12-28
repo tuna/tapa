@@ -10,3 +10,6 @@
   Content-Type: text/plain; charset=utf-8
 /examples/*.tar.gz
   Content-Type: application/gzip
+/releases/SHA256SUMS
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: no-store, no-transform

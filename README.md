@@ -31,7 +31,7 @@ curl -fsSL https://tapa.sh | sh -s -- -q
 This installs the latest published release in `~/.tapa` and updates
 existing shell profiles. **`-q` replaces an existing install without
 prompting.** Root installs go to `/opt/tapa`. You can
-[inspect the script](install.sh), [verify the download](https://tapa.build/releases/)
+[inspect the script](install.sh), [verify the download](https://tapa.build/releases/#verify)
 or [choose an installation directory](https://tapa.build/docs/start/installation/).
 
 Open a new terminal or set the environment for the current shell.

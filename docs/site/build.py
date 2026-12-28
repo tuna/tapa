@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import tomllib
@@ -99,6 +100,7 @@ def releases():
                 "tag": tag,
                 "date": date.fromisoformat(item["published_at"][:10]),
                 "size": f"{binary['size'] / 1024**2:.1f} MiB",
+                "bytes": binary["size"],
                 "digest": digest,
                 "url": f"{GITHUB}/releases/download/{tag}/tapa.tar.gz",
             }
@@ -150,11 +152,17 @@ def build_installer():
 
 def build_site(site, book):
     versions = releases()
+    latest = versions[0]
+    revision = "main"
+    if (ROOT / ".git").exists():
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
     kernel = (ROOT / "tests/apps/vadd/vadd.cpp").read_text()
     samples = re.findall(r"^(void (\w+)\(.*?^})", kernel, re.MULTILINE | re.DOTALL)
     if {name for _, name in samples} != {"VecAdd", "Mmap2Stream", "Stream2Mmap", "Add"}:
         raise ValueError("The task graph no longer matches tests/apps/vadd/vadd.cpp")
-    site.env.globals.update(latest=versions[0])
+    site.env.globals.update(latest=latest, revision=revision)
     site.page(
         "index",
         "index.html",
@@ -164,6 +172,20 @@ def build_site(site, book):
         "Run a software simulation on Linux without a board or vendor tools.",
         sources={name: text for text, name in samples},
     )
+    installer = (ROOT / "install.sh").read_bytes()
+    downloads = [
+        ("tapa.tar.gz", latest["url"], latest["bytes"], latest["digest"]),
+        (
+            "install.sh",
+            "https://tapa.sh/",
+            len(installer),
+            hashlib.sha256(installer).hexdigest(),
+        ),
+    ]
+    site.write(
+        "releases/SHA256SUMS",
+        "".join(f"{digest}  {name}\n" for name, _, _, digest in downloads),
+    )
     site.page(
         "releases",
         "releases/index.html",
@@ -172,7 +194,7 @@ def build_site(site, book):
         description="Download a TAPA compiler release for Linux x86-64, inspect the installer "
         "and verify the SHA-256 checksum before installation.",
         versions=versions,
-        installer_hash=hashlib.sha256((ROOT / "install.sh").read_bytes()).hexdigest(),
+        downloads=downloads,
     )
     site.page(
         "examples",
@@ -180,7 +202,7 @@ def build_site(site, book):
         canonical="/examples/",
         title="Examples",
         designs=list(examples(book, site.output / "examples")),
-        description="Download and run eight TAPA programs on a Linux CPU, from vector "
+        description="Download and run TAPA programs on a Linux CPU, from vector "
         "addition to packet switching, FFTs and matrix multiplication.",
     )
     site.page(
