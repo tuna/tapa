@@ -21,7 +21,7 @@
       <div class="design-body">
         <div>
           <a href="/examples/{{ design.name }}.tar.gz" download>{{ icon('download') }} Download .tar.gz</a>
-          <a href="{{ github }}/tree/main/tests/apps/{{ design.name }}">{{ icon('github') }} Source {{ icon('external',13) }}</a>
+          <a href="{{ github }}/tree/{{ revision }}/tests/apps/{{ design.name }}">{{ icon('github') }} Source {{ icon('external',13) }}</a>
         </div>
         <pre><code>curl -fsSLO https://tapa.build/examples/{{ design.name }}.tar.gz
 tar -xzf {{ design.name }}.tar.gz

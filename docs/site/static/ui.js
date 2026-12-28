@@ -104,6 +104,36 @@ if (explorer) {
   }
 }
 
+const checker = one(".file-check");
+if (checker && globalThis.crypto?.subtle) {
+  const fileInput = one("input", checker);
+  const status = one('[role="status"]', checker);
+  checker.hidden = false;
+  fileInput.addEventListener("change", async () => {
+    const [file] = fileInput.files;
+    if (!file) return;
+    const files = [...all(".digest")].filter(row => Number(row.dataset.bytes) === file.size);
+    checker.removeAttribute("data-result");
+    status.textContent = "Checking " + file.name + "…";
+    try {
+      // Reject unexpected sizes before allocating a buffer for the file.
+      let match;
+      if (files.length) {
+        const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+        match = files.find(row => one("code", row).textContent === hash);
+      }
+      if (fileInput.files[0] !== file) return;
+      checker.dataset.result = match ? "match" : "different";
+      status.textContent = match
+        ? file.name + " matches the SHA-256 for " + one("a", match).textContent.trim() + "."
+        : file.name + " matches neither checksum. Do not run this file.";
+    } catch {
+      if (fileInput.files[0] === file) status.textContent = "Could not read this file. Use the terminal check below.";
+    }
+  });
+}
+
 const rail = one(".rail");
 if (rail) {
   const current = one("[aria-current]", rail);

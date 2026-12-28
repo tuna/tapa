@@ -4,7 +4,7 @@
   <header class="intro">
     <span class="eyebrow">Downloads</span>
     <h1>TAPA releases</h1>
-    <p>Choose a Linux x86-64 build. The installer downloads the latest published release by default. Each release links to its own source and documentation.</p>
+    <p>Download the compiler for Linux x86-64 or install it from your terminal. Each release includes links to its source, manual and release notes.</p>
   </header>
   <section class="current-release">
     <div>
@@ -22,17 +22,31 @@
       <p><a href="https://tapa.sh/">Inspect the script {{ icon("external",12) }}</a> · <a href="{{ doc('start/installation') }}">Requirements and setup {{ icon('arrow',14) }}</a></p>
     </div>
   </section>
-  <section class="verify">
-    <h2>Verify the download</h2>
-    <p>Run these checks in the directory containing <code>tapa.tar.gz</code> for {{ latest.tag }}. The first digest comes from the GitHub release asset. The second identifies the <a href="{{ github }}/blob/main/install.sh">installer</a> served at <code>tapa.sh</code> when this page was built.</p>
-    <pre><code>echo '{{ latest.digest }}  tapa.tar.gz' | sha256sum -c -
-curl -fsSL https://tapa.sh -o install.sh
-echo '{{ installer_hash }}  install.sh' | sha256sum -c -</code></pre>
-    <p>Both checks should print <code>OK</code>. Stop if either fails. After inspecting <code>install.sh</code>, run it against the local archive to avoid another download.</p>
+<section class="verify" id="verify">
+    <h2>Verify your download</h2>
+    <p>Compare the SHA-256 checksums before you install. The archive digest comes from the <a href="https://api.github.com/repos/tuna/tapa/releases/tags/{{ latest.tag }}">GitHub release for {{ latest.tag }}</a>. You can <a href="https://tapa.sh/">read the live installer</a> and compare it with <a href="{{ github }}/blob/{{ revision }}/install.sh">its source on GitHub</a>.</p>
+    <div class="checksums">
+      {% for name, href, size, digest in downloads %}
+      <div class="digest" data-bytes="{{ size }}">
+        <a href="{{ href }}">{{ icon('file',16) }} {{ name }}</a>
+        <code>{{ digest }}</code>
+        {{ copy("Copy SHA-256 for " + name) }}
+      </div>
+      {% endfor %}
+      <div class="file-check" hidden>
+        <label class="button">{{ icon('check',17) }} Check a file<input type="file" aria-label="Check a file against the displayed SHA-256 checksums"></label>
+        <span role="status">Select either file to check it in your browser. Your file stays on this device.</span>
+      </div>
+    </div>
+    <h3>Check both files in a terminal</h3>
+    <p>Run these commands in the directory containing <code>tapa.tar.gz</code> for {{ latest.tag }}. They download the installer and <a href="/releases/SHA256SUMS" download>checksum file</a>. Both entries should print <code>OK</code>.</p>
+    <pre><code class="language-bash">curl -fsSL https://tapa.sh -o install.sh &amp;&amp;
+curl -fsSLO https://tapa.build/releases/<wbr>SHA256SUMS &amp;&amp;
+sha256sum -c SHA256SUMS</code></pre>
+    <p>Stop if either check fails. Checksums confirm file contents, but they cannot verify a publisher signature. After reviewing <code>install.sh</code>, install from the local archive.</p>
     {{ command("TAPA_LOCAL_PACKAGE=./tapa.tar.gz sh install.sh") }}
-    <p>These checks compare file contents. They do not verify a publisher signature. For an independent comparison, see the <a href="https://api.github.com/repos/tuna/tapa/releases/tags/{{ latest.tag }}">GitHub release metadata {{ icon('external',12) }}</a>.</p>
   </section>
-  <section class="history">
+  <section class="history" id="history">
     <h2>Release history</h2>
     {% for version in versions %}
     <details id="{{ version.tag }}">

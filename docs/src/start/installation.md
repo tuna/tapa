@@ -72,11 +72,16 @@ A nightly `VERSION` on `main` may have no downloadable archive.
 curl -fsSL https://tapa.sh | TAPA_VERSION=0.1.20261212 sh -s -- -q
 ```
 
-For an offline install, download the script and release archive on a
-connected machine. Compare `sha256sum tapa.tar.gz` to the digest for that
-exact version on the [releases page](https://tapa.build/releases/).
-The installer checks the extracted layout. You perform the checksum check
-separately.
+For an offline install, download the installer and archive on a connected
+machine. [Verify both files](https://tapa.build/releases/#verify) before
+transferring them. For the latest release, place `install.sh`,
+`tapa.tar.gz` and [SHA256SUMS](https://tapa.build/releases/SHA256SUMS) in
+one directory and run `sha256sum -c SHA256SUMS`. Both files should print
+`OK`. For an older archive, use its own digest from the
+[release history](https://tapa.build/releases/#history).
+
+Stop if a checksum differs. The installer checks the extracted layout,
+so verify the files separately before installing from the local copy.
 
 ```bash
 TAPA_LOCAL_PACKAGE=./tapa.tar.gz sh install.sh

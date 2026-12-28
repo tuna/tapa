@@ -33,7 +33,14 @@ def installer():
 
 
 def website():
-    for path in ("", "releases/", "docs/", "docs/search.json", "examples/vadd.tar.gz"):
+    for path in (
+        "",
+        "releases/",
+        "releases/SHA256SUMS",
+        "docs/",
+        "docs/search.json",
+        "examples/vadd.tar.gz",
+    ):
         file = ROOT / "build/website" / path
         if file.is_dir():
             file /= "index.html"
