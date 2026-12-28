@@ -47,11 +47,16 @@ release, so verify the tag before running it.
    `docs/src/start/installation.md` to the published version. Check that
    the pinned download works. The nightly job deliberately leaves these
    pins alone.
-4. [Rebuild and publish the website](https://github.com/tuna/tapa/blob/main/docs/site/README.md).
-   The download page reads GitHub metadata at build time. Check the new
-   [release listing](https://tapa.build/releases/) and the
-   [manual](https://tapa.readthedocs.io/en/latest/) on Read the Docs.
-   A release alone requires no change to the installer script.
+4. Check [Publish Website](https://github.com/tuna/tapa/actions/workflows/publish-website.yml).
+   A successful release triggers a rebuild from `main`. Compare the
+   [download page](https://tapa.build/releases/) with the published tag
+   and archive digest. If the archive was added later, run **Publish
+   Website** on `main` again. The installer follows the latest release
+   without a script change.
+
+The [publishing guide](https://github.com/tuna/tapa/blob/main/docs/site/README.md)
+covers recovery and verification. Read the Docs tracks changes to
+`main` independently of the release.
 
 ## Staging builds
 

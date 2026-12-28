@@ -87,44 +87,64 @@ The interactive graph shows functions extracted from the vector adder.
 
 ## Publish
 
-The repository's checked branch workflow can advance `main`. Read the
-Docs then builds both tracking versions. Check the
-[build dashboard](https://app.readthedocs.org/projects/tapa/builds/).
-Publish the Cloudflare assets separately after checking the local output.
-Rebuild the public site when the manual, templates, examples, installer
-or published release changes.
+[Publish Website](https://github.com/tuna/tapa/actions/workflows/publish-website.yml)
+runs on every push to `main`. It also refreshes the download page after
+[Publish Release](https://github.com/tuna/tapa/actions/workflows/publish-release.yml)
+succeeds and when maintainers publish, edit, unpublish or delete a
+release on GitHub. A release made with `GITHUB_TOKEN`
+[doesn't start another release workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+The completion trigger covers that case. A release event on a tag
+requests a new run on `main` without accessing the Cloudflare secret.
 
-Use the [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/)
-with Node.js 22.19 or later. These commands use `cf` 1.4.0. The dry runs
-need no account credentials. Review the Worker name and domain for
-each configuration.
+Deployments run one at a time. Each checks out the current `main` after
+it gets the lock, even on a rerun. The job compares the live installer
+with `install.sh` and `installer-headers`. It deploys a changed installer
+and verifies the response before building the website. A manual run can
+force a fresh installer deployment. The website build reads the release
+API with a read-only GitHub token. A missing archive or checksum on the
+latest release stops the website update.
+
+Check the Actions summary for the source commit. For a missing asset,
+finish the release on GitHub and use **Run workflow** on `main`. If the
+installer changed and the site failed, rerun promptly so the public
+checksum matches the new script. Read the Docs builds both tracking
+versions independently. Check its
+[build dashboard](https://app.readthedocs.org/projects/tapa/builds/).
+
+### Configure Cloudflare access
+
+Use a GitHub environment named `cloudflare` with a deployment rule for
+the `main` branch only. Set the environment variable
+`CLOUDFLARE_ACCOUNT_ID` to the hosting account ID. Set the environment
+secret `CLOUDFLARE_API_TOKEN` to an
+[account token](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)
+with **Workers Scripts Write** for that account. Keep DNS, routes and
+token management out of the token. The custom domains must already
+point at the Workers in the table above. Only the two deploy steps
+receive the secret. Rotate it by replacing the environment secret,
+running the workflow on `main` and revoking the old token after success.
+
+### Check the upload locally
+
+Use Node.js 24 with the locked [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/).
+These dry runs require no credentials.
 
 ```bash
 cd docs/site
-npx cf@1.4.0 deploy ../../build/website --dry-run
-npx cf@1.4.0 deploy ../../build/installer --mode installer --dry-run
-```
-
-Authenticate with `npx cf@1.4.0 auth login` using an account with access
-to the two Workers and zones. First publish the installer if its bytes
-or headers changed. Confirm that its response matches the reviewed script
-before advertising the checksum on the public site.
-
-```bash
-npx cf@1.4.0 deploy ../../build/installer --mode installer
-curl -fsSL https://tapa.sh -o ../../build/served-install.sh
-cmp ../../install.sh ../../build/served-install.sh
-```
-
-Publish the website from the same `docs/site/` directory.
-
-```bash
-npx cf@1.4.0 deploy ../../build/website
+npm ci --ignore-scripts
+node_modules/.bin/cf deploy ../../build/website --dry-run
+node_modules/.bin/cf deploy ../../build/installer --mode installer --dry-run
 ```
 
 ### Verify the public routes
 
+From the repository root, use the same checks as the workflow. These
+compare the live installer and its headers, homepage, releases, manual,
+search index and vector addition archive with the local build.
+
 ```bash
+build/site-env/bin/python docs/site/verify.py installer
+build/site-env/bin/python docs/site/verify.py website
 curl -fsSI https://tapa.build/
 curl -fsSI 'https://www.tapa.build/docs/?source=check'
 curl -fsSI https://tapa.build/docs/start/first-run/
@@ -148,9 +168,12 @@ copying code shows TAPA's confirmation independently of host notifications.
 
 ### Roll back
 
+If a faulty revision is still on `main`, disable **Publish Website**
+and stop any active publish before restoring an older deployment.
 Use **Workers & Pages → Worker → Deployments** to restore the last
 known good version of the affected Worker. If the script changed, check
 the installer hash on the matching website version as well. Custom
 domains, the `www` redirect and zone HTTPS settings are separate from
-asset deployments. Correct any source issue through the checked
-repository workflow and verify both documentation hosts again.
+asset deployments. Correct the source through the checked repository
+workflow. Re-enable publishing, run it on `main` and verify both
+documentation hosts again.
