@@ -46,6 +46,8 @@ const copyTemplate = one("#copy-template").content;
 for (const pre of all("pre:has(> code)")) {
   const box = document.createElement("div");
   box.className = "code-block";
+  const language = one("code", pre).className.match(/\blanguage-(\w+)/)?.[1];
+  if (language) box.dataset.lang = { cpp: "C++", bash: "Bash", sh: "Shell" }[language] || language;
   pre.replaceWith(box);
   box.append(pre, copyTemplate.cloneNode(true));
 }
@@ -149,7 +151,7 @@ let index;
 let loading;
 const normalize = text => text.toLowerCase().replaceAll("tapa::", "").replace(/\s+/g, " ");
 
-function resultLink(title, href, group, snippet) {
+function resultLink(title, href, group, snippet, query) {
   const link = document.createElement("a");
   link.href = href;
   link.id = "match-" + results.childElementCount;
@@ -158,7 +160,14 @@ function resultLink(title, href, group, snippet) {
   for (const [tag, text] of [["span", group], ["strong", title], ["small", snippet]]) {
     if (!text) continue;
     const el = document.createElement(tag);
-    el.textContent = text;
+    const start = query ? text.toLowerCase().indexOf(query) : -1;
+    if (start < 0 || tag === "span") el.textContent = text;
+    else {
+      const end = start + query.length;
+      const mark = document.createElement("mark");
+      mark.textContent = text.slice(start, end);
+      el.append(text.slice(0, start), mark, text.slice(end));
+    }
     link.append(el);
   }
   results.append(link);
@@ -226,9 +235,10 @@ function showResults() {
     for (const { entry } of hits) {
       const { title, group, page, path, text } = entry;
       const hit = text.toLowerCase().indexOf(query);
-      const start = Math.max(0, hit - 30);
+      const space = hit > 32 ? text.indexOf(" ", hit - 32) : -1;
+      const start = Math.min(space + 1, Math.max(0, hit));
       resultLink(title, url(path), path.includes("#") ? group + " / " + page : group,
-        (start ? "…" : "") + text.slice(start, start + 130).trim());
+        (start ? "…" : "") + text.slice(start, start + 130).trim(), query);
     }
   }
   results.scrollTop = 0;
@@ -320,6 +330,11 @@ if (filter) {
 function openDetail() {
   const item = document.getElementById(location.hash.slice(1));
   if (item?.matches("details")) {
+    if (filter && item.hidden) {
+      const field = one("input", filter);
+      field.value = "";
+      field.dispatchEvent(new Event("input"));
+    }
     item.open = true;
     item.scrollIntoView();
   }

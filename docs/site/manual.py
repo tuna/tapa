@@ -162,7 +162,10 @@ def sections(body, chapter, index):
                 if rows:
                     index.extend(rows)
                     continue
-            current["text"] += " " + " ".join(item.get_text().split())
+            text = item.get_text()
+            if item.table:
+                text = " ".join(cell.get_text() for cell in item.select("td, th"))
+            current["text"] += " " + " ".join(text.split())
 
 
 def render_manual(book: Path, site):

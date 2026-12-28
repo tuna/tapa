@@ -9,8 +9,8 @@ synthesize the same kernel into Verilog RTL.
 
 ## Start with a CPU
 
-A Linux machine and `g++` are enough for the first run. Leave the FPGA and
-vendor tools for the hardware steps.
+For the first simulation, use x86-64 Linux with GCC 7.5 or newer.
+You can wait until the hardware steps to set up Vitis and a board.
 
 1. [Install TAPA](start/installation.md) and check the version.
 2. [Run vector addition](start/first-run.md). Build the host and kernel,
