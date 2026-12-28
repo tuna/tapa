@@ -80,14 +80,16 @@
   <div class="wrap section">
     <div>
       <span class="eyebrow">Published research</span>
-      <h2>What changes with floorplanning?</h2>
-      <p>Of 43 designs in the TAPA study, 27 routed in both flows. Their average frequency rose from 234 to 311 MHz. The optimized flow also routed the other 16 designs.</p>
+      <h2>Floorplanning across 43 designs.</h2>
+      <p>In a study on Alveo U250 and U280 boards, the baseline flow routed 27 designs. AutoBridge routed all 43. On the 27 designs both flows completed, mean clock frequency rose from 234 to 311 MHz.</p>
       <a href="/research/" class="text-link">Read the research {{ icon('arrow') }}</a>
     </div>
-    <figure aria-label="Average clock frequency in the 2023 TAPA paper">
-      <div>Baseline <strong>234 MHz</strong></div><div class="bar baseline"></div>
-      <div>TAPA with AutoBridge <strong>311 MHz</strong></div><div class="bar"></div>
-      <figcaption><a href="https://doi.org/10.1145/3609335">Guo et al. · ACM TRETS, 2023 {{ icon('external',12) }}</a></figcaption>
+    <figure aria-label="Mean clock frequency for the 27 designs routed by both flows">
+      <h3>Mean clock frequency</h3>
+      <div>Baseline <strong>234 MHz</strong></div><div class="track baseline"></div>
+      <div>TAPA with AutoBridge <strong>311 MHz</strong></div><div class="track optimized"></div>
+      <div class="scale" aria-hidden="true">{% for tick in range(0,351,50) %}<span>{{ tick }}</span>{% endfor %}</div>
+      <figcaption>27 designs · <a href="https://arxiv.org/pdf/2209.02663#page=19">Guo et al., ACM TRETS 2023 {{ icon('external',12) }}</a></figcaption>
     </figure>
   </div>
 </section>
