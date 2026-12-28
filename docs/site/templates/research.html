@@ -4,15 +4,25 @@
   <header class="intro">
     <span class="eyebrow">Research</span>
     <h1>Research behind TAPA</h1>
-    <p>Trace the programming model back to the original papers, check the experimental conditions and explore the accelerator designs in the repository.</p>
+    <p>Read the original papers on task-parallel synthesis, compare the reported results and explore the accelerator designs in the repository.</p>
+    <div class="version-links"><a href="#designs">Benchmark designs {{ icon('down',14) }}</a><a href="#cite">Cite TAPA {{ icon('down',14) }}</a></div>
   </header>
   <div class="papers">
     <section>
       <div class="paper-meta">ACM TRETS <span>2023</span></div>
       <div>
         <h2>Co-optimizing high-level synthesis and physical design</h2>
-        <p>Guo et al. tested 43 FPGA design configurations. For the 27 that completed in both flows, mean frequency rose from 234 to 311 MHz. The baseline failed placement or routing for the other 16. AutoBridge routed those 16 at an average of 274 MHz.</p>
-        <p>The paper reports 147 versus 297 MHz across the full set. These results depend on the devices, workloads and tool versions used in the study.</p>
+        <p>Guo et al. compared 43 design configurations on Alveo U250 and U280 boards. The baseline failed placement or routing for 16 configurations. AutoBridge routed all 43.</p>
+        <table class="study">
+          <caption>Mean clock frequency by group</caption>
+          <thead><tr><th scope="col">Designs</th><th scope="col">Baseline</th><th scope="col">AutoBridge</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">27 routed by both</th><td>234 MHz</td><td>311 MHz</td></tr>
+            <tr><th scope="row">16 routed only by AutoBridge</th><td>No result</td><td>274 MHz</td></tr>
+            <tr><th scope="row">All 43 as reported</th><td>147 MHz</td><td>297 MHz</td></tr>
+          </tbody>
+        </table>
+        <p>Use the first row to compare frequencies for the same designs. The full set also reflects routing failures. Results depend on the workload, device and tool versions.</p>
         <div class="version-links"><a href="https://arxiv.org/pdf/2209.02663#page=19">View the experiment {{ icon('external',13) }}</a><a href="https://doi.org/10.1145/3609335">Publisher {{ icon('external',13) }}</a><a href="#cite">BibTeX {{ icon('down',13) }}</a></div>
       </div>
     </section>
@@ -33,7 +43,7 @@
       </div>
     </section>
   </div>
-  <section class="research-designs">
+  <section class="research-designs" id="designs">
     <h2>Explore published designs</h2>
     <p>These regression designs target real hardware. For small CPU examples, start with the <a href="/examples/">example collection</a>.</p>
     {% for name, desc, dir in [
