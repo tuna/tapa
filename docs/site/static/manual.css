@@ -97,13 +97,39 @@
 .prose ul, .prose ol { padding-left: 1.5em; margin: 14px 0; }
 .prose li { padding-left: .26em; margin: .48em 0; }
 .prose li::marker { color: var(--muted); }
+.overview > ol:first-of-type { list-style: none; counter-reset: step; padding: 0; margin: 24px 0; }
+.overview > ol:first-of-type li { position: relative; padding: 0 0 18px 42px; margin: 0; }
+.overview > ol:first-of-type li:last-child { padding-bottom: 0; }
+.overview > ol:first-of-type li::before {
+  counter-increment: step;
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  position: absolute;
+  left: 0;
+  top: 1px;
+  border-radius: 50%;
+  width: 27px;
+  height: 27px;
+  font: 560 .86rem var(--mono);
+  color: var(--accent);
+  background: var(--highlight);
+}
+.overview > ol:first-of-type li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 31px;
+  bottom: 2px;
+  left: 13px;
+  border-left: 1px solid var(--line);
+}
 .prose li p { margin: 9px 0; }
 .prose blockquote { border-left: 3px solid var(--line); margin: 20px 0; padding-left: 22px; }
 .prose hr { border: 0; height: 1px; background: var(--hair); margin: 32px 0; }
 .prose hr:has(+ h2) { display: none; }
 .prose img { display: block; max-width: 100%; height: auto; margin: 24px auto; }
 [data-theme=dark] .prose img { background: white; border-radius: 8px; padding: 10px; }
-.prose :not(pre) > code { -webkit-box-decoration-break: clone; box-decoration-break: clone; font-size: .88em; border-radius: 4px; padding: 1px 4px; background: var(--soft); }
+.prose :not(pre) > code { font-size: .88em; border-radius: 4px; padding: 1px 4px; background: var(--soft); }
 .prose :is(h1,h2,h3,h4) code { font-weight: 560; background: transparent; padding: 0; letter-spacing: -.04em; }
 .prose pre {
   border: 1px solid var(--hair);

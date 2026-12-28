@@ -37,7 +37,7 @@
       {% endif %}
     </div>
     <div class="breadcrumb"><a href="{{ docs }}">Docs</a><span>/</span>{{ chapter.group }}</div>
-    <article class="prose">
+    <article class="prose{{ ' overview' if chapter.path == 'index.html' else '' }}">
       {{ article }}
     </article>
     <div class="doc-links">
