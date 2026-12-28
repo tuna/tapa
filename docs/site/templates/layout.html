@@ -2,6 +2,13 @@
 {% macro doc(path="") -%}
 {{ docs }}{% if path %}{{ path }}{{ ".html" if rtd else "/" }}{% endif %}
 {%- endmacro %}
+{% macro run_example(design) -%}
+<pre><code class="language-bash">curl -fsSLO https://tapa.build/examples/<wbr>{{ design.name }}.tar.gz
+tar -xzf {{ design.name }}.tar.gz
+cd {{ design.name }}
+tapa g++ -- {{ design.name }}.cpp {{ design.name }}-host.cpp -o {{ design.name }}
+{{ design.run }}</code></pre>
+{%- endmacro %}
 {% macro brand() %}
 <a class="brand" href="{{ home }}" aria-label="TAPA home">
   <img src="{{ assets }}mark.svg" width="34" height="33" alt="">TAPA

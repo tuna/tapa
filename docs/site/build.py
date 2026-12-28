@@ -158,9 +158,15 @@ def build_site(site, book):
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip()
+    designs = list(examples(book, site.output / "examples"))
     kernel = (ROOT / "tests/apps/vadd/vadd.cpp").read_text()
-    samples = re.findall(r"^(void (\w+)\(.*?^})", kernel, re.MULTILINE | re.DOTALL)
-    if {name for _, name in samples} != {"VecAdd", "Mmap2Stream", "Stream2Mmap", "Add"}:
+    samples = {}
+    for match in re.finditer(r"^void (\w+)\(.*?^}", kernel, re.MULTILINE | re.DOTALL):
+        samples[match[1]] = {
+            "line": kernel.count("\n", 0, match.start()) + 1,
+            "text": match[0],
+        }
+    if set(samples) != {"VecAdd", "Mmap2Stream", "Stream2Mmap", "Add"}:
         raise ValueError("The task graph no longer matches tests/apps/vadd/vadd.cpp")
     site.env.globals.update(latest=latest, revision=revision)
     site.page(
@@ -170,7 +176,8 @@ def build_site(site, book):
         title="TAPA · Task-parallel C++ for FPGAs",
         description="Compile C++ dataflow programs into Verilog RTL for AMD Xilinx FPGAs. "
         "Run a software simulation on Linux without a board or vendor tools.",
-        sources={name: text for text, name in samples},
+        sources=samples,
+        vadd=next(design for design in designs if design["name"] == "vadd"),
     )
     installer = (ROOT / "install.sh").read_bytes()
     downloads = [
@@ -201,7 +208,7 @@ def build_site(site, book):
         "examples/index.html",
         canonical="/examples/",
         title="Examples",
-        designs=list(examples(book, site.output / "examples")),
+        designs=designs,
         description="Download and run TAPA programs on a Linux CPU, from vector "
         "addition to packet switching, FFTs and matrix multiplication.",
     )

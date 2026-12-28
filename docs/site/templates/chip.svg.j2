@@ -30,7 +30,11 @@
     <g id="fan" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
       {% for offset, bend, end in [(-103,-12,277),(-95,-15,329),(-85,-15,292),(-74,22,362),(-64,22,338),(-53,22,308),(-42,0,280),(-20,-16,351),(-9,-16,327),(2,-16,308),(25,23,339),(37,23,294),(49,23,365),(72,0,255),(94,-29,321),(104,-29,314),(116,-29,305)] %}
       <g transform="translate(0 {{ offset }})"{% if loop.index in (2,5,9,14,16) %} stroke="#ff6328" stroke-width="2.1"{% endif %}>
-        <path d="M126 0H{{ 190+loop.index%3*12 }}l{{ bend|abs }} {{ bend }}H{{ end }}"/>
+        {% set trace = "M126 0H" ~ (190+loop.index%3*12) ~ "l" ~ (bend|abs) ~ " " ~ bend ~ "H" ~ end %}
+        <path d="{{ trace }}"/>
+        {% if loop.index in (3,8,15) %}
+        <path d="{{ trace }}" class="pulse signal-{{ loop.index }}" pathLength="100"/>
+        {% endif %}
         <circle cx="{{ end }}" cy="{{ bend }}" r="3.1" fill="var(--bg)"/>
       </g>
       {% endfor %}
@@ -108,6 +112,7 @@
     <g transform="matrix(.866 .5 -.866 .5 0 -55)">
       <rect x="-91" y="-91" width="182" height="182" rx="5" fill="url(#silicon)" stroke="#ffad7b" stroke-width="2"/>
       <rect x="-85" y="-85" width="170" height="170" rx="2" fill="url(#squares)" stroke="#ffe2be" stroke-opacity=".42"/>
+      <path d="M-85 -85H85L-85 40Z" fill="#ffddb3" fill-opacity=".07"/>
       <path d="M-78-56v-22h22m134 22v-22H56M-78 56v22h22m134-22v22H56" stroke="#fef4db" stroke-width="1.8"/>
       <g fill="white" transform="translate(-54 -47) scale(2.55)">
         <path d="m21 0 20 10-8 4-12-6-12 6-8-4zM1 14l18 9v17l-8-4v-9L1 22zm40 0-18 9v17l8-4v-9l10-5zM21 12l8 4-8 4-8-4z"/>
