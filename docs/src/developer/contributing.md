@@ -54,7 +54,11 @@ recognize success. Preserve existing links when headings change.
 
 [Build the manual](build.md#build-the-documentation) with
 `bazel build //docs:build`. For a site change, preview the rendered page
-at a desktop width and on a narrow screen.
+at a desktop width and on a narrow screen. Once the changes land on
+`main`, [Publish Website](https://github.com/tuna/tapa/actions/workflows/publish-website.yml)
+updates Cloudflare and Read the Docs builds its own copy. See the
+[publishing guide](https://github.com/tuna/tapa/blob/main/docs/site/README.md)
+for local previews and production checks.
 
 ### Testing
 

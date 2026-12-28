@@ -5,7 +5,7 @@ export default ({ mode }: { mode: string }) => {
     worker: {
       name: installer ? "tapa-sh" : "tapa-build",
       compatibilityDate: "2026-12-26",
-      domains: [installer ? "tapa.sh" : "tapa.build"],
+      // Custom domains are provisioned once in Cloudflare, outside asset deploys.
       workersDev: false,
       previewUrls: false,
       assets: {

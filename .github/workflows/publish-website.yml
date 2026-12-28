@@ -1,0 +1,105 @@
+name: Publish Website
+
+on:
+  push:
+    branches: [main]
+  # Releases created with GITHUB_TOKEN don't emit another Actions release run.
+  workflow_run:
+    workflows: [Publish Release]
+    types: [completed]
+  release:
+    types: [published, edited, unpublished, deleted]
+  workflow_dispatch:
+    inputs:
+      republish_installer:
+        description: Redeploy tapa.sh even if its script and headers match
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # A release runs on a tag. Only the main branch can use the environment.
+  refresh:
+    if: github.repository == 'tuna/tapa' && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Request a refresh from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-website.yml/dispatches" -f ref=main
+
+  publish:
+    if: >-
+      github.repository == 'tuna/tapa' && github.ref == 'refs/heads/main' &&
+      github.event_name != 'release' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: cloudflare
+      url: https://tapa.build
+    concurrency:
+      group: cloudflare-production
+      cancel-in-progress: false
+    steps:
+      # Read main after acquiring the lock. A delayed release or rerun must
+      # never publish the triggering branch, an older commit or its artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install publishing tools
+        run: |
+          python -m pip install -r docs/site/requirements.txt
+          npm ci --prefix docs/site --ignore-scripts --no-fund --no-audit
+          echo "Publishing $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare installer
+        run: |
+          python docs/site/build.py --installer-only
+          cmp install.sh build/installer/index.html
+      - name: Compare tapa.sh with main
+        id: installer
+        if: ${{ !inputs.republish_installer }}
+        run: python docs/site/verify.py installer --compare >> "$GITHUB_OUTPUT"
+      - name: Publish installer
+        if: steps.installer.outputs.changed == 'true' || inputs.republish_installer
+        working-directory: docs/site
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node_modules/.bin/cf deploy ../../build/installer --mode installer --force --message "install.sh $(git rev-parse HEAD)"
+      - name: Verify script bytes and response headers
+        run: python docs/site/verify.py installer
+
+      - name: Build the manual
+        run: bazel build //docs:build
+      - name: Build the website with published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub may still be attaching the release archive or its digest.
+          for delay in 0 10 30 60; do
+            sleep "$delay"
+            if python docs/site/build.py; then exit 0; fi
+          done
+          exit 1
+      - name: Publish website
+        working-directory: docs/site
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node_modules/.bin/cf deploy ../../build/website --force --message "tapa.build $(git rev-parse HEAD)"
+      - name: Verify the live website
+        run: python docs/site/verify.py website

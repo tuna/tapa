@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from datetime import date
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -69,9 +69,10 @@ class Site:
 def releases():
     # VERSION also changes on nights without a release. Only advertise published binaries.
     def fetch(path):
-        with urlopen(
-            "https://api.github.com/repos/tuna/tapa/releases" + path, timeout=30
-        ) as f:
+        request = Request("https://api.github.com/repos/tuna/tapa/releases" + path)
+        if token := os.environ.get("GH_TOKEN"):
+            request.add_header("Authorization", f"Bearer {token}")
+        with urlopen(request, timeout=30) as f:
             return json.load(f)
 
     latest = fetch("/latest")
@@ -138,15 +139,17 @@ def examples(book, output):
         yield {"name": name, "title": title, "detail": detail, "run": run}
 
 
-def build_site(site, book):
-    versions = releases()
-    installer = ROOT / "install.sh"
+def build_installer():
     origin = ROOT / "build/installer"
     if origin.exists():
         shutil.rmtree(origin)
     origin.mkdir(parents=True)
-    shutil.copyfile(installer, origin / "index.html")
+    shutil.copyfile(ROOT / "install.sh", origin / "index.html")
     shutil.copyfile(HERE / "installer-headers", origin / "_headers")
+
+
+def build_site(site, book):
+    versions = releases()
     kernel = (ROOT / "tests/apps/vadd/vadd.cpp").read_text()
     samples = re.findall(r"^(void (\w+)\(.*?^})", kernel, re.MULTILINE | re.DOTALL)
     if {name for _, name in samples} != {"VecAdd", "Mmap2Stream", "Stream2Mmap", "Add"}:
@@ -169,7 +172,7 @@ def build_site(site, book):
         description="Download a TAPA compiler release for Linux x86-64, inspect the installer "
         "and verify the SHA-256 checksum before installation.",
         versions=versions,
-        installer_hash=hashlib.sha256(installer.read_bytes()).hexdigest(),
+        installer_hash=hashlib.sha256((ROOT / "install.sh").read_bytes()).hexdigest(),
     )
     site.page(
         "examples",
@@ -246,10 +249,20 @@ def main():
     parser.add_argument(
         "--book", type=Path, help="mdBook HTML folder instead of //docs:build"
     )
-    parser.add_argument(
+    edition = parser.add_mutually_exclusive_group()
+    edition.add_argument(
         "--rtd", type=Path, help="Build only the manual with relative .html links"
     )
+    edition.add_argument(
+        "--installer-only",
+        action="store_true",
+        help="Build tapa.sh without mdBook or GitHub",
+    )
     args = parser.parse_args()
+    if not args.rtd:
+        build_installer()
+    if args.installer_only:
+        return
     if args.book:
         build(args.book, args.rtd)
     else:
