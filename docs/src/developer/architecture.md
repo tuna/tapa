@@ -447,7 +447,9 @@ Peek lookup prefers the stream's own name before aliases such as
 The peek for `q[0]` and the primary for `q_peek[0]` can both request
 `q_peek_0`. When the RTL supplies both complete groups, the first declaration
 owns `q_peek_0` and the second owns `q_peek_0_r`. A lone primary cannot also
-serve as another stream's peek.
+serve as another stream's peek. A stream can use its own primary pins
+when HLS supplies no separate peek. Replacing a forwarded stream with
+frame pins preserves every pin another stream still uses.
 
 ### Reserve names for generated RTL
 
@@ -797,8 +799,10 @@ A stored FIFO has one logical element width. Both declared endpoints
 must agree before flattening or RTL generation, even if the module
 headers use the same padded pin width. A physical graph may omit
 intermediate port declarations. A known stream width still applies
-through those forwarding calls. RTL can supply missing pin information,
-and a destination register can resize a named scalar.
+through those forwarding calls. A forwarded frame view needs a declared
+stream port at each level for the width and direction of its bank pins.
+RTL can supply missing pin information, and a destination register can
+resize a named scalar.
 
 A depthless FIFO cannot extend an array. Exact port declarations
 and local FIFOs with storage keep their own names. Frame and ring

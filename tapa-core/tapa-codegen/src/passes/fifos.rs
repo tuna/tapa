@@ -197,11 +197,9 @@ fn axis_adapter(
 /// Only a ring mover needs the element width after this pass. Keep external
 /// adapters after all storage instances in the emitted module.
 pub(super) fn instantiate_fifos<'a>(
-    modules: &'a Interfaces<'_>,
+    modules: &Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
-    (task_name, aliases): (&str, &super::WireNames),
-    streams: super::StreamBindings<'a>,
-    views: &mut impl FnMut(&str, &str) -> Option<u32>,
+    (task_name, aliases): (&str, &super::WireNames<'a>),
 ) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
     let floorplanned = modules.floorplan.is_some();
     let mut rings = BTreeMap::new();
@@ -211,7 +209,7 @@ pub(super) fn instantiate_fifos<'a>(
     let mut claimed = HashSet::new();
     let task = &modules.graph.tasks[task_name];
     let placed = if let Some(plan) = &aliases.floorplan {
-        let mut banks = task.frame_storage_aliases(&streams);
+        let mut banks = task.frame_storage_aliases(&aliases.bindings);
         // A sparse floorplan only fixes the banks it names.
         banks.retain(|_, base| plan.regions.contains_key(&format!("{base}_fifo")));
         if let Some(name) = banks.keys().find(|name| plan.regions.contains_key(*name)) {
@@ -223,9 +221,16 @@ pub(super) fn instantiate_fifos<'a>(
     } else {
         BTreeMap::new()
     };
-    for (name, fifo) in streams {
-        let local = modules.owns_fifo(task_name, fifo.definition);
-        if !local && views(task_name, name).is_some() {
+    for (&name, fifo) in &aliases.bindings {
+        if !aliases.top && fifo.definition.depth.is_none() && fifo.frame.is_some() {
+            if fifo.port.is_none() {
+                return Err(CodegenError::FrameChannel {
+                    fifo: name.to_owned(),
+                    problem: format!(
+                        "task `{task_name}` needs a stream declaration to forward the frame view"
+                    ),
+                });
+            }
             // The original element pins have been replaced by the view.
             continue;
         }
@@ -234,7 +239,7 @@ pub(super) fn instantiate_fifos<'a>(
             .as_ref()
             .and_then(|plan| plan.streams.get(name)?.body_level());
         let ring = fifo.port.filter(|p| aliases.top && p.ring.is_some());
-        let frame = frame_channel(modules, name, &fifo)?;
+        let frame = frame_channel(modules, name, fifo)?;
         let storage = if let Some(channel) = &frame {
             if ring.is_some() {
                 rings.insert(name, RingChannel::Frame(channel.data_width));
@@ -280,7 +285,7 @@ pub(super) fn instantiate_fifos<'a>(
                 &mut wires,
                 (&mut ports, &mut claimed),
                 (name, private),
-                &fifo,
+                fifo,
                 task,
                 aliases,
             )?);
@@ -302,12 +307,6 @@ pub(super) fn instantiate_fifos<'a>(
 }
 
 impl Interfaces<'_> {
-    /// Only the kernel owns a depthless FIFO. In a nested task the
-    /// record identifies a forwarded port, as in hierarchy flattening.
-    pub(super) fn owns_fifo(&self, owner: &str, fifo: &tapa_ir::InterconnectDefinition) -> bool {
-        fifo.depth.is_some() || owner == self.graph.top
-    }
-
     /// The measured FIFO data width including the end-of-transmission bit.
     /// For an ordinary stream, only the bound writer's data pin can supply it.
     #[must_use]

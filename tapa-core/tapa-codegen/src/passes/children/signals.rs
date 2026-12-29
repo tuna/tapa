@@ -27,7 +27,6 @@ pub fn connect(
     mut parent: Option<&mut Declarations<'_>>,
     mut control: TaskControl<'_>,
     pipelines: &[AxiPipeline<'_>],
-    views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let ports = interfaces.get(task_name);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
@@ -56,11 +55,7 @@ pub fn connect(
             }
         };
         if let Some(parent) = parent.as_deref_mut() {
-            let child = inst.build(
-                parent,
-                |port| views(child_name, port).is_some(),
-                instance_reset_exprs(routed_reset),
-            )?;
+            let child = inst.build(parent, instance_reset_exprs(routed_reset))?;
             parent.add_instance(child);
         }
     }

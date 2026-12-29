@@ -36,7 +36,6 @@ impl ChildInstance<'_, '_> {
     pub(super) fn build(
         &self,
         parent: &mut Declarations<'_>,
-        mut view_frame: impl FnMut(&str) -> bool,
         (reset_n, bridge_reset): (Expr, Expr),
     ) -> Result<ModuleInstance, tapa_rtl::BuilderError> {
         let mut ports = vec![
@@ -53,9 +52,7 @@ impl ChildInstance<'_, '_> {
                 if arg.cat.is_mmap_like() {
                     self.connect_memory(parent, &mut ports, port, wire, &bridge_reset)?;
                 } else {
-                    // Upper streams may forward frame views.
-                    let frame = arg.cat.is_frames() || view_frame(port);
-                    self.connect_stream(&mut ports, port, wire, arg.cat, frame)?;
+                    self.connect_stream(&mut ports, port, wire, arg.cat)?;
                 }
             }
         }
@@ -68,13 +65,17 @@ impl ChildInstance<'_, '_> {
         child: &str,
         parent: &str,
         cat: ArgCategory,
-        frames: bool,
     ) -> Result<(), tapa_rtl::BuilderError> {
         let output = cat.is_output_stream();
+        let view = match self.wires.bindings.get(parent).and_then(|f| f.frame) {
+            Some(frame) if output => frame.producer_view,
+            Some(frame) => frame.consumer_view,
+            None => false,
+        };
         let fifo = self.wires.streams.get(parent);
         let source = self.parent.filter(|_| fifo.is_none());
         let parent = fifo.map_or(parent, |name| &name.stream);
-        if frames {
+        if cat.is_frames() || view {
             // A local frame view binds to a channel of banks. A passthrough
             // forwards the view's wires from a channel higher up the graph.
             let child = rtl_array_name(child);

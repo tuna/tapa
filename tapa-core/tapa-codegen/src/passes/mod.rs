@@ -41,7 +41,7 @@ fn plan_children<'a>(
     interfaces: &'a Interfaces<'_>,
     task_name: &str,
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
-) -> Result<(WireNames<'a>, StreamBindings<'a>), CodegenError> {
+) -> Result<WireNames<'a>, CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
@@ -75,6 +75,7 @@ fn plan_children<'a>(
     let source = interfaces.get(task_name);
     let mut wires = WireNames {
         top,
+        bindings,
         control_s_axi: top && interfaces.control_s_axi,
         floorplan: interfaces
             .floorplan
@@ -85,12 +86,13 @@ fn plan_children<'a>(
         axis: crate::task_target(graph, task_name) != tapa_ir::Target::XilinxHls,
         ..WireNames::default()
     };
-    assign_wires(&mut wires, interfaces, task, source, &instances, &bindings)?;
+    assign_wires(&mut wires, interfaces, task, source, &instances)?;
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
     if let Some(plan) = &wires.floorplan {
         for (&fifo, route) in &plan.streams {
-            let depth = bindings
+            let depth = wires
+                .bindings
                 .get(fifo)
                 .and_then(FifoBindings::stream_depth)
                 .ok_or_else(|| {
@@ -106,7 +108,7 @@ fn plan_children<'a>(
         }
     }
     wires.children = children;
-    Ok((wires, bindings))
+    Ok(wires)
 }
 
 /// Private nets can move. Task ports, retained declarations and physical
@@ -119,6 +121,7 @@ struct WireNames<'a> {
     control_s_axi: bool,
     axis: bool,
     prefix: String,
+    bindings: StreamBindings<'a>,
     streams: BTreeMap<&'a str, PrivateStream>,
     rings: Vec<rings::RingPins>,
 }
@@ -162,8 +165,8 @@ fn assign_wires<'a>(
     task: &'a Task,
     source: Option<&ModulePorts<'_>>,
     instances: &HashMap<Cow<'_, str>, &str>,
-    bindings: &StreamBindings<'a>,
 ) -> Result<(), CodegenError> {
+    let bindings = &wires.bindings;
     let rings = if wires.top {
         interfaces.graph.rings()
     } else {
@@ -281,7 +284,7 @@ pub fn instrument_task<'g>(
     views: &mut impl FnMut(&str, &str) -> Option<u32>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
-    let (mut wires, streams) = plan_children(interfaces, name, views)?;
+    let mut wires = plan_children(interfaces, name, views)?;
     for conn in connections.values() {
         m_axi::validate_mmap_connection(conn)?;
     }
@@ -319,7 +322,7 @@ pub fn instrument_task<'g>(
                 .retain(|pin| !tapa_rtl::module::is_input_peek_port(find, &pin.name, &source.pins));
             module.declarations()
         } else {
-            frames::thread_views(interfaces, module, name, source, views)?
+            frames::thread_views(module, task, source, &wires.bindings)?
         };
         cleanup::drive_reset(&mut pins, reset_n)?;
         Some(pins)
@@ -346,10 +349,8 @@ pub fn instrument_task<'g>(
         pins.as_mut(),
         control,
         &pipelines,
-        views,
     )?;
-    let ring_channels =
-        fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), streams, views)?;
+    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires))?;
     rings::instantiate_rings(
         interfaces,
         pins.as_mut().zip(source),

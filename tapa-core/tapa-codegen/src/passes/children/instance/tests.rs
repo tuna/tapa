@@ -54,7 +54,6 @@ fn check_instance(
     .build(
         &mut tapa_rtl::mutation::MutableModule::from_interface(parse("module parent(); endmodule"))
             .declarations(),
-        |_| false,
         (
             Expr::ident(HANDSHAKE_RST_N),
             Expr::ident(tapa_protocol::HANDSHAKE_RST),

@@ -446,6 +446,25 @@ fn frame_views_forward_only_their_own_array_channels() {
     saved.validate().unwrap();
     assert_eq!(manifest.files(), run_manifest(saved, &sources).files());
 
+    // A pin discarded by the frame lane still supplies the other peek.
+    let mut shared = prepare(prog.clone(), &sources);
+    let relay = std::sync::Arc::make_mut(shared.module_map.get_mut("relay").unwrap());
+    relay.fifos = std::sync::Arc::new(
+        serde_json::from_value(json!({
+            "i[0]": {"primary": "i_0", "peek": "i_1", "writes": false},
+            "i[1]": {"primary": "i_1", "peek": "i_peek_1", "writes": false}
+        }))
+        .unwrap(),
+    );
+    let retained = generate_manifest(&shared);
+    rtl_file(&retained, "relay.v")
+        .assert_contains(&["input wire [32:0] i_1_dout", ".items_peek_dout(i_1_dout)"]);
+    rtl_file(&retained, "top.v").assert_contains(&[".i_1_dout(__tapa_q0_dout)"]);
+
+    // Element pins alone cannot describe a forwarded bank interface.
+    shared.design.tasks.get_mut("relay").unwrap().ports.pop();
+    reject(&shared, None, &["relay", "i_1_release[0]", "frame view"]);
+
     // An out-of-range child lane must not introduce phantom module pins.
     let mut invalid = prog.clone();
     let top = invalid.tasks.get_mut("top").unwrap();

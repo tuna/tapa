@@ -12,7 +12,7 @@
 //! A channel whose ends the floorplan puts in different slots is copied
 //! (see [`instantiate_frame_channel`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
@@ -226,51 +226,51 @@ pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
 /// [`tapa_ir::TaskGraph::view_frame`]). Keep the same declaration batch
 /// for the remaining parent wiring so each pin is indexed once.
 pub(super) fn thread_views<'a>(
-    interfaces: &Interfaces<'_>,
     mm: &'a mut MutableModule,
-    owner: &str,
+    task: &tapa_ir::Task,
     source: &ModulePorts<'_>,
-    view_frame: &mut impl FnMut(&str, &str) -> Option<u32>,
+    streams: &super::StreamBindings<'_>,
 ) -> Result<Declarations<'a>, BuilderError> {
-    let task = &interfaces.graph.tasks[owner];
-    // Bindings name each channel of an array separately. Only a channel
-    // forwarded to a view changes interface, even in a mixed array.
     let mut views = HashMap::<&str, Vec<_>>::new();
-    let mut stale = HashSet::new();
-    for ((child, ..), child_port, arg) in task.arguments() {
+    let mut owners = HashMap::<&str, Option<&str>>::new();
+    for (_, _, arg) in task.arguments().filter(|(_, _, arg)| arg.cat.is_stream()) {
         let Some(name) = arg.name() else { continue };
-        if !arg.cat.is_stream()
-            || task
-                .fifos
-                .get(name)
-                .is_some_and(|f| interfaces.owns_fifo(owner, f))
-        {
+        let fifo = &streams[name];
+        if fifo.definition.depth.is_some() {
             continue;
         }
-        let Some(port) = interfaces.declarations.port(owner, name) else {
-            continue;
-        };
-        let Some(frame) = view_frame(child, child_port) else {
-            continue;
-        };
-        views.entry(&port.name).or_default().push((name, frame));
-        let data = stream_ports(port.cat.is_output_stream())
+        if let Some((port, channel)) = fifo.port.zip(fifo.frame) {
+            views
+                .entry(&port.name)
+                .or_default()
+                .push((name, channel.frame));
+        }
+        let output = arg.cat.is_output_stream();
+        let data = stream_ports(output)
             .iter()
             .filter_map(|pin| source.stream(name, pin.suffix, false));
         let peek = ISTREAM_PORTS
             .iter()
+            .filter(|p| !output && (fifo.frame.is_some() || p.direction == PortDir::Input))
             .map(|pin| pin.suffix)
-            .chain([""])
+            .chain(output.then_some(""))
             .filter_map(|suffix| source.stream(name, suffix, true));
-        stale.extend(data.chain(peek).map(|pin| identifier(&pin.name)));
+        // A replaced peek can be another lane's active primary. Keep a
+        // shared pin for its remaining owner, including its own peek.
+        for pin in data.chain(peek) {
+            let pin = identifier(&pin.name);
+            let owner = owners.entry(pin).or_default();
+            if fifo.frame.is_none() && owner.replace(name).is_some_and(|other| other != name) {
+                return Err(BuilderError::DuplicatePort(pin.to_owned()));
+            }
+        }
     }
     if views.is_empty() {
         return Ok(mm.declarations());
     }
-    // A replacement may need the name of a different, obsolete FIFO pin.
     mm.inner
         .ports
-        .retain(|p| !stale.contains(identifier(&p.name)));
+        .retain(|p| owners.get(identifier(&p.name)) != Some(&None));
     let mut pins = mm.declarations();
     // Keep the upper task's declaration order independent of its invocations.
     for port in &task.ports {
