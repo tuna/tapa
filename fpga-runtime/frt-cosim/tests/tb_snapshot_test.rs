@@ -200,16 +200,17 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = xsim(&hls_stream_out_spec(), 3);
-    let push = tb.require("status = tapa_stream_push(port, frame_t'({last, data}), 1);");
+    let push = tb.require("status = tapa_stream_push(port, scratch, 1);");
     tb.require("if (status < 0)");
     tb.require(r#"$fatal(1, "stream '%s': dropped an accepted beat", port);"#);
     let ready = tb.require("return status != 0;");
     assert!(!tb[push..ready].contains("tapa_stream_can_write"), "{tb}");
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    block.require("stream_out_full_n_``ARG <= tb_vadd_frame#(N)::push(");
-    block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG,");
-    block.require("stream_out_eos_``ARG);");
-    block.require(r#"`TAPA_COSIM_PUSH(1, 4, "s_out", 32)"#);
+    block.require("stream_out_full_n_``ARG <= push(");
+    block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG);");
+    block
+        .require("scratch[BITS+7:0] = {7'b0, stream_out_eos_``ARG, BITS'(stream_out_data_``ARG)};");
+    block.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
 }
 
 #[test]
@@ -252,18 +253,16 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     // One DPI signature holds the widest frame. Each marker follows
     // its own padded payload, including on the narrower channel.
     tb.require("typedef bit [79:0] frame_t;");
-    tb.require("held.last = frame[8*N];");
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    let held = tb.require("if (held.have && !ready) return held;");
-    let refill = tb.require("held.have = tapa_stream_pull(port, 1, held.have, frame);");
-    assert!(held < refill);
-    let slot = "{ stream_in_have_``ARG, stream_in_eos_``ARG, stream_in_data_``ARG }";
-    block.require("next_slot = tb_vadd_frame#(N)::pull(");
-    block.require(&format!("PORT, {slot},"));
-    block.require("stream_read_``ARG);");
-    block.require(&format!("{slot} <= next_slot;"));
+    tb.require("have = tapa_stream_pull(port, 1, retire, scratch);");
+    let request = block.require("if (!stream_in_have_``ARG || stream_read_``ARG) begin");
+    let refill = block.require("pull(PORT, stream_in_have_``ARG);");
+    let valid = block.require("stream_in_have_``ARG <= have;");
+    let data =
+        block.require("if (have) {stream_in_eos_``ARG, stream_in_data_``ARG} <= scratch[8*N:0];");
+    assert!(request < refill && refill < valid && valid < data);
     for (id, name, bytes) in [(2, "s", 4), (3, "next_s", 9)] {
         let state = format!("`TAPA_COSIM_INPUT({id}, {})", bytes * 8 - 1);
         let call = format!(r#"`TAPA_COSIM_PULL({id}, {bytes}, "{name}")"#);
@@ -426,11 +425,11 @@ fn xsim_vitis_tb_contains_control_sequence() {
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    block.require("stream_ready_``ARG, ap_rst_n);");
     block.require(r#"`TAPA_COSIM_PULL(1, 4, "s")"#);
-    let valid = tb.require("if (held.have || !reset_n) begin");
-    let take = tb.require("if (ready) held.have = 0;");
-    let get = tb.require("held.have = tapa_stream_pull(port, 0, 0, frame);");
+    let valid = block.require("if (stream_in_have_``ARG || !ap_rst_n) begin");
+    let take = block.require("if (stream_ready_``ARG) stream_in_have_``ARG <= 0;");
+    tb.require("have = tapa_stream_pull(port, 0, retire, scratch);");
+    let get = block.require("pull(PORT, 0);");
     assert!(valid < take && take < get);
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
 }
@@ -441,12 +440,12 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // The beat must be consumed on the tready the DUT saw, not on a freshly
     // sampled queue state: the latter duplicates held beats and drops
     // released ones whenever the queue changes fullness mid-transfer.
-    tb.require("stream_out_ready_``ARG <= tb_vadd_frame#(N)::push(");
-    tb.require("PORT, stream_out_ready_``ARG && stream_out_valid_``ARG,");
-    tb.require("stream_out_tlast_``ARG);");
-    tb.require(r#"`TAPA_COSIM_PUSH(1, 4, "s_out", 32)"#);
+    tb.require("stream_out_ready_``ARG <= push(");
+    tb.require("PORT, stream_out_ready_``ARG && stream_out_valid_``ARG);");
+    tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
+    tb.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
-    let consume = tb.require("status = tapa_stream_push(port, frame_t'({last, data}), 0);");
+    let consume = tb.require("status = tapa_stream_push(port, scratch, 0);");
     let refresh = tb.require("if (status == 0) return tapa_stream_can_write(port);");
     assert!(consume < refresh, "{tb}");
 }

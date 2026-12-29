@@ -104,7 +104,10 @@ import "DPI-C" function void tapa_axi_bind(input string port, input int unsigned
 {% endif %}
 
 {% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
+// The clocked block uses one scratch frame. Each transfer reads or writes
+// just the active low bytes, including its own marker byte.
 typedef bit [{{ max_frame_bits() - 1 }}:0] frame_t;
+frame_t scratch;
 import "DPI-C" function bit tapa_stream_pull(input string port, input bit fifo, input bit retire, inout frame_t frame);
 import "DPI-C" function int tapa_stream_push(input string port, input frame_t frame, input bit stall_if_full);
 import "DPI-C" function bit tapa_stream_can_write(input string port);
@@ -371,85 +374,56 @@ always @(posedge ap_clk) begin
 {% endfor %}end
 {% endif %}
 
-{% let frame %}tb_{{ spec.top_name }}_frame{% endlet -%}
-{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
-// A host frame stores low bytes first and the marker after any padding.
-// Cast narrow, unsigned HLS pins to the padded host width before packing.
-class {{ frame }} #(int N);
-  typedef bit [8*N-1:0] payload_t;
-
 {% if !args.inputs.is_empty() %}
-  typedef struct packed {
-    bit have;
-    bit last;
-    payload_t data;
-  } slot_t;
-
-  static function automatic slot_t pull(
-      input string port, input slot_t held, input bit ready{% if !hls %}, input bit reset_n{% endif %});
-    frame_t frame;
-{% if hls %}
-    // A FIFO can consume and refill on the same edge.
-    if (held.have && !ready) return held;
-    held.have = tapa_stream_pull(port, 1, held.have, frame);
-{% else %}
-    // AXIS consumes the held word before requesting another on a later edge.
-    if (held.have || !reset_n) begin
-      if (ready) held.have = 0;
-      return held;
-    end
-    held.have = tapa_stream_pull(port, 0, 0, frame);
-{% endif %}
-    if (held.have) begin
-      held.last = frame[8*N];
-      held.data = frame[8*N-1:0];
-    end
-    return held;
-  endfunction
+// One task keeps XSim from replicating the widest DPI call at every port.
+bit have;
+task automatic pull(input string port, input bit retire);
+  have = tapa_stream_pull(port, {% if hls %}1{% else %}0{% endif %}, retire, scratch);
+endtask
 {% endif %}
 {% if !args.outputs.is_empty() %}
-  static function automatic bit push(
-      input string port, input bit accepted, input payload_t data,
-      input bit last);
-    int status;
-    // The queue has one writer. An accepted beat must still fit.
-    if (!accepted) return tapa_stream_can_write(port);
-    status = tapa_stream_push(port, frame_t'({last, data}), {% if hls %}1{% else %}0{% endif %});
-    if (status < 0)
-      $fatal(1, "stream '%s': dropped an accepted beat", port);
+function automatic bit push(input string port, input bit accepted);
+  int status;
+  // The queue has one writer. An accepted beat must still fit.
+  if (!accepted) return tapa_stream_can_write(port);
+  status = tapa_stream_push(port, scratch, {% if hls %}1{% else %}0{% endif %});
+  if (status < 0)
+    $fatal(1, "stream '%s': dropped an accepted beat", port);
 {% if !hls %}
-    // Only the host can change the queue before our next push.
-    if (status == 0) return tapa_stream_can_write(port);
+  // Only the host can change the queue before our next push.
+  if (status == 0) return tapa_stream_can_write(port);
 {% endif %}
-    return status != 0;
-  endfunction
-{% endif %}
-endclass
+  return status != 0;
+endfunction
 {% endif %}
 
 always @(posedge ap_clk) begin
 {%- if !args.inputs.is_empty() %}
-{% let slot %}{ stream_in_have_``ARG, stream_in_{{ marker }}_``ARG, stream_in_data_``ARG }{% endlet -%}
+  // FIFO reads refill on the same edge. AXIS refills on a later edge.
 `define TAPA_COSIM_PULL(ARG, N, PORT) \
-  begin \
-    {{ frame }}#(N)::slot_t next_slot; \
-    next_slot = {{ frame }}#(N)::pull( \
-        PORT, {{ slot }}, \
-        stream_{{ take }}_``ARG{% if !hls %}, ap_rst_n{% endif %}); \
-    {{ slot }} <= next_slot; \
+{%- if hls %}
+  if (!stream_in_have_``ARG || stream_read_``ARG) begin \
+    pull(PORT, stream_in_have_``ARG); \
+{%- else %}
+  if (stream_in_have_``ARG || !ap_rst_n) begin \
+    if (stream_ready_``ARG) stream_in_have_``ARG <= 0; \
+  end else begin \
+    pull(PORT, 0); \
+{%- endif %}
+    stream_in_have_``ARG <= have; \
+    if (have) {stream_in_{{ marker }}_``ARG, stream_in_data_``ARG} <= scratch[8*N:0]; \
   end
 {% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_PULL
 {%- endif %}
 {%- if !args.outputs.is_empty() %}
-`define TAPA_COSIM_PUSH(ARG, N, PORT, BITS) \
-  stream_out_{{ ready }}_``ARG <= {{ frame }}#(N)::push( \
-      PORT, stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG, \
-      BITS'(stream_out_data_``ARG), \
-      stream_out_{{ marker }}_``ARG);
-{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes }}, {{
-      backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
+  // The marker follows the padded host payload even for narrow HLS pins.
+`define TAPA_COSIM_PUSH(ARG, PORT, BITS) \
+  scratch[BITS+7:0] = {7'b0, stream_out_{{ marker }}_``ARG, BITS'(stream_out_data_``ARG)}; \
+  stream_out_{{ ready }}_``ARG <= push( \
+      PORT, stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
+{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
 {%- endif %}
