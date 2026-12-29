@@ -519,7 +519,16 @@ fn classify_args<'a>(
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
     let mut inputs = Vec::new();
     let mut claimed = HashSet::new();
-    let mut claim = |pin| {
+    let mut claim = |[pin, status, transfer]: [_; 3]| {
+        // Check the selected group, so a malformed primary cannot redirect
+        // the queue to a different alias. Peeks have no transfer pin.
+        for name in [status, transfer] {
+            if let Some(bits) = dut.width(name).filter(|&n| n != 1) {
+                return Err(CosimError::Metadata(format!(
+                    "HLS FIFO handshake pin '{name}' has {bits} bits, expected one"
+                )));
+            }
+        }
         claimed.insert(pin).then_some(()).ok_or_else(|| {
             CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
         })
@@ -625,7 +634,7 @@ fn classify_args<'a>(
                             spec.top_name
                         ))
                     })?;
-                    claim(group[0])?;
+                    claim(group)?;
                     if writes {
                         // Writers offer on write, readers on empty_n.
                         group.swap(1, 2);
@@ -675,8 +684,8 @@ fn classify_args<'a>(
     primaries.extend(inputs.iter().map(|&(_, base)| (base, false)));
     let peek = dut.fifo_groups(&pins, &fifos, &primaries);
     for ((arg, base), stream) in inputs.into_iter().zip(&mut args.inputs) {
-        if let Some([pin, valid, _]) = peek(arg, false, Some(base)) {
-            claim(pin)?;
+        if let Some(group @ [pin, valid, _]) = peek(arg, false, Some(base)) {
+            claim(group)?;
             let width = stream.payload_width_bits + 1;
             if dut.width(pin) != Some(width) {
                 return Err(CosimError::Metadata(format!(

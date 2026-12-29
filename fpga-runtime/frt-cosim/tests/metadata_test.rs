@@ -479,20 +479,27 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
         }
         let module = format!(
             "module vadd(input [32:0] {data}_dout, {peek}_dout,
-                input {data}_empty_n, {peek}_empty_n, output {data}_read,
+                input {data}_empty_n, input {peek}_empty_n, output {data}_read,
                 input [32:0] q_V_dout, input q_V_empty_n, output q_V_read); endmodule"
         );
         for render in [verilator::render_tb, xsim::render_tb] {
             std::fs::write(&rtl, &module).unwrap();
             let tb = render(&spec, &CosimContext::default()).unwrap();
             assert!(tb.contains(&format!("{peek}_empty_n")));
-            let partial = module.replace(&format!(", {peek}_empty_n"), "");
+            let partial = module.replace(&format!(", input {peek}_empty_n"), "");
             std::fs::write(&rtl, partial).unwrap();
             let tb = render(&spec, &CosimContext::default()).unwrap();
             assert!(!tb.contains(&format!("{peek}_dout")));
+            // Verilator treats 2'b10 as true. XSim truncates it to zero.
+            for pin in [format!("{data}_read"), format!("{peek}_empty_n")] {
+                let wide = module.replace(&pin, &format!("[1:0] {pin}"));
+                std::fs::write(&rtl, wide).unwrap();
+                let error = render(&spec, &CosimContext::default()).unwrap_err();
+                assert!(error.to_string().contains(&pin), "{error}");
+            }
             // A complete q_V cannot compensate for the selected primary.
             for broken in [
-                module.replace(&format!("{data}_empty_n,"), ""),
+                module.replace(&format!("input {data}_empty_n, "), ""),
                 module.replacen("output", "input", 1),
             ] {
                 std::fs::write(&rtl, broken).unwrap();

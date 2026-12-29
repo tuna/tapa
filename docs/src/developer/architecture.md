@@ -404,8 +404,11 @@ For a custom RTL top, cosimulation uses the same pin names as the generated
 template. For example, a two-channel array binds `q_0` to `q_0_s_dout`,
 while a one-channel array binds it to `q_s_dout`. Both simulators require
 the data, status and transfer pins of one FIFO in the expected directions.
-This applies to reported names and conventional names alike. Only a
-unique group can replace a missing primary. Resolve all primaries before
+This applies to reported names and conventional names alike. Both
+drivers reject a selected status or transfer pin whose resolved width
+exceeds one bit. For example, a two-bit read strobe of `2'b10` can
+be true in Verilator and truncate to zero in XSim. Only a unique group
+can replace a missing primary. Resolve all primaries before
 optional peeks. For example, if `q_peek` supplies another input's primary
 pins, `q` cannot use those pins for a peek. Conflicting claims on one pin
 fail before simulation, including claims in a synthesis report. A peek
