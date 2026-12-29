@@ -513,6 +513,9 @@ free. This check includes memory arguments, whose names remain in
 `kernel.xml` after their C++ parameters become address registers.
 The shell must expose `TDATA`, `TVALID`, `TREADY` and `TLAST` for each
 AXIS adapter. The compiler supplies these pins for PLIO connections.
+An AXIS adapter owns the entire element stream. An extra header pin
+named `q_dout` or `q_empty_n` cannot also drive the stream connected
+to `q_TDATA`.
 Two external streams cannot share an HLS FIFO pin or an AXIS group.
 This check includes streams bound directly through an RTL header.
 Code generation reports a missing or shared pin by name, including

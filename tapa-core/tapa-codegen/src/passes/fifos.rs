@@ -422,57 +422,65 @@ fn connect_external<'a>(
         }
         return Ok(None);
     }
-    let port = fifo
-        .port
-        .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
+    let missing = || CodegenError::FifoWidthUnresolved(name.to_owned());
+    let port = fifo.port.ok_or_else(missing)?;
     let Some((mm, source)) = module else {
         return Ok(None);
     };
-    let (local, axis) = (aliases.top, aliases.axis);
-    let group = ExternalPins::resolve(source, name, port);
-    let mut physical = group.base;
-    if axis && port.chan_count.is_some() {
-        // The shell and kernel XML must agree even if a group is absent.
-        physical = source.controls.axis_alias(&physical).unwrap_or(physical);
-    }
-    let base = private
-        .filter(|_| axis || !group.direct)
-        .map_or(physical.as_str(), |p| p.stream.as_str());
-    let width = crate::stream_wire_width(name, port.width)?;
     let input = port.cat.is_input_stream();
+    if aliases.axis {
+        // AXIS names already match kernel.xml. Leave similarly named
+        // HLS pins alone so only the adapter drives its private stream.
+        let mut physical = tapa_ir::port::sanitize_array_name(name);
+        if port.chan_count.is_some() {
+            physical = source.controls.axis_alias(&physical).unwrap_or(physical);
+        }
+        claim(Cow::Owned(format!("{physical}_TDATA")))?;
+        let bundle = private.ok_or_else(missing)?;
+        let base = bundle.stream.as_str();
+        wires.extend(stream_wires(base, bundle.width, stream_ports(!input)));
+        let adapter = axis_adapter(
+            mm,
+            (&physical, base),
+            port.width,
+            input,
+            port.plio_axis_width(),
+        )?;
+        if fifo.frame.is_some() {
+            join_streams(mm, base, base);
+        }
+        return Ok(Some(adapter));
+    }
+    let group = ExternalPins::resolve(source, name, port);
+    let base = private
+        .filter(|_| !group.direct)
+        .map_or(group.base.as_str(), |p| p.stream.as_str());
+    let width = crate::stream_wire_width(name, port.width)?;
     // A forwarded port still checks the original HLS pins, but its child
     // binds them directly and needs no extra wires or assignments.
     for ((wire, pin), external) in stream_signals(base, stream_ports(!input)).zip(group.pins) {
         let bits = pin.width(width);
-        if let Some(external) = external.map(|p| &p.name) {
-            claim(Cow::Borrowed(identifier(external)))?;
-            ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
-            if local && identifier(external) != wire {
-                let (dst, src) = match pin.direction {
-                    PortDir::Input => (&wire, external),
-                    PortDir::Output => (external, &wire),
-                };
-                mm.drive(dst, Expr::ident(src));
-            }
-        } else if !axis {
+        let Some(external) = external.map(|p| &p.name) else {
             return Err(tapa_rtl::BuilderError::MissingPort {
                 module: source.module.name.clone(),
                 name: format!("{name}{}", pin.suffix),
             }
             .into());
+        };
+        claim(Cow::Borrowed(identifier(external)))?;
+        ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
+        if aliases.top && identifier(external) != wire {
+            let (dst, src) = match pin.direction {
+                PortDir::Input => (&wire, external),
+                PortDir::Output => (external, &wire),
+            };
+            mm.drive(dst, Expr::ident(src));
         }
         // A forwarded pin's bare spelling may belong to a scalar.
-        if local || external.is_some_and(|pin| identifier(&pin.name) == wire) {
+        if aliases.top || identifier(external) == wire {
             wires.push((wire, bits));
         }
     }
-    let beat = port.plio_axis_width();
-    let adapter = axis
-        .then(|| {
-            claim(Cow::Owned(format!("{physical}_TDATA")))?;
-            axis_adapter(mm, (&physical, base), port.width, input, beat)
-        })
-        .transpose()?;
     if fifo.frame.is_some() {
         let frame = rtl_array_name(private.map_or(name, |p| p.stream.as_str()));
         if input {
@@ -481,7 +489,7 @@ fn connect_external<'a>(
             join_streams(mm, &frame, base);
         }
     }
-    Ok(adapter)
+    Ok(None)
 }
 
 #[cfg(test)]

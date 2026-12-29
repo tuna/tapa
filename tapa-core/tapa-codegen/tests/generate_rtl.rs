@@ -907,10 +907,14 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
         }),
     );
     let prog = design("top", "xilinx-vitis", tasks);
+    // Extra header pins can spell a native FIFO's data and status pins.
+    // Only the AXIS adapter can drive the worker's private input.
     let top = "module top(\n\
                  input wire ap_clk,\n\
                  input wire ap_rst_n,\n\
                  input wire c_write,\n\
+                 input wire [48:0] a_dout,\n\
+                 input wire a_empty_n,\n\
                  input wire [47:0] a_TDATA,\n\
                  input wire a_TVALID,\n\
                  output wire a_TREADY,\n\
@@ -960,7 +964,11 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             "wire ap_idle;",
             "wire ap_ready;",
         ])
-        .assert_excludes(&[".s_stream_write(c_write)"]);
+        .assert_excludes(&[
+            ".s_stream_write(c_write)",
+            "assign __tapa_q0_dout = a_dout;",
+            "assign __tapa_q0_empty_n = a_empty_n;",
+        ]);
 }
 
 /// The logical element width and the data pin's upper bound can differ.
