@@ -85,6 +85,9 @@ TEST(MmapsTest, SlicesPreserveRegionsAndIncludeTheLastChannel) {
   using Region = internal::accessor<mmap<int>, mmaps<int, 4>&>;
   EXPECT_EQ(Region::access(memory).data(), buffers[0].data());
   mmaps<int, 4> copy(memory);
+  read_only_mmaps<int, 4> tagged(memory);
+  mmaps<int, 4> untagged(tagged);
+  EXPECT_EQ(Region::access(untagged).data(), buffers[1].data());
   EXPECT_EQ(Region::access(copy).data(), buffers[1].data());
   auto middle = memory.slice<1, 2>();
   auto tail = memory.slice<2, 2>();

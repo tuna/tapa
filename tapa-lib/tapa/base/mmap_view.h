@@ -106,9 +106,11 @@ class mmaps {
     }
   }
 
-  // A mutable copy must use the copy constructor and keep its cursor.
+  // Copy a memory array through its base, including a tagged host view.
+  // The container constructor would restart it at the first region.
   template <typename Container,
-            typename = std::enable_if_t<!std::is_same<Container, mmaps>::value>>
+            typename = std::enable_if_t<
+                !std::is_convertible<Container*, const mmaps*>::value>>
   explicit mmaps(Container& container) : mmaps() {
     for (uint64_t i = 0; i < S; ++i) {
       mmaps_.emplace_back(container[i]);

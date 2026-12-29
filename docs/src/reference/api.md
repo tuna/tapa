@@ -526,8 +526,9 @@ For an array `mem`, `sizeof(mem)` in a child task argument measures the
 handle, including its list of regions and its position in the list. Use
 `mem[i].size()` in host code to get the element count of region `i`.
 
-Copying an array, including a lambda capture by value, preserves its
-current position. The copy then advances independently.
+Copying an array preserves its current position. This includes capturing
+it by value in a lambda and copying a tagged host array into its untagged
+`mmaps<T, N>` base. The copy then advances independently.
 
 An upper task may hand its whole array to another upper task's
 `mmaps<T, N>` parameter of the same type, which hands its regions out
