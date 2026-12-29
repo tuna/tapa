@@ -41,16 +41,17 @@ using ::tapa::internal::StreamWidth;
 // The wire omits padding. Some ap_int operations, including division,
 // widen the underlying word directly. Reassign the sign bit through the
 // vendor API so it restores the word's sign extension on every lane.
-template <typename T>
-void RestoreSign(T& value) {
-  using Lane = typename StreamLanes<T>::Lane;
+template <typename T, typename Storage>
+void RestoreSign(Storage& value) {
+  using Lane = std::remove_const_t<typename StreamLanes<T>::Lane>;
   constexpr int width = IntegerWidth<Lane>::value;
   if constexpr (std::is_same_v<Lane, ap_int<width>> &&
                 width < sizeof(Lane) * 8) {
-    if constexpr (std::is_same_v<T, Lane>) {
+    if constexpr (std::is_same_v<Storage, Lane>) {
       value[width - 1] = static_cast<bool>(value[width - 1]);
     } else {
-      for (int i = 0; i < T::length; ++i) frt::RestoreSign(value[i]);
+      for (int i = 0; i < T::length; ++i)
+        frt::RestoreSign<typename T::value_type>(value[i]);
     }
   }
 }
@@ -82,7 +83,7 @@ struct StreamCodec {
     CHECK_EQ(bytes.size(), kBytes);
     T val = internal::initial_slot<T, T>();
     transfer<false>(std::addressof(val), bytes.data());
-    if constexpr (kBits) frt::RestoreSign(val);
+    if constexpr (kBits) frt::RestoreSign<T>(val);
     return val;
   }
 };
@@ -109,13 +110,14 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
     const bool eot = bytes[kBytes - 1] != 0;
     if constexpr (immutable_vector<T>) {
       auto payload = internal::initial_slot<T>();
-      Payload::template transfer<false>(payload.lanes.data(), bytes.data());
-      for (auto& lane : payload.lanes) frt::RestoreSign(lane);
+      Payload::template transfer<false>(std::addressof(payload.lanes),
+                                        bytes.data());
+      frt::RestoreSign<T>(payload.lanes);
       return {payload, eot};
     } else {
       elem_t<T> val{internal::initial_slot<T>(), eot};
       Payload::template transfer<false>(std::addressof(val.val), bytes.data());
-      frt::RestoreSign(val.val);
+      frt::RestoreSign<T>(val.val);
       return val;
     }
   }

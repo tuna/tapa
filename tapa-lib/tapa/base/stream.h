@@ -35,6 +35,8 @@ namespace internal {
 template <typename T>
 struct StreamLanes {
   using Lane = T;
+  template <typename U>
+  using Rebind = U;
   static constexpr size_t count = 1;
 };
 #if defined(TAPA_TARGET_AIE_)
@@ -44,6 +46,8 @@ struct StreamLanes<vec_t<T, N, Native>> : StreamLanes<T> {
 template <typename T, int N>
 struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
 #endif
+  template <typename U>
+  using Rebind = std::array<typename StreamLanes<T>::template Rebind<U>, N>;
   static constexpr size_t count = N * StreamLanes<T>::count;
 };
 
@@ -65,7 +69,8 @@ constexpr bool immutable_vector =
 template <typename T,
           typename Lane = std::remove_const_t<typename StreamLanes<T>::Lane>>
 struct LanePayload {
-  using Storage = std::array<Lane, StreamLanes<T>::count>;
+  // Use writable arrays of the same shape, including for nested rows.
+  using Storage = typename StreamLanes<T>::template Rebind<Lane>;
   static_assert(sizeof(T) == sizeof(Storage), "incompatible lane storage");
   Storage lanes;
 
@@ -74,7 +79,7 @@ struct LanePayload {
   operator T() const { return convert<T>(lanes); }
 
  private:
-  template <typename To, typename From>
+  template <typename To, typename Shape = T, typename From>
   static To convert(const From& value) {
     TAPA_PRAGMA(HLS inline)
     if constexpr (!immutable_vector<T>) return ::tapa::bit_cast<To>(value);
@@ -86,43 +91,21 @@ struct LanePayload {
       return __builtin_bit_cast(To, value);
 #endif
 #endif
-    else if constexpr (std::is_same<To, T>::value)
-      return load<T>(value.data(), std::make_index_sequence<T::length>{});
+    else if constexpr (std::is_same<Shape,
+                                    typename StreamLanes<Shape>::Lane>::value)
+      return static_cast<To>(value);
     else
-      return store(value, std::make_index_sequence<StreamLanes<T>::count>{});
+      return row<To, Shape>(value, std::make_index_sequence<Shape::length>{});
   }
 
-  // Vendor integers need not be trivially copyable. Initialize each
-  // lane through its type, including records without a default constructor.
-  template <typename V>
-  static Lane get(const V& value, size_t i) {
+  // Vendor integers need not be trivially copyable. Initialize lanes in
+  // their original order without requiring a default constructor.
+  template <typename To, typename Shape, typename From, size_t... I>
+  static To row(const From& value, std::index_sequence<I...>) {
     TAPA_PRAGMA(HLS inline)
-    if constexpr (std::is_same<V, typename StreamLanes<V>::Lane>::value) {
-      return static_cast<Lane>(value);
-    } else {
-      constexpr auto stride = StreamLanes<typename V::value_type>::count;
-      return get(value[i / stride], i % stride);
-    }
-  }
-
-  template <size_t... I>
-  static Storage store(const T& value, std::index_sequence<I...>) {
-    TAPA_PRAGMA(HLS inline)
-    return {get(value, I)...};
-  }
-
-  template <typename V, size_t... I>
-  static V load(const Lane* values, std::index_sequence<I...>) {
-    TAPA_PRAGMA(HLS inline)
-    using U = typename V::value_type;
-    using Scalar = std::remove_const_t<typename StreamLanes<V>::Lane>;
-    if constexpr (std::is_same<std::remove_const_t<U>, Scalar>::value) {
-      return V(std::array<U, V::length>{static_cast<Scalar>(values[I])...});
-    } else {
-      return V(std::array<U, V::length>{
-          load<U>(values + I * StreamLanes<U>::count,
-                  std::make_index_sequence<U::length>{})...});
-    }
+    using U = typename To::value_type;
+    return To(std::array<U, Shape::length>{
+        convert<U, typename Shape::value_type>(value[I])...});
   }
 };
 
