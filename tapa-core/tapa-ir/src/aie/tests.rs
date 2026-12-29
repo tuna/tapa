@@ -1280,6 +1280,8 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         port["ring"] = json!(8);
     }
     sources["aie_plio"] = json!(64);
+    let mut empty = stream("istreams", "unused", 512);
+    empty["chan_count"] = json!(0);
     let stage = |frame| {
         let mut input = stream("istream", "in", 512);
         let mut output = stream("ostream", "out", 512);
@@ -1290,7 +1292,7 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
     };
     let mut g = graph(json!({
         "Top": {"level": "upper", "synth": "aie",
-            "ports": [sources, scalar("n"), sinks],
+            "ports": [sources, empty, scalar("n"), sinks],
             "tasks": {
                 "First": [{"args": {"in": arg("src[1]", "istream"), "out": arg("dst[0]", "ostream")}}],
                 "Second": [{"args": {"in": arg("src[0]", "istream"), "out": arg("dst[1]", "ostream")}}]}},
@@ -1314,6 +1316,7 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
         ]
     );
     let top = &graph.tasks["Top"];
+    assert!(top.port("unused").is_none());
     for i in 0..2 {
         let width = |name: &str| top.port(name).expect("PLIO").aie_plio;
         assert_eq!(width(&format!("src_{i}_plio")), Some(64));
@@ -1374,6 +1377,11 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
 #[test]
 fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     let mut g = gmio_graph(Some(16), false);
+    // Missing slot metadata must not silently drop a ring and its PLIO.
+    let error = AiePartition::split(&g, TopFrames::Rings).expect_err("missing slots");
+    assert!(error.0.contains("`src` has no ring slots"), "{error}");
+    AiePartition::split(&g, TopFrames::Gmio).unwrap();
+
     g.tasks.get_mut("Pass").expect("leaf").ports[0].aie_plio = Some(64);
     g.tasks.get_mut("Top").expect("top").ports[1].aie_plio = Some(128);
     for port in &mut g.tasks.get_mut("Top").expect("top").ports {

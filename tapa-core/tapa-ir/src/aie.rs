@@ -743,21 +743,25 @@ impl AiePartition {
                 .map(|s| (s.fifo.as_str(), s.frame))
                 .collect();
             for mut port in std::mem::take(&mut top.ports) {
+                let require_slots = |kind: &str| {
+                    port.ring.ok_or_else(|| {
+                        AieError(format!(
+                            "{kind} `{}` has no ring slots; re-run `tapa analyze`",
+                            port.name
+                        ))
+                    })
+                };
                 let Some(cat) = port.cat.stream_element() else {
                     if let Some(&frame) = frames.get(port.name.as_str()) {
+                        require_slots("stream")?;
                         port.frame = frame;
                         port.aie_plio = None;
                     }
                     top.ports.push(port);
                     continue;
                 };
-                if port.ring.is_none() {
-                    return Err(AieError(format!(
-                        "stream array `{}` has no ring slots; re-run `tapa analyze`",
-                        port.name
-                    )));
-                }
                 for name in port.stream_names() {
+                    require_slots("stream array")?;
                     let frame = *frames.get(name.as_ref()).ok_or_else(|| {
                         AieError(format!("stream lane `{name}` has no ring binding"))
                     })?;

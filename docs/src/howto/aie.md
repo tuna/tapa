@@ -416,7 +416,9 @@ The controller writes them.
   frames have reached memory.
 - Use `[[tapa::ring(S)]]` to set the slots per ring. GMIO ignores it.
 
-An array has one ring per lane. For example,
+An array has one ring per lane. An empty array has no ring or PLIO.
+In a saved graph, each argument with a ring needs its `ring` slot count,
+which `tapa analyze` records automatically. For example,
 `[[tapa::ring(8)]] tapa::ostreams<int, 2>& dst` gives each of `dst[0]` and
 `dst[1]` eight slots, with separate addresses and frame counters. Their
 data PLIOs are `dst_0_plio` and `dst_1_plio`. Their count PLIOs are
