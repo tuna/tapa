@@ -183,6 +183,19 @@ class basic_streams {
   uint64_t begin_ = 0;
 };
 
+// A concrete array inherits a separate cursor from each direction.
+// References share it. A new slice starts at its first lane.
+template <typename T, uint64_t S, bool Reads>
+class stream_array : virtual public basic_streams<T> {
+ public:
+  static constexpr uint64_t length = S;
+
+ private:
+  template <typename, typename, typename>
+  friend struct accessor;
+  uint64_t next_ = 0;
+};
+
 }  // namespace internal
 
 /// Consumer-side view of a @c tapa::stream. Use only as a task parameter.
@@ -265,6 +278,28 @@ class ostream : virtual public internal::basic_stream<T> {
   friend class async_mmap;
   ostream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
+};
+
+/// Consumer-side view of a stream array. Use only as a task parameter.
+template <typename T, uint64_t S>
+class istreams : public internal::stream_array<T, S, true> {
+ public:
+  istream<T> operator[](int pos) const { return this->template at<S>(pos); }
+
+ protected:
+  friend class internal::basic_streams<T>;
+  istreams() = default;
+};
+
+/// Producer-side view of a stream array. Use only as a task parameter.
+template <typename T, uint64_t S>
+class ostreams : public internal::stream_array<T, S, false> {
+ public:
+  ostream<T> operator[](int pos) const { return this->template at<S>(pos); }
+
+ protected:
+  friend class internal::basic_streams<T>;
+  ostreams() = default;
 };
 
 namespace internal {
@@ -403,45 +438,6 @@ class stream : public istream<T>, public ostream<T> {
 
   stream(const internal::basic_stream<T>& base)
       : internal::basic_stream<T>(base) {}
-};
-
-namespace internal {
-
-// A concrete array inherits a separate cursor from each direction.
-// References share it. A new slice starts at its first lane.
-template <typename T, uint64_t S, bool Reads>
-class stream_array : virtual public basic_streams<T> {
- public:
-  static constexpr uint64_t length = S;
-
- private:
-  template <typename, typename, typename>
-  friend struct accessor;
-  uint64_t next_ = 0;
-};
-
-}  // namespace internal
-
-/// Consumer-side view of a stream array. Use only as a task parameter.
-template <typename T, uint64_t S>
-class istreams : public internal::stream_array<T, S, true> {
- public:
-  istream<T> operator[](int pos) const { return this->template at<S>(pos); }
-
- protected:
-  friend class internal::basic_streams<T>;
-  istreams() = default;
-};
-
-/// Producer-side view of a stream array. Use only as a task parameter.
-template <typename T, uint64_t S>
-class ostreams : public internal::stream_array<T, S, false> {
- public:
-  ostream<T> operator[](int pos) const { return this->template at<S>(pos); }
-
- protected:
-  friend class internal::basic_streams<T>;
-  ostreams() = default;
 };
 
 /// Consumer-side frame port. Acquire a read-only view of N elements.
