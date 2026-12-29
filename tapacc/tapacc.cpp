@@ -93,8 +93,15 @@ int main(int argc, const char** argv) {
                          {g_emit_dir.getValue(), sources});
   int status = 0;
   BuilderAction action(builder, /*vendor_scan=*/!g_no_vendor_scan);
-  const auto graph = action.Run(task_targets, [&](auto& factory) {
-    clang::tooling::ClangTool tool(parser->getCompilations(), sources);
+  // One file can have several entries in a compilation database.
+  auto& database = parser->getCompilations();
+  const bool single =
+      sources.size() == 1 &&
+      database.getCompileCommands(
+                  clang::tooling::getAbsolutePath(sources.front()))
+              .size() == 1;
+  const auto graph = action.Run(task_targets, single, [&](auto& factory) {
+    clang::tooling::ClangTool tool(database, sources);
     status = tool.run(&factory);
     return status == 0;
   });

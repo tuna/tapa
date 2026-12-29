@@ -62,12 +62,14 @@ struct IncludeDirective {
 
 enum class SourcePass { kIndex, kVendorIndex, kRewrite };
 
-// One preprocessor owns the include log and, on the rewrite pass, the
-// expanded tokens, skipped regions and macro pragmas for its translation unit.
+// A parse owns its include log. A rewrite also needs expanded tokens,
+// skipped regions and macro pragmas. Set record on an index pass if
+// the same parse will supply the rewrite.
 class SourceRecorder : public clang::PPCallbacks {
  public:
   SourceRecorder(const SourceRecorder&) = delete;
-  static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass);
+  static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass,
+                                bool record = false);
   auto call_check() const { return vendor_scan_ ? ScanVendorCall : nullptr; }
   const auto& includes() const { return log_; }
   // Called from HandleTranslationUnit after preprocessing is complete.
@@ -92,8 +94,8 @@ class SourceRecorder : public clang::PPCallbacks {
                         clang::SrcMgr::CharacteristicKind, clang::FileID,
                         clang::SourceLocation) override;
 
-  struct Rewrite;
-  std::shared_ptr<Rewrite> rewrite_;
+  struct Pragmas;
+  Pragmas* rewrite_ = nullptr;  // Owned by the preprocessor.
   bool vendor_scan_ = false;
   clang::Preprocessor& pp_;
   std::vector<IncludeDirective> log_;

@@ -104,8 +104,9 @@ TreePipelineRun RunTreePipeline(
 
   // The stub declarations ride in front of each TU's own text; virtual
   // header files stand alone so several TUs can sight one shared header.
-  BuilderAction action(builder, /*vendor_scan=*/false, &diags);
-  auto graph = action.Run(task_targets, [&](auto& factory) {
+  // Exercise the CLI's default scan when replaying spliced HLS pragmas.
+  BuilderAction action(builder, /*vendor_scan=*/true, &diags);
+  auto graph = action.Run(task_targets, tus.size() == 1, [&](auto& factory) {
     for (const VirtualTu& tu : tus) {
       clang::tooling::runToolOnCodeWithArgs(
           factory.create(), std::string(kTapaStubDecls) + "\n" + tu.code,

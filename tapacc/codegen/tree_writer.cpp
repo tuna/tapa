@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "clang/AST/ASTContext.h"
+#include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/Pragma.h"
@@ -35,46 +36,57 @@ std::string CanonicalPath(llvm::StringRef name) {
 
 // ── Source recording ──────────────────────────────────────────────────────
 
-// Clang owns the callback and pragma handler separately. They share the
-// recording until both are done. A multimap keeps each invocation's pragmas
-// in encounter order and its entries stable as preprocessing continues.
-struct SourceRecorder::Rewrite : TokenRecording {
-  explicit Rewrite(clang::Preprocessor& pp)
-      : TokenRecording{pp.getSourceManager(), {}, {}},
-        collector(std::in_place, pp) {}
+// The preprocessor owns both the include callback and the pragma handler.
+// A pragma has one handler, even when the same tokens supply both the
+// vendor remark and the text of a rewritten macro expansion.
+struct SourceRecorder::Pragmas final : clang::PragmaHandler, TokenRecording {
+  Pragmas(clang::Preprocessor& pp, SourcePass pass, bool record)
+      : PragmaHandler(record ? "" : "HLS"),
+        TokenRecording{pp.getSourceManager(), {}, {}},
+        pass(pass) {
+    if (record) collector.emplace(pp);
+  }
+
+  void HandlePragma(clang::Preprocessor& pp, clang::PragmaIntroducer introducer,
+                    clang::Token& first) override {
+    const auto* id = first.getIdentifierInfo();
+    const bool vendor =
+        pass == SourcePass::kVendorIndex && id && id->getName() == "HLS";
+    // A catch-all handler replaces Clang's unknown-pragma warning.
+    if (!vendor && pass != SourcePass::kRewrite)
+      pp.Diag(first, clang::diag::warn_pragma_ignored);
+    auto* splice =
+        pending && pending->loc == introducer.Loc ? pending : nullptr;
+    if (!vendor && !splice) return;
+    llvm::SmallVector<clang::Token, 16> tokens;
+    for (clang::Token token = first;
+         !token.isOneOf(clang::tok::eod, clang::tok::eof);
+         pp.LexUnexpandedToken(token))
+      tokens.push_back(token);
+    if (vendor) ScanVendorPragma(pp, llvm::ArrayRef(tokens).drop_front());
+    if (!splice) return;
+    auto& text = splice->text.emplace();
+    for (const auto& token : tokens) {
+      if (!text.empty() && token.hasLeadingSpace()) text += ' ';
+      text += pp.getSpelling(token);
+    }
+  }
+
+  SourcePass pass;
   std::optional<clang::syntax::TokenCollector> collector;
   ExpansionPragma* pending = nullptr;
 };
 
-SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp,
-                                       SourcePass pass) {
-  // Only pragmas unclaimed by a dedicated handler can be reproduced.
-  struct PragmaTexts : clang::PragmaHandler {
-    explicit PragmaTexts(std::shared_ptr<Rewrite> input)
-        : PragmaHandler(""), input(std::move(input)) {}
-    std::shared_ptr<Rewrite> input;
-    void HandlePragma(clang::Preprocessor& pp,
-                      clang::PragmaIntroducer introducer,
-                      clang::Token& first) override {
-      std::string text;
-      for (clang::Token token = first;
-           !token.isOneOf(clang::tok::eod, clang::tok::eof);
-           pp.LexUnexpandedToken(token)) {
-        if (!text.empty() && token.hasLeadingSpace()) text += ' ';
-        text += pp.getSpelling(token);
-      }
-      if (auto* site = input->pending; site && site->loc == introducer.Loc)
-        site->text = std::move(text);
-    }
-  };
+SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp, SourcePass pass,
+                                       bool record) {
   auto* source = new SourceRecorder(pp);
   pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
-  if (pass == SourcePass::kVendorIndex) {
-    source->vendor_scan_ = true;
-    AttachVendorPragmas(pp);
-  } else if (pass == SourcePass::kRewrite) {
-    source->rewrite_ = std::make_shared<Rewrite>(pp);
-    pp.AddPragmaHandler(new PragmaTexts(source->rewrite_));
+  source->vendor_scan_ = pass == SourcePass::kVendorIndex;
+  record |= pass == SourcePass::kRewrite;
+  if (record || source->vendor_scan_) {
+    auto* pragmas = new Pragmas(pp, pass, record);
+    pp.AddPragmaHandler(pragmas);
+    if (record) source->rewrite_ = pragmas;
   }
   return *source;
 }
@@ -101,7 +113,7 @@ const TokenRecording* SourceRecorder::Consume() {
     rewrite_->collector.reset();
     rewrite_->pending = nullptr;
   }
-  return rewrite_.get();
+  return rewrite_;
 }
 
 void SourceRecorder::LexedFileChanged(clang::FileID file,

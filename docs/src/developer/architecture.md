@@ -878,7 +878,13 @@ determine which checks apply. Each pass maps canonical Clang declarations
 to one local entry per function identity. Calls and annotations link to
 the same merged function, even if a later file supplies the definition.
 
-The second pass checks those links before expanding invocation lanes.
+For a single Clang command, the index and rewrite passes share the same
+syntax tree. The vendor scan and macro rewriter share pragma tokens.
+With multiple commands, even for the same file, the frontend indexes
+all translation units before merging. It then reparses them one at a
+time so only one syntax tree needs to stay live.
+
+The rewrite pass checks those links before expanding invocation lanes.
 For each selected task it checks every definition, including the owner's,
 against the indexed names of graph ports and generated parameters after
 template pack expansion.

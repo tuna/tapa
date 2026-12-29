@@ -7,8 +7,8 @@
 #include "clang/AST/Expr.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
@@ -36,24 +36,18 @@ const char* HeaderSuggestion(llvm::StringRef included) {
 }
 
 // The vendor-pragma scan: `#pragma HLS <name>` -> the portable replacement.
-const char* PragmaSuggestion(llvm::StringRef name, clang::Preprocessor& pp,
-                             clang::Token& tok) {
+const char* PragmaSuggestion(llvm::StringRef name,
+                             llvm::ArrayRef<clang::Token> args) {
   // Qualifiers are whole tokens. An assigned variable or II value can
   // itself be named "off" without disabling the directive.
   bool off = false, flush = false, region = false;
-  if (name == "pipeline" || name == "loop_flatten" || name == "inline" ||
-      name == "stream") {
-    for (;;) {
-      const bool value = tok.is(clang::tok::equal);
-      pp.LexUnexpandedToken(tok);
-      if (tok.isOneOf(clang::tok::eod, clang::tok::eof)) break;
-      const auto* id = tok.getIdentifierInfo();
-      if (!id || value) continue;
-      const auto word = id->getName();
-      off |= word.equals_insensitive("off");
-      flush |= word.equals_insensitive("enable_flush");
-      region |= word.equals_insensitive("region");
-    }
+  for (size_t i = 0; i < args.size(); ++i) {
+    const auto* id = args[i].getIdentifierInfo();
+    if (!id || (i && args[i - 1].is(clang::tok::equal))) continue;
+    const auto word = id->getName();
+    off |= word.equals_insensitive("off");
+    flush |= word.equals_insensitive("enable_flush");
+    region |= word.equals_insensitive("region");
   }
   return llvm::StringSwitch<const char*>(name)
       .Case("pipeline", off     ? "[[tapa::pipeline(false)]]"
@@ -95,34 +89,22 @@ void ReportVendorUse(const Source& source, clang::SourceLocation loc,
       << construct << suggestion;
 }
 
-class VendorPragmaScan : public clang::PragmaHandler {
- public:
-  VendorPragmaScan() : PragmaHandler("HLS") {}
-
-  void HandlePragma(clang::Preprocessor& pp, clang::PragmaIntroducer,
-                    clang::Token& tok) override {
-    // The handler receives its registered "HLS" token; read the pragma name.
-    pp.LexUnexpandedToken(tok);
-    // `inline` lexes as a keyword token, not an identifier: accept any
-    // token carrying an IdentifierInfo.
-    const auto* id = tok.getIdentifierInfo();
-    const auto loc = tok.getLocation();
-    if (!id || pp.getSourceManager().isInSystemHeader(loc)) return;
-    const auto name = id->getName().lower();
-    if (const char* suggestion = PragmaSuggestion(name, pp, tok))
-      return ReportVendorUse(pp, loc, "#pragma HLS " + name, suggestion);
-    // Registering the handler suppresses Clang's unknown-pragma warning.
-    RemarkAt(pp, loc,
-             "'#pragma HLS %0' is vendor-specific and has no portable "
-             "TAPA form; it is passed to the vendor as-is")
-        << id->getName();
-  }
-};
-
 }  // namespace
 
-void AttachVendorPragmas(clang::Preprocessor& pp) {
-  pp.AddPragmaHandler(new VendorPragmaScan);
+void ScanVendorPragma(clang::Preprocessor& pp,
+                      llvm::ArrayRef<clang::Token> tokens) {
+  // `inline` lexes as a keyword and still carries an IdentifierInfo.
+  if (tokens.empty()) return;
+  const auto* id = tokens.front().getIdentifierInfo();
+  const auto loc = tokens.front().getLocation();
+  if (!id || pp.getSourceManager().isInSystemHeader(loc)) return;
+  const auto name = id->getName().lower();
+  if (const char* suggestion = PragmaSuggestion(name, tokens.drop_front()))
+    return ReportVendorUse(pp, loc, "#pragma HLS " + name, suggestion);
+  RemarkAt(pp, loc,
+           "'#pragma HLS %0' is vendor-specific and has no portable "
+           "TAPA form; it is passed to the vendor as-is")
+      << id->getName();
 }
 
 void ScanVendorInclude(const clang::SourceManager& sm,
