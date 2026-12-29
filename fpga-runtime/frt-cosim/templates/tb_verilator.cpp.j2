@@ -453,7 +453,7 @@ int main(int argc, char** argv) {
   dut->{{ arg.offset_port }} = 0x{{ "{:016x}"|format(arg.base_addr) }}ULL;
 {% endfor %}
 {% for arg in args.scalars %}
-  set_scalar(dut->{{ arg.port }}, { {% for byte in arg.bytes %}0x{{ "{:02x}"|format(byte) }}{% if !loop.last %}, {% endif %}{% endfor %} });
+  set_scalar(dut->{{ backend.port(arg.port.as_str()) }}, { {% for byte in arg.bytes %}0x{{ "{:02x}"|format(byte) }}{% if !loop.last %}, {% endif %}{% endfor %} });
 {% endfor %}
   dut->ap_start = 1;
   service_streams();

@@ -306,7 +306,7 @@ bit control_finished = 1'b0;
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}
-  .{{ arg.port }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
+  .{{ backend.port(arg.port.as_str()) }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
 {% endfor %}
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),

@@ -590,6 +590,7 @@ fn classify_args<'a>(
                     } else {
                         backend.port(dut.direct_offset(&arg.name, &pins)?)
                     }
+                    .into_owned()
                 } else {
                     String::new()
                 };
@@ -608,7 +609,7 @@ fn classify_args<'a>(
             ArgKind::Scalar { width } => {
                 let registers = required(arg)?;
                 args.scalars.push(ScalarArg {
-                    port: backend.port(pins.scalar(&arg.name).unwrap_or(&arg.name)),
+                    port: pins.scalar(&arg.name).unwrap_or(&arg.name).to_owned(),
                     registers,
                     width: (*width).max(1),
                     bytes: normalized_scalar_bytes(
@@ -639,7 +640,7 @@ fn classify_args<'a>(
                     }
                     payload_width_bits =
                         dut.fifo_payload_bits(&spec.top_name, group[0], payload_width_bits)?;
-                    let [data, valid, ready] = group.map(|pin| backend.port(pin));
+                    let [data, valid, ready] = group.map(|pin| backend.port(pin).into_owned());
                     [data, valid, ready, String::new()]
                 } else {
                     axis_ports(writes).map(|pin| backend.signal(base, pin.suffix))
@@ -662,20 +663,6 @@ fn classify_args<'a>(
             }
         }
     }
-    if hls {
-        for mmap in &args.mmaps {
-            let mut name = mmap.axi.to_string();
-            for pin in axi_signals() {
-                name.truncate(mmap.axi.len());
-                name.push_str(pin.suffix);
-                if pins.is_scalar(&name) {
-                    return Err(CosimError::Metadata(format!(
-                        "AXI pin '{name}' is also bound to a scalar"
-                    )));
-                }
-            }
-        }
-    }
     // Even an inferred primary owns its pins before any optional peek.
     primaries.extend(inputs.iter().map(|&(_, base)| (base, false)));
     let peek = dut.fifo_groups(&pins, &fifos, &primaries);
@@ -689,7 +676,10 @@ fn classify_args<'a>(
                     tapa_protocol::ISTREAM_PORTS[0].suffix
                 )));
             }
-            stream.peek = Some((backend.port(pin), backend.port(valid)));
+            stream.peek = Some((
+                backend.port(pin).into_owned(),
+                backend.port(valid).into_owned(),
+            ));
         }
     }
     args.required_control_width = tapa_protocol::control_register_end(registers)
@@ -778,7 +768,7 @@ impl Backend<'_> {
                 control_addr_width: width,
                 backend: self,
                 args: &args,
-                buses: mmap_buses(&args.mmaps, &dut, &spec.mode, self)?,
+                buses: mmap_buses(&args, &dut, &spec.mode, self)?,
             }
         };
         testbench
@@ -831,15 +821,29 @@ struct MmapBus<'a> {
 }
 
 fn mmap_buses<'a>(
-    args: &'a [MmapArg<'a>],
+    args: &'a Arguments<'a>,
     dut: &Dut,
     mode: &Mode,
     backend: Backend,
 ) -> Result<Vec<MmapBus<'a>>> {
     // Emit buses in the order of their first argument.
     let mut groups: IndexMap<_, Vec<_>> = IndexMap::new();
-    for arg in args {
+    for arg in &args.mmaps {
         groups.entry(arg.axi.as_ref()).or_default().push(arg);
+    }
+    if *mode == Mode::Hls {
+        // Preserve diagnostics in master order, then channel order.
+        let clashes = args.scalars.iter().filter_map(|scalar| {
+            let pin = scalar.port.as_str();
+            let bus = groups.get_index_of(pin.rsplit_once('_')?.0)?;
+            let signal = axi_signals().position(|p| pin.ends_with(p.suffix))?;
+            Some((bus, signal, pin))
+        });
+        if let Some((_, _, pin)) = clashes.min() {
+            return Err(CosimError::Metadata(format!(
+                "AXI pin '{pin}' is also bound to a scalar"
+            )));
+        }
     }
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups.into_values() {
@@ -1108,7 +1112,7 @@ mod tests {
         let measure = |spec: &KernelSpec, code: &str| {
             let dut = Dut::parse(code);
             let args = classify(spec, &dut)?;
-            super::mmap_buses(&args.mmaps, &dut, &spec.mode, super::Backend::Xsim)
+            super::mmap_buses(&args, &dut, &spec.mode, super::Backend::Xsim)
                 .map(|buses| buses[0].bytes)
         };
         for (mode, range, bytes) in [
@@ -1221,7 +1225,9 @@ mod tests {
         let ports = format!(
             "input [63:0] data_offset; output [63:0] m_axi_data_ARADDR; input [31:0] {pin};"
         );
-        let Err(err) = classify(&spec, &Dut::parse(&ports)) else {
+        let dut = Dut::parse(&ports);
+        let args = classify(&spec, &dut).unwrap();
+        let Err(err) = super::mmap_buses(&args, &dut, &spec.mode, super::Backend::Xsim) else {
             panic!("shared AXI scalar")
         };
         assert!(err.to_string().contains(pin), "{err}");

@@ -54,15 +54,15 @@ impl Backend<'_> {
         Cow::Owned(out)
     }
 
-    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> String {
+    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
         let name = name.into();
         match self {
             Self::Verilator(pins) => pins
                 .renamed
                 .get(name.as_ref())
-                .map_or_else(|| self.ident(name).into_owned(), |pin| (*pin).to_owned()),
-            Self::Xsim if is_ascii_identifier(&name) => name.into_owned(),
-            Self::Xsim => format!("\\{name} "),
+                .map_or_else(|| self.ident(name), |pin| Cow::Owned((*pin).to_owned())),
+            Self::Xsim if is_ascii_identifier(&name) => name,
+            Self::Xsim => Cow::Owned(format!("\\{name} ")),
         }
     }
 
@@ -90,7 +90,7 @@ impl Backend<'_> {
     }
 
     pub(super) fn signal(self, name: &str, suffix: &str) -> String {
-        self.port([name, suffix].concat())
+        self.port([name, suffix].concat()).into_owned()
     }
 }
 
