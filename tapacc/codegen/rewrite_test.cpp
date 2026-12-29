@@ -6,7 +6,6 @@
 // C++ language and reflows their content, and no language is mapped to
 // `tapa`.
 
-#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -1410,47 +1409,21 @@ TEST(Rewrite, VitisDeclarationOnlyTuClosesExternCAtSemicolon) {
   // Both TUs must emit both declarations, each once with C linkage.
   const auto& header = run.files.at("top.h");
   EXPECT_THAT(header, Not(HasSubstr("inline")));
-  const auto first = header.find("extern \"C\" {");
-  ASSERT_NE(first, std::string::npos) << header;
-  EXPECT_NE(header.find("extern \"C\" {", first + 1), std::string::npos)
-      << header;
-  EXPECT_EQ(std::count(header.begin(), header.end(), ';'), 2) << header;
-  const auto suffix = [](const std::string& code) {
-    const size_t begin = code.find("extern \"C\" {");
-    EXPECT_NE(begin, std::string::npos) << code;
-    return begin == std::string::npos ? std::string() : code.substr(begin);
+  EXPECT_EQ(llvm::StringRef(header).count("extern \"C\" {"), 2u) << header;
+  EXPECT_EQ(llvm::StringRef(header).count(';'), 2u) << header;
+  const auto check = [&](const std::string& name, const char* next) {
+    const auto& text = run.files.at(name);
+    const auto begin = text.find("extern \"C\" {");
+    ASSERT_NE(begin, std::string::npos) << text;
+    const std::string file_end = "/proj/src/" + name + "\"\n";
+    const auto expected =
+        "extern \"C\" {\n\n\n#line 72 \"" + file_end +
+        "void Top(uint64_t mem_offset);\n#line 72 \"tapa:" + file_end +
+        "\n\n}  // extern \"C\"\n\n\n#line 73 \"" + file_end + next;
+    EXPECT_EQ(text.substr(begin), expected);
   };
-  EXPECT_EQ(suffix(run.files.at("adjacent.cpp")),
-            R"tapa(extern "C" {
-
-
-#line 72 "/proj/src/adjacent.cpp"
-void Top(uint64_t mem_offset);
-#line 72 "tapa:/proj/src/adjacent.cpp"
-
-
-}  // extern "C"
-
-
-#line 73 "/proj/src/adjacent.cpp"
-int Next();
-)tapa");
-  EXPECT_EQ(suffix(run.files.at("blank.cpp")),
-            R"tapa(extern "C" {
-
-
-#line 72 "/proj/src/blank.cpp"
-void Top(uint64_t mem_offset);
-#line 72 "tapa:/proj/src/blank.cpp"
-
-
-}  // extern "C"
-
-
-#line 73 "/proj/src/blank.cpp"
-
-int Next();
-)tapa");
+  check("adjacent.cpp", "int Next();\n");
+  check("blank.cpp", "\nint Next();\n");
 }
 
 TEST(Rewrite, FramedSpecializationKeepsItsNamespaceInsideTheGuard) {
@@ -1540,9 +1513,7 @@ TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   EXPECT_THAT(code, Not(HasSubstr("[[")));
   // Only the HLS helper still has its loop. Its ignored variant and
   // TargetTask both have shells, with no loop left to lower.
-  const auto pipeline = code.find("HLS pipeline");
-  ASSERT_NE(pipeline, std::string::npos) << code;
-  EXPECT_EQ(code.find("HLS pipeline", pipeline + 1), std::string::npos) << code;
+  EXPECT_EQ(llvm::StringRef(code).count("HLS pipeline"), 1u) << code;
   EXPECT_THAT(code, Not(HasSubstr("[[tapa::pipeline")));
 }
 
