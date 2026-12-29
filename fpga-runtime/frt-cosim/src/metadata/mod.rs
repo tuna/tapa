@@ -3,6 +3,7 @@ pub mod xo;
 pub mod zip_pkg;
 
 use crate::error::{CosimError, Result};
+pub use frt_shm::config::StreamDir;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -28,12 +29,6 @@ impl Mode {
             Self::Vitis => "vitis",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamDir {
-    In,
-    Out,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use crate::control::Control;
 use crate::error::{CosimError, Result};
 use crate::metadata::{ArgKind, KernelSpec};
-use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry};
+use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry, StreamRoles};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use serde::Deserialize as _;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap};
@@ -75,12 +75,13 @@ impl CosimContext {
                         (u128::from(buffer.base_addr) % address_space(*addr_width)) as u64;
                     next += BUFFER_STRIDE;
                 }
-                ArgKind::Stream { width, depth, .. } => {
+                ArgKind::Stream { width, depth, dir } => {
                     // Both default queues and tapa-lib encode the RTL payload
                     // bytes followed by a separate EoT or TLAST byte.
                     let width_bytes = (*width).div_ceil(8) + 1;
                     let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
                     let binding = StreamEntry {
+                        dir: *dir,
                         dpi_width_bytes: q.width(),
                         path: q.path().to_string_lossy().into_owned(),
                         plio: false,
@@ -114,9 +115,16 @@ impl CosimContext {
         Ok(ctx)
     }
 
-    /// Settle the address map after hosts and rings bind their segments,
-    /// before emitting either testbench or passing that map to DPI.
+    /// Check the final queue bindings and settle the address map before
+    /// emitting either testbench or passing the configuration to DPI.
     pub fn prepare_buffers(&mut self, spec: &KernelSpec) -> Result<()> {
+        // Manual setup can name queues that will exist only at attachment.
+        let mut roles = StreamRoles::default();
+        for (name, stream) in &self.streams {
+            if let Ok(file) = std::fs::metadata(&stream.path) {
+                roles.check(name, stream.dir, &file)?;
+            }
+        }
         self.place_buffers(spec, false)
     }
 

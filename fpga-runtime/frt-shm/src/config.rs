@@ -1,8 +1,11 @@
 //! Shared wire format for simulation setup and live DPI attachment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::Metadata;
+use std::io::{self, Error, ErrorKind};
+use std::os::unix::fs::MetadataExt;
 
-use crate::MmapSegment;
+use crate::{MmapSegment, SharedMemoryQueue};
 use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -28,8 +31,16 @@ impl Serialize for MmapSegment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamDir {
+    In,
+    Out,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamEntry<Q = ()> {
+    pub dir: StreamDir,
     /// Payload bytes including the EoT/TLAST byte.
     pub dpi_width_bytes: usize,
     pub path: String,
@@ -39,6 +50,32 @@ pub struct StreamEntry<Q = ()> {
     /// The default queue remains live when the host supplies a different path.
     #[serde(skip)]
     pub queue: Q,
+}
+
+/// One reader and one writer per queue, even through different paths.
+#[derive(Default)]
+pub struct StreamRoles<'a>(HashMap<(u64, u64, StreamDir), &'a str>);
+
+impl<'a> StreamRoles<'a> {
+    pub fn check(&mut self, name: &'a str, dir: StreamDir, file: &Metadata) -> io::Result<()> {
+        if let Some(first) = self.0.insert((file.dev(), file.ino(), dir), name) {
+            let role = if dir == StreamDir::In {
+                "readers"
+            } else {
+                "writers"
+            };
+            let msg = format!("streams `{first}` and `{name}` are both {role} of one queue");
+            return Err(Error::new(ErrorKind::InvalidInput, msg));
+        }
+        Ok(())
+    }
+
+    /// A name can change between setup and simulation. Check the mapped file.
+    pub fn open(&mut self, name: &'a str, entry: &StreamEntry) -> io::Result<SharedMemoryQueue> {
+        let (segment, file) = MmapSegment::open_file(&entry.path)?;
+        self.check(name, entry.dir, &file.metadata()?)?;
+        SharedMemoryQueue::from_segment(segment)
+    }
 }
 
 /// The queues of the host's control-register requests (see

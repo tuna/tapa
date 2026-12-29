@@ -189,11 +189,13 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
     end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
     let result = run_manual_mmap(&zip_path, |instance| {
-        for index in [1, 3] {
+        for index in [1, 2, 3] {
             instance
                 .set_stream_arg(index, &loopback.path().to_string_lossy())
                 .expect("bind loopback");
         }
+        let err = instance.exec().expect_err("two readers");
+        assert!(err.to_string().contains("readers"), "{err}");
         instance
             .set_stream_arg(2, &end_queue.path().to_string_lossy())
             .expect("bind 7-bit input");

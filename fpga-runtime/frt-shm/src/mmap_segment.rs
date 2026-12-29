@@ -38,16 +38,21 @@ impl MmapSegment {
     }
 
     pub fn open(path: &str) -> std::io::Result<Self> {
+        Ok(Self::open_file(path)?.0)
+    }
+
+    pub(crate) fn open_file(path: &str) -> std::io::Result<(Self, std::fs::File)> {
         let path = PathBuf::from(path);
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)?;
-        Ok(Self {
+        let segment = Self {
             mmap: MmapRaw::map_raw(&file)?,
             path,
             owner: AtomicBool::new(false),
-        })
+        };
+        Ok((segment, file))
     }
 
     pub fn path(&self) -> &Path {

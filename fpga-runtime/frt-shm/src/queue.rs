@@ -77,7 +77,10 @@ impl SharedMemoryQueue {
     }
 
     pub fn open(path: &str) -> io::Result<Self> {
-        let seg = MmapSegment::open(path)?;
+        Self::from_segment(MmapSegment::open(path)?)
+    }
+
+    pub(crate) fn from_segment(seg: MmapSegment) -> io::Result<Self> {
         let bytes = seg.byte_len();
         let invalid = |message: String| Error::new(ErrorKind::InvalidData, message);
         if bytes < HEADER_BYTES {

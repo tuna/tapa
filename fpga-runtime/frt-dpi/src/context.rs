@@ -1,4 +1,4 @@
-use frt_shm::config::{BufferEntry, DpiConfig};
+use frt_shm::config::{BufferEntry, DpiConfig, StreamRoles};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -62,8 +62,9 @@ impl DpiContext {
         }
 
         let mut streams = HashMap::new();
-        for (name, entry) in cfg.streams {
-            let q = SharedMemoryQueue::open(&entry.path)?;
+        let mut roles = StreamRoles::default();
+        for (name, entry) in &cfg.streams {
+            let q = roles.open(name, entry)?;
             // Every PLIO maps TLAST to a beat boundary, even when a
             // whole element fits in one beat. Ordinary streams carry EoT.
             if entry.plio {
@@ -71,7 +72,7 @@ impl DpiContext {
                 let beat = entry.dpi_width_bytes.saturating_sub(1);
                 if beat == 0 || element == 0 || !element.is_multiple_of(beat) {
                     return Err(DpiError::PlioWidth {
-                        name,
+                        name: name.clone(),
                         element,
                         beat,
                     });
@@ -87,7 +88,7 @@ impl DpiContext {
                 );
             }
             streams.insert(
-                name,
+                name.clone(),
                 DpiStream {
                     inner: Mutex::new(DpiStreamInner {
                         bytes: vec![0; q.width()],
@@ -122,6 +123,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attachment_checks_rebound_queues() {
+        let q = SharedMemoryQueue::create("outputs", 2, 5).unwrap();
+        let alias = q.path().with_extension("link");
+        let config = serde_json::from_value(serde_json::json!({
+            "buffers": {},
+            "streams": {
+                "a": {"path": q.path(), "dpi_width_bytes": 5, "dir": "out"},
+                "b": {"path": alias, "dpi_width_bytes": 5, "dir": "out"}
+            }
+        }))
+        .unwrap();
+
+        std::fs::hard_link(q.path(), &alias).unwrap();
+        let result = DpiContext::from_config(config);
+        std::fs::remove_file(alias).unwrap();
+        assert!(matches!(result, Err(DpiError::Io(e)) if
+            e.kind() == std::io::ErrorKind::InvalidInput && e.to_string().contains("writers")));
+    }
+
+    #[test]
     fn decode_runner_config() {
         assert!(matches!(parse_config(None), Err(DpiError::EnvMissing)));
         assert!(matches!(
@@ -131,7 +152,7 @@ mod tests {
         let json = r#"{
           "buffers": { "a": { "path": "/tmp/buf_a", "base_addr": 268435456 } },
           "streams": {
-            "s": { "path": "/tmp/stream_s", "dpi_width_bytes": 5 }
+            "s": { "dir": "in", "path": "/tmp/stream_s", "dpi_width_bytes": 5 }
           }
         }"#;
         let cfg = parse_config(Some(json)).expect("json");
