@@ -213,7 +213,7 @@ impl MutableModule {
     /// editable body and surrounding modules.
     pub fn from_parsed(module: VerilogModule) -> Self {
         Self {
-            body_text: module.source()[module.original.body.clone()].to_owned(),
+            body_text: module.body().to_owned(),
             preserve_syntax: true,
             ..Self::from_interface(module)
         }

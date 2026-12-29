@@ -108,14 +108,16 @@ fn prepare_package_inputs(
     )?;
     let rings = design.rings();
     if !rings.is_empty() {
-        let slave = format!("{}_control_s_axi", design.top);
-        let dest = rtl_dir.join(format!("{slave}.v"));
-        let (path, input) = staged.source(&dest);
-        let source = std::fs::read_to_string(input)
-            .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
+        let paths = staged.control_paths(&design.top)?;
+        let files = paths.iter().map(|dest| {
+            let (path, input) = staged.source(dest);
+            let text = std::fs::read_to_string(input)
+                .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+            Ok((path, text))
+        });
         kernel_ports.extend(
-            ring_register_ports(&rings, &controls, &kernel_ports, &slave, &source)
-                .map_err(|e| CliError::Codegen(format!("`{}`: {e}", path.display())))?,
+            ring_register_ports(&rings, &controls, &kernel_ports, &module, files)
+                .map_err(CliError::Codegen)?,
         );
     }
     if kernel_ports.is_empty() {

@@ -120,6 +120,12 @@ impl VerilogModule {
         storage
     }
 
+    /// Source of the selected module after leading declarations.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.source()[self.original.body.clone()]
+    }
+
     /// Names driven by plain module-scope zero assignments in the original
     /// source. Conditional, procedural, delayed, or ambiguous drivers and
     /// malformed bodies are not proof.

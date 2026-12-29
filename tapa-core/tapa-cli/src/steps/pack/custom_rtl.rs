@@ -2,7 +2,7 @@
 //! replacements into `rtl/`. Port mismatches only warn. Helpers can include
 //! non-Verilog files such as Tcl scripts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use tapa_rtl::module::identifier;
@@ -66,6 +66,23 @@ impl<'a> Replacements<'a> {
         self.files
             .get(destination)
             .map_or((destination, destination), |(name, file)| (name, file))
+    }
+
+    pub(super) fn control_paths(&self, top: &str) -> Result<BTreeSet<PathBuf>> {
+        let mut paths = BTreeSet::from([self.rtl_dir.join(format!("{top}_control_s_axi.v"))]);
+        for file in fs_err::read_dir(self.rtl_dir)? {
+            let path = file?.path();
+            if tapa_protocol::control_file(&path).is_some() && path.is_file() {
+                paths.insert(path);
+            }
+        }
+        paths.extend(
+            self.files
+                .keys()
+                .filter(|p| tapa_protocol::control_file(p).is_some())
+                .cloned(),
+        );
+        Ok(paths)
     }
 
     pub(super) fn publish(self) -> Result<()> {

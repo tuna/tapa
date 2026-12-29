@@ -381,6 +381,7 @@ pub const tapa_protocol::S_AXI_LITE_CTRL_PORTS: &[&str]
 pub const tapa_protocol::S_AXI_NAME: &str
 pub const fn tapa_protocol::axis_data_width(u32) -> core::option::Option<u32>
 pub const fn tapa_protocol::axis_ports(bool) -> [tapa_protocol::StreamPort; 4]
+pub fn tapa_protocol::control_file(&std::path::Path) -> core::option::Option<&str>
 pub fn tapa_protocol::control_register_bindings(&str, &[alloc::string::String]) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>, alloc::string::String>
 pub fn tapa_protocol::control_register_end(alloc::vec::Vec<(&str, u64, u64)>) -> core::result::Result<core::option::Option<u64>, alloc::string::String>
 pub fn tapa_protocol::direct_offset_port(&str, impl core::ops::function::Fn(&str) -> bool) -> core::result::Result<alloc::string::String, [alloc::string::String; 2]>
@@ -397,6 +398,7 @@ pub fn tapa_protocol::m_axi_channel(&str) -> core::option::Option<&'static tapa_
 pub fn tapa_protocol::m_axi_compact_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_ports() -> impl core::iter::traits::iterator::Iterator<Item = &'static tapa_protocol::AxiPort>
 pub fn tapa_protocol::m_axi_suffixes() -> impl core::iter::traits::iterator::Iterator<Item = (&'static str, tapa_protocol::AxiWidth)>
+pub fn tapa_protocol::select_control_registers<'a, E>(&str, &str, &[alloc::string::String], core::option::Option<&str>, impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(&'a std::path::Path, alloc::string::String), E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, u32>, E>
 pub fn tapa_protocol::split_fifo_index(&str) -> core::option::Option<(&str, &str)>
 pub const fn tapa_protocol::stream_data_wire_width(u32) -> core::option::Option<u32>
 pub fn tapa_protocol::stream_peek_port_name(&str, &str) -> alloc::string::String

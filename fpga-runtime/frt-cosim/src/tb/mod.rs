@@ -9,7 +9,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
-use tapa_protocol::verilog::{declaration_words, modules};
+use tapa_protocol::verilog::modules;
 use tapa_protocol::{axis_ports, AxiPort, AxiWidth, HlsPins, PortDir};
 
 use crate::context::CosimContext;
@@ -329,92 +329,32 @@ impl<'src> Dut<'src> {
     }
 }
 
-/// A package can contain unrelated control slaves. Prefer the module
-/// instantiated in the top, then its conventional filename. Archive order
-/// cannot determine which of two conflicting register maps is authoritative.
 fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
-    let candidates = spec.verilog_files.iter().filter_map(|path| {
-        let file = path.file_name()?.to_str()?;
-        (file.ends_with("_control_s_axi.v") || file.ends_with("s_axi_control.v"))
-            .then_some((path, file))
+    let files = spec.verilog_files.iter().filter_map(|path| {
+        let name = std::path::Path::new(tapa_protocol::control_file(path)?);
+        Some(
+            std::fs::read_to_string(path)
+                .map(|text| (name, text))
+                .map_err(CosimError::from),
+        )
     });
-    let competing = match candidates.clone().take(2).count() {
-        0 => return Ok(()),
-        1 => false,
-        _ => true,
-    };
-    let instances = LazyCell::new(|| {
-        // A port list, instance range or parameter override identifies Type.
-        let mut names = HashSet::new();
-        let mut pair = ["", ""];
-        for word in declaration_words(top) {
-            let [module, instance] = pair;
-            if matches!(word, "(" | "[")
-                && instance
-                    .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '#' | '_' | '\\'))
-            {
-                names.insert(module.strip_prefix('\\').unwrap_or(module));
-            }
-            pair = [instance, word];
-        }
-        names
-    });
-    let expected = format!("{}_control_s_axi.v", spec.top_name);
     let is_control = |arg: &ArgSpec| !matches!(arg.kind, ArgKind::Stream { .. });
     let logical: Vec<_> = spec
         .control_args()
         .filter(|(arg, _)| is_control(arg))
         .map(|(_, pin)| pin.into_owned())
         .collect();
-    let mut maps = Vec::new();
-    for (path, file) in candidates {
-        let text = std::fs::read_to_string(path)?;
-        let mut declared = modules(&text).peekable();
-        let first = declared.next();
-        let shared = declared.peek().is_some();
-        let mut selected = first
-            .into_iter()
-            .chain(declared)
-            .filter(|(name, _)| (shared || competing) && instances.contains(name));
-        let active = selected.next();
-        // Preserve the preamble of a single module. In shared files each
-        // instantiated module has its own namespace and HLS register table.
-        for (name, body) in std::iter::once(active.unwrap_or(("", &text))).chain(selected) {
-            let (source, scope) = if shared && active.is_some() {
-                (Cow::Owned(format!("{file} ({name})")), body)
-            } else {
-                (Cow::Borrowed(file), text.as_str())
-            };
-            let bindings = tapa_protocol::control_register_bindings(scope, &logical)
-                .map_err(|message| format!("{file:?}: {message}"));
-            // A helper with no table must not hide a real or unresolved map.
-            let rank = match active {
-                Some(_) => (true, !bindings.as_ref().is_ok_and(BTreeMap::is_empty)),
-                None => (false, file == expected),
-            };
-            maps.push((rank, source, bindings));
-        }
-    }
-    maps.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let (rank, file, registers) = maps.pop().expect("at least one control candidate");
-    if let Some((_, other, map)) = maps
-        .iter()
-        .find(|(priority, _, map)| *priority == rank && *map != registers)
-    {
-        let reason = registers
-            .as_ref()
-            .and(map.as_ref())
-            .err()
-            .map_or_else(String::new, |message| format!(" ({message})"));
-        return Err(CosimError::Metadata(format!(
-            "ambiguous control register maps for kernel {:?} in {other:?} and {file:?}{reason}",
-            spec.top_name
-        )));
-    }
+    let registers = tapa_protocol::select_control_registers(
+        &spec.top_name,
+        top,
+        &logical,
+        None,
+        files,
+        CosimError::Metadata,
+    )?;
 
     // A simulation using the slave's address can succeed even when XRT
     // would program a different register from kernel.xml.
-    let registers = registers.map_err(CosimError::Metadata)?;
     if registers.is_empty() {
         return Ok(());
     }

@@ -1515,11 +1515,15 @@ Each simulated argument carries the address decoded by the selected
 slave. An offset in `kernel.xml` must agree with the slave and cannot
 supply a missing address. Both drivers and the ring pump use that binding.
 
-When several modules share a file, packaging reads the ring counters from
-`<top>_control_s_axi`. Cosimulation checks each module instantiated by
-the top separately, including arrays of instances and Verilog's
-`macromodule` spelling. Helpers without a register map contribute no
-addresses. All selected maps must agree, even within one file.
+Packaging and cosimulation look for control maps in files ending in
+`_control_s_axi.v` or `s_axi_control.v`. Ring packaging requires
+`<top>_control_s_axi.v` and checks the staged replacements. When several
+files or modules qualify, both readers prefer modules instantiated by the
+top, including arrays of instances and Verilog's `macromodule` spelling.
+Helpers without a register map contribute no addresses. All selected
+maps must agree. With no matching instance, both readers prefer the
+conventional filename. Ring packaging also looks for the named
+`<top>_control_s_axi` module within a shared file.
 
 A low-word address comes from a module-level `localparam`,
 including the shared type of a comma-separated group. A conditional

@@ -169,12 +169,12 @@ pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(St
 
 /// The registers of the top's rings, after every argument, at the offsets
 /// HLS gave them in the control slave `control_s_axi` (its Verilog).
-pub(super) fn ring_register_ports(
+pub(super) fn ring_register_ports<'a>(
     rings: &[tapa_ir::Ring],
     controls: &ControlNames<'_>,
     args: &[KernelXmlPort],
-    slave: &str,
-    control_s_axi: &str,
+    top: &tapa_rtl::VerilogModule,
+    files: impl Iterator<Item = Result<(&'a std::path::Path, String), String>>,
 ) -> Result<Vec<KernelXmlPort>, String> {
     let registers: Vec<_> = rings
         .iter()
@@ -191,12 +191,16 @@ pub(super) fn ring_register_ports(
         })
         .chain(registers.iter().map(|r| r.name.clone()))
         .collect::<Vec<_>>();
-    let declared: Vec<_> = tapa_protocol::verilog::modules(control_s_axi).collect();
-    let body = declared
-        .iter()
-        .find(|(name, _)| declared.len() > 1 && *name == slave)
-        .map_or(control_s_axi, |(_, body)| *body);
-    let offsets = tapa_protocol::control_register_bindings(body, &names)?;
+    let kernel = tapa_rtl::module::identifier(&top.name);
+    let slave = format!("{kernel}_control_s_axi");
+    let offsets = tapa_protocol::select_control_registers(
+        kernel,
+        top.body(),
+        &names,
+        Some(&slave),
+        files,
+        std::convert::identity,
+    )?;
     let mut out = Vec::new();
     for register in registers {
         let offset = offsets
@@ -263,13 +267,39 @@ mod tests {
             endmodule";
         let rings = [ring];
         let controls = ControlNames::of_ports(&ports, Target::XilinxVitis);
-        let registers =
-            |slave| ring_register_ports(&rings, &controls, &args, "Top_control_s_axi", slave);
+        let top = tapa_rtl::VerilogModule::parse_task(
+            "module Helper; Child h(); endmodule module Top; Actual channels[0:1](); endmodule",
+            "Top",
+        )
+        .unwrap();
+        let selected = |files: &[(&str, &str)]| {
+            ring_register_ports(
+                &rings,
+                &controls,
+                &args,
+                &top,
+                files
+                    .iter()
+                    .map(|&(name, rtl)| Ok((std::path::Path::new(name), rtl.to_owned()))),
+            )
+        };
+        let file = "Top_control_s_axi.v";
+        let registers = |rtl: &str| selected(&[(file, rtl)]);
         let unresolved = slave.replace("6'h24", "6'h20 + STEP");
         assert!(registers(&unresolved)
             .unwrap_err()
             .contains("ADDR_Q_HOST_FRAMES_R_DATA_0"));
+        // A shared file can contain a decoy with the conventional name.
+        let renamed = slave
+            .replace("module Top_control_s_axi", "module Actual")
+            .replace("module Child", "module Top_control_s_axi");
         let registers = registers(slave).unwrap();
+        assert_eq!(selected(&[(file, &renamed)]).unwrap(), registers);
+        let (decoy, active) = renamed.split_at(renamed.find("module Actual").unwrap());
+        assert_eq!(
+            selected(&[(file, decoy), ("s_axi_control.v", active)]).unwrap(),
+            registers
+        );
         assert_eq!(registers[0].name, "q_host_frames");
         assert_eq!(
             registers[0].category,

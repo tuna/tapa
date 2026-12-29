@@ -251,6 +251,7 @@ pub tapa_rtl::module::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param
 pub tapa_rtl::module::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::module::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
 impl tapa_rtl::module::VerilogModule
+pub fn tapa_rtl::module::VerilogModule::body(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::Option<&tapa_ir::task::Task>) -> bool
@@ -781,6 +782,7 @@ pub tapa_rtl::VerilogModule::parameters: alloc::vec::Vec<tapa_rtl::param::Parame
 pub tapa_rtl::VerilogModule::ports: alloc::vec::Vec<tapa_rtl::port::Port>
 pub tapa_rtl::VerilogModule::signals: alloc::vec::Vec<tapa_rtl::signal::Signal>
 impl tapa_rtl::module::VerilogModule
+pub fn tapa_rtl::module::VerilogModule::body(&self) -> &str
 pub fn tapa_rtl::module::VerilogModule::declared_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::find_port(&self, &str) -> core::option::Option<&tapa_rtl::port::Port>
 pub fn tapa_rtl::module::VerilogModule::has_control_s_axi(&self, core::option::Option<&tapa_ir::task::Task>) -> bool

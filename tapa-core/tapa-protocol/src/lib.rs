@@ -5,7 +5,8 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 pub mod verilog;
 
@@ -448,6 +449,101 @@ pub fn control_register_end(mut registers: Vec<(&str, u64, u64)>) -> Result<Opti
         previous = name;
     }
     Ok((end >= 0x10).then_some(end))
+}
+
+/// Candidate control-slave RTL in a synthesized or packaged design.
+pub fn control_file(path: &Path) -> Option<&str> {
+    let file = path.file_name()?.to_str()?;
+    (file.ends_with("_control_s_axi.v") || file.ends_with("s_axi_control.v")).then_some(file)
+}
+
+/// Select the instantiated control slaves of one top from candidate RTL files.
+///
+/// Supply the selected top body and the candidate files from [`control_file`].
+/// Keep a single module's preamble. Shared files have separate register
+/// namespaces. With no direct instance, use the fallback declaration
+/// when present in a shared file, otherwise the whole file.
+///
+/// # Errors
+/// Preserve input errors and identify conflicts or uncertain registers.
+pub fn select_control_registers<'a, E>(
+    kernel: &str,
+    top: &str,
+    names: &[String],
+    fallback: Option<&str>,
+    files: impl Iterator<Item = Result<(&'a Path, String), E>>,
+    invalid: impl Fn(String) -> E,
+) -> Result<BTreeMap<String, u32>, E> {
+    let instances = LazyCell::new(|| {
+        // A port list, instance range or parameter override identifies Type.
+        let mut names = HashSet::new();
+        let mut pair = ["", ""];
+        for word in verilog::declaration_words(top) {
+            let [module, instance] = pair;
+            if matches!(word, "(" | "[")
+                && instance
+                    .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '#' | '_' | '\\'))
+            {
+                names.insert(module.strip_prefix('\\').unwrap_or(module));
+            }
+            pair = [instance, word];
+        }
+        names
+    });
+    let expected = format!("{kernel}_control_s_axi");
+    let mut maps = Vec::new();
+    let mut files = files.peekable();
+    while let Some(input) = files.next() {
+        let (file, text) = input?;
+        let competing = !maps.is_empty() || files.peek().is_some();
+        let text = text.as_str();
+        let conventional = file.file_stem() == Some(expected.as_ref());
+        let file = file.to_string_lossy();
+        let declared: Vec<_> = verilog::modules(text).collect();
+        let shared = declared.len() > 1;
+        let active =
+            (shared || competing) && declared.iter().any(|(name, _)| instances.contains(name));
+        let mut selected = declared.into_iter().filter(|(name, _)| {
+            if active {
+                instances.contains(name)
+            } else {
+                shared && Some(*name) == fallback
+            }
+        });
+        let first = selected.next();
+        for (name, body) in std::iter::once(first.unwrap_or(("", text))).chain(selected) {
+            let (source, scope) = if shared && first.is_some() {
+                (Cow::Owned(format!("{file} ({name})")), body)
+            } else {
+                (file.clone(), text)
+            };
+            let bindings = control_register_bindings(scope, names)
+                .map_err(|message| format!("{file:?}: {message}"));
+            // Helpers without a register table cannot hide an unresolved map.
+            let populated = !bindings.as_ref().is_ok_and(BTreeMap::is_empty);
+            let rank = (active, if active { populated } else { conventional });
+            maps.push((rank, source, bindings));
+        }
+    }
+    maps.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let Some((rank, file, registers)) = maps.pop() else {
+        return Ok(BTreeMap::new());
+    };
+    if let Some((_, other, map)) = maps
+        .iter()
+        .find(|(priority, _, map)| *priority == rank && *map != registers)
+    {
+        let reason = registers
+            .as_ref()
+            .and(map.as_ref())
+            .err()
+            .map_or_else(String::new, |message| format!(" ({message})"));
+        return Err(invalid(format!(
+            "ambiguous control register maps for kernel {kernel:?} in {other:?} and {file:?}{reason}",
+        )));
+    }
+
+    registers.map_err(invalid)
 }
 
 /// Read low-word addresses from HLS `ADDR_<NAME>_DATA_0` or `ADDR_<NAME>_0`
