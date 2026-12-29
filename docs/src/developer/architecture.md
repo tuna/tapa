@@ -1398,12 +1398,13 @@ the C++ data member can hold the full payload before copying bytes.
 
 For bounds, defaults and addresses, the reader evaluates parentheses,
 unary plus, `$clog2`, products, integer divisions, sums and differences.
-For example, `$clog2(8'd129)` is 8. Operands and intermediate results
-must fit the nonnegative range of a signed 32-bit integer. Each
-expression allows one parameter reference or one literal with an
-explicit base (binary, octal, decimal or hex).
-The other operands are unsized decimal numbers, so each binary operation
-has at least 32 bits. Register addresses allow no parameter references.
+Binary arithmetic uses checked nonnegative signed 32-bit values. The
+reader also checks that every intermediate fits the width guaranteed by
+the operands. With four-bit parameters `W=15` and `K=3`, the unsized
+decimal in `[W*K-1:0]` widens the product, giving a 45-bit vector.
+In `$clog2(W*K)+0`, the zero cannot widen the argument. The product can
+wrap, so the reader leaves the width unresolved. Register addresses
+allow no parameter references.
 
 HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 64 + 64`, the compiler and simulators recognize

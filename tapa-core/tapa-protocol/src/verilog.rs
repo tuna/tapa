@@ -64,9 +64,9 @@ pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// At most one operand may be a named bound or a sized literal. Every
-/// binary operation thus includes an unsized decimal, at least 32 bits
-/// wide. Refuse overflow or negative intermediates at that width.
+/// Arithmetic shares a width across parentheses. A later operand can
+/// widen a product, but the argument to `$clog2` is self-determined.
+/// Accept only intermediates that fit the width guaranteed by operands.
 fn expression<'a>(
     words: &mut Peekable<impl Iterator<Item = &'a str>>,
     parameter: impl Fn(&str) -> Option<u32>,
@@ -77,7 +77,9 @@ fn expression<'a>(
         [("*", i32::checked_mul), ("/", i32::checked_div)],
         [("+", i32::checked_add), ("-", i32::checked_sub)],
     ];
-    let mut special = Some(parameter);
+    // A bare signed declaration uses the high bit of the inferred width.
+    let signed = storage == Some(&["signed"]);
+    let (mut available, mut needed) = (0, 0);
     let mut groups = Vec::new();
     let mut pending: [Option<(i32, Op)>; 2] = [None; 2];
     'atom: loop {
@@ -85,40 +87,32 @@ fn expression<'a>(
         let clog2 = words.next_if_eq(&"$clog2").is_some();
         if clog2 || words.peek() == Some(&"(") {
             words.next_if_eq(&"(")?;
+            if clog2 {
+                // The call itself yields a 32-bit integer, enough for every
+                // checked operation in the caller. Only its argument can wrap.
+                (available, needed) = (0, 0);
+            }
             groups.push((pending, clog2));
             pending = [None; 2];
             continue;
         }
         let word = words.next()?;
-        let mut value = if word.as_bytes().first()?.is_ascii_digit()
-            && !word.contains('\'')
-            && !words.peek().is_some_and(|w| w.starts_with('\''))
-        {
-            let number = digits(word).parse().ok()?;
-            if storage.is_some() {
-                i32::try_from(number).ok()?;
-            }
-            number
+        let (mut value, bits) = if let Some(name) = identifier(word) {
+            let value = parameter(name)?;
+            let bits = value.bit_width().saturating_sub(u32::from(signed));
+            (u64::from(value), bits)
         } else {
-            let lookup = special.take()?;
-            // A bare signed declaration inherits the operand's width.
-            // We know a referenced value but not its sign bit position.
-            let signed = storage == Some(&["signed"]);
-            u64::from(if let Some(name) = identifier(word) {
-                if signed {
-                    return None;
-                }
-                lookup(name)?
-            } else {
-                based(word, words, signed)?
-            })
+            literal(word, words, storage)?
         };
+        available = available.max(bits);
+        needed = needed.max(value.bit_width());
         loop {
             // Fold products before sums. Save the pending operations only
             // for parentheses, keeping flat ranges allocation-free.
             for (slot, level) in pending.iter_mut().zip(LEVELS) {
                 if let Some((lhs, op)) = slot.take() {
                     value = u64::try_from(op(lhs, i32::try_from(value).ok()?)?).ok()?;
+                    needed = needed.max(value.bit_width());
                 }
                 if let Some((_, op)) = level
                     .into_iter()
@@ -129,10 +123,14 @@ fn expression<'a>(
                 }
             }
             let Some((outer, clog2)) = groups.pop() else {
-                return Some(value);
+                return (needed <= available).then_some(value);
             };
             words.next_if_eq(&")")?;
             if clog2 {
+                if needed > available {
+                    return None;
+                }
+                (available, needed) = (31, 0);
                 value = u64::from(u32::try_from(value).ok()?.saturating_sub(1).bit_width());
             }
             pending = outer;
@@ -226,7 +224,7 @@ fn conditional_port<'a>(kind: &mut &'a str, word: &'a str, next: &str) -> bool {
                     next,
                     "," | ";" | ")" | "`else" | "`endif" | "`elsif" | "=" | "["
                 )
-                && identifier(word).is_some()
+                && identifier(word).is_some();
         }
     }
     false
@@ -376,11 +374,22 @@ fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> O
     fits(value, width, sign.unwrap_or(signed))
 }
 
-/// A based literal can be split across tokens. Unknown digits cannot supply a width.
-fn based<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, signed: bool) -> Option<u32> {
-    let (size, base) = match word.split_once('\'') {
-        Some(pair) => pair,
-        None => (word, rest.next()?.strip_prefix('\'')?),
+/// Value and guaranteed nonnegative bits. A based literal may span tokens.
+fn literal<'a>(
+    word: &str,
+    rest: &mut Peekable<impl Iterator<Item = &'a str>>,
+    storage: Option<&[&str]>,
+) -> Option<(u64, u32)> {
+    let (size, base) = if let Some(pair) = word.split_once('\'') {
+        pair
+    } else if let Some(base) = rest.next_if(|w| w.starts_with('\'')) {
+        (word, &base[1..])
+    } else {
+        let value: u64 = digits(word).parse().ok()?;
+        if storage.is_some() {
+            i32::try_from(value).ok()?;
+        }
+        return Some((value, value.bit_width().max(31)));
     };
     let width = if size.is_empty() {
         32
@@ -401,7 +410,9 @@ fn based<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, signed: bool)
         &unsigned[1..]
     };
     let value = u32::from_str_radix(&digits(body), radix).ok()?;
-    fits(value, width, unsigned != base || signed)
+    fits(value, width, unsigned != base)?;
+    let bits = width - u64::from(storage == Some(&["signed"]) || unsigned != base);
+    Some((u64::from(value), bits.min(32) as u32))
 }
 
 fn constant<'a>(
@@ -453,7 +464,9 @@ pub(crate) fn declared_registers<'src>(
                 .insert(name.to_lowercase(), offset)
                 .filter(|&prev| prev != offset)
             {
-                return Err(format!("conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"));
+                return Err(format!(
+                    "conflicting addresses for control register `{word}` ({prev:#x} and {offset:#x})"
+                ));
             }
             Ok(())
         },

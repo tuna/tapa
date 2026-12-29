@@ -117,8 +117,10 @@ fn remove_port_excludes_it_from_the_emitted_interface() {
 fn grouped_parameters_keep_their_type_and_only_prove_unchanged_values() {
     let module = round_trip(&mutable(
         "module M #(parameter signed [3:0] A=7, B=8, parameter [3:0] C=17,
-                   parameter [A-1:0] D=(4+4)*8, parameter E=2*D)
-         (input [A-1:0] a, input [B-1:0] b, input [C-1:0] c, input [E-1:0] e); endmodule",
+                   parameter [A-1:0] D=(4+4)*8, parameter E=2*D,
+                   parameter [3:0] W=15, K=3, parameter signed HI=W*K-1)
+         (input [A-1:0] a, input [B-1:0] b, input [C-1:0] c, input [E-1:0] e,
+          input [HI:0] wide, input [$clog2(W*K/K)+0:0] wrapped); endmodule",
     ));
     assert_eq!(module.parameters[1].data_type.as_str(), "signed[3:0]");
     let widths = tapa_rtl::port::Widths::new(&module.parameters);
@@ -127,6 +129,8 @@ fn grouped_parameters_keep_their_type_and_only_prove_unchanged_values() {
     assert_eq!(bits("b"), None); // -8
     assert_eq!(bits("c"), None); // 1
     assert_eq!(bits("e"), Some(128));
+    assert_eq!(bits("wide"), Some(45)); // The unsized 1 widens the product.
+    assert_eq!(bits("wrapped"), None); // The product inside $clog2 can wrap before division.
 }
 
 #[test]
