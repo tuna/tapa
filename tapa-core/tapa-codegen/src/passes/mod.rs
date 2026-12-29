@@ -261,7 +261,7 @@ enum TaskControl<'a> {
 }
 
 struct LocalControl<'a> {
-    fsm: Declarations<'a>,
+    fsm: &'a mut Declarations<'a>,
     instance: ModuleInstance,
     completions: Vec<String>,
 }
@@ -328,7 +328,7 @@ pub fn instrument_task<'g>(
         let name = format!("{name}_fsm");
         let controller = fsm.insert(crate::template::fsm_shell(&name)?);
         TaskControl::Local(LocalControl {
-            fsm: controller.declarations(),
+            fsm: &mut controller.declarations(),
             instance: ModuleInstance::new(name, "__tapa_fsm_unit")
                 .with_ports(tapa_protocol::task_handshake().map(passthrough).collect()),
             completions: Vec::new(),

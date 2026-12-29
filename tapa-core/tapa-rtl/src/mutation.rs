@@ -6,13 +6,13 @@
 //! both the structured interface and the raw body text.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::builder::{Expr, ModuleInstance};
 use crate::error::BuilderError;
-use crate::module::identifier;
-use crate::port::{Direction, Port, Width};
+use crate::module::{identifier, SignalSyntax};
+use crate::port::{Direction, Port, Width, Widths};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
@@ -46,7 +46,14 @@ struct Positions {
 /// An append-only view of one module's declarations. Borrowing the module
 /// exclusively prevents renames or removals from invalidating the index.
 pub struct Declarations<'a> {
-    module: &'a mut MutableModule,
+    name: &'a str,
+    widths: Widths<'a>,
+    ports: &'a mut Vec<Port>,
+    signals: &'a mut Vec<Signal>,
+    syntax: &'a mut BTreeMap<Box<str>, Option<SignalSyntax>>,
+    instances: &'a mut Vec<ModuleInstance>,
+    assignments: &'a mut Vec<Assignment>,
+    registers: &'a mut Vec<(Expr, Assignment)>,
     names: HashMap<Box<str>, Positions>,
 }
 
@@ -56,11 +63,6 @@ impl Declarations<'_> {
         self.names
             .get(identifier(name))
             .is_some_and(|p| p.port.is_some())
-    }
-
-    fn entry(&mut self, name: &str) -> (&mut MutableModule, &mut Positions) {
-        let key = identifier(name).into();
-        (self.module, self.names.entry(key).or_default())
     }
 
     /// Add a port, rejecting duplicates.
@@ -74,30 +76,32 @@ impl Declarations<'_> {
     }
 
     fn declare_port(&mut self, port: Port, reuse: bool) -> Result<(), BuilderError> {
-        let (module, position) = self.entry(&port.name);
+        let position = self.names.entry(identifier(&port.name).into()).or_default();
         if port.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
         if !reuse && position.port.is_some() {
             return Err(BuilderError::DuplicatePort(port.name));
         }
+        let widths = &self.widths;
+        let width = port.width.as_ref();
         if let Some(i) = position.signal {
-            let signal = &module.inner.signals[i];
-            if !module.storage_matches(&port, signal).unwrap_or(!reuse) {
-                return Err(module.conflict(signal, &port));
+            let signal = &self.signals[i];
+            if !widths.storage_matches(width, signal).unwrap_or(!reuse) {
+                return Err(conflict(self.name, signal, &port));
             }
         }
         if let Some(i) = position.port {
-            let existing = &module.inner.ports[i];
+            let existing = &self.ports[i];
             if existing.direction != port.direction
-                || module.same_width(existing.width.as_ref(), port.width.as_ref()) != Some(true)
+                || widths.same(existing.width.as_ref(), width) != Some(true)
             {
-                return Err(module.conflict(existing, &port));
+                return Err(conflict(self.name, existing, &port));
             }
             return Ok(());
         }
-        position.port = Some(module.inner.ports.len());
-        module.inner.ports.push(port);
+        position.port = Some(self.ports.len());
+        self.ports.push(port);
         Ok(())
     }
 
@@ -118,41 +122,44 @@ impl Declarations<'_> {
     }
 
     fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
-        let (module, position) = self.entry(&signal.name);
+        let key = identifier(&signal.name);
+        let position = self.names.entry(key.into()).or_default();
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
         if !reuse && position.signal.is_some() {
             return Err(BuilderError::DuplicateSignal(signal.name));
         }
+        let widths = &self.widths;
+        let width = signal.width.as_ref();
         if let Some(i) = position.port {
-            let port = &module.inner.ports[i];
-            if module.storage_matches(port, &signal) == Some(false) {
-                return Err(module.conflict(port, &signal));
+            let port = &self.ports[i];
+            if widths.storage_matches(port.width.as_ref(), &signal) == Some(false) {
+                return Err(conflict(self.name, port, &signal));
             }
         }
         if let Some(index) = position.signal {
-            let existing = &module.inner.signals[index];
+            let existing = &self.signals[index];
             if existing.kind != signal.kind
-                || module.same_width(existing.width.as_ref(), signal.width.as_ref()) == Some(false)
+                || widths.same(existing.width.as_ref(), width) == Some(false)
             {
-                return Err(module.conflict(existing, &signal));
+                return Err(conflict(self.name, existing, &signal));
             }
-            return Ok(&mut module.inner.signals[index]);
+            return Ok(&mut self.signals[index]);
         }
-        module.inner.signal_syntax.remove(identifier(&signal.name));
-        position.signal = Some(module.inner.signals.len());
-        Ok(module.inner.signals.push_mut(signal))
+        self.syntax.remove(key);
+        position.signal = Some(self.signals.len());
+        Ok(self.signals.push_mut(signal))
     }
 
     /// Add a module instance to the body.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
-        self.module.added_instances.push(instance);
+        self.instances.push(instance);
     }
 
     /// Drive a net or part-select continuously.
     pub fn assign(&mut self, lhs: Expr, rhs: Expr) {
-        self.module.assignments.push(Assignment { lhs, rhs });
+        self.assignments.push(Assignment { lhs, rhs });
     }
 
     /// Drive a complete named signal continuously.
@@ -166,7 +173,35 @@ impl Declarations<'_> {
             lhs: Expr::ident(output),
             rhs: value,
         };
-        self.module.registers.push((Expr::ident(clock), assignment));
+        self.registers.push((Expr::ident(clock), assignment));
+    }
+}
+
+impl Widths<'_> {
+    // The emitter folds storage into the port in either declaration order.
+    // An unbounded reg marks storage without imposing a separate range.
+    fn storage_matches(&self, port: Option<&Width>, signal: &Signal) -> Option<bool> {
+        if signal.kind == SignalKind::Reg && signal.width.is_none() {
+            return Some(true);
+        }
+        self.same(port, signal.width.as_ref())
+    }
+
+    // A generated port must match the retained physical declaration.
+    // Internal wires keep an opaque HLS range unless it provably conflicts.
+    fn same(&self, left: Option<&Width>, right: Option<&Width>) -> Option<bool> {
+        if left == right {
+            return Some(true);
+        }
+        Some(self.resolve(left)? == self.resolve(right)?)
+    }
+}
+
+fn conflict(name: &str, existing: &impl ToString, required: &impl ToString) -> BuilderError {
+    BuilderError::ConflictingDeclaration {
+        module: name.to_owned(),
+        existing: existing.to_string(),
+        required: required.to_string(),
     }
 }
 
@@ -199,7 +234,7 @@ impl MutableModule {
 
     /// Index the current declarations once for a batch of ports and wires.
     pub fn declarations(&mut self) -> Declarations<'_> {
-        let VerilogModule { ports, signals, .. } = &self.inner;
+        let (ports, signals) = (&mut self.inner.ports, &mut self.inner.signals);
         let mut names = HashMap::<Box<str>, Positions>::with_capacity(ports.len() + signals.len());
         // Reverse insertion retains the first declaration in each namespace.
         for (i, p) in ports.iter().enumerate().rev() {
@@ -209,35 +244,15 @@ impl MutableModule {
             names.entry(identifier(&s.name).into()).or_default().signal = Some(i);
         }
         Declarations {
-            module: self,
+            name: &self.inner.name,
+            widths: Widths::new(&self.inner.parameters),
+            ports,
+            signals,
+            syntax: &mut self.inner.signal_syntax,
+            instances: &mut self.added_instances,
+            assignments: &mut self.assignments,
+            registers: &mut self.registers,
             names,
-        }
-    }
-
-    // Emission can fold storage into its port in either declaration order.
-    // An unbounded reg marks storage without imposing a separate range.
-    fn storage_matches(&self, port: &Port, signal: &Signal) -> Option<bool> {
-        if signal.kind == SignalKind::Reg && signal.width.is_none() {
-            return Some(true);
-        }
-        self.same_width(port.width.as_ref(), signal.width.as_ref())
-    }
-
-    // A generated port must match the retained physical declaration.
-    // Internal wires keep an opaque HLS range unless it provably conflicts.
-    fn same_width(&self, left: Option<&Width>, right: Option<&Width>) -> Option<bool> {
-        if left == right {
-            return Some(true);
-        }
-        let widths = crate::port::Widths::new(&self.inner.parameters);
-        Some(widths.resolve(left)? == widths.resolve(right)?)
-    }
-
-    fn conflict(&self, existing: &impl ToString, required: &impl ToString) -> BuilderError {
-        BuilderError::ConflictingDeclaration {
-            module: self.inner.name.clone(),
-            existing: existing.to_string(),
-            required: required.to_string(),
         }
     }
 

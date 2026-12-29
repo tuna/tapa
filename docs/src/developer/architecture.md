@@ -629,9 +629,10 @@ can use 17. A bare `signed` parameter that inherits the width of a named
 operand can change its sign. The reader leaves that default unresolved.
 
 `Width::as_str` gives all packed ranges in declaration order. Reuse one
-`tapa_rtl::port::Widths` per module. Its first named bound resolves the
-parameter defaults. Literal ranges need no table. The compiler and
-simulators use `tapa_protocol::verilog::packed_width` to multiply the
+`tapa_rtl::port::Widths` per module. It resolves parameter defaults once
+in declaration order. Each batch of edits borrows the current parameters
+and shares their values across all port and wire checks. The compiler
+and simulators use `tapa_protocol::verilog::packed_width` to multiply the
 ranges of bit vectors. The compiler keeps an integer atom, typedef or
 aggregate as an opaque type. Neither a member range nor a range inside
 `$bits` in an initializer can establish the width of a pin. Alias pins

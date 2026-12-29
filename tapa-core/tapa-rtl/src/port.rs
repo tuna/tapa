@@ -64,45 +64,27 @@ impl Width {
     }
 }
 
-/// Resolve packed widths against the defaults of one module. Literal
-/// ranges require no table. Named bounds share one pass over declarations.
-pub struct Widths<'a> {
-    parameters: &'a [Parameter],
-    values: std::cell::OnceCell<std::collections::HashMap<&'a str, u32>>,
-}
+/// Resolve packed widths against the defaults of one module.
+pub struct Widths<'a>(std::collections::HashMap<&'a str, u32>);
 
 impl<'a> Widths<'a> {
     #[must_use]
     pub fn new(parameters: &'a [Parameter]) -> Self {
-        Self {
-            parameters,
-            values: std::cell::OnceCell::new(),
+        let mut values = std::collections::HashMap::with_capacity(parameters.len());
+        for p in parameters {
+            if let Some(value) = parameter_value(p.data_type.as_str(), p.default.as_str(), |key| {
+                values.get(key).copied()
+            }) {
+                values.insert(identifier(&p.name), value);
+            }
         }
-    }
-
-    fn parameter(&self, name: &str) -> Option<u32> {
-        self.values
-            .get_or_init(|| {
-                let mut values = std::collections::HashMap::with_capacity(self.parameters.len());
-                for p in self.parameters {
-                    if let Some(value) =
-                        parameter_value(p.data_type.as_str(), p.default.as_str(), |key| {
-                            values.get(key).copied()
-                        })
-                    {
-                        values.insert(identifier(&p.name), value);
-                    }
-                }
-                values
-            })
-            .get(name)
-            .copied()
+        Self(values)
     }
 
     // A span of 2^32 is distinct from a symbolic range during mutation.
     pub(crate) fn resolve(&self, width: Option<&Width>) -> Option<u64> {
         let ranges = width.map_or("", Width::as_str);
-        packed_width(declaration_words(ranges), |name| self.parameter(name))
+        packed_width(declaration_words(ranges), |name| self.0.get(name).copied())
     }
 
     /// Reject unknown storage, truncation, sign changes and spans beyond u32.

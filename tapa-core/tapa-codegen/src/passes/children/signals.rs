@@ -70,7 +70,7 @@ pub fn connect(
         for drained in crate::passes::rings::drained_signals(&wires.rings) {
             local.forward(Port::new(drained, Direction::Input, None))?;
         }
-        GlobalController::Local.instantiate(&mut local.fsm, &local.completions, &wires.rings)?;
+        GlobalController::Local.instantiate(local.fsm, &local.completions, &wires.rings)?;
         if let Some(parent) = parent {
             parent.add_instance(local.instance);
         }

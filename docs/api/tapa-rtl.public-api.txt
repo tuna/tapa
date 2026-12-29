@@ -566,16 +566,16 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::port::Width where T: core::clon
 pub unsafe fn tapa_rtl::port::Width::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::port::Width
 pub fn tapa_rtl::port::Width::from(T) -> T
-pub struct tapa_rtl::port::Widths<'a>
+pub struct tapa_rtl::port::Widths<'a>(_)
 impl<'a> tapa_rtl::port::Widths<'a>
 pub fn tapa_rtl::port::Widths<'a>::bits(&self, &tapa_rtl::port::Port) -> core::option::Option<u32>
 pub fn tapa_rtl::port::Widths<'a>::new(&'a [tapa_rtl::param::Parameter]) -> Self
-impl<'a> !core::marker::Freeze for tapa_rtl::port::Widths<'a>
+impl<'a> core::marker::Freeze for tapa_rtl::port::Widths<'a>
 impl<'a> core::marker::Send for tapa_rtl::port::Widths<'a>
-impl<'a> !core::marker::Sync for tapa_rtl::port::Widths<'a>
+impl<'a> core::marker::Sync for tapa_rtl::port::Widths<'a>
 impl<'a> core::marker::Unpin for tapa_rtl::port::Widths<'a>
 impl<'a> core::marker::UnsafeUnpin for tapa_rtl::port::Widths<'a>
-impl<'a> !core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Widths<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::port::Widths<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for tapa_rtl::port::Widths<'a>
 impl<T, U> core::convert::Into<U> for tapa_rtl::port::Widths<'a> where U: core::convert::From<T>
 pub fn tapa_rtl::port::Widths<'a>::into(self) -> U
