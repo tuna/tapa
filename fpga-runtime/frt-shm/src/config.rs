@@ -71,9 +71,14 @@ impl<'a> StreamRoles<'a> {
     }
 
     /// A name can change between setup and simulation. Check the mapped file.
-    pub fn open(&mut self, name: &'a str, entry: &StreamEntry) -> io::Result<SharedMemoryQueue> {
-        let (segment, file) = MmapSegment::open_file(&entry.path)?;
-        self.check(name, entry.dir, &file.metadata()?)?;
+    pub fn open(
+        &mut self,
+        name: &'a str,
+        dir: StreamDir,
+        path: &str,
+    ) -> io::Result<SharedMemoryQueue> {
+        let (segment, file) = MmapSegment::open_file(path)?;
+        self.check(name, dir, &file.metadata()?)?;
         SharedMemoryQueue::from_segment(segment)
     }
 }

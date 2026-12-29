@@ -83,6 +83,13 @@ fn replay_validates_queues_before_recording() {
     }
     let error = device.exec().expect_err("short slot");
     assert!(error.to_string().contains("too narrow"), "{error}");
+
+    // The output records software expectations, so both workers read.
+    device
+        .set_stream_arg(1, &output.path().to_string_lossy())
+        .expect("alias input");
+    let error = device.exec().expect_err("two replay readers");
+    assert!(error.to_string().contains("readers"), "{error}");
     assert!(output.is_full());
 }
 

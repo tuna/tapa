@@ -39,6 +39,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use frt_shm::config::{StreamDir, StreamRoles};
 use frt_shm::SharedMemoryQueue;
 use nix::fcntl::{fcntl, OFlag, F_GETFL, F_SETFL};
 use nix::sys::signal::{SigSet, Signal};
@@ -158,20 +159,31 @@ impl AieSimDevice {
         })
     }
 
-    fn queue(&self, plio: &Plio) -> Result<SharedMemoryQueue> {
-        let path = self.streams.get(&plio.index).ok_or_else(|| {
-            FrtError::AieSim(format!("the stream `{}` was never bound", plio.name))
-        })?;
-        let queue = SharedMemoryQueue::open(path)?;
-        if queue.width() <= eot_offset(plio) {
-            return Err(FrtError::AieSim(format!(
-                "the host stream `{}` has {}-byte slots, too narrow for {}-word elements",
-                plio.name,
-                queue.width(),
-                plio.element_words
-            )));
+    fn queues(&self) -> Result<Vec<SharedMemoryQueue>> {
+        let mut roles = StreamRoles::default();
+        let mut queues = Vec::with_capacity(self.manifest.plios.len() + self.manifest.gmios.len());
+        for (plio, _) in self.streams() {
+            let path = self.streams.get(&plio.index).ok_or_else(|| {
+                FrtError::AieSim(format!("the stream `{}` was never bound", plio.name))
+            })?;
+            // Replay reads both the inputs and the expected outputs.
+            let dir = if plio.input || self.manifest.simulator == AieSimulation::Replay {
+                StreamDir::In
+            } else {
+                StreamDir::Out
+            };
+            let queue = roles.open(&plio.name, dir, path)?;
+            if queue.width() <= eot_offset(plio) {
+                return Err(FrtError::AieSim(format!(
+                    "the host stream `{}` has {}-byte slots, too narrow for {}-word elements",
+                    plio.name,
+                    queue.width(),
+                    plio.element_words
+                )));
+            }
+            queues.push(queue);
         }
-        Ok(queue)
+        Ok(queues)
     }
 
     /// A fresh run directory beside the package's graph, holding the
@@ -443,10 +455,7 @@ impl Device for AieSimDevice {
         }
         // Validate the complete launch before a worker can consume any queue.
         let dir = self.run_dir()?;
-        let queues = self
-            .streams()
-            .map(|(port, _)| self.queue(port))
-            .collect::<Result<Vec<_>>>()?;
+        let queues = self.queues()?;
         self.state = match self.manifest.simulator {
             AieSimulation::Live => State::Running(self.start_live(dir, queues)?),
             AieSimulation::Replay => {

@@ -1696,6 +1696,10 @@ remain available for logging. Hybrid execution uses one outermost
 `tapa::task` for recording and execution. Its destructor joins scheduled
 work before the synchronous call releases the replay queues and device.
 
+FRT checks queue ownership before starting any AI Engine relay or recorder.
+A live input and output can share a queue. Replay reads every port,
+including the expected outputs, so each recorder needs its own queue.
+
 #### Hybrid PLIO transfers
 
 Hybrid cosimulation visits the host plan once to mark the AI Engine
