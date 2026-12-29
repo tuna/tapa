@@ -11,7 +11,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Tooling/Syntax/Tokens.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace tapa::cc {
@@ -78,7 +78,10 @@ class ExpansionSplice {
  public:
   ExpansionSplice(const clang::SourceManager& sm,
                   clang::CharSourceRange invocation,
-                  llvm::ArrayRef<clang::syntax::Token> tokens);
+                  llvm::ArrayRef<clang::syntax::Token> tokens)
+      : invocation_(invocation),
+        tokens_{tokens, sm},
+        replaced_(tokens.size()) {}
 
   const clang::CharSourceRange& invocation() const { return invocation_; }
   bool has_edits() const { return edited_; }
@@ -100,9 +103,13 @@ class ExpansionSplice {
  private:
   clang::CharSourceRange invocation_;
   TokenView tokens_;
-  std::vector<std::string> slots_;
-  std::map<size_t, std::string> pragmas_;
-  llvm::SmallVector<bool, 8> replaced_;
+  // Most expansions need only a few edits, even for a large body.
+  struct Slot {
+    std::string pragmas;
+    std::string piece;
+  };
+  std::map<size_t, Slot> slots_;
+  llvm::BitVector replaced_;
   bool edited_ = false;
 };
 

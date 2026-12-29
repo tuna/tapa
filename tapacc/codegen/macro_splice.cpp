@@ -2,19 +2,10 @@
 
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/iterator_range.h"
 
 namespace tapa::cc {
 
 // ── One invocation's splice ───────────────────────────────────────────────
-
-ExpansionSplice::ExpansionSplice(const clang::SourceManager& sm,
-                                 clang::CharSourceRange invocation,
-                                 llvm::ArrayRef<clang::syntax::Token> tokens)
-    : invocation_(invocation),
-      tokens_{tokens, sm},
-      slots_(tokens.size() + 1),
-      replaced_(tokens.size(), false) {}
 
 // The gap before the first token at or after loc, or the trailing gap.
 size_t TokenView::SlotAt(clang::SourceLocation loc) const {
@@ -48,13 +39,12 @@ bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
     return false;
   }
   // A failed replacement must leave every previously free slot intact.
-  auto covered = llvm::MutableArrayRef(replaced_).slice(*first, *end - *first);
-  if (llvm::is_contained(covered, true)) {
+  if (replaced_.find_first_in(*first, *end) >= 0) {
     *why = "it overlaps another replacement of the same invocation";
     return false;
   }
-  llvm::fill(covered, true);
-  auto& piece = slots_[*first];
+  replaced_.set(*first, *end);
+  auto& piece = slots_[*first].piece;
   if (!piece.empty() && piece.back() != '\n') piece += ' ';
   piece += text;
   edited_ = true;
@@ -68,18 +58,20 @@ void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
     if (c == '"' || c == '\\') literal += '\\';
     literal += c;
   }
-  pragmas_[tokens_.SlotAt(loc)] += "_Pragma(\"" + literal + "\") ";
+  slots_[tokens_.SlotAt(loc)].pragmas += "_Pragma(\"" + literal + "\") ";
 }
 
 std::string ExpansionSplice::Render() const {
   std::string out;
-  auto pragma = pragmas_.begin();
-  for (const auto& [i, piece] : llvm::enumerate(slots_)) {
-    if (pragma != pragmas_.end() && pragma->first == i)
-      out += (pragma++)->second;
-    out += piece;
-    if (!piece.empty() && piece.back() != ' ' && piece.back() != '\n')
-      out += ' ';
+  auto slot = slots_.begin();
+  for (size_t i = 0; i <= tokens_.size(); ++i) {
+    if (slot != slots_.end() && slot->first == i) {
+      const auto& [pragmas, piece] = (slot++)->second;
+      out += pragmas;
+      out += piece;
+      if (!piece.empty() && piece.back() != ' ' && piece.back() != '\n')
+        out += ' ';
+    }
     if (i == tokens_.size() || replaced_[i]) continue;
     out += tokens_[i].text(tokens_.sm);
     out += ' ';
