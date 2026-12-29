@@ -313,17 +313,23 @@ class ProgramBuilder {
     bool Closed(const Endpoint& producer) const;
 
    private:
-    struct Parameters;
-    // A formal uses the same position and optional lane as a task endpoint.
-    using Selection = std::pair<Parameters*, PortIndex>;
-    struct Parameters {
-      std::vector<std::vector<Selection>> callers;
-      std::set<PortIndex> closed;
+    // A slot is a linked parameter or one use of a stream-valued result.
+    // PortIndex here selects a slot and an optional lane within it.
+    using Parameters = std::vector<unsigned>;
+    struct Input {
+      PortIndex source;
+      std::optional<unsigned> result;
     };
+    struct Slot {
+      bool local;
+      std::vector<Input> inputs;
+    };
+    std::vector<Slot> slots_;
     std::map<std::string, Parameters> symbols_;
     std::deque<Parameters> locals_;
     std::map<const TaskModel*, Parameters*> leaves_;
-    std::vector<Selection> pending_;
+    std::vector<PortIndex> returns_, closes_;
+    std::set<PortIndex> closed_;
   };
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;

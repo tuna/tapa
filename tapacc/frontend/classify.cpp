@@ -54,7 +54,8 @@ llvm::StringRef StdName(const clang::NamedDecl* decl) {
 
 // A reference or its address can come from the same selected operand.
 const clang::Expr* SelectedOperand(const clang::Expr* expr,
-                                   const clang::ASTContext& ctx) {
+                                   const clang::ASTContext& ctx,
+                                   bool receiver = false) {
   if (const auto* list = llvm::dyn_cast<clang::InitListExpr>(expr);
       list && list->getNumInits() == 1)
     return list->getInit(0);
@@ -64,7 +65,7 @@ const clang::Expr* SelectedOperand(const clang::Expr* expr,
   }
   if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(expr);
       op && op->getOpcode() == clang::BO_Comma &&
-      !op->getLHS()->HasSideEffects(ctx))
+      (receiver || !op->getLHS()->HasSideEffects(ctx)))
     return op->getRHS();
   return nullptr;
 }
@@ -157,52 +158,67 @@ const clang::Expr* Referent(const clang::Expr* expr,
 }
 
 std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
-                                          const clang::ASTContext* ctx) {
+                                          const clang::ASTContext* ctx,
+                                          bool receiver) {
   if (!expr) return std::nullopt;
-  // A copied handle still refers to the same queue, including a copy
-  // before a subscript. A copied array has its own invocation cursor.
-  const auto object = [ctx](const clang::Expr* arg) {
-    bool temporary = false;
-    while (true) {
-      arg = arg->IgnoreParenImpCasts();
-      if (!ctx) break;
-      arg = Referent(arg, *ctx);
-      temporary |= arg->isPRValue();
-      if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(arg);
-          copy && copy->getConstructor()->isCopyOrMoveConstructor())
-        arg = copy->getArg(0);
-      else if (const auto* selected = SelectedOperand(arg, *ctx))
-        arg = selected;
-      else
-        break;
+  // A copied handle still refers to the same queue. A copied array has
+  // its own invocation cursor, which a fixed subscript bypasses.
+  bool copied = false;
+  const clang::Expr* subscript = nullptr;
+  while (true) {
+    expr = expr->IgnoreParenImpCasts();
+    if (ctx) {
+      expr = Referent(expr, *ctx);
+      copied |= expr->isPRValue();
+      if (const auto* copy = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
+          copy && copy->getConstructor()->isCopyOrMoveConstructor()) {
+        expr = copy->getArg(0);
+        continue;
+      }
+      if (const auto* selected = SelectedOperand(expr, *ctx, receiver)) {
+        expr = selected;
+        continue;
+      }
     }
-    const auto kind = arg->getType().isNull()
-                          ? TapaKind::kNotTapa
-                          : ClassifyTapaType(arg->getType());
-    return NamedSource{arg, kind, temporary && IsChannelArray(kind)};
-  };
-  const auto source = object(expr);
-  if (source.Declaration()) return source;
-  if (const auto* op =
-          llvm::dyn_cast<clang::CXXOperatorCallExpr>(source.object);
-      op && op->getOperator() == clang::OO_Subscript && op->getNumArgs() == 2) {
-    const auto array = object(op->getArg(0));
-    if (IsChannelArray(array.kind))
-      return NamedSource{array.object, array.kind, false, op->getArg(1)};
+    // The receiver of close() can come from a write. An invocation
+    // must never discard a side effect to recover a binding.
+    const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
+    if (!call) break;
+    const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+    const auto* method =
+        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
+    if (!method || !method->isImplicitObjectMemberFunction() ||
+        (!receiver && member) || call->getNumArgs() != (member ? 1u : 2u))
+      break;
+    const auto op = method->getOverloadedOperator();
+    const auto type = method->getFunctionObjectParameterType();
+    if (op == clang::OO_Subscript && IsChannelArray(ClassifyTapaType(type)))
+      subscript = call->getArg(member ? 0 : 1);
+    else if (!receiver || op != clang::OO_LessLess ||
+             ClassifyTapaType(type) != TapaKind::kOStream)
+      break;
+    expr = member ? member->getImplicitObjectArgument() : call->getArg(0);
   }
+  const auto kind = expr->getType().isNull()
+                        ? TapaKind::kNotTapa
+                        : ClassifyTapaType(expr->getType());
   // An unrecognized handle initializer must not create a second queue.
-  if (ctx &&
-      !llvm::isa<clang::CXXConstructExpr, clang::InitListExpr>(source.object))
-    return source;
-  return std::nullopt;
+  if (!subscript &&
+      (ctx ? llvm::isa<clang::CXXConstructExpr, clang::InitListExpr>(expr)
+           : !llvm::isa<clang::DeclRefExpr>(expr)))
+    return std::nullopt;
+  return NamedSource{expr, kind, copied && !subscript && IsChannelArray(kind),
+                     subscript};
 }
 
-std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
-                                  const clang::Expr* subscript) {
-  if (!decl) return std::nullopt;
-  const auto index = subscript->getIntegerConstantExpr(decl->getASTContext());
-  if (index && !index->isNegative() && index->getActiveBits() <= 32 &&
-      index->getZExtValue() < ArraySize(decl))
+std::optional<uint32_t> FixedLane(const clang::Expr* array,
+                                  const clang::Expr* subscript,
+                                  const clang::ASTContext& ctx) {
+  const auto count = IntTemplateArg(array->getType(), 1).value_or(0);
+  const auto index = subscript->getIntegerConstantExpr(ctx);
+  if (count > 0 && count <= UINT32_MAX && index && !index->isNegative() &&
+      index->getActiveBits() <= 32 &&
+      index->getZExtValue() < static_cast<uint64_t>(count))
     return static_cast<uint32_t>(index->getZExtValue());
   return std::nullopt;
 }

@@ -163,9 +163,14 @@ before releasing it.
 
 A PL task must not call `close()` or `try_close()` on a stream that feeds an
 AI Engine task. The AI Engine would read the end-of-transmission token as
-data. `tapa analyze` follows the lane through helper arguments and local
-aliases. Use references in PL leaves because HLS streams cannot be
-copied. After `tapa::ostream<float>& alias{out}`, `alias.close()`,
+data. `tapa analyze` follows each lane through local aliases, helper
+arguments and returned parameters. If a helper `view` returns its input
+by reference, `view(out).close()` closes `out` even when another call to
+`view` uses a different stream. A directly called lambda can also return a
+captured stream.
+
+Use references in PL leaves because HLS streams cannot be copied.
+After `tapa::ostream<float>& alias{out}`, `alias.close()`,
 `std::move(out).close()` and `(out << value).close()` all close the same
 lane as `out.close()`. In `(a << value, b).close()`, the write goes to `a`
 and the close applies to `b`.
@@ -174,7 +179,7 @@ For `auto&& selected = choose ? a : b`, the check follows the selected
 handle when `choose` is a compile-time constant. Otherwise it
 checks both arms independently, just as a runtime index can select any
 lane of an array. The check does not correlate runtime tests or reliably
-follow later assignments, pointers or handles returned by helpers.
+follow later assignments, pointers, object fields or indirect calls.
 
 A stream cycle, such as a ring of tasks or a round trip through the PL,
 can deadlock if the AI Engine compiler moves a read ahead of an earlier

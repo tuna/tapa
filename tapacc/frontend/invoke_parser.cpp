@@ -187,8 +187,8 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     const auto* decl = source->Declaration();
     if (source->subscript) {
       if (source->kind == TapaKind::kMmaps) return &kIndexedMmap;
-      const auto lane = FixedLane(decl, source->subscript);
-      if (!lane || binding.indexed) return &kBadIndex;
+      const auto lane = FixedLane(source->object, source->subscript, ctx);
+      if (!decl || !lane || binding.indexed) return &kBadIndex;
       binding.indexed = true;
       binding.first = *lane;
     }

@@ -103,8 +103,9 @@ struct NamedSource {
     return ref ? ref->getDecl() : nullptr;
   }
 };
-std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
-                                  const clang::Expr* subscript);
+std::optional<uint32_t> FixedLane(const clang::Expr* array,
+                                  const clang::Expr* subscript,
+                                  const clang::ASTContext& ctx);
 // Binding a channel or host override can require calls and construction.
 bool IsBindingOperation(const clang::Expr* expr, const clang::ASTContext& ctx);
 // Sequences and stream references follow the same C++ forwarding forms.
@@ -113,7 +114,8 @@ const clang::Expr* Referent(const clang::Expr* expr,
 // Pass the context to follow stream copies and selections in arguments,
 // initializers and closes. Other arguments use direct names or constants.
 std::optional<NamedSource> GetNamedSource(
-    const clang::Expr* expr, const clang::ASTContext* ctx = nullptr);
+    const clang::Expr* expr, const clang::ASTContext* ctx = nullptr,
+    bool receiver = false);
 
 // --- category predicates (enum checks, no strings) ---
 

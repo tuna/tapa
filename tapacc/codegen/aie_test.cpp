@@ -1085,15 +1085,17 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
 TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
   const std::string declarations = R"cpp(
     using Out = tapa::ostream<int>;
+    Out& Receiver(Out&);
     template <int>
     void Finish(Out&);
     extern template void Finish<0>(Out&);
     extern template void Finish<1>(Out&);
   )cpp";
   const std::string helpers = declarations + R"cpp(
-    static void Local(Out& out) {
-      out.close();
+    Out& Receiver(Out& out) {
+      return out;
     }
+    static void Local(Out& out) { out.close(); }
     template <int N>
     void Finish(Out& result) {
       if constexpr (N) Local(result);
@@ -1104,8 +1106,11 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
   const std::string design = declarations + R"cpp(
     static void Local(Out&) {}
     void Load(Out& out) {
+      tapa::stream<int> spare;
+      Receiver(spare).close();
       Local(out);
-      Finish<SELECTED>(out);
+      auto get = [&out]() -> Out& { return Receiver(out); };
+      Finish<SELECTED>(get());
     }
     [[tapa::target("aie")]] void Read(tapa::istream<int>& in) { in.read(); }
     void Top() {
@@ -1130,7 +1135,9 @@ TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
 
 TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   const std::string code = R"cpp(
-    void Finish(tapa::ostreams<int, 2>& pair, int i) {
+    using Pair = tapa::ostreams<int, 2>;
+    Pair& Forward(Pair& pair) { return pair; }
+    void Finish(Pair& pair, int i) {
       if constexpr (auto&& out = RECEIVER; true) {
         (out << 1).operator<<(2).close();
       } else {
@@ -1149,8 +1156,8 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
     }
   )cpp";
   for (const std::string receiver :
-       {"pair[LANE]", "pair.operator[](LANE)", "(pair[0] << 3, pair[LANE])",
-        "(pair[1] << 3, pair)[LANE]",
+       {"pair[LANE]", "Forward(pair)[LANE]", "pair.operator[](LANE)",
+        "(pair[0] << 3, pair[LANE])", "(pair[1] << 3, pair)[LANE]",
         "static_cast<tapa::ostreams<int, 2>&>(pair)[LANE]",
         "true ? pair[LANE] : pair[1]", "i == 0 ? pair[0] : pair[LANE]",
         "(i ? tapa::ostreams<int, 2>{pair} : pair)[LANE]"}) {
