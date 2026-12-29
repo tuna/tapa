@@ -412,25 +412,37 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     Ports PortsOf(const clang::Expr* expr,
                   const clang::Expr* subscript = nullptr) const {
       auto source = GetNamedSource(expr, &ctx);
-      // A write returns its receiver. Follow both forms of operator<<
-      // here only. An invoke argument cannot discard the write itself.
-      while (source && source->kind == TapaKind::kOStream) {
+      // A close follows the result of a comma or write. An invoke
+      // argument must not discard the operation that produced the handle.
+      while (source && IsStream(source->kind)) {
+        if (source->subscript) subscript = source->subscript;
+        if (const auto* comma =
+                llvm::dyn_cast<clang::BinaryOperator>(source->object);
+            comma && comma->getOpcode() == clang::BO_Comma) {
+          source = GetNamedSource(comma->getRHS(), &ctx);
+          continue;
+        }
         const auto* call = llvm::dyn_cast<clang::CallExpr>(source->object);
         if (!call) break;
         const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
             call->getDirectCallee());
-        if (!method || method->getOverloadedOperator() != clang::OO_LessLess ||
-            ClassifyTapaType(method->getFunctionObjectParameterType()) !=
-                TapaKind::kOStream)
-          break;
+        if (!method || !method->isImplicitObjectMemberFunction()) break;
         const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+        const auto op = method->getOverloadedOperator();
+        const auto owner =
+            ClassifyTapaType(method->getFunctionObjectParameterType());
+        if (op == clang::OO_Subscript && member && member->getNumArgs() == 1 &&
+            IsChannelArray(owner)) {
+          subscript = member->getArg(0);
+        } else if (op != clang::OO_LessLess || owner != TapaKind::kOStream) {
+          break;
+        }
         source = GetNamedSource(
             member ? member->getImplicitObjectArgument() : call->getArg(0),
             &ctx);
       }
       if (!source) return {};
       const auto* decl = source->Declaration();
-      if (source->subscript) subscript = source->subscript;
       if (const auto* choice =
               llvm::dyn_cast<clang::ConditionalOperator>(source->object)) {
         auto ports = PortsOf(choice->getTrueExpr(), subscript);

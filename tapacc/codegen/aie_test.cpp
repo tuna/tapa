@@ -1058,7 +1058,9 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
     }
   )cpp";
   for (const std::string receiver :
-       {"pair[LANE]", "static_cast<tapa::ostreams<int, 2>&>(pair)[LANE]",
+       {"pair[LANE]", "pair.operator[](LANE)", "(pair[0] << 3, pair[LANE])",
+        "(pair[1] << 3, pair)[LANE]",
+        "static_cast<tapa::ostreams<int, 2>&>(pair)[LANE]",
         "true ? pair[LANE] : pair[1]", "i == 0 ? pair[0] : pair[LANE]",
         "(i ? tapa::ostreams<int, 2>{pair} : pair)[LANE]"}) {
     for (const std::string lane : {"0", "1", "i"}) {

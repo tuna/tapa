@@ -154,7 +154,8 @@ data. `tapa analyze` follows the lane through helper arguments and local
 aliases. Use references in PL leaves because HLS streams cannot be
 copied. After `tapa::ostream<float>& alias{out}`, `alias.close()`,
 `std::move(out).close()` and `(out << value).close()` all close the same
-lane as `out.close()`.
+lane as `out.close()`. In `(a << value, b).close()`, the write goes to `a`
+and the close applies to `b`.
 
 For `auto&& selected = choose ? a : b`, the check follows the selected
 handle when `choose` is a compile-time constant. Otherwise it
