@@ -49,9 +49,8 @@ impl ChoiceRow {
         let mut selected = 0;
         let mut chosen = 0;
         for (position, var) in self.vars().enumerate() {
-            let &value = solution
-                .values
-                .get(&var)
+            let value = solution
+                .value(var)
                 .ok_or(OneOfKError::MissingVariable(var, position))?;
             if binary(value).ok_or(OneOfKError::NonBinary(var, position, value))? {
                 chosen = position;
@@ -104,15 +103,14 @@ mod tests {
 
         let mut model = LpModel::new();
         let row = ChoiceRow::add(&mut model, "chooser", ["c_0", "c_1", "c_2"]);
-        let solution =
-            |values: [f64; 3]| fixtures::solution(LpStatus::Optimal, 0.0, row.vars().zip(values));
+        let solution = |values: [f64; 3]| fixtures::solution(LpStatus::Optimal, 0.0, values);
         assert_eq!(row.read(&solution([1e-9, 1.0 - 1e-9, 0.0])), Ok(1));
         for (position, var) in row.vars().enumerate() {
             let mut invalid = solution([0.0, 1.0, 0.0]);
-            invalid.values.remove(&var);
+            invalid.values[var.0 as usize] = None;
             assert_eq!(row.read(&invalid), Err(MissingVariable(var, position)));
             let value = 0.5;
-            invalid.values.insert(var, value);
+            invalid.values[var.0 as usize] = Some(value);
             assert_eq!(row.read(&invalid), Err(NonBinary(var, position, value)));
         }
         for (values, selected) in [([0.0; 3], 0), ([1.0, 1.0, 0.0], 2), ([1.0; 3], 3)] {

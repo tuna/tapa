@@ -127,10 +127,13 @@ mod tests {
     fn refine_keeps_the_primary_when_the_refinement_finds_nothing() {
         let (mut model, rows) = tiny_model();
         let solver = Answer::Empty(LpStatus::Infeasible);
-        let primary = solution(LpStatus::Feasible, 1.0, [(rows[0].var(0), 1.0)]);
+        let primary = solution(LpStatus::Feasible, 1.0, [1.0]);
         let refined = refine(&mut model, &solver, &SolveOpts::default(), primary, &rows)
             .expect("scripted solve succeeds");
         assert_eq!(refined.status, LpStatus::Feasible);
-        assert_eq!(refined.value(rows[0].var(0)).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(
+            refined.value(rows[0].var(0)).unwrap().to_bits(),
+            1.0_f64.to_bits()
+        );
     }
 }

@@ -1,7 +1,6 @@
 //! The [`Solver`] abstraction: turn an [`LpModel`]
 //! into an [`LpSolution`]. Backends (CBC first) implement it.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::solver::model::{Comparison, LinExpr, LpModel, LpVar, VarKind};
@@ -48,21 +47,17 @@ impl LpStatus {
 pub struct LpSolution {
     pub status: LpStatus,
     pub objective: f64,
-    /// Value of every model variable in a usable solution.
-    pub values: HashMap<LpVar, f64>,
+    /// Value by model column, where xN is at index N. Usable solutions
+    /// must supply every column, including zeros.
+    pub values: Vec<Option<f64>>,
 }
 
 impl LpSolution {
-    /// The value of `var`.
-    ///
-    /// Solver backends must return every model variable for a usable solution.
-    /// Missing values are a malformed solver result, never an implicit zero.
+    /// The value of `var`, if supplied. A usable incumbent must report
+    /// every column. An omitted value differs from an explicit zero.
     #[must_use]
-    pub fn value(&self, var: LpVar) -> f64 {
-        *self
-            .values
-            .get(&var)
-            .unwrap_or_else(|| panic!("solver result omitted variable x{}", var.0))
+    pub fn value(&self, var: LpVar) -> Option<f64> {
+        *self.values.get(var.0 as usize)?
     }
 
     /// Whether a usable solution was found.
@@ -74,9 +69,9 @@ impl LpSolution {
     /// Verify the incumbent and return the model cost of its assignment.
     /// Each backend checks its reported cost against this value.
     pub(crate) fn checked_objective(&mut self, model: &LpModel) -> Result<f64, SolverError> {
-        let values = self.normalized_values(model)?;
+        self.normalize(model)?;
         for constraint in &model.constraints {
-            let (lhs, activity) = evaluate(&values, &constraint.expr)?;
+            let (lhs, activity) = self.evaluate(&constraint.expr)?;
             // A relative allowance on a hard budget would admit a whole
             // extra wire or resource on a sufficiently large design.
             let tolerance = if model.has_continuous(&constraint.expr) {
@@ -96,12 +91,11 @@ impl LpSolution {
             }
         }
 
-        evaluate(&values, &model.objective).map(|(value, _)| value)
+        self.evaluate(&model.objective).map(|(value, _)| value)
     }
 
-    /// Verify and normalize each column once. Index the resulting values
-    /// by model order for every constraint and objective term.
-    fn normalized_values(&mut self, model: &LpModel) -> Result<Vec<f64>, SolverError> {
+    /// Normalize columns in place, in model order.
+    fn normalize(&mut self, model: &LpModel) -> Result<(), SolverError> {
         if self.values.len() != model.num_vars() {
             return Err(SolverError::InvalidSolution(format!(
                 "the incumbent contains {} values for a {}-variable model",
@@ -110,10 +104,10 @@ impl LpSolution {
             )));
         }
 
-        let mut values = Vec::with_capacity(model.num_vars());
-        for (index, (kind, lower, upper)) in model.domains().enumerate() {
-            let var = LpVar::at(index);
-            let value = self.values.get_mut(&var).ok_or_else(|| {
+        for (index, ((kind, lower, upper), value)) in
+            model.domains().zip(&mut self.values).enumerate()
+        {
+            let value = value.as_mut().ok_or_else(|| {
                 SolverError::InvalidSolution(format!("the incumbent omitted variable x{index}"))
             })?;
             if !value.is_finite() {
@@ -137,31 +131,30 @@ impl LpSolution {
                     )));
                 }
             }
-            values.push(*value);
         }
-        Ok(values)
+        Ok(())
     }
-}
 
-// A small residual can come from cancellation of large terms. Accumulate
-// absolute activity alongside the sum so each variable is read only once.
-fn evaluate(values: &[f64], expression: &LinExpr) -> Result<(f64, f64), SolverError> {
-    let mut value = expression.constant;
-    let mut activity = value.abs();
-    for (coefficient, var) in &expression.terms {
-        let variable = values.get(var.0 as usize).ok_or_else(|| {
-            SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
-        })?;
-        let term = coefficient * variable;
-        value += term;
-        activity += term.abs();
+    // A small residual can come from cancellation of large terms. Accumulate
+    // absolute activity alongside the sum so each variable is read only once.
+    fn evaluate(&self, expression: &LinExpr) -> Result<(f64, f64), SolverError> {
+        let mut value = expression.constant;
+        let mut activity = value.abs();
+        for (coefficient, var) in &expression.terms {
+            let variable = self.value(*var).ok_or_else(|| {
+                SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
+            })?;
+            let term = coefficient * variable;
+            value += term;
+            activity += term.abs();
+        }
+        if !value.is_finite() || !activity.is_finite() {
+            return Err(SolverError::InvalidSolution(
+                "evaluating the incumbent produced a non-finite value".to_string(),
+            ));
+        }
+        Ok((value, activity))
     }
-    if !value.is_finite() || !activity.is_finite() {
-        return Err(SolverError::InvalidSolution(
-            "evaluating the incumbent produced a non-finite value".to_string(),
-        ));
-    }
-    Ok((value, activity))
 }
 
 pub(super) fn scaled_tolerance(values: impl IntoIterator<Item = f64>) -> f64 {
@@ -278,11 +271,7 @@ mod tests {
             Comparison::Le,
             0.0,
         );
-        let incumbent = solution(
-            LpStatus::Optimal,
-            reported_max,
-            [(max_crossings, reported_max), (path, 1.0)],
-        );
+        let incumbent = solution(LpStatus::Optimal, reported_max, [reported_max, 1.0]);
         (model, incumbent)
     }
 
@@ -317,11 +306,11 @@ mod tests {
 
     #[test]
     fn incumbent_validation_fails_closed() {
-        let (model, x) = binary_model();
+        let (model, _) = binary_model();
         for mut invalid in [
             solution(LpStatus::Optimal, 0.0, []),
-            solution(LpStatus::Feasible, 0.5, [(x, 0.5)]),
-            solution(LpStatus::Optimal, 0.0, [(x, 0.0)]),
+            solution(LpStatus::Feasible, 0.5, [0.5]),
+            solution(LpStatus::Optimal, 0.0, [0.0]),
         ] {
             assert!(
                 matches!(
@@ -335,8 +324,8 @@ mod tests {
 
     #[test]
     fn incumbent_validation_accepts_verified_early_solution() {
-        let (model, x) = binary_model();
-        let mut incumbent = solution(LpStatus::Feasible, 1.0, [(x, 1.0)]);
+        let (model, _) = binary_model();
+        let mut incumbent = solution(LpStatus::Feasible, 1.0, [1.0]);
         incumbent
             .checked_objective(&model)
             .expect("valid incumbent");
@@ -355,7 +344,7 @@ mod tests {
             2_000_000.0,
         );
         for value in [1.0, 1.0 - 5e-7] {
-            let mut solution = solution(LpStatus::Feasible, value, [(x, value), (flow, 0.0)]);
+            let mut solution = solution(LpStatus::Feasible, value, [value, 0.0]);
             assert!(matches!(solution.checked_objective(&model),
                 Err(SolverError::InvalidSolution(message)) if message.contains("wires")));
         }
@@ -364,9 +353,10 @@ mod tests {
     #[test]
     fn incumbent_validation_accepts_scaled_constraint_rounding_residual() {
         let (model, mut incumbent) = bound_model_with_reported_max(0.283_873_41);
-        let values = incumbent.normalized_values(&model).expect("variables");
-        let (evaluated_residual, _) =
-            evaluate(&values, &model.constraints[0].expr).expect("finite residual");
+        incumbent.normalize(&model).expect("variables");
+        let (evaluated_residual, _) = incumbent
+            .evaluate(&model.constraints[0].expr)
+            .expect("finite residual");
         assert!((evaluated_residual - 0.000_015_430_000_075_866_7).abs() < 1e-15);
         assert!(evaluated_residual > SOLUTION_TOLERANCE);
         incumbent

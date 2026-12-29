@@ -132,7 +132,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
                     self.preferred.iter().any(|suffix| name.ends_with(suffix))
                 })
                 .unwrap_or(&candidates[0]);
-            values.insert(chosen, 1.0);
+            values[chosen.0 as usize] = Some(1.0);
         }
 
         // An edge variable belongs to one source row and one destination
@@ -141,7 +141,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
         for row in rows("edge_") {
             let (&(coefficient, x), plane) = row.expr.terms.split_last().expect("coupling row");
             assert!(coefficient < 0.0);
-            if values[&x] > 0.0 {
+            if values[x.0 as usize].unwrap() > 0.0 {
                 for &(_, y) in plane {
                     *endpoints.entry(y).or_default() += 1;
                 }
@@ -149,7 +149,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
         }
         for (y, selected) in endpoints {
             if selected == 2 {
-                values.insert(y, 1.0);
+                values[y.0 as usize] = Some(1.0);
             }
         }
         solution.objective = solution
@@ -549,7 +549,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let domains = vec![regions.to_vec(); graph.vertices.len()];
     let model = model_for_domains(&graph, device, domains, &[]);
 
-    let fractional = model.x.iter().flat_map(|row| row.vars().map(|x| (x, 0.5)));
+    let fractional = model.x.iter().flat_map(|row| row.vars()).map(|_| 0.5);
     for invalid in [
         solution(LpStatus::Optimal, 0.0, []),
         solution(LpStatus::Optimal, 0.0, fractional),

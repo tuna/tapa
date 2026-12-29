@@ -169,6 +169,11 @@ in `device::model` returns the center in quarter units so site offsets and
 region centers share a scale. The objective doubles the vertical distance
 before weighting by wire count.
 
+The LP writer reserves `xN` for variable N. CBC can report columns in any
+order. `LpSolution::value` returns `Some` for a reported value, including
+zero. An incumbent must supply every model column exactly once. Unknown
+columns fail even when the solver reports no incumbent.
+
 Floorplanning borrows the checkpoint graph or the PL part of a mixed
 design and shares one flat projection and one set of parsed HLS modules
 across candidates. Pass the placement directly to `render_rtl` for

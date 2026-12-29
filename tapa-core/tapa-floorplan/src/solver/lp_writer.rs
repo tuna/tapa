@@ -135,12 +135,16 @@ fn write_comment(out: &mut String, id: std::fmt::Arguments<'_>, label: &str) {
     }
 }
 
+/// Reserved even when the decimal number exceeds a model index.
+pub(super) fn column_digits(name: &str) -> Option<&str> {
+    name.strip_prefix('x')
+        .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+}
+
 /// Keep row labels LP-safe and out of the solution parser's x[0-9]+ namespace.
 fn write_label(out: &mut String, index: usize, name: &str) {
-    let prefix = name.chars().next().is_none_or(|c| c.is_ascii_digit())
-        || (name.starts_with('x')
-            && name.len() > 1
-            && name[1..].bytes().all(|c| c.is_ascii_digit()));
+    let prefix =
+        name.chars().next().is_none_or(|c| c.is_ascii_digit()) || column_digits(name).is_some();
     if name.chars().count() + usize::from(prefix) > LABEL_LIMIT {
         // The dot distinguishes these rows from every sanitized name.
         write_comment(out, format_args!("r.{index}"), name);

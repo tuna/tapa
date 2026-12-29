@@ -6,11 +6,11 @@
 //! infeasible models and writes the status as the first line of its solution
 //! file, so the backend keys off that line rather than the exit code.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::solver::model::{LpModel, LpVar};
+use crate::solver::lp_writer::column_digits;
+use crate::solver::model::LpModel;
 use crate::solver::solve::{
     scaled_tolerance, LpSolution, LpStatus, SolveOpts, Solver, SolverError,
 };
@@ -81,7 +81,7 @@ impl Solver for CbcSolver {
                 "CBC did not produce a readable solution file: {source}"
             ))
         })?;
-        validate_solution(parse_sol(&sol_text)?, model)
+        validate_solution(parse_sol(model.num_vars(), &sol_text)?, model)
     }
 }
 
@@ -143,7 +143,7 @@ fn validate_solution(mut solution: LpSolution, model: &LpModel) -> Result<LpSolu
 
 /// Parse a CBC `.sol` file: a status/objective header followed by row-activity
 /// and model-variable `<index> <name> <value> <dual>` lines.
-fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
+fn parse_sol(columns: usize, text: &str) -> Result<LpSolution, SolverError> {
     let mut lines = text.lines();
     let header = lines
         .next()
@@ -184,17 +184,10 @@ fn parse_sol(text: &str) -> Result<LpSolution, SolverError> {
         }
         None => 0.0,
     };
-    Ok(LpSolution {
-        status,
-        objective,
-        values: parse_values(lines)?,
-    })
-}
 
-/// Check all values in file order, including row activities. Only the
-/// `xN` columns belong to the assignment.
-fn parse_values(lines: std::str::Lines<'_>) -> Result<HashMap<LpVar, f64>, SolverError> {
-    let mut values = HashMap::new();
+    // Check row activities too. Column names xN supply the model index
+    // even when CBC lists the variables in another order.
+    let mut values = vec![None; columns];
     for (number, line) in (2_usize..).zip(lines) {
         let invalid = |msg| BadOutput(format!("invalid CBC value on line {number}: {msg}"));
         let mut tokens = line.split_whitespace();
@@ -220,16 +213,27 @@ fn parse_values(lines: std::str::Lines<'_>) -> Result<HashMap<LpVar, f64>, Solve
         if !value.is_finite() {
             return Err(invalid(format!("non-finite value `{value}` for `{name}`")));
         }
-        let Some(id) = name.strip_prefix('x').and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(id) = column_digits(name) else {
             continue;
         };
-        if values.insert(LpVar(id), value).is_some() {
+        let unexpected = || {
+            invalid(format!(
+                "unexpected variable {name} for a {columns}-variable model"
+            ))
+        };
+        let id = id.parse::<usize>().map_err(|_| unexpected())?;
+        let slot = values.get_mut(id).ok_or_else(unexpected)?;
+        if slot.replace(value).is_some() {
             return Err(BadOutput(format!(
                 "CBC listed variable x{id} more than once"
             )));
         }
     }
-    Ok(values)
+    Ok(LpSolution {
+        status,
+        objective,
+        values,
+    })
 }
 
 /// Fail a solver test when the CBC binary is not installed.
@@ -247,7 +251,7 @@ pub fn missing_cbc() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::model::{Comparison, LinExpr, LpModel};
+    use crate::solver::model::{Comparison, LinExpr, LpModel, LpVar};
 
     fn approx(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
@@ -260,46 +264,43 @@ Optimal - objective value 12.00000000
       0 x0                     4                       3
       1 x1                     0                       2
 ";
-        let sol = parse_sol(text).expect("parse");
+        let sol = parse_sol(2, text).expect("parse");
         assert_eq!(sol.status, LpStatus::Optimal);
         assert!(approx(sol.objective, 12.0));
-        assert!(approx(sol.value(LpVar(0)), 4.0));
-        assert!(approx(sol.value(LpVar(1)), 0.0));
-    }
-
-    #[test]
-    fn parse_sol_recognizes_infeasible() {
-        let sol = parse_sol("Infeasible - objective value 2.0\n").expect("parse");
-        assert_eq!(sol.status, LpStatus::Infeasible);
-        assert!(!sol.is_found());
+        assert!(approx(sol.value(LpVar(0)).unwrap(), 4.0));
+        assert!(approx(sol.value(LpVar(1)).unwrap(), 0.0));
     }
 
     #[test]
     fn parse_sol_distinguishes_verified_incumbent_status() {
-        let incumbent = parse_sol(
-            "Stopped on time - objective value 1.0\n\
-                   0 x0 1 0\n",
-        )
-        .expect("parse incumbent");
-        assert_eq!(incumbent.status, LpStatus::Feasible);
-        assert!(incumbent.is_found());
-
-        let relaxation = parse_sol(
-            "Stopped on time (no integer solution - continuous used) - objective value 0.5\n\
-                   0 x0 0.5 0\n",
-        )
-        .expect("parse relaxation status");
-        assert_eq!(relaxation.status, LpStatus::NotSolved);
-        assert!(!relaxation.is_found());
+        let infeasible = "Infeasible - objective value 2.0\n";
+        let incumbent = "Stopped on time - objective value 1.0\n0 x0 1 0\n";
+        let relaxation = "Stopped on time (no integer solution - continuous used) \
+            - objective value 0.5\n0 x0 0.5 0\n";
+        for (text, status, found) in [
+            (infeasible, LpStatus::Infeasible, false),
+            (incumbent, LpStatus::Feasible, true),
+            (relaxation, LpStatus::NotSolved, false),
+        ] {
+            let sol = parse_sol(1, text).expect("solver output");
+            assert_eq!(sol.status, status);
+            assert_eq!(sol.is_found(), found);
+        }
     }
 
     #[test]
     fn parse_sol_rejects_malformed_or_ambiguous_output() {
-        parse_sol("surprisingly good - objective value 1\n").expect_err("unknown status");
-        parse_sol("Optimal - objective value nope\n").expect_err("invalid objective");
-        parse_sol("Optimal - objective value 1\n0 x0 nope 0\n").expect_err("invalid value");
-        parse_sol("Optimal - objective value 1\n0 x0 1 0\n1 x0 1 0\n")
+        parse_sol(1, "surprisingly good - objective value 1\n").expect_err("unknown status");
+        parse_sol(1, "Optimal - objective value nope\n").expect_err("invalid objective");
+        parse_sol(1, "Optimal - objective value 1\n0 x0 nope 0\n").expect_err("invalid value");
+        parse_sol(1, "Optimal - objective value 1\n0 x0 1 0\n1 x0 1 0\n")
             .expect_err("duplicate variable");
+        // An oversized xN cannot be a row label. Reject it even if all
+        // actual columns are present.
+        for label in ["x1", "x4294967296", "x18446744073709551616"] {
+            let text = format!("Optimal - objective value 1\n0 x0 1 0\n1 {label} 1 0\n");
+            assert!(parse_sol(1, &text).unwrap_err().to_string().contains(label));
+        }
     }
 
     #[test]
@@ -364,23 +365,26 @@ Optimal - objective value 12.00000000
         );
 
         let mut complete = parse_sol(
+            model.num_vars(),
             "Optimal - objective value 1\n\
              0 selected 1 0\n\
-             0 x0 1 1\n\
-             1 x1 0 0\n",
+             0 x1 0 0\n\
+             1 x0 1 1\n",
         )
         .expect("all-column output");
         complete
             .checked_objective(&model)
             .expect("valid complete result");
-        assert!(approx(complete.value(zero), 0.0));
+        assert!(approx(complete.value(zero).unwrap(), 0.0));
 
         let mut incomplete = parse_sol(
+            model.num_vars(),
             "Optimal - objective value 1\n\
              0 selected 1 0\n\
              0 x0 1 1\n",
         )
         .expect("syntactically valid but incomplete output");
+        assert_eq!(incomplete.value(zero), None);
         assert!(matches!(
             incomplete.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))
@@ -396,34 +400,21 @@ Optimal - objective value 12.00000000
 
     #[test]
     fn objective_header_accepts_affine_constant_conventions() {
-        let (model, _) = affine_model(2.0);
-
-        for reported in [2.0, 3.0] {
-            let solution = parse_sol(&format!("Optimal - objective value {reported}\n0 x0 1 0\n"))
-                .expect("parse");
-            let solution = validate_solution(solution, &model).expect("valid objective convention");
-            assert!(approx(solution.objective, 3.0));
+        let read = |coefficient, reported| {
+            let (model, _) = affine_model(coefficient);
+            let text = format!("Optimal - objective value {reported}\n0 x0 1 0\n");
+            validate_solution(parse_sol(1, &text).expect("parse"), &model)
+        };
+        // Always return the full objective, even when the omitted
+        // constant lies inside the reporting tolerance.
+        for (coefficient, reported) in [(2.0, 2.0), (2.0, 3.0), (2_000_000.0, 2_000_000.0)] {
+            let solution = read(coefficient, reported).expect("valid objective convention");
+            assert!(approx(solution.objective, coefficient + 1.0));
         }
-    }
-
-    #[test]
-    fn objective_header_rejects_an_unrelated_value() {
-        let (model, _) = affine_model(2.0);
-        let solution = parse_sol("Optimal - objective value 4\n0 x0 1 0\n").expect("parse");
-
         assert!(matches!(
-            validate_solution(solution, &model),
+            read(2.0, 4.0),
             Err(SolverError::InvalidSolution(_))
         ));
-    }
-
-    #[test]
-    fn objective_is_canonicalized_when_constant_is_within_tolerance() {
-        let (model, _) = affine_model(2_000_000.0);
-        let solution = parse_sol("Optimal - objective value 2000000\n0 x0 1 0\n").expect("parse");
-
-        let solution = validate_solution(solution, &model).expect("valid incumbent");
-        assert!(approx(solution.objective, 2_000_001.0));
     }
 
     #[test]
@@ -434,7 +425,8 @@ Optimal - objective value 12.00000000
         let x = model.add_binary("x");
         model.set_objective(LinExpr::sum([(2.0, x)]));
         model.add_constraint("pick", LinExpr::sum([(1.0, x)]), Comparison::Eq, 1.0);
-        let solution = parse_sol("Optimal - objective value -2\n      0 x0 1 0\n").expect("parse");
+        let solution =
+            parse_sol(1, "Optimal - objective value -2\n      0 x0 1 0\n").expect("parse");
         validate_solution(solution, &model)
             .expect_err("a wrong objective report must stay rejected");
     }
@@ -480,8 +472,10 @@ Optimal - objective value 12.00000000
             "a feasible MILP must solve; got {:?}",
             sol.status
         );
-        assert!(approx(sol.value(x0), 1.0), "x0 = {}", sol.value(x0));
-        assert!(approx(sol.value(x1), 1.0), "x1 = {}", sol.value(x1));
+        for var in [x0, x1] {
+            let value = sol.value(var).expect("reported column");
+            assert!(approx(value, 1.0), "{var:?} = {value}");
+        }
         assert!(approx(sol.objective, -5.0), "objective = {}", sol.objective);
     }
 
