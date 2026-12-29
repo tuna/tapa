@@ -1,23 +1,28 @@
 use super::{ArgKind, ArgSpec, KernelSpec, Mode, StreamDir};
 
 use crate::error::{CosimError, Result};
-use tapa_ir::port::{rtl_array_name, ArgCategory, Port};
+use tapa_ir::port::{rtl_array_name, ArgCategory, HlsFifos, Port};
 use tapa_ir::{Target, TaskGraph, TaskLevel};
 
-/// Older archives and custom RTL have only the declarations themselves.
-pub(crate) fn fifo_bindings(spec: &KernelSpec) -> Result<tapa_ir::port::HlsFifos> {
+/// Prefer the synthesized groups when supplied with the HLS top.
+pub(crate) fn fifo_bindings(spec: &KernelSpec) -> Result<HlsFifos> {
+    #[derive(serde::Deserialize)]
+    struct Bindings(#[serde(deserialize_with = "tapa_ir::named_map")] HlsFifos);
+
     if spec.mode == Mode::Hls {
-        if let Some(path) = spec.verilog_files.iter().find(|path| {
-            path.file_stem()
+        if let Some(top) = spec.verilog_files.iter().find(|file| {
+            file.file_stem()
                 .is_some_and(|name| name == spec.top_name.as_str())
         }) {
-            let path = path.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION);
+            let path = top.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION);
             if path.try_exists()? {
-                return serde_json::from_slice(&std::fs::read(path)?).map_err(CosimError::metadata);
+                return serde_json::from_slice(&std::fs::read(path)?)
+                    .map(|Bindings(fifos)| fifos)
+                    .map_err(CosimError::metadata);
             }
         }
     }
-    Ok(tapa_ir::port::HlsFifos::new())
+    Ok(HlsFifos::new())
 }
 
 /// Project the packed task graph into the flat kernel argument list.

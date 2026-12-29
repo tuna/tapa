@@ -127,10 +127,10 @@ work.zip
 ```
 
 For an HLS top with reported FIFO bindings, `rtl/TOP.tapa-fifos.json`
-maps host stream names to the synthesized data and peek groups. Keep
-it alongside `TOP.v` for cosimulation. Packages without this file
-use the port declarations and the conventional HLS names. In either
-case, each primary FIFO needs its data pin and both handshake pins.
+maps each host stream name to its synthesized data and peek groups.
+Cosimulation rejects duplicate names. Keep the file alongside `TOP.v`.
+Packages without this file use the port declarations and conventional
+HLS names. Each primary FIFO needs its data pin and both handshake pins.
 An optional input peek uses only its data and availability pins.
 If an input lists the same group for data and peek, the simulator
 connects those pins once.

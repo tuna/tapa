@@ -567,12 +567,10 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
         }
     }
 
+    let report = rtl.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION);
+    let entry = r#""q_s":{"primary":"f","peek":"f","writes":false}"#;
     // A shared primary and peek need just one set of drivers.
-    std::fs::write(
-        rtl.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION),
-        r#"{"q_s":{"primary":"f","peek":"f","writes":false}}"#,
-    )
-    .unwrap();
+    std::fs::write(&report, format!("{{{entry}}}")).unwrap();
     std::fs::write(
         &rtl,
         "module vadd(input [32:0] f_dout, input f_empty_n, output f_read); endmodule",
@@ -582,6 +580,11 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
         let tb = render(&spec, &CosimContext::default()).unwrap();
         assert!(tb.contains("f_dout"));
     }
+    // Even a complete final group cannot override an earlier binding.
+    let first = entry.replace(r#""f""#, r#""g""#);
+    std::fs::write(report, format!("{{{first},{entry}}}")).unwrap();
+    let error = xsim::render_tb(&spec, &CosimContext::default()).unwrap_err();
+    assert!(error.to_string().contains("duplicate key `q_s`"), "{error}");
 }
 
 #[test]
