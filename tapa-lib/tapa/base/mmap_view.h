@@ -106,7 +106,9 @@ class mmaps {
     }
   }
 
-  template <typename Container>
+  // A mutable copy must use the copy constructor and keep its cursor.
+  template <typename Container,
+            typename = std::enable_if_t<!std::is_same<Container, mmaps>::value>>
   explicit mmaps(Container& container) : mmaps() {
     for (uint64_t i = 0; i < S; ++i) {
       mmaps_.emplace_back(container[i]);
