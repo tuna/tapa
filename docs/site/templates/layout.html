@@ -36,6 +36,9 @@ tapa g++ -- {{ design.name }}.cpp {{ design.name }}-host.cpp -o {{ design.name }
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="{{ assets }}mark.svg" type="image/svg+xml">
   <link rel="preload" href="{{ assets }}geist.woff2" as="font" type="font/woff2" crossorigin>
+  {% if page == "index" %}
+  <link rel="preload" href="{{ assets }}fpga.avif" as="image" type="image/avif" fetchpriority="high">
+  {% endif %}
   <link rel="stylesheet" href="{{ assets }}base.css">
   <link rel="stylesheet" href="{{ assets }}{{ 'manual' if page == 'chapter' else 'site' }}.css">
   <script src="{{ assets }}theme.js"></script>

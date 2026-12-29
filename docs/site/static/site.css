@@ -50,15 +50,22 @@
 .hero-install a:hover { color: var(--accent); }
 .hardware {
   width: 132%;
-  margin: -15% -16% -15% -16%;
+  margin: -15% -16%;
   pointer-events: none;
-  background: radial-gradient(ellipse closest-side, #fa621619, transparent);
+  background: radial-gradient(ellipse closest-side at 50% 54%, #ff7a2480, #ff7e1812 64%, transparent);
 }
 .hardware > svg { display: block; width: 100%; height: auto; }
-.traces { color: #b5babd; }
-.crosses { color: #b8bfc3; }
-.pulse { opacity: 0; stroke: var(--bright); stroke-width: 3; stroke-dasharray: 11 110; }
+.traces { color: #aeb7bc; }
+.copper { stroke: #f96d33; stroke-width: 1.85; }
+.glint, .pulse { opacity: 0; }
+.pulse { stroke: var(--bright); stroke-width: 3; stroke-dasharray: 11 110; }
 @media (prefers-reduced-motion: no-preference) {
+  .glint { animation: reflect 2.1s cubic-bezier(.36,.11,.42,1) .64s; }
+  @keyframes reflect {
+    from { transform: translateX(-260px); }
+    24%, 60% { opacity: .67; }
+    to { transform: translateX(335px); }
+  }
   .pulse { animation: signal 1.65s ease-in-out .45s; }
   .signal-8 { animation-delay: 1.1s; animation-direction: reverse; }
   .signal-15 { animation-delay: 1.65s; }
@@ -68,8 +75,8 @@
     to { stroke-dashoffset: -101; }
   }
 }
-[data-theme=dark] .traces { color: #444a53; }
-[data-theme=dark] .crosses { color: #5d6670; }
+[data-theme=dark] .traces { color: #505861; }
+[data-theme=dark] .copper { stroke: #ef6b33; }
 .features { border-block: 1px solid var(--hair); background: var(--paper); }
 .features > div { display: grid; grid-template-columns: repeat(3, 1fr); padding: 42px 0; }
 .features a { display: block; padding: 0 clamp(32px, 4vw, 69px); }
@@ -255,6 +262,9 @@
 .colophon { padding-block: 22px; border-top: 1px solid var(--hair); font-size: .85rem; color: var(--muted); }
 .colophon .revision { margin-left: auto; }
 .revision code { font-size: .93em; margin: 0 3px; }
+@media (min-width: 841px) and (max-width: 1300px) {
+  .hardware { mask-image: linear-gradient(90deg, transparent 8%, #000 13%); }
+}
 @media (max-width: 1070px) {
   .features a { padding-inline: 28px; }
   .hero-install { max-width: 94%; }
@@ -266,7 +276,7 @@
   .hero-grid { grid-template-columns: 1fr; padding: 54px 0 0; }
   .hero h1 { font-size: clamp(46px, 8.8vw, 66px); }
   .hero p { width: 100%; max-width: 530px; }
-  .hardware { width: min(117%, 620px); justify-self: center; margin: -3% -10% -3%; }
+  .hardware { width: min(117%, 620px); justify-self: center; margin: 0 -10% -3%; }
   .hero-install { max-width: 100%; }
   .features > div { grid-template-columns: 1fr; padding: 12px 0; }
   .features a { padding: 26px 0 26px 43px !important; position: relative; }
