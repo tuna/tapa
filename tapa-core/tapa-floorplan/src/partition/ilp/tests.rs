@@ -201,17 +201,16 @@ fn two_slot_golden_device() -> Device {
     device
 }
 
-/// Budget the candidate regions at the ordinary utilization limit.
-fn model_for_domains(
+fn model_for_regions(
     graph: &FloorGraph,
     device: &Device,
-    domains: Vec<Vec<Coor>>,
+    regions: &[Coor],
+    parents: Option<&[Coor]>,
     cuts: &[Cut],
 ) -> FloorplanModel {
-    let regions: Vec<_> = domains.iter().flatten().copied().collect();
-    let mut budgets = region_capacities(device, &regions).expect("capacities");
+    let mut budgets = region_capacities(device, regions).expect("capacities");
     derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
-    FloorplanModel::build(graph, device, &mut budgets, domains, cuts).expect("placement model")
+    FloorplanModel::build(graph, device, &mut budgets, parents, cuts).expect("placement model")
 }
 
 /// One source-major 2×2 route plane. Only the off-diagonal terms
@@ -225,15 +224,13 @@ const VADD_CHOICES: [&str; 4] = [
 ];
 
 fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
-    let bottom = Coor::slot(0, 0);
-    let top = Coor::slot(0, 1);
-    let domains = vec![vec![bottom, top]; graph.vertices.len()];
+    let regions = [Coor::slot(0, 0), Coor::slot(0, 1)];
     let cut = Cut {
         name: "y=0".to_string(),
         lower: Coor::span(0, 0, u32::MAX, 0),
         capacity: 34,
     };
-    let lp = model_for_domains(graph, &two_slot_golden_device(), domains, &[cut]).lp;
+    let lp = model_for_regions(graph, &two_slot_golden_device(), &regions, None, &[cut]).lp;
     let crossing = |amount| [(amount, EDGE_CHOICES[1]), (amount, EDGE_CHOICES[2])];
     assert_row(&lp, "cut_y=0_capacity", Le, 34.0, &crossing(width));
     assert_eq!(lp.objective.constant.to_bits(), 1.0_f64.to_bits());
@@ -307,8 +304,9 @@ fn canonical_placement_model_matches_expected_formulation() {
 }
 
 /// The terminal is at (101, 550) in quarter units. Its horizontal offset
-/// contributes 101 quarters even on a local edge. From the bottom, top and
-/// midpoint the vertical distances are 550, 50 and 250, each weighted twice.
+/// contributes 101 quarters even on a local edge. In solver order the
+/// bottom, midpoint and top have vertical distances of 550, 250 and 50,
+/// each weighted twice.
 #[test]
 fn anchor_objective_prices_quarter_unit_site_offsets() {
     let graph = mmap_floor_graph();
@@ -326,18 +324,18 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
 
     // The reader may also occupy the full two-slot region.
     let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");
-    let mut domains = vec![vec![bottom, top, Coor::span(0, 0, 0, 1)]; graph.vertices.len()];
-    domains[terminal] = vec![top];
-
-    let model = model_for_domains(&graph, &device, domains, &[]);
+    let span = Coor::span(0, 0, 0, 1);
+    let mut parents = vec![span; graph.vertices.len()];
+    parents[terminal] = top;
+    let model = model_for_regions(&graph, &device, &[bottom, span, top], Some(&parents), &[]);
 
     assert_eq!(model.lp.objective.constant.to_bits(), 1.0_f64.to_bits());
     assert_eq!(
         named_terms(&model.lp, &model.lp.objective),
         [
             (378_915.5, "y_0_0_0"),
-            (63_415.5, "y_0_1_0"),
-            (189_615.5, "y_0_2_0")
+            (189_615.5, "y_0_1_0"),
+            (63_415.5, "y_0_2_0")
         ],
         "1262-bit width times each anchored distance, including half units"
     );
@@ -414,30 +412,36 @@ fn sparse_domains_encode_exact_terminals() {
     let regions = atomic_regions(device);
     let mut budgets = region_capacities(device, &regions).expect("capacities");
     derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
-    let domains = candidate_domains(&graph, device, &budgets, None).expect("domains");
-
-    let reader = graph.index_of("R_0").expect("reader");
-    assert_eq!(
-        domains[reader], regions,
-        "the compute task remains movable; its bank is an ordinary weighted endpoint"
-    );
-    let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");
-    assert_eq!(
-        domains[terminal],
-        [Coor::slot(0, 0)],
-        "the exact HBM bank terminal is fixed by its device tag"
-    );
-    let compute = graph.index_of("C_0").expect("compute");
-    assert_eq!(domains[compute], regions);
-
     let model = FloorplanModel::build(
         &graph,
         device,
         &mut budgets,
-        domains,
+        None,
         &find_cuts_for_regions(device, &regions),
     )
     .expect("model");
+    let coordinates = |v: usize| {
+        model.domains[v]
+            .iter()
+            .map(|&i| budgets[i].region)
+            .collect::<Vec<_>>()
+    };
+
+    let reader = graph.index_of("R_0").expect("reader");
+    assert_eq!(
+        coordinates(reader),
+        regions,
+        "the compute task remains movable; its bank is an ordinary weighted endpoint"
+    );
+    let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");
+    assert_eq!(
+        coordinates(terminal),
+        [Coor::slot(0, 0)],
+        "the exact HBM bank terminal is fixed by its device tag"
+    );
+    let compute = graph.index_of("C_0").expect("compute");
+    assert_eq!(coordinates(compute), regions);
+
     assert_eq!(
         count_vars(&model.lp, "x_"),
         13,
@@ -445,12 +449,8 @@ fn sparse_domains_encode_exact_terminals() {
     );
 
     let stream_graph = vadd_floor_graph();
-    let a = stream_graph.index_of("A_0").expect("A");
-    let b = stream_graph.index_of("B_0").expect("B");
-    let mut sparse_domains = vec![Vec::new(); stream_graph.vertices.len()];
-    sparse_domains[a] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
-    sparse_domains[b] = vec![Coor::slot(0, 0), Coor::slot(1, 0)];
-    let sparse_model = model_for_domains(&stream_graph, device, sparse_domains, &[]);
+    let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
+    let sparse_model = model_for_regions(&stream_graph, device, &regions, None, &[]);
     assert_eq!(
         count_vars(&sparse_model.lp, "y_"),
         4,
@@ -525,12 +525,11 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
     let regions = atomic_regions(device);
     let mut budgets = region_capacities(device, &regions).expect("capacities");
     derate(&mut budgets, logic_limit, Some(block_limit));
-    let domains = candidate_domains(&graph, device, &budgets, None).expect("flat domains");
     let expected = FloorplanModel::build(
         &graph,
         device,
         &mut budgets,
-        domains,
+        None,
         &find_cuts_for_regions(device, &regions),
     )
     .expect("flat model");
@@ -546,8 +545,9 @@ fn readback_rejects_missing_and_fractional_assignments() {
     let graph = vadd_floor_graph();
     let device = select_device("u280", None).expect("u280");
     let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
-    let domains = vec![regions.to_vec(); graph.vertices.len()];
-    let model = model_for_domains(&graph, device, domains, &[]);
+    let mut budgets = region_capacities(device, &regions).expect("budgets");
+    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
+    let model = FloorplanModel::build(&graph, device, &mut budgets, None, &[]).expect("model");
 
     let fractional = model.x.iter().flat_map(|row| row.vars()).map(|_| 0.5);
     for invalid in [
@@ -556,7 +556,7 @@ fn readback_rejects_missing_and_fractional_assignments() {
     ] {
         assert!(
             matches!(
-                model.read_back(&graph, &invalid),
+                model.read_back(&graph, &budgets, &invalid),
                 Err(IlpError::InvalidSolution(_))
             ),
             "accepted {invalid:?}"
@@ -569,11 +569,11 @@ fn retry_caps_use_total_region_capacity() {
     let graph = vadd_floor_graph();
     let device = select_device("u280", None).expect("u280");
     let region = Coor::slot(0, 0);
-    let domains = vec![vec![region]; graph.vertices.len()];
+
     let mut budgets = region_capacities(device, &[region]).expect("capacities");
     derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
     derate(&mut budgets, 0.5, None);
-    let model = FloorplanModel::build(&graph, device, &mut budgets, domains, &[]).expect("model");
+    let model = FloorplanModel::build(&graph, device, &mut budgets, None, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
     let max = row(&model.lp, &format!("node_{region}_LUT_usage"));
     assert!(

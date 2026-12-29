@@ -62,8 +62,8 @@ pub enum PartitionStrategy {
 
 /// Capacities shared by candidate selection, LP rows and diagnostics. Only
 /// the fabric resources are derated. NMUs are discrete NoC sites.
-#[derive(Default)]
 struct RegionBudget {
+    region: Coor,
     total: Area,
     // Planned resource, current integer limit and usage in solver order.
     fabric: Vec<(Resource, u64, LinExpr)>,
@@ -100,8 +100,6 @@ impl RegionBudget {
                 .all(|(r, limit, _)| r.amount(&vertex.area) <= *limit)
     }
 }
-
-type RegionBudgets = BTreeMap<Coor, RegionBudget>;
 
 /// A completed atomic placement and the resources used in occupied slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,13 +243,14 @@ fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), Il
 
 /// Resolve every region's capacity once, failing on a region the device model
 /// does not cover.
-fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets, IlpError> {
-    let mut budgets = RegionBudgets::new();
+fn region_capacities(device: &Device, regions: &[Coor]) -> Result<Vec<RegionBudget>, IlpError> {
+    let mut budgets = Vec::with_capacity(regions.len());
     for &region in regions {
         let (total, nmus) = device
             .capacity(region)
             .ok_or_else(|| IlpError::InvalidRegion(region.to_string()))?;
-        let budget = RegionBudget {
+        budgets.push(RegionBudget {
+            region,
             total,
             nmus,
             fabric: device
@@ -259,16 +258,18 @@ fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets,
                 .map(|r| (r, 0, LinExpr::new()))
                 .collect(),
             centroid: centroid_quarters(region),
-            ..RegionBudget::default()
-        };
-        budgets.insert(region, budget);
+            active: false,
+            nmu_usage: LinExpr::new(),
+        });
     }
+    // Coordinates stay in solver order even when readback follows a failed retry.
+    budgets.sort_unstable_by_key(|b| b.region);
+    budgets.dedup_by_key(|b| b.region);
     Ok(budgets)
 }
 
 fn atomic_regions(device: &Device) -> Vec<Coor> {
-    // The validated table covers the grid exactly. RegionBudgets supplies
-    // the x-major candidate order independent of table row order.
+    // The validated table covers the grid exactly.
     device.slots.iter().map(Slot::coor).collect()
 }
 
@@ -361,9 +362,8 @@ impl PreparedPlan<'_> {
         let mut budgets = region_capacities(self.device, regions)?;
         let probe = |usage_limit| {
             derate(&mut budgets, usage_limit, block_limit);
-            let domains = candidate_domains(&self.graph, self.device, &budgets, parents)?;
             let model =
-                FloorplanModel::build(&self.graph, self.device, &mut budgets, domains, &cuts)?;
+                FloorplanModel::build(&self.graph, self.device, &mut budgets, parents, &cuts)?;
             let solution = solver.solve(&model.lp, &self.solve_opts)?;
             match solution.status {
                 LpStatus::Optimal | LpStatus::Feasible => Ok((model, solution)),
@@ -390,7 +390,7 @@ impl PreparedPlan<'_> {
             primary,
             &model.x,
         )?;
-        Ok((model.read_back(&self.graph, &solution)?, high))
+        Ok((model.read_back(&self.graph, &budgets, &solution)?, high))
     }
 }
 
@@ -435,7 +435,7 @@ fn lowest_feasible<T>(
 /// the whole budget at `usage_limit`. A resource over budget is a definitive
 /// explanation; if none is, the binding constraint is the wire-capacity cuts or
 /// per-slot packing, and the message says so instead of inventing a cause.
-fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets) -> String {
+fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &[RegionBudget]) -> String {
     let mut worst: Option<(Resource, u64, u64)> = None;
     for resource in device.placement_resources() {
         let demand: u64 = graph
@@ -444,7 +444,7 @@ fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets)
             .map(|vertex| resource.amount(&vertex.area))
             .sum();
         let supply: u64 = budgets
-            .values()
+            .iter()
             .flat_map(|budget| &budget.fabric)
             .filter_map(|(r, amount, _)| (*r == resource).then_some(amount))
             .sum();
@@ -474,50 +474,47 @@ fn describe_demand(device: &Device, graph: &FloorGraph, budgets: &RegionBudgets)
 fn candidate_domains(
     graph: &FloorGraph,
     device: &Device,
-    budgets: &RegionBudgets,
+    budgets: &[RegionBudget],
     parents: Option<&[Coor]>,
-) -> Result<Vec<Vec<Coor>>, IlpError> {
+) -> Result<Vec<Vec<usize>>, IlpError> {
     let mut domains = Vec::with_capacity(graph.vertices.len());
+    // Several tagged slots can share a row. Visit each budget once in solver order.
+    let mut tagged = Vec::new();
     for (index, vertex) in graph.vertices.iter().enumerate() {
         let parent = parents.map(|assignments| &assignments[index]);
-        let fits = |region: &Coor, budget: &RegionBudget| {
-            parent.is_none_or(|parent| region.is_inside(parent)) && budget.fits(vertex)
-        };
-        let candidates = if let Some(tag) = &vertex.required_tag {
-            let mut regions = Vec::new();
-            for slot in device.slots_with_tag(tag) {
-                regions.extend(budgets.keys().copied().filter(|r| slot.coor().is_inside(r)));
+        if let Some(tag) = &vertex.required_tag {
+            tagged.clear();
+            tagged.extend(device.slots_with_tag(tag).map(Slot::coor));
+        }
+        let mut present = false;
+        let mut candidates = Vec::new();
+        for (i, budget) in budgets.iter().enumerate() {
+            if vertex.required_tag.is_some() && !tagged.iter().any(|s| s.is_inside(&budget.region))
+            {
+                continue;
             }
-            let present = !regions.is_empty();
-            regions.retain(|r| fits(r, &budgets[r]));
-            if regions.is_empty() {
-                let reason = if present {
-                    "but no tagged region satisfies the placement and resource constraints"
-                } else {
-                    "which no region carries; the device table must declare that tag, or tag \
-                     the slot that borders the interface instead"
-                };
-                return Err(IlpError::AnchorUnplaceable(format!(
-                    "`{}` is anchored to `{tag}`, {reason}",
-                    vertex.name
-                )));
+            present = true;
+            if parent.is_none_or(|p| budget.region.is_inside(p)) && budget.fits(vertex) {
+                candidates.push(i);
             }
-            // Several tagged slots can map to the same row. Keep solver order.
-            regions.sort_unstable();
-            regions.dedup();
-            regions
-        } else {
-            let all: Vec<_> = budgets
-                .iter()
-                .filter_map(|(&r, b)| fits(&r, b).then_some(r))
-                .collect();
-            if all.is_empty() {
+        }
+        if candidates.is_empty() {
+            let Some(tag) = &vertex.required_tag else {
                 return Err(IlpError::NoCandidates {
                     vertex: vertex.name.clone(),
                 });
-            }
-            all
-        };
+            };
+            let reason = if present {
+                "but no tagged region satisfies the placement and resource constraints"
+            } else {
+                "which no region carries; the device table must declare that tag, or tag \
+                     the slot that borders the interface instead"
+            };
+            return Err(IlpError::AnchorUnplaceable(format!(
+                "`{}` is anchored to `{tag}`, {reason}",
+                vertex.name
+            )));
+        }
         domains.push(candidates);
     }
 
@@ -526,9 +523,9 @@ fn candidate_domains(
 
 /// Scale total capacity once per rung, before filtering domains or
 /// building the LP. Each rung starts from the unscaled region.
-fn derate(budgets: &mut RegionBudgets, logic: f64, block: Option<f64>) {
+fn derate(budgets: &mut [RegionBudget], logic: f64, block: Option<f64>) {
     let caps = ExactDseResourceCaps::new(logic, block);
-    for budget in budgets.values_mut() {
+    for budget in budgets {
         for (resource, available, _) in &mut budget.fabric {
             *available = caps.capacity(*resource, &budget.total);
         }
@@ -567,24 +564,20 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
 /// A built iteration's LP plus sparse assignment-variable handles.
 struct FloorplanModel {
     lp: LpModel,
-    /// Variable `i` of `x[v]` selects `domains[v][i]` at this utilization.
+    /// Variable `i` of `x[v]` selects budget index `domains[v][i]`.
     x: Vec<ChoiceRow>,
-    domains: Vec<Vec<Coor>>,
+    domains: Vec<Vec<usize>>,
 }
 
 impl FloorplanModel {
     fn build(
         graph: &FloorGraph,
         device: &Device,
-        budgets: &mut RegionBudgets,
-        domains: Vec<Vec<Coor>>,
+        budgets: &mut [RegionBudget],
+        parents: Option<&[Coor]>,
         cuts: &[Cut],
     ) -> Result<Self, IlpError> {
-        debug_assert_eq!(
-            graph.vertices.len(),
-            domains.len(),
-            "every graph vertex needs one sparse candidate row"
-        );
+        let domains = candidate_domains(graph, device, budgets, parents)?;
         let mut lp = LpModel::new();
         let mut x = Vec::with_capacity(domains.len());
         let mut anchors = Vec::with_capacity(domains.len());
@@ -592,15 +585,13 @@ impl FloorplanModel {
 
         // Each vertex chooses one region from its domain.
         for (vertex, regions) in graph.vertices.iter().zip(&domains) {
-            let labels = regions
-                .iter()
-                .map(|region| std::fmt::from_fn(move |f| write!(f, "x_{}_{region}", vertex.name)));
+            let labels = regions.iter().map(|&index| {
+                let region = budgets[index].region;
+                std::fmt::from_fn(move |f| write!(f, "x_{}_{region}", vertex.name))
+            });
             let choices = ChoiceRow::add(&mut lp, format!("vertex_{}", vertex.name), labels);
             for (&region, var) in regions.iter().zip(choices.vars()) {
-                budgets
-                    .get_mut(&region)
-                    .ok_or_else(|| IlpError::InvalidRegion(region.to_string()))?
-                    .place(vertex, var);
+                budgets[region].place(vertex, var);
             }
             x.push(choices);
             anchors.push(
@@ -624,12 +615,12 @@ impl FloorplanModel {
             });
             let choices = ChoiceRow::add(&mut lp, format!("route_{ei}"), labels);
             let mut vars = choices.vars();
-            for a in src {
-                for (b, var) in dst.iter().zip(&mut vars) {
+            for &a in src {
+                for (&b, var) in dst.iter().zip(&mut vars) {
                     // Each direction charges Head FFs at its source. Physical
                     // anchors refine the distance even on a local edge.
-                    let mut endpoint = |index: usize, region: &Coor, width| {
-                        let budget = budgets.get_mut(region).expect("endpoint candidate");
+                    let mut endpoint = |index: usize, region: usize, width| {
+                        let budget = &mut budgets[region];
                         if a != b {
                             budget.head(width, var);
                         }
@@ -639,7 +630,8 @@ impl FloorplanModel {
                     let to = endpoint(edge.dst, b, edge.width - edge.forward_width);
                     if a != b {
                         for (cut, row) in &mut wires {
-                            if a.is_inside(&cut.lower) != b.is_inside(&cut.lower) {
+                            let lower = |i: usize| budgets[i].region.is_inside(&cut.lower);
+                            if lower(a) != lower(b) {
                                 row.push(f64::from(edge.width), var);
                             }
                         }
@@ -660,14 +652,19 @@ impl FloorplanModel {
         Ok(Self { lp, x, domains })
     }
 
-    fn read_back(&self, graph: &FloorGraph, solution: &LpSolution) -> Result<Vec<Coor>, IlpError> {
+    fn read_back(
+        &self,
+        graph: &FloorGraph,
+        budgets: &[RegionBudget],
+        solution: &LpSolution,
+    ) -> Result<Vec<Coor>, IlpError> {
         let mut assignments = Vec::with_capacity(graph.vertices.len());
 
         for (vi, vertex) in graph.vertices.iter().enumerate() {
             let selected = self.x[vi].read(solution).map_err(|error| {
                 IlpError::InvalidSolution(format!("{error} for vertex `{}`", vertex.name))
             })?;
-            assignments.push(self.domains[vi][selected]);
+            assignments.push(budgets[self.domains[vi][selected]].region);
         }
 
         Ok(assignments)
@@ -696,26 +693,26 @@ fn couple(lp: &mut LpModel, ei: usize, choices: ChoiceRow, src: ChoiceRow, dst: 
 /// contributes all planned fabric resources, even those with no demand.
 /// Only NoC rows omit unused resources. Leave every row empty for the
 /// next utilization probe, which can have a different set of active regions.
-fn emit_capacity_rows(lp: &mut LpModel, budgets: &mut RegionBudgets, wires: Vec<(&Cut, LinExpr)>) {
+fn emit_capacity_rows(lp: &mut LpModel, budgets: &mut [RegionBudget], wires: Vec<(&Cut, LinExpr)>) {
     let mut limit = |name, expr, amount: u64| {
         lp.add_constraint(name, expr, Comparison::Le, amount.as_f64());
     };
-    for (region, budget) in budgets.iter_mut() {
+    for budget in budgets.iter_mut() {
         if !std::mem::take(&mut budget.active) {
             continue;
         }
         for (resource, available, row) in &mut budget.fabric {
             limit(
-                format!("node_{region}_{}_usage", resource.name()),
+                format!("node_{}_{}_usage", budget.region, resource.name()),
                 std::mem::take(row),
                 *available,
             );
         }
     }
-    for (region, budget) in budgets {
+    for budget in budgets {
         if !budget.nmu_usage.terms.is_empty() {
             limit(
-                format!("node_{region}_nmu_usage"),
+                format!("node_{}_nmu_usage", budget.region),
                 std::mem::take(&mut budget.nmu_usage),
                 budget.nmus,
             );
