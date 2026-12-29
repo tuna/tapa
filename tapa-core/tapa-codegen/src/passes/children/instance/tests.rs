@@ -274,10 +274,10 @@ fn build_child_instance_connects_async_mmap_stream_ports() {
         Some(&[
             &output_pins("[63:0]", "mem_read_addr_s"),
             "input wire [63:0] mem_read_addr_offset",
-            &peek_input("[512:0]", "mem_read_data_s", "mem_read_data_peek"),
+            &peek_input("[64:0]", "mem_read_data_s", "mem_read_data_peek"),
             "output wire mem_write_addr_s_write",
             "input wire [63:0] mem_write_addr_offset",
-            "output wire [512:0] mem_write_data_s_din",
+            "output wire [64:0] mem_write_data_s_din",
             "input wire mem_write_data_s_full_n",
             "input wire [8:0] mem_write_resp_s_dout",
             "input wire mem_write_resp_s_empty_n",

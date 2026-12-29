@@ -20,7 +20,7 @@ use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task};
-use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
+use tapa_protocol::{PortDir, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
@@ -523,14 +523,51 @@ fn passthrough(name: impl Into<String>) -> PortArg {
     PortArg::signal(name.clone(), name)
 }
 
-// HLS can retain the input-only peek on an output stream. Its width
-// includes any token padding and can differ from the payload width.
-fn unused_peek(module: &ModulePorts<'_>, pin: &Port) -> PortArg {
-    let zero = match module.pin_width(&pin.name) {
-        Some(width) => format!("{width}'d0"),
-        None => "'d0".into(),
-    };
-    PortArg::new(&pin.name, Expr::lit(zero))
+impl ModulePorts<'_> {
+    /// Only async memory FIFOs can carry padding above the payload.
+    fn check_fifo_pin(
+        &self,
+        pin: &Port,
+        direction: PortDir,
+        width: Option<u32>,
+        padded: bool,
+    ) -> Result<Option<u32>, BuilderError> {
+        let bits = self.pin_width(&pin.name);
+        let name = &pin.name;
+        let conflict = |actual, expected| BuilderError::ConflictingDeclaration {
+            module: self.module.name.clone(),
+            existing: format!("{name} ({actual})"),
+            required: format!("{name} ({expected})"),
+        };
+        if pin.direction != direction.into() {
+            return Err(conflict(
+                format!("{:?}", pin.direction),
+                format!("{direction:?}"),
+            ));
+        }
+        if let Some((want, actual)) = width
+            .zip(bits)
+            .filter(|(w, b)| b < w || (!padded && b != w))
+        {
+            let qualifier = if padded { "at least " } else { "" };
+            return Err(conflict(
+                format!("width {actual}"),
+                format!("width {qualifier}{want}"),
+            ));
+        }
+        Ok(bits)
+    }
+
+    // An output stream can retain an unused input-only peek. It need
+    // not have the payload width, even on an async memory channel.
+    fn unused_peek(&self, pin: &Port, args: Option<&mut Vec<PortArg>>) -> Result<(), BuilderError> {
+        let bits = self.check_fifo_pin(pin, PortDir::Input, None, false)?;
+        if let Some(args) = args {
+            let zero = bits.map_or_else(|| "'d0".into(), |n| format!("{n}'d0"));
+            args.push(PortArg::new(&pin.name, Expr::lit(zero)));
+        }
+        Ok(())
+    }
 }
 
 /// The child's M-AXI interface through which its port `port` reaches

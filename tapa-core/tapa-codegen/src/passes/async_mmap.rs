@@ -16,6 +16,7 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Port;
+use tapa_rtl::BuilderError;
 
 use super::m_axi::channel_info;
 use crate::rtl_state::routing_id_bits;
@@ -195,57 +196,15 @@ impl MmapPins {
     }
 }
 
-// Object layout reserves whole bytes above the beat for EoT and alignment.
-// Bit-packed and unresolved tokens use the original single EoT bit.
-fn token_padding(width: Option<u32>, data_width: u32) -> u32 {
-    width
-        .and_then(|bits| bits.checked_sub(data_width))
-        .filter(|&extra| extra > 0 && extra.is_multiple_of(8))
-        .unwrap_or(1)
-}
-
+// A child may omit EoT or expose the alignment above it. Only payload
+// bits cross the bridge. An unresolved token keeps the default EoT bit.
 fn child_connection_expr(base: &str, channel: AxiChannel, pin: StreamPort, padding: u32) -> Expr {
     let signal = Expr::ident(signal_name(base, channel, pin.suffix));
-    if pin.is_data && pin.direction == PortDir::Input {
+    if pin.is_data && pin.direction == PortDir::Input && padding != 0 {
         Expr::concat(vec![Expr::lit(format!("{padding}'b0")), signal])
     } else {
         signal
     }
-}
-
-/// Wire the selected physical pins in protocol order.
-pub(super) fn connect_child(
-    module: &ModulePorts<'_>,
-    port: &str,
-    base: &str,
-    offset: &str,
-    data_width: u32,
-    args: &mut Vec<PortArg>,
-) -> Option<Bridge> {
-    Bridge::from_fifo(module, port, data_width, |channel, group| {
-        for (&signal, pins) in stream_ports(channel.flows_to_memory())
-            .iter()
-            .zip(group.pins)
-        {
-            for pin in pins.into_iter().flatten() {
-                let padding = if channel == ReadData && signal.is_data {
-                    token_padding(module.pin_width(&pin.name), data_width)
-                } else {
-                    1
-                };
-                args.push(PortArg::new(
-                    &pin.name,
-                    child_connection_expr(base, channel, signal, padding),
-                ));
-            }
-        }
-        if let Some(pin) = group.unused_peek {
-            args.push(super::unused_peek(module, pin));
-        }
-        if let Some(pin) = group.offset {
-            args.push(PortArg::signal(&pin.name, offset));
-        }
-    })
 }
 
 /// Present FIFO pins and enabled AXI halves are separate facts. HLS can
@@ -269,68 +228,94 @@ impl Bridge {
         }
     }
 
+    /// Look up, check and optionally wire a physical child in protocol order.
     pub(crate) fn from_fifo(
         module: &ModulePorts<'_>,
         port: &str,
         data_width: u32,
-        mut wire: impl FnMut(AxiChannel, &FifoChannel<'_>),
-    ) -> Option<Self> {
+        mut child: Option<(&str, &str, &mut Vec<PortArg>)>,
+    ) -> Result<Option<Self>, BuilderError> {
         let fifos = module.async_fifos.get_or_init(|| fifo_members(module));
-        let width = |channel| {
-            let primary = fifos.get(&(port, channel))?.pins[0][0]?;
-            module.pin_width(&primary.name)
-        };
-        let channels = fifo_channels().filter_map(|channel| {
-            let group = fifos.get(&(port, channel))?;
-            // Even an otherwise absent channel can have an unused peek pin.
-            wire(channel, group);
-            group.present.then_some((channel, group.idle != Some(true)))
-        });
-        let bridge = Self::new(data_width, AXI_ADDR_WIDTH, channels, width);
-        bridge.widths.iter().any(Option::is_some).then_some(bridge)
-    }
-
-    pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
-        let channels = if read { &READ[..] } else { &WRITE[..] };
-        let active = channels.iter().map(|&channel| (channel, true));
-        Self::new(data_width, request_width, active, |_| None)
-    }
-
-    /// Ring movers use the same token widths as leaves without HLS padding.
-    fn new(
-        data_width: u32,
-        default_request_width: u32,
-        present: impl Iterator<Item = (AxiChannel, bool)>,
-        measured: impl Fn(AxiChannel) -> Option<u32>,
-    ) -> Self {
-        // Both pipelines share a request format. An opaque address inherits
-        // the width of its peer.
-        let read = measured(ReadAddress);
-        let write = measured(WriteAddress);
-        let request_width = read.max(write).unwrap_or(default_request_width);
+        let group = |c| fifos.get(&(port, c));
+        let width = |c| module.pin_width(&group(c)?.pins[0][0]?.name);
+        // Both address pipelines use the same request format. Only a
+        // symbolic address inherits its peer's count width.
+        let request_width = width(ReadAddress)
+            .max(width(WriteAddress))
+            .unwrap_or(AXI_ADDR_WIDTH);
         let mut bridge = Self {
             data_width,
             request_width,
             ..Self::default()
         };
-        for (channel, active) in present {
-            let payload = payload_width(channel, data_width, request_width);
-            let width = match channel {
-                ReadAddress => read.unwrap_or(payload),
-                WriteAddress => write.unwrap_or(payload),
-                WriteData => payload
-                    .checked_add(token_padding(measured(channel), data_width))
-                    .expect("validated data FIFO width"),
-                ReadData | WriteResponse => payload,
+        for channel in fifo_channels() {
+            let Some(group) = group(channel) else {
+                continue;
             };
-            bridge.widths[channel as usize] = Some(width);
-            if READ.contains(&channel) {
-                bridge.read |= active;
-            } else {
-                bridge.write |= active;
+            let writes = channel.flows_to_memory();
+            let payload = payload_width(channel, data_width, AXI_ADDR_WIDTH);
+            let mut measured = None;
+            for (&signal, pins) in stream_ports(writes).iter().zip(group.pins) {
+                for pin in pins.into_iter().flatten() {
+                    let bits = module.check_fifo_pin(
+                        pin,
+                        signal.direction,
+                        Some(signal.width(payload)),
+                        signal.is_data,
+                    )?;
+                    if signal.is_data {
+                        measured = bits;
+                    }
+                    if let Some((base, _, args)) = &mut child {
+                        let padding = bits.map_or(1, |n| n.saturating_sub(payload));
+                        args.push(PortArg::new(
+                            &pin.name,
+                            child_connection_expr(base, channel, signal, padding),
+                        ));
+                    }
+                }
+            }
+            if let Some(pin) = group.unused_peek {
+                module.unused_peek(pin, child.as_mut().map(|(_, _, args)| &mut **args))?;
+            }
+            if let Some(pin) = group.offset {
+                module.check_fifo_pin(pin, PortDir::Input, Some(AXI_ADDR_WIDTH), true)?;
+                if let Some((_, offset, args)) = &mut child {
+                    args.push(PortArg::signal(&pin.name, *offset));
+                }
+            }
+            if group.present {
+                bridge.enable(channel, group.idle != Some(true), measured);
             }
         }
+        Ok(bridge.widths.iter().any(Option::is_some).then_some(bridge))
+    }
+
+    pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
+        let mut bridge = Self {
+            data_width,
+            request_width,
+            ..Self::default()
+        };
+        for &channel in if read { &READ[..] } else { &WRITE[..] } {
+            bridge.enable(channel, true, None);
+        }
         bridge
+    }
+
+    fn enable(&mut self, channel: AxiChannel, active: bool, measured: Option<u32>) {
+        let payload = payload_width(channel, self.data_width, self.request_width);
+        let width = match channel {
+            ReadAddress | WriteAddress => measured.unwrap_or(payload),
+            WriteData => measured.unwrap_or(payload + 1),
+            ReadData | WriteResponse => payload,
+        };
+        self.widths[channel as usize] = Some(width);
+        if READ.contains(&channel) {
+            self.read |= active;
+        } else {
+            self.write |= active;
+        }
     }
 
     /// Pin directions are relative to the user. Tie off the user's
@@ -468,7 +453,7 @@ mod tests {
     fn bridge(source: &str) -> Option<Bridge> {
         let module = parse_module(source);
         let pins = ModulePorts::new(&module, None, None);
-        Bridge::from_fifo(&pins, "mem", 512, |_, _| {})
+        Bridge::from_fifo(&pins, "mem", 512, None).unwrap()
     }
 
     #[test]
@@ -477,10 +462,10 @@ mod tests {
             "module child(\n\
              input wire ap_clk,\n\
              output wire [63:0] mem_read_addr_s_din,\n\
-             input wire mem_read_data_s_dout,\n\
-             output wire mem_write_addr_s_din,\n\
-             output wire mem_write_data_s_din,\n\
-             input wire mem_write_resp_s_dout\n\
+             input wire [512:0] mem_read_data_s_dout,\n\
+             output wire [63:0] mem_write_addr_s_din,\n\
+             output wire [512:0] mem_write_data_s_din,\n\
+             input wire [8:0] mem_write_resp_s_dout\n\
              ); endmodule",
         )
         .unwrap();
@@ -599,15 +584,15 @@ mod tests {
 
     #[test]
     fn child_portargs_maps_peek_for_istream() {
-        // Four i<17> lanes occupy 128 bits in memory. HLS aligns the
-        // token's EoT field to another 32 bits on both read pins.
+        // Four i<17> lanes occupy 128 bits. The primary has another
+        // 32 bits for the aligned marker, the peek exposes only data.
         let mut module = parse_module(
             "module child(\n\
              input wire ap_clk,\n\
              input wire [159:0] mem_read_data_s_dout,\n\
              input wire mem_read_data_s_empty_n,\n\
              output wire mem_read_data_s_read,\n\
-             input wire [159:0] mem_read_data_peek_dout,\n\
+             input wire [127:0] mem_read_data_peek_dout,\n\
              input wire mem_read_data_peek_empty_n,\n\
              output wire mem_read_data_peek_read\n\
              );\n\
@@ -619,7 +604,9 @@ mod tests {
             let mut ports = Vec::new();
             let pins = ModulePorts::new(&module, None, None);
             let bridge =
-                connect_child(&pins, "mem", "chan", "chan_offset", 128, &mut ports).unwrap();
+                Bridge::from_fifo(&pins, "mem", 128, Some(("chan", "chan_offset", &mut ports)))
+                    .unwrap()
+                    .unwrap();
             assert_eq!(
                 ports
                     .iter()
@@ -633,9 +620,11 @@ mod tests {
                     "mem_read_data_s_read",
                 ]
             );
-            for data in &ports[..2] {
-                assert_eq!(data.connection.to_string(), "{32'b0, chan_read_data__dout}");
-            }
+            assert_eq!(
+                ports[0].connection.to_string(),
+                "{32'b0, chan_read_data__dout}"
+            );
+            assert_eq!(ports[1].connection.to_string(), "chan_read_data__dout");
             assert!(bridge.read);
             module.ports.reverse();
         }
@@ -653,7 +642,10 @@ mod tests {
         );
         let mut ports = Vec::new();
         let pins = ModulePorts::new(&module, None, None);
-        let bridge = connect_child(&pins, "mem", "chan", "chan_offset", 128, &mut ports).unwrap();
+        let bridge =
+            Bridge::from_fifo(&pins, "mem", 128, Some(("chan", "chan_offset", &mut ports)))
+                .unwrap()
+                .unwrap();
         assert_eq!(
             bridge.signals("chan").next(),
             Some(("chan_write_data__din".into(), 160))
@@ -704,12 +696,10 @@ mod tests {
 
     #[test]
     fn add_bridge_signals_creates_wires() {
-        let bridge = Bridge::new(
-            64,
-            AXI_ADDR_WIDTH,
-            fifo_channels().map(|c| (c, true)),
-            |_| None,
-        );
+        let mut bridge = Bridge::ring(true, 64, AXI_ADDR_WIDTH);
+        for channel in WRITE {
+            bridge.enable(channel, true, None);
+        }
         let emitted = instantiate(&bridge, "m_axi_chan");
         emitted.assert_contains(&["chan_read_addr__din", "chan_read_data__dout"]);
         assert!(

@@ -258,7 +258,10 @@ allocates no edges.
 
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
-another obsolete FIFO pin regardless of argument order.
+another obsolete FIFO pin regardless of argument order. Check the
+leaf's frame pins for direction and width. Bank indices use eight bits
+and the control signals each use one. The address must reach every
+element in every bank.
 
 Each AXI channel in `tapa-protocol` records its `async_mmap` FIFO name
 and its offset or peek input. Custom shells, bridge wiring and HLS report
@@ -274,6 +277,12 @@ in either declaration order. Only unconditional constant zeros on every
 activity output prove a channel idle. A preprocessor guard,
 an explicit drive strength or a `supply1` net prevents a zero assignment
 from proving a tie-off. Missing activity pins keep the channel live.
+
+Both paths check the direction and known width of each selected FIFO
+pin. Handshakes use one bit. Addresses and offsets need at least 64 bits,
+data pins must hold the element and write responses need eight bits.
+On reads and responses, zero-fill each input above the payload, including
+a peek with its own padding. On writes, pass only the element to AXI.
 
 Editing a local copy of each upper task keeps wiring independent of
 emission order and repeated generation.

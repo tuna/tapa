@@ -458,6 +458,12 @@ fn frame_views_resolve_the_bank_pins_below_a_relay() {
         &["leaf", "reader_buf_q0", "width 16", "width 32"],
     );
 
+    replace_module(
+        &mut design,
+        &wider.replace("input wire [31:0] reader", "output wire [31:0] reader"),
+    );
+    reject(&design, None, &["leaf", "reader_buf_q0", "Input", "Output"]);
+
     // The reader owns only q0. Its unrelated d0 cannot widen the banks.
     replace_module(&mut design, &wider);
     let flat = flattened(design);
@@ -2697,6 +2703,39 @@ fn an_async_binding_inheriting_a_plain_mmap_width_still_needs_one_beat() {
     state.design.tasks.get_mut("top").unwrap().ports[0].width = 2048;
     let err = state.interfaces().connections("top").unwrap_err();
     assert!(err.to_string().contains("one AXI beat"), "{err}");
+}
+
+#[test]
+fn async_bridge_checks_the_same_pins_for_placement_and_wiring() {
+    for (original, replacement, pin) in [
+        ("[512:0]", "[510:0]", "mem_read_data_s_dout"),
+        ("[63:0]", "[62:0]", "mem_read_addr_s_din"),
+        (
+            "input wire mem_read_data_s",
+            "output wire mem_read_data_s",
+            "mem_read_data_s_empty_n",
+        ),
+        (
+            "output wire mem_read_data_s",
+            "output wire [1:0] mem_read_data_s",
+            "mem_read_data_s_read",
+        ),
+        (
+            "output wire mem_write_resp_s_read",
+            "input wire [6:0] mem_write_resp_peek_dout, output wire mem_write_resp_s_read",
+            "mem_write_resp_peek_dout",
+        ),
+    ] {
+        let tasks = async_copy_tasks("chan[0]", "mem", 1);
+        let child = ASYNC_COPY_MODULE_SRC.replacen(original, replacement, 1);
+        let state = async_mmap_state(tasks, &child);
+        let err = state
+            .interfaces()
+            .direct_mmap_interfaces("top")
+            .unwrap_err();
+        assert!(err.to_string().contains(pin), "{err}");
+        reject(&state, None, &[pin]);
+    }
 }
 
 #[test]

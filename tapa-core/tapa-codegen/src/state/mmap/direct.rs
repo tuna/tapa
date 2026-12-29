@@ -121,7 +121,7 @@ impl crate::state::Interfaces<'_> {
                 }
                 None
             }
-            MmapPins::Fifo => Some(Bridge::from_fifo(ports, child_port, data_width, |_, _| {})
+            MmapPins::Fifo => Some(Bridge::from_fifo(ports, child_port, data_width, None).map_err(|e| format!("is invalid: {e}"))?
                     .ok_or_else(|| format!(
                         "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
                     ))?),
