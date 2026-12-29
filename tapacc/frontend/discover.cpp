@@ -212,6 +212,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
   Calls order;
   clang::CFG::BuildOptions options;
   if (!effects.empty()) options.setAllAlwaysAdd();
+  if (scopes.size() > 1) options.setAlwaysAdd(clang::Stmt::LambdaExprClass);
   for (const auto* scope : scopes) {
     // Analyze just this initializer or task chain. Hardware drops asserts.
     auto* body = scope == source.decl ? const_cast<clang::Stmt*>(source.chain)
@@ -229,6 +230,10 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           const auto stmt = element.getAs<clang::CFGStmt>();
           if (!stmt) continue;
           Site node = stmt->getStmt();
+          // Snapshot the closure before evaluating its call arguments.
+          if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node);
+              lambda && lambda->capture_size())
+            order.push_front({nullptr, lambda->getCallOperator(), scope});
           Site site = sites.lookup(node);
           if (Site target = effects.lookup(node);
               target && (!IsAssertion(node, ctx) ||
@@ -242,13 +247,19 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           if (part->second.empty() || it.hasCycle() ||
               !dom.dominates(block, &cfg->getEntry()))
             return stmt->getStmt()->getBeginLoc();
+          if (node == site && scope != source.decl)
+            part->second.front().scope = scope;
           order.splice(order.begin(), part->second);
         }
       }
     }
     effects[body] = effect;
-    if (scope != source.decl && !order.empty())
-      order.swap(pending[scope->getBody()]);
+    if (scope != source.decl) {
+      if (llvm::any_of(order,
+                       [](const auto& call) { return call.invoke != nullptr; }))
+        order.swap(pending[scope->getBody()]);
+      order.clear();
+    }
   }
   for (const auto& [site, missing] : pending) {
     if (missing.empty()) continue;

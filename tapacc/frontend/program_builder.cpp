@@ -236,7 +236,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     if (!source.Bind(func)) continue;
     // A target override can re-enable a source-ignored upper. Discover
     // every callee before binding the caller, even if they share a symbol.
-    for (const auto& [invoke, callee] : source.DirectCalls()) {
+    for (const auto& [invoke, callee, scope] : source.DirectCalls()) {
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
         file_funcs.push_back(callee);
@@ -249,7 +249,9 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
     InvokeArguments::Positions positions;
     bool changed = false;
     size_t ordinal = 0;
-    for (const auto& [invoke, callee] : source.DirectCalls()) {
+    for (const auto& site : source.calls) {
+      if (!positions.Visit(site)) continue;
+      const auto& [invoke, callee, scope] = site;
       auto& child = *Lookup(callee).task;
       InvokeArguments args(invoke, func, callee, positions,
                            builder_.spellings_);

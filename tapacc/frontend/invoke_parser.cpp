@@ -3,7 +3,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -13,6 +12,7 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/JSON.h"
@@ -174,22 +174,23 @@ bool CanBindChannel(const clang::ASTContext& ctx, TapaKind source,
 InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
                                         const clang::FunctionDecl* caller,
                                         clang::QualType type,
-                                        InvokeArguments::Names& names) {
+                                        InvokeArguments::Names& names,
+                                        std::optional<NamedSource> source) {
   auto& ctx = caller->getASTContext();
   const auto name = [&](const clang::ValueDecl* decl) {
     return &*names.insert(decl->getNameAsString()).first;
   };
   InvokeArguments::Named binding;
   llvm::SmallPtrSet<const clang::VarDecl*, 4> aliases;
-  auto source = GetNamedSource(arg, stream ? &ctx : nullptr);
   binding.temporary = stream && source && source->copied_array;
   while (source) {
     const auto* decl = source->Declaration();
     if (source->subscript) {
       if (source->kind == TapaKind::kMmaps) return &kIndexedMmap;
       const auto lane = FixedLane(decl, source->subscript);
-      if (!lane || binding.lane) return &kBadIndex;
-      binding.lane = lane;
+      if (!lane || binding.indexed) return &kBadIndex;
+      binding.indexed = true;
+      binding.first = *lane;
     }
     if (!stream) break;
     if (!decl) return aliases.empty() ? &kUnbound : &kOpaqueStream;
@@ -200,7 +201,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     const auto alias = StreamAlias(var);
     if (!alias) break;
     if (!aliases.insert(var).second) return &kNoStream;
-    if (alias->copied_array && !binding.lane && !binding.cursor &&
+    if (alias->copied_array && !binding.indexed && !binding.cursor &&
         var->getIdentifier())
       binding.cursor = name(var);
     source = alias;
@@ -222,7 +223,7 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
     binding.declaration = name(decl);
     binding.depth = StreamDepth(decl, kind);
     // Only language constants may fold from a declaration.
-    if (stream || binding.lane ||
+    if (stream || binding.indexed ||
         !arg->getType()->isIntegralOrEnumerationType() ||
         !arg->isCXX11ConstantExpr(ctx, &eval.Val) || !eval.Val.isInt())
       return binding;
@@ -238,6 +239,36 @@ InvokeArguments::Binding ResolveBinding(const clang::Expr* arg, bool stream,
 }
 
 }  // namespace
+
+// Copies own the cursor at construction. References reach through to their
+// original handle, which can itself belong to an enclosing lambda.
+InvokeArguments::Positions::Key InvokeArguments::Positions::Cursor(
+    const clang::ValueDecl* decl) const {
+  for (auto* dc = scope; dc; dc = dc->getParent())
+    if (next.contains({decl, dc})) return {decl, dc};
+  llvm::SmallPtrSet<const clang::ValueDecl*, 4> seen;
+  while (const auto* var = llvm::dyn_cast_or_null<clang::VarDecl>(decl)) {
+    if (!var->getType()->isReferenceType() || !seen.insert(var).second) break;
+    const auto source = StreamAlias(var);
+    if (!source || source->copied_array || !source->Declaration()) break;
+    decl = source->Declaration();
+  }
+  return {decl, nullptr};
+}
+
+bool InvokeArguments::Positions::Visit(const SourceFunction::Call& call) {
+  scope = call.scope;
+  if (call.invoke) return call.callee;
+  const auto* lambda =
+      llvm::cast<clang::CXXMethodDecl>(call.callee)->getParent();
+  for (const auto& capture : lambda->captures()) {
+    if (capture.getCaptureKind() != clang::LCK_ByCopy) continue;
+    const auto* var = capture.getCapturedVar();
+    if (IsChannelArray(ClassifyTapaType(var->getType())))
+      next[{var, lambda}] = next.lookup(Cursor(var));
+  }
+  return false;
+}
 
 InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* caller,
@@ -295,9 +326,29 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     if (name && name->empty() && (!repeat || array->getSize().isOne()))
       name.reset();
   }
-  llvm::SmallDenseMap<const clang::VarDecl*, llvm::SmallVector<Sequence*, 1>>
-      uses;
-  // Keep sequence pointers stable even if the call has too many arguments.
+  // Evaluate every argument before advancing any source. A temporary starts
+  // at its source's initial position and advances independently.
+  struct Uses {
+    uint32_t stride = 0;
+    llvm::SmallVector<unsigned*, 1> strides;
+  };
+  llvm::SmallDenseMap<std::pair<Positions::Key, unsigned>, Uses> uses;
+  const auto take = [&](unsigned& stride, const clang::ValueDecl* object,
+                        bool write = false, uint32_t width = 1,
+                        bool temporary = false) {
+    const auto key = positions.Cursor(object);
+    auto start = positions.next.lookup(key)[write];
+    if (temporary) {
+      stride = width;
+    } else {
+      auto& use = uses[{key, write}];
+      start += use.stride;
+      use.stride += width;
+      if (Count() > 1) use.strides.push_back(&stride);
+    }
+    return start;
+  };
+  // Keep pointers to the strides stable even for malformed calls.
   ports.reserve(arity - first);
   for (unsigned i = first; i < arity; ++i) {
     const auto* arg = invoke->getArg(i);
@@ -313,11 +364,23 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     const auto target = ClassifyTapaType(type);
     const bool stream = IsStreamInterface(target);
     if (stream || kind != TapaKind::kSeq) {
-      binding = ResolveBinding(arg, stream, caller, type, names);
+      const auto source = GetNamedSource(arg, stream ? &ctx : nullptr);
+      binding = ResolveBinding(arg, stream, caller, type, names, source);
       if (auto* named = std::get_if<Named>(&binding);
-          named && (stream || IsMmapInterface(target)))
+          named && (stream || IsMmapInterface(target))) {
         named->compatible = CanBindChannel(ctx, kind, arg->getType(), target,
                                            type.getNonReferenceType());
+        if (named->channels.value_or(0) && !named->indexed &&
+            !IsMmapArray(target)) {
+          const auto width = IsStreamArrayPort(target)
+                                 ? ArraySize(callee->getParamDecl(index))
+                                 : 1;
+          named->first =
+              take(named->stride, source->Declaration(),
+                   stream && !IsInputStream(target), width, named->temporary) %
+              *named->channels;
+        }
+      }
       continue;
     }
     const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
@@ -327,18 +390,15 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     }
     auto& value = binding.emplace<Constant>(
         Constant{ScalarType(ctx, type).Width(), {{*start}}});
-    if (object) uses[object].push_back(&value.sequences.front());
-  }
-  // Each replica binds ports left to right, so an object consumed by
-  // multiple ports advances by that many positions in every replica.
-  for (const auto& [object, bindings] : uses) {
-    auto& next =
-        positions.try_emplace(object, bindings.front()->first).first->second;
-    for (auto* sequence : bindings) {
-      sequence->first = next++;
-      if (Count() > 1) sequence->stride = bindings.size();
+    if (object) {
+      auto& seq = value.sequences.front();
+      seq.first += static_cast<int64_t>(take(seq.stride, object));
     }
-    next += (Count() - 1) * static_cast<int64_t>(bindings.size());
+  }
+  // Each replica advances every shared counter by one complete set of ports.
+  for (const auto& [key, use] : uses) {
+    for (auto* stride : use.strides) *stride = use.stride;
+    positions.next[key.first][key.second] += Count() * uint64_t{use.stride};
   }
 }
 
@@ -360,8 +420,6 @@ bool ProgramBuilder::InvokeEdge::Merge(const Function* task,
 
 namespace {
 
-// Access positions belong to the whole upper task. A stream array hands out
-// its read and write ends independently.
 struct UpperTaskContext {
   const clang::FunctionDecl* func;
   TaskModel& task;
@@ -371,17 +429,7 @@ struct UpperTaskContext {
   // Stream nodes stay put until validation. Locations never leave this TU.
   llvm::DenseMap<const StreamDecl*, clang::SourceLocation> stream_locs{};
   uint32_t position = 0;
-  struct Access {
-    uint64_t input = 0, output = 0, memory = 0;
-    bool handed_on = false;
-  };
-  std::unordered_map<InvokeArguments::Named::Declaration, Access> accesses{};
-
-  uint64_t& Cursor(const InvokeArguments::Named& source, TapaKind kind) {
-    auto& access = accesses[source.cursor ? source.cursor : source.declaration];
-    if (!IsStreamInterface(kind)) return access.memory;
-    return IsInputStream(kind) ? access.input : access.output;
-  }
+  llvm::SmallDenseSet<unsigned> handed_on{};
 
   bool HasFatalError() const {
     return ctx.getDiagnostics().hasFatalErrorOccurred();
@@ -419,9 +467,7 @@ struct UpperTaskContext {
   // simulation. In hardware each port gets its own channels.
   void MarkHandedOn(unsigned index, clang::SourceLocation loc) {
     const auto& port = task.ports.at(index);
-    if (!IsAsyncMmap(port.kind) ||
-        !std::exchange(accesses[index].handed_on, true))
-      return;
+    if (!IsAsyncMmap(port.kind) || handed_on.insert(index).second) return;
     ErrorAt(ctx, loc,
             "tapa::async_mmap '%0' is handed on more than once; "
             "take a tapa::mmap<T> instead, which each port takes "
@@ -535,9 +581,8 @@ Arg BindScalar(const clang::ASTContext& ctx, uint32_t lane, const Port& param,
   return {};
 }
 
-using Copies = llvm::SmallDenseMap<const InvokeArguments::Named*, uint64_t>;
 Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
-             clang::QualType type, const clang::Expr* arg, Copies& copies) {
+             clang::QualType type, const clang::Expr* arg) {
   const auto& binding = instance.invoke.ports.at(endpoint.port.first);
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
@@ -556,8 +601,8 @@ Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
   const auto& base = parent  ? uc.task.ports.at(*parent).name
                      : named ? *std::get<const std::string*>(named->declaration)
                              : unnamed;
-  const bool indexed = named && named->lane;
-  NamedArg bound = indexed ? NamedArg{base, *named->lane, 1} : NamedArg{base};
+  const bool indexed = named && named->indexed;
+  NamedArg bound = indexed ? NamedArg{base, named->first, 1} : NamedArg{base};
   if (named && named->channels == 0u && param.channels != 0) {
     ErrorAt(uc.ctx, loc,
             "empty channel array '%0' has no element for task port '%1'")
@@ -592,12 +637,8 @@ Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
 
   if (named && !indexed && named->channels.value_or(0)) {
     bound.channels = *named->channels;
-    if (!whole) {
-      auto& cursor =
-          named->temporary ? copies.at(named) : uc.Cursor(*named, kind);
-      bound.first = cursor % bound.channels;
-      cursor += param.channels;
-    }
+    bound.first = (named->first + uint64_t{instance.lane} * named->stride) %
+                  bound.channels;
   }
   if (stream) {
     for (uint32_t channel = 0; channel < param.channels; ++channel) {
@@ -613,7 +654,7 @@ Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
 void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
                     const InvokeArguments& args, const TaskModel& child,
                     bool returning_pl_leaf) {
-  const auto& [invoke, task_fn] = call;
+  const auto& [invoke, task_fn, scope] = call;
   if (args.ports.size() != task_fn->getNumParams()) {
     ErrorAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
             "invoke binds %0 port arguments to task '%1', which "
@@ -638,14 +679,6 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;
-  // Every argument is evaluated before the first port is bound. A copy
-  // snapshots its source position now, then advances across all replicas.
-  Copies copies;
-  for (auto [binding, port] : llvm::zip(args.ports, child.ports)) {
-    if (const auto* source = std::get_if<InvokeArguments::Named>(&binding);
-        source && source->temporary)
-      copies.try_emplace(source, uc.Cursor(*source, port.kind));
-  }
   const auto operands = llvm::ArrayRef(invoke->getArgs(), invoke->getNumArgs())
                             .take_back(args.ports.size());
   auto& instances = uc.body.instances[&child];
@@ -655,9 +688,8 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
         args, child.ports, static_cast<uint32_t>(lane), uc.position++, {}});
     instance.args.reserve(args.ports.size());
     for (unsigned i = 0; i < args.ports.size(); ++i) {
-      auto value =
-          BindPort(uc, instance, {&child, index, {i, std::nullopt}},
-                   task_fn->getParamDecl(i)->getType(), operands[i], copies);
+      auto value = BindPort(uc, instance, {&child, index, {i, std::nullopt}},
+                            task_fn->getParamDecl(i)->getType(), operands[i]);
       if (uc.HasFatalError()) return;
       instance.args.push_back(value);
     }
@@ -729,7 +761,7 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   }
   // Only direct function references identify hardware tasks. An indirect
   // call otherwise disappears when the shared upper becomes a shell.
-  for (const auto& [invoke, callee] : function.calls) {
+  for (const auto& [invoke, callee, scope] : function.calls) {
     if (callee) continue;
     const clang::Expr* what =
         invoke->getNumArgs() == 0 ? invoke : invoke->getArg(0);
@@ -763,7 +795,8 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   bool complete = source.invalid_chain.isInvalid();
   auto next = edges.begin();
   InvokeArguments::Positions positions;
-  for (const auto& call : source.DirectCalls()) {
+  for (const auto& call : source.calls) {
+    if (!positions.Visit(call)) continue;
     if (!complete || uc.HasFatalError()) break;
     if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
         (tu.NeedsReplay() &&

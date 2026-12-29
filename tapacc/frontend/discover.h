@@ -58,9 +58,12 @@ const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt);
 struct SourceFunction {
   const clang::FunctionDecl* decl = nullptr;
   const clang::Stmt* chain = nullptr;
+  // A lambda construction (null invoke) snapshots its captures. A real
+  // invoke with no callee is indirect and kept for diagnostics.
   struct Call {
     const clang::CXXMemberCallExpr* invoke;
     const clang::FunctionDecl* callee;
+    const clang::FunctionDecl* scope = nullptr;
   };
   std::vector<Call> calls;
   // The first control or unevaluated context enclosing an invoke.
@@ -74,7 +77,7 @@ struct SourceFunction {
   // Indirect calls remain available for diagnostics but have no graph edge.
   auto DirectCalls() const {
     return llvm::make_filter_range(
-        calls, [](const Call& call) { return call.callee; });
+        calls, [](const Call& call) { return call.invoke && call.callee; });
   }
 
   // Prefer the definition over a forward declaration. Return true once,

@@ -106,7 +106,10 @@ visible body may return unless it is marked `[[noreturn]]`.
   Each invoke site must execute exactly once, before replication. This
   applies inside lambdas too. Call each lambda directly, including
   copies. Passing a lambda to a helper can hide or repeat its invokes.
-  A lambda consumes stream lanes when called.
+  A lambda consumes stream lanes and memory regions when called. A
+  capture by reference shares the array's position. A capture by value
+  starts at the position when the lambda is created and advances
+  independently. Both still name the same channels.
   `tapa analyze` rejects an early return before the chain and calls that
   control flow can skip or repeat, including calls in the arms of `?:` or
   the right operand of `&&` or `||`. Put runtime choices in a leaf task.

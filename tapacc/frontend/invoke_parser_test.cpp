@@ -1109,15 +1109,18 @@ TEST(InvokeParser, AStreamArrayCopyStartsBeforeTheFirstPortIsBound) {
     using View = tapa::istreams<int, 4>;
     void Read(tapa::istream<int>& in) {}
     void Pair(tapa::istream<int>& a, tapa::istream<int>& b) {}
-    void Top(View& q, View& r) {
-      tapa::task()
-          .invoke(Pair, q, q)
-          .invoke(Pair, q, View{q})
-          .invoke<0, 2>(Read, View(r))
-          .invoke(Read, r);
+    void Top(View& q, View& r, View& s) {
+      ([s](tapa::task& t) mutable { t.invoke(Read, s); }(
+           tapa::task().invoke(Read, s)),
+       tapa::task()
+           .invoke(Pair, q, q)
+           .invoke(Pair, q, View{q})
+           .invoke<0, 2>(Read, View(r))
+           .invoke(Read, r));
     }
   )cpp");
-  EXPECT_THAT(run.diags, MessageSubstrings("'q[2]' consumed more than once",
+  EXPECT_THAT(run.diags, MessageSubstrings("'s[0]' consumed more than once",
+                                           "'q[2]' consumed more than once",
                                            "'r[0]' consumed more than once"));
 }
 
@@ -1296,7 +1299,10 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
       tapa::task().invoke<0, 2>(Fill, ms).invoke(Fill, hm);
     }
     void Top(tapa::mmaps<int, 2> a, tapa::hmap<int, 2, 1024> h) {
-      tapa::task().invoke(Fill, a).invoke(Mid, a, h);
+      (
+          tapa::task().invoke(Fill, a).invoke(Mid, a, h),
+          [a]() mutable { tapa::task().invoke(Fill, a); }(),
+          tapa::task().invoke(Fill, a));
     }
   )cpp");
   const Instance& mid = p.Instances("Top", "Mid").at(0);
@@ -1317,7 +1323,10 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
     EXPECT_EQ(args.at(port).at("arg"), arg) << port;
     EXPECT_EQ(args.at(port).at("cat"), "mmap") << port;
   }
-  EXPECT_EQ(BoundArg(p.Instances("Top", "Fill").at(0), "m"), "a[0]");
+  const auto& fills = p.Instances("Top", "Fill");
+  EXPECT_EQ(BoundArg(fills.at(0), "m"), "a[0]");
+  EXPECT_EQ(BoundArg(fills.at(1), "m"), "a[1]");
+  EXPECT_EQ(BoundArg(fills.at(2), "m"), "a[1]");
 }
 
 TEST(InvokeParser, MemoryRegionsKeepTheirElementTypeAndAccess) {

@@ -2,6 +2,7 @@
 #define TAPA_FRONTEND_INVOKE_PARSER_H_
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -14,6 +15,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include "discover.h"
 #include "program.h"
 
 namespace tapa::cc {
@@ -25,7 +27,16 @@ struct InvokeArguments {
   // The graph owns each local spelling once. The same name identifies
   // its declaration or copied array cursor across translation units.
   using Names = std::set<std::string>;
-  using Positions = llvm::SmallDenseMap<const clang::VarDecl*, int64_t>;
+
+  // The two ends of a stream array advance independently. A sequence
+  // or memory array only needs the first counter.
+  struct Positions {
+    using Key = std::pair<const clang::ValueDecl*, const clang::DeclContext*>;
+    llvm::SmallDenseMap<Key, std::array<uint64_t, 2>> next;
+    const clang::DeclContext* scope = nullptr;
+    Key Cursor(const clang::ValueDecl* decl) const;
+    bool Visit(const SourceFunction::Call& call);
+  };
   InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                   const clang::FunctionDecl* caller,
                   const clang::FunctionDecl* callee, Positions& positions,
@@ -38,9 +49,10 @@ struct InvokeArguments {
   struct Named {
     using Declaration = std::variant<unsigned, const std::string*>;
     Declaration declaration;
-    std::optional<uint32_t> lane;
+    uint32_t first = 0, stride = 0;
     const std::string* cursor = nullptr;
     bool temporary = false;
+    bool indexed = false;
     bool compatible = true;
     std::optional<uint32_t>
         channels;  // Present for arrays, including empty ones.
@@ -49,9 +61,10 @@ struct InvokeArguments {
       return std::get_if<unsigned>(&declaration);
     }
     bool operator==(const Named& other) const {
-      return declaration == other.declaration && lane == other.lane &&
-             cursor == other.cursor && channels == other.channels &&
-             temporary == other.temporary && compatible == other.compatible &&
+      return declaration == other.declaration && indexed == other.indexed &&
+             first == other.first && stride == other.stride &&
+             cursor == other.cursor && temporary == other.temporary &&
+             channels == other.channels && compatible == other.compatible &&
              depth == other.depth;
     }
   };
