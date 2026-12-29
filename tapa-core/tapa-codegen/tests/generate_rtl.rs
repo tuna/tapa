@@ -1817,7 +1817,7 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
         (
             "[2:0] m_axi_data_RID",
             "[1:0] m_axi_data_RID",
-            &["inconsistent child RTL ID widths", "m_axi_data_RID"],
+            &["conflicting ID widths", "m_axi_data_RID"],
         ),
         (
             "[127:0] m_axi_data_WDATA",

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use tapa_protocol::verilog::{declaration_words, modules};
-use tapa_protocol::{axis_ports, AxiPort, HlsPins, PortDir};
+use tapa_protocol::{axis_ports, AxiPort, AxiWidth, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -114,20 +114,12 @@ impl<'src> Dut<'src> {
             .map(|(bits, _)| bits)
     }
 
-    /// A ZIP records the element width. HLS may put a 96-bit element
-    /// on a 128-bit master. Trust only unambiguous whole-byte pins.
-    fn axi_data_width(&self, bus: &str) -> Result<Option<u32>> {
-        let data = tapa_protocol::m_axi_ports()
-            .filter(|p| p.width_rule().measures_data())
-            .filter_map(|port| {
-                let name = [bus.trim_start_matches('\\'), port.suffix].concat();
-                let (&name, (pin, _)) = self.ports.get_key_value(name.as_str())?;
-                let bits = pin
-                    .bits(|key| self.parameter(key))
-                    .and_then(|n| u32::try_from(n).ok());
-                Some((name, port.width_rule(), bits))
-            });
-        tapa_protocol::axi_data_width(data).map_err(CosimError::Metadata)
+    fn pin(&self, name: &str) -> Option<(&'src str, Option<u32>)> {
+        let (&name, (pin, _)) = self.ports.get_key_value(name)?;
+        let bits = pin
+            .bits(|key| self.parameter(key))
+            .and_then(|v| u32::try_from(v).ok());
+        Some((name, bits))
     }
 
     /// XML owns the host frame. An RTL pin can carry the exact payload
@@ -808,8 +800,8 @@ struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
     bytes: usize,
     // XSim needs constant interface parameters for each ID channel.
-    read_id: Option<usize>,
-    write_id: Option<usize>,
+    read_id: Option<u32>,
+    write_id: Option<u32>,
     // XSim spells out escaped pins and incomplete sets of waveform outputs.
     explicit: Option<Vec<&'static AxiPort>>,
     // Ascending by base. Both simulators fall back to the first region
@@ -831,11 +823,29 @@ fn mmap_buses<'a>(
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups.into_values() {
         let port = regions[0];
-        let width = if *mode == Mode::Hls {
-            dut.axi_data_width(&port.axi)?
-        } else {
-            None
-        };
+        let mut widths = tapa_protocol::AxiWidths::default();
+        let mut name = port.axi.to_string();
+        for pin in axi_signals() {
+            let rule = pin.width_rule();
+            name.truncate(port.axi.len());
+            name.push_str(pin.suffix);
+            let declared = match (rule, backend) {
+                (AxiWidth::Id { .. }, Backend::Verilator(h)) => h
+                    .ids
+                    .get_key_value(h.renamed.get(&name).copied().unwrap_or(&name))
+                    .map(|(&key, &bits)| (key, Some(bits))),
+                // XML owns the data width. A ZIP records the element width.
+                (AxiWidth::Id { .. }, _) => dut.pin(&name),
+                (AxiWidth::Data | AxiWidth::Strobe, _) if *mode == Mode::Hls => dut.pin(&name),
+                _ => continue,
+            };
+            if let Some((key, bits)) = declared {
+                widths
+                    .observe(key, rule, bits)
+                    .map_err(CosimError::Metadata)?;
+            }
+        }
+        let width = widths.data_width().map_err(CosimError::Metadata)?;
         let bytes = data_bytes(port.name, width.unwrap_or(port.data_width))?;
         regions.sort_unstable_by_key(|arg| arg.base_addr);
         for [a, b] in regions.array_windows() {
@@ -849,15 +859,11 @@ fn mmap_buses<'a>(
                 )));
             }
         }
-        let id = |suffix: &str| match backend {
-            Backend::Xsim => dut.width(&[port.axi.as_ref(), suffix].concat()),
-            Backend::Verilator(_) => None,
-        };
         buses.push(MmapBus {
             port,
             bytes,
-            read_id: id("_ARID").or_else(|| id("_RID")),
-            write_id: id("_AWID").or_else(|| id("_BID")),
+            read_id: widths.ids[0],
+            write_id: widths.ids[1],
             explicit: match backend {
                 Backend::Xsim => xsim::explicit_pins(dut, &port.axi),
                 Backend::Verilator(_) => None,
@@ -1137,7 +1143,11 @@ mod tests {
                 "parameter signed [7:0] BUS=128; output [BUS-1:0] m_axi_src_WDATA;",
                 "m_axi_src_WDATA",
             ),
-            ("output [7:0] m_axi_src_WSTRB; input [127:0] m_axi_src_RDATA;", "m_axi_src_WSTRB"),
+            (
+                "output [7:0] m_axi_src_WSTRB; input [127:0] m_axi_src_RDATA;",
+                "m_axi_src_WSTRB",
+            ),
+            ("output [9:0] m_axi_src_ARID; input [4:0] m_axi_src_RID;", "conflicting ID widths on `m_axi_src`"),
             ("input [6:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input word_t [7:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input [127:0] m_axi_src_RDATA [0:N[1]];", "m_axi_src_RDATA"),

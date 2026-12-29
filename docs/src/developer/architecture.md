@@ -1542,8 +1542,12 @@ in order and updates their responses with nonblocking assignments.
 
 At reset, Verilator binds one `AxiBus` to each master's DUT pins.
 The read queue returns `ARID` on `RID` and the write queue
-returns `AWID` on `BID`. The two ID widths can differ. Both drivers model
-incrementing bursts. Each data handshake advances the address by the
+returns `AWID` on `BID`. Read and write IDs can differ in width. Within
+each pair, both pins must have the same width. Packaging and XSim
+check known RTL widths. Verilator uses its elaborated header because
+unequal pin widths can share a C++ type. A symbolic ID can await
+elaboration in either simulator.
+Both drivers model incrementing bursts. Each data handshake advances the address by the
 transfer size. `ARLEN` determines `RLAST`. `WLAST` triggers the write
 response, so the drivers need neither `AWLEN` nor the burst-type outputs.
 A stalled read holds its offered data even across concurrent writes.

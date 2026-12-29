@@ -1133,54 +1133,67 @@ pub enum AxiWidth {
     Strobe,
 }
 
-impl AxiWidth {
-    /// The data pins and their byte mask.
-    #[must_use]
-    pub const fn measures_data(self) -> bool {
-        matches!(self, Self::Data | Self::Strobe)
-    }
+/// Widths observed at one physical master, in any pin order.
+#[derive(Default)]
+pub struct AxiWidths<'a> {
+    /// One width for each request and response pair, read then write.
+    pub ids: [Option<u32>; 2],
+    data: Option<u32>,
+    mask: Option<(&'a str, Option<u32>)>,
 }
 
-/// Each declared data pin must give the same whole-byte width. A write
-/// strobe must cover that many bytes but cannot determine the width alone.
-pub fn axi_data_width<'a>(
-    pins: impl IntoIterator<Item = (&'a str, AxiWidth, Option<u32>)>,
-) -> Result<Option<u32>, String> {
-    let mut width = None;
-    let mut mask = None;
-    for (pin, role, bits) in pins {
-        match role {
-            AxiWidth::Data => {}
+impl<'a> AxiWidths<'a> {
+    /// Check each known ID against its peer and each data pin against
+    /// the same whole-byte width. A symbolic ID can await elaboration.
+    pub fn observe(
+        &mut self,
+        pin: &'a str,
+        role: AxiWidth,
+        bits: Option<u32>,
+    ) -> Result<(), String> {
+        let (slot, kind, bits) = match role {
+            AxiWidth::Id { write } => {
+                let Some(bits) = bits else { return Ok(()) };
+                (&mut self.ids[usize::from(write)], "ID", bits)
+            }
+            AxiWidth::Data => {
+                let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
+                    return Err(format!(
+                        "cannot resolve whole-byte width of HLS AXI data pin '{pin}'"
+                    ));
+                };
+                (&mut self.data, "data", bits)
+            }
             AxiWidth::Strobe => {
-                if mask.replace((pin, bits)).is_some() {
+                if self.mask.replace((pin, bits)).is_some() {
                     return Err(format!("duplicate AXI strobe `{pin}`"));
                 }
-                continue;
+                return Ok(());
             }
-            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Id { .. } => continue,
-        }
-        let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
-            return Err(format!(
-                "cannot resolve whole-byte width of HLS AXI data pin '{pin}'"
-            ));
+            AxiWidth::Fixed(_) | AxiWidth::Address => return Ok(()),
         };
-        let expected = width.get_or_insert(bits);
+        let expected = slot.get_or_insert(bits);
         if *expected != bits {
-            let bus = pin.rsplit_once('_').map_or(pin, |(bus, _)| bus);
+            let bus = pin.rsplit_once('_').map_or(pin, |(base, _)| base);
             return Err(format!(
-                "conflicting data widths on `{bus}`: {pin} is {bits} bits, expected {expected}"
+                "conflicting {kind} widths on `{bus}`: {pin} is {bits} bits, expected {expected}"
             ));
         }
+        Ok(())
     }
-    if let (Some(bits), Some((pin, strobe))) = (width, mask) {
-        if strobe != Some(bits / 8) {
-            return Err(format!(
-                "AXI strobe `{pin}` must have {} bits for a {bits}-bit data bus",
-                bits / 8
-            ));
+
+    /// A write strobe must cover all data bytes but cannot determine the width alone.
+    pub fn data_width(&self) -> Result<Option<u32>, String> {
+        if let (Some(bits), Some((pin, strobe))) = (self.data, self.mask) {
+            if strobe != Some(bits / 8) {
+                return Err(format!(
+                    "AXI strobe `{pin}` must have {} bits for a {bits}-bit data bus",
+                    bits / 8
+                ));
+            }
         }
+        Ok(self.data)
     }
-    Ok(width)
 }
 
 /// An emitted M-AXI port, including its width and compact-fabric membership.

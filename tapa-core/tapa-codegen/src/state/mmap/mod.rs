@@ -126,8 +126,8 @@ impl<'g> MMapConnection<'g> {
             let bits = width + routing_id_bits(geometry.channel_count());
             if bits > AXI_ADDR_WIDTH {
                 return Err(CodegenError::InvalidMmapConnection(format!(
-                "{label}: hmap channels need {bits} address bits on a {AXI_ADDR_WIDTH}-bit M-AXI bus"
-            )));
+                    "{label}: hmap channels need {bits} address bits on a {AXI_ADDR_WIDTH}-bit M-AXI bus"
+                )));
             }
         }
         Ok(geometry)
@@ -327,10 +327,7 @@ impl<'g> crate::state::Interfaces<'g> {
         let master = pins.pins.memory(&interface);
         let invalid =
             |detail| CodegenError::InvalidMmapConnection(format!("child `{child}`: {detail}"));
-        let mut ids = [None; 2];
-        // The compact master carries one data pin each way and a write strobe.
-        let mut data = [None; 2];
-        let mut strobe = None;
+        let mut widths = tapa_protocol::AxiWidths::default();
         for (entry, pin) in crate::m_axi::declared_axi(pins, master) {
             let Some((pin, bits)) = pin else { continue };
             let name = &pin.name;
@@ -341,25 +338,16 @@ impl<'g> crate::state::Interfaces<'g> {
                     pin.direction
                 )));
             }
-            let field = (name.as_str(), entry.width_rule(), bits);
-            match entry.width_rule() {
-                AxiWidth::Id { write } => {
-                    let width = bits.ok_or_else(|| {
-                        invalid(format!(
-                            "cannot resolve ID width of child RTL port `{child}.{name}`"
-                        ))
-                    })?;
-                    // Each response must return its request ID unchanged.
-                    let expected = ids[usize::from(write)].get_or_insert(width);
-                    if *expected != width {
-                        return Err(invalid(format!(
-                            "inconsistent child RTL ID widths: `{child}.{name}` is {width} bits, expected {expected} bits"
-                        )));
-                    }
+            let rule = entry.width_rule();
+            if upper.is_some() && !matches!(rule, AxiWidth::Id { .. }) {
+                continue;
+            }
+            match rule {
+                AxiWidth::Id { .. } if bits.is_none() => {
+                    return Err(invalid(format!(
+                        "cannot resolve ID width of child RTL port `{child}.{name}`"
+                    )))
                 }
-                _ if upper.is_some() => {}
-                AxiWidth::Data => data[usize::from(expected == Direction::Output)] = Some(field),
-                AxiWidth::Strobe => strobe = Some(field),
                 AxiWidth::Address | AxiWidth::Fixed(_) => {
                     let expected = entry.width(0, AXI_ADDR_WIDTH, 0);
                     if let Some(actual) = bits.filter(|&n| n != expected) {
@@ -368,11 +356,15 @@ impl<'g> crate::state::Interfaces<'g> {
                         )));
                     }
                 }
+                AxiWidth::Id { .. } | AxiWidth::Data | AxiWidth::Strobe => {
+                    widths.observe(name, rule, bits).map_err(invalid)?;
+                }
             }
         }
-        let id_widths = ids.map(|bits| nested_id_width.max(bits.unwrap_or(1)));
-        let width = tapa_protocol::axi_data_width(data.into_iter().flatten().chain(strobe))
-            .map_err(invalid)?;
+        let id_widths = widths
+            .ids
+            .map(|bits| nested_id_width.max(bits.unwrap_or(1)));
+        let width = widths.data_width().map_err(invalid)?;
         Ok((id_widths, threads, bus_width.or(width)))
     }
 }

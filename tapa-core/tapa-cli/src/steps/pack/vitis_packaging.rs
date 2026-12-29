@@ -348,6 +348,7 @@ fn master_widths<'a>(
     // when such a pin could be mistaken for an unknown master suffix.
     let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
     let widths = tapa_rtl::port::Widths::new(&module.parameters);
+    let invalid = |e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display()));
     let mut out = BTreeMap::new();
     for port in &module.ports {
         let Some((base, _, rule)) = master_pin(&port.name) else {
@@ -370,17 +371,16 @@ fn master_widths<'a>(
                 port.name,
             )));
         };
-        let data = out.entry(base).or_insert_with(Vec::new);
-        if rule.measures_data() {
-            data.push((identifier(&port.name), rule, widths.bits(port)));
+        let bus = out
+            .entry(base)
+            .or_insert_with(tapa_protocol::AxiWidths::default);
+        if !matches!(rule, AxiWidth::Address | AxiWidth::Fixed(_)) {
+            bus.observe(identifier(&port.name), rule, widths.bits(port))
+                .map_err(invalid)?;
         }
     }
     out.into_iter()
-        .map(|(base, pins)| {
-            let bits = tapa_protocol::axi_data_width(pins)
-                .map_err(|e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display())))?;
-            Ok((base, bits))
-        })
+        .map(|(base, bus)| Ok((base, bus.data_width().map_err(invalid)?)))
         .collect()
 }
 
@@ -837,9 +837,10 @@ mod tests {
     }
 
     #[test]
-    fn m_axi_projection_checks_each_declared_data_channel() {
+    fn m_axi_projection_checks_data_and_id_widths() {
         let path = Path::new("Top.v");
         let source = "module Top #(parameter BUS = 128) (\
+            output [2:0] m_axi_a_ARID, input [2:0] m_axi_a_RID, \
             output [BUS/8-1:0] m_axi_a_WSTRB, \
             input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
             input [2*64-1:0] m_axi_b_RDATA, output [127:0] m_axi_b_WDATA, \
@@ -849,6 +850,11 @@ mod tests {
         assert_eq!(bases["a"], Some(128));
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], Some(128));
+
+        let short =
+            VerilogModule::parse(&source.replace("[2:0] m_axi_a_RID", "m_axi_a_RID")).unwrap();
+        let error = master_widths(&short, path, []).unwrap_err();
+        assert!(error.to_string().contains("m_axi_a_RID"), "{error}");
 
         let narrow = VerilogModule::parse(&source.replace("BUS/8", "BUS/16")).unwrap();
         let error = master_widths(&narrow, path, []).unwrap_err();

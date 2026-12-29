@@ -12,6 +12,7 @@ pub(super) struct Header<'a> {
     pub(super) renamed: HashMap<String, &'a str>,
     pub(super) write: Option<u32>,
     pub(super) read: Option<u32>,
+    pub(super) ids: HashMap<&'a str, u32>,
 }
 
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
@@ -19,7 +20,7 @@ pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
 }
 
 /// `--cc` emits the top's C++ header. Use the elaborated control
-/// address width and actual member spelling for each renamed pin.
+/// address and transaction ID widths and the name of each renamed pin.
 pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -> Result<String> {
     static PORT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
@@ -28,18 +29,23 @@ pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -
     let mut pins = Header::default();
     for decl in PORT.captures_iter(header) {
         let member = decl.get(1).unwrap().as_str();
-        let address = match member {
-            "s_axi_control_AWADDR" => Some(&mut pins.write),
-            "s_axi_control_ARADDR" => Some(&mut pins.read),
-            _ => None,
-        };
-        if let Some(width) = address {
+        let bits = || {
             // The first two numbers after the member are its packed bounds.
             let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
             let mut index = || bounds.next()?.trim().parse::<i32>().ok();
-            *width = index()
+            index()
                 .zip(index())
-                .and_then(|(a, b)| a.abs_diff(b).checked_add(1));
+                .and_then(|(a, b)| a.abs_diff(b).checked_add(1))
+        };
+        match member {
+            "s_axi_control_AWADDR" => pins.write = bits(),
+            "s_axi_control_ARADDR" => pins.read = bits(),
+            _ if member.ends_with("ID") && !member.ends_with("VALID") => {
+                if let Some(bits) = bits() {
+                    pins.ids.insert(member, bits);
+                }
+            }
+            _ => {}
         }
         if !member.contains("__") {
             continue;
@@ -74,17 +80,21 @@ mod tests {
             mmap(4, "a__0", 64),
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
-        let tb = bind_header(
-            &spec,
-            &CosimContext::default(),
-            "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
+        let bind = |src: &str| bind_header(&spec, &CosimContext::default(), src);
+        let header = "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
                 VL_IN64(&chan__05b0__05d_offset,63,0);
                 VL_IN(&__SYM__class,31,0);
                 VL_IN(&a__02eb,31,0);
                 VL_IN(&a_b,31,0);
-                VL_IN64(&m_axi_a___05F0_ARADDR,63,0);",
-        )
-        .unwrap();
+                VL_IN64(&m_axi_a___05F0_ARADDR,63,0);
+                VL_IN8(&m_axi_chan__05b0__05d_BID,2,0);
+                VL_OUT8(&m_axi_chan__05b0__05d_AWID,2,0);";
+        let tb = bind(header).unwrap();
+        let error = bind(&header.replace("_BID,2", "_BID,1")).unwrap_err();
+        assert!(
+            error.to_string().contains("conflicting ID widths"),
+            "{error}"
+        );
         for pin in [
             "m_axi_chan__05b0__05d_ARADDR",
             "chan__05b0__05d_offset",
