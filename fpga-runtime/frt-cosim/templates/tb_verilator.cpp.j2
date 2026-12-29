@@ -11,15 +11,15 @@
 #include <deque>
 
 extern "C" {
-bool tapa_stream_pull(const char* port, bool fifo, bool retire, uint8_t* out);
-int tapa_stream_push(const char* port, const uint8_t* data, bool stall_if_full);
-bool tapa_stream_can_write(const char* port);
+uint8_t tapa_stream_pull(const char* port, uint8_t fifo, uint8_t retire, uint8_t* out);
+int tapa_stream_push(const char* port, const uint8_t* data, uint8_t stall_if_full);
+uint8_t tapa_stream_can_write(const char* port);
 void tapa_axi_bind(const char* port, uint32_t bus, uint64_t base);
-bool tapa_axi_beat(uint32_t, uint64_t, uint32_t, uint32_t,
-                   void*, const void*, bool);
+uint8_t tapa_axi_beat(uint32_t, uint64_t, uint32_t, uint32_t,
+                   void*, const void*, uint8_t);
 {% if control %}
-bool tapa_ctrl_request(uint8_t* out);
-void tapa_ctrl_reply(const uint8_t* data);
+uint8_t tapa_ctrl_request(uint32_t* words);
+void tapa_ctrl_reply(uint64_t reply);
 {% endif %}
 }
 
@@ -299,10 +299,8 @@ static uint32_t ctrl_read(uint32_t addr) {
 // finishes; each read or write gets a reply {0, value}, and the end of the
 // kernel a reply {1, 0}. True once the host has finished.
 static bool serve_control() {
-  uint8_t request[12];
-  while (tapa_ctrl_request(request)) {
-    uint32_t words[3];
-    std::memcpy(words, request, sizeof(words));
+  uint32_t words[3];
+  while (tapa_ctrl_request(words)) {
     if (words[0] == 2) return true;
 {% if let Backend::Verilator(pins) = backend %}
     const auto bits = words[0] == 0 ? {{ pins.width("s_axi_control_ARADDR").unwrap_or(32).min(32) }} : {{ pins.width("s_axi_control_AWADDR").unwrap_or(32).min(32) }};
@@ -317,8 +315,7 @@ static bool serve_control() {
     } else {
       ctrl_write(words[1], value);
     }
-    const uint32_t reply[2] = {0, value};
-    tapa_ctrl_reply(reinterpret_cast<const uint8_t*>(reply));
+    tapa_ctrl_reply(uint64_t{value} << 32);
   }
   return false;
 }
@@ -448,10 +445,7 @@ int main(int argc, char** argv) {
     }
   }
 {% if control %}
-  {
-    const uint32_t done[2] = {1, 0};
-    tapa_ctrl_reply(reinterpret_cast<const uint8_t*>(done));
-  }
+  tapa_ctrl_reply(1);
   for (uint64_t cycle = 0; !(cycle % 16 == 0 && serve_control()); ++cycle) {
     step();
   }

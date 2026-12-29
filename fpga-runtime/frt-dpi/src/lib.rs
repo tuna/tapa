@@ -1,6 +1,5 @@
 pub mod axi;
 pub mod context;
-pub mod ctrl;
 pub mod stream;
 
 use context::DpiContext;
@@ -37,79 +36,96 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
         .unwrap_or("")
 }
 
-/// Emit the shared `tapa_*` DPI entry points with backend-specific marshalling.
+/// Both simulators use byte flags and low bytes first.
 ///
-/// The two backend cdylibs (frt-dpi-verilator, frt-dpi-xsim) expose the same
-/// symbols to the simulators but differ in wire representation, so each
-/// invokes this macro once with its own conversions:
-///
-/// - `mut arr` / `const arr` — FFI type of the byte-array parameter and the
-///   function extracting its payload pointer (`*mut u8` / `*const u8`).
-///   Verilator passes raw pointers through (`::core::convert::identity`);
-///   xsim resolves an `svOpenArrayHandle` via `svGetArrayPtr`.
-/// - `flag` / `ret` — the wire type carrying booleans in and out (`bool`
-///   for Verilator, `u8` for xsim) and the lossless conversions.
-///
-/// A named port takes a leading C string. The control queues are shared
-/// across the kernel. Each argument can specify its wire conversion, and
-/// each boolean result uses `ret`.
-#[macro_export]
-macro_rules! dpi_export {
-    (
-        mut arr: $mut_arr:ty as $mut_ptr:expr;
-        const arr: $const_arr:ty as $const_ptr:expr;
-        flag: $flag:ty as $flag_of:expr;
-        ret: $ret:ty as $ret_of:expr;
-    ) => {
-        // The caller supplies the physical master selected at setup.
-        #[no_mangle]
-        pub unsafe extern "C" fn tapa_axi_beat(bus: u32,
-            addr: u64, bytes: u32, width: u32, data: $mut_arr, mask: $const_arr, write: $flag) -> $ret {
-            let width = width as usize;
-            let data = ($mut_ptr)(data);
-            // SAFETY: the testbench owns the initialized bus-sized payload.
-            let payload = unsafe { std::slice::from_raw_parts_mut(data, width) };
-            let strobes = ($flag_of)(write).then(|| {
-                let mask = ($const_ptr)(mask);
-                // SAFETY: the packed mask has one bit per lane.
-                unsafe { std::slice::from_raw_parts(mask, width.div_ceil(8)) }
-            });
-            // SAFETY: the mapping stays live throughout this simulation.
-            ($ret_of)(unsafe { $crate::axi::transfer($crate::axi::regions(bus), addr, bytes, payload, strobes) })
-        }
+/// Packed vectors arrive as 32-bit words, least significant first
+/// on the little-endian `XSim` host.
+pub mod exports {
+    use super::{axi, c_port_str, get_or_init, stream};
+    use frt_shm::control::REQUEST_BYTES;
+    use std::ffi::c_char;
 
-        $crate::dpi_export! {
-            @exports
-            tapa_axi_bind[port](bus: u32, base: u64)
-                => { $crate::axi::axi_bind_impl };
-            tapa_stream_pull[port](fifo: $flag as $flag_of, retire: $flag as $flag_of, out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => unsafe { $crate::stream::stream_pull_impl };
-            tapa_stream_push[port](data: $const_arr as $const_ptr, stall_if_full: $flag as $flag_of)
-                -> i32 as ::core::convert::identity => unsafe { $crate::stream::stream_push_impl };
-            tapa_stream_can_write[port]()
-                -> $ret as $ret_of => { $crate::stream::stream_can_write_impl };
-            tapa_ctrl_request(out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => unsafe { $crate::ctrl::ctrl_request_impl };
-            tapa_ctrl_reply(data: $const_arr as $const_ptr)
-                => unsafe { $crate::ctrl::ctrl_reply_impl };
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_axi_bind(port: *const c_char, bus: u32, base: u64) {
+        // SAFETY: the testbench supplies a port name valid for this call.
+        axi::axi_bind_impl(get_or_init(), unsafe { c_port_str(port) }, bus, base);
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_axi_beat(
+        bus: u32,
+        addr: u64,
+        bytes: u32,
+        width: u32,
+        data: *mut u8,
+        mask: *const u8,
+        write: u8,
+    ) -> u8 {
+        let width = width as usize;
+        // SAFETY: the caller owns an initialized bus-sized payload.
+        let payload = unsafe { std::slice::from_raw_parts_mut(data, width) };
+        let strobes = (write != 0).then(|| {
+            // SAFETY: the packed mask has one bit per lane.
+            unsafe { std::slice::from_raw_parts(mask, width.div_ceil(8)) }
+        });
+        // SAFETY: the caller serializes access to the mapped lanes.
+        u8::from(unsafe { axi::transfer(axi::regions(bus), addr, bytes, payload, strobes) })
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_stream_pull(
+        port: *const c_char,
+        fifo: u8,
+        retire: u8,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: the port name lives for this call.
+        let port = unsafe { c_port_str(port) };
+        // SAFETY: the testbench owns one writable frame.
+        u8::from(unsafe {
+            stream::stream_pull_impl(get_or_init(), port, fifo != 0, retire != 0, out)
+        })
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_stream_push(
+        port: *const c_char,
+        data: *const u8,
+        stall_if_full: u8,
+    ) -> i32 {
+        // SAFETY: the port name lives for this call.
+        let port = unsafe { c_port_str(port) };
+        // SAFETY: the testbench owns one readable frame.
+        unsafe { stream::stream_push_impl(get_or_init(), port, data, stall_if_full != 0) }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_stream_can_write(port: *const c_char) -> u8 {
+        // SAFETY: the testbench supplies a port name valid for this call.
+        let port = unsafe { c_port_str(port) };
+        u8::from(stream::stream_can_write_impl(get_or_init(), port))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_ctrl_request(out: *mut [u8; REQUEST_BYTES]) -> u8 {
+        let mut request = [0; REQUEST_BYTES];
+        let Some((requests, _)) = &get_or_init().control else {
+            return 0;
+        };
+        if !requests.pop_into(&mut request) {
+            return 0;
         }
-    };
-    (@exports $(
-        $name:ident $([$port:ident])? ($($arg:ident: $ty:ty $(as $decode:expr)?),*)
-            $(-> $ret:ty as $encode:expr)? => $($safety:ident)? { $handler:path };
-    )+) => {$(
-        #[no_mangle]
-        pub unsafe extern "C" fn $name(
-            $($port: *const ::libc::c_char,)?
-            $($arg: $ty),*
-        ) $(-> $ret)? {
-            // SAFETY: the DPI caller provides a C string valid for the call.
-            $(let $port = unsafe { $crate::c_port_str($port) };)?
-            let ctx = $crate::get_or_init();
-            $($(let $arg = $decode($arg);)?)*
-            // SAFETY: array transfers receive a separate simulator buffer
-            // of the declared width and serialized access to the channel.
-            $($encode)?($($safety)? { $handler(ctx $(, $port)? $(, $arg)*) })
+        // SAFETY: the testbench supplies three writable words.
+        unsafe { out.write(request) };
+        1
+    }
+
+    #[no_mangle]
+    pub extern "C" fn tapa_ctrl_reply(reply: u64) {
+        if let Some((_, replies)) = &get_or_init().control {
+            while replies.try_push(&reply.to_le_bytes()).is_err() {
+                std::thread::yield_now();
+            }
         }
-    )+};
+    }
 }

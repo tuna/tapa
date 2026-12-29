@@ -4,7 +4,7 @@ mod fixtures;
 use fixtures::{mmap, scalar, stream32};
 use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{
-    ArgSpec, KernelSpec, Mode, Register,
+    ArgKind, ArgSpec, KernelSpec, Mode, Register,
     StreamDir::{In, Out},
 };
 use frt_cosim::tb::xsim::XsimOptions;
@@ -153,7 +153,7 @@ fn xsim_hls_tb_snapshot() {
     let spec = hls_spec();
     let tb = xsim(&spec, 3);
     tb.require("module tb_vadd");
-    tb.require("tapa_axi_beat(bus, addr, bytes, N, data, strobes, wr)");
+    tb.require("tapa_axi_beat(bus, addr, bytes, N, data, M'(WSTRB), wr)");
     tb.require("transfer(bus, name, rd.addr, rd.bytes, 0)");
     tb.require("transfer(bus, name, wr.addr, wr.bytes, 1)");
     tb.require("repeat (2) @(posedge ap_clk);");
@@ -200,7 +200,7 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = xsim(&hls_stream_out_spec(), 3);
-    let push = tb.require("status = tapa_stream_push(port, frame, 1);");
+    let push = tb.require("status = tapa_stream_push(port, frame_t'({last, data}), 1);");
     tb.require("if (status < 0)");
     tb.require(r#"$fatal(1, "stream '%s': dropped an accepted beat", port);"#);
     let ready = tb.require("return status != 0;");
@@ -208,7 +208,7 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     block.require("stream_out_full_n_``ARG <= tb_vadd_frame#(N)::push(");
     block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG,");
-    block.require("stream_out_eos_``ARG, stream_out_bytes_``ARG);");
+    block.require("stream_out_eos_``ARG);");
     block.require(r#"`TAPA_COSIM_PUSH(1, 4, "s_out", 32)"#);
 }
 
@@ -239,8 +239,20 @@ fn queue_ids_are_distinct_from_utf8_keys_and_physical_pins() {
 #[test]
 fn xsim_hls_stream_input_refills_without_bubble() {
     let mut spec = hls_spec();
-    spec.args.push(stream32(3, "next_s", In, 16));
+    spec.args.push(ArgSpec::new(
+        3,
+        "next_s".into(),
+        ArgKind::Stream {
+            width: 72,
+            depth: 16,
+            dir: In,
+        },
+    ));
     let tb = xsim(&spec, 3);
+    // One DPI signature holds the widest frame. Each marker follows
+    // its own padded payload, including on the narrower channel.
+    tb.require("typedef bit [79:0] frame_t;");
+    tb.require("held.last = frame[8*N];");
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
@@ -250,11 +262,11 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     let slot = "{ stream_in_have_``ARG, stream_in_eos_``ARG, stream_in_data_``ARG }";
     block.require("next_slot = tb_vadd_frame#(N)::pull(");
     block.require(&format!("PORT, {slot},"));
-    block.require("stream_read_``ARG, stream_in_bytes_``ARG);");
+    block.require("stream_read_``ARG);");
     block.require(&format!("{slot} <= next_slot;"));
-    for (id, name) in [(2, "s"), (3, "next_s")] {
-        let state = format!("`TAPA_COSIM_INPUT({id}, 31, 4)");
-        let call = format!(r#"`TAPA_COSIM_PULL({id}, 4, "{name}")"#);
+    for (id, name, bytes) in [(2, "s", 4), (3, "next_s", 9)] {
+        let state = format!("`TAPA_COSIM_INPUT({id}, {})", bytes * 8 - 1);
+        let call = format!(r#"`TAPA_COSIM_PULL({id}, {bytes}, "{name}")"#);
         assert_eq!(tb.matches(&state).count(), 1);
         assert_eq!(block.matches(&call).count(), 1);
     }
@@ -414,7 +426,7 @@ fn xsim_vitis_tb_contains_control_sequence() {
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    block.require("stream_ready_``ARG, ap_rst_n, stream_in_bytes_``ARG);");
+    block.require("stream_ready_``ARG, ap_rst_n);");
     block.require(r#"`TAPA_COSIM_PULL(1, 4, "s")"#);
     let valid = tb.require("if (held.have || !reset_n) begin");
     let take = tb.require("if (ready) held.have = 0;");
@@ -431,10 +443,10 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // released ones whenever the queue changes fullness mid-transfer.
     tb.require("stream_out_ready_``ARG <= tb_vadd_frame#(N)::push(");
     tb.require("PORT, stream_out_ready_``ARG && stream_out_valid_``ARG,");
-    tb.require("stream_out_tlast_``ARG, stream_out_bytes_``ARG);");
+    tb.require("stream_out_tlast_``ARG);");
     tb.require(r#"`TAPA_COSIM_PUSH(1, 4, "s_out", 32)"#);
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
-    let consume = tb.require("status = tapa_stream_push(port, frame, 0);");
+    let consume = tb.require("status = tapa_stream_push(port, frame_t'({last, data}), 0);");
     let refresh = tb.require("if (status == 0) return tapa_stream_can_write(port);");
     assert!(consume < refresh, "{tb}");
 }
@@ -442,7 +454,9 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     let tb = verilator(&vitis_spec());
-    tb.require("bool tapa_stream_pull(const char* port, bool fifo, bool retire, uint8_t* out);");
+    tb.require(
+        "uint8_t tapa_stream_pull(const char* port, uint8_t fifo, uint8_t retire, uint8_t* out);",
+    );
     tb.require(
         "if (!have || consumed) have = tapa_stream_pull(port, false, consumed, frame.data());",
     );
@@ -456,8 +470,10 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec());
-    tb.require("int tapa_stream_push(const char* port, const uint8_t* data, bool stall_if_full);");
-    tb.require("bool tapa_stream_can_write(const char* port);");
+    tb.require(
+        "int tapa_stream_push(const char* port, const uint8_t* data, uint8_t stall_if_full);",
+    );
+    tb.require("uint8_t tapa_stream_can_write(const char* port);");
     tb.require("dut->s_out_TREADY = tapa_stream_can_write(\"s_out\");");
     tb.require("std::memcpy(frame.data(), &pin, Bytes);");
     tb.require("frame.back() = last;");

@@ -1,10 +1,4 @@
-// Verilator marshalling: raw byte pointers, native `bool` flags/returns.
-frt_dpi::dpi_export! {
-    mut arr: *mut u8 as ::core::convert::identity;
-    const arr: *const u8 as ::core::convert::identity;
-    flag: bool as ::core::convert::identity;
-    ret: bool as ::core::convert::identity;
-}
+pub use frt_dpi::exports::*;
 
 // Floating-point DPI support for Xilinx IP behavioral models.
 // Called from generated SystemVerilog via `import "DPI-C"`.

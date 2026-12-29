@@ -16,12 +16,12 @@ interface {{ memory }} #(int N, R, W) (
 {{ xsim::pin_range(pin) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
 {% endfor %});
 
+  localparam int M = {{ max_axi_bytes() }};
   import "DPI-C" function bit tapa_axi_beat(input int unsigned bus,
       input longint unsigned addr, input int unsigned bytes, width,
-      inout byte unsigned data[], input byte unsigned strobes[], input bit wr);
+      inout bit [8*M-1:0] data, input bit [M-1:0] strobes, input bit wr);
 
-  byte unsigned data[0:N-1];
-  byte unsigned strobes[0:(N+7)/8-1];
+  bit [8*M-1:0] data;
   logic [W-1:0] b_q[$];
 {% for (channel, width) in [("rd", "R"), ("wr", "W")] %}
   typedef struct {
@@ -35,12 +35,8 @@ interface {{ memory }} #(int N, R, W) (
 
   task static transfer(input int bus, input string name, input longint unsigned addr,
                        input int unsigned bytes, input bit wr);
-    if (wr)
-      for (int i = 0; i < N; ++i) begin
-        strobes[i/8][i%8] = WSTRB[i];
-        data[i] = WDATA[i*8 +: 8];
-      end
-    if (!tapa_axi_beat(bus, addr, bytes, N, data, strobes, wr))
+    if (wr) data = (8*M)'(WDATA);
+    if (!tapa_axi_beat(bus, addr, bytes, N, data, M'(WSTRB), wr))
       $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the %0d-byte data bus", name, bytes, addr, N);
   endtask
 
@@ -69,8 +65,7 @@ interface {{ memory }} #(int N, R, W) (
           rd_q[0] = rd;
         end
         transfer(bus, name, rd.addr, rd.bytes, 0);
-        for (int i = 0; i < N; ++i)
-          RDATA[i*8 +: 8] <= data[i];
+        RDATA <= data[8*N-1:0];
         RLAST <= rd.len == 0;
         RID <= rd.id;
         RRESP <= 0;
@@ -108,12 +103,15 @@ module tb_{{ spec.top_name }};
 import "DPI-C" function void tapa_axi_bind(input string port, input int unsigned bus, input longint unsigned base);
 {% endif %}
 
-import "DPI-C" function bit tapa_stream_pull(input string port, input bit fifo, input bit retire, output byte unsigned out[]);
-import "DPI-C" function int tapa_stream_push(input string port, input byte unsigned data[], input bit stall_if_full);
+{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
+typedef bit [{{ max_frame_bits() - 1 }}:0] frame_t;
+import "DPI-C" function bit tapa_stream_pull(input string port, input bit fifo, input bit retire, inout frame_t frame);
+import "DPI-C" function int tapa_stream_push(input string port, input frame_t frame, input bit stall_if_full);
 import "DPI-C" function bit tapa_stream_can_write(input string port);
+{% endif %}
 {% if control %}
-import "DPI-C" function bit tapa_ctrl_request(output byte unsigned out[]);
-import "DPI-C" function void tapa_ctrl_reply(input byte unsigned data[]);
+import "DPI-C" function bit tapa_ctrl_request(inout bit [95:0] request);
+import "DPI-C" function void tapa_ctrl_reply(input longint unsigned reply);
 {% endif %}
 
 bit tapa_completed = 0;
@@ -227,26 +225,24 @@ bit control_finished = 1'b0;
 {% let valid %}{% if hls %}write{% else %}valid{% endif %}{% endlet -%}
 {% let ready %}{% if hls %}full_n{% else %}ready{% endif %}{% endlet -%}
 {% if !args.inputs.is_empty() -%}
-`define TAPA_COSIM_INPUT(ARG, MSB, N) \
+`define TAPA_COSIM_INPUT(ARG, MSB) \
   reg [MSB:0] stream_in_data_``ARG = 0; \
   reg stream_in_have_``ARG = 0; \
   wire stream_{{ take }}_``ARG; \
-  byte unsigned stream_in_bytes_``ARG[0:N]; \
   reg stream_in_{{ marker }}_``ARG = 0;
 {% for arg in args.inputs -%}
-`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes * 8 - 1 }}, {{ arg.width_bytes }})
+`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes * 8 - 1 }})
 {% endfor -%}
 `undef TAPA_COSIM_INPUT
 {% endif %}
 {% if !args.outputs.is_empty() -%}
-`define TAPA_COSIM_OUTPUT(ARG, MSB, N) \
+`define TAPA_COSIM_OUTPUT(ARG, MSB) \
   wire [MSB:0] stream_out_data_``ARG; \
   wire stream_out_{{ valid }}_``ARG; \
   reg stream_out_{{ ready }}_``ARG = 1'b1; \
-  byte unsigned stream_out_bytes_``ARG[0:N]; \
   wire stream_out_{{ marker }}_``ARG;
 {% for arg in args.outputs -%}
-`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }})
+`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }})
 {% endfor -%}
 `undef TAPA_COSIM_OUTPUT
 {% endif %}
@@ -333,8 +329,7 @@ initial begin
 {% endfor %}
 {% if control %}
   begin : control
-    byte unsigned request[12];
-    byte unsigned reply[8];
+    bit [95:0] request;
     bit [31:0] offset;
     int unsigned bits;
     bit [31:0] value;
@@ -344,27 +339,23 @@ initial begin
       repeat (16) @(posedge ap_clk);
       if (!done_told && interrupt === 1'b1) begin
         // Reply kind 1: the kernel is done.
-        reply = '{8{8'h00}};
-        reply[0] = 8'd1;
-        tapa_ctrl_reply(reply);
+        tapa_ctrl_reply(64'd1);
         done_told = 1'b1;
       end
       // Requests are {op, offset, value}, little-endian words; op 0 reads,
       // 1 writes, 2 finishes. Each read or write gets a reply {0, value}.
       while (!control_finished && tapa_ctrl_request(request)) begin
-        offset = {request[7], request[6], request[5], request[4]};
-        value = {request[11], request[10], request[9], request[8]};
-        if (request[0] == 8'd2) begin
+        offset = request[63:32];
+        value = request[95:64];
+        if (request[7:0] == 8'd2) begin
           control_finished = 1'b1;
         end else begin
-          bits = request[0] == 0 ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
+          bits = request[7:0] == 0 ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
           if (bits > {{ control_addr_width }}) bits = {{ control_addr_width }};
           if ((offset >> bits) != 0) $fatal(1, "control offset 0x%h exceeds %0d address bits", offset, bits);
-          if (request[0] == 0) ctrl_read({{ control_addr_width }}'(offset), value);
+          if (request[7:0] == 0) ctrl_read({{ control_addr_width }}'(offset), value);
           else ctrl_write({{ control_addr_width }}'(offset), value);
-          reply = '{8{8'h00}};
-          {reply[7], reply[6], reply[5], reply[4]} = value;
-          tapa_ctrl_reply(reply);
+          tapa_ctrl_reply({value, 32'd0});
         end
       end
     end
@@ -385,7 +376,6 @@ always @(posedge ap_clk) begin
 // A host frame stores low bytes first and the marker after any padding.
 // Cast narrow, unsigned HLS pins to the padded host width before packing.
 class {{ frame }} #(int N);
-  typedef byte unsigned frame_t[0:N];
   typedef bit [8*N-1:0] payload_t;
 
 {% if !args.inputs.is_empty() %}
@@ -395,16 +385,9 @@ class {{ frame }} #(int N);
     payload_t data;
   } slot_t;
 
-  // Keep both byte loops unconditional. Verilator 5.026 otherwise emits
-  // instance bounds temporaries in these static methods.
-  static function automatic payload_t unpack(input frame_t frame);
-    for (int i = 0; i < N; ++i)
-      unpack[i*8 +: 8] = frame[i];
-  endfunction
-
   static function automatic slot_t pull(
-      input string port, input slot_t held, input bit ready,
-      {% if !hls %}input bit reset_n, {% endif %}inout frame_t frame);
+      input string port, input slot_t held, input bit ready{% if !hls %}, input bit reset_n{% endif %});
+    frame_t frame;
 {% if hls %}
     // A FIFO can consume and refill on the same edge.
     if (held.have && !ready) return held;
@@ -418,27 +401,20 @@ class {{ frame }} #(int N);
     held.have = tapa_stream_pull(port, 0, 0, frame);
 {% endif %}
     if (held.have) begin
-      held.last = frame[N][0];
-      held.data = unpack(frame);
+      held.last = frame[8*N];
+      held.data = frame[8*N-1:0];
     end
     return held;
   endfunction
 {% endif %}
 {% if !args.outputs.is_empty() %}
-  static function automatic frame_t pack(input payload_t data, input bit last);
-    for (int i = 0; i < N; ++i)
-      pack[i] = data[i*8 +: 8];
-    pack[N] = {7'd0, last};
-  endfunction
-
   static function automatic bit push(
       input string port, input bit accepted, input payload_t data,
-      input bit last, inout frame_t frame);
+      input bit last);
     int status;
     // The queue has one writer. An accepted beat must still fit.
     if (!accepted) return tapa_stream_can_write(port);
-    frame = pack(data, last);
-    status = tapa_stream_push(port, frame, {% if hls %}1{% else %}0{% endif %});
+    status = tapa_stream_push(port, frame_t'({last, data}), {% if hls %}1{% else %}0{% endif %});
     if (status < 0)
       $fatal(1, "stream '%s': dropped an accepted beat", port);
 {% if !hls %}
@@ -459,7 +435,7 @@ always @(posedge ap_clk) begin
     {{ frame }}#(N)::slot_t next_slot; \
     next_slot = {{ frame }}#(N)::pull( \
         PORT, {{ slot }}, \
-        stream_{{ take }}_``ARG, {% if !hls %}ap_rst_n, {% endif %}stream_in_bytes_``ARG); \
+        stream_{{ take }}_``ARG{% if !hls %}, ap_rst_n{% endif %}); \
     {{ slot }} <= next_slot; \
   end
 {% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
@@ -471,7 +447,7 @@ always @(posedge ap_clk) begin
   stream_out_{{ ready }}_``ARG <= {{ frame }}#(N)::push( \
       PORT, stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG, \
       BITS'(stream_out_data_``ARG), \
-      stream_out_{{ marker }}_``ARG, stream_out_bytes_``ARG);
+      stream_out_{{ marker }}_``ARG);
 {% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes }}, {{
       backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}

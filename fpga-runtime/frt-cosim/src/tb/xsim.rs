@@ -9,6 +9,18 @@ use crate::metadata::KernelSpec;
 use crate::tb::{simulated, Backend, Dut};
 
 impl super::Testbench<'_> {
+    // All imports of one DPI function must have identical signatures.
+    // Transfer only the active prefix at the low end of the packed vector.
+    pub(super) fn max_axi_bytes(&self) -> usize {
+        self.buses.iter().map(|b| b.bytes).max().unwrap()
+    }
+
+    pub(super) fn max_frame_bits(&self) -> usize {
+        let streams = self.args.inputs.iter().chain(&self.args.outputs);
+        let payload = streams.map(|stream| stream.width_bytes).max().unwrap();
+        8 * (payload + 1)
+    }
+
     /// The testbench drives the AXI-Lite master. It shares the catalog's
     /// direction and width rules with the memory master, with 32-bit data.
     pub(super) fn control_port(&self, signal: &str) -> (&'static AxiPort, impl fmt::Display) {

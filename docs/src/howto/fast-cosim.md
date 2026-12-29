@@ -94,7 +94,8 @@ first handshake that fails.
 
 Use this workflow when you need to inspect or modify the generated xsim
 environment before running it. Keep the archive, host, inputs and work
-directory the same across all three steps. Step 2 performs the simulation.
+directory the same across all three steps. Use the generated testbench
+with the DPI library from the same build. Step 2 performs the simulation.
 
 ```bash
 cosim="$PWD/cosim_work"

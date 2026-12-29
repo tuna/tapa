@@ -300,7 +300,6 @@ name = "frt-dpi-verilator"
 version = "0.1.0"
 dependencies = [
  "frt-dpi",
- "libc",
 ]
 
 [[package]]
@@ -308,7 +307,6 @@ name = "frt-dpi-xsim"
 version = "0.1.0"
 dependencies = [
  "frt-dpi",
- "libc",
 ]
 
 [[package]]

@@ -1335,14 +1335,18 @@ host and kernel objects linked into the executable and relink it.
   records its kernel direction as `dir` (`in` or `out`). The host checks
   each queue's reader and writer at launch. DPI repeats the check on
   the files it maps, since a path can change after setup.
-- `frt-dpi` lists AXI, stream and control signatures with their handlers
-  in `dpi_export!`. The `frt-dpi-xsim` and `frt-dpi-verilator` adapters supply
-  their array and boolean conversions for those signatures. Rust callers of
-  the raw transfer handlers must use `unsafe`. Keep the simulator buffer
-  live and separate from mapped storage for the call, provide the required
-  readable or writable byte count, and synchronize access. The testbench
-  holds a peeked HLS FIFO token until the DUT accepts it. On that edge
-  the driver retires the token and peeks the next one in one DPI call.
+- `frt-dpi` exports one set of AXI, stream and control callbacks through
+  both simulator libraries. Verilator passes byte pointers. XSim passes
+  packed two-state vectors, with the least significant 32-bit word first.
+  On the little-endian simulation host both place the low byte first.
+  Every import of one DPI function has the same signature. The XSim
+  testbench sizes AXI vectors to the widest master and stream frames to
+  the largest padded payload plus one marker byte. Each call transfers
+  only its port's low bytes, including its own marker for a stream.
+  The simulator keeps the buffer live and separate from mapped storage
+  for the call and synchronizes access to the transferred bytes.
+  The testbench holds a peeked HLS FIFO token until the DUT accepts it.
+  One DPI call retires that token and peeks the next one on this edge.
   AXIS transfers the token into the slot on refill.
   Ordinary DPI reads and writes copy the common prefix directly and
   clear any remaining destination bytes. Only PLIOs need a temporary

@@ -11,4 +11,3 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 frt-dpi = { workspace = true }
-libc = { workspace = true }
