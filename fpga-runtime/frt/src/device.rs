@@ -1,5 +1,6 @@
 use crate::error::{FrtError, Result};
 use frt_cosim::metadata::{ArgKind, ArgSpec};
+use std::collections::BTreeSet;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
@@ -254,6 +255,32 @@ impl<R> ExecutionState<R> {
 }
 
 pub use tapa_ir::aie::package::AieSimulation;
+
+/// One relay or pump per logical stream. A scalar can feed many
+/// parameters, but cannot also occupy a stream argument.
+pub fn validate_aie_streams<'a>(
+    streams: impl Iterator<Item = &'a tapa_ir::aie::package::HostStream>,
+    scalars: impl Iterator<Item = u32>,
+) -> Result<()> {
+    let mut names = BTreeSet::new();
+    let mut indices = BTreeSet::new();
+    indices.extend(scalars);
+    for port in streams {
+        let name = &port.name;
+        if name.is_empty() || name.contains(['/', '\0']) || !names.insert(name) {
+            return Err(FrtError::MetadataParse(format!(
+                "invalid or repeated AI Engine stream name `{name}`"
+            )));
+        }
+        if !indices.insert(port.index) {
+            return Err(FrtError::MetadataParse(format!(
+                "AI Engine stream `{name}` shares argument {} with another port",
+                port.index
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// The callback borrows names and ring descriptors only for the call.
 pub type StreamVisitor<'a> = dyn FnMut(u32, &str, bool, Option<&HostRing>) + 'a;

@@ -39,8 +39,18 @@ fn manifest(interface: &str, element: u32, beat: u32, transfer: u32) -> serde_js
 
 /// Invalid stream layouts must fail before a relay or frame pump starts.
 #[test]
-fn invalid_stream_sizes_fail_when_opening_the_package() {
+fn invalid_stream_bindings_fail_when_opening_the_package() {
     let package = tempfile::tempdir().expect("package");
+    let reject = |doc: serde_json::Value| {
+        std::fs::write(package.path().join("manifest.json"), doc.to_string()).expect("write");
+        assert!(
+            matches!(
+                frt::open(package.path(), &Simulator::Verilator),
+                Err(frt::FrtError::MetadataParse(_))
+            ),
+            "{doc}"
+        );
+    };
     for (interface, element, beat, transfer) in [
         ("plios", 0, 1, 1),
         ("plios", 1, 0, 1),
@@ -50,15 +60,16 @@ fn invalid_stream_sizes_fail_when_opening_the_package() {
         ("gmios", 2, 1, 1), // Incomplete element.
         ("gmios", 1, 1, 2), // More than one frame.
     ] {
-        let manifest = manifest(interface, element, beat, transfer);
-        std::fs::write(package.path().join("manifest.json"), manifest.to_string()).expect("write");
-        assert!(
-            matches!(
-                frt::open(package.path(), &Simulator::Verilator),
-                Err(frt::FrtError::MetadataParse(_))
-            ),
-            "{interface}: {element}/{beat}/{transfer} words"
-        );
+        reject(manifest(interface, element, beat, transfer));
+    }
+    // `o` owns stream argument 0 and m is a scalar at index 1.
+    for (name, index) in [("o", 3), ("second", 0), ("second", 1), ("./o", 3)] {
+        let mut doc = manifest("plios", 1, 1, 1);
+        let mut other = doc["plios"][0].clone();
+        other["name"] = name.into();
+        other["index"] = index.into();
+        doc["plios"].as_array_mut().unwrap().push(other);
+        reject(doc);
     }
 }
 

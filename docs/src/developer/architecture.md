@@ -1751,6 +1751,11 @@ host stream queues and their bindings intact.
 defines the AI Engine simulator manifest and the
 top-level GMIO arguments shared by `tapa-cli` and `frt`. Both package
 readers check that each GMIO transfer carries one frame of whole elements.
+When FRT opens a package, it checks that each stream has its own
+logical name and kernel argument index. Names must be nonempty file
+stems without a slash or NUL byte. Multiple runtime parameters can read the same
+scalar index. A stream cannot share that index. The host can still
+bind a producer and a consumer to one feedback queue.
 The simulator checks that PLIO transfers contain whole 32-, 64- or
 128-bit beats before starting either input or output workers. The AI Engine
 wrapper assigns ADF port indices as it declares kernel parameters.

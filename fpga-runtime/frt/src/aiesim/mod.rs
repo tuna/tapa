@@ -125,6 +125,10 @@ impl AieSimDevice {
         let manifest: Manifest = serde_json::from_str(&text).map_err(|e| {
             FrtError::MetadataParse(format!("{}: {e}", path.join(MANIFEST).display()))
         })?;
+        crate::device::validate_aie_streams(
+            manifest.plios.iter().chain(&manifest.gmios),
+            manifest.runtime_parameters.iter().map(|arg| arg.index),
+        )?;
         Ok(Self {
             package: std::path::absolute(path)?,
             manifest,

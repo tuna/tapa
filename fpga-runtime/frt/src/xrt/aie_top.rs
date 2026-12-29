@@ -83,6 +83,10 @@ impl XrtAieTopDevice {
                 arguments.top
             ))
         })?;
+        crate::device::validate_aie_streams(
+            arguments.gmios.iter(),
+            meta.rtps.iter().map(|rtp| rtp.arg),
+        )?;
         if meta.drains.is_empty() && arguments.gmios.iter().any(|gmio| !gmio.input) {
             return Err(FrtError::MetadataParse(format!(
                 "the graph of `{}` writes a GMIO but its kernels take no drain flag; rebuild \
