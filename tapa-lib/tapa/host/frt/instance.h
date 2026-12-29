@@ -14,6 +14,13 @@ namespace internal {
 class type_erased_queue;
 namespace frt {
 
+// Commands return zero. Queries can also return a flag or a mode.
+[[noreturn]] void FailFfi(const char* action);
+inline int CheckFfi(int rc, const char* action, int max = 0) {
+  if (rc < 0 || rc > max) FailFfi(action);
+  return rc;
+}
+
 // A stream argument the host binds, as the kernel metadata declares it.
 struct HostStream {
   int index;

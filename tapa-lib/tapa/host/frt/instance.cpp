@@ -32,12 +32,6 @@ const char* LastErr() {
   return msg == nullptr ? "(unknown libfrt error)" : msg;
 }
 
-void CheckFfi(int rc, const char* action) {
-  if (rc != 0) {
-    LOG(FATAL) << action << " failed: " << LastErr();
-  }
-}
-
 std::string Copy(FrtName name) { return {name.data, name.len}; }
 
 int Index(uint32_t value) {
@@ -47,6 +41,10 @@ int Index(uint32_t value) {
 }
 
 }  // namespace
+
+[[noreturn]] void FailFfi(const char* action) {
+  LOG(FATAL) << action << " failed: " << LastErr();
+}
 
 struct Instance::Impl {
   void* handle;
@@ -117,9 +115,8 @@ const std::vector<HostTask>& Instance::HostTasks() const {
 }
 
 AieSimulation Instance::SimulatesAie() const {
-  const int mode = frt_instance_aie_simulation(impl_->handle);
-  LOG_IF(FATAL, mode < 0 || mode > 2) << "aie_simulation failed: " << LastErr();
-  return static_cast<AieSimulation>(mode);
+  return static_cast<AieSimulation>(CheckFfi(
+      frt_instance_aie_simulation(impl_->handle), "aie_simulation", 2));
 }
 
 void Instance::SetBufferArg(int index, const void* ptr, size_t bytes,
@@ -164,8 +161,7 @@ void Instance::ReadFromDevice() {
 void Instance::Exec() {
   CheckFfi(frt_instance_exec(impl_->handle), "exec");
   const int setup_only = frt_instance_cosim_setup_only(impl_->handle);
-  CHECK_GE(setup_only, 0) << "cosim_setup_only failed: " << LastErr();
-  if (setup_only) std::exit(0);
+  if (CheckFfi(setup_only, "cosim_setup_only", 1)) std::exit(0);
 }
 
 void Instance::Finish() {
@@ -176,9 +172,7 @@ void Instance::Finish() {
 void Instance::Kill() { CheckFfi(frt_instance_kill(impl_->handle), "kill"); }
 
 bool Instance::IsFinished() const {
-  int ret = frt_instance_is_finished(impl_->handle);
-  CHECK_GE(ret, 0) << "is_finished failed: " << LastErr();
-  return ret != 0;
+  return CheckFfi(frt_instance_is_finished(impl_->handle), "is_finished", 1);
 }
 
 int64_t Instance::ComputeTimeNanoSeconds() const {
