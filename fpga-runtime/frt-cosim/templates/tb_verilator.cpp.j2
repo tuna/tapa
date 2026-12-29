@@ -16,6 +16,8 @@ bool tapa_stream_try_read(const char* port, uint8_t* out);
 bool tapa_stream_try_write(const char* port, const uint8_t* data);
 bool tapa_stream_can_write(const char* port);
 uint8_t* tapa_axi_memory(const char* port, uint64_t* size);
+bool tapa_axi_beat(uint8_t*, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t,
+                   void*, const void*, bool);
 {% if control %}
 bool tapa_ctrl_request(uint8_t* out);
 void tapa_ctrl_reply(const uint8_t* data);
@@ -41,40 +43,23 @@ struct MemRegion {
 
 struct BusMemory {
   const char* port;
-  size_t bytes;
+  uint32_t bytes;
   MemRegion* const* regions;
   size_t region_count;
 
   // Select one region per beat. A final beat can extend past the host
   // segment. Reads start with zero lanes. Writes carry a byte strobe.
-  void transfer(uint64_t addr, size_t size, void* payload, const void* strobes = nullptr) const {
-    size_t lane = addr % bytes;
-    if (size > bytes - lane) {
-      std::cerr << "Unsupported AXI transfer on " << port << ": " << size
-                << " bytes at address " << addr << " exceeds the " << bytes
-                << "-byte data bus\n";
-      std::exit(EXIT_FAILURE);
-    }
+  void transfer(uint64_t addr, uint32_t size, void* payload, const void* strobes = nullptr) const {
     // The first region is the fallback below all base addresses.
     auto upper = std::upper_bound(regions + 1, regions + region_count, addr,
         [](uint64_t a, const MemRegion* r) { return a < r->base; });
     const auto& region = **(upper - 1);
-    // Measure from the overlap start without forming either end address.
-    const uint64_t start = std::max(addr, region.base);
-    const uint64_t skip = start - addr;
-    const uint64_t offset = start - region.base;
-    if (skip >= size || offset >= region.size) return;
-    lane += skip;
-    size = std::min<uint64_t>(size - skip, region.size - offset);
-    auto* data = static_cast<uint8_t*>(payload);
-    if (!strobes) {
-      std::memcpy(data + lane, region.data + offset, size);
-      return;
-    }
-    const auto* mask = static_cast<const uint8_t*>(strobes);
-    for (size_t i = 0; i < size; ++i) {
-      const size_t byte = lane + i;
-      if (mask[byte / 8] & (1u << (byte % 8))) region.data[offset + i] = data[byte];
+    if (!tapa_axi_beat(region.data, region.size, region.base, addr, size, bytes,
+                       payload, strobes, strobes != nullptr)) {
+      std::cerr << "Unsupported AXI transfer on " << port << ": " << size
+                << " bytes at address " << addr << " exceeds the " << bytes
+                << "-byte data bus\n";
+      std::exit(EXIT_FAILURE);
     }
   }
 };
@@ -145,7 +130,7 @@ struct AxiBus {
     // Capture each beat once so a concurrent write cannot change stalled data.
     if (RVALID && !rd_have_data) {
       const auto& r = rd_q.front();
-      RDATA = {};
+      RDATA = {};  // Clear host storage padding above the bus width.
       memory.transfer(r.addr, r.bytes, &RDATA);
       RLAST = r.len == 0;
       RID = r.id;

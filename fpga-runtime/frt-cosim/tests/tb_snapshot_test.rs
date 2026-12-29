@@ -157,7 +157,9 @@ fn xsim_hls_tb_snapshot() {
     let spec = hls_spec();
     let tb = xsim(&spec, 3);
     tb.require("module tb_vadd");
-    tb.require("tapa_axi_read");
+    tb.require("tapa_axi_beat(memory, size, base, addr, bytes, N, data, strobes, wr)");
+    tb.require("transfer(bus, name, rd.addr, rd.bytes, 0)");
+    tb.require("transfer(bus, name, wr.addr, wr.bytes, 1)");
     tb.require("repeat (2) @(posedge ap_clk);");
     tb.require("tapa_completed = 1;\n  $finish;");
     assert!(!tb.contains("simulation timeout"));

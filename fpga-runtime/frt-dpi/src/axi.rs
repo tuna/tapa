@@ -11,54 +11,55 @@ pub fn axi_memory_impl(ctx: &DpiContext, port: &str, size: &mut u64) -> *mut u8 
     buffer.segment.shared_ptr()
 }
 
-/// Resolve the address for `addr` on `port`, reporting `op`'s
-/// failure mode and returning None.
-fn resolve_span(ctx: &DpiContext, port: &str, addr: u64, len: usize, op: &str) -> Option<*mut u8> {
-    let Some(buffer) = ctx.buffers.get(port) else {
-        eprintln!("frt-dpi: {op}: unknown port '{port}'");
-        return None;
+/// Transfer one AXI beat. A missing strobe vector means a read. Reject a
+/// transfer crossing the bus even when the selected segment ends earlier.
+///
+/// # Safety
+/// Provide the base, pointer and length of a live mapping disjoint from
+/// the simulator buffers. Synchronize access to the mapped bytes this beat
+/// reads or writes. A write requires one packed strobe bit per data lane.
+pub unsafe fn transfer(
+    (base, memory, len): (u64, *mut u8, u64),
+    addr: u64,
+    bytes: u32,
+    data: &mut [u8],
+    strobes: Option<&[u8]>,
+) -> bool {
+    let bytes = u64::from(bytes);
+    let Some(lane) = addr.checked_rem(data.len() as u64) else {
+        return false;
     };
-    let Some(offset) = addr
-        .checked_sub(buffer.base_addr)
-        .and_then(|v| usize::try_from(v).ok())
-    else {
-        eprintln!("frt-dpi: {op}: invalid addr on '{port}'");
-        return None;
-    };
-    if offset
-        .checked_add(len)
-        .is_none_or(|end| end > buffer.segment.byte_len())
-    {
-        eprintln!("frt-dpi: {op}: out of bounds on '{port}' offset={offset} len={len}");
-        return None;
+    if lane + bytes > data.len() as u64 {
+        return false;
     }
-    Some(buffer.segment.shared_ptr().wrapping_add(offset))
-}
+    if strobes.is_none() {
+        data.fill(0);
+    }
 
-/// # Safety
-/// For this call, provide exclusive write access to `width` bytes at `out`,
-/// disjoint from the mapping. Synchronize against writes to the source.
-pub unsafe fn axi_read_impl(ctx: &DpiContext, port: &str, addr: u64, width: u32, out: *mut u8) {
-    let len = width as usize;
-    let Some(src) = resolve_span(ctx, port, addr, len, "axi_read") else {
-        return;
-    };
-    // SAFETY: `src` points into the mmap segment with at least `len` bytes
-    // remaining, and `out` is a valid DPI-provided buffer of at least `len` bytes.
-    unsafe { std::ptr::copy_nonoverlapping(src, out, len) }
-}
-
-/// # Safety
-/// For this call, provide `width` readable, initialized bytes at `data`,
-/// disjoint from the mapping, and exclusive access to the destination.
-pub unsafe fn axi_write_impl(ctx: &DpiContext, port: &str, addr: u64, width: u32, data: *const u8) {
-    let len = width as usize;
-    let Some(dst) = resolve_span(ctx, port, addr, len, "axi_write") else {
-        return;
-    };
-    // SAFETY: resolve_span checks the destination. DPI supplies len
-    // readable bytes in a separate buffer.
-    unsafe { std::ptr::copy_nonoverlapping(data, dst, len) }
+    // Clip before adding offsets so even the last bus word is representable.
+    let start = addr.max(base);
+    let skip = start - addr;
+    let offset = start - base;
+    if skip >= bytes || offset >= len {
+        return true;
+    }
+    let count = (bytes - skip).min(len - offset) as usize;
+    let mapped = memory.wrapping_add(offset as usize);
+    let first = (lane + skip) as usize;
+    let payload = &mut data[first..first + count];
+    if let Some(mask) = strobes {
+        for (i, &byte) in payload.iter().enumerate() {
+            let lane = first + i;
+            if mask[lane / 8] & (1 << (lane % 8)) != 0 {
+                // SAFETY: only the enabled lane belongs to this write.
+                unsafe { mapped.wrapping_add(i).write(byte) };
+            }
+        }
+    } else {
+        // SAFETY: the caller has read access to this clipped span.
+        payload.copy_from_slice(unsafe { std::slice::from_raw_parts(mapped, count) });
+    }
+    true
 }
 
 #[cfg(test)]
@@ -67,80 +68,70 @@ mod tests {
     use frt_shm::MmapSegment;
     use std::collections::HashMap;
 
-    fn make_ctx_with_buf(name: &str, data: &[u8]) -> DpiContext {
-        let mut seg = MmapSegment::create(name, data.len()).expect("create");
-        seg.as_mut_slice().copy_from_slice(data);
+    #[test]
+    fn masked_partial_write_preserves_host_updates_to_disabled_lanes() {
+        // The testbench and host map the same five bytes. An eight-byte
+        // transfer reaches those bytes on lanes 6..11 of a 16-byte bus.
+        let mut host = MmapSegment::create("axi_lanes", 5).unwrap();
+        host.as_mut_slice().copy_from_slice(b"abcde");
         let buffer = frt_shm::config::BufferEntry {
-            base_addr: 0x1000_0000,
-            segment: seg,
+            base_addr: 0x106,
+            segment: MmapSegment::open(host.path().to_str().unwrap()).unwrap(),
         };
-        DpiContext {
-            buffers: HashMap::from([(name.to_owned(), buffer)]),
+        let ctx = DpiContext {
+            buffers: HashMap::from([("port".to_owned(), buffer)]),
             streams: HashMap::new(),
             control: None,
+        };
+        let mut size = 0;
+        let memory = axi_memory_impl(&ctx, "port", &mut size);
+        assert!(!memory.is_null());
+        assert_eq!(size, 5);
+        let region = (ctx.buffers["port"].base_addr, memory, size);
+        let mut bus = [0xff; 16];
+        // SAFETY: the mapping stays live and the host is idle during each transfer.
+        assert!(unsafe { transfer(region, 0x104, 8, &mut bus, None) });
+        assert_eq!(&bus, b"\0\0\0\0\0\0abcde\0\0\0\0\0");
+        host.as_mut_slice()[1] = b'y';
+        host.as_mut_slice()[3] = b'z';
+        bus[6..11].make_ascii_uppercase();
+        // SAFETY: the mask enables lanes 6, 8 and 10 on the same live mapping.
+        assert!(unsafe { transfer(region, 0x104, 8, &mut bus, Some(&[0x40, 0x05])) });
+        assert_eq!(host.as_slice(), b"AyCzE");
+    }
+
+    #[test]
+    fn crossing_the_bus_preserves_both_buffers() {
+        let mut mapped = *b"host";
+        let region = (u64::MAX - 3, mapped.as_mut_ptr(), 4);
+        let mut data = *b"test";
+        for mask in [None, Some(&[0x0f][..])] {
+            // SAFETY: the test owns the mapping and all four data lanes.
+            assert!(!unsafe { transfer(region, u64::MAX, 2, &mut data, mask) });
+            assert_eq!(&data, b"test");
+            assert_eq!(&mapped, b"host");
         }
-    }
-
-    fn read(ctx: &DpiContext, port: &str, addr: u64, out: &mut [u8]) {
-        // SAFETY: the slice supplies the requested bytes and the test owns the mapping.
-        unsafe { axi_read_impl(ctx, port, addr, out.len() as u32, out.as_mut_ptr()) };
-    }
-
-    fn write(ctx: &DpiContext, port: &str, addr: u64, data: &[u8]) {
-        // SAFETY: the slice supplies the requested bytes and the test owns the mapping.
-        unsafe { axi_write_impl(ctx, port, addr, data.len() as u32, data.as_ptr()) };
+        // SAFETY: a full beat can end at the maximum address.
+        assert!(unsafe { transfer(region, u64::MAX - 3, 4, &mut data, None) });
+        assert_eq!(&data, b"host");
     }
 
     #[test]
-    fn read_at_base() {
-        let ctx = make_ctx_with_buf("axi_test", b"hello");
-        let mut out = [0u8; 5];
-        read(&ctx, "axi_test", 0x1000_0000, &mut out);
-        assert_eq!(&out, b"hello");
-    }
-
-    #[test]
-    fn write_then_read() {
-        let ctx = make_ctx_with_buf("axi_wr", &[0u8; 4]);
-        write(&ctx, "axi_wr", 0x1000_0000, b"rust");
-        let mut out = [0u8; 4];
-        read(&ctx, "axi_wr", 0x1000_0000, &mut out);
-        assert_eq!(&out, b"rust");
-    }
-
-    #[test]
-    fn out_of_bounds_transfers_preserve_host_and_device_buffers() {
-        let port = "axi_bounds";
-        let mut ctx = make_ctx_with_buf(port, b"host");
-        ctx.buffers.get_mut(port).expect("buffer").base_addr = 0;
-
-        for (addr, width) in [(3, 2), (4, 1), (u64::MAX, 2), (u64::MAX - 1, 4)] {
-            let mut out = [0xee; 4];
-            read(&ctx, port, addr, &mut out[..width]);
-            assert_eq!(out, [0xee; 4], "invalid read must preserve its output");
-            write(&ctx, port, addr, &b"oops"[..width]);
-            assert_eq!(
-                ctx.buffers[port].segment.as_slice(),
-                b"host",
-                "invalid write must preserve mapped memory"
-            );
-        }
-
-        write(&ctx, port, 2, b"ok");
-        let mut out = [0u8; 4];
-        read(&ctx, port, 0, &mut out);
-        assert_eq!(&out, b"hook", "transfers ending at the boundary are valid");
-    }
-
-    #[test]
-    fn unknown_port_is_noop() {
+    fn missing_port_is_an_empty_mapping() {
         let ctx = DpiContext {
             buffers: HashMap::new(),
             streams: HashMap::new(),
             control: None,
         };
-        let mut out = [0xffu8; 4];
-        read(&ctx, "missing", 0, &mut out);
-        assert_eq!(out, [0xff; 4]);
+        let mut size = u64::MAX;
+        let memory = axi_memory_impl(&ctx, "missing", &mut size);
+        assert!(memory.is_null());
+        assert_eq!(size, 0);
+        let mut data = [0xff; 4];
+        for mask in [Some(&[0x0f][..]), None] {
+            // SAFETY: the empty mapping contributes no bytes to either transfer.
+            assert!(unsafe { transfer((0, memory, size), 0, 4, &mut data, mask) });
+        }
+        assert_eq!(data, [0; 4]);
     }
 }

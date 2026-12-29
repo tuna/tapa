@@ -1501,8 +1501,10 @@ falling back to the first buffer below its base. They clip the beat to
 that segment's mapped size. Bytes outside the segment read as zero
 and ignore writes. Verilator checks at compile time that the data and
 strobe pins have enough storage for the bus and searches a sorted table.
-XSim tests bases in descending order and uses the same clipped span
-for both halves of a masked write.
+XSim tests bases in descending order. Both drivers pass the selected
+mapping to the same DPI routine. A write touches only the mapped bytes
+enabled by `WSTRB`, preserving host updates to other lanes. The host and
+device still need to synchronize access to the same bytes.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
 from `tapa-protocol`. Both simulate the same 26 pins. XSim also connects
 the remaining outputs when declared, preserving their waveform names
