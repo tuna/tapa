@@ -15,6 +15,9 @@
 // array cursors and overloads. The host supplies the queue implementation.
 namespace tapa {
 
+template <typename T>
+class async_mmap;
+
 namespace internal {
 
 template <typename T>

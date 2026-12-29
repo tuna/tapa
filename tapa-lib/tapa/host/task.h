@@ -404,32 +404,36 @@ struct invoker {
     }
   };
 
-  // Bind and run the same arguments. Slots point to code, never into the
-  // tuple, so moving a recorded invoke cannot invalidate them.
+  // The signature fixes the handlers. Each call needs only one flag per
+  // parameter to track which memories still need a host server.
   template <size_t... Is>
   struct memory_call final : call<Is...>, recorded_invoke::memory_bindings {
     explicit memory_call(call<Is...>&& body) : call<Is...>(std::move(body)) {}
+
+    template <size_t I>
+    static bool dispatch(memory_call& task, const memory_crossing* crossing) {
+      auto& mem = std::get<I>(task.values);
+      if (crossing) return crossing->bind(mem);
+      mem.serve();
+      return true;
+    }
     using Slot = bool (*)(memory_call&, const memory_crossing*);
-    std::array<Slot, sizeof...(Is)> slots{[]() -> Slot {
-      if constexpr (is_async_mmap<std::decay_t<param<Is>>>) {
-        return [](memory_call& task, const memory_crossing* crossing) {
-          auto& mem = std::get<Is>(task.values);
-          if (crossing) return crossing->bind(mem);
-          mem.serve();
-          return true;
-        };
-      }
+    template <size_t I>
+    static constexpr Slot slot() {
+      if constexpr (is_async_mmap<std::decay_t<param<I>>>) return &dispatch<I>;
       return nullptr;
-    }()...};
+    }
+    static constexpr auto slots = std::array{slot<Is>()...};
+    std::array<bool, sizeof...(Is)> available{(slots[Is] != nullptr)...};
 
     bool bind(const memory_crossing& crossing) override {
       const auto i = crossing.port.param;
-      auto slot = i < slots.size() ? std::exchange(slots[i], nullptr) : nullptr;
-      return slot && slot(*this, &crossing);
+      return i < slots.size() && std::exchange(available[i], false) &&
+             slots[i](*this, &crossing);
     }
     void serve() override {
-      for (auto slot : slots)
-        if (slot) slot(*this, nullptr);
+      for (size_t i = 0; i < slots.size(); ++i)
+        if (available[i]) slots[i](*this, nullptr);
     }
   };
 

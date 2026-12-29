@@ -100,6 +100,20 @@ TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
                                       {FrtTaskKind::Pl, "", 0, {}, {"out"}}};
   EXPECT_DEATH(internal::record_invokes(body, changed, AieSimulation::kLive),
                "wrong stream count");
+
+  int value = 0;
+  mmap<int> data(&value, 1);
+  const auto read = [&] {
+    task().invoke([](int, async_mmap<int>&) {}, 0, data);
+  };
+  const internal::frt::MemoryCrossing port{1, "req", "data", {}, {}};
+  std::vector<HostTask> tasks{{FrtTaskKind::Inline, "", 1, {}},
+                              {FrtTaskKind::Aie, "", 0, {port}}};
+  EXPECT_EQ(internal::record_invokes(read, tasks, AieSimulation::kLive).size(),
+            1u);
+  tasks.back().memories.push_back(port);
+  EXPECT_DEATH(internal::record_invokes(read, tasks, AieSimulation::kLive),
+               "async_mmap parameter 1");
 }
 
 TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
