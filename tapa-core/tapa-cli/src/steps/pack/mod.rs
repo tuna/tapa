@@ -253,22 +253,11 @@ fn check_routes(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>
     } else {
         None
     };
-    let global = plan.regions.get(tapa_ir::global_controller_instance_name());
-    if let Some((flat, root)) = projection.as_ref().zip(global) {
-        let pairs = flat
-            .occurrences
-            .iter()
-            .filter_map(tapa_ir::transforms::TaskOccurrence::scope_controllers);
-        for name in pairs.flatten() {
-            if plan.regions.get(&name).is_some_and(|r| r.disjoint(*root)) {
-                return Err(CliError::Floorplan(format!(
-                    "upper scope controller `{name}` must be placed with the global controller"
-                )));
-            }
-        }
+    match projection {
+        Some(ref flat) => plan.routed_projection(flat),
+        None => plan.routed(None),
     }
-    plan.routed(projection.as_ref().map(|p| &p.flat.tasks[&p.flat.top]))
-        .map_err(CliError::Floorplan)?;
+    .map_err(CliError::Floorplan)?;
     Ok(())
 }
 
@@ -520,6 +509,10 @@ mod tests {
         check(0, &plan).unwrap();
         assert!(matches!(check(-1, &plan), Err(CliError::Floorplan(message))
             if message.contains("Leaf_0") && message.contains("must not have a Completion")));
+        // The paths narrow the global placement to the first slot.
+        let wide = tapa_ir::Coor::span(0, 0, 1, 0);
+        plan.regions
+            .insert(tapa_ir::global_controller_instance_name().into(), wide);
         for name in [
             tapa_ir::scope_controller_instance_name("Scope_0_Top"),
             tapa_ir::local_controller_instance_name("Scope_0_Top"),
@@ -530,6 +523,15 @@ mod tests {
             plan.regions.insert(name, tapa_ir::Coor::slot(0, 0));
             check(0, &plan).unwrap();
         }
+        // With no route the controllers need a common slot. The scope
+        // controllers require the first and the leaf's local one the second.
+        let mut unrouted = plan.clone();
+        unrouted.routes.clear();
+        unrouted.regions.insert("Leaf_0".into(), wide);
+        assert!(
+            matches!(check(0, &unrouted), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_0") && message.contains("missing its Launch"))
+        );
         let completion = plan.routes.pop().unwrap();
         plan.routes.reverse();
         check(-1, &plan).unwrap();
@@ -537,6 +539,11 @@ mod tests {
             if message.contains("Leaf_0") && message.contains("missing its Completion")));
         plan.regions.remove("Leaf_0");
         check(0, &plan).unwrap();
+        let local = tapa_ir::local_controller_instance_name("Leaf_0");
+        plan.regions
+            .insert(local.clone(), tapa_ir::Coor::slot(0, 0));
+        assert!(matches!(check(0, &plan), Err(CliError::Floorplan(message))
+            if message.contains(&local)));
 
         // Removing placements cannot change who sends completion or
         // allow a reply to originate from a different physical child.

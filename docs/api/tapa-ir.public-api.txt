@@ -1906,6 +1906,7 @@ pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::
 impl tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::referenced_regions(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::Coor> + '_
 pub fn tapa_ir::floorplan::FloorplanResult::routed(&self, core::option::Option<&tapa_ir::task::Task>) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
+pub fn tapa_ir::floorplan::FloorplanResult::routed_projection(&self, &tapa_ir::transforms::FlatProjection) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult
@@ -5465,6 +5466,7 @@ pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeM
 impl tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::referenced_regions(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::Coor> + '_
 pub fn tapa_ir::floorplan::FloorplanResult::routed(&self, core::option::Option<&tapa_ir::task::Task>) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
+pub fn tapa_ir::floorplan::FloorplanResult::routed_projection(&self, &tapa_ir::transforms::FlatProjection) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
 impl core::cmp::Eq for tapa_ir::floorplan::FloorplanResult

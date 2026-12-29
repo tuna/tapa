@@ -825,6 +825,12 @@ Saved plans can repeat slots and list registers in any order. Control
 paths share the global controller slot and agree on each child's slot
 even when placements are missing. A local controller shares its child's
 slot. Both controllers for a nested upper task share the global slot.
+When a placement spans several slots, the controllers and their route
+endpoints must share a slot inside all applicable rectangles. Packaging
+uses `FloorplanResult::routed_projection` to include the original upper
+scopes. A supplied path constrains its endpoints even when the plan omits
+a placement. Checking for missing control channels requires both the
+child and global placements.
 When both Launch and Reset are present, their paths, schemes and
 register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion
