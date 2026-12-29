@@ -1129,6 +1129,20 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         stream_output("peer", 32, WritePin::Wire)
     );
     replace_module(&mut state, &rtl);
+    // The original and projected graphs can supply each other's
+    // omitted frame declaration. Neither should lose the bank wires.
+    let flat = flattened(state.clone());
+    let expected = generate_manifest(&flat);
+    for original in [true, false] {
+        let mut edited = flat.clone();
+        let graph = if original {
+            &mut edited.design
+        } else {
+            &mut edited.flat_projection.as_mut().unwrap().flat
+        };
+        graph.tasks.get_mut("producer").unwrap().ports.remove(0);
+        assert_eq!(expected.files(), generate_manifest(&edited).files());
+    }
     // The source owns the usual write enable and token strobe. Both
     // queues would otherwise choose the same private token wires.
     let mut routed = state.clone();

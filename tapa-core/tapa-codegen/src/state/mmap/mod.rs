@@ -232,6 +232,7 @@ impl<'g> crate::state::Interfaces<'g> {
             .get_key_value(task_name)
             .map(|(name, _)| name.as_str());
         self.plan_mmaps(root)?
+            .0
             .remove(task_name)
             .ok_or_else(|| CodegenError::TaskNotFound(task_name.to_owned()))
     }
@@ -241,12 +242,12 @@ impl<'g> crate::state::Interfaces<'g> {
     pub(crate) fn plan_mmaps(
         &self,
         roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<MmapPlans<'g>, CodegenError> {
+    ) -> Result<(MmapPlans<'g>, tapa_ir::graph::ForwardedPorts<'g>), CodegenError> {
         // A child's physical port and nested fanout are the same for
         // every instance, even when several different parents invoke it.
         let mut summaries = BTreeMap::new();
         self.graph
-            .try_summarize_hierarchy(roots, |name, task, done| {
+            .try_summarize_hierarchy(roots, Some(&self.declarations), |name, task, done| {
                 self.task_mmaps(name, task, done, &mut summaries)
             })
     }

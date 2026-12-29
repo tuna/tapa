@@ -75,7 +75,13 @@ impl ChildInstance<'_, '_> {
         let fifo = self.wires.streams.get(parent);
         let source = self.parent.filter(|_| fifo.is_none());
         let parent = fifo.map_or(parent, |name| &name.stream);
-        if cat.is_frames() || view {
+        if cat.is_frames() && !view {
+            return Err(tapa_rtl::BuilderError::MissingPort {
+                module: self.call.0.to_owned(),
+                name: child.to_owned(),
+            });
+        }
+        if view {
             // A local frame view binds to a channel of banks. A passthrough
             // forwards the view's wires from a channel higher up the graph.
             let child = rtl_array_name(child);

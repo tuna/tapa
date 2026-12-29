@@ -99,13 +99,13 @@ pub fn render_rtl(
     for (name, rtl) in &shells {
         interfaces.insert(name, rtl, None);
     }
-    let mut views = graph.indexed_view_frames();
-    for (name, connections) in interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))? {
+    let (tasks, views) = interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))?;
+    for (name, connections) in tasks {
         let task = &graph.tasks[name];
         if task.synth == SynthTarget::Ignore || task.level != TaskLevel::Upper {
             continue;
         }
-        passes::instrument_task(&interfaces, &mut artifacts, name, connections, &mut views)?;
+        passes::instrument_task(&interfaces, &mut artifacts, name, connections, &views)?;
     }
     Ok(artifacts)
 }

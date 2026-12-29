@@ -216,17 +216,42 @@ const fn default_schema_version() -> u32 {
     1
 }
 
-/// Only frames and omitted intermediate declarations need a record
-/// beyond the immediate caller and child.
-#[derive(Default)]
-struct Forwarded<'g>(HashMap<&'g str, Vec<(&'g str, &'g Port)>>);
+// A missing intermediate port can propagate the leaf type, but
+// cannot forward its physical memory pins.
+type Origin<'g> = (Option<&'g str>, &'g Port);
 
-impl<'g> Forwarded<'g> {
-    fn port(&self, task: &str, name: &str) -> Option<&'g Port> {
-        let rows = self.0.get(task)?;
-        rows.binary_search_by_key(&name, |&(key, _)| key)
-            .ok()
-            .map(|i| rows[i].1)
+/// Declaring task and port for an argument forwarded through a physical
+/// hierarchy. Only frame views and missing relay declarations need rows.
+#[derive(Default)]
+pub struct ForwardedPorts<'g> {
+    rows: HashMap<&'g str, Box<[(&'g String, Origin<'g>)]>>,
+    pub(crate) projected: bool,
+}
+
+impl<'g> ForwardedPorts<'g> {
+    fn endpoint(&self, task: &str, name: &str) -> Option<Origin<'g>> {
+        let rows = self.rows.get(task)?;
+        let i = rows
+            .binary_search_by_key(&name, |&(key, _)| key.as_str())
+            .ok()?;
+        Some(rows[i].1)
+    }
+
+    fn origin(&self, binding: PortBinding<'g>) -> Option<Origin<'g>> {
+        let task = binding.invocation.0;
+        if binding.argument.cat.is_stream() {
+            if let Some(end) = self.endpoint(task, binding.port_name) {
+                return Some(end);
+            }
+        }
+        Some((Some(task), binding.port?))
+    }
+
+    /// The physical memory interface behind a view. An ordinary stream
+    /// with a frame-size annotation still carries element pins.
+    pub fn frame_view(&self, binding: PortBinding<'g>) -> Option<(&'g str, &'g Port)> {
+        let (owner, port) = self.origin(binding)?;
+        port.cat.is_frames().then_some((owner?, port))
     }
 }
 
@@ -278,7 +303,7 @@ impl TaskGraph {
             });
         };
         let mut ports = PortDeclarations::default();
-        let mut forwarded = Forwarded::default();
+        let mut forwarded = ForwardedPorts::default();
         self.walk_hierarchy(
             self.tasks.keys().map(String::as_str),
             |task| task.tasks.keys(),
@@ -300,7 +325,7 @@ impl TaskGraph {
         name: &'g str,
         task: &'g Task,
         ports: &mut PortDeclarations<'g>,
-        forwarded: &mut Forwarded<'g>,
+        forwarded: &mut ForwardedPorts<'g>,
     ) -> Result<(), ParseError> {
         if SUPPORT_MODULES.contains(&name) {
             return Err(ParseError::Schema {
@@ -382,7 +407,7 @@ impl TaskGraph {
         name: &str,
         task: &Task,
         port: &Port,
-        forwarded: &Forwarded,
+        forwarded: &ForwardedPorts,
     ) -> Option<String> {
         let slots = port.ring?;
         if self.target != Target::XilinxVitis {
@@ -400,7 +425,7 @@ impl TaskGraph {
                     && port.stream_channels().is_some_and(|n| n > 0)))
             && port
                 .stream_names()
-                .all(|lane| forwarded.port(name, &lane).is_some());
+                .all(|lane| forwarded.endpoint(name, &lane).is_some());
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -578,6 +603,10 @@ impl TaskGraph {
     /// against the same graph. Missing definitions are left to invocation
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
+    /// The returned endpoints can wire the physical hierarchy using the
+    /// supplied source declarations. A flat projection still checks its own
+    /// declarations. Pass `None` to request summaries alone.
+    ///
     /// # Errors
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
     /// invoking a child, inconsistent arguments or stream endpoints, a missing
@@ -585,9 +614,10 @@ impl TaskGraph {
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
+        declarations: Option<&PortDeclarations<'g>>,
         summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<BTreeMap<&'g str, T>, E> {
-        self.summarize_over(roots, |task| task.tasks.keys(), summarize)
+    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g>), E> {
+        self.summarize_over(roots, |task| task.tasks.keys(), declarations, summarize)
     }
 
     /// Validation follows every declared group. Physical passes only
@@ -596,10 +626,17 @@ impl TaskGraph {
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
+        declarations: Option<&PortDeclarations<'g>>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<BTreeMap<&'g str, T>, E> {
-        let mut forwarded = Forwarded::default();
-        self.walk_hierarchy(roots, edges, |name, task, children| {
+    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g>), E> {
+        let definitions = &self.tasks;
+        let indexed =
+            declarations.filter(|d| d.tasks.is_some_and(|map| std::ptr::eq(map, definitions)));
+        let mut forwarded = ForwardedPorts {
+            projected: declarations.is_some() && indexed.is_none(),
+            ..ForwardedPorts::default()
+        };
+        let tasks = self.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
             }
@@ -610,7 +647,7 @@ impl TaskGraph {
                 let scope = || {
                     std::iter::once(name)
                         .chain(task.children().map(String::as_str))
-                        .filter_map(|n| self.tasks.get(n).map(|t| (n, t)))
+                        .filter_map(|n| definitions.get(n).map(|t| (n, t)))
                 };
                 // Physical scalar forwarding may resize. With no constants,
                 // channels or memories there is no constraint to check.
@@ -624,13 +661,18 @@ impl TaskGraph {
                 {
                     return Ok(result);
                 }
-                for (name, def) in scope() {
-                    ports.add(name, def);
+                if indexed.is_none() {
+                    for (name, def) in scope() {
+                        ports.add(name, def);
+                    }
                 }
             }
-            ports.check_wiring(name, task, None, &mut forwarded)?;
+            indexed
+                .unwrap_or(&ports)
+                .check_wiring(name, task, None, &mut forwarded)?;
             Ok(result)
-        })
+        })?;
+        Ok((tasks, forwarded))
     }
 
     fn validate_forwarding(
@@ -751,22 +793,12 @@ impl TaskGraph {
 type Forwarding<'g> = (&'g str, ArgCategory, &'g str, &'g str);
 
 impl<'g> PortDeclarations<'g> {
-    /// Check the logical declarations available before connecting RTL pins.
-    /// A partial graph can leave a port to be inferred from its module.
-    /// Direct RTL callers can size a scalar at its destination register.
-    ///
-    /// # Errors
-    /// Reports conflicts with a declared interface, FIFO or peer endpoint.
-    pub fn check_connections(&self, owner: &str, task: &'g Task) -> Result<(), ParseError> {
-        self.check_wiring(owner, task, None, &mut Forwarded::default())
-    }
-
-    fn check_wiring(
+    pub(crate) fn check_wiring(
         &self,
         owner: &'g str,
         task: &'g Task,
         source: Option<&TaskGraph>,
-        forwarded: &mut Forwarded<'g>,
+        forwarded: &mut ForwardedPorts<'g>,
     ) -> Result<(), ParseError> {
         let require = |child: &str| {
             if source.is_some_and(|g| !g.tasks.contains_key(child)) {
@@ -777,7 +809,17 @@ impl<'g> PortDeclarations<'g> {
             }
             Ok(())
         };
+        // A flat projection can change a direct formal independently
+        // of its source. Record the actual view used in this hierarchy.
         let mut rows = Vec::new();
+        if forwarded.projected {
+            rows.extend(
+                task.ports
+                    .iter()
+                    .filter(|p| p.cat.is_frames())
+                    .map(|port| (&port.name, (Some(owner), port))),
+            );
+        }
         task.check_streams(owner, |raw, fifo| {
             let binding = self.binding(owner, raw);
             let child = binding.invocation.0;
@@ -794,13 +836,10 @@ impl<'g> PortDeclarations<'g> {
                         && (binding.parent_port.is_some() || depth.is_none())
                 });
             // A declared relay still carries its leaf's frame size.
-            let port = if binding.argument.cat.is_stream() {
-                forwarded.port(child, name).or(binding.port)
-            } else {
-                binding.port
-            };
-            binding.validate(owner, fifo, self, strict, port)?;
-            let (Some(stream), Some(port)) = (key, port) else {
+            let end = forwarded.origin(binding);
+            binding.validate(owner, fifo, self, strict, end.map(|(_, p)| p))?;
+            let (ArgSource::Name(stream), Some((origin, port))) = (&binding.argument.arg, end)
+            else {
                 return Ok(None);
             };
             if let Some(depth) = depth {
@@ -816,13 +855,16 @@ impl<'g> PortDeclarations<'g> {
             } else if binding.argument.cat.is_stream()
                 && (binding.parent_port.is_none() || port.frame.is_some())
             {
-                rows.push((stream, port));
+                rows.push((
+                    stream,
+                    (origin.filter(|_| binding.parent_port.is_some()), port),
+                ));
             }
             Ok(Some((port.width, port.frame)))
         })?;
         if !rows.is_empty() {
             rows.sort_unstable_by_key(|&(key, _)| key);
-            forwarded.0.insert(owner, rows);
+            forwarded.rows.insert(owner, rows.into_boxed_slice());
         }
         if source.is_some() {
             // Also check calls without named arguments.

@@ -139,10 +139,11 @@ pub(super) fn write_top_report(
     let mut storage = vec![None; design.tasks.len()];
     let mut slots = storage.iter_mut();
     let (performance, area) = design
-        .try_summarize_hierarchy([design.top.as_str()], |name, task, children| {
+        .try_summarize_hierarchy([design.top.as_str()], None, |name, task, children| {
             let slot = slots.next().expect("at most one summary per definition");
             Ok::<&TaskReport<'_>, CliError>(slot.insert(task_report(name, task, children)))
         })?
+        .0
         .get(design.top.as_str())
         .copied()
         .ok_or_else(|| CliError::Report(format!("task `{}` not found in the design", design.top)))?

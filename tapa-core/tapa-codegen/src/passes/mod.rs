@@ -40,14 +40,11 @@ type StreamBindings<'a> = BTreeMap<&'a str, FifoBindings<'a>>;
 fn plan_children<'a>(
     interfaces: &'a Interfaces<'_>,
     task_name: &str,
-    views: &mut impl FnMut(&str, &str) -> Option<u32>,
+    views: &tapa_ir::graph::ForwardedPorts<'a>,
 ) -> Result<WireNames<'a>, CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
     let top = task_name == graph.top;
-    let bindings = interfaces
-        .declarations
-        .fifo_bindings_with_views(task_name, task, |b| views(b.invocation.0, b.port_name));
     // Keep canonical names in invocation order for both controller paths.
     let mut children = Vec::with_capacity(task.tasks.values().map(Vec::len).sum());
     for call @ (definition, i, instance) in task.invocations() {
@@ -63,8 +60,9 @@ fn plan_children<'a>(
         }
     }
 
-    interfaces.declarations.check_connections(task_name, task)?;
-
+    let bindings = interfaces
+        .declarations
+        .fifo_bindings_with_views(task_name, task, views)?;
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in projection.occurrences.iter().skip(1) {
             if scope.flat_index.is_none() {
@@ -270,7 +268,7 @@ pub fn instrument_task<'g>(
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
     mut connections: Connections<'g>,
-    views: &mut impl FnMut(&str, &str) -> Option<u32>,
+    views: &tapa_ir::graph::ForwardedPorts<'g>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
     let mut wires = plan_children(interfaces, name, views)?;

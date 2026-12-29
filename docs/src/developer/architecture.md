@@ -135,9 +135,10 @@ Code generation and placement each build one `PortDeclarations` index for
 FIFO, memory and control bindings. Ring movers and their data and count
 PLIOs use that same index. Memory passes select arguments in
 `Task::arguments` order before `PortDeclarations::binding` resolves
-their parent and child declarations. Frame forwarding uses the index
-only for the parent port of a stream passed through the task. Exact
-declarations take precedence over indexed stream channels.
+their parent and child declarations. Exact declarations take precedence
+over indexed stream channels. The hierarchy walk reuses the index for
+the same graph. A projected datapath checks both its own declarations
+and the source declarations used for RTL pins.
 
 ### Plan with the physical widths
 
@@ -234,11 +235,12 @@ skip its last candidate.
 
 ### Wire frames and asynchronous memory
 
-Upper ports, child connections and FIFO storage share each resolved
-frame path, including when several parents invoke the same task.
-Frame lookup follows one binding per lane and caches the answer along
-the path. An ambiguous or cyclic path in an unchecked graph gives no frame.
-A large channel count alone allocates no edges.
+`TaskGraph::try_summarize_hierarchy` returns the task summaries and
+`ForwardedPorts`. Upper ports, child connections and FIFO storage use
+the same terminal frame port for each forwarded lane. A flat projection's
+frame declaration takes precedence. Either graph can supply a missing
+declaration. An ambiguous or cyclic path in an unchecked graph gives
+no frame. A large channel count alone allocates no edges.
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.

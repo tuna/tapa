@@ -139,8 +139,8 @@ pub(crate) fn expansion_counts<'g>(
     expand: impl Fn(&str, &Task) -> bool,
 ) -> Result<ExpansionCounts<'g>, TransformError> {
     let mut order = Vec::new();
-    let mut counts = graph
-        .summarize_over([owner], Task::children, |name, task, _| {
+    let (mut counts, _) = graph
+        .summarize_over([owner], Task::children, None, |name, task, _| {
             order.push(name);
             Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })

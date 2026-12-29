@@ -1415,10 +1415,11 @@ fn expansion<'g>(graph: &'g TaskGraph, cache_mixed: bool) -> Result<Expansion<'g
         }
         lift
     };
-    expanded.live = graph
+    (expanded.live, _) = graph
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
+            None,
             |name, task, descendants: &BTreeMap<_, Leaves>| {
                 movers.extend(graph.movers(task).map(|(name, _)| name));
                 let aie = task.synth == SynthTarget::Aie;
