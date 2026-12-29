@@ -219,7 +219,9 @@ The planner resolves the partition strategy and whole-channel boundary
 budgets once per sweep. In multilevel placement, column refinement and
 any flat retry reuse the utilization limits still feasible after the
 row search. Placement, Body register budgets and final usage checks
-use `ExactDseResourceCaps` to round scaled resource counts down. Ordinary
+use `ExactDseResourceCaps` to admit the largest whole count whose
+fraction of available resources fits the cap. For example, the default
+70% cap on a U280 slot with 1,440 DSPs admits 1,008 DSPs. Ordinary
 routing uses the retry ceiling. Multilevel DSE allows block resources
 ten percentage points above the logic cap, up to full capacity, even
 on a flat retry.

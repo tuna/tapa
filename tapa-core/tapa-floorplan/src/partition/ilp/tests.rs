@@ -590,15 +590,15 @@ fn retry_caps_use_total_region_capacity() {
     );
 }
 
-fn assert_caps(model: &LpModel, device: &Device, region: Coor, logic: f64, block: f64) {
+fn assert_caps(model: &LpModel, device: &Device, region: Coor, logic_pct: u64, block_pct: u64) {
     let area = device.island_area(&region).expect("region area");
     for resource in Resource::ALL {
         let name = format!("node_{region}_{}_usage", resource.name());
-        let limit = match resource {
-            Resource::Ff | Resource::Lut => logic,
-            Resource::Bram18k | Resource::Dsp | Resource::Uram => block,
+        let percent = match resource {
+            Resource::Ff | Resource::Lut => logic_pct,
+            Resource::Bram18k | Resource::Dsp | Resource::Uram => block_pct,
         };
-        let expected = (resource.amount(&area).as_f64() * limit).floor();
+        let expected = (resource.amount(&area) * percent / 100).as_f64();
         assert_eq!(
             row(model, &name).rhs.to_bits(),
             expected.to_bits(),
@@ -639,7 +639,7 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
             assert_eq!(row.op, original.op);
             assert_eq!(row.expr, original.expr);
         }
-        assert_caps(model, device, region, 0.7, 0.8);
+        assert_caps(model, device, region, 70, 80);
     }
 }
 
@@ -656,13 +656,13 @@ fn exact_flat_candidates_keep_one_resource_cap() {
         2,
         "primary solve plus lexicographic refinement"
     );
-    assert_caps(&models[0], device, Coor::slot(0, 0), 0.7, 0.7);
+    assert_caps(&models[0], device, Coor::slot(0, 0), 70, 70);
 }
 
 #[test]
 fn exact_multilevel_candidate_filter_honors_block_overrides() {
     let graph = single_task_floor_graph(Area {
-        bram_18k: 75,
+        bram_18k: 80,
         ..Area::default()
     });
     let mut device = one_slot_device(logic_area(1_000, 0));
@@ -671,10 +671,13 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
     place(&graph, &device, MultiLevel, WITH_MARGIN, &first())
         .expect("the block margin must keep the task in the candidate domain");
 
-    assert!(matches!(
-        place(&graph, &device, Flat, WITH_MARGIN, &first()),
-        Err(IlpError::NoCandidates { .. })
-    ));
+    // Multiplication rounds even the next lower cap up to 80.
+    for caps in [WITH_MARGIN, fixed(0.8_f64.next_down())] {
+        assert!(matches!(
+            place(&graph, &device, Flat, caps, &first()),
+            Err(IlpError::NoCandidates { .. })
+        ));
+    }
 }
 
 #[test]

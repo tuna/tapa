@@ -11,8 +11,8 @@
       "nonzeros": 1105,
       "var_domains": "0x639f0741237fccc5",
       "objective": "0x80403d6e3ad49648",
-      "rows": "0xe823d3e58e4310d7",
-      "exact_lp_text": "0xdfca02c9d4920149",
+      "rows": "0xe0d56def40aef8c5",
+      "exact_lp_text": "0xfbad0c4af44aedb1",
       "solve_status": "optimal",
       "solve_objective": 72101.0
     },
@@ -24,8 +24,8 @@
       "nonzeros": 1125,
       "var_domains": "0x639f0741237fccc5",
       "objective": "0xd845df212bc0f904",
-      "rows": "0x2a87477b164d98fa",
-      "exact_lp_text": "0x2bf15b837c1ac851",
+      "rows": "0xd2465967487f4a5c",
+      "exact_lp_text": "0xdd2ab65edb2e4fb9",
       "solve_status": "optimal",
       "solve_objective": 11.0
     },

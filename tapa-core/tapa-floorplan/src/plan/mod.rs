@@ -54,7 +54,11 @@ impl ExactDseResourceCaps {
         } else {
             self.effective_block_utilization_cap
         };
-        (resource.amount(area).as_f64() * limit) as u64
+        // Match the reported fraction. A product can round to either
+        // side of a boundary, e.g. 1,440 DSPs at 70% allow exactly 1,008.
+        let total = resource.amount(area).as_f64();
+        let nearest = (total * limit).round();
+        nearest as u64 - u64::from(nearest > 0.0 && nearest / total > limit)
     }
 }
 
