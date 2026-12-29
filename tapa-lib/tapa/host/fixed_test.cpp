@@ -270,9 +270,7 @@ TEST(FixedTest, TextIsTheVendors) {
   EXPECT_EQ(printed(fixed<8, 4>(-1.5), 0), "-0");
 }
 
-// `x = 0` has to pick the literal over a conversion to the fixed type, or
-// it is ambiguous against the implicit copy assignment. Designs reset
-// buffers this way.
+// Assignment applies the destination format and returns the destination.
 TEST(FixedTest, AssignsFromNativeValues) {
   ufixed<16, 8> a = 1.5;
   a = 0;
@@ -290,6 +288,11 @@ TEST(FixedTest, AssignsFromNativeValues) {
   fixed<24, 12> c;
   c = a;  // and a conversion between shapes
   EXPECT_DOUBLE_EQ(c.to_double(), 3.5);
+
+  fixed<68, 67> d;
+  fixed<68, 67>& result = (d = u<65>(1) << 64);
+  EXPECT_EQ(&result, &d);
+  EXPECT_TRUE(d[65]);  // bit 0 is fractional
 }
 
 // Mixing a plain number in: the vendor widens as if the integer were a

@@ -204,28 +204,12 @@ class fixed_base {
 
   template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
   fixed_base(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {  // NOLINT
-    *this = x;
+    assign_raw(x.V, kScale - W2 + I2);
   }
 
   template <int W2, bool S2>
   fixed_base(const int_base<W2, S2>& x) {  // NOLINT
     assign_raw(x);
-  }
-
-  template <int W2, int I2, bool S2, q_mode Q2, o_mode O2, int N2>
-  fixed_base& operator=(const fixed_base<W2, I2, S2, Q2, O2, N2>& x) {
-    assign_raw(x.V, kScale - W2 + I2);
-    return *this;
-  }
-
-  // Without this, `x = 0` is ambiguous: converting the literal for the
-  // template above and converting it for the implicit copy assignment are
-  // both one user conversion. An exact match on the literal settles it.
-  template <typename T, std::enable_if_t<internal::is_builtin_int<T>::value ||
-                                             std::is_floating_point<T>::value,
-                                         int> = 0>
-  fixed_base& operator=(T x) {
-    return *this = fixed_base(x);
   }
 
   /// Round the scaled value once, to the destination precision.
@@ -319,7 +303,6 @@ class fixed : public fixed_base<W, I, true, Q, O, N> {
  public:
   using base = fixed_base<W, I, true, Q, O, N>;
   using base::base;
-  using base::operator=;
   fixed() = default;
   fixed(const base& x) : base(x) {}  // NOLINT(google-explicit-constructor)
 };
@@ -331,7 +314,6 @@ class ufixed : public fixed_base<W, I, false, Q, O, N> {
  public:
   using base = fixed_base<W, I, false, Q, O, N>;
   using base::base;
-  using base::operator=;
   ufixed() = default;
   ufixed(const base& x) : base(x) {}  // NOLINT(google-explicit-constructor)
 };
