@@ -440,7 +440,9 @@ A scalar can have the same name as a data pin after HLS normalizes two
 different identifiers. A connected upper task uses the physical group
 directly and its child uses its own bindings. Unused output-stream and
 write-data peek inputs receive zero at the declared pin width, including
-padding. Unresolved ranges use an unsized zero.
+padding. An output named `mem_write_data` beside an async `mem` owns
+its selected `mem_write_data_peek` input. The bridge leaves that pin to
+the stream. Unresolved ranges use an unsized zero.
 
 For a Vitis or SLASH kernel the replacement shell exports the AXIS names
 in the kernel signature. For example, HLS may assign `in_r` to `in` and

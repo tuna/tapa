@@ -340,7 +340,9 @@ impl<'a> ModulePorts<'a> {
         if self.pins.reported_peek(pin).is_some() {
             return true;
         }
-        tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), writes, |base, index| {
+        // An output's extra input is a bare peek, never a group of signals.
+        let primary_only = writes && !suffix.is_empty();
+        tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), primary_only, |base, index| {
             let Some((name, _)) = self.stream_declaration(base, index, writes) else {
                 return false;
             };

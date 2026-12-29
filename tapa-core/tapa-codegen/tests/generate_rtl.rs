@@ -3019,23 +3019,30 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
     // header. It must neither enable AXI writes nor get wired twice.
     let stream = "mem_write_data_s";
     let aux = "mem_write_data_aux";
+    let other = "mem_write_data_aux_write_data";
+    let other_pins = stream_output(&format!("{other}_s"), 32, WritePin::Wire);
     let rtl = ASYNC_COPY_MODULE_SRC.replace("input wire ap_clk", &format!(
         "output wire [32:0] {stream}_s_din, input wire {stream}_s_full_n, output wire {stream}_s_write,
+         {other_pins}, input wire [32:0] {other}_peek,
          output wire [63:0] {aux}_read_addr_s_din, input wire {aux}_read_addr_s_full_n, output wire {aux}_read_addr_s_write,
          input wire ap_clk"
     ));
-    let output = port("ostream", stream, "int", 32);
-    let ports = [elem_memory("chan[0]"), elem_memory(aux), output.clone()];
+    let [output, extra] = [stream, other].map(|name| port("ostream", name, "int", 32));
+    let ports = [
+        elem_memory("chan[0]"),
+        elem_memory(aux),
+        output.clone(),
+        extra.clone(),
+    ];
     let args = [
         (async_memory("mem"), "chan[0]"),
         (async_memory(aux), aux),
         (output, stream),
+        (extra, other),
     ];
     let tasks = bound_tasks("copy", ports, args, 1);
-    let top = module_src(
-        "top",
-        &[HANDSHAKE, &stream_output(stream, 32, WritePin::Wire)],
-    );
+    let outputs = [stream, other].map(|name| stream_output(name, 32, WritePin::Wire));
+    let top = module_src("top", &[HANDSHAKE, &outputs.join(",\n")]);
     let state = prepare(hls(tasks), &[&top, &rtl]);
     let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
@@ -3052,6 +3059,7 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
     );
     top_v
         .assert_contains(&[
+            ".mem_write_data_aux_write_data_peek(33'd0)",
             "async_mmap #(",
             "chan_0__m_axi",
             ".rst(ap_rst)",

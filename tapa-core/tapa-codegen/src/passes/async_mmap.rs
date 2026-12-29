@@ -88,8 +88,9 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                 .enumerate()
                 .find(|(_, p)| tail.ends_with(p.suffix));
             let entry = members.entry((base, channel));
+            let claimed = |suffix| streams && child.is_stream_pin(physical, suffix, writes);
             match signal {
-                Some((_, p)) if streams && child.is_stream_pin(name, p.suffix, writes) => {}
+                Some((_, p)) if claimed(p.suffix) => {}
                 Some((i, p)) => {
                     let group = entry.or_default();
                     group.present = true;
@@ -109,7 +110,7 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
                         group.offset.get_or_insert(pin);
                     }
                 }
-                None if writes && tail == "_peek" => {
+                None if writes && tail == "_peek" && !claimed("") => {
                     entry.or_default().unused_peek.get_or_insert(pin);
                 }
                 None => {}
