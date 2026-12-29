@@ -92,9 +92,7 @@ pub fn plan_with_stream_widths(
     inputs: &PlanInputs,
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<FloorplanResult, PlanError> {
-    let solver = CbcSolver::new();
-    let phase = || RecordingSolver::new(&solver, None);
-    prepare_plan(state, *options, inputs, width)?.solve(&phase(), &phase())
+    prepare_plan(state, *options, inputs, width)?.relaxing()
 }
 
 /// Immutable inputs shared by placement and routing across all caps.
@@ -127,6 +125,12 @@ impl<'d> PreparedPlan<'d> {
 
     pub fn strategy(&self) -> PartitionStrategy {
         self.options.partition_strategy
+    }
+
+    pub(crate) fn relaxing(&self) -> Result<FloorplanResult, PlanError> {
+        let solver = CbcSolver::new();
+        let phase = || RecordingSolver::new(&solver, None);
+        self.solve(&phase(), &phase())
     }
 
     // Fingerprint instrumentation records the two phases separately.

@@ -176,8 +176,12 @@ columns fail even when the solver reports no incumbent.
 
 Floorplanning borrows the checkpoint graph or the PL part of a mixed
 design and shares one flat projection and one set of parsed HLS modules
-across candidates. Pass the placement directly to `render_rtl` for
-each candidate. Passing `None` always renders without placement.
+across candidates. For implementation, `dse::implementation_candidates`
+takes `None` for one plan with retries or `Some(DseOptions)` for an
+exact sweep. Each attempt keeps its original index and requested limits.
+Only feasible attempts carry a floorplan and measured utilization.
+Pass each placement directly to `render_rtl`. Passing `None` to the
+renderer always renders without placement.
 
 Staging checks each task's Verilog against the source used to resolve its
 pins. A change to a leaf or upper module during a sweep fails staging

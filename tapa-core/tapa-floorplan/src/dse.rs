@@ -1,5 +1,7 @@
 //! Deterministic utilization-cap exploration around the exact-cap planner.
 
+use serde::Serialize;
+use std::fmt;
 use tapa_ir::{FloorplanResult, WorkState};
 
 use crate::device::model::{Coor, Device};
@@ -43,38 +45,88 @@ impl DseOptions {
     }
 }
 
-/// One attempted utilization cap, in descending attempt order.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DseCandidate {
-    /// A feasible placement and route were found at this exact cap.
-    Feasible {
-        /// The exact per-resource limits this attempt was held to.
-        caps: ExactDseResourceCaps,
-        /// Largest realized resource fraction over every slot and resource.
-        max_utilization: f64,
-        /// Complete placement, routing, and pipeline plan.
-        floorplan: FloorplanResult,
-    },
-    /// The exact-cap problem was proven infeasible or exceeded its resource cap.
-    Infeasible {
-        /// The exact per-resource limits this attempt was held to.
-        caps: ExactDseResourceCaps,
-    },
+/// Ordinary planning may relax one starting cap. Exact DSE holds the
+/// planner to a pair of resource limits.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(into = "CapReport")]
+pub enum CandidateCaps {
+    Relaxing(f64),
+    Exact(ExactDseResourceCaps),
 }
 
-impl DseCandidate {
-    /// The exact limits this attempt was planned under.
-    #[must_use]
-    pub fn caps(&self) -> ExactDseResourceCaps {
-        match self {
-            Self::Feasible { caps, .. } | Self::Infeasible { caps } => *caps,
+#[derive(Serialize)]
+struct CapReport {
+    requested_utilization_cap: f64,
+    effective_block_utilization_cap: Option<f64>,
+    multilevel_block_margin_applied: bool,
+    utilization_cap_policy: &'static str,
+}
+
+impl From<CandidateCaps> for CapReport {
+    fn from(caps: CandidateCaps) -> Self {
+        let (logic, block, margin, policy) = match caps {
+            CandidateCaps::Relaxing(logic) => (logic, None, false, "relaxing"),
+            CandidateCaps::Exact(caps) => (
+                caps.logic_utilization_cap,
+                Some(caps.effective_block_utilization_cap),
+                caps.multilevel_block_margin_applied,
+                "exact",
+            ),
+        };
+        Self {
+            requested_utilization_cap: logic,
+            effective_block_utilization_cap: block,
+            multilevel_block_margin_applied: margin,
+            utilization_cap_policy: policy,
         }
     }
 }
 
+impl fmt::Display for CandidateCaps {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let caps = CapReport::from(*self);
+        let precision = out.precision().unwrap_or(3);
+        let logic = caps.requested_utilization_cap;
+        let policy = caps.utilization_cap_policy;
+        write!(out, "{policy} logic cap {logic:.precision$}")?;
+        if let Some(block) = caps.effective_block_utilization_cap {
+            write!(out, ", effective block cap {block:.precision$}")?;
+        }
+        if caps.multilevel_block_margin_applied {
+            out.write_str(", multilevel block margin applied")?;
+        }
+        Ok(())
+    }
+}
+
+/// One plan ready for isolated RTL generation and implementation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedCandidate {
+    /// Zero-based position in the requested sweep.
+    pub index: usize,
+    pub caps: CandidateCaps,
+    pub realized_max_utilization: f64,
+    pub floorplan: FloorplanResult,
+}
+
+/// A candidate rejected before implementation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RejectedCandidate {
+    /// Zero-based position in the requested sweep.
+    pub index: usize,
+    pub caps: ExactDseResourceCaps,
+}
+
+/// A rejected cap stays in sweep order. A fatal planning error instead
+/// aborts the whole request with [`DseError`].
+pub type DseCandidate = Result<PlannedCandidate, RejectedCandidate>;
+
 /// Why design-space exploration could not complete its sweep.
 #[derive(Debug, thiserror::Error)]
 pub enum DseError {
+    /// Ordinary planning failed under the retry policy.
+    #[error(transparent)]
+    Relaxing(#[from] PlanError),
     /// The requested range cannot form a meaningful utilization sweep.
     #[error("invalid DSE options: {0}")]
     InvalidOptions(String),
@@ -94,7 +146,8 @@ pub enum DseError {
     InvalidFloorplan(String),
 }
 
-/// Explore exact utilization caps from `options.max` toward `options.min`.
+/// Plan one implementation at the ordinary retry limits, or explore
+/// exact utilization caps from `max` toward `min` when given a sweep.
 ///
 /// Rejected attempts remain in the returned sequence. Proven placement
 /// infeasibility terminates the descending sweep, while post-placement routing
@@ -105,14 +158,24 @@ pub enum DseError {
 ///
 /// The stream width resolver is shared across the sweep. Pass `&|_| None`
 /// to use each stream's declared payload width and `EoT`.
-pub fn explore_with_stream_widths(
+pub fn implementation_candidates(
     state: &WorkState,
     plan_options: &PlanOptions,
     inputs: &PlanInputs,
-    options: &DseOptions,
+    options: Option<DseOptions>,
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<Vec<DseCandidate>, DseError> {
-    let options = ValidatedOptions::try_from(*options)?;
+    let Some(options) = options else {
+        let plan = prepare_plan(state, *plan_options, inputs, width)?;
+        let floorplan = plan.relaxing()?;
+        return Ok(vec![Ok(PlannedCandidate {
+            index: 0,
+            caps: CandidateCaps::Relaxing(plan_options.usage_limit),
+            realized_max_utilization: maximum_realized_utilization(&floorplan, plan.device)?,
+            floorplan,
+        })]);
+    };
+    let options = ValidatedOptions::try_from(options)?;
     let initial = PlanOptions {
         usage_limit: cap_value(options.max),
         ..*plan_options
@@ -192,13 +255,16 @@ fn sweep_with(
 ) -> Result<Vec<DseCandidate>, DseError> {
     let block_margin = (strategy == PartitionStrategy::MultiLevel).then_some(BLOCK_MARGIN);
     let mut cap = options.max;
-    let mut candidates = Vec::new();
+    // A validated range includes at least the initial attempt.
+    let mut candidates = Vec::with_capacity(1);
     while cap >= options.min {
         let caps = ExactDseResourceCaps::new(
             cap_value(cap),
             block_margin.map(|margin| cap_value((cap + margin).min(CAP_SCALE))),
         );
         let mut next = cap.saturating_sub(options.step);
+        let index = candidates.len();
+        let rejected = RejectedCandidate { index, caps };
         match attempt(caps) {
             Ok(floorplan) => {
                 // The next cap is strictly below this plan's binding usage,
@@ -206,22 +272,23 @@ fn sweep_with(
                 let (max_utilization, binding) =
                     realized_utilization(&floorplan, device, block_margin.unwrap_or(0))?;
                 next = next.min(binding.saturating_sub(ADAPTIVE_MARGIN));
-                candidates.push(DseCandidate::Feasible {
-                    caps,
-                    max_utilization,
+                candidates.push(Ok(PlannedCandidate {
+                    index,
+                    caps: CandidateCaps::Exact(caps),
+                    realized_max_utilization: max_utilization,
                     floorplan,
-                });
+                }));
             }
             // A tighter cap cannot repair an infeasible placement, but
             // another placement may route or account for pipelines differently.
             Err(PlanError::Ilp(error)) if error.rejects_placement() => {
-                candidates.push(DseCandidate::Infeasible { caps });
+                candidates.push(Err(rejected));
                 break;
             }
             Err(PlanError::Pipeline(
                 PipelineError::Route(RouteError::Infeasible(_))
                 | PipelineError::RealizedCapacity { .. },
-            )) => candidates.push(DseCandidate::Infeasible { caps }),
+            )) => candidates.push(Err(rejected)),
             Err(source) => {
                 return Err(DseError::Plan {
                     logic_utilization_cap: caps.logic_utilization_cap,
@@ -370,6 +437,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn realized_utilization_uses_the_most_constrained_resource() {
+        let mut floorplan = placement(0, 110_400, 0);
+        floorplan.slot_usage.get_mut(&(0, 0)).unwrap().ff = 110_400;
+        let device = select_device(&floorplan.device, None).unwrap();
+        let realized = maximum_realized_utilization(&floorplan, device).unwrap();
+        assert!((realized - 0.5).abs() < f64::EPSILON);
+    }
+
     fn route_rejection() -> PlanError {
         PlanError::Pipeline(PipelineError::Route(RouteError::Infeasible(String::new())))
     }
@@ -388,33 +464,35 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(matches!(
-            candidates[0],
-            DseCandidate::Feasible {
-                caps: ExactDseResourceCaps {
-                    logic_utilization_cap: 0.9,
-                    effective_block_utilization_cap: 1.0,
-                    multilevel_block_margin_applied: true,
-                },
-                max_utilization: 0.86,
-                ..
+        let [Ok(planned), Err(rejected)] = &candidates[..] else {
+            panic!("expected a feasible candidate followed by a rejection");
+        };
+        assert_eq!((planned.index, rejected.index), (0, 1));
+        assert_eq!(
+            planned.realized_max_utilization.to_bits(),
+            0.86_f64.to_bits()
+        );
+        assert_eq!(
+            planned.caps,
+            CandidateCaps::Exact(ExactDseResourceCaps {
+                logic_utilization_cap: 0.9,
+                effective_block_utilization_cap: 1.0,
+                multilevel_block_margin_applied: true,
+            })
+        );
+        assert_eq!(
+            rejected.caps,
+            ExactDseResourceCaps {
+                logic_utilization_cap: 0.85,
+                effective_block_utilization_cap: 0.95,
+                multilevel_block_margin_applied: true,
             }
-        ));
-        assert!(matches!(
-            candidates[1],
-            DseCandidate::Infeasible {
-                caps: ExactDseResourceCaps {
-                    logic_utilization_cap: 0.85,
-                    effective_block_utilization_cap: 0.95,
-                    multilevel_block_margin_applied: true,
-                },
-            }
-        ));
+        );
 
         let caps_at = |cap, strategy| {
             let range = options(cap, cap, 0.05);
             let candidates = sweep(range, strategy, |_| Err(route_rejection())).expect("sweep");
-            candidates[0].caps()
+            candidates[0].as_ref().unwrap_err().caps
         };
         let flat_caps = caps_at(0.9, PartitionStrategy::Flat);
         assert_eq!(
@@ -444,13 +522,10 @@ mod tests {
         assert_eq!(
             candidates
                 .iter()
-                .map(|candidate| candidate.caps().logic_utilization_cap)
+                .map(|candidate| candidate.as_ref().unwrap_err().caps.logic_utilization_cap)
                 .collect::<Vec<_>>(),
             called
         );
-        assert!(candidates
-            .iter()
-            .all(|c| matches!(c, DseCandidate::Infeasible { .. })));
     }
 
     #[test]
@@ -503,8 +578,8 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(&candidates[..], [
-            DseCandidate::Feasible { floorplan: a, .. },
-            DseCandidate::Feasible { floorplan: b, .. },
+            Ok(PlannedCandidate { floorplan: a, .. }),
+            Ok(PlannedCandidate { floorplan: b, .. }),
         ] if a.regions == b.regions && a.routes != b.routes));
     }
 
@@ -562,7 +637,7 @@ mod tests {
         })
         .expect("sweep");
         assert_eq!(call, 1);
-        assert!(matches!(&candidates[..], [DseCandidate::Infeasible { .. }]));
+        assert!(matches!(&candidates[..], [Err(_)]));
     }
 
     #[test]
@@ -583,7 +658,7 @@ mod tests {
             },
         ] {
             let candidates = reject_once(PlanError::Ilp(failure)).expect("placement rejection");
-            assert!(matches!(&candidates[..], [DseCandidate::Infeasible { .. }]));
+            assert!(matches!(&candidates[..], [Err(_)]));
         }
         for failure in [
             route_rejection(),
@@ -595,13 +670,7 @@ mod tests {
             }),
         ] {
             let candidates = reject_once(failure).expect("pipeline rejection");
-            assert!(matches!(
-                &candidates[..],
-                [
-                    DseCandidate::Infeasible { .. },
-                    DseCandidate::Feasible { .. }
-                ]
-            ));
+            assert!(matches!(&candidates[..], [Err(_), Ok(_)]));
         }
         for failure in [
             PlanError::Ilp(IlpError::NoIncumbent(LpStatus::NotSolved)),

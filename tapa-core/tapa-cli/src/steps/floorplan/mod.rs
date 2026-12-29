@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
 use tapa_floorplan::{
-    dse::{explore_with_stream_widths, DseCandidate, DseOptions},
+    dse::{implementation_candidates, DseOptions},
     plan_with_stream_widths, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
     PlanOptions,
 };
@@ -322,46 +322,6 @@ fn validated_options(args: &FloorplanArgs) -> Result<(PlanOptions, Option<DseOpt
     Ok((options, dse))
 }
 
-fn plan_implementation_candidates(
-    state: &WorkState,
-    options: &PlanOptions,
-    inputs: &PlanInputs,
-    dse: Option<DseOptions>,
-    width: &tapa_floorplan::StreamDataWidth<'_>,
-) -> Result<Vec<implementation::Attempt<implementation::PlannedCandidate>>> {
-    use implementation::{CandidateCaps, CandidateDiagnostic, PlannedCandidate};
-    let Some(dse) = dse else {
-        let floorplan = plan_with_stream_widths(state, options, inputs, width)
-            .map_err(|error| CliError::Floorplan(error.to_string()))?;
-        return Ok(vec![Ok(PlannedCandidate {
-            index: 0,
-            caps: CandidateCaps::Relaxing(options.usage_limit),
-            realized_max_utilization: implementation::realized_max_utilization(&floorplan)?,
-            floorplan,
-        })]);
-    };
-
-    let explored = explore_with_stream_widths(state, options, inputs, &dse, width)
-        .map_err(|error| CliError::Floorplan(error.to_string()))?;
-    Ok(explored
-        .into_iter()
-        .enumerate()
-        .map(|(index, candidate)| match candidate {
-            DseCandidate::Feasible {
-                caps,
-                max_utilization,
-                floorplan,
-            } => Ok(PlannedCandidate {
-                index,
-                caps: CandidateCaps::Exact(caps),
-                realized_max_utilization: max_utilization,
-                floorplan,
-            }),
-            DseCandidate::Infeasible { caps } => Err(CandidateDiagnostic::infeasible(index, caps)),
-        })
-        .collect())
-}
-
 pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
     run_from(args, ctx, None).map(drop)
 }
@@ -434,8 +394,8 @@ pub(crate) fn run_from(
             };
 
             let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
-                let candidates =
-                    plan_implementation_candidates(state, &options, &inputs, dse, &widths)?;
+                let candidates = implementation_candidates(state, &options, &inputs, dse, &widths)
+                    .map_err(|error| CliError::Floorplan(error.to_string()))?;
                 let (plan, winner) = ctx.with_tool_runner(|runner| {
                     implementation::Implementation {
                         runner,

@@ -1,13 +1,13 @@
 //! Isolated implementation and frequency selection for floorplan candidates.
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_floorplan::device::select_device;
-use tapa_floorplan::ExactDseResourceCaps;
+use tapa_floorplan::dse::{CandidateCaps, DseCandidate, PlannedCandidate, RejectedCandidate};
 use tapa_ir::{AiePartition, FloorplanResult, Target, WorkState};
 use tapa_xilinx::{
     run_vitis_link, target_frequency_mhz, KernelTiming, LinkOutput, RoutedTiming, ToolRunner,
@@ -30,72 +30,7 @@ const CANDIDATE_ROOT: &str = "dse";
 const CANDIDATE_DIAGNOSTICS: &str = "candidates.json";
 const CANDIDATE_DIAGNOSTIC: &str = "candidate.json";
 
-/// Ordinary planning may relax one starting cap. Exact DSE holds the
-/// planner to a pair of resource limits.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(into = "CapReport")]
-pub(super) enum CandidateCaps {
-    Relaxing(f64),
-    Exact(ExactDseResourceCaps),
-}
-
-#[derive(Serialize)]
-struct CapReport {
-    requested_utilization_cap: f64,
-    effective_block_utilization_cap: Option<f64>,
-    multilevel_block_margin_applied: bool,
-    utilization_cap_policy: &'static str,
-}
-
-impl From<CandidateCaps> for CapReport {
-    fn from(caps: CandidateCaps) -> Self {
-        let (logic, block, margin, policy) = match caps {
-            CandidateCaps::Relaxing(logic) => (logic, None, false, "relaxing"),
-            CandidateCaps::Exact(caps) => (
-                caps.logic_utilization_cap,
-                Some(caps.effective_block_utilization_cap),
-                caps.multilevel_block_margin_applied,
-                "exact",
-            ),
-        };
-        Self {
-            requested_utilization_cap: logic,
-            effective_block_utilization_cap: block,
-            multilevel_block_margin_applied: margin,
-            utilization_cap_policy: policy,
-        }
-    }
-}
-
-impl fmt::Display for CandidateCaps {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let caps = CapReport::from(*self);
-        let precision = out.precision().unwrap_or(3);
-        let logic = caps.requested_utilization_cap;
-        let policy = caps.utilization_cap_policy;
-        write!(out, "{policy} logic cap {logic:.precision$}")?;
-        if let Some(block) = caps.effective_block_utilization_cap {
-            write!(out, ", effective block cap {block:.precision$}")?;
-        }
-        if caps.multilevel_block_margin_applied {
-            out.write_str(", multilevel block margin applied")?;
-        }
-        Ok(())
-    }
-}
-
-/// One plan ready for isolated RTL generation and implementation.
-#[derive(Debug)]
-pub(super) struct PlannedCandidate {
-    pub index: usize,
-    pub caps: CandidateCaps,
-    pub realized_max_utilization: f64,
-    pub floorplan: FloorplanResult,
-}
-
-/// Planning and implementation keep the sweep order. Rejections retain
-/// their diagnostic and bypass the remaining work for that candidate.
-pub(super) type Attempt<T> = std::result::Result<T, CandidateDiagnostic>;
+type Attempt = std::result::Result<ImplementedCandidate, CandidateDiagnostic>;
 
 /// Validate the implementation-only parts of the persisted synthesis target.
 pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) -> Result<PlTarget> {
@@ -143,13 +78,6 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
 }
 
 /// Measure the largest realized resource fraction in a completed floorplan.
-pub(super) fn realized_max_utilization(floorplan: &FloorplanResult) -> Result<f64> {
-    let device = select_device(&floorplan.device, None)
-        .map_err(|error| CliError::Floorplan(error.to_string()))?;
-    tapa_floorplan::dse::maximum_realized_utilization(floorplan, device)
-        .map_err(|error| CliError::Floorplan(error.to_string()))
-}
-
 fn is_logical_platform_name(platform: &str) -> bool {
     !platform.is_empty()
         && platform == platform.trim()
@@ -177,7 +105,7 @@ pub(super) struct Implementation<'a> {
 impl Implementation<'_> {
     pub(super) fn run(
         &self,
-        candidates: Vec<Attempt<PlannedCandidate>>,
+        candidates: Vec<DseCandidate>,
         jobs: usize,
     ) -> Result<(FloorplanResult, WinnerMetrics)> {
         recreate_candidate_root(self.work_dir)?;
@@ -284,7 +212,7 @@ impl ImplementedCandidate {
         candidate: PlannedCandidate,
         output: LinkOutput,
         vitis_job: Option<Box<VitisLinkJob>>,
-    ) -> Attempt<Self> {
+    ) -> Attempt {
         let reject = |reason| CandidateDiagnostic::planned(&candidate, Err(reason));
         let timing = output
             .timing
@@ -408,9 +336,9 @@ impl WinnerMetrics {
 /// plan. Sweep order still determines diagnostic order and the first I/O error.
 fn run_sweep<T: Send>(
     work_dir: &Path,
-    plans: Vec<Attempt<T>>,
+    plans: Vec<std::result::Result<T, RejectedCandidate>>,
     jobs: usize,
-    implement: impl Fn(T) -> Attempt<ImplementedCandidate> + Send + Sync,
+    implement: impl Fn(T) -> Attempt + Send + Sync,
 ) -> Result<ImplementedCandidate> {
     let feasible = plans.iter().filter(|c| c.is_ok()).count();
     let workers = candidate_worker_count(jobs, feasible);
@@ -424,7 +352,10 @@ fn run_sweep<T: Send>(
         workers,
         "DSE implementation",
         CliError::Floorplan,
-        |plan| record_candidate(work_dir, plan.and_then(&implement), &winner),
+        |plan| match plan {
+            Ok(candidate) => record_candidate(work_dir, implement(candidate), &winner),
+            Err(rejected) => Ok(CandidateDiagnostic::infeasible(rejected)),
+        },
     )?
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
@@ -441,11 +372,10 @@ fn run_sweep<T: Send>(
 
 fn record_candidate(
     work_dir: &Path,
-    outcome: Attempt<ImplementedCandidate>,
+    outcome: Attempt,
     winner: &Mutex<Option<ImplementedCandidate>>,
 ) -> Result<CandidateDiagnostic> {
     let (diagnostic, success) = match outcome {
-        Err(d) if d.status == CandidateStatus::Infeasible => return Ok(d),
         Err(d) => (d, None),
         Ok(done) => (
             CandidateDiagnostic::planned(&done.candidate, Ok(done.timing.kernel)),
@@ -502,7 +432,7 @@ fn write_json(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     json::write_bytes_atomic(root, name, &json::pretty_bytes(value)?)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CandidateStatus {
     Succeeded,
@@ -511,7 +441,7 @@ enum CandidateStatus {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct CandidateDiagnostic {
+struct CandidateDiagnostic {
     index: usize,
     #[serde(flatten)]
     caps: CandidateCaps,
@@ -544,7 +474,7 @@ impl CandidateDiagnostic {
         }
     }
 
-    pub(super) fn infeasible(index: usize, caps: ExactDseResourceCaps) -> Self {
+    fn infeasible(RejectedCandidate { index, caps }: RejectedCandidate) -> Self {
         Self {
             index,
             caps: CandidateCaps::Exact(caps),
@@ -597,6 +527,7 @@ mod tests {
     use super::*;
     use crate::steps::pack::with_package_state;
     use crate::testutil::{state_with_top, top_task};
+    use tapa_floorplan::ExactDseResourceCaps;
     use tapa_ir::{Area, ClockPeriod, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
@@ -837,19 +768,24 @@ ap_clk              0.400        0.000
         publish("previous").unwrap();
         let (candidate, mut output) = completed_link(0, 320.0);
         output.timing.as_mut().expect("timing").kernel.wns_ns = -0.125;
-        let outcomes = vec![ImplementedCandidate::from_link(
-            candidate,
-            output,
-            Some(Box::new(vitis_job(dir.path(), 0))),
-        )];
         let published = std::cell::Cell::new(false);
-
-        let error = run_sweep(dir.path(), outcomes, 3, Ok)
-            .and_then(|_| {
-                published.set(true);
-                publish("new")
-            })
-            .expect_err("all failures must reject publication");
+        let error = run_sweep(
+            dir.path(),
+            vec![Ok((candidate, output))],
+            3,
+            |(candidate, output)| {
+                ImplementedCandidate::from_link(
+                    candidate,
+                    output,
+                    Some(Box::new(vitis_job(dir.path(), 0))),
+                )
+            },
+        )
+        .and_then(|_| {
+            published.set(true);
+            publish("new")
+        })
+        .expect_err("all failures must reject publication");
 
         assert!(!published.get());
         let message = error.to_string();
@@ -989,8 +925,8 @@ ap_clk              0.400        0.000
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
         let output = run_vitis_link(&runner, &job).unwrap();
         let (candidate, _) = completed_link(0, 300.0);
-        let outcome = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job)));
-        let (_, winner) = run_sweep(work, vec![outcome], 3, Ok)
+        let done = ImplementedCandidate::from_link(candidate, output, Some(Box::new(job))).unwrap();
+        let (_, winner) = run_sweep(work, vec![Ok(done)], 3, Ok)
             .unwrap()
             .finish(&runner, 300)
             .unwrap();
@@ -1079,7 +1015,10 @@ ap_clk              0.400        0.000
     #[test]
     fn exact_candidate_diagnostics_record_effective_block_cap() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let infeasible = CandidateDiagnostic::infeasible(1, exact_caps(0.8, 0.9));
+        let infeasible = RejectedCandidate {
+            index: 1,
+            caps: exact_caps(0.8, 0.9),
+        };
         let outcomes = vec![
             Ok(success(0, 350.0)),
             Err(infeasible),
@@ -1131,22 +1070,6 @@ ap_clk              0.400        0.000
         assert!(metrics.get("max_utilization").is_none());
         assert!(metrics.get("xclbin").is_none());
         assert_eq!(metrics["timing_report"], IMPLEMENTATION_TIMING_REPORT);
-    }
-
-    #[test]
-    fn realized_utilization_uses_the_most_constrained_resource() {
-        let mut floorplan = floorplan();
-        floorplan.slot_usage.insert(
-            (0, 0),
-            Area {
-                lut: 110_400,
-                ff: 110_400,
-                ..Area::default()
-            },
-        );
-        let realized = realized_max_utilization(&floorplan).expect("valid utilization");
-
-        assert!((realized - 0.5).abs() < f64::EPSILON);
     }
 
     #[test]
